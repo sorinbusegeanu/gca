@@ -10,7 +10,7 @@ Run the focused profile with:
 ```bash
 .venv/bin/python -m gca.benchmark \
   --suite gga-practice --agent lumine2 --games blarglike \
-  --benchmark-version V10.2.65-lumine2 --lumine2-model Lumine2-EN \
+  --benchmark-version V10.2.67-lumine2 --lumine2-model Lumine2-EN \
   --seed 67 \
   --duration-s 60 --workers 1 --artifact-profile diagnostic --abti-debug
 ```
@@ -21,6 +21,11 @@ episode start and transition, and holds one official game/mode system prompt con
 for all requests in an episode. Each request carries the current screenshot only;
 the server retains reasoning history. Screenshots follow the official client policy:
 preserve aspect ratio, cap at 1280×720, never upscale, and JPEG encode.
+Game IDs select static prompts from `agents/prompts/lumine2/games/<game_id>_en.txt`.
+Each prompt uses the shared English instructions from the official Cyberpunk 2077
+prompt and its public game-specific controls/mechanics. The official English
+`instant.en.txt` or `reasoning.en.txt` mode template is appended unchanged, then its
+objective and server-reported reasoning-history placeholders are filled.
 Benchmark summaries use the adapter's persisted inference-call and HTTP-latency
 metrics when generic model trace events are absent. Token usage is reported as N/A
 when the Lumine endpoint does not provide it.
@@ -57,4 +62,9 @@ previous `V10.2.61-lumine2` and `V10.2.62-lumine2` labels remain available for
 historical profile identity.
 
 The V10.2.65 screenshot optimization and blocked matched-run attempt are recorded
-in [V10.2.65-lumine2](V10.2.65-lumine2.md).
+in [V10.2.65-lumine2](V10.2.65-lumine2.md). The V10.2.66 prompt refactor is
+recorded in [V10.2.66-lumine2](V10.2.66-lumine2.md); the V10.2.67 all-game ABTI
+run and action-response counts are recorded in [V10.2.67-lumine2](V10.2.67-lumine2.md).
+The V10.2.67 seed-67 four-game run scored aggregate normalized 0.039742 and
+recorded 296 non-empty action responses out of 663 raw action responses; ABTI
+completed with limited investigation status.

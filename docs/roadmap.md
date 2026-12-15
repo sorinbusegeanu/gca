@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 2.58
+# GCA Development Roadmap — Revision 2.60
 
 **Revision date:** 2026-12-15
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,8 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 2.60 | 2026-12-15 | Advances the opt-in Lumine profile to V10.2.67-lumine2. Fixes ABTI CLI forwarding so an unset `--lumine2-instruction` is omitted and the new per-game objective is selected. Registers the four-game 60-second seed-67 prompt evaluation; score and nonzero-action rates remain pending run completion. The V10.2.60 default and historical rows remain unchanged. |
+| 2.59 | 2026-12-15 | Advances the opt-in Lumine profile to V10.2.66-lumine2. Replaces runtime-generated game prompt text with four static English practice-game prompts based on the official Cyberpunk 2077 prompt body, composes each with byte-identical official Instant or Adaptive Thinking templates, and supplies a concrete objective per game ID. Adds prompt selection, content and version regressions. Gameplay performance is unvalidated; V10.2.60 remains the default and historical results are unchanged. |
 | 2.58 | 2026-12-15 | Adds V10.2.65-lumine2 screenshot-path optimization: profile-only current-image observation delivery over a per-run official-runtime overlay, direct in-memory JPEG handling, no hybrid/history preprocessing, async frame-associated ABTI screenshot persistence, and separated observation, frame-age, image-preparation, and persistence metrics. The matched 60-second benchmark is blocked because the configured Lumine endpoint is not listening; no score claim is made. V10.2.60 remains the default; historical results are unchanged. |
 | 2.57 | 2026-12-15 | Advances the standalone Lumine correction profile to V10.2.64-lumine2. Adds pre-episode server readiness checks, official key and reasoning-context semantics, sequential observation indices, screenshot-to-viewport mouse mapping, validated wheel dispatch, async sequential inference, attempt-level response/timing evidence, Lumine-aware ABTI selectors, and completed sequence accounting. A 60-second Blarglike run scored 0.0; gameplay performance remains unvalidated as an improvement. V10.2.60 remains the default; historical results are unchanged. |
 | 2.56 | 2026-12-15 | Advances the opt-in Lumine profile to V10.2.63-lumine2. Official-runner result aggregation now reads Lumine call and latency counters from persisted agent metrics when generic model events are absent; unreported token usage remains N/A. The retained V10.2.62 run confirms 133 recorded calls where the prior summary said zero. V10.2.60 remains the default; historical results are unchanged. |

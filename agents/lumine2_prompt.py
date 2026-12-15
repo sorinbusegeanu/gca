@@ -1,100 +1,71 @@
-"""Adapted Lumine 2 English prompt templates; see the bundled client license."""
+"""Load official-format, game-specific Lumine 2 English prompt assets."""
 
 from __future__ import annotations
 
-# Adapted from LumineResearch/Lumine2 client prompt templates and modified to
-# fill the game section from GGA's public metadata. The client is Apache-2.0;
-# its license is retained at third_party/licenses/Lumine2-client-LICENSE.
-# This is the shared body of Lumine2/client/prompts/games/*_en.txt. The
-# official client appends the mode-specific file after the game section.
-OFFICIAL_EN_GAME_PREFIX = r"""You are an experienced PC gamer, highly skilled at using the keyboard and mouse. You know the game mechanics and pacing well, can quickly identify key information in live gameplay images based on the current objective, and can make precise decisions.
-
-You will receive consecutive historical images sampled at 200ms intervals and the corresponding actions that have already been executed. Use the historical images, historical actions, current image, and current objective to plan the actions for the next 200ms. The actions consist of 6 time steps spaced 33ms apart; each action starts at its corresponding time and lasts 33ms, until the next step begins.
-
-You have two operating modes:
-
-1. Instant mode
-- Always output actions only.
-- Do not output any reasoning.
-
-2. Adaptive Thinking mode
-- Output actions only by default.
-- Output reasoning only when the current situation changes significantly, the previous strategy no longer applies, or you need to reassess the objective or adjust your tactics.
-- If the previous strategy still applies to the current situation, the objective has not changed, and the image contains no significant new information, do not output reasoning; output actions directly.
-- Even when you output reasoning, you must also output actions.
-
-**Output Format**
-- In Instant mode, or when no reasoning is needed in Adaptive Thinking mode:
-<|action_start|>dx dy wheel<|action_sep|> k1 k2 k3<|action_sep|> k4 k5<|action_sep|> k6<|action_sep|> k7<|action_sep|> k8<|action_sep|> k9 k10<|action_end|>
-
-- When reasoning is necessary in Adaptive Thinking mode:
-<|thought_start|>reasoning content<|thought_end|><|action_start|>dx dy wheel<|action_sep|> k1 k2 k3<|action_sep|> k4 k5<|action_sep|> k6<|action_sep|> k7<|action_sep|> k8<|action_sep|> k9 k10<|action_end|>
-
-**Instructions**
-1. Always output keyboard and mouse actions, enclosed in the <|action_start|> and <|action_end|> tags.
-2. In Adaptive Thinking mode, output reasoning only when necessary, enclosed in the <|thought_start|> and <|thought_end|> tags.
-3. Mouse movement: first provide the relative displacement dx, dy and the scroll-wheel amount wheel.
-- dx>0 means moving the mouse to the right; dx<0 means moving it to the left.
-- dy>0 means moving the mouse down; dy<0 means moving it up.
-- wheel>0 means scrolling the wheel up; wheel<0 means scrolling it down.
-4. Key sequence: after the mouse movement, list exactly 6 groups of keys, each corresponding to 33ms.
-- Separate multiple keys in the same group with spaces.
-- Separate different groups with <|action_sep|>.
-- If a group has no keys, leave that group empty, but retain <|action_sep|>.
-5. Every key name must exactly match the spelling in the "Valid Key Names" list below.
-6. Output only a plain string in the required format, with no line breaks, explanations, or quotation marks.
-
-**Valid Key Names**
-- Mouse buttons: LB RB MB
-- Number keys: Zero One Two Three Four Five Six Seven Eight Nine
-- Letter keys: A B C D E F G H I J K L M N O P Q R S T U V W X Y Z
-- Function keys: F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12
-- Control keys: Caps Esc Alt Ctrl Shift RAlt RCtrl RShift Space Tab Backspace Enter
-- Screenshot key: PrintScreen
-- Editing keys: Insert Delete
-- Navigation keys: Home End PageUp PageDown Left Up Right Down
-- Symbol keys: ; = , - . / ` [ \ ] '
-
-**Key Constraints**
-- Alt Ctrl Shift mean left Alt, left Ctrl, and left Shift by default; RAlt RCtrl RShift mean right Alt, right Ctrl, and right Shift, respectively.
-- Use English names for number keys: output One for 1 and Two for 2; do not output 1/2/3/4 directly.
-- Use LB/RB/MB for the left, right, and middle mouse buttons, respectively; do not output LMB/RMB/MMB.
-- Do not output any key that is not in the valid key names list.
-""".strip()
-
-INSTANT_EN_SUFFIX = """**Operating mode**
-Instant
-
-**Current objective**
-<instruction>"""
-
-REASONING_EN_SUFFIX = """**Operating mode**
-Adaptive Thinking
-
-**Overall objective**
-<instruction>
-
-**Reasoning history**
-Up to <history_rounds> previous reasoning rounds follow in chronological order, from oldest to newest. Each round contains the images, actions, and reasoning from that time. Intermediate frames with actions only and no reasoning are omitted, so these rounds may be separated by multiple frames and do not form a continuous history. Their information may be outdated; use it only as a reference.
-The most recent reasoning round represents the current plan; continue following it by default. It is followed by consecutive execution frames spaced 200 ms apart. Use the latest image to assess progress: if the plan remains applicable and is unfinished, continue executing it; if it is complete or the latest observation shows it no longer applies, replan."""
+from pathlib import Path
+import re
 
 
-def build_official_prompt(*, title: str, description: str, controls: str,
-                          instruction: str, reasoning: bool,
-                          history_rounds: int | None = None) -> str:
-    """Assemble the same game-body-plus-mode-ending structure as Lumine's client."""
-    game_section = (f"**Current Game**\n{title}\n\n**Basic Controls for the Current Game**\n"
-                    f"{controls or description}")
-    if description and description not in (controls or ""):
-        game_section += f"\n\n**Game Description**\n{description}"
-    if reasoning:
+LUMINE_PROMPT_ROOT = Path(__file__).with_name("prompts") / "lumine2"
+GAME_PROMPT_ROOT = LUMINE_PROMPT_ROOT / "games"
+MODE_PROMPT_ROOT = LUMINE_PROMPT_ROOT / "modes"
+
+GAME_OBJECTIVES = {
+    "asteroid_capitalist": (
+        "Click Play to start or restart the run, destroy rival ships while staying alive, "
+        "and maximize dollars earned from kills."
+    ),
+    "blarglike": (
+        "Press any key to begin the dungeon, gather nutrients and batteries, descend the stairs "
+        "before the battery runs out, and maximize floor multiplied by nutrients gathered."
+    ),
+    "cavebots": (
+        "Click PLAY to start a battle, dig out from the Core, build defenses against the mutant "
+        "attacks, protect the Core, and maximize its survival time. Destroy the mutant base if feasible."
+    ),
+    "off_line": (
+        "Press Space to start or restart the run, stay on the green line, collect blue healing "
+        "squares, avoid orange squares, and maximize time spent on the line."
+    ),
+}
+
+
+def build_lumine_prompt(*, game_id: str, reasoning: bool,
+                        instruction: str | None = None,
+                        history_rounds: int | None = None) -> str:
+    """Join a static game prompt and the official English mode template."""
+    if not isinstance(game_id, str) or re.fullmatch(r"[a-z0-9_]+", game_id) is None:
+        raise ValueError(f"Invalid Lumine game ID: {game_id!r}")
+    game_path = GAME_PROMPT_ROOT / f"{game_id}_en.txt"
+    if not game_path.is_file():
+        raise ValueError(f"No English Lumine prompt for game {game_id!r}: {game_path}")
+
+    mode = "reasoning" if reasoning else "instant"
+    mode_path = MODE_PROMPT_ROOT / f"{mode}.en.txt"
+    if not mode_path.is_file():
+        raise ValueError(f"Missing official Lumine mode prompt: {mode_path}")
+
+    game_body = game_path.read_text(encoding="utf-8-sig").rstrip()
+    if not game_body:
+        raise ValueError(f"Empty Lumine game prompt: {game_path}")
+    mode_template = mode_path.read_text(encoding="utf-8-sig").strip()
+    objective = instruction if instruction is not None else GAME_OBJECTIVES.get(game_id)
+    if not objective:
+        raise ValueError(f"No game-specific Lumine objective for game {game_id!r}")
+    if "<instruction>" not in mode_template:
+        raise ValueError(f"Lumine mode template is missing <instruction>: {mode_path}")
+    if "<history_rounds>" in mode_template:
         if history_rounds is None:
-            raise ValueError("reasoning prompt requires reasoning_history_rounds")
-        suffix = REASONING_EN_SUFFIX.replace("<instruction>", instruction).replace(
-            "<history_rounds>", str(int(history_rounds)))
-    else:
-        suffix = INSTANT_EN_SUFFIX.replace("<instruction>", instruction)
-    return f"{OFFICIAL_EN_GAME_PREFIX}\n\n{game_section}\n\n{suffix}"
+            raise ValueError(
+                "Reasoning prompt requires the server's reasoning_history_rounds"
+            )
+        mode_template = mode_template.replace("<history_rounds>", str(history_rounds))
+    return (game_body + "\n\n" + mode_template).replace("<instruction>", objective)
 
 
-__all__ = ["build_official_prompt"]
+__all__ = [
+    "GAME_OBJECTIVES",
+    "GAME_PROMPT_ROOT",
+    "LUMINE_PROMPT_ROOT",
+    "build_lumine_prompt",
+]

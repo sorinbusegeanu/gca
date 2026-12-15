@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from agents.lumine2_prompt import build_official_prompt
+from agents.lumine2_prompt import build_lumine_prompt
 
 
 OBS_FPS = 5
@@ -145,16 +145,6 @@ def parse_lumine_output(raw: str) -> tuple[str, list[tuple[tuple[int, int, int],
     thought = _strip_qwen_thinking(thought).replace("<|im_start|>", "")
     thought = re.sub(r"<\|thought_start\|>|<\|thought_end\|>", "", thought).strip()
     return thought, actions
-
-
-def build_lumine_prompt(*, title: str, description: str, controls: str,
-                        instruction: str, reasoning: bool,
-                        history_rounds: int | None = None) -> str:
-    return build_official_prompt(
-        title=title, description=description, controls=controls,
-        instruction=instruction, reasoning=reasoning,
-        history_rounds=history_rounds,
-    )
 
 
 def translate_lumine_actions(actions, *, pointer: tuple[int, int] | None,
@@ -293,8 +283,7 @@ class Lumine2Client:
 class Lumine2Policy:
     controller_id = "lumine2"
 
-    def __init__(self, *, client: Lumine2Client, instruction: str =
-                 "Start the game immediately, then maximize progress and score."):
+    def __init__(self, *, client: Lumine2Client, instruction: str | None = None):
         self.client = client
         self.instruction = instruction
         self.last_trace = {}
@@ -319,10 +308,9 @@ class Lumine2Policy:
     async def decide(self, observation):
         public = observation.public_info or {}
         if self._episode_prompt is None:
+            game_id = str(public.get("game_id") or "")
             self._episode_prompt = build_lumine_prompt(
-                title=str(public.get("title") or public.get("game_id") or "Current game"),
-                description=str(public.get("description") or ""),
-                controls=str(public.get("controls") or ""),
+                game_id=game_id,
                 instruction=self.instruction,
                 reasoning=getattr(self.client, "server_reasoning", False) is True,
                 history_rounds=getattr(self.client, "reasoning_history_rounds", None),
@@ -408,14 +396,15 @@ def make_lumine2_policy(config: dict) -> Lumine2Policy:
     endpoint = config.get("lumine2_api_url") or config.get("model_endpoint")
     import os
     endpoint = endpoint or os.environ.get("MODEL_API_URL") or os.environ.get("MODEL_BASE_URL") or "http://localhost:8000"
+    configured_instruction = (config.get("lumine2_instruction") or
+                              os.environ.get("LUMINE2_INSTRUCTION"))
     return Lumine2Policy(client=Lumine2Client(
         endpoint,
         str(config.get("lumine2_model") or os.environ.get("MODEL_NAME") or "Lumine2"),
         api_key=config.get("lumine2_api_key") or os.environ.get("MODEL_API_KEY"),
         max_tokens=int(config.get("lumine2_max_tokens") or os.environ.get("MODEL_MAX_TOKENS", "512")),
         timeout=float(config.get("lumine2_timeout_s") or os.environ.get("MODEL_TIMEOUT", "60")),
-    ), instruction=str(config.get("lumine2_instruction") or
-                       "Start the game immediately, then maximize progress and score."))
+    ), instruction=str(configured_instruction) if configured_instruction else None)
 
 
 __all__ = ["Lumine2Client", "Lumine2Policy", "build_lumine_prompt", "make_lumine2_policy",

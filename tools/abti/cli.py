@@ -112,9 +112,8 @@ def _parser() -> argparse.ArgumentParser:
                            help="Lumine 2 maximum output tokens")
     benchmark.add_argument("--lumine2-timeout-s", type=float, default=60.0,
                            help="Lumine 2 request timeout in seconds")
-    benchmark.add_argument("--lumine2-instruction",
-                           default="Start the game immediately, then maximize progress and score.",
-                           help="public objective inserted into the Lumine 2 prompt")
+    benchmark.add_argument("--lumine2-instruction", default=None,
+                           help="override the per-game public objective in the Lumine 2 prompt")
     benchmark.add_argument("--run-id", help="artifact directory name; defaults to UTC YYYYMMDD_HHMM")
     benchmark.add_argument("--output", type=Path, help="explicit artifact directory")
     benchmark.add_argument("--hybrid-config", help="execution profile override, if supported by the runner")
@@ -317,8 +316,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.agent == "lumine2":
             command.extend(["--lumine2-model", args.lumine2_model,
                 "--lumine2-max-tokens", str(args.lumine2_max_tokens),
-                "--lumine2-timeout-s", str(args.lumine2_timeout_s),
-                "--lumine2-instruction", args.lumine2_instruction])
+                "--lumine2-timeout-s", str(args.lumine2_timeout_s)])
+            if args.lumine2_instruction is not None:
+                command.extend(["--lumine2-instruction", args.lumine2_instruction])
             if args.lumine2_api_url:
                 command.extend(["--model-endpoint", args.lumine2_api_url])
         if args.extended:

@@ -1772,6 +1772,31 @@ def test_abti_lumine2_benchmark_forwards_options_and_runs_abti_analysis(tmp_path
     assert analysed[0][0] == tmp_path / "data/experiments/V10.2.65-lumine2/lumine-smoke"
 
 
+def test_abti_lumine2_benchmark_omits_unset_instruction_override(tmp_path, monkeypatch):
+    monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
+    commands = []
+
+    class FakeProcess:
+        def __init__(self, command, **kwargs):
+            commands.append(command)
+            output = Path(command[command.index("--output") + 1])
+            output.mkdir(parents=True)
+            (output / "config.json").write_text("{}")
+            self.stdout = iter(("[1/1] blarglike: completed score=0.1\n",))
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
+    monkeypatch.setattr(abti_cli, "analyse_artifacts", lambda *args, **kwargs: {
+        "artifact_directory": str(args[0]), "configuration_validity": "valid",
+        "checks": [], "investigation": {"status": "complete"},
+    })
+    assert abti_cli.main(["benchmark", "--agent", "lumine2", "--version", "V10.2.67-lumine2",
+        "--games", "blarglike", "--run-id", "lumine-default-objective-smoke"]) == 0
+    assert "--lumine2-instruction" not in commands[0]
+
+
 @pytest.mark.parametrize("artifact_profile", ["lean", "diagnostic"])
 def test_abti_artifact_access_accepts_profile_specific_files(tmp_path, monkeypatch, artifact_profile):
     source = tmp_path / "repo"

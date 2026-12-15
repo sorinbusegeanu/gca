@@ -930,6 +930,14 @@ _VERSION_EXECUTION_PROFILES["V10.2.65-lumine2"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.64-lumine2"],
     "profile_description": "Lumine consumes the official current JPEG directly, requests image-only observations, and persists trace screenshots asynchronously",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.66-lumine2"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.65-lumine2"],
+    "profile_description": "Lumine loads game-specific English prompts using the official game plus mode template composition",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.67-lumine2"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.66-lumine2"],
+    "profile_description": "Lumine game-specific English prompts with ABTI correctly omitting an unset objective override",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],
@@ -5255,8 +5263,7 @@ async def run_gga_benchmark(args) -> int:
             "lumine2_api_url": getattr(args, "model_endpoint", None),
             "lumine2_max_tokens": getattr(args, "lumine2_max_tokens", 512),
             "lumine2_timeout_s": getattr(args, "lumine2_timeout_s", 60.0),
-            "lumine2_instruction": getattr(args, "lumine2_instruction",
-                "Start the game immediately, then maximize progress and score."),
+            "lumine2_instruction": getattr(args, "lumine2_instruction", None),
             "tactical_config": {
                 "enabled": tactical_enabled,
                 "model": tactical_profile.model,
