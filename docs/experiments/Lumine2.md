@@ -71,3 +71,6 @@ completed with limited investigation status.
 The matched 180-second follow-up scored 0.063103 aggregate and recorded 909
 non-empty responses out of 1,963 raw action responses; see the V10.2.67 experiment
 record for per-game scores and ABTI findings.
+The subsequent 180-second run with server `force_thinking_steps=15` scored 0.089871
+aggregate. The server also had VIT FP8 optimizations enabled in that run, so its
+score change cannot be attributed to the thinking-step setting alone.
