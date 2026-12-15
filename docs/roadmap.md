@@ -1,6 +1,6 @@
-# GCA Development Roadmap — Revision 2.53
+# GCA Development Roadmap — Revision 2.55
 
-**Revision date:** 2026-12-09
+**Revision date:** 2026-12-15
 **Status:** Authoritative development roadmap  
 **Supersedes:** Revision 2.0 and revision 1.0; prior revisions are preserved in `roadmap-revision-1.0.md` and Git history.
 
@@ -8,6 +8,7 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 2.55 | 2026-12-15 | Advances the opt-in Lumine profile to V10.2.62-lumine2. System prompts are constructed once per episode from the official game/mode structure; prompt-changing startup and empty-action retries are removed; image preprocessing and action parsing follow the official client. Functional tests pass; gameplay performance remains unvalidated. V10.2.60 remains the default and historical benchmark records are unchanged. |
 | 2.54 | 2026-12-14 | Registers the opt-in V10.2.61-lumine2 standalone Lumine 2 GGA profile. It uses the official Lumine request/session protocol, public prompt inputs, validated six-slice 33 ms action translation and episode session resets; gameplay performance remains unvalidated pending the focused Blarglike run. The V10.2.60 default profile and historical results remain unchanged. |
 | 2.53 | 2026-12-09 | Advances the active patch profile to V10.2.60. Native behavior plans now support priority selection and completion-driven sequential execution, including interruption/resumption by higher-priority applicable steps. Plan and behavior conditions can consume fresh spatial relations from tracked entities: distance, offsets, direction, alignment and relative velocity with bounded comparison operators/thresholds. Strategic schema, validation and prompts expose these forms; the CPU candidate selector carries sequence state and bounded plan priority. Regression tests cover progression, failure, interruption/resumption, stale spatial evidence, comparison measures and candidate integration. Gameplay performance is unvalidated. |
 | 2.52 | 2026-12-09 | Advances the active patch profile to V10.2.59. Failure signals now route to focused corrective reassessment, with correction outcomes tracked against subsequent evidence. A bounded, per-game store carries validated entity definitions, confirmed mechanics, contextual action effectiveness, productive behaviors/strategies and correction outcomes across episodes; loaded knowledge remains provisional until current observations or action effects corroborate it. Evaluator-derived data is excluded. Functional tests pass; gameplay performance is unvalidated. |

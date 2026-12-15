@@ -907,6 +907,16 @@ _VERSION_EXECUTION_PROFILES["V10.2.60"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.59"],
     "profile_description": "V10.2.60 adds priority and resumable sequential native behavior plans with fresh tracked spatial predicates and completion/failure-driven CPU candidate selection",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.61-lumine2"] = {
+    "agent": "lumine2", "runs": 1, "artifact_profile": "lean",
+    "strict_protocol": True,
+    "capabilities": {name: False for name in CAPABILITY_FIELDS},
+    "profile_description": "Opt-in standalone Lumine 2 gameplay profile with the original GGA adapter protocol",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.62-lumine2"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.61-lumine2"],
+    "profile_description": "Standalone Lumine 2 profile with episode-stable official prompts, official image preprocessing, server-owned reasoning history and reference-compatible action parsing",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],
@@ -1013,6 +1023,11 @@ def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
         _capability_mapping(args)
         return getattr(args, "hybrid_config", None)
     actual_agent = getattr(args, "agent", None) or "hybrid"
+    if profile.get("agent") == "lumine2":
+        if actual_agent != "lumine2":
+            raise SystemExit(f"{version} requires agent=lumine2; got {actual_agent!r}")
+        args.agent = actual_agent
+        return getattr(args, "hybrid_config", None)
     if actual_agent != profile["agent"]:
         raise SystemExit(f"{version} requires agent={profile['agent']}; got {actual_agent!r}")
     args.agent = actual_agent
@@ -4858,7 +4873,8 @@ async def run_gga_benchmark(args) -> int:
             "repeat_seed_policy": ("same base seed for every repetition" if
                 _version_execution_profile(benchmark_version).get("repeat_same_seed") else
                 "increment base seed per repetition"),
-            "model": args.model,
+            "model": (getattr(args, "lumine2_model", "Lumine2")
+                      if agent_kind == "lumine2" else args.model),
             "reasoning_effort": args.reasoning_effort,
             "model_thinking": (getattr(args, "model_thinking", None) or
                                ("medium" if agent_kind == "hybrid" and args.model.startswith("gpt-")
@@ -5031,6 +5047,9 @@ async def run_gga_benchmark(args) -> int:
             "max_tokens": getattr(args, "lumine2_max_tokens", 512),
             "timeout_s": getattr(args, "lumine2_timeout_s", 60.0),
             "session_reset": "episode start and episode transition",
+            "system_prompt": "official English game and mode templates, stable within episode",
+            "reasoning_history": "server-managed",
+            "image_max_resolution": [1280, 720],
             "action_cadence": "six 33 ms slices per 200 ms observation",
         } if agent_kind == "lumine2" else None),
         "tactical_vlm": tactical_config_record,

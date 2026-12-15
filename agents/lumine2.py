@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import cv2
 import json
+import numpy as np
 import re
 import time
 import uuid
@@ -42,6 +44,7 @@ _KEYS = {
 }
 _KEY_NAMES = {key.casefold(): value for key, value in _KEYS.items()}
 _KEY_NAMES.update({value.casefold(): value for value in _KEYS.values()})
+_KEY_NAMES["ctrlright"] = "ControlRight"
 _ARROW_WASD_ALIASES = {
     "w": "ArrowUp", "a": "ArrowLeft", "s": "ArrowDown", "d": "ArrowRight",
 }
@@ -58,6 +61,36 @@ def _canonical_key(name: str) -> str:
         return _KEY_NAMES[str(name).casefold()]
     except KeyError as exc:
         raise ValueError(f"Unsupported Lumine key: {name!r}") from exc
+
+
+def _strip_qwen_thinking(text: str) -> str:
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+    if "<think>" in text:
+        text = text.rsplit("<think>", 1)[0]
+    return text.replace("</think>", "")
+
+
+def encode_lumine_image(image_bytes: bytes) -> str:
+    """Decode and JPEG encode an image using Lumine client's frame-size policy."""
+    encoded_source = np.frombuffer(image_bytes, dtype=np.uint8)
+    frame = cv2.imdecode(encoded_source, cv2.IMREAD_UNCHANGED)
+    if frame is None:
+        raise ValueError("Cannot decode screenshot image")
+    if frame.dtype != np.uint8:
+        frame = np.asarray(np.clip(frame, 0, 255), dtype=np.uint8)
+    height, width = frame.shape[:2]
+    scale = min(1.0, 1280 / max(width, 1), 720 / max(height, 1))
+    if scale < 1.0:
+        target = (max(32, int(round(width * scale))), max(32, int(round(height * scale))))
+        frame = cv2.resize(frame, target, interpolation=cv2.INTER_LINEAR)
+    if frame.ndim == 2:
+        frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+    elif frame.shape[2] == 4:
+        frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+    ok, jpeg = cv2.imencode(".jpg", frame)
+    if not ok:
+        raise RuntimeError("Failed to JPEG-encode Lumine screenshot")
+    return base64.b64encode(jpeg).decode("ascii")
 
 
 def parse_lumine_output(raw: str) -> tuple[str, list[tuple[tuple[int, int, int], list[str]]]]:
@@ -86,6 +119,7 @@ def parse_lumine_output(raw: str) -> tuple[str, list[tuple[tuple[int, int, int],
                         [_canonical_key(item) for item in keyboard.split()]))
     actions.extend((((dx_parts[index], dy_parts[index], wheel_parts[index]), [])
                     for index in range(slice_count, NUM_CHUNK)))
+    thought = _strip_qwen_thinking(thought).replace("<|im_start|>", "")
     thought = re.sub(r"<\|thought_start\|>|<\|thought_end\|>", "", thought).strip()
     return thought, actions
 
@@ -229,72 +263,47 @@ class Lumine2Policy:
         self.instruction = instruction
         self.last_trace = {}
         self.metrics = {"model_calls": 0, "tokens": None, "inference_events": []}
-        self._empty_action_retry_used = False
-        self._startup_prompt_attempts = 0
+        self._episode_prompt: str | None = None
 
     async def activate(self, context) -> None:
         self.client.check_server_config()
         self.client.reset()
-        self._empty_action_retry_used = False
-        self._startup_prompt_attempts = 0
+        self._episode_prompt = None
 
     async def finish_episode(self) -> None:
         self.client.reset()
-        self._empty_action_retry_used = False
-        self._startup_prompt_attempts = 0
+        self._episode_prompt = None
 
     async def close(self) -> None:
         self.client.close()
 
     async def decide(self, observation):
         public = observation.public_info or {}
-        instruction = self.instruction
-        if self._startup_prompt_attempts < 3:
-            instruction = (
-                "Start the game immediately using the documented start control, then "
-                + self.instruction
+        if self._episode_prompt is None:
+            self._episode_prompt = build_lumine_prompt(
+                title=str(public.get("title") or public.get("game_id") or "Current game"),
+                description=str(public.get("description") or ""),
+                controls=str(public.get("controls") or ""),
+                instruction=self.instruction,
+                reasoning=getattr(self.client, "server_reasoning", False) is True,
+                history_rounds=getattr(self.client, "reasoning_history_rounds", None),
             )
-        self._startup_prompt_attempts += 1
-        prompt = build_lumine_prompt(
-            title=str(public.get("title") or public.get("game_id") or "Current game"),
-            description=str(public.get("description") or ""),
-            controls=str(public.get("controls") or ""),
-            instruction=instruction,
-            reasoning=getattr(self.client, "server_reasoning", False) is True,
-            history_rounds=getattr(self.client, "reasoning_history_rounds", None),
-        )
-        image = base64.b64encode(Path(observation.screenshot_path).read_bytes()).decode("ascii")
+        image = encode_lumine_image(Path(observation.screenshot_path).read_bytes())
         started = __import__("time").perf_counter()
         messages = [
-            {"role": "system", "content": prompt},
+            {"role": "system", "content": self._episode_prompt},
             {"role": "user", "content": [{"type": "image_url",
                 "image_url": "data:image/jpeg;base64," + image}]},
         ]
         observation_index = getattr(observation, "frame_number", None)
         raw = self.client.complete(messages, observation_index=observation_index)
-        model_calls = 1
         thought, actions = parse_lumine_output(raw)
-        if (not self._empty_action_retry_used and
-                all(not keys and mouse == (0, 0, 0) for mouse, keys in actions)):
-            self._empty_action_retry_used = True
-            retry_messages = [dict(message) for message in messages]
-            retry_messages[0]["content"] = (
-                prompt + "\n\n**Recovery instruction**\n"
-                "Your previous action was empty. Re-evaluate the current screenshot and "
-                "choose one valid documented keyboard or mouse control now. Do not return "
-                "six empty key chunks unless waiting is explicitly required by the game."
-            )
-            raw = self.client.complete(retry_messages, observation_index=observation_index)
-            model_calls += 1
-            thought, actions = parse_lumine_output(raw)
-        if any(keys or mouse != (0, 0, 0) for mouse, keys in actions):
-            self._startup_prompt_attempts = 3
         pointer = (observation.held_state or {}).get("pointer")
         pointer = tuple(pointer) if isinstance(pointer, (list, tuple)) and len(pointer) == 2 else None
         chunk = translate_lumine_actions(actions, pointer=pointer,
                                          width=int(public["width"]), height=int(public["height"]),
                                          controls=str(public.get("controls") or ""))
-        self.metrics["model_calls"] += model_calls
+        self.metrics["model_calls"] += 1
         request_metrics = dict(getattr(self.client, "last_request_metrics", {}) or {})
         http_latency = request_metrics.get("http_request_latency_s")
         total_latency = time.perf_counter() - started
@@ -331,4 +340,4 @@ def make_lumine2_policy(config: dict) -> Lumine2Policy:
 
 
 __all__ = ["Lumine2Client", "Lumine2Policy", "build_lumine_prompt", "make_lumine2_policy",
-           "parse_lumine_output", "translate_lumine_actions"]
+           "encode_lumine_image", "parse_lumine_output", "translate_lumine_actions"]

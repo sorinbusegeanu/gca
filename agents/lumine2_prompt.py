@@ -1,11 +1,11 @@
-"""English Lumine 2 prompt templates copied from the official client format."""
+"""Adapted Lumine 2 English prompt templates; see the bundled client license."""
 
 from __future__ import annotations
 
-import re
-
-
-# This is the shared body of Lumine2/client/prompts/games/*_en.txt.  The
+# Adapted from LumineResearch/Lumine2 client prompt templates and modified to
+# fill the game section from GGA's public metadata. The client is Apache-2.0;
+# its license is retained at third_party/licenses/Lumine2-client-LICENSE.
+# This is the shared body of Lumine2/client/prompts/games/*_en.txt. The
 # official client appends the mode-specific file after the game section.
 OFFICIAL_EN_GAME_PREFIX = r"""You are an experienced PC gamer, highly skilled at using the keyboard and mouse. You know the game mechanics and pacing well, can quickly identify key information in live gameplay images based on the current objective, and can make precise decisions.
 
@@ -66,16 +66,16 @@ INSTANT_EN_SUFFIX = """**Operating mode**
 Instant
 
 **Current objective**
-{instruction}"""
+<instruction>"""
 
 REASONING_EN_SUFFIX = """**Operating mode**
 Adaptive Thinking
 
 **Overall objective**
-{instruction}
+<instruction>
 
 **Reasoning history**
-Up to {history_rounds} previous reasoning rounds follow in chronological order, from oldest to newest. Each round contains the images, actions, and reasoning from that time. Intermediate frames with actions only and no reasoning are omitted, so these rounds may be separated by multiple frames and do not form a continuous history. Their information may be outdated; use it only as a reference.
+Up to <history_rounds> previous reasoning rounds follow in chronological order, from oldest to newest. Each round contains the images, actions, and reasoning from that time. Intermediate frames with actions only and no reasoning are omitted, so these rounds may be separated by multiple frames and do not form a continuous history. Their information may be outdated; use it only as a reference.
 The most recent reasoning round represents the current plan; continue following it by default. It is followed by consecutive execution frames spaced 200 ms apart. Use the latest image to assess progress: if the plan remains applicable and is unfinished, continue executing it; if it is complete or the latest observation shows it no longer applies, replan."""
 
 
@@ -83,28 +83,17 @@ def build_official_prompt(*, title: str, description: str, controls: str,
                           instruction: str, reasoning: bool,
                           history_rounds: int | None = None) -> str:
     """Assemble the same game-body-plus-mode-ending structure as Lumine's client."""
-    visible_controls = controls or description
-    control_hints = []
-    if re.search(r"\barrow\s+keys?\b", visible_controls, re.IGNORECASE):
-        control_hints.append(
-            "Use Lumine key names Up, Down, Left, or Right for the arrow keys; "
-            "W = Up, A = Left, S = Down, and D = Right are accepted movement aliases "
-            "and GCA translates them to the documented arrow controls."
-        )
-    if re.search(r"press\s+any\s+key\s+to\s+(?:begin|start)", visible_controls, re.IGNORECASE):
-        control_hints.append("To begin, press Space in the first key chunk.")
-    if control_hints:
-        visible_controls += "\n\n" + "\n".join(control_hints)
-    game_section = f"**Current Game**\n{title}\n\n**Basic Controls for the Current Game**\n{visible_controls}"
+    game_section = (f"**Current Game**\n{title}\n\n**Basic Controls for the Current Game**\n"
+                    f"{controls or description}")
     if description and description not in (controls or ""):
         game_section += f"\n\n**Game Description**\n{description}"
     if reasoning:
         if history_rounds is None:
             raise ValueError("reasoning prompt requires reasoning_history_rounds")
-        suffix = REASONING_EN_SUFFIX.format(
-            instruction=instruction, history_rounds=int(history_rounds))
+        suffix = REASONING_EN_SUFFIX.replace("<instruction>", instruction).replace(
+            "<history_rounds>", str(int(history_rounds)))
     else:
-        suffix = INSTANT_EN_SUFFIX.format(instruction=instruction)
+        suffix = INSTANT_EN_SUFFIX.replace("<instruction>", instruction)
     return f"{OFFICIAL_EN_GAME_PREFIX}\n\n{game_section}\n\n{suffix}"
 
 

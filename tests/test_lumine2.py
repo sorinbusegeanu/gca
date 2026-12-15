@@ -16,6 +16,7 @@ from agents.lumine2 import (
 from agents.gga_adapter import canonical_actions_to_gga
 from agents.gga_adapter import GGAAgentAdapter
 from gca.benchmark import parser as benchmark_parser
+from gca.gga_benchmark import _resolve_version_execution_profile, _version_execution_profile
 from tools.gga_runtime import discover_official_gga_runtime
 
 
@@ -57,6 +58,52 @@ def test_lumine_parser_keeps_thought_separate():
     assert actions[0][1] == ["a"]
 
 
+def test_lumine_parser_matches_official_client_reference():
+    import importlib.util
+    import os
+
+    reference_path = __import__("pathlib").Path(os.environ.get(
+        "LUMINE2_CLIENT_ROOT", "/home/zodrak/Lumine2/client"
+    )) / "lumine2_client/model/action_protocol.py"
+    if not reference_path.is_file():
+        pytest.skip("Set LUMINE2_CLIENT_ROOT to the official Lumine 2 client checkout")
+    spec = importlib.util.spec_from_file_location("lumine2_reference_action_protocol", reference_path)
+    reference = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reference)
+
+    accepted = [
+        "<|action_start|>6 -3 0<|action_sep|>W Shift<|action_sep|>W Shift"
+        "<|action_sep|>W<|action_sep|><|action_sep|><|action_sep|>Right<|action_end|>",
+        "<think>discard this</think><|im_start|><|thought_start|>replan<|thought_end|>"
+        "<|action_start|>0 0 0<|action_sep|>RCtrl Left<|action_end|>",
+        "<|action_start|>0 0 0<|action_sep|><|action_end|>",
+    ]
+    rejected = [
+        "<|action_start|>0 0 0<|action_sep|>W<|action_sep|>A<|action_end|>tail",
+        "<|action_start|>10001 0 0<|action_sep|>W<|action_end|>",
+        "<|action_start|>0 0 121<|action_sep|>W<|action_end|>",
+        "<|action_start|>0 0 0<|action_sep|>notakey<|action_end|>",
+        "<|action_start|>0 0 0<|action_sep|>W<|action_sep|>A<|action_sep|>D"
+        "<|action_sep|>S<|action_sep|>Q<|action_sep|>E<|action_sep|>X<|action_end|>",
+    ]
+    for raw in accepted:
+        expected_thought, expected_actions = reference.parse_output(raw)
+        thought, actions = parse_lumine_output(raw)
+        normalized = [(mouse, [_canonical_reference_key(key) for key in keys])
+                      for mouse, keys in expected_actions]
+        assert (thought, actions) == (expected_thought, normalized)
+    for raw in rejected:
+        with pytest.raises(ValueError):
+            reference.parse_output(raw)
+        with pytest.raises(ValueError):
+            parse_lumine_output(raw)
+
+
+def _canonical_reference_key(name):
+    from agents.lumine2 import _canonical_key
+    return _canonical_key(name)
+
+
 def test_lumine_prompt_contains_only_public_game_information():
     prompt = build_lumine_prompt(
         title="Blarglike",
@@ -75,16 +122,16 @@ def test_lumine_prompt_contains_only_public_game_information():
     assert "evaluator" not in prompt.lower()
 
 
-def test_lumine_prompt_expands_ambiguous_arrow_and_start_controls():
+def test_lumine_prompt_preserves_public_controls_without_adapter_hints():
     prompt = build_lumine_prompt(
         title="Blarglike", description="Desc",
         controls="Press any key to begin; use the arrow keys for one grid step per press.",
         instruction="Play to maximize the score.", reasoning=True, history_rounds=15,
     )
 
-    assert "press Space" in prompt
-    assert "Up, Down, Left, or Right" in prompt
-    assert "W = Up, A = Left, S = Down, and D = Right" in prompt
+    assert "Press any key to begin; use the arrow keys for one grid step per press." in prompt
+    assert "press Space" not in prompt
+    assert "W = Up, A = Left" not in prompt
 
 
 def test_lumine_prompt_makes_startup_a_first_class_objective():
@@ -96,7 +143,7 @@ def test_lumine_prompt_makes_startup_a_first_class_objective():
     )
 
     assert "Start the game immediately" in prompt
-    assert "press Space in the first key chunk" in prompt
+    assert "press Space in the first key chunk" not in prompt
 
 
 def test_lumine_prompt_uses_official_mode_templates():
@@ -116,6 +163,24 @@ def test_lumine_prompt_uses_official_mode_templates():
     assert "**Basic Controls for the Current Game**\nKeys" in reasoning
     assert "**Operating mode**\nAdaptive Thinking" not in instant
     assert "**Operating mode**\nInstant" not in reasoning
+
+
+def test_lumine_prompt_templates_match_official_client_files():
+    from agents.lumine2_prompt import (
+        INSTANT_EN_SUFFIX, OFFICIAL_EN_GAME_PREFIX, REASONING_EN_SUFFIX,
+    )
+    import os
+
+    root = __import__("pathlib").Path(os.environ.get(
+        "LUMINE2_CLIENT_ROOT", "/home/zodrak/Lumine2/client"
+    )) / "prompts"
+    game_path = root / "games/genshin_impact_en.txt"
+    if not game_path.is_file():
+        pytest.skip("Set LUMINE2_CLIENT_ROOT to the official Lumine 2 client checkout")
+    official_game = game_path.read_text(encoding="utf-8-sig").rstrip()
+    assert official_game[:official_game.index("**Current Game**")].rstrip() == OFFICIAL_EN_GAME_PREFIX
+    assert (root / "modes/instant.en.txt").read_text(encoding="utf-8-sig").strip() == INSTANT_EN_SUFFIX
+    assert (root / "modes/reasoning.en.txt").read_text(encoding="utf-8-sig").strip() == REASONING_EN_SUFFIX
 
 
 def test_lumine_chunk_becomes_six_timed_gga_steps_without_forced_release():
@@ -273,7 +338,7 @@ def test_lumine_policy_records_http_latency_separately(tmp_path):
     assert policy.last_trace["lumine_http_latency_s"] == 0.321
 
 
-def test_lumine_retries_one_empty_action_with_recovery_instruction(tmp_path):
+def test_lumine_empty_action_does_not_retry_or_change_system_prompt(tmp_path):
     image = tmp_path / "frame.jpg"
     Image.new("RGB", (32, 24), "black").save(image)
 
@@ -286,9 +351,7 @@ def test_lumine_retries_one_empty_action_with_recovery_instruction(tmp_path):
 
         def complete(self, messages, **kwargs):
             self.calls.append(messages)
-            if len(self.calls) == 1:
-                return "<|action_start|>0 0 0<|action_sep|><|action_end|>"
-            return "<|action_start|>0 0 0<|action_sep|>Right<|action_end|>"
+            return "<|action_start|>0 0 0<|action_sep|><|action_end|>"
 
     client = Client()
     from agents.lumine2 import Lumine2Policy
@@ -302,9 +365,93 @@ def test_lumine_retries_one_empty_action_with_recovery_instruction(tmp_path):
 
     proposal = __import__("asyncio").run(policy.decide(observation))
 
-    assert len(client.calls) == 2
-    assert "previous action was empty" in client.calls[1][0]["content"]
-    assert proposal.decision.plan.actions[0]["steps"][0]["keys"] == ["ArrowRight"]
+    assert len(client.calls) == 1
+    assert proposal.decision.plan.actions[0]["steps"][0]["keys"] == []
+
+
+def test_lumine_system_prompt_is_cached_for_episode_and_rebuilt_after_reset(tmp_path):
+    image = tmp_path / "frame.jpg"
+    Image.new("RGB", (32, 24), "black").save(image)
+
+    class Client:
+        mode = "instant"
+        server_reasoning = False
+        reasoning_history_rounds = None
+
+        def __init__(self):
+            self.calls = []
+            self.resets = 0
+
+        def reset(self):
+            self.resets += 1
+
+        def complete(self, messages, **kwargs):
+            self.calls.append(messages)
+            return "<|action_start|>0 0 0<|action_sep|>W<|action_end|>"
+
+    client = Client()
+    from agents.lumine2 import Lumine2Policy
+    policy = Lumine2Policy(client=client)
+    public = {"title": "Test", "description": "Move.", "controls": "W.",
+              "width": 32, "height": 24}
+
+    async def decide(title):
+        return await policy.decide(SimpleNamespace(
+            screenshot_path=image,
+            public_info={**public, "title": title},
+            observation_id=f"ep:{len(client.calls)}", frame_number=len(client.calls), held_state={},
+        ))
+
+    import asyncio
+    asyncio.run(decide("First"))
+    asyncio.run(decide("Changed metadata"))
+    first_prompt = client.calls[0][0]["content"]
+    assert client.calls[1][0]["content"] == first_prompt
+
+    asyncio.run(policy.finish_episode())
+    asyncio.run(decide("Second episode"))
+    assert client.resets == 1
+    assert client.calls[2][0]["content"] != first_prompt
+    assert "Second episode" in client.calls[2][0]["content"]
+
+
+def test_lumine_image_uses_official_resolution_handling(tmp_path):
+    import base64
+    import cv2
+    import numpy as np
+    import os
+    import sys
+    from agents.lumine2 import encode_lumine_image
+    from io import BytesIO
+
+    image = Image.new("RGBA", (2560, 1440), (255, 0, 0, 17))
+    source = BytesIO()
+    image.save(source, format="PNG")
+    source_bytes = source.getvalue()
+    encoded = encode_lumine_image(source_bytes)
+    decoded = cv2.imdecode(np.frombuffer(base64.b64decode(encoded), np.uint8), cv2.IMREAD_COLOR)
+    assert decoded.shape == (720, 1280, 3)
+
+    client_root = __import__("pathlib").Path(os.environ.get(
+        "LUMINE2_CLIENT_ROOT", "/home/zodrak/Lumine2/client"
+    ))
+    inference_path = client_root / "lumine2_client/model/inference.py"
+    if inference_path.is_file():
+        sys.path.insert(0, str(client_root))
+        try:
+            from lumine2_client.model.inference import process_frame, set_target_frame_size
+            source_frame = cv2.imdecode(np.frombuffer(source_bytes, np.uint8), cv2.IMREAD_UNCHANGED)
+            set_target_frame_size("1280x720")
+            assert encoded == process_frame(source_frame)
+        finally:
+            sys.path.remove(str(client_root))
+
+    smaller = Image.new("RGB", (320, 200), "white")
+    path = tmp_path / "small.jpg"
+    smaller.save(path)
+    encoded_small = encode_lumine_image(path.read_bytes())
+    decoded_small = cv2.imdecode(np.frombuffer(base64.b64decode(encoded_small), np.uint8), cv2.IMREAD_COLOR)
+    assert decoded_small.shape == (200, 320, 3)
 
 
 def test_lumine2_is_an_opt_in_official_benchmark_agent():
@@ -316,6 +463,19 @@ def test_lumine2_is_an_opt_in_official_benchmark_agent():
     assert args.agent == "lumine2"
     assert args.runtime == "official"
     assert args.lumine2_model == "Lumine2"
+
+
+def test_lumine2_protocol_correction_has_registered_isolated_profile():
+    profile = _version_execution_profile("V10.2.62-lumine2")
+    assert profile["agent"] == "lumine2"
+    assert "episode-stable official prompts" in profile["profile_description"]
+    assert profile["artifact_profile"] == "lean"
+    assert not any(profile["capabilities"].values())
+    args = SimpleNamespace(benchmark_version="V10.2.62-lumine2", agent="lumine2",
+                           hybrid_config=None)
+    assert _resolve_version_execution_profile(
+        args, selected_ids=("blarglike",), duration_s=60, run_count=1, base_seed=67
+    ) is None
 
 
 def test_new_lumine_response_replaces_the_previous_timed_program():

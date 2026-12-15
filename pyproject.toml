@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Generalist gaming agent baseline built on Game2Player"
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "third_party/licenses/*"]
 requires-python = ">=3.13"
 dependencies = [
     "brotli==1.2.1",
