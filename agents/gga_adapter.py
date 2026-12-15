@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from concurrent.futures import Future, TimeoutError as FutureTimeout
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -100,7 +100,7 @@ def _hybrid_decision_trace(harness: Any, observation: HarnessObservation | None 
     if observation is not None:
         result.update(decision_source_observation_id=observation.observation_id,
             source_frame_id=observation.frame_number, source_screenshot_ref=screenshot_ref,
-            screenshot_available=bool(observation.screenshot_path))
+            screenshot_available=bool(observation.screenshot_path or observation.image_bytes))
     return result
 
 
@@ -115,6 +115,31 @@ def _write_frame(root: Path, episode_id: str, frame_number: int, data: bytes) ->
     return target
 
 
+def _persist_screenshot(target: Path, data: bytes, queued_at: float) -> dict[str, Any]:
+    """Persist one exact source frame off the inference path and report its timing."""
+    started = time.perf_counter()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    already_present = target.is_file()
+    if not already_present:
+        temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            temporary.write_bytes(data)
+            os.replace(temporary, target)
+        finally:
+            with contextlib.suppress(OSError):
+                temporary.unlink()
+    completed = time.perf_counter()
+    import hashlib
+    return {
+        "queue_delay_s": max(0.0, started - queued_at),
+        "write_latency_s": max(0.0, completed - started),
+        "persistence_latency_s": max(0.0, completed - queued_at),
+        "bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "already_present": already_present,
+    }
+
+
 def observation_to_harness(
     observation: Any,
     *,
@@ -123,11 +148,21 @@ def observation_to_harness(
     screenshot_root: Path,
     scene_id: str = "episode:0",
     last_execution: Mapping[str, Any] | None = None,
+    standalone_lumine: bool = False,
 ) -> HarnessObservation:
     """Convert an actual GGA API 1.3 Observation without evaluator-side fields."""
+    conversion_started = time.perf_counter()
     info = dict(getattr(observation, "info", {}) or {})
     image = bytes(getattr(observation, "image"))
-    width, height = _frame_image(image)
+    if standalone_lumine:
+        from io import BytesIO
+        from PIL import Image
+        with Image.open(BytesIO(image)) as frame:
+            width, height = frame.size
+            if frame.format != "JPEG":
+                raise ValueError(f"GGA observation image must be JPEG, got {frame.format!r}")
+    else:
+        width, height = _frame_image(image)
     info_width, info_height = info.get("width"), info.get("height")
     if (isinstance(info_width, int) and isinstance(info_height, int)
             and (info_width, info_height) != (width, height)):
@@ -141,18 +176,20 @@ def observation_to_harness(
     if not isinstance(frame_number, int):
         frame_number = round(elapsed_s * float(info.get("fps") or 20))
     received_at = time.monotonic()
-    frame_path = _write_frame(screenshot_root, episode_id, frame_number, image)
-    visual_frame = preprocess_frame(CapturedFrame(
-        frame_id=frame_number,
-        episode_id=episode_id,
-        captured_at_monotonic_s=received_at,
-        received_at_monotonic_s=received_at,
-        compressed_rgb=image,
-        source_format="jpeg",
-        source="official_gga_observation",
-    ), timestamp_uncertain=True)
+    frame_path = None if standalone_lumine else _write_frame(
+        screenshot_root, episode_id, frame_number, image)
+    visual_frame = None if standalone_lumine else preprocess_frame(CapturedFrame(
+            frame_id=frame_number,
+            episode_id=episode_id,
+            captured_at_monotonic_s=received_at,
+            received_at_monotonic_s=received_at,
+            compressed_rgb=image,
+            source_format="jpeg",
+            source="official_gga_observation",
+        ), timestamp_uncertain=True)
 
-    raw_frames = (list(getattr(observation, "history", ()) or ()) +
+    raw_frames = (() if standalone_lumine else
+                  list(getattr(observation, "history", ()) or ()) +
                   list(getattr(observation, "frames", ()) or ()))
     distinct: dict[int, tuple[float, bytes]] = {}
     for frame_t, frame_bytes in raw_frames:
@@ -163,17 +200,18 @@ def observation_to_harness(
     # authoritative if a rounded history timestamp collides with its frame.
     distinct[frame_number] = (elapsed_s, image)
     frames: list[ObservationFrame] = []
-    for number, (frame_t, frame_bytes) in sorted(distinct.items())[-8:]:
-        path = frame_path if number == frame_number else _write_frame(
-            screenshot_root, episode_id, number, frame_bytes)
-        frames.append(ObservationFrame(
-            t=frame_t,
-            screenshot_path=path,
-            captured_at_monotonic_s=received_at,
-            frame_number=number,
-            capture_completed_monotonic_s=received_at,
-            capture_timestamp_uncertain=True,
-        ))
+    if not standalone_lumine:
+        for number, (frame_t, frame_bytes) in sorted(distinct.items())[-8:]:
+            path = frame_path if number == frame_number else _write_frame(
+                screenshot_root, episode_id, number, frame_bytes)
+            frames.append(ObservationFrame(
+                t=frame_t,
+                screenshot_path=path,
+                captured_at_monotonic_s=received_at,
+                frame_number=number,
+                capture_completed_monotonic_s=received_at,
+                capture_timestamp_uncertain=True,
+            ))
 
     public_info = {key: info[key] for key in _PUBLIC_INFO_FIELDS if key in info}
     public_info["width"], public_info["height"] = width, height
@@ -183,6 +221,14 @@ def observation_to_harness(
     outcome = _action_outcome(raw_last_action, last_execution, received_at,
         program_left_s=program_left_s, fps=float(info.get("fps") or 20),
         frame=frame_number, program=getattr(observation, "program", ()), held_state=held_state)
+    capture_elapsed = getattr(observation, "image_captured_elapsed_s", None)
+    if not isinstance(capture_elapsed, (int, float)):
+        capture_times = [float(frame_t) for frame_t, _ in
+                         (getattr(observation, "frames", ()) or ())]
+        capture_elapsed = max(capture_times) if capture_times else None
+    source_frame_age_s = (max(0.0, elapsed_s - float(capture_elapsed))
+                          if capture_elapsed is not None else None)
+    browser_capture_latency_s = getattr(observation, "browser_capture_latency_s", None)
     return HarnessObservation(
         step_index=frame_number,
         t=elapsed_s,
@@ -206,6 +252,15 @@ def observation_to_harness(
         scene_id=scene_id,
         screenshot_archive_path=frame_path,
         visual_frame=visual_frame,
+        image_bytes=image if standalone_lumine else None,
+        runtime_timings={
+            "adapter_observation_materialization_s": time.perf_counter() - conversion_started,
+            **({"browser_capture_latency_s": float(browser_capture_latency_s)}
+               if isinstance(browser_capture_latency_s, (int, float))
+               and browser_capture_latency_s >= 0 else {}),
+            **({"browser_frame_age_s": source_frame_age_s}
+               if source_frame_age_s is not None else {}),
+        },
     )
 
 
@@ -835,6 +890,8 @@ class GGAAgentAdapter:
         self._artifact_profile = os.environ.get("GCA_GGA_ARTIFACT_PROFILE", "lean")
         self._selected_screenshot_elapsed = float("-inf")
         self._last_metrics_snapshot_elapsed = float("-inf")
+        self._screenshot_persist_executor: ThreadPoolExecutor | None = None
+        self._screenshot_persist_jobs: dict[str, dict[str, Any]] = {}
 
     def _skip(self, reason: str | None = None) -> Any:
         meta = {"source": "gca", "reason": reason} if reason else {}
@@ -973,9 +1030,27 @@ class GGAAgentAdapter:
             self._selected_screenshot_elapsed = elapsed_s
         target = self._trace_root / "episodes" / f"{self._run_id}_{self.current_game_id}" / "screenshots" / (
             f"frame-{observation.frame_number:09d}.jpg")
+        if self._is_lumine2_controller() and observation.image_bytes is not None:
+            relative = str(target.relative_to(self._trace_root))
+            if target.is_file() or relative in self._screenshot_persist_jobs:
+                return relative
+            if self._screenshot_persist_executor is None:
+                self._screenshot_persist_executor = ThreadPoolExecutor(
+                    max_workers=1, thread_name_prefix="gca-lumine-screenshot")
+            queued_at = time.perf_counter()
+            future = self._screenshot_persist_executor.submit(
+                _persist_screenshot, target, observation.image_bytes, queued_at)
+            self._screenshot_persist_jobs[relative] = {
+                "future": future, "queued_at": queued_at,
+                "observation_id": observation.observation_id,
+                "frame_id": observation.frame_number, "elapsed_s": observation.t,
+            }
+            return relative
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
-            target.write_bytes(Path(observation.screenshot_path).read_bytes())
+            data = (observation.image_bytes if observation.image_bytes is not None else
+                    Path(observation.screenshot_path).read_bytes())
+            target.write_bytes(data)
             return str(target.relative_to(self._trace_root))
         except OSError:
             LOGGER.exception("Unable to retain selected screenshot for game %s", self.current_game_id)
@@ -1023,6 +1098,7 @@ class GGAAgentAdapter:
             "screenshot": screenshot_ref,
             "capture_timestamp_uncertain": observation.capture_timestamp_uncertain,
             "capture_timestamp_source": "official_gga_frame_delivery",
+            **dict(observation.runtime_timings or {}),
         }
         if (screenshot_ref and paired_execution and observation.action_outcome and
                 observation.action_outcome.input_events):
@@ -1072,7 +1148,9 @@ class GGAAgentAdapter:
                   file=sys.stderr, flush=True)
 
     def _close_trace(self, *, timeout_s: float = 10.0) -> None:
-        writer, self._trace = self._trace, None
+        writer = self._trace
+        self._flush_screenshot_persistence(writer, timeout_s=timeout_s)
+        self._trace = None
         if writer is None:
             return
         held = getattr(self._previous_observation, "held", {}) or {}
@@ -1094,6 +1172,45 @@ class GGAAgentAdapter:
         trace_metrics = writer.close(timeout_s=timeout_s)
         self._persist_trace_metrics(writer, trace_metrics, persistence_status="complete")
         self._executor_shutdown_verified = False
+
+    def _flush_screenshot_persistence(self, writer: Any | None, *, timeout_s: float) -> None:
+        if not self._screenshot_persist_jobs:
+            return
+        deadline = time.monotonic() + max(0.0, timeout_s)
+        latencies: list[float] = []
+        completed_count = failed_count = 0
+        for relative, job in list(self._screenshot_persist_jobs.items()):
+            try:
+                metrics = job["future"].result(timeout=max(0.0, deadline - time.monotonic()))
+                completed_count += 1
+                latencies.append(float(metrics["persistence_latency_s"]))
+                if writer is not None:
+                    writer.emit("evidence.screenshot_persisted", {
+                        "observation_id": job["observation_id"],
+                        "frame_id": job["frame_id"], "path": relative,
+                        "elapsed_s": job["elapsed_s"], **metrics,
+                    }, elapsed_s=job["elapsed_s"],
+                        correlations={"observation_id": job["observation_id"]}, critical=True)
+            except Exception as exc:
+                failed_count += 1
+                if writer is not None:
+                    writer.emit("evidence.screenshot_persistence_failed", {
+                        "observation_id": job["observation_id"],
+                        "frame_id": job["frame_id"], "path": relative,
+                        "error": f"{type(exc).__name__}: {exc}"[:300],
+                    }, elapsed_s=job["elapsed_s"],
+                        correlations={"observation_id": job["observation_id"]}, critical=True)
+        if writer is not None:
+            ordered = sorted(latencies)
+            writer.emit("runtime.screenshot_persistence_summary", {
+                "scheduled": len(self._screenshot_persist_jobs),
+                "completed": completed_count, "failed": failed_count,
+                "mean_persistence_latency_s": (sum(latencies) / len(latencies)
+                    if latencies else None),
+                "p95_persistence_latency_s": (ordered[min(len(ordered) - 1,
+                    math.ceil(0.95 * len(ordered)) - 1)] if ordered else None),
+            }, critical=True)
+        self._screenshot_persist_jobs.clear()
 
     def _confirm_previous(self, obs: Any) -> None:
         execution = self._previous_execution
@@ -1580,7 +1697,8 @@ class GGAAgentAdapter:
         observation = observation_to_harness(obs, runtime=self.runtime,
             episode_id=str(self.episode_id), screenshot_root=screenshot_root,
             scene_id=f"{self.episode_id}:{self._scene_generation}",
-            last_execution=last_execution)
+            last_execution=last_execution,
+            standalone_lumine=self._is_lumine2_controller())
         self._scene_generation += bool((dict(getattr(obs, "last_action", {}) or {}).get("dropped") or ()))
         paired_post = bool(last_execution and last_execution.get("pre_action_screenshot_ref") and
             observation.action_outcome and observation.action_outcome.input_events)
@@ -1668,7 +1786,7 @@ class GGAAgentAdapter:
                 "candidate_id": execution.get("candidate_id"),
                 "source_frame_id": observation.frame_number,
                 "screenshot_ref": getattr(self, "_current_screenshot_ref", None),
-                "screenshot_available": bool(observation.screenshot_path),
+                "screenshot_available": bool(observation.screenshot_path or observation.image_bytes),
                 "note": str(getattr(decision, "note", "") or "")[:300],
                 "hybrid": _hybrid_decision_trace(self.harness, observation,
                     getattr(self, "_current_screenshot_ref", None)),
@@ -1710,6 +1828,9 @@ class GGAAgentAdapter:
                     }, critical=True)
         self._executor_shutdown_verified = self.episode_id is not None
         self._close_trace()
+        if self._screenshot_persist_executor is not None:
+            self._screenshot_persist_executor.shutdown(wait=True, cancel_futures=False)
+            self._screenshot_persist_executor = None
         self.loop.close()
         self._screenshot_temp.cleanup()
 

@@ -132,6 +132,9 @@ class HarnessObservation:
     # Shared immutable dual-resolution pixels produced by the capture worker.
     visual_frame: Any | None = None
     visual_results: dict[str, Any] = field(default_factory=dict)
+    # Official GGA JPEG, retained in memory for adapters that consume it directly.
+    image_bytes: bytes | None = None
+    runtime_timings: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(slots=True)

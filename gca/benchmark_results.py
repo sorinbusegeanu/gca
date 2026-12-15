@@ -25,6 +25,12 @@ def aggregate_gga_metrics(runs: list[dict[str, Any]]) -> dict[str, Any]:
     rows = [row for run in runs for row in run.get("games", [])]
     names = {
         "screenshot_capture_s": "screenshot_capture_latency_s",
+        "browser_capture_s": "browser_capture_latency_s",
+        "observation_delivery_s": "official_observation_delivery_latency_s",
+        "adapter_observation_materialization_s": "adapter_observation_materialization_latency_s",
+        "browser_frame_age_s": "browser_frame_age_s",
+        "image_preparation_s": "lumine_image_preparation_latency_s",
+        "screenshot_persistence_s": "screenshot_persistence_latency_s",
         "decision_s": "decision_latency_s",
         "observation_to_action_s": "observation_to_action_latency_s",
         "action_dispatch_s": "action_dispatch_latency_s",

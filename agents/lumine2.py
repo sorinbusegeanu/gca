@@ -11,6 +11,7 @@ import time
 import asyncio
 import threading
 import uuid
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -69,16 +70,32 @@ def _strip_qwen_thinking(text: str) -> str:
     return text.replace("</think>", "")
 
 
-def encode_lumine_image(image_bytes: bytes) -> str:
-    """Decode and JPEG encode an image using Lumine client's frame-size policy."""
-    encoded_source = np.frombuffer(image_bytes, dtype=np.uint8)
-    frame = cv2.imdecode(encoded_source, cv2.IMREAD_UNCHANGED)
+def prepare_lumine_image(image_bytes: bytes, *, source_size: tuple[int, int] | None = None,
+                         max_width: int = 1280, max_height: int = 720
+                         ) -> tuple[str, tuple[int, int], bool, float]:
+    """Base64 a JPEG unchanged when it fits; decode and resize only when needed."""
+    started = time.perf_counter()
+    if source_size is None:
+        from PIL import Image
+        with Image.open(BytesIO(image_bytes)) as source:
+            source_size = source.size
+            is_jpeg = source.format == "JPEG"
+    else:
+        is_jpeg = image_bytes.startswith(b"\xff\xd8")
+    width, height = source_size
+    if width <= 0 or height <= 0:
+        raise ValueError("Screenshot dimensions must be positive")
+    if is_jpeg and width <= max_width and height <= max_height:
+        return (base64.b64encode(image_bytes).decode("ascii"), source_size, True,
+                time.perf_counter() - started)
+
+    frame = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
     if frame is None:
         raise ValueError("Cannot decode screenshot image")
     if frame.dtype != np.uint8:
         frame = np.asarray(np.clip(frame, 0, 255), dtype=np.uint8)
     height, width = frame.shape[:2]
-    scale = min(1.0, 1280 / max(width, 1), 720 / max(height, 1))
+    scale = min(1.0, max_width / max(width, 1), max_height / max(height, 1))
     if scale < 1.0:
         target = (max(32, int(round(width * scale))), max(32, int(round(height * scale))))
         frame = cv2.resize(frame, target, interpolation=cv2.INTER_LINEAR)
@@ -89,7 +106,14 @@ def encode_lumine_image(image_bytes: bytes) -> str:
     ok, jpeg = cv2.imencode(".jpg", frame)
     if not ok:
         raise RuntimeError("Failed to JPEG-encode Lumine screenshot")
-    return base64.b64encode(jpeg).decode("ascii")
+    output_size = (int(frame.shape[1]), int(frame.shape[0]))
+    return (base64.b64encode(jpeg).decode("ascii"), output_size, False,
+            time.perf_counter() - started)
+
+
+def encode_lumine_image(image_bytes: bytes) -> str:
+    """Compatibility wrapper for callers that only need Lumine's base64 image."""
+    return prepare_lumine_image(image_bytes)[0]
 
 
 def parse_lumine_output(raw: str) -> tuple[str, list[tuple[tuple[int, int, int], list[str]]]]:
@@ -313,15 +337,19 @@ class Lumine2Policy:
         self.metrics["inference_attempts"] += 1
         self.metrics["inference_events"].append(attempt)
         try:
-            image_bytes = Path(observation.screenshot_path).read_bytes()
-            frame = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
-            if frame is None:
-                raise ValueError("Cannot decode screenshot image")
-            source_height, source_width = frame.shape[:2]
-            image_scale = min(1.0, 1280 / max(source_width, 1), 720 / max(source_height, 1))
-            screenshot_size = (max(32, round(source_width * image_scale)),
-                               max(32, round(source_height * image_scale)))
-            image = encode_lumine_image(image_bytes)
+            image_bytes = getattr(observation, "image_bytes", None)
+            if image_bytes is None:
+                image_bytes = Path(observation.screenshot_path).read_bytes()
+            public = observation.public_info or {}
+            source_size = (int(public["width"]), int(public["height"])) \
+                if public.get("width") and public.get("height") else None
+            image, screenshot_size, original_reused, preparation_latency = prepare_lumine_image(
+                image_bytes, source_size=source_size)
+            attempt.update({"image_preparation_latency_s": preparation_latency,
+                            "image_original_jpeg_reused": original_reused,
+                            "image_width": screenshot_size[0], "image_height": screenshot_size[1],
+                            "image_source": "observation.image" if getattr(
+                                observation, "image_bytes", None) is not None else "screenshot_path"})
             attempt["stage"] = "http_inference"
             messages = [
             {"role": "system", "content": self._episode_prompt},
@@ -351,12 +379,16 @@ class Lumine2Policy:
             self.last_trace = {"lumine_thought": thought, "lumine_mode": self.client.mode,
                 "lumine_raw_output": raw[:4000], "lumine_action": chunk,
                 "lumine_http_latency_s": http_latency, "lumine_total_latency_s": total_latency,
-                "lumine_valid_empty_action": attempt["valid_empty_action"]}
+                "lumine_valid_empty_action": attempt["valid_empty_action"],
+                "lumine_image_preparation_latency_s": preparation_latency,
+                "lumine_image_original_jpeg_reused": original_reused}
             decision = SimpleNamespace(plan=SimpleNamespace(actions=[chunk]), note=thought,
                 inference_latency_s=total_latency, provider_metadata={
                     "lumine_mode": self.client.mode, "lumine_http_latency_s": http_latency,
                     "lumine_total_latency_s": total_latency, "lumine_raw_output": raw[:4000],
-                    "lumine_valid_empty_action": attempt["valid_empty_action"]})
+                    "lumine_valid_empty_action": attempt["valid_empty_action"],
+                    "lumine_image_preparation_latency_s": preparation_latency,
+                    "lumine_image_original_jpeg_reused": original_reused})
             return SimpleNamespace(decision=decision, controller_id=self.controller_id)
         except Exception as exc:
             state = ("timeout" if isinstance(exc, requests.Timeout) else

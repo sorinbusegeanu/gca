@@ -183,6 +183,144 @@ def _runtime_overlay(runtime, root: Path) -> Path:
     return overlay
 
 
+def _lumine_image_only_overlay(overlay: Path) -> Path:
+    """Add an opt-in, API-compatible current-image-only observation query."""
+    protocol = overlay / "gga" / "protocol.py"
+    protocol_text = protocol.read_text(encoding="utf-8")
+    field = "    image_captured_elapsed_s: float | None = None\n"
+    if field not in protocol_text:
+        marker = "    history: list[tuple[float, bytes]] = field(default_factory=list)\n"
+        if protocol_text.count(marker) != 1:
+            raise RuntimeError("pinned GGA Observation fields changed; cannot add image timing")
+        protocol.write_text(protocol_text.replace(marker, marker + field), encoding="utf-8")
+    acquisition_field = "    browser_capture_latency_s: float | None = None\n"
+    protocol_text = protocol.read_text(encoding="utf-8")
+    if acquisition_field not in protocol_text:
+        marker = field
+        if protocol_text.count(marker) != 1:
+            raise RuntimeError("pinned GGA Observation timing fields changed; cannot add capture latency")
+        protocol.write_text(protocol_text.replace(marker, marker + acquisition_field), encoding="utf-8")
+
+    browser = overlay / "gga" / "browser.py"
+    browser_text = browser.read_text(encoding="utf-8")
+    browser_changes = (
+        ("        self._pictures: dict[int, bytes] = {}   # episode frame number -> its picture\n",
+         "        self._pictures: dict[int, bytes] = {}   # episode frame number -> its picture\n"
+         "        self._picture_acquisition_latency_s: dict[int, float] = {}\n"),
+        ("        fresh = await self._shots_after(ended, quiet=False, wait_s=self._picture_wait(frame))\n",
+         "        fresh = await self._shots_after(ended, quiet=False, wait_s=self._picture_wait(frame))\n"
+         "        self._picture_acquisition_latency_s[frame] = time.monotonic() - started\n"),
+        ("            self._ended.pop(old, None)\n",
+         "            self._ended.pop(old, None)\n"
+         "            self._picture_acquisition_latency_s.pop(old, None)\n"),
+    )
+    for old, new in browser_changes:
+        if new not in browser_text:
+            if browser_text.count(old) != 1:
+                raise RuntimeError("pinned GGA CDP capture code changed; cannot measure frame acquisition")
+            browser_text = browser_text.replace(old, new)
+    browser.write_text(browser_text, encoding="utf-8")
+
+    gateway = overlay / "gga" / "gateway.py"
+    gateway_text = gateway.read_text(encoding="utf-8")
+    route_old = "    @app.get(\"/observation\")\n    def observation():\n"
+    route_new = ("    @app.get(\"/observation\")\n"
+                 "    def observation(current_image_only: bool = False):\n")
+    if route_new not in gateway_text:
+        if gateway_text.count(route_old) != 1:
+            raise RuntimeError("pinned GGA observation route changed; cannot add image-only mode")
+        gateway_text = gateway_text.replace(route_old, route_new)
+    response_old = ('        return {"image_b64": b64(obs.image), "elapsed_s": obs.elapsed_s, "info": obs.info,\n'
+                    '                "frames": strip(obs.frames), "history": strip(obs.history), "held": obs.held,\n'
+                    '                "program_left_s": obs.program_left_s, "last_action": obs.last_action,\n'
+                    '                "frame": obs.frame, "program": obs.program}\n')
+    response_new = ('        capture_elapsed = (obs.image_captured_elapsed_s\n'
+                    '                           if obs.image_captured_elapsed_s is not None\n'
+                    '                           else (obs.frames[-1][0] if obs.frames else obs.elapsed_s))\n'
+                    '        return {"image_b64": b64(obs.image), "elapsed_s": obs.elapsed_s, "info": obs.info,\n'
+                    '                "image_captured_elapsed_s": capture_elapsed,\n'
+                    '                "browser_capture_latency_s": obs.browser_capture_latency_s,\n'
+                    '                "frames": [] if current_image_only else strip(obs.frames),\n'
+                    '                "history": [] if current_image_only else strip(obs.history), "held": obs.held,\n'
+                    '                "program_left_s": obs.program_left_s, "last_action": obs.last_action,\n'
+                    '                "frame": obs.frame, "program": obs.program}\n')
+    if response_new not in gateway_text:
+        if gateway_text.count(response_old) != 1:
+            raise RuntimeError("pinned GGA observation serialization changed; cannot omit frame history")
+        gateway_text = gateway_text.replace(response_old, response_new)
+    gateway.write_text(gateway_text, encoding="utf-8")
+
+    client = overlay / "gga" / "client.py"
+    client_text = client.read_text(encoding="utf-8")
+    if "import os\n" not in client_text:
+        client_text = client_text.replace("import json\n", "import json\nimport os\n", 1)
+    client_old = '        raw = self._request("/observation")\n'
+    client_new = ('        image_only = os.environ.get("GCA_GGA_CURRENT_IMAGE_ONLY") == "1"\n'
+                  '        path = "/observation?current_image_only=1" if image_only else "/observation"\n'
+                  '        raw = self._request(path)\n')
+    if client_new not in client_text:
+        if client_text.count(client_old) != 1:
+            raise RuntimeError("pinned GGA client observation call changed; cannot request image-only mode")
+        client_text = client_text.replace(client_old, client_new)
+    client_old = '                           program=raw.get("program") or [], history=strip("history"))\n'
+    client_new = ('                           program=raw.get("program") or [], history=strip("history"),\n'
+                  '                           image_captured_elapsed_s=raw.get("image_captured_elapsed_s"),\n'
+                  '                           browser_capture_latency_s=raw.get("browser_capture_latency_s"))\n')
+    if client_new not in client_text:
+        if client_text.count(client_old) != 1:
+            raise RuntimeError("pinned GGA Observation constructor changed; cannot pass image timing")
+        client_text = client_text.replace(client_old, client_new)
+    client.write_text(client_text, encoding="utf-8")
+
+    game = overlay / "gga" / "game.py"
+    game_text = game.read_text(encoding="utf-8")
+    publish_old = '''        pictures = b.frame_pictures(n, upto=state["frame"])
+        image = pictures[-1][2] if pictures else (b.last_frame() or (0, b""))[1]
+        # the frames since the observation handed out last, before these: the kept ones, spread
+        first, last = seen + 1, state["episode_frame"] - n
+        kept = b.frame_pictures(last - seen, upto=state["frame"] - n) if last >= first else []
+        history = pick_history(kept, first, last)
+        obs = Observation(image, round(state["elapsed"], 2), self._info(state["remaining"]),
+                          [(round(t, 3), jpeg) for _, t, jpeg in pictures], state["held"],
+                          round(state["program_left"], 2), state["last_action"],
+                          state["episode_frame"], state["program"],
+                          [(round(t, 3), jpeg) for _, t, jpeg in history])
+'''
+    publish_new = '''        image_only = os.environ.get("GCA_GGA_CURRENT_IMAGE_ONLY") == "1"
+        pictures = b.frame_pictures(1 if image_only else n, upto=state["frame"])
+        latest = pictures[-1] if pictures else None
+        fallback = b.last_frame()
+        image = latest[2] if latest else (fallback or (0, b""))[1]
+        capture_elapsed = latest[1] if latest else (fallback[0] if fallback else state["elapsed"])
+        capture_latency = b._picture_acquisition_latency_s.get(state["frame"])
+        if image_only:
+            history = []
+            frames = []
+        else:
+            # the frames since the observation handed out last, before these: the kept ones, spread
+            first, last = seen + 1, state["episode_frame"] - n
+            kept = b.frame_pictures(last - seen, upto=state["frame"] - n) if last >= first else []
+            history = pick_history(kept, first, last)
+            frames = [(round(t, 3), jpeg) for _, t, jpeg in pictures]
+        obs = Observation(image, round(state["elapsed"], 2), self._info(state["remaining"]),
+                          frames, state["held"], round(state["program_left"], 2),
+                          state["last_action"], state["episode_frame"], state["program"],
+                          [(round(t, 3), jpeg) for _, t, jpeg in history],
+                          image_captured_elapsed_s=capture_elapsed,
+                          browser_capture_latency_s=capture_latency)
+'''
+    if publish_new not in game_text:
+        if game_text.count(publish_old) != 1:
+            raise RuntimeError("pinned GGA game observation assembly changed; cannot skip frame history")
+        game_text = game_text.replace(publish_old, publish_new)
+    if "import os\n" not in game_text:
+        if "import logging\n" not in game_text:
+            raise RuntimeError("pinned GGA game imports changed; cannot gate image-only assembly")
+        game_text = game_text.replace("import logging\n", "import logging\nimport os\n", 1)
+    game.write_text(game_text, encoding="utf-8")
+    return overlay
+
+
 def run_official_gga_benchmark(
     *, args: Any, config: dict[str, Any], agent_config: Mapping[str, Any],
     output: Path, run_id: str, run_count: int, base_seed: int,
@@ -194,9 +332,12 @@ def run_official_gga_benchmark(
     output.mkdir(parents=True, exist_ok=True)
     official_root = output / "official_runtime"
     official_root.mkdir(parents=True, exist_ok=True)
+    image_only_observations = agent_config.get("agent_kind") == "lumine2"
     overlay = (_runtime_overlay(runtime, official_root)
-               if any(game in ds_games or game == "cavebots" for game in selected_ids)
+               if image_only_observations or any(game in ds_games or game == "cavebots" for game in selected_ids)
                else runtime.root)
+    if image_only_observations:
+        overlay = _lumine_image_only_overlay(overlay)
     workers = max(1, int(getattr(args, "workers", 1)))
     browser_source = runtime.root / "kit" / "browsers"
     browser_root = official_root / "playwright-browsers"
@@ -221,6 +362,11 @@ def run_official_gga_benchmark(
                           "score_label": "local evaluation; not official Kaggle score readers",
                           "game_registry_overlay": ("official_runtime/official-runtime-overlay/"
                                                     if overlay != runtime.root else None),
+                          "observation_payload": ("current_image_only" if image_only_observations
+                                                  else "official_default"),
+                          "local_runtime_extension": (
+                              "API-compatible current-image-only observation query in per-run overlay"
+                              if image_only_observations else None),
                           "worker_count": workers}
     config["runtime_artifact_directory"] = "official_runtime/"
     (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
@@ -258,6 +404,8 @@ def run_official_gga_benchmark(
                 "PYTHONPATH": os.pathsep.join((str(evaluator_bootstrap), str(python_packages), str(overlay),
                     str(adapter_path.parents[1]), env.get("PYTHONPATH", ""))).rstrip(os.pathsep),
             })
+            if image_only_observations:
+                env["GCA_GGA_CURRENT_IMAGE_ONLY"] = "1"
             if ds_reader_config.is_file():
                 env["GCA_GGA_DS01_READER_CONFIG"] = str(ds_reader_config)
             if browser_root.is_dir():
@@ -496,14 +644,20 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
             game_id=game_id, episode_id=episode_id, run_id=run_id,
             duration_s=float(meta.get("elapsed_s") or 0), final_reading=meta,
         )
-        timing = {"screenshot_capture_s": [], "decision_s": [],
+        timing = {"screenshot_capture_s": [], "observation_delivery_s": [],
+                  "browser_capture_s": [],
+                  "adapter_observation_materialization_s": [],
+                  "browser_frame_age_s": [], "image_preparation_s": [],
+                  "screenshot_persistence_s": [], "decision_s": [],
                   "observation_to_action_s": [], "action_dispatch_s": []}
         usage_totals = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         usage_counts = {key: 0 for key in usage_totals}
         for step in steps:
             spans = step.get("timings_s") or {}
             if isinstance(spans.get("observation"), (int, float)):
-                timing["screenshot_capture_s"].append(float(spans["observation"]))
+                delivery = float(spans["observation"])
+                timing["screenshot_capture_s"].append(delivery)  # historical result key
+                timing["observation_delivery_s"].append(delivery)
             if isinstance(spans.get("agent"), (int, float)):
                 timing["decision_s"].append(float(spans["agent"]))
                 timing["observation_to_action_s"].append(
@@ -523,6 +677,27 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
         inference_events = agent_metrics.get("inference_events")
         if not isinstance(inference_events, list):
             inference_events = []
+        for event in inference_events:
+            if isinstance(event, Mapping):
+                value = event.get("image_preparation_latency_s")
+                if isinstance(value, (int, float)) and value >= 0:
+                    timing["image_preparation_s"].append(float(value))
+        for event in trace_events:
+            payload = event.get("payload") or {}
+            if event.get("event_type") == "observation.available":
+                value = payload.get("browser_capture_latency_s")
+                if isinstance(value, (int, float)) and value >= 0:
+                    timing["browser_capture_s"].append(float(value))
+                value = payload.get("browser_frame_age_s")
+                if isinstance(value, (int, float)) and value >= 0:
+                    timing["browser_frame_age_s"].append(float(value))
+                value = payload.get("adapter_observation_materialization_s")
+                if isinstance(value, (int, float)) and value >= 0:
+                    timing["adapter_observation_materialization_s"].append(float(value))
+            elif event.get("event_type") == "evidence.screenshot_persisted":
+                value = payload.get("persistence_latency_s")
+                if isinstance(value, (int, float)) and value >= 0:
+                    timing["screenshot_persistence_s"].append(float(value))
         request_ids = {str((event.get("correlations") or {}).get("request_id"))
                        for event in trace_events
                        if event.get("event_type") in {"model.request.created", "model.request"}

@@ -10,7 +10,7 @@ Run the focused profile with:
 ```bash
 .venv/bin/python -m gca.benchmark \
   --suite gga-practice --agent lumine2 --games blarglike \
-  --benchmark-version V10.2.64-lumine2 --lumine2-model Lumine2-EN \
+  --benchmark-version V10.2.65-lumine2 --lumine2-model Lumine2-EN \
   --seed 67 \
   --duration-s 60 --workers 1 --artifact-profile diagnostic --abti-debug
 ```
@@ -55,3 +55,6 @@ profile identity is
 `V10.2.63-lumine2`; it does not replace the current default benchmark profile. The
 previous `V10.2.61-lumine2` and `V10.2.62-lumine2` labels remain available for
 historical profile identity.
+
+The V10.2.65 screenshot optimization and blocked matched-run attempt are recorded
+in [V10.2.65-lumine2](V10.2.65-lumine2.md).

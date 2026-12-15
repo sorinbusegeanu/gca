@@ -926,6 +926,10 @@ _VERSION_EXECUTION_PROFILES["V10.2.64-lumine2"] = {
     "duration_s_per_game": 60.0,
     "profile_description": "Standalone Lumine 2 hardens server readiness, official input semantics, asynchronous inference accounting, and ABTI evidence",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.65-lumine2"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.64-lumine2"],
+    "profile_description": "Lumine consumes the official current JPEG directly, requests image-only observations, and persists trace screenshots asynchronously",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],
