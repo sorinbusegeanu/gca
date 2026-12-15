@@ -129,6 +129,52 @@ def test_lumine_game_prompt_uses_static_game_file_and_official_mode(game_id, rea
         assert "Up to " not in prompt
 
 
+def test_lumine_prompt_is_composed_from_public_metadata_for_unseen_games(tmp_path, monkeypatch):
+    import agents.lumine2_prompt as prompt_module
+
+    monkeypatch.setattr(prompt_module, "GAME_PROMPT_ROOT", tmp_path)
+    prompt = build_lumine_prompt(
+        game_id="new-game-17", reasoning=False,
+        public_info={
+            "title": "New Public Game", "genre": "Puzzle",
+            "description": "Match symbols and reach the exit.",
+            "controls": "Use A and D to move; press Space to interact.",
+        },
+    )
+
+    assert "**Current game**\nNew Public Game" in prompt
+    assert "**Genre**\nPuzzle" in prompt
+    assert "Use A and D to move; press Space to interact." in prompt
+    assert "Match symbols and reach the exit." in prompt
+    assert "**Current objective**\nMatch symbols and reach the exit." in prompt
+    assert "<instruction>" not in prompt
+
+
+def test_lumine_prompt_falls_back_to_visual_inference_with_partial_metadata():
+    prompt = build_lumine_prompt(
+        game_id="unknown-game", reasoning=True, history_rounds=5,
+        public_info={"controls": "Press Enter to begin."},
+    )
+
+    assert "**Current game**\nunknown-game" in prompt
+    assert "Press Enter to begin." in prompt
+    assert "Infer the game's objective from the visible screen" in prompt
+    assert "<history_rounds>" not in prompt
+
+
+def test_lumine_prompt_uses_shared_base_and_official_modes_without_game_files():
+    from agents.lumine2_prompt import build_lumine_prompt
+
+    prompt = build_lumine_prompt(
+        game_id="new-game", reasoning=False,
+        public_info={"title": "A game", "description": "Reach the goal."},
+    )
+
+    assert "**Current game**\nA game" in prompt
+    assert "**Operating mode**\nInstant" in prompt
+    assert "6 time slices spaced 33 ms apart" in prompt
+
+
 def test_lumine_game_prompts_copy_the_official_cyberpunk_shared_body():
     import hashlib
     from agents.lumine2_prompt import GAME_PROMPT_ROOT

@@ -31,6 +31,27 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
     assert "controller_effectiveness_monitoring" not in ids
 
 
+def test_lumine_dynamic_prompt_health_requires_successful_composition_evidence():
+    config = {"agent": "lumine2", "games": ["unseen_game"]}
+    trace = {"episode": [
+        _event("lumine.prompt_composition", "unseen_game", {
+            "state": "completed", "metadata_fields_present": ["title", "controls"],
+            "objective_source": "visual_fallback", "prompt_sha256": "abc123"}, 1),
+        _event("lumine.prompt_composition", "unseen_game", {
+            "state": "failed", "error_type": "ValueError"}, 2),
+    ]}
+
+    health = build_capability_health(trace, config)
+    row = next(item for item in health["aggregate"]
+               if item["capability_id"] == "lumine_dynamic_prompt_composition")
+
+    assert row["enabled"] is True
+    assert row["activation_opportunities"] == 2
+    assert row["activations"] == 2
+    assert row["successful_outputs"] == 1
+    assert row["runtime_errors"] == 1
+
+
 def test_health_distinguishes_disabled_not_exercised_pass_and_failed_capabilities_per_game():
     config = {
         "games": ["asteroid_capitalist", "cavebots"],
