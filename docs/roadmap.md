@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 2.55
+# GCA Development Roadmap — Revision 2.57
 
 **Revision date:** 2026-12-15
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,8 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 2.57 | 2026-12-15 | Advances the standalone Lumine correction profile to V10.2.64-lumine2. Adds pre-episode server readiness checks, official key and reasoning-context semantics, sequential observation indices, screenshot-to-viewport mouse mapping, validated wheel dispatch, async sequential inference, attempt-level response/timing evidence, Lumine-aware ABTI selectors, and completed sequence accounting. A 60-second Blarglike run scored 0.0; gameplay performance remains unvalidated as an improvement. V10.2.60 remains the default; historical results are unchanged. |
+| 2.56 | 2026-12-15 | Advances the opt-in Lumine profile to V10.2.63-lumine2. Official-runner result aggregation now reads Lumine call and latency counters from persisted agent metrics when generic model events are absent; unreported token usage remains N/A. The retained V10.2.62 run confirms 133 recorded calls where the prior summary said zero. V10.2.60 remains the default; historical results are unchanged. |
 | 2.55 | 2026-12-15 | Advances the opt-in Lumine profile to V10.2.62-lumine2. System prompts are constructed once per episode from the official game/mode structure; prompt-changing startup and empty-action retries are removed; image preprocessing and action parsing follow the official client. Functional tests pass; gameplay performance remains unvalidated. V10.2.60 remains the default and historical benchmark records are unchanged. |
 | 2.54 | 2026-12-14 | Registers the opt-in V10.2.61-lumine2 standalone Lumine 2 GGA profile. It uses the official Lumine request/session protocol, public prompt inputs, validated six-slice 33 ms action translation and episode session resets; gameplay performance remains unvalidated pending the focused Blarglike run. The V10.2.60 default profile and historical results remain unchanged. |
 | 2.53 | 2026-12-09 | Advances the active patch profile to V10.2.60. Native behavior plans now support priority selection and completion-driven sequential execution, including interruption/resumption by higher-priority applicable steps. Plan and behavior conditions can consume fresh spatial relations from tracked entities: distance, offsets, direction, alignment and relative velocity with bounded comparison operators/thresholds. Strategic schema, validation and prompts expose these forms; the CPU candidate selector carries sequence state and bounded plan priority. Regression tests cover progression, failure, interruption/resumption, stale spatial evidence, comparison measures and candidate integration. Gameplay performance is unvalidated. |

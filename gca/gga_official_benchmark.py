@@ -498,7 +498,8 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
         )
         timing = {"screenshot_capture_s": [], "decision_s": [],
                   "observation_to_action_s": [], "action_dispatch_s": []}
-        usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        usage_totals = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        usage_counts = {key: 0 for key in usage_totals}
         for step in steps:
             spans = step.get("timings_s") or {}
             if isinstance(spans.get("observation"), (int, float)):
@@ -511,14 +512,27 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
                 timing["action_dispatch_s"].append(float(spans["action"]))
         trace_path = evidence_dir / "trace.jsonl"
         trace_events = _read_jsonl(trace_path)
+        metrics_path = evidence_dir / "trace_metrics.json"
+        try:
+            trace_metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            trace_metrics = {}
+        agent_metrics = trace_metrics.get("agent_metrics")
+        if not isinstance(agent_metrics, Mapping):
+            agent_metrics = {}
+        inference_events = agent_metrics.get("inference_events")
+        if not isinstance(inference_events, list):
+            inference_events = []
         request_ids = {str((event.get("correlations") or {}).get("request_id"))
                        for event in trace_events
                        if event.get("event_type") in {"model.request.created", "model.request"}
                        and (event.get("correlations") or {}).get("request_id") is not None}
         inference_latencies = []
+        model_response_count = 0
         for event in trace_events:
             if event.get("event_type") != "model.response":
                 continue
+            model_response_count += 1
             payload = event.get("payload") or {}
             model_usage = payload.get("usage")
             if isinstance(model_usage, Mapping):
@@ -527,32 +541,63 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
                     "completion_tokens": ("completion_tokens", "output_tokens"),
                     "total_tokens": ("total_tokens",),
                 }
+                event_usage = {}
                 for field, aliases in token_aliases.items():
                     raw = next((model_usage.get(name) for name in aliases
-                                if model_usage.get(name) is not None), 0)
-                    try:
-                        usage[field] += int(raw or 0)
-                    except (TypeError, ValueError):
-                        pass
-                if not model_usage.get("total_tokens"):
-                    prompt = next((model_usage.get(name) for name in
-                                   ("prompt_tokens", "input_tokens")
-                                   if model_usage.get(name) is not None), 0)
-                    completion = next((model_usage.get(name) for name in
-                                       ("completion_tokens", "output_tokens")
-                                       if model_usage.get(name) is not None), 0)
-                    try:
-                        usage["total_tokens"] += int(prompt or 0) + int(completion or 0)
-                    except (TypeError, ValueError):
-                        pass
+                                if model_usage.get(name) is not None), None)
+                    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                        event_usage[field] = int(raw)
+                if ("total_tokens" not in event_usage and
+                        {"prompt_tokens", "completion_tokens"} <= event_usage.keys()):
+                    event_usage["total_tokens"] = (
+                        event_usage["prompt_tokens"] + event_usage["completion_tokens"])
+                for field, value in event_usage.items():
+                    usage_totals[field] += value
+                    usage_counts[field] += 1
             latency = payload.get("latency_s")
             if isinstance(latency, (int, float)):
                 inference_latencies.append(float(latency))
-        model_calls = len(request_ids)
-        completed_programs = sum(
-            1 for event in trace_events
-            if event.get("event_type") == "action.execution" and
-            (event.get("payload") or {}).get("state") == "completed")
+        reported_calls = agent_metrics.get("model_calls")
+        if isinstance(reported_calls, (int, float)) and not isinstance(reported_calls, bool):
+            reported_calls = max(0, int(reported_calls))
+        else:
+            reported_calls = 0
+        model_calls = (len(request_ids) if request_ids else
+                       reported_calls if reported_calls > 0 else
+                       max(model_response_count, sum(1 for event in inference_events
+                           if event.get("stage") in {"response_parsing", "action_translation"} or
+                              event.get("http_request_latency_s") is not None)))
+        if not inference_latencies:
+            for event in inference_events:
+                if not isinstance(event, Mapping):
+                    continue
+                latency = event.get("http_request_latency_s")
+                if not isinstance(latency, (int, float)):
+                    latency = event.get("latency_s")
+                if isinstance(latency, (int, float)) and latency >= 0:
+                    inference_latencies.append(float(latency))
+        agent_usage = agent_metrics.get("tokens")
+        if isinstance(agent_usage, Mapping):
+            for field in usage_totals:
+                value = agent_usage.get(field)
+                if (usage_counts[field] == 0 and isinstance(value, (int, float))
+                        and not isinstance(value, bool)):
+                    usage_totals[field] = int(value)
+                    usage_counts[field] = model_calls
+        if model_calls == 0 and model_response_count == 0 and not inference_events:
+            # CPU-only episodes have known zero model/token usage.
+            usage = {key: 0 for key in usage_totals}
+        else:
+            usage = {key: usage_totals[key] if usage_counts[key] >= model_calls else None
+                     for key in usage_totals}
+        completed_execution_ids = {
+            str((event.get("payload") or {}).get("execution_id"))
+            for event in trace_events
+            if event.get("event_type") in {"action.execution", "action.execution_feedback"} and
+            (event.get("payload") or {}).get("state") == "completed" and
+            (event.get("payload") or {}).get("execution_id")
+        }
+        completed_programs = len(completed_execution_ids)
         accepted_atomic_actions = sum(bool(step.get("ok")) and step.get("tool") not in
                                       {"skip", "sequence"} for step in steps)
         effective_actions = completed_programs + accepted_atomic_actions

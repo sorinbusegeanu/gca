@@ -917,6 +917,15 @@ _VERSION_EXECUTION_PROFILES["V10.2.62-lumine2"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.61-lumine2"],
     "profile_description": "Standalone Lumine 2 profile with episode-stable official prompts, official image preprocessing, server-owned reasoning history and reference-compatible action parsing",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.63-lumine2"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.62-lumine2"],
+    "profile_description": "Lumine result aggregation uses persisted agent call and latency metrics when standard model trace events are absent, and reports unavailable token usage as N/A",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.64-lumine2"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.63-lumine2"],
+    "duration_s_per_game": 60.0,
+    "profile_description": "Standalone Lumine 2 hardens server readiness, official input semantics, asynchronous inference accounting, and ABTI evidence",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],
@@ -4736,6 +4745,26 @@ async def _sample_gpu(stop: asyncio.Event, samples: list[dict[str, Any]],
             pass
 
 
+def _check_lumine_server_readiness(args) -> dict[str, Any]:
+    from agents.lumine2 import Lumine2Client
+    endpoint = (getattr(args, "model_endpoint", None) or
+                os.environ.get("MODEL_API_URL") or os.environ.get("MODEL_BASE_URL") or
+                "http://localhost:8000")
+    client = Lumine2Client(endpoint,
+        str(getattr(args, "lumine2_model", "Lumine2")),
+        api_key=getattr(args, "lumine2_api_key", None) or os.environ.get("MODEL_API_KEY"),
+        timeout=min(float(getattr(args, "lumine2_timeout_s", 60.0)), 10.0))
+    try:
+        health = client.check_server_config()
+        client.reset()
+        return health
+    except Exception as exc:
+        raise SystemExit(
+            f"Lumine server initialization failed before episode start: {type(exc).__name__}: {exc}") from exc
+    finally:
+        client.close()
+
+
 async def run_gga_benchmark(args) -> int:
     games = load_practice_games()
     ds_games = load_ds01_games()
@@ -4765,6 +4794,8 @@ async def run_gga_benchmark(args) -> int:
     run_count = int(args.runs or 1)
     base_seed = int(args.seed)
     agent_kind = getattr(args, "agent", None) or "hybrid"
+    if agent_kind == "lumine2":
+        args._lumine2_server_health = _check_lumine_server_readiness(args)
     if getattr(args, "objective_reward_mode", None) is None and execution_profile.get("objective_reward_mode"):
         args.objective_reward_mode = execution_profile["objective_reward_mode"]
     hybrid_config = _resolve_version_execution_profile(args, selected_ids=selected_ids,
@@ -5051,6 +5082,7 @@ async def run_gga_benchmark(args) -> int:
             "reasoning_history": "server-managed",
             "image_max_resolution": [1280, 720],
             "action_cadence": "six 33 ms slices per 200 ms observation",
+            "server_health": getattr(args, "_lumine2_server_health", None),
         } if agent_kind == "lumine2" else None),
         "tactical_vlm": tactical_config_record,
         "model_max_tokens": resolved_profile.max_tokens if resolved_profile else None,

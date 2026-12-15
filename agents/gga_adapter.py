@@ -239,7 +239,10 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
     # and its effective frame still provide authoritative dispatch evidence.
     if not rows and execution.get("tool") != "skip" and not execution.get("continued_program"):
         for index, action in enumerate(actions):
-            if _action_keys(action) or _action_buttons(action) or action.get("action") in {"mouse_move", "move"}:
+            if (_action_keys(action) or _action_buttons(action) or
+                    action.get("action") in {"mouse_move", "move"} or
+                    action.get("action") == "lumine_chunk" and
+                    any(int(step.get("wheel", 0)) for step in action.get("steps", ()))):
                 rows.append((index, "accepted_action", dict(action)))
                 if execution.get("tool") == "sequence":
                     break
@@ -281,6 +284,15 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
                                         int(execution.get("viewport_height", 720)))
             result.append({**_dispatch_provenance({"event": "mousemove", **{
                     "client_x": coords.get("x", 0), "client_y": coords.get("y", 0)}},
+                action, execution, action_index, input_index, dispatch_time,
+                dispatch_game_time, source),
+                "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
+            input_index += 1
+        if action.get("action") == "lumine_chunk" and execution.get("tool") == "scroll":
+            wheel = sum(int(step.get("wheel", 0)) for step in action.get("steps", ()))
+            x, y = action.get("mouse_endpoint", (0, 0))
+            result.append({**_dispatch_provenance({"event": "wheel", "delta_x": 0,
+                    "delta_y": -wheel, "client_x": x, "client_y": y},
                 action, execution, action_index, input_index, dispatch_time,
                 dispatch_game_time, source),
                 "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
@@ -649,6 +661,19 @@ def canonical_actions_to_gga(
     runtime.activate()
     protocol = runtime.protocol
     actions = [dict(action) for action in actions]
+    # GGA exposes scrolling as a first-class tool, not as a sequence-step field.
+    # Preserve Lumine's positive-up wheel convention (GGA positive dy is down).
+    lumine = next((action for action in actions if action.get("action") == "lumine_chunk"), None)
+    if lumine is not None:
+        wheel_steps = [step for step in lumine.get("steps", ()) if int(step.get("wheel", 0))]
+        if wheel_steps:
+            if any(step.get("keys") or step.get("buttons") for step in lumine.get("steps", ())):
+                raise ValueError("GGA protocol cannot combine Lumine wheel and keyboard input in one action")
+            total_wheel = sum(int(step.get("wheel", 0)) for step in wheel_steps)
+            x, y = lumine.get("mouse_endpoint", (width // 2, height // 2))
+            tool, params = "scroll", {"x": int(x), "y": int(y), "dy": -total_wheel}
+            checked = protocol.validate(tool, params, width, height)
+            return protocol.Action(tool, checked, dict(meta or {}))
     expanded: list[dict[str, Any]] = []
     preserve_final_hold = any(action.get("action") == "lumine_chunk" for action in actions)
     for action in actions:
@@ -1171,6 +1196,15 @@ class GGAAgentAdapter:
             "lumine_total_latency_s": last_trace.get("lumine_total_latency_s"),
         }, correlations={"observation_id": observation_id} if observation_id else {},
            critical=False)
+        if getattr(self.harness, "controller_id", None) == "lumine2":
+            metrics = getattr(self.harness, "metrics", {})
+            attempts = metrics.get("inference_events", ()) if isinstance(metrics, Mapping) else ()
+            attempt = next((item for item in reversed(attempts)
+                            if item.get("observation_id") == observation_id), None)
+            if attempt:
+                writer.emit("lumine.inference_attempt", dict(attempt),
+                    correlations={"observation_id": observation_id} if observation_id else {},
+                    critical=True)
 
     def _pending_cpu_fallback(self, obs: Any, tools: Any) -> Any | None:
         """Repeat the last single CPU action while a slow decision is finishing."""
@@ -1498,6 +1532,14 @@ class GGAAgentAdapter:
                 self._pending_started_monotonic_s = None
                 self._pending_completed_monotonic_s = None
                 self._pending_observation_id = None
+                if pending_kind == "activate":
+                    self._emit_decision_timing(observation_id=pending_observation_id,
+                        latency_s=pending_latency, status="initialization_failed",
+                        started_monotonic_s=pending_started)
+                    raise RuntimeError(f"GGA agent initialization failed before gameplay: {exc}") from exc
+                self._emit_decision_timing(observation_id=pending_observation_id,
+                    latency_s=pending_latency, status="failed_late",
+                    started_monotonic_s=pending_started)
                 return self._skip(f"GCA {type(exc).__name__}: {exc}")
             pending_latency = ((pending_completed or time.monotonic()) - pending_started
                 if pending_started is not None else None)
@@ -1530,6 +1572,9 @@ class GGAAgentAdapter:
             self._pending_completed_monotonic_s = None
             self._pending_observation_id = None
             self._pending_lumine_state = None
+
+        if self._pending_kind == "activate" and self._pending_future is None:
+            raise RuntimeError("GGA agent initialization did not complete")
 
         screenshot_root = self.screenshot_root / "observations"
         observation = observation_to_harness(obs, runtime=self.runtime,
@@ -1573,6 +1618,9 @@ class GGAAgentAdapter:
                 return self._skip("gca_decision_budget_exhausted")
             except Exception as exc:
                 self._report_runtime_failure("gca_decision", exc, fallback="return skip action")
+                self._emit_decision_timing(observation_id=observation.observation_id,
+                    latency_s=time.monotonic() - started, status="failed",
+                    started_monotonic_s=started)
                 return self._skip(f"GCA decision failed: {type(exc).__name__}: {exc}")
             latency = time.monotonic() - started
             self._emit_decision_timing(observation_id=observation.observation_id,

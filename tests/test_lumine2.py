@@ -42,7 +42,7 @@ def test_lumine_parser_preserves_six_slices_and_canonical_keys():
     assert len(actions) == 6
     assert actions[0][1] == ["w", "shift"]
     assert actions[1][1] == ["w", "shift"]
-    assert actions[5][1] == ["ArrowRight"]
+    assert actions[5][1] == ["right"]
     assert sum(item[0][0] for item in actions) == 6
     assert sum(item[0][1] for item in actions) == -3
 
@@ -204,14 +204,49 @@ def test_lumine_chunk_becomes_six_timed_gga_steps_without_forced_release():
     runtime.protocol.validate(gga_action.tool, gga_action.params, 320, 200)
 
 
-def test_arrow_control_games_translate_lumine_wasd_aliases_to_browser_arrows():
+def test_arrow_control_games_preserve_official_lumine_wasd_keys():
     action = translate_lumine_actions(
         [((0, 0, 0), ["d"])] * 6,
         pointer=(100, 80), width=320, height=200,
         controls="use the arrow keys for one grid step per press",
     )
 
-    assert all(step["keys"] == ["ArrowRight"] for step in action["steps"])
+    assert all(step["keys"] == ["d"] for step in action["steps"])
+
+
+def test_lumine_mouse_delta_scales_from_screenshot_to_viewport():
+    action = translate_lumine_actions(
+        [((10, -10, 0), [])] * 6, pointer=(50, 40), width=320, height=200,
+        screenshot_size=(640, 400))
+    assert action["steps"][0]["x"] == 55
+    assert action["steps"][0]["y"] == 35
+
+
+def test_lumine_wheel_uses_gga_scroll_tool_with_official_sign():
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    action = translate_lumine_actions(
+        [((0, 0, 2), [])] + [((0, 0, 0), [])] * 5,
+        pointer=(80, 60), width=320, height=200)
+    gga_action = canonical_actions_to_gga([action], runtime=runtime, width=320, height=200)
+    assert gga_action.tool == "scroll"
+    assert gga_action.params["x"] == 80 and gga_action.params["y"] == 60
+    assert gga_action.params["dy"] == -2
+
+
+def test_lumine_wheel_dispatch_is_recorded_as_physical_gga_input():
+    from agents.gga_adapter import _physical_input_events
+    action = translate_lumine_actions(
+        [((0, 0, -3), [])] + [((0, 0, 0), [])] * 5,
+        pointer=(80, 60), width=320, height=200)
+    events = _physical_input_events((action,), {
+        "tool": "scroll", "execution_id": "lumine-wheel-1",
+        "submitted_at_monotonic_s": 10.0, "viewport_width": 320,
+        "viewport_height": 200,
+    }, {"ok": True, "frame": 20}, 11.0, fps=20, frame=20,
+        program=())
+    wheel = [event for event in events if event.get("event") == "wheel"]
+    assert len(wheel) == 1
+    assert wheel[0]["delta_y"] == 3
 
 
 def test_all_lumine_keyboard_mappings_are_accepted_by_gga_protocol():
@@ -242,7 +277,8 @@ def test_lumine_client_uses_reset_health_and_official_request_fields(monkeypatch
                 return {"reasoning": True, "force_thinking_steps": 0,
                         "action_window_frames": 6, "max_len": 128,
                         "reasoning_history_rounds": 2}
-            return {"choices": [{"message": {"content": "reply"}}]}
+            return {"choices": [{"message": {"content": "reply"}}],
+                    "reasoning_context": {"history": []}}
 
     class Session:
         def get(self, url, **kwargs):
@@ -289,6 +325,7 @@ def test_lumine_inference_sends_current_screenshot_as_data_url(tmp_path):
 
         def complete(self, messages, **kwargs):
             captured["messages"] = messages
+            captured.setdefault("observation_indices", []).append(kwargs.get("observation_index"))
             return "<|action_start|>0 0 0<|action_sep|>W<|action_end|>"
 
     from agents.lumine2 import Lumine2Policy
@@ -309,6 +346,9 @@ def test_lumine_inference_sends_current_screenshot_as_data_url(tmp_path):
     assert isinstance(content[0]["image_url"], str)
     assert content[0]["image_url"].startswith("data:image/jpeg;base64,")
     assert proposal.decision.plan.actions[0]["action"] == "lumine_chunk"
+    assert policy.metrics["inference_events"][0]["state"] == "completed"
+    assert captured["observation_indices"] == [0]
+    assert policy.metrics["inference_events"][0]["observation_index"] == 0
 
 
 def test_lumine_policy_records_http_latency_separately(tmp_path):
@@ -367,6 +407,44 @@ def test_lumine_empty_action_does_not_retry_or_change_system_prompt(tmp_path):
 
     assert len(client.calls) == 1
     assert proposal.decision.plan.actions[0]["steps"][0]["keys"] == []
+    assert policy.metrics["inference_events"][0]["state"] == "completed_empty"
+    assert policy.metrics["inference_events"][0]["valid_empty_action"] is True
+
+
+def test_lumine_failure_attempt_is_recorded_and_http_is_offloaded(tmp_path):
+    import asyncio
+    import time
+    image = tmp_path / "frame.jpg"
+    Image.new("RGB", (32, 24), "black").save(image)
+
+    class Client:
+        mode = "instant"
+        server_reasoning = False
+        def complete(self, messages, **kwargs):
+            time.sleep(.03)
+            raise __import__("requests").ConnectionError("offline")
+
+    from agents.lumine2 import Lumine2Policy
+    policy = Lumine2Policy(client=Client())
+    obs = SimpleNamespace(screenshot_path=image, public_info={"width": 32, "height": 24},
+        observation_id="offline:0", frame_number=0, held_state={}, t=0.0)
+    async def run():
+        ticked = False
+        async def tick():
+            nonlocal ticked
+            await asyncio.sleep(.005)
+            ticked = True
+        task = asyncio.create_task(tick())
+        with pytest.raises(__import__("requests").ConnectionError):
+            await policy.decide(obs)
+        await task
+        assert ticked
+    asyncio.run(run())
+    attempt = policy.metrics["inference_events"][0]
+    assert attempt["state"] == "connection_failed"
+    assert attempt["elapsed_gameplay_s"] == 0.0
+    assert attempt["latency_s"] >= .025
+    assert policy.metrics["model_calls"] == 1
 
 
 def test_lumine_system_prompt_is_cached_for_episode_and_rebuilt_after_reset(tmp_path):
@@ -466,16 +544,51 @@ def test_lumine2_is_an_opt_in_official_benchmark_agent():
 
 
 def test_lumine2_protocol_correction_has_registered_isolated_profile():
-    profile = _version_execution_profile("V10.2.62-lumine2")
+    profile = _version_execution_profile("V10.2.64-lumine2")
     assert profile["agent"] == "lumine2"
-    assert "episode-stable official prompts" in profile["profile_description"]
+    assert profile["duration_s_per_game"] == 60
+    assert "ABTI evidence" in profile["profile_description"]
     assert profile["artifact_profile"] == "lean"
     assert not any(profile["capabilities"].values())
-    args = SimpleNamespace(benchmark_version="V10.2.62-lumine2", agent="lumine2",
+    args = SimpleNamespace(benchmark_version="V10.2.64-lumine2", agent="lumine2",
                            hybrid_config=None)
     assert _resolve_version_execution_profile(
         args, selected_ids=("blarglike",), duration_s=60, run_count=1, base_seed=67
     ) is None
+
+
+def test_lumine_server_readiness_fails_with_actionable_pre_episode_error(monkeypatch):
+    import agents.lumine2 as module
+    from gca.gga_benchmark import _check_lumine_server_readiness
+    class BrokenClient:
+        def __init__(self, *args, **kwargs):
+            self.closed = False
+        def check_server_config(self):
+            raise OSError("connection refused")
+        def close(self):
+            self.closed = True
+    monkeypatch.setattr(module, "Lumine2Client", BrokenClient)
+    with pytest.raises(SystemExit, match="failed before episode start.*connection refused"):
+        _check_lumine_server_readiness(SimpleNamespace(lumine2_model="Lumine2-EN"))
+
+
+def test_lumine_server_readiness_validates_session_reset(monkeypatch):
+    import agents.lumine2 as module
+    from gca.gga_benchmark import _check_lumine_server_readiness
+    calls = []
+    class ReadyClient:
+        def __init__(self, *args, **kwargs): pass
+        def check_server_config(self):
+            calls.append("health")
+            return {"reasoning": True}
+        def reset(self):
+            calls.append("reset")
+        def close(self):
+            calls.append("close")
+    monkeypatch.setattr(module, "Lumine2Client", ReadyClient)
+    assert _check_lumine_server_readiness(SimpleNamespace(lumine2_model="Lumine2-EN")) == {
+        "reasoning": True}
+    assert calls == ["health", "reset", "close"]
 
 
 def test_new_lumine_response_replaces_the_previous_timed_program():

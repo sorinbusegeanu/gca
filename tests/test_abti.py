@@ -241,6 +241,31 @@ def test_runtime_inference_check_accepts_official_request_and_response_events():
     assert found["R-06"]["observed"]["completed_requests"] == 1
 
 
+def test_runtime_inference_check_counts_valid_empty_lumine_action_as_success():
+    config = standard_config() | {"agent": "lumine2", "duration_s_per_game": 60}
+    trace = events(("lumine.inference_attempt", {"observation_id": "obs-1",
+        "state": "completed_empty", "valid_empty_action": True}))
+    found = {row["check_id"]: row for row in run_checks(
+        trace, config=config, results=standard_results(config), references=[])}
+    assert found["R-06"]["status"] == "PASS"
+    assert found["R-06"]["observed"]["submitted_requests"] == 1
+    assert found["R-06"]["observed"]["completed_requests"] == 1
+
+
+def test_lumine_standalone_profile_uses_configured_model_duration_and_runtime():
+    from gca.gga_benchmark import _version_execution_profile
+    from tools.abti.checks import _profile_mismatches
+    profile = _version_execution_profile("V10.2.64-lumine2")
+    config = standard_config() | {"benchmark_version": "V10.2.64-lumine2",
+        "benchmark_scope": "custom_game_subset", "games": ["blarglike"],
+        "agent": "lumine2", "backend": "official Lumine 2 HTTP API",
+        "runtime": "official-kaggle-gga", "artifact_profile": "lean",
+        "runs": 1, "duration_s_per_game": 60.0, "model": "Lumine2-EN",
+        "seed": 67, "lumine2": {"model": "Lumine2-EN"},
+        "capabilities": profile["capabilities"]}
+    assert _profile_mismatches(config) == []
+
+
 def test_trace_summary_uses_current_score_not_final_retained_best():
     from tools.abti.analysis import _summarize_trace
     trace = [{"event_id": "score-final", "event_type": "evaluator.score",
@@ -995,6 +1020,7 @@ def test_missed_boundaries_action_errors_and_model_parse_failures():
     inference = next(row for row in rows if row["check_id"] == "R-06")
     assert inference["observed"] == {"failed_requests": 0, "parse_failures": 1,
         "submitted_requests": 0, "completed_requests": 0,
+        "valid_empty_actions": 0,
         "in_episode_parse_failures": 1, "post_episode_parse_failures": 0}
 
 

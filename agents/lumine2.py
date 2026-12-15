@@ -8,6 +8,8 @@ import json
 import numpy as np
 import re
 import time
+import asyncio
+import threading
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,17 +39,14 @@ _KEYS = {
     "RCtrl": "ControlRight",
     "Backspace": "backspace", "Enter": "enter", "PrintScreen": "printscreen",
     "Insert": "insert", "Delete": "delete", "PageUp": "pageup",
-    "PageDown": "pagedown", "End": "end", "Home": "home", "Left": "ArrowLeft",
-    "Up": "ArrowUp", "Right": "ArrowRight", "Down": "ArrowDown", ";": ";", "=": "=",
+    "PageDown": "pagedown", "End": "end", "Home": "home", "Left": "left",
+    "Up": "up", "Right": "right", "Down": "down", ";": ";", "=": "=",
     ",": ",", "-": "-", ".": ".", "/": "/", "`": "`", "[": "[",
     "\\": "\\", "]": "]", "'": "'",
 }
 _KEY_NAMES = {key.casefold(): value for key, value in _KEYS.items()}
 _KEY_NAMES.update({value.casefold(): value for value in _KEYS.values()})
 _KEY_NAMES["ctrlright"] = "ControlRight"
-_ARROW_WASD_ALIASES = {
-    "w": "ArrowUp", "a": "ArrowLeft", "s": "ArrowDown", "d": "ArrowRight",
-}
 
 
 def _split_evenly(total: int, count: int) -> list[int]:
@@ -136,20 +135,21 @@ def build_lumine_prompt(*, title: str, description: str, controls: str,
 
 def translate_lumine_actions(actions, *, pointer: tuple[int, int] | None,
                              width: int, height: int,
-                             controls: str | None = None) -> dict:
+                             controls: str | None = None,
+                             screenshot_size: tuple[int, int] | None = None) -> dict:
     """Convert six Lumine slices to a validated GGA-native chunk action."""
     if len(actions) != NUM_CHUNK:
         raise ValueError("Lumine actions must contain six slices")
     x, y = pointer if pointer is not None else (width // 2, height // 2)
     steps = []
+    image_width, image_height = screenshot_size or (width, height)
+    if image_width <= 0 or image_height <= 0 or width <= 0 or height <= 0:
+        raise ValueError("Lumine screenshot and viewport dimensions must be positive")
     for (dx, dy, wheel), keys in actions:
-        if wheel:
-            raise ValueError("GGA sequence cannot represent Lumine wheel input")
-        x = max(0, min(width - 1, x + int(dx)))
-        y = max(0, min(height - 1, y + int(dy)))
+        x = max(0, min(width - 1, x + round(int(dx) * width / image_width)))
+        y = max(0, min(height - 1, y + round(int(dy) * height / image_height)))
         buttons = []
         translated = []
-        arrow_controls = bool(controls and re.search(r"\barrow\s+keys?\b", controls, re.IGNORECASE))
         for key in keys:
             if key == "LMB":
                 buttons.append("left")
@@ -158,10 +158,9 @@ def translate_lumine_actions(actions, *, pointer: tuple[int, int] | None,
             elif key == "MMB":
                 buttons.append("middle")
             else:
-                translated.append(_ARROW_WASD_ALIASES.get(key.casefold(), key)
-                                  if arrow_controls else key)
+                translated.append(key)
         steps.append({"keys": translated, "buttons": buttons, "x": x, "y": y,
-                      "duration_ms": 33})
+                      "duration_ms": 33, "wheel": int(wheel)})
     return {"action": "lumine_chunk", "steps": steps, "release_at_end": False,
             "mouse_endpoint": (x, y)}
 
@@ -180,6 +179,7 @@ class Lumine2Client:
         self.server_reasoning: bool | None = None
         self.reasoning_history_rounds: int | None = None
         self.last_request_metrics: dict[str, object] = {}
+        self._request_lock = threading.Lock()
 
     @staticmethod
     def _normalize(value: str) -> str:
@@ -237,18 +237,30 @@ class Lumine2Client:
         else:
             payload["action_only"] = True
         encoded_payload = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        response = self.session.post(self.api_url, data=encoded_payload,
-                                     headers=self._headers(), timeout=self.timeout)
+        with self._request_lock:
+            response = self.session.post(self.api_url, data=encoded_payload,
+                                         headers=self._headers(), timeout=self.timeout)
         self.last_request_metrics = {
             "http_request_latency_s": time.perf_counter() - started,
             "status_code": getattr(response, "status_code", None),
+            "observation_index": observation_index,
         }
         response.raise_for_status()
         body = response.json()
         try:
-            return str(body["choices"][0]["message"]["content"])
+            content = body["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise ValueError("Lumine response lacks choices[0].message.content") from exc
+        if isinstance(content, list):
+            content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Lumine response contains an empty message")
+        if self.server_reasoning:
+            context = body.get("reasoning_context")
+            if not isinstance(context, dict) or not isinstance(context.get("history"), list):
+                raise ValueError("Lumine reasoning response lacks reasoning_context.history")
+            self.last_request_metrics["reasoning_context_rounds"] = len(context["history"])
+        return content
 
     def close(self) -> None:
         self.session.close()
@@ -262,13 +274,16 @@ class Lumine2Policy:
         self.client = client
         self.instruction = instruction
         self.last_trace = {}
-        self.metrics = {"model_calls": 0, "tokens": None, "inference_events": []}
+        self.metrics = {"model_calls": 0, "inference_attempts": 0,
+                        "tokens": None, "inference_events": []}
         self._episode_prompt: str | None = None
+        self._observation_index = 0
 
     async def activate(self, context) -> None:
         self.client.check_server_config()
         self.client.reset()
         self._episode_prompt = None
+        self._observation_index = 0
 
     async def finish_episode(self) -> None:
         self.client.reset()
@@ -288,41 +303,73 @@ class Lumine2Policy:
                 reasoning=getattr(self.client, "server_reasoning", False) is True,
                 history_rounds=getattr(self.client, "reasoning_history_rounds", None),
             )
-        image = encode_lumine_image(Path(observation.screenshot_path).read_bytes())
-        started = __import__("time").perf_counter()
-        messages = [
+        started = time.perf_counter()
+        attempt = {"observation_id": observation.observation_id, "state": "started",
+                   "stage": "screenshot_preparation", "raw_output": None,
+                   "elapsed_gameplay_s": getattr(observation, "t", None)}
+        observation_index = self._observation_index
+        self._observation_index += 1
+        attempt["observation_index"] = observation_index
+        self.metrics["inference_attempts"] += 1
+        self.metrics["inference_events"].append(attempt)
+        try:
+            image_bytes = Path(observation.screenshot_path).read_bytes()
+            frame = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+            if frame is None:
+                raise ValueError("Cannot decode screenshot image")
+            source_height, source_width = frame.shape[:2]
+            image_scale = min(1.0, 1280 / max(source_width, 1), 720 / max(source_height, 1))
+            screenshot_size = (max(32, round(source_width * image_scale)),
+                               max(32, round(source_height * image_scale)))
+            image = encode_lumine_image(image_bytes)
+            attempt["stage"] = "http_inference"
+            messages = [
             {"role": "system", "content": self._episode_prompt},
             {"role": "user", "content": [{"type": "image_url",
                 "image_url": "data:image/jpeg;base64," + image}]},
-        ]
-        observation_index = getattr(observation, "frame_number", None)
-        raw = self.client.complete(messages, observation_index=observation_index)
-        thought, actions = parse_lumine_output(raw)
-        pointer = (observation.held_state or {}).get("pointer")
-        pointer = tuple(pointer) if isinstance(pointer, (list, tuple)) and len(pointer) == 2 else None
-        chunk = translate_lumine_actions(actions, pointer=pointer,
-                                         width=int(public["width"]), height=int(public["height"]),
-                                         controls=str(public.get("controls") or ""))
-        self.metrics["model_calls"] += 1
-        request_metrics = dict(getattr(self.client, "last_request_metrics", {}) or {})
-        http_latency = request_metrics.get("http_request_latency_s")
-        total_latency = time.perf_counter() - started
-        self.metrics["inference_events"].append({"observation_id": observation.observation_id,
-            "state": "completed", "latency_s": total_latency,
-            "http_request_latency_s": http_latency,
-            "reasoning_emitted": bool(thought)})
-        self.last_trace = {"lumine_thought": thought, "lumine_mode": self.client.mode,
-                           "lumine_raw_output": raw, "lumine_action": chunk,
-                           "lumine_http_latency_s": http_latency,
-                           "lumine_total_latency_s": total_latency}
-        decision = SimpleNamespace(plan=SimpleNamespace(actions=[chunk]), note=thought,
-                                   inference_latency_s=total_latency,
-                                   provider_metadata={
-                                       "lumine_mode": self.client.mode,
-                                       "lumine_http_latency_s": http_latency,
-                                       "lumine_total_latency_s": total_latency,
-                                   })
-        return SimpleNamespace(decision=decision, controller_id=self.controller_id)
+            ]
+            self.metrics["model_calls"] += 1
+            raw = await asyncio.to_thread(self.client.complete, messages,
+                                          observation_index=observation_index)
+            attempt["raw_output"] = raw[:4000]
+            attempt["stage"] = "response_parsing"
+            thought, actions = parse_lumine_output(raw)
+            attempt["stage"] = "action_translation"
+            pointer = (observation.held_state or {}).get("pointer")
+            pointer = tuple(pointer) if isinstance(pointer, (list, tuple)) and len(pointer) == 2 else None
+            chunk = translate_lumine_actions(actions, pointer=pointer,
+                width=int(public["width"]), height=int(public["height"]),
+                controls=str(public.get("controls") or ""), screenshot_size=screenshot_size)
+            attempt["state"] = ("completed_empty" if not any(
+                dx or dy or wheel or keys for (dx, dy, wheel), keys in actions) else "completed")
+            attempt["valid_empty_action"] = attempt["state"] == "completed_empty"
+            request_metrics = dict(getattr(self.client, "last_request_metrics", {}) or {})
+            http_latency = request_metrics.get("http_request_latency_s")
+            total_latency = time.perf_counter() - started
+            attempt.update({**request_metrics, "latency_s": total_latency,
+                            "reasoning_emitted": bool(thought)})
+            self.last_trace = {"lumine_thought": thought, "lumine_mode": self.client.mode,
+                "lumine_raw_output": raw[:4000], "lumine_action": chunk,
+                "lumine_http_latency_s": http_latency, "lumine_total_latency_s": total_latency,
+                "lumine_valid_empty_action": attempt["valid_empty_action"]}
+            decision = SimpleNamespace(plan=SimpleNamespace(actions=[chunk]), note=thought,
+                inference_latency_s=total_latency, provider_metadata={
+                    "lumine_mode": self.client.mode, "lumine_http_latency_s": http_latency,
+                    "lumine_total_latency_s": total_latency, "lumine_raw_output": raw[:4000],
+                    "lumine_valid_empty_action": attempt["valid_empty_action"]})
+            return SimpleNamespace(decision=decision, controller_id=self.controller_id)
+        except Exception as exc:
+            state = ("timeout" if isinstance(exc, requests.Timeout) else
+                     "connection_failed" if isinstance(exc, requests.ConnectionError) else
+                     "parsing_failed" if attempt.get("stage") == "response_parsing" or isinstance(exc, ValueError) else
+                     "translation_failed" if attempt.get("stage") == "action_translation" else
+                     "failed")
+            attempt.update(state=state,
+                           error_type=type(exc).__name__, error=str(exc)[:1000],
+                           latency_s=time.perf_counter() - started)
+            attempt.update(dict(getattr(self.client, "last_request_metrics", {}) or {}))
+            self.last_trace = {"lumine_mode": self.client.mode, "lumine_total_latency_s": attempt["latency_s"]}
+            raise
 
 
 def make_lumine2_policy(config: dict) -> Lumine2Policy:

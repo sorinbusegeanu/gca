@@ -138,7 +138,15 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
     if tactical_enabled_expected:
         capability_names.append("tactical_vlm")
     experiment_profile = None
-    if version.startswith("V8.8.9-E"):
+    if version.startswith("V10.2.") and version.endswith("-lumine2"):
+        from gca.gga_benchmark import _version_execution_profile
+        profile = _version_execution_profile(version)
+        lumine_config = config.get("lumine2") if isinstance(config.get("lumine2"), dict) else {}
+        expected.update({"agent": "lumine2", "backend": "official Lumine 2 HTTP API",
+            "runtime": "official-kaggle-gga",
+            "runs": 1, "duration_s_per_game": profile.get("duration_s_per_game", 60.0),
+            "model": lumine_config.get("model", config.get("model")), "seed": 67})
+    elif version.startswith("V8.8.9-E"):
         from gca.gga_benchmark import _version_execution_profile
         experiment_profile = _version_execution_profile(version)
         expected.update({"agent": "hybrid", "hybrid_config": "V8.1",
@@ -283,9 +291,14 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
                 mismatches.append({"field": f"tactical_vlm.{name}",
                     "actual": tactical.get(name), "expected": expected_value})
     actual_duration = config.get("duration_s_per_game")
+    lumine_profile_duration = None
+    if version.startswith("V10.2.") and version.endswith("-lumine2"):
+        from gca.gga_benchmark import _version_execution_profile
+        lumine_profile_duration = _version_execution_profile(version).get("duration_s_per_game")
     duration_valid = (isinstance(actual_duration, (int, float)) and
         not isinstance(actual_duration, bool) and math.isfinite(float(actual_duration)) and
         actual_duration > 0 and (actual_duration in {300, 600} or
+            actual_duration == lumine_profile_duration or
             config.get("duration_override_s") == actual_duration))
     if not duration_valid:
         mismatches.append({"field": "duration_s_per_game", "actual": actual_duration,
@@ -935,7 +948,8 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
     # The official GGA adapter records request and response as separate events;
     # older harness traces used a single model.inference_lifecycle record.
     inference_events = [e for e in flat if e.get("event_type") in {
-        "model.inference_lifecycle", "model.request.created", "model.response"}]
+        "model.inference_lifecycle", "model.request.created", "model.response",
+        "lumine.inference_attempt"}]
     failed_inference = []
     parse_failures = {}
     post_episode_parse_failures = []
@@ -945,8 +959,9 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
     latest: dict[tuple[str, str], dict[str, Any]] = {}
     for e in inference_events:
         request_id = _payload(e).get("request_id") or (e.get("correlations") or {}).get("request_id")
-        if request_id:
-            latest[(_episode_ref(e), str(request_id))] = e
+        identity = request_id or _payload(e).get("observation_id") or _payload(e).get("event_id")
+        if identity:
+            latest[(_episode_ref(e), str(identity))] = e
     for e in latest.values():
         state = str(_payload(e).get("state", "")).lower()
         reason = str(_payload(e).get("reason", "")).lower()
@@ -957,7 +972,7 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
             if (duration_limit is not None and isinstance(elapsed, (int, float)) and
                     not isinstance(elapsed, bool) and math.isfinite(elapsed) and elapsed > duration_limit):
                 post_episode_parse_failures.append(e)
-        elif state in {"failed", "error", "timeout", "timed_out"}:
+        elif state in {"failed", "error", "timeout", "timed_out", "connection_failed", "translation_failed"}:
             failed_inference.append(e)
         elif state in {"cancelled", "canceled"} and reason not in {
                 "request cancelled by episode lifecycle", "episode_end", "episode ended", "episode end"}:
@@ -975,9 +990,12 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
         _payload(e).get("request_id") or (e.get("correlations") or {}).get("request_id")))
         for e in flat if e.get("event_type") == "model.request.created" and
         (_payload(e).get("request_id") or (e.get("correlations") or {}).get("request_id"))}
+    submitted_requests.update((_episode_ref(e), str(_payload(e).get("observation_id")))
+        for e in inference_events if e.get("event_type") == "lumine.inference_attempt" and
+        _payload(e).get("observation_id"))
     completed_requests = {key for key, event in latest.items()
         if str(_payload(event).get("state", "")).lower() in {
-            "completed", "success", "succeeded", "parsed", "accepted"}}
+            "completed", "completed_empty", "success", "succeeded", "parsed", "accepted"}}
     explanation = ("Inference failure or response parsing failure occurred during gameplay." if
         failed_inference or in_episode_parse_failures else
         f"{len(post_episode_parse_failures)} response parsing failure(s) were recorded after the configured episode duration; "
@@ -990,6 +1008,9 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
             "parse_failures": len(parse_failures),
             "submitted_requests": len(submitted_requests),
             "completed_requests": len(completed_requests),
+            "valid_empty_actions": sum(
+                str(_payload(event).get("state", "")).lower() == "completed_empty"
+                for event in inference_events if event.get("event_type") == "lumine.inference_attempt"),
             "in_episode_parse_failures": in_episode_parse_failures,
             "post_episode_parse_failures": len(post_episode_parse_failures)}))
 

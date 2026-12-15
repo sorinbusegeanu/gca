@@ -40,16 +40,27 @@ def aggregate_gga_metrics(runs: list[dict[str, Any]]) -> dict[str, Any]:
     scored = sum(row.get("raw_score") is not None for row in rows)
     duration = sum(float(row.get("duration_s") or 0.0) for row in rows)
     actions = sum(int(row.get("effective_actions") or 0) for row in rows)
+    tokens = {}
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        values = []
+        available = True
+        for row in rows:
+            token_metrics = row.get("tokens")
+            value = token_metrics.get(key) if isinstance(token_metrics, dict) else None
+            if value is None and int(row.get("model_calls") or 0) == 0:
+                value = 0
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                available = False
+                break
+            values.append(int(value))
+        tokens[key] = sum(values) if available else None
     return {
         "scoring_coverage": {"scored": scored, "total": len(rows)},
         "latency_s": latency,
         "effective_actions": actions,
         "effective_actions_per_s": round(actions / duration, 6) if duration else None,
         "model_calls": sum(int(row.get("model_calls") or 0) for row in rows),
-        "tokens": {
-            key: sum(int((row.get("tokens") or {}).get(key) or 0) for row in rows)
-            for key in ("prompt_tokens", "completion_tokens", "total_tokens")
-        },
+        "tokens": tokens,
         "execution_errors": sum(
             int(row.get("execution_errors", row.get("action_failures", 0)) or 0)
             for row in rows
@@ -128,7 +139,7 @@ def format_gga_result_row(version: str, results: dict[str, Any]) -> str:
         latency("observation_to_action_latency_s"),
         _fmt(actions_rate, 4),
         str(metrics["model_calls"]),
-        str(metrics["tokens"]["total_tokens"]),
+        _fmt(metrics["tokens"]["total_tokens"], 0),
         error_text,
     ]
     return "| " + " | ".join(fields) + " |"

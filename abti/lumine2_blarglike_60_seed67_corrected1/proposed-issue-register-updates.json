@@ -1,0 +1,95 @@
+{
+  "benchmark": "lumine2_blarglike_60_seed67_corrected1",
+  "issues": [
+    {
+      "issue_id": "LUMINE2-01",
+      "title": "Action starvation and prolonged dispatch gaps have unresolved causes",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "R-09 reports a 33.8 s gap from 0.8–34.6 s (event 9ea3c3da4fd845feaaaef17e2f0c5fc2; observations gga-1:blarglike:16 through gga-1:blarglike:684). The run also reports 44 decision timeouts, 25 dispatched actions, 9 completed actions, 407 physical inputs, and zero effective actions. G4 records five inter-dispatch gaps over 1 s, with a maximum of 7.8 s. These counts establish a serious execution/progression problem, but the supplied evidence does not reconcile the individual gaps with action proposals, terminal executions, or held actions; R-13 and R-07 lack lifecycle evidence.",
+      "source": "Relevant implementation locations inspected read-only: `agents/gga_adapter.py` — `canonical_actions_to_gga` (sequence conversion), `_tool_action` (execution creation and expected duration), `_pending_lumine_fallback` (timeout fallback), and `OfficialGGAAgentAdapter.step` (timeout handling and decision tracing); `gca/gga_benchmark.py` — `_execute_program` (scheduled/running and terminal execution events). In `step`, `runtime.decision_timeout` is emitted with an observation ID and budget; fallback returns before the normal `agent.decision` event. This contract explains why timeout-to-action reconciliation is unavailable from the cited timeout events alone, but does not prove it caused the observed gap.",
+      "root_cause": "Unresolved. The cited trace confirms a no-input action proposal followed by a long interval without a cited physical dispatch, and shows that the first execution lacked a terminal state in the supplied evidence. It does not establish whether no-input sequences stalled or completed without physical input events, whether timeouts produced fallback actions, what arbitration selected during the interval, or whether held inputs persisted through each gap. Timeout events are observation-correlated, not action-lifecycle-correlated, so the supplied samples cannot link each timeout to an execution.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "Investigate first: the 33.8 s starvation interval and zero effective actions coincide with a zero score; trace-level cause is not established.",
+      "investigation_question": "For the cited starvation and inter-dispatch intervals, what were the CPU decision outputs, arbitration results, physical dispatches, execution terminal states, and held-input states? Can each timeout be linked to the action lifecycle?",
+      "functions": [
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "R-09 reports a 33.8 s gap from 0.8–34.6 s (event 9ea3c3da4fd845feaaaef17e2f0c5fc2; observations gga-1:blarglike:16 through gga-1:blarglike:684). The run also reports 44 decision timeouts, 25 dispatched actions, 9 completed actions, 407 physical inputs, and zero effective actions. G4 records five inter-dispatch gaps over 1 s, with a maximum of 7.8 s. These counts establish a serious execution/progression problem, but the supplied evidence does not reconcile the individual gaps with action proposals, terminal executions, or held actions; R-13 and R-07 lack lifecycle evidence.",
+      "classification_source": "No source file or function/line reference was supplied for the observed gap or timeout cause. The cited run evidence identifies trace event 9ea3c3da4fd845feaaaef17e2f0c5fc2 and observations gga-1:blarglike:16 and gga-1:blarglike:684; supplied group finding references include a6e039053e5e49e39aeeb7ff053eb0c9, 8c686a7a32e945b885a9a809af57bed1, 338647a23654427dba8c6c4452021381, 997955dc2a1f47c19393b2736b94b8cb, 7be6a296fd1447b1b099ce0b22ee6cb9, 8518807eead149fb8ee00949795c68ab, 55e9b117b8e444429e71bc7f9c84041b, d094ce070fdd412d9c94e4040e402939.",
+      "classification_root_cause": "Unresolved: the evidence shows starvation, timeouts, and missing terminal execution telemetry, but does not establish whether decisions returned waits, actions were suppressed/cancelled, or another execution-path issue caused the gaps. The 44 timeouts do not by themselves identify a defective implementation contract.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In `episodes/lumine2_blarglike_60_seed67_corrected1_r01_01_blarglike_blarglike/trace.jsonl`, event `9ea3c3da4fd845feaaaef17e2f0c5fc2` at observation `gga-1:blarglike:16` records a `sequence` of six 33 ms steps with no keys or buttons. Its provider metadata contains a valid empty Lumine action. Execution `d4e1ae46c54d46a090242ee3a34879ec` was started at 0.797 s with expected duration 0.198 s (`efdcda1b08354e4fb32e781cffe5eb53`) and was still `running` at 1.0 s (`5a78f3bdc094446d880eee83fd5123c6`); the supplied evidence has no terminal state for it. The next cited physical dispatch is at 34.6 s: Enter, execution `e69eb23df10542e390ce0899cd8090fe`, sourced from observation `gga-1:blarglike:684` (`338647a23654427dba8c6c4452021381`). Other cited dispatches are at 41.4 s (execution `d505ff120b794f95a2488122718debcc`, observation `:824`, event `997955dc2a1f47c19393b2736b94b8cb`) and 44.4 s (execution `b1238f16b6bf46eab63ae1a5c3e990b4`, observation `:884`, event `a6e039053e5e49e39aeeb7ff053eb0c9`). The latter reports held keys `d,s`; the 52.2 s dispatch `8c686a7a32e945b885a9a809af57bed1` reports no held keys. The 12 supplied timeout samples, including `e01b04e2360a46f797afc5dab9029b3e` at observation `:8` and `6c0e270d22fa4e81a8780a02d765d87b` at `:500`, identify observations and a 0.2 s budget but no execution IDs. The provided trace excerpt contains no CPU arbitration results or terminal execution records for the gap. The only supplied screenshot is `episodes/lumine2_blarglike_60_seed67_corrected1_r01_01_blarglike_blarglike/screenshots/frame-000000824.jpg`; it does not form an exact pre/post pair for the 0.8–34.6 s interval.",
+      "confidence": "High that the supplied lifecycle evidence is insufficient; low on any specific implementation cause.",
+      "correction": "Keep the issue classified as an investigation until lifecycle evidence identifies the failure path. For a corrective patch, correlate every decision request/timeout with its returned proposal or fallback, arbitration result, execution ID, physical dispatches, terminal state, and held-input snapshot. Ensure no-input sequences have an explicit completed terminal event and that each timed-out decision records whether a fallback was dispatched and what input state it held. Do not infer a gameplay-policy correction from this evidence.",
+      "test": "Add deterministic adapter/runtime regression tests for: (1) a six-step no-input Lumine sequence, verifying its execution reaches a terminal state within its declared duration and is distinguishable from physical dispatch; (2) decision timeout with neutral and previously-held Lumine states, verifying the fallback decision, dispatches, held-input state, and terminal outcome are correlated; and (3) a sequence of timeouts and late results, verifying every request is reconciled without orphaned executions. Validate these with synthetic traces and retained-trace analysis; no test was run for this read-only investigation.",
+      "acceptance": "For the affected trace windows, every timeout and proposal has a correlated arbitration/fallback result; every started execution has exactly one terminal state or an explicit still-running state at episode end; held inputs are evidenced at each dispatch and release; and every inter-dispatch gap over 1 s is attributable to a recorded wait, timeout/fallback, active execution, or explicit input hold. Regression tests must fail on an uncorrelated timeout or an orphaned started execution. Gameplay impact remains unvalidated until a benchmark runs.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F7",
+          "F8"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The 33.8 s gap and missing terminal lifecycle evidence remain serious, but the trace supplied here cannot distinguish a wait/no-input outcome, timeout fallback behavior, input persistence, or an execution-path defect. No defect or roadmap milestone is established."
+      },
+      "uncertainties": "The compact evidence does not provide per-observation CPU outputs or arbitration results across the interval, fallback events, full held-input history, terminal events for the cited executions, or exact pre/post screenshots. Only 12 of 44 timeout event IDs are supplied as samples; none of those samples carries an execution ID. The screenshot at observation 824 cannot establish decision quality or causal outcome for the earlier starvation interval. No semantic decision assessment is supported.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "LUMINE2-02",
+      "title": "Diagnostic artifact profile does not match the declared lean benchmark profile",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "Check B-01 fails because artifact_profile is diagnostic while the declared profile expects lean. The run nevertheless completed with trace schema, persistence, and required-artifact checks passing. This is a benchmark configuration discrepancy; supplied evidence does not show that it affected gameplay score or decisions.",
+      "source": "Source functions: gca.gga_benchmark._version_execution_profile (profile declaration); gca.gga_benchmark benchmark setup around artifact_profile resolution (uses an explicit argument before the version default); gca.benchmark parser setup (lean CLI default); tools.abti.checks._profile_mismatches (expects lean for V10.2.x-lumine2). Relevant evidence: config.json and the three-line official-runner log under the supplied artifact root.",
+      "root_cause": "The run used a diagnostic profile despite the version profile’s lean default. Because diagnostic is not the CLI default, it was supplied by an explicit argument or wrapper override. The recorded artifacts do not establish whether that override was intentional or accidental. abti_debug does not itself select diagnostic.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "Lower priority than action starvation; resolve the profile expectation before comparing artifact-sensitive benchmark results.",
+      "investigation_question": "Was diagnostic intentionally selected for this run, or should the run/check have used the lean profile?",
+      "functions": [
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Check B-01 fails because artifact_profile is diagnostic while the declared profile expects lean. The run nevertheless completed with trace schema, persistence, and required-artifact checks passing. This is a benchmark configuration discrepancy; supplied evidence does not show that it affected gameplay score or decisions.",
+      "classification_source": "Benchmark check B-01 in the supplied evidence; no repository source location or function was supplied.",
+      "classification_root_cause": "The run configuration selected diagnostic artifacts while the check expected lean. Whether this was an unintended profile selection or a check/profile declaration mismatch is not established.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The run config records artifact_profile=diagnostic and abti_debug=true. The V10.2.64-lumine2 execution profile declares lean, and both benchmark CLI defaults are lean. The supplied runner log confirms the run completed but does not record the invocation or profile override. No screenshots are listed in the evidence index; no trace event is relevant to artifact-profile selection.",
+      "confidence": "High that the run’s actual profile was diagnostic and the version default was lean; unresolved whether the override was intended.",
+      "correction": "Preserve lean as the default for V10.2.64-lumine2. Record whether a non-default artifact profile was explicitly requested and why in run metadata; have B-01 distinguish an explicitly recorded diagnostic override from an accidental profile mismatch. If no diagnostic override was intended, rerun with lean before comparing artifact-sensitive results.",
+      "test": "Add focused tests showing that an omitted profile resolves to lean and passes B-01; an explicitly requested diagnostic profile is recorded and evaluated according to the override policy; and an unrecorded diagnostic mismatch fails B-01. No tests were run during this read-only investigation.",
+      "acceptance": "A standard V10.2.64-lumine2 run records lean and passes B-01. A diagnostic run records the explicit override and its reason, and B-01 reports the declared policy consistently. The current artifact remains classified as diagnostic with override intent unresolved; no gameplay or score conclusion is drawn.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F8"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The profile mismatch is confirmed, but the absent invocation metadata prevents determining whether this was an intended diagnostic override or an accidental configuration choice. Do not classify it as a defect or assign a roadmap milestone without that evidence."
+      },
+      "uncertainties": "Previously established: The saved run configuration omits the CLI invocation and any reason for selecting diagnostic. The profile discrepancy is not tied to a semantic gameplay decision or outcome.\n\nValidation gap: Completion validation: completed investigation lacks an exact trace event or observation reference",
+      "investigation_status": "incomplete"
+    }
+  ]
+}

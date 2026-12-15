@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "run_id": "lumine2_blarglike_60_seed67_corrected2",
+  "source_directory": "data/experiments/V10.2.64-lumine2/lumine2_blarglike_60_seed67_corrected2",
+  "destination_directory": "abti/lumine2_blarglike_60_seed67_corrected2",
+  "benchmark_status": "complete",
+  "benchmark_completeness": "complete",
+  "episode_ids": [
+    "lumine2_blarglike_60_seed67_corrected2_r01_01_blarglike_blarglike"
+  ],
+  "file_limit_bytes": 104857600,
+  "lossless_gzip_threshold_bytes": 1048576,
+  "files": [
+    {
+      "source": "config.json",
+      "size_bytes": 10614,
+      "sha256": "84ed4ff62a48d377ebb2ceb066f271f0e5c9011f5e43c6ccc3e4ca7acd5ea0f9",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "config.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "results.json",
+      "size_bytes": 33736,
+      "sha256": "6f9f1ce41087d7e9cfad17b08b098c07b984fad1f3bb214c0aab9f3de9985e6f",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "results.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/lumine2_blarglike_60_seed67_corrected2_r01_01_blarglike_blarglike/trace.jsonl",
+      "size_bytes": 1559951,
+      "sha256": "270a0906cd7d52ed9353e05948bbe618038fa30a006ea4f4929801e9051bf3ed",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/lumine2_blarglike_60_seed67_corrected2_r01_01_blarglike_blarglike/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/lumine2_blarglike_60_seed67_corrected2_r01_01_blarglike_blarglike/trace_metrics.json",
+      "size_bytes": 73940,
+      "sha256": "1a84a1ecb13f38c932b5c4acb975bbf195bf9ce51656aa787ae0724adba2d650",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/lumine2_blarglike_60_seed67_corrected2_r01_01_blarglike_blarglike/trace_metrics.json"
+      ],
+      "status": "published"
+    }
+  ],
+  "missing_evidence": [],
+  "status": "complete"
+}

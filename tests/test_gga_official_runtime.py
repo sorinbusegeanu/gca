@@ -149,3 +149,54 @@ def test_standard_result_publication_requires_complete_full_public_protocol():
     assert not _should_publish_standard_result(config, results, OFFICIAL_GAME_ORDER, 30)
     assert not _should_publish_standard_result(config, results, OFFICIAL_GAME_ORDER[:-1], 300)
     assert not _should_publish_standard_result(config, {"status": "partial"}, OFFICIAL_GAME_ORDER, 300)
+
+
+def test_official_result_uses_persisted_agent_metrics_when_model_trace_events_are_absent(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from gca.gga_official_benchmark import _read_official_run
+
+    output = tmp_path / "artifacts"
+    runner_output = output / "official_runtime" / "run-job"
+    source = runner_output / "blarglike"
+    source.mkdir(parents=True)
+    (source / "episode.json").write_text(json.dumps({
+        "status": "ok", "elapsed_s": 60, "steps": 2, "raw_best": 1, "score": 0,
+    }))
+    (source / "steps.jsonl").write_text("")
+    metrics_dir = output / "episodes" / "run_blarglike"
+    metrics_dir.mkdir(parents=True)
+    (metrics_dir / "trace.jsonl").write_text(json.dumps({
+        "event_type": "action.execution_feedback", "payload": {
+            "execution_id": "lumine-seq-1", "controller_id": "lumine2", "state": "completed"}
+    }) + "\n")
+    (metrics_dir / "trace_metrics.json").write_text(json.dumps({
+        "agent_metrics": {
+            "model_calls": 2,
+            "tokens": None,
+            "inference_events": [
+                {"state": "completed", "latency_s": 0.28, "http_request_latency_s": 0.25},
+                {"state": "completed", "latency_s": 0.37, "http_request_latency_s": 0.35},
+            ],
+        },
+    }))
+
+    class Runtime:
+        @staticmethod
+        def import_module(_name):
+            return SimpleNamespace(summarize_run=lambda _path: ([{
+                "game": "blarglike", "score": 0.0,
+            }], []))
+
+    result = _read_official_run(
+        runtime=Runtime(), runner_output=runner_output, output=output,
+        run_id="run", seed=67, game_ids=("blarglike",),
+    )
+
+    row = result["games"][0]
+    assert row["model_calls"] == 2
+    assert row["inference_latency_samples_s"] == [0.25, 0.35]
+    assert row["tokens"] == {
+        "prompt_tokens": None, "completion_tokens": None, "total_tokens": None,
+    }
+    assert row["effective_actions"] == 1

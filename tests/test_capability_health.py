@@ -304,10 +304,35 @@ def test_player_identity_health_requires_fresh_usable_position_for_any_validated
     capability = next(row for row in good if row["capability_id"] ==
         "player_identification_input_movement")
     assert capability["successful_outputs"] == 1
-
     stale = {**base, "player_position_freshness_s": .8}
     health = build_capability_health({"ep": [
         _event("spatial.world_state", "blarglike", stale, 1)]}, config)["aggregate"]
     capability = next(row for row in health if row["capability_id"] ==
         "player_identification_input_movement")
     assert capability["successful_outputs"] == 0
+
+
+def test_standalone_lumine_health_counts_empty_output_as_success_and_failures():
+    config = {"agent": "lumine2", "games": ["blarglike"]}
+    trace = {"episode": [
+        _event("lumine.inference_attempt", "blarglike", {
+            "observation_id": "obs-1", "state": "completed_empty", "valid_empty_action": True}, 1),
+        _event("lumine.inference_attempt", "blarglike", {
+            "observation_id": "obs-2", "state": "connection_failed", "error": "offline"}, 2),
+    ]}
+    rows = {row["capability_id"]: row for row in
+        build_capability_health(trace, config)["aggregate"]}
+    inference = rows["standalone_lumine_inference"]
+    assert inference["activation_opportunities"] == 2
+    assert inference["successful_outputs"] == 1
+    assert inference["runtime_errors"] == 1
+
+
+def test_lumine_visual_capture_health_uses_retained_screenshot_reference():
+    health = build_capability_health({"ep": [
+        _event("observation.available", "blarglike", {
+            "observation_id": "obs-1", "screenshot": "screenshots/frame.jpg"}, 1)]},
+        {"agent": "lumine2", "games": ["blarglike"]})
+    rows = {row["capability_id"]: row for row in health["aggregate"]}
+    assert rows["visual_capture_processing"]["successful_outputs"] == 1
+    assert rows["cpu_exploration_action_execution"]["enabled"] is False

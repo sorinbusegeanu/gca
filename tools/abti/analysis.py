@@ -711,6 +711,19 @@ def _load_episode(path: Path, *, errors: list[str] | None = None) -> tuple[list[
         events.append({"schema_version": 1, "event_id": f"malformed-{len(events)}", "event_type": "trace.malformed_line",
             "sequence": len(events)+1, "episode_id": path.name, "payload": {"line": line}})
     if metrics:
+        agent_metrics = metrics.get("agent_metrics") if isinstance(metrics, dict) else None
+        inference_rows = agent_metrics.get("inference_events", ()) if isinstance(agent_metrics, dict) else ()
+        traced_lumine_observations = {str((event.get("payload") or {}).get("observation_id"))
+            for event in events if event.get("event_type") == "lumine.inference_attempt" and
+            (event.get("payload") or {}).get("observation_id") is not None}
+        for index, row in enumerate(inference_rows):
+            if (isinstance(row, dict) and row.get("observation_id") is not None and
+                    str(row["observation_id"]) not in traced_lumine_observations):
+                events.append({"schema_version": 1,
+                    "event_id": f"lumine-inference-{index}-{row.get('observation_id', '')}",
+                    "event_type": "lumine.inference_attempt", "sequence": len(events) + 1,
+                    "episode_id": path.name, "game_id": episode_game_id,
+                    "elapsed_gameplay_s": row.get("elapsed_gameplay_s"), "payload": row})
         events.append({"schema_version": 1, "event_id": "trace-metrics", "event_type": "runtime.trace_metrics",
             "sequence": len(events)+1, "episode_id": path.name,
             "game_id": episode_game_id, "payload": metrics})

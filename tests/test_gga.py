@@ -973,6 +973,32 @@ def test_standard_metric_aggregation_defines_coverage_latency_and_actions() -> N
     assert metric_summary([]) == {"count": 0, "mean": None, "p95": None}
 
 
+def test_token_aggregation_keeps_unreported_usage_unavailable():
+    result = aggregate_gga_metrics([{"games": [{
+        "model_calls": 133,
+        "tokens": {"prompt_tokens": None, "completion_tokens": None, "total_tokens": None},
+    }]}])
+    assert result["tokens"] == {
+        "prompt_tokens": None, "completion_tokens": None, "total_tokens": None,
+    }
+
+    cpu = aggregate_gga_metrics([{"games": [{"model_calls": 0}]}])
+    assert cpu["tokens"] == {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+    from gca.benchmark_results import format_gga_result_row
+    row = format_gga_result_row("Lumine-test", {
+        "config": {"agent": "lumine2", "model": "Lumine2", "games": ["blarglike"]},
+        "aggregate_score": 0.0,
+        "runs": [{"games": [{
+            "game_id": "blarglike", "raw_score": 1, "normalized_score": 0.0,
+            "duration_s": 10, "effective_actions": 0, "model_calls": 2,
+            "tokens": {"prompt_tokens": None, "completion_tokens": None,
+                       "total_tokens": None},
+        }]}],
+    })
+    assert row.endswith("| 2 | N/A | 0 errors / 0 timeouts |")
+
+
 def test_standard_results_table_appends_once_without_rewriting_history(tmp_path: Path) -> None:
     table = tmp_path / "benchmark-results.md"
     table.write_text(
