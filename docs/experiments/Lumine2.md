@@ -68,3 +68,6 @@ run and action-response counts are recorded in [V10.2.67-lumine2](V10.2.67-lumin
 The V10.2.67 seed-67 four-game run scored aggregate normalized 0.039742 and
 recorded 296 non-empty action responses out of 663 raw action responses; ABTI
 completed with limited investigation status.
+The matched 180-second follow-up scored 0.063103 aggregate and recorded 909
+non-empty responses out of 1,963 raw action responses; see the V10.2.67 experiment
+record for per-game scores and ABTI findings.
