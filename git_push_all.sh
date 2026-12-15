@@ -3,7 +3,7 @@ set -euo pipefail
 
 allowed_path() {
     case "$1" in
-        .gitignore|*/.gitignore|AGENTS.md|README.md|pyproject.toml|uv.lock|git_push_all.sh|.agents/*|abti/*|agents/*|benchmark/*|catalog/*|datasets/*|docs/*|env/*|gca/*|games/*|harnesses/*|src/*|tests/*|tools/*|scripts/*|official_kaggle_gga/*) return 0 ;;
+        .gitignore|*/.gitignore|AGENTS.md|README.md|pyproject.toml|uv.lock|git_push_all.sh|.agents/*|abti/*|agents/*|benchmark/*|catalog/*|datasets/*|docs/*|env/*|gca/*|games/*|harnesses/*|src/*|tests/*|tools/*|scripts/*) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -35,33 +35,6 @@ for path in .gitignore AGENTS.md README.md pyproject.toml uv.lock git_push_all.s
 done
 if ((${#stage_paths[@]})); then
     git add -- "${stage_paths[@]}"
-fi
-
-# The official runtime checkout is intentionally gitignored. Stage its source
-# and game assets explicitly, while leaving out the 1.1 GB local runtime kit,
-# generated experiment records, and Python bytecode caches. The runtime kit
-# contains files larger than GitHub's 100 MiB per-file limit.
-if [[ -d official_kaggle_gga ]]; then
-    official_stage_paths=()
-    while IFS= read -r -d '' path; do
-        official_stage_paths+=("$path")
-    done < <(find official_kaggle_gga \
-        -type d \( -path 'official_kaggle_gga/kit' \
-                    -o -path 'official_kaggle_gga/data/experiments' \
-                    -o -name '__pycache__' \) -prune -o \
-        -type f ! -name '*.pyc' ! -name 'generalist-gaming-agent.zip' -print0)
-
-    for path in "${official_stage_paths[@]}"; do
-        size=$(stat -c '%s' -- "$path")
-        if ((size >= 104857600)); then
-            printf 'Refusing to stage official runtime file at or above GitHub\x27s 100 MiB limit: %s (%s bytes)\n' "$path" "$size" >&2
-            exit 1
-        fi
-    done
-
-    if ((${#official_stage_paths[@]})); then
-        git add -f -- "${official_stage_paths[@]}"
-    fi
 fi
 
 # Do not accidentally commit already-staged files outside the allowlist.
