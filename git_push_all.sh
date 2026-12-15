@@ -3,7 +3,7 @@ set -euo pipefail
 
 allowed_path() {
     case "$1" in
-        .gitignore|*/.gitignore|AGENTS.md|README.md|pyproject.toml|uv.lock|git_push_all.sh|.agents/*|abti/*|agents/*|benchmark/*|catalog/*|datasets/*|docs/*|env/*|gca/*|games/*|harnesses/*|src/*|tests/*|tools/*|scripts/*) return 0 ;;
+        .gitignore|*/.gitignore|AGENTS.md|README.md|pyproject.toml|uv.lock|git_push_all.sh|.agents/*|abti/*|agents/*|benchmark/*|catalog/*|datasets/*|docs/*|env/*|gca/*|games/*|harnesses/*|src/*|tests/*|tools/*|scripts/*|official_kaggle_gga/*) return 0 ;;
         *) return 1 ;;
     esac
 }
