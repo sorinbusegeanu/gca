@@ -1,0 +1,69 @@
+# ABTI Summary
+
+## Functional diagnostics (G1-G6)
+
+Compact trace-backed view. Effectiveness reflects available trace evidence; temporal association is not causal proof, and expected impact tiers require matched gameplay validation.
+
+Aggregate normalized score: 0.05930804524114384; coverage: {'scored': 4, 'total': 4}.
+
+### asteroid_capitalist — lumine2-cpu_four_games_300_seed67_verified_recovery_01_r01_01_asteroid_capitalist_asteroid_capitalist
+
+- **G1 — Objective understanding (Unproven):** understood not_observed objective no objective understanding recorded Justification: No objective evidence was recorded. Priority: no priority finding.
+- **G2 — Game-state understanding (Degraded):** player unidentified; tracked no relevant entity roles recorded; 2 meaningful state changes; lifecycle uncertain 100%; weakness: no spatial snapshots were recorded Justification: State evidence exists, but player, entity, position, or lifecycle coverage has a material gap. Priority: asteroid_capitalist:lifecycle_uncertainty (medium; observed_weakness).
+- **G3 — Behaviour selection (Unproven):** selected behaviour not recorded via sequence with target unavailable because reason not recorded; visual assessment unclear; observed outcome unavailable; 446 behaviour transitions Justification: 446 behaviour selection(s) were recorded without independent visual assessment.; reusable behavior candidates/CPU-selected/finally-arbitrated/dispatched/progress=0/0/0/0/0; independent visual behavior review=0/446 behavior-transition observations; 0 paired windows Priority: asteroid_capitalist:visual_quality_not_assessed (medium; insufficient_evidence).
+- **G4 — Action execution (Effective):** possible interruption 11.0s (held-input state must be checked); 1328 confirmed inputs Justification: 1328 physical action(s) were confirmed without recorded execution failures. Priority: asteroid_capitalist:long_inter_dispatch_gap (medium; observed_gap_needs_interpretation).
+- **G5 — Objective progress (Blocked):** no behaviour-linked progress observed; indicator discovery 0 accepted from 0 request(s); terminal states {}; 0 valid of 0 attempted indicator measurements (0 unchanged); pipeline stopped at not_exercised_or_not_instrumented; findings none Justification: Objective progress could not be assessed because prerequisite objective or game-state evidence is missing. Upstream dependencies: G1, G2. Priority: no priority finding.
+- **G6 — Learning and adaptation (Unproven):** objective learning not enabled (disabled); 0 observed action-selection changes after learning events (not causal attribution); 0 mechanics acquired; findings none Justification: No learning update or resulting decision change was recorded. Priority: no priority finding.
+
+### blarglike — lumine2-cpu_four_games_300_seed67_verified_recovery_01_r01_02_blarglike_blarglike
+
+- **G1 — Objective understanding (Unproven):** understood not_observed objective no objective understanding recorded Justification: No objective evidence was recorded. Priority: no priority finding.
+- **G2 — Game-state understanding (Degraded):** player unidentified; tracked no relevant entity roles recorded; 2 meaningful state changes; lifecycle uncertain 0%; weakness: no spatial snapshots were recorded Justification: State evidence exists, but player, entity, position, or lifecycle coverage has a material gap. Priority: no priority finding.
+- **G3 — Behaviour selection (Unproven):** selected behaviour not recorded via sequence with target unavailable because reason not recorded; visual assessment unclear; observed outcome unavailable; 292 behaviour transitions Justification: 292 behaviour selection(s) were recorded without independent visual assessment.; reusable behavior candidates/CPU-selected/finally-arbitrated/dispatched/progress=0/0/0/0/0; independent visual behavior review=0/292 behavior-transition observations; 0 paired windows Priority: blarglike:visual_quality_not_assessed (medium; insufficient_evidence).
+- **G4 — Action execution (Effective):** possible interruption 7.6s (held-input state must be checked); 2003 confirmed inputs Justification: 2003 physical action(s) were confirmed without recorded execution failures. Priority: blarglike:long_inter_dispatch_gap (medium; observed_gap_needs_interpretation).
+- **G5 — Objective progress (Blocked):** no behaviour-linked progress observed; indicator discovery 0 accepted from 0 request(s); terminal states {}; 0 valid of 0 attempted indicator measurements (0 unchanged); pipeline stopped at not_exercised_or_not_instrumented; findings none Justification: Objective progress could not be assessed because prerequisite objective or game-state evidence is missing. Upstream dependencies: G1, G2. Priority: no priority finding.
+- **G6 — Learning and adaptation (Unproven):** objective learning not enabled (disabled); 0 observed action-selection changes after learning events (not causal attribution); 0 mechanics acquired; findings none Justification: No learning update or resulting decision change was recorded. Priority: no priority finding.
+
+### cavebots — lumine2-cpu_four_games_300_seed67_verified_recovery_01_r01_03_cavebots_cavebots
+
+- **G1 — Objective understanding (Unproven):** understood not_observed objective no objective understanding recorded Justification: No objective evidence was recorded. Priority: no priority finding.
+- **G2 — Game-state understanding (Degraded):** player unidentified; tracked no relevant entity roles recorded; 3 meaningful state changes; lifecycle uncertain 1%; weakness: no spatial snapshots were recorded Justification: State evidence exists, but player, entity, position, or lifecycle coverage has a material gap. Priority: no priority finding.
+- **G3 — Behaviour selection (Unproven):** selected behaviour not recorded via sequence with target unavailable because reason not recorded; visual assessment unclear; observed outcome unavailable; 368 behaviour transitions Justification: 368 behaviour selection(s) were recorded without independent visual assessment.; reusable behavior candidates/CPU-selected/finally-arbitrated/dispatched/progress=0/0/0/0/0; independent visual behavior review=0/368 behavior-transition observations; 0 paired windows Priority: cavebots:visual_quality_not_assessed (medium; insufficient_evidence).
+- **G4 — Action execution (Effective):** possible interruption 4.2s (held-input state must be checked); 5550 confirmed inputs Justification: 5550 physical action(s) were confirmed without recorded execution failures. Priority: cavebots:long_inter_dispatch_gap (medium; observed_gap_needs_interpretation).
+- **G5 — Objective progress (Blocked):** no behaviour-linked progress observed; indicator discovery 0 accepted from 0 request(s); terminal states {}; 0 valid of 0 attempted indicator measurements (0 unchanged); pipeline stopped at not_exercised_or_not_instrumented; findings none Justification: Objective progress could not be assessed because prerequisite objective or game-state evidence is missing. Upstream dependencies: G1, G2. Priority: no priority finding.
+- **G6 — Learning and adaptation (Unproven):** objective learning not enabled (disabled); 0 observed action-selection changes after learning events (not causal attribution); 0 mechanics acquired; findings none Justification: No learning update or resulting decision change was recorded. Priority: no priority finding.
+
+### off_line — lumine2-cpu_four_games_300_seed67_verified_recovery_01_r01_04_off_line_off_line
+
+- **G1 — Objective understanding (Unproven):** understood not_observed objective no objective understanding recorded Justification: No objective evidence was recorded. Priority: no priority finding.
+- **G2 — Game-state understanding (Degraded):** player unidentified; tracked no relevant entity roles recorded; 66 meaningful state changes; lifecycle uncertain 0%; weakness: no spatial snapshots were recorded Justification: State evidence exists, but player, entity, position, or lifecycle coverage has a material gap. Priority: no priority finding.
+- **G3 — Behaviour selection (Unproven):** selected behaviour not recorded via sequence with target unavailable because reason not recorded; visual assessment unclear; observed outcome unavailable; 288 behaviour transitions Justification: 288 behaviour selection(s) were recorded without independent visual assessment.; reusable behavior candidates/CPU-selected/finally-arbitrated/dispatched/progress=0/0/0/0/0; independent visual behavior review=0/288 behavior-transition observations; 0 paired windows Priority: off_line:visual_quality_not_assessed (medium; insufficient_evidence).
+- **G4 — Action execution (Effective):** possible interruption 7.8s (held-input state must be checked); 15769 confirmed inputs Justification: 15769 physical action(s) were confirmed without recorded execution failures. Priority: off_line:long_inter_dispatch_gap (medium; observed_gap_needs_interpretation).
+- **G5 — Objective progress (Blocked):** no behaviour-linked progress observed; indicator discovery 0 accepted from 0 request(s); terminal states {}; 0 valid of 0 attempted indicator measurements (0 unchanged); pipeline stopped at not_exercised_or_not_instrumented; findings none Justification: Objective progress could not be assessed because prerequisite objective or game-state evidence is missing. Upstream dependencies: G1, G2. Priority: no priority finding.
+- **G6 — Learning and adaptation (Unproven):** objective learning not enabled (disabled); 0 observed action-selection changes after learning events (not causal attribution); 0 mechanics acquired; findings none Justification: No learning update or resulting decision change was recorded. Priority: no priority finding.
+
+### Highest-priority actionable findings
+
+- **asteroid_capitalist:long_inter_dispatch_gap [G4; high_potential]:** Trace whether a confirmed held action spans the long dispatch gaps; if not, correct the decision path that returns wait or suppresses an executable action. Evidence: 5077284ee6c84f9e92a1c17069ea9c95, b0620d96120647c08aed92791b7d688b, f3ffa2516a3846688870ff29e61760fd, 4c9e7baf6d3b42d9a3e59ead5d2c622f, efd00308298b4f85a8f21b903370fb96.
+- **blarglike:long_inter_dispatch_gap [G4; high_potential]:** Trace whether a confirmed held action spans the long dispatch gaps; if not, correct the decision path that returns wait or suppresses an executable action. Evidence: 209f7cc56dfd4915b0ab83fa614cd1c9, c55538e8c0324943b9feb2a2ac5290cc, d37eaaf670fc424ab14698b6c561791f, 54cc1845bbb94be59e7d3366353dfc54, 066c42280ae34e369d8ba6ca1370de01.
+- **off_line:long_inter_dispatch_gap [G4; high_potential]:** Trace whether a confirmed held action spans the long dispatch gaps; if not, correct the decision path that returns wait or suppresses an executable action. Evidence: 3559d378a7a34e0494f0310cb53f274f, dfe8c94f8a0147719132c1203fdf3b6c, dfe8c94f8a0147719132c1203fdf3b6c, 4b5f2700d9ad47b09afe797d8045f431, bedd4faeddcf4629abbfb5c76b497da2.
+- **cavebots:long_inter_dispatch_gap [G4; high_potential]:** Trace whether a confirmed held action spans the long dispatch gaps; if not, correct the decision path that returns wait or suppresses an executable action. Evidence: 5bdac077ed2344c2bae48294184e2608, 93964c08a02b4fe9bc5b98a878dee631, 376f6dfffe7948cab3e013eaea87c8e7, 849fa77e76434b09a87ff9da9cb7c7c9, 633311a64d10445b85c680b72e6cca22.
+- **asteroid_capitalist:lifecycle_uncertainty [G2; high_potential]:** Use the recorded freshness/confirmation gate timeline to identify which source-valid post-input evidence is missing; correct the rejecting gate and replay the retained transition frames. Do not bypass lifecycle confirmation. Evidence: d242e11a8f354ac49cc030b98b7aea9e.
+- **asteroid_capitalist:visual_quality_not_assessed [G3; unknown]:** Capture and independently assess exact pre/post screenshots for selected behaviours before recommending a policy change. Evidence: 12093888c4e1401385c9f47030181647, 68289db03172492ebaeef85e7a3a6719, 7997904114a54e9f93990c036a42a24e, da5e28d4d07f4b33b4df2a6d75059df0.
+
+### Confirmed root causes and recommended corrections
+
+- **V81-05 [G2, G4]**: The available evidence supports a missing confirmed post-input transition: the retained observations precede the first physical dispatch, and both still show the title. The lifecycle logic in `VisualLifecycleManager.observe` requires a confirmed input interval and positive current gameplay evidence, or two distinct post-dispatch frames that differ from the title reference. However, this run does not retain the `confirmation_gates` snapshot or rejection list for the cited transition, so the exact rejecting gate cannot be confirmed. The click recorded after frame 308 also appears below the Play button, but the retained evidence does not show its post-action result; its effect is unresolved. Correction: Preserve conservative lifecycle confirmation. Emit the lifecycle evidence record and its `confirmation_gates` and `rejection_gates` for uncertain evaluations in this runtime trace. Ensure the title-start action is grounded to the detected Play-button location and record its physical dispatch; only confirm active after fresh post-dispatch evidence passes the existing gates. Do not infer active state from either retained title frame.
+
+## Run and benchmark
+
+- **Run:** `V10.2.76-lumine2-cpu-verified-recovery` / `lumine2-cpu_four_games_300_seed67_verified_recovery_01`
+- **Configuration:** invalid
+- **Benchmark status:** complete
+- **Aggregate normalized score:** 0.05930804524114384
+- **Scoring coverage:** {'scored': 4, 'total': 4}
+- **Effective checklist coverage:** 19 / 51 registered checks supported by evidence
+- **Checklist results:** 16 pass, 0 warning, 3 fail, 12 insufficient evidence, 20 not applicable
+- **Model calls:** 2908
+
+Check-level details and evidence gaps are in `trace-analysis.md`.
