@@ -507,15 +507,31 @@ class Lumine2CPUPolicy:
                 if str(self.explorer._action_id(index, item)) == candidate_id), None)
             if not isinstance(candidate, dict) or not self._candidate_grounded(candidate, observation):
                 continue
-            from copy import copy
-            proposal = copy(selected) if selected is not None else SimpleNamespace()
-            decision = copy(getattr(selected, "decision", SimpleNamespace()))
-            plan = copy(getattr(decision, "plan", SimpleNamespace()))
-            plan.actions = [dict(candidate)]
-            decision.plan = plan
-            proposal.decision = decision
-            proposal.candidate_id = candidate_id
-            return proposal
+            source_decision = getattr(selected, "decision", None)
+            decision = Decision(
+                plan=SimpleNamespace(actions=[dict(candidate)]),
+                note=getattr(source_decision, "note", "CPU grounded candidate"),
+                usage=getattr(source_decision, "usage", None),
+                provider_metadata=getattr(source_decision, "provider_metadata", None),
+                inference_latency_s=getattr(source_decision, "inference_latency_s", None),
+            )
+            same_candidate = candidate_id == getattr(selected, "candidate_id", None)
+            return SimpleNamespace(
+                controller_id=getattr(selected, "controller_id", "cpu-adaptive-explorer-v2"),
+                decision=decision,
+                episode_id=getattr(selected, "episode_id", getattr(observation, "episode_id", None)),
+                observation_id=getattr(selected, "observation_id", getattr(observation, "observation_id", None)),
+                source_observation_monotonic_s=getattr(selected, "source_observation_monotonic_s", None),
+                created_at_monotonic_s=getattr(selected, "created_at_monotonic_s", 0.0),
+                valid_until_monotonic_s=getattr(selected, "valid_until_monotonic_s", float("inf")),
+                priority=getattr(selected, "priority", 0),
+                max_observation_age_s=getattr(selected, "max_observation_age_s", 1.0),
+                candidate_id=candidate_id,
+                candidate_trial_id=(getattr(selected, "candidate_trial_id", None) if same_candidate else None),
+                candidate_context_key=(getattr(selected, "candidate_context_key", None) if same_candidate else None),
+                candidate_scene_id=getattr(selected, "candidate_scene_id", None),
+                release_inputs=(getattr(selected, "release_inputs", False) if same_candidate else False),
+            )
         return None
 
     def _build_lifecycle_decision(self, observation, features):

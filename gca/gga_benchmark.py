@@ -1011,6 +1011,14 @@ _VERSION_EXECUTION_PROFILES["V10.2.82-lumine2-cpu-lifecycle-ownership"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.81-lumine2-cpu-grounded-recovery"],
     "profile_description": "CPU lifecycle ownership persists through startup, uncertain states, overlays and terminal recovery; lifecycle dispatch is physically verified before Lumine2 receives active gameplay",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.83-lumine2-lifecycle-candidate-fix"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.82-lumine2-lifecycle-ownership"],
+    "profile_description": "Standalone Lumine2 lifecycle ownership with immutable-safe construction of grounded CPU candidates",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.83-lumine2-cpu-lifecycle-candidate-fix"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.82-lumine2-cpu-lifecycle-ownership"],
+    "profile_description": "CPU-assisted Lumine2 lifecycle ownership with immutable-safe construction of grounded CPU candidates",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],
