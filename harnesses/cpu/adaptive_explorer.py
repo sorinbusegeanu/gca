@@ -110,6 +110,8 @@ class AdaptiveExplorer:
         self.context_duration_levels: dict[tuple[str, str], int] = {}
         self._pending: tuple[str, str, float] | None = None
         self._deferred_pending: dict[str, tuple[str, str, float]] = {}
+        self._external_candidate_trials: dict[tuple[str, str], str] = {}
+        self._external_candidate_ids: set[str] = set()
         self._last_observation: HarnessObservation | None = None
         self._last_features = None
         self._last_signal: AssessmentSignal | None = None
@@ -281,6 +283,8 @@ class AdaptiveExplorer:
         self.context_duration_levels.clear()
         self._pending = None
         self._deferred_pending.clear()
+        self._external_candidate_trials.clear()
+        self._external_candidate_ids.clear()
         self._last_observation = None
         self._last_features = None
         self._last_signal = None
@@ -1151,8 +1155,10 @@ class AdaptiveExplorer:
                         if event.get("candidate_id") == action_id
                         and (deferred_id is None or event.get("execution_id") == deferred_id)
                         and (deferred_id is not None or event.get("execution_id") not in self._deferred_pending)
-                        and event.get("controller_id") in {self.controller_id,
-                            "hybrid-cpu-explorer-async-vlm-v3"}
+                        and (event.get("controller_id") in {self.controller_id,
+                                "hybrid-cpu-explorer-async-vlm-v3"} or
+                            (action_id in self._external_candidate_ids and
+                                event.get("controller_id") == "lumine2"))
                         and event.get("state") in {"running", "completed"}
                         and not event.get("error")]
             execution_ids = {str(event.get("execution_id")) for event in matching}
@@ -1849,6 +1855,12 @@ class AdaptiveExplorer:
                                   dispatched_at_monotonic_s: float, *,
                                   continuing_held_input: bool = False) -> bool:
         """Start the action-effect window only after confirmed physical control."""
+        external_context = self._external_candidate_trials.get(
+            (str(candidate_id or ""), str(trial_id or "")))
+        if (external_context is not None and math.isfinite(dispatched_at_monotonic_s)):
+            self._physically_dispatched_candidate_ids.add(str(candidate_id))
+            self._external_candidate_trials.pop((str(candidate_id), str(trial_id)), None)
+            return True
         if (not candidate_id or trial_id != self._active_trial_id or
                 candidate_id != self._active_trial_candidate_id or
                 not math.isfinite(dispatched_at_monotonic_s)):
@@ -1864,6 +1876,40 @@ class AdaptiveExplorer:
             self._active_trial_last_rerank_at_s = dispatched_at_monotonic_s
             self._active_trial_window_trial_id = trial_id
         return True
+
+    def score_external_candidate(self, candidate: dict[str, Any], context: str) -> dict[str, Any]:
+        """Score another native proposal with the explorer's current UCB/effect model."""
+        item = dict(candidate)
+        index = len(self.candidates)
+        self.candidates.append(item)
+        try:
+            total_trials = max(1.0, sum(self._trial_stat(context,
+                self._action_id(position, action))[1]
+                for position, action in enumerate(self.candidates)))
+            score = self._score_candidate(index, context, total_trials=total_trials,
+                force_explore=False,
+                least_penalized_fallback=self._candidate_rejection_penalty(
+                    self._action_id(index, item), context) >= .75)
+            score["eligible"] = score["rejection_penalty"] < .75
+            self._candidate_contexts[score["candidate_id"]] = context
+            return score
+        finally:
+            self.candidates.pop()
+
+    def register_external_selection(self, candidate_id: str, trial_id: str,
+                                    context: str, before: float = 0.0) -> None:
+        """Route verified external-agent execution through normal effect learning."""
+        candidate_id, trial_id = str(candidate_id), str(trial_id)
+        self._external_candidate_ids.add(candidate_id)
+        self._external_candidate_trials[(candidate_id, trial_id)] = str(context)
+        if len(self._external_candidate_ids) > 128:
+            retained = set(list(self._external_candidate_ids)[-96:])
+            self._external_candidate_ids.intersection_update(retained)
+            self._external_candidate_trials = {
+                key: value for key, value in self._external_candidate_trials.items()
+                if key[0] in retained}
+        self._candidate_contexts[candidate_id] = str(context)
+        self._pending = (candidate_id, str(context), float(before))
 
     def discard_pending_outcome(self) -> None:
         """Do not learn from the CPU proposal when arbitration executed another action."""

@@ -1443,6 +1443,8 @@ class GGAAgentAdapter:
                  execution.get("controller_id") or mode)
         elapsed = getattr(observation, "t", getattr(observation, "elapsed_s", None))
         held = dict(getattr(observation, "held", {}) or {})
+        held_state_confirmed = (all(name in held and isinstance(held.get(name),
+            (list, tuple, set, frozenset)) for name in ("keys", "buttons")))
         decision_metadata = dict(getattr(decision, "provider_metadata", {}) or {})
         self._trace.emit("agent.decision", {
             "observation_id": observation_id,
@@ -1459,7 +1461,7 @@ class GGAAgentAdapter:
             "lifecycle_state": lifecycle_state,
             "held_state": {key: value for key, value in held.items()
                 if key in {"keys", "buttons", "pointer"}},
-            "held_state_confirmed": True,
+            "held_state_confirmed": held_state_confirmed,
             "candidate_id": execution.get("candidate_id"),
             "source_frame_id": getattr(observation, "frame_number",
                 getattr(observation, "frame", None)),

@@ -248,6 +248,12 @@ def test_decision_trace_records_lifecycle_owner_and_execution_on_all_dispatch_pa
     assert payload["lifecycle_state"] == "active"
     assert payload["execution_lifecycle_owner"] == "cpu-selection"
     assert payload["held_state_confirmed"] is True
+
+    recorded.clear()
+    observation.held = {"pointer": None}
+    adapter._emit_agent_decision_event(observation, action, execution, mode="cpu",
+        latency_s=.01)
+    assert recorded[0][1]["held_state_confirmed"] is False
     adapter._trace = None
     adapter.close()
 

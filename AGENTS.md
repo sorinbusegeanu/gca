@@ -174,10 +174,10 @@ Record at minimum:
 
 Preserve the historical 600-second results. Starting after V7.1, the standard
 development benchmark is four official practice games once for 300 seconds each,
-seed 67, headless. GPT-6-Luna with medium reasoning is the reference development
-model; later versions record the actual agent/model configuration and explain any
-deviation. Keep game set, duration, seed, run count and scoring protocol fixed for
-version comparisons. Use ABTI after each standard benchmark.
+seed 67, headless. Use the model and reasoning settings registered for the
+benchmark version; record the actual agent/model configuration. Keep game set,
+duration, seed, run count and scoring protocol fixed for version comparisons. Use
+ABTI after each standard benchmark.
 
 The mandatory per-version record is `docs/benchmark-results.md`. Add one cumulative
 row after each standard run with per-game raw/normalized score, official unweighted

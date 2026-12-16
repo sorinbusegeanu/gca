@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -321,6 +322,9 @@ def test_fresh_async_lumine_proposal_can_win_later_arbitration():
         async def decide(self,_obs,**_kwargs): return SimpleNamespace()
         def select_from_assessment(self,_obs):
             return SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(actions=[{"action":"press_key","key":"A"}])))
+        def score_external_candidate(self, candidate, _context):
+            return {"candidate_id": "action:semantic:lumine-test", "final_score": 1.0,
+                "eligible": True, "rejection_penalty": 0.0}
     class FakeLifecycle:
         def observe(self,*_args,**_kwargs): return SimpleNamespace(state="active",action=None,
             control_required=False,evidence=(),source_recognition=None,transition=None)
@@ -340,7 +344,61 @@ def test_fresh_async_lumine_proposal_can_win_later_arbitration():
     assert result.decision.plan.actions[0]["action"] == "lumine_chunk"
 
 
-def test_productive_cpu_candidate_outranks_grounded_lumine_proposal():
+def test_losing_lumine_proposal_is_reconsidered_while_fresh_and_grounded():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    class Lumine:
+        metrics={}; trace_writer=None
+        async def decide(self, _obs):
+            return SimpleNamespace(controller_id="lumine2", decision=SimpleNamespace(
+                plan=SimpleNamespace(actions=[{"action":"lumine_chunk", "steps":[
+                    {"keys":["A"], "buttons":[], "wheel":0, "x":160, "y":100}
+                    for _ in range(6)]}])))
+    class Explorer:
+        controller_id="cpu-adaptive-explorer-v2"
+        _last_signal=SimpleNamespace(new_evidence=True, stagnated=False)
+        _last_features=None
+        assessor=SimpleNamespace(last_features=None)
+        last_selection_scores=[{"candidate_id":"cpu", "final_score":.7, "eligible":True}]
+        calls=0
+        async def decide(self, _obs, **_kwargs): return SimpleNamespace()
+        def select_from_assessment(self, _obs):
+            return SimpleNamespace(candidate_id="cpu", decision=SimpleNamespace(
+                plan=SimpleNamespace(actions=[{"action":"press_key", "key":"A"}])))
+        def score_external_candidate(self, _candidate, _context):
+            self.calls += 1
+            return {"candidate_id":"lum", "final_score":.2 if self.calls == 1 else 1.0,
+                "eligible":True, "rejection_penalty":0.0}
+        def _context_key(self, _features): return "context"
+        def register_external_selection(self, *_args): pass
+        def discard_pending_outcome(self): pass
+    class Lifecycle:
+        def observe(self, *_a, **_k): return SimpleNamespace(state="active", action=None,
+            control_required=False, evidence=(), source_recognition=None, transition=None)
+    observation=SimpleNamespace(observation_id="ep:1",episode_id="ep",scene_id="scene",t=.2,
+        captured_at_monotonic_s=time.monotonic(),
+        public_info={"controls":"Press A to move", "width":320, "height":200},
+        visual_frame=object())
+    explorer=Explorer()
+    policy=Lumine2CPUPolicy(lumine=Lumine(),explorer=explorer,lifecycle=Lifecycle())
+    policy._allowed_keys={"A"}
+    async def run():
+        first=await policy.decide(observation)
+        await asyncio.sleep(0)
+        second=await policy.decide(SimpleNamespace(**{**vars(observation),
+            "observation_id":"ep:2", "t":.4}))
+        third=await policy.decide(SimpleNamespace(**{**vars(observation),
+            "observation_id":"ep:3", "t":.6}))
+        return first,second,third
+    first,second,third=asyncio.run(run())
+    assert first.controller_id == "lumine2-cpu-arbitration"
+    assert second.controller_id == "lumine2-cpu-arbitration"
+    assert third.controller_id == "lumine2"
+    assert third.candidate_id == "lum"
+    assert [row["reason"] for row in policy.last_trace["arbitration_outcomes"]
+        if row.get("proposal_id") == "ep:1"] == ["highest_comparable_score"]
+
+
+def test_cpu_effectiveness_ranks_against_lumine_without_an_absolute_gate():
     from agents.lumine2_cpu import Lumine2CPUPolicy
 
     class Lumine:
@@ -362,6 +420,9 @@ def test_productive_cpu_candidate_outranks_grounded_lumine_proposal():
         async def decide(self, _obs, **_kwargs): return SimpleNamespace()
         def select_from_assessment(self, _obs): return SimpleNamespace(candidate_id="cpu-a",
             decision=SimpleNamespace(plan=SimpleNamespace(actions=[{"action":"press_key", "key":"A"}])))
+        def score_external_candidate(self, candidate, _context):
+            return {"candidate_id": "action:semantic:lumine-test", "final_score": 0.2,
+                "eligible": True, "rejection_penalty": 0.0}
 
     class Lifecycle:
         def observe(self, *_args, **_kwargs): return SimpleNamespace(state="active", action=None,
@@ -392,9 +453,8 @@ def test_unattributed_cpu_preferences_do_not_count_as_productive_evidence():
     candidate = SimpleNamespace(candidate_id="cpu-a")
     policy = Lumine2CPUPolicy(lumine=SimpleNamespace(metrics={}, trace_writer=None),
         explorer=explorer, lifecycle=SimpleNamespace())
-    score, productive = policy._cpu_candidate_evidence(candidate)
+    score = policy._cpu_candidate_evidence(candidate)
     assert score == 0.7
-    assert productive is False
 
 
 def test_cpu_keeps_selecting_actions_while_lumine_inference_is_pending():
@@ -423,6 +483,9 @@ def test_cpu_keeps_selecting_actions_while_lumine_inference_is_pending():
             return SimpleNamespace(candidate_id=observation.observation_id,
                 decision=SimpleNamespace(plan=SimpleNamespace(actions=[
                     {"action":"press_key", "key":"A"}])))
+        def score_external_candidate(self, candidate, _context):
+            return {"candidate_id": "action:semantic:lumine-test", "final_score": 1.0,
+                "eligible": True, "rejection_penalty": 0.0}
 
     class Lifecycle:
         def observe(self, *_args, **_kwargs): return SimpleNamespace(state="active", action=None,
@@ -449,6 +512,34 @@ def test_cpu_keeps_selecting_actions_while_lumine_inference_is_pending():
     assert first.decision.plan.actions == expected
     assert second.decision.plan.actions == expected
     assert third.controller_id == "lumine2"
+
+
+def test_pending_cpu_monitor_refreshes_trace_with_current_cpu_selection():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    class Lumine:
+        metrics={}; trace_writer=None
+        async def decide(self, _obs): return None
+    class Explorer:
+        _last_signal=SimpleNamespace(new_evidence=True, stagnated=False)
+        assessor=SimpleNamespace(last_features=None)
+        async def decide(self, _obs, **_kwargs): return SimpleNamespace()
+        def select_from_assessment(self, _obs): return SimpleNamespace(candidate_id="cpu-now",
+            decision=SimpleNamespace(plan=SimpleNamespace(actions=[{"action":"press_key","key":"A"}])))
+    class Lifecycle:
+        def observe(self, *_a, **_k): return SimpleNamespace(state="active",action=None,
+            control_required=False,evidence=(),source_recognition=None,transition=None)
+    policy=Lumine2CPUPolicy(lumine=Lumine(),explorer=Explorer(),lifecycle=Lifecycle())
+    policy._allowed_keys={"A"}
+    policy._last_selected_source="lumine2"
+    policy._last_selected_action={"action":"lumine_chunk"}
+    observation=SimpleNamespace(observation_id="ep:pending",episode_id="ep",scene_id="scene",t=.4,
+        public_info={"controls":"Press A to move"},visual_frame=object())
+    result=asyncio.run(policy.decide_cpu_while_lumine_pending(observation))
+    assert result.controller_id == "lumine2-cpu-arbitration"
+    trace=policy.last_trace
+    assert trace["selected_execution_mode"] == "cpu"
+    assert trace["selected_action"] == {"action":"press_key","key":"A"}
+    assert trace["selected_candidate_id"] == "cpu-now"
     assert lumine.calls == 1
 
 
@@ -816,6 +907,26 @@ def test_candidate_selection_skips_higher_ranked_ungrounded_candidate():
     grounded=policy._highest_ranked_grounded_candidate(obs,selected)
     assert grounded.decision.plan.actions == [next_candidate]
     assert grounded.candidate_id == "next"
+
+
+def test_v81b_least_rejected_grounded_candidate_is_used_as_exploration_fallback():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    candidates=[{"action":"press_key","key":"Q"}, {"action":"press_key","key":"W"}]
+    explorer=SimpleNamespace(candidates=candidates,
+        last_selection_scores=[{"candidate_id":"q","eligible":False,"rejection_penalty":1.2,
+            "final_score":10.0}, {"candidate_id":"w","eligible":False,"rejection_penalty":.9,
+            "final_score":-2.0}],
+        _action_id=lambda index,_action:("q","w")[index])
+    policy=Lumine2CPUPolicy(lumine=SimpleNamespace(metrics={},trace_writer=None),
+        explorer=explorer,lifecycle=SimpleNamespace())
+    policy._allowed_keys={"Q","W"}
+    observation=SimpleNamespace(observation_id="ep:1",episode_id="ep",public_info={
+        "controls":"Press Q or W to move"},visual_frame=object())
+    selected=SimpleNamespace(controller_id="cpu",decision=SimpleNamespace(
+        plan=SimpleNamespace(actions=[candidates[0]])),candidate_id="q")
+    result=policy._highest_ranked_grounded_candidate(observation,selected)
+    assert result.candidate_id == "w"
+    assert result.decision.note == "V8.1b grounded exploration fallback"
 
 
 def test_candidate_selection_handles_frozen_explorer_proposals():

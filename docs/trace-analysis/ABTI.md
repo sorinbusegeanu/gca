@@ -52,7 +52,7 @@ From the repository root:
 .venv/bin/python -m tools.abti.cli analyse data/experiments/V8/<run-id> --reference data/experiments/V7-300s/<run-id>
 ```
 
-The standard benchmark is the four public GGA games, 300 seconds per game, one run, seed 67, headless, GPT-6-Luna/medium, using the runner's profile for the requested version. Set `--run-id` or `--output` to choose the artifact destination. `analyse` reads an existing completed run and does not repeat gameplay. Both commands run deterministic checks followed by roadmap-aware classification and independently bounded issue investigations. ABTI reasoning defaults to GPT-6-Luna with medium reasoning; the gameplay benchmark model also remains GPT-6-Luna/medium. The benchmark uses `--analysis-model` and `--analysis-reasoning` for investigation overrides. The standalone `analyse` command uses `--model` and `--reasoning`.
+The standard benchmark is the four public GGA games, 300 seconds per game, one run, seed 67, headless, using the runner's profile for the requested version. Set `--run-id` or `--output` to choose the artifact destination. `analyse` reads an existing completed run and does not repeat gameplay. Both commands run deterministic checks followed by roadmap-aware classification and independently bounded issue investigations. ABTI reasoning defaults to GPT-6-Luna with medium reasoning. The benchmark uses `--analysis-model` and `--analysis-reasoning` for investigation overrides. The standalone `analyse` command uses `--model` and `--reasoning`.
 
 Benchmark mode accepts `--duration SECONDS` as a positive integer (default 300).
 The value is forwarded to the GGA runner as `--duration-s`, saved in benchmark
