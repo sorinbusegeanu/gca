@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import cv2
 import json
+import math
 import numpy as np
 import re
 import time
@@ -179,6 +180,102 @@ def translate_lumine_actions(actions, *, pointer: tuple[int, int] | None,
             "mouse_endpoint": (x, y)}
 
 
+def encode_lumine_execution_action(actions, *, held_state=None, accepted=True,
+                                   continued=False, viewport=None,
+                                   screenshot_size=None) -> str:
+    """Encode confirmed GGA input as Lumine's complete six-slice action block."""
+    actions = [dict(item) for item in (actions or ()) if isinstance(item, dict)]
+    held_state = held_state if isinstance(held_state, dict) else {}
+    width, height = viewport or (1280, 720)
+    image_width, image_height = screenshot_size or (width, height)
+    if min(width, height, image_width, image_height) <= 0:
+        raise ValueError("Execution-history image dimensions must be positive")
+    slices = [[[], [], 0, 0] for _ in range(NUM_CHUNK)]
+    pointer = held_state.get("pointer")
+    px, py = tuple(pointer) if isinstance(pointer, (list, tuple)) and len(pointer) == 2 else (width // 2, height // 2)
+    total_dx = total_dy = total_wheel = 0
+
+    def key_name(value):
+        raw = str(value)
+        folded = raw.casefold()
+        arrow_aliases = {"arrowleft": "Left", "arrowright": "Right",
+                         "arrowup": "Up", "arrowdown": "Down"}
+        if folded in arrow_aliases:
+            return arrow_aliases[folded]
+        return next((key for key in _KEYS if key.casefold() == folded), raw)
+
+    def apply_state(keys, buttons, start, count):
+        for offset in range(max(0, start), min(NUM_CHUNK, start + count)):
+            slices[offset][0] = [key_name(key) for key in keys]
+            slices[offset][1] = [({"left": "LB", "right": "RB", "middle": "MB"}.get(
+                str(button).casefold(), str(button))) for button in buttons]
+
+    if continued:
+        apply_state(held_state.get("keys", ()), held_state.get("buttons", ()), 0, NUM_CHUNK)
+    elif accepted:
+        cursor_x, cursor_y = int(px or 0), int(py or 0)
+        cursor_index = 0
+        for action in actions:
+            kind = str(action.get("action") or "")
+            if kind == "wait" and not action.get("release_inputs", False):
+                apply_state(held_state.get("keys", ()), held_state.get("buttons", ()),
+                            cursor_index, NUM_CHUNK - cursor_index)
+                cursor_index = NUM_CHUNK
+                continue
+            if kind == "lumine_chunk":
+                steps = list(action.get("steps", ()))
+                start_pointer = (px, py)
+                for index, step in enumerate(steps[:NUM_CHUNK]):
+                    apply_state(step.get("keys", ()), step.get("buttons", ()), index, 1)
+                    slices[index][3] = int(step.get("wheel", 0))
+                endpoint = action.get("mouse_endpoint")
+                if isinstance(endpoint, (list, tuple)) and len(endpoint) == 2:
+                    total_dx += round((float(endpoint[0]) - float(start_pointer[0] or 0)) * image_width / width)
+                    total_dy += round((float(endpoint[1]) - float(start_pointer[1] or 0)) * image_height / height)
+                continue
+            if kind in {"press_key", "key_down"}:
+                keys = [action.get("key")] if action.get("key") else []
+            else:
+                raw_keys = action.get("keys", ())
+                keys = [raw_keys] if isinstance(raw_keys, str) else list(raw_keys or ())
+            raw_buttons = action.get("buttons", ())
+            buttons = [raw_buttons] if isinstance(raw_buttons, str) else list(raw_buttons or ())
+            if kind in {"click", "click_hold", "drag", "right_click"}:
+                buttons = [action.get("button") or ("right" if kind == "right_click" else "left")]
+            duration = action.get("duration_ms")
+            if duration is None:
+                duration = round(float(action.get("duration", action.get("duration_s", .2))) * 1000)
+            count = (1 if kind in {"click", "right_click"} else
+                     max(1, min(NUM_CHUNK, math.ceil(max(0, float(duration)) / 33))) if keys or buttons else 0)
+            apply_state(keys, buttons, cursor_index, count)
+            cursor_index += count
+            if kind in {"mouse_move", "move"}:
+                target_x = action.get("x")
+                target_y = action.get("y")
+                if target_x is not None and target_y is not None:
+                    if action.get("coordinate_space") == "normalized":
+                        tx, ty = int(float(target_x) * width), int(float(target_y) * height)
+                    else:
+                        tx, ty = int(target_x), int(target_y)
+                    total_dx += round((tx - cursor_x) * image_width / width)
+                    total_dy += round((ty - cursor_y) * image_height / height)
+                    cursor_x, cursor_y = tx, ty
+            if kind == "scroll":
+                total_wheel += round(-float(action.get("dy", action.get("delta_y", 0))))
+    if not continued and not accepted:
+        apply_state(held_state.get("keys", ()), held_state.get("buttons", ()), 0, NUM_CHUNK)
+
+    dx_slices = _split_evenly(max(-10_000, min(10_000, total_dx)), NUM_CHUNK)
+    dy_slices = _split_evenly(max(-10_000, min(10_000, total_dy)), NUM_CHUNK)
+    wheel_slices = _split_evenly(max(-120, min(120, total_wheel)), NUM_CHUNK)
+    chunks = []
+    for index, (keys, buttons, _, wheel) in enumerate(slices):
+        slices[index][2] = wheel_slices[index] if total_wheel else wheel
+        chunks.append(" ".join([*keys, *buttons]))
+    mouse = f"{sum(dx_slices)} {sum(dy_slices)} {sum(s[2] for s in slices)}"
+    return "<|action_start|>" + mouse + "<|action_sep|>" + "<|action_sep|>".join(chunks) + "<|action_end|>"
+
+
 class Lumine2Client:
     """Small GCA-owned client implementing Lumine 2's official API contract."""
 
@@ -239,15 +336,18 @@ class Lumine2Client:
         response = self.session.post(self._route("/reset"), headers=self._headers(), timeout=10)
         response.raise_for_status()
 
-    def complete(self, messages: list[dict], *, observation_index: int | None = None) -> str:
+    def complete(self, messages: list[dict], *, observation_index: int | None = None,
+                 execution_history: list[dict] | None = None) -> str:
         started = time.perf_counter()
         payload = {"model": self.model, "messages": messages, "max_tokens": self.max_tokens,
                    "stream": False}
+        if execution_history:
+            payload["execution_history"] = execution_history
+        if observation_index is not None:
+            payload["messages"] = [dict(message) for message in messages]
+            payload["messages"][-1]["observation_index"] = observation_index
         if self.server_reasoning:
             payload["include_reasoning_context"] = True
-            if observation_index is not None:
-                payload["messages"] = [dict(message) for message in messages]
-                payload["messages"][-1]["observation_index"] = observation_index
         else:
             payload["action_only"] = True
         encoded_payload = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -292,16 +392,19 @@ class Lumine2Policy:
                         "prompt_compositions": []}
         self._episode_prompt: str | None = None
         self._observation_index = 0
+        self._submitted_history_through = -1
 
     async def activate(self, context) -> None:
         self.client.check_server_config()
         self.client.reset()
         self._episode_prompt = None
         self._observation_index = 0
+        self._submitted_history_through = -1
 
     async def finish_episode(self) -> None:
         self.client.reset()
         self._episode_prompt = None
+        self._submitted_history_through = -1
 
     async def close(self) -> None:
         self.client.close()
@@ -342,8 +445,10 @@ class Lumine2Policy:
         attempt = {"observation_id": observation.observation_id, "state": "started",
                    "stage": "screenshot_preparation", "raw_output": None,
                    "elapsed_gameplay_s": getattr(observation, "t", None)}
-        observation_index = self._observation_index
-        self._observation_index += 1
+        supplied_index = getattr(observation, "observation_index", None)
+        observation_index = (int(supplied_index) if isinstance(supplied_index, int)
+                             else self._observation_index)
+        self._observation_index = max(self._observation_index, observation_index + 1)
         attempt["observation_index"] = observation_index
         self.metrics["inference_attempts"] += 1
         self.metrics["inference_events"].append(attempt)
@@ -367,9 +472,24 @@ class Lumine2Policy:
             {"role": "user", "content": [{"type": "image_url",
                 "image_url": "data:image/jpeg;base64," + image}]},
             ]
+            history = []
+            for item in (getattr(observation, "execution_history", ()) or ()):
+                if (not isinstance(item, dict) or not
+                        self._submitted_history_through < int(item.get("observation_index", -1)) < observation_index):
+                    continue
+                entry = dict(item)
+                historical_image = entry.pop("image_bytes", None)
+                if historical_image is not None:
+                    encoded, _, _, _ = prepare_lumine_image(historical_image)
+                    entry["image"] = "data:image/jpeg;base64," + encoded
+                history.append(entry)
             self.metrics["model_calls"] += 1
             raw = await asyncio.to_thread(self.client.complete, messages,
-                                          observation_index=observation_index)
+                observation_index=observation_index, execution_history=history)
+            if history:
+                self._submitted_history_through = max(
+                    self._submitted_history_through,
+                    max(int(item["observation_index"]) for item in history))
             attempt["raw_output"] = raw[:4000]
             attempt["stage"] = "response_parsing"
             thought, actions = parse_lumine_output(raw)

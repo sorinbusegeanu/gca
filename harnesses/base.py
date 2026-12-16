@@ -135,6 +135,10 @@ class HarnessObservation:
     # Official GGA JPEG, retained in memory for adapters that consume it directly.
     image_bytes: bytes | None = None
     runtime_timings: dict[str, float] = field(default_factory=dict)
+    # Official Lumine feedback uses a stable index for every GGA screenshot,
+    # including screenshots observed while another controller owns gameplay.
+    observation_index: int | None = None
+    execution_history: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(slots=True)

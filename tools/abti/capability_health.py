@@ -177,10 +177,18 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
                 payload.get("selected") in {"cpu", "lumine2"} and
                 bool(payload.get("reason")))
     if capability_id == "lumine_cpu_verified_recovery":
+        trigger = payload.get("recovery_trigger")
+        try:
+            inactive_s = float(payload.get("unproductive_duration_s", 0))
+        except (TypeError, ValueError):
+            inactive_s = 0.0
+        inactivity_recovery = (trigger == "prolonged_unproductive_inactivity" and
+                               math.isfinite(inactive_s) and inactive_s >= 10.0)
         return (kind == "lumine_cpu.assessment" and
                 payload.get("state") == "recovery_action_selected" and
-                payload.get("takeover_requires_failed_lumine_action") is True and
-                _integer(payload.get("lumine_failure_observations")) >= 3 and
+                ((payload.get("takeover_requires_failed_lumine_action") is True and
+                  _integer(payload.get("lumine_failure_observations")) >= 3) or
+                 inactivity_recovery) and
                 payload.get("cpu_action_grounded") is True)
     if capability_id == "visual_capture_processing":
         return ((kind == "observation.available" and bool(
@@ -317,7 +325,8 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "lumine_cpu_action_arbitration":
         return kind == "lumine_cpu.arbitration"
     if capability_id == "lumine_cpu_verified_recovery":
-        return kind == "lumine_cpu.assessment" and bool(payload.get("stagnated"))
+        return (kind == "lumine_cpu.assessment" and
+                (bool(payload.get("stagnated")) or bool(payload.get("recovery_trigger"))))
     if capability_id == "visual_capture_processing":
         return kind in {"observation.available", "cpu.visual_assessment"}
     if capability_id == "lumine_action_execution":
@@ -398,7 +407,8 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
     if capability_id == "lumine_cpu_action_arbitration":
         return kind in {"lumine_cpu.assessment", "lumine.inference_attempt"}
     if capability_id == "lumine_cpu_verified_recovery":
-        return kind == "lumine_cpu.assessment" and bool(payload.get("stagnated"))
+        return (kind == "lumine_cpu.assessment" and
+                (bool(payload.get("stagnated")) or bool(payload.get("recovery_trigger"))))
     if capability_id == "lumine_action_execution":
         action = payload.get("action") if isinstance(payload.get("action"), Mapping) else {}
         params = action.get("params") if isinstance(action.get("params"), Mapping) else {}

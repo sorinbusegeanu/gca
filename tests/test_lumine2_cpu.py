@@ -35,6 +35,9 @@ def test_agent_factory_selects_cpu_assisted_lumine_policy():
     verified = _version_execution_profile("V10.2.76-lumine2-cpu-verified-recovery")
     assert verified["agent"] == "lumine2-cpu"
     assert "stagnation alone retains Lumine ownership" in verified["profile_description"]
+    recovery = _version_execution_profile("V10.2.78-lumine2-cpu-recovery")
+    assert recovery["agent"] == "lumine2-cpu"
+    assert "prolonged inactivity" in recovery["profile_description"]
 
 
 def test_cpu_policy_emits_lifecycle_transition_string_without_crashing():
@@ -249,7 +252,7 @@ def test_cpu_arbitration_prefers_lumine_during_normal_gameplay():
         def observe(self,*_args,**_kwargs): return SimpleNamespace(state="active",action=None,
             control_required=False,evidence=(),source_recognition=None,transition=None)
     obs=SimpleNamespace(observation_id="ep:2",episode_id="ep",t=1,
-        public_info={"game_id":"demo","width":320,"height":200,"controls":"A"})
+        public_info={"game_id":"demo","width":320,"height":200,"controls":"Press A to move"})
     policy=Lumine2CPUPolicy(lumine=FakeLumine(),explorer=FakeExplorer(),lifecycle=FakeLifecycle())
     result=asyncio.run(policy.decide(obs))
     assert result.controller_id == "lumine2"
@@ -288,10 +291,20 @@ def test_cpu_recovery_candidate_requires_mechanical_grounding_and_current_visual
     class Fake:
         metrics={}; trace_writer=None
     policy=Lumine2CPUPolicy(lumine=Fake(),explorer=Fake(),lifecycle=Fake())
-    cavebots=SimpleNamespace(public_info={"controls":
-        "Click blocks next to open ground to dig; arrow keys scroll."}, visual_frame=object())
+    cavebots=SimpleNamespace(observation_id="ep:1", episode_id="ep", public_info={"controls":
+        "Click blocks next to open ground to dig; arrow keys scroll."}, visual_frame=object(),
+        visual_results={})
+    policy._allowed_keys = {"ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"}
+    policy._allow_mouse = True
     assert policy._candidate_grounded({"action":"press_key","key":"ArrowDown"},cavebots) is False
-    assert policy._candidate_grounded({"action":"click","x":10,"y":20,"button":"left"},cavebots) is True
+    click = {"action":"click","x":10,"y":20,"button":"left",
+        "_entity_track_id":"block-1", "_entity_semantic_role":"interactable"}
+    policy.explorer.candidates = [dict(click)]
+    policy.explorer.last_visual_candidate_diagnostics = {
+        "episode_id":"ep", "accepted_track_ids":["block-1"]}
+    assert policy._candidate_grounded(click,cavebots) is True
+    assert policy._candidate_grounded({"action":"execute_python"},cavebots) is False
+    assert policy._candidate_grounded({"action":"click","x":10,"y":20,"button":"left"},cavebots) is False
     cavebots.visual_frame=None
     cavebots.image_bytes=None
     cavebots.screenshot_path=None
@@ -332,11 +345,127 @@ def test_verified_ineffective_lumine_action_allows_grounded_cpu_recovery():
             input_events=({"controller_id":"lumine2","event":"dispatched"},),
             actions=({"action":"press_key","key":"A"},)))
     policy=Lumine2CPUPolicy(lumine=Lumine(),explorer=Explorer(),lifecycle=Lifecycle())
-    policy._ineffective_action_signature=repr(obs.action_outcome.actions)
+    policy._ineffective_action_signature=policy._semantic_action_signature(obs.action_outcome.actions)
     policy._ineffective_action_count=2
     result=asyncio.run(policy.decide(obs))
     assert result.controller_id == "lumine2-cpu-recovery"
     assert result.decision.plan.actions == [{"action":"press_key","key":"W"}]
+
+
+def test_ineffective_lumine_action_matching_ignores_coordinates_distances_and_durations():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    class Fake:
+        metrics={}; trace_writer=None
+    policy=Lumine2CPUPolicy(lumine=Fake(),explorer=Fake(),lifecycle=Fake())
+    signal=SimpleNamespace(new_evidence=True,stagnated=True,measured_at_monotonic_s=10.0)
+    for index, action in enumerate((
+            {"action":"press_key","key":"ArrowRight","duration":.2},
+            {"action":"press_key","key":"ArrowRight","duration":.8},
+            {"action":"press_key","key":"ArrowRight","duration":.4}), 1):
+        observation=SimpleNamespace(episode_id="ep",scene_id="scene",action_outcome=SimpleNamespace(
+            actions=(action,), input_events=({"controller_id":"lumine2",
+                "input_dispatch_monotonic_s":9.0+index/10,"source_episode_id":"ep",
+                "source_scene_id":"scene","event":"keydown","key":"ArrowRight"},)))
+        repeated=policy._repeated_ineffective_lumine_action(observation,signal)
+    assert repeated is True
+    assert policy._ineffective_action_count == 3
+    pointer_signatures = [policy._semantic_action_signature(({
+        "action":"click", "x":x, "y":y, "duration":duration},))
+        for x, y, duration in ((10, 20, .1), (240, 80, .8), (55, 150, .4))]
+    assert pointer_signatures[0] == pointer_signatures[1] == pointer_signatures[2]
+    chunk_signatures = [policy._semantic_action_signature(({
+        "action":"lumine_chunk", "dx":distance, "dy":0,
+        "steps":[{"keys":["ArrowRight"], "x":distance, "y":30,
+                  "duration_ms":duration}]},))
+        for distance, duration in ((2, 100), (14, 800), (7, 400))]
+    assert chunk_signatures[0] == chunk_signatures[1] == chunk_signatures[2]
+
+
+def test_visual_progress_requires_fresh_lumine_correlated_change_or_objective_evidence():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    class Fake:
+        metrics={}; trace_writer=None
+    explorer=Fake()
+    explorer.assessor=SimpleNamespace(last_features=SimpleNamespace(
+        difference=.04, changed_fraction=.05, source_episode_id="ep", source_scene_id="scene"))
+    policy=Lumine2CPUPolicy(lumine=Fake(),explorer=explorer,lifecycle=Fake())
+    signal=SimpleNamespace(new_evidence=True,visual_change=.04,measured_at_monotonic_s=10.0,
+        observation_id="ep:2",source_frame_id=2,progress=None)
+    observation=SimpleNamespace(episode_id="ep",scene_id="scene",observation_id="ep:2",
+        action_outcome=SimpleNamespace(input_events=(),execution_events=()))
+    assert policy._visual_progress(signal,observation) is False
+    signal.progress=1.0
+    assert policy._visual_progress(signal,observation) is False
+    signal.progress=None
+    observation.action_outcome=SimpleNamespace(input_events=({"controller_id":"lumine2",
+        "input_dispatch_monotonic_s":9.5,"source_episode_id":"ep","source_scene_id":"scene"},),
+        execution_events=())
+    assert policy._visual_progress(signal,observation) is True
+    observation.action_outcome=SimpleNamespace(input_events=({"controller_id":"lumine2",
+        "input_dispatch_monotonic_s":10.1,"source_episode_id":"ep","source_scene_id":"scene"},),
+        execution_events=())
+    assert policy._visual_progress(signal,observation) is False
+    observation.action_outcome=SimpleNamespace(input_events=({"controller_id":"lumine2",
+        "input_dispatch_monotonic_s":9.5,"source_episode_id":"ep","source_scene_id":"scene"},),
+        execution_events=())
+    explorer.last_reward_updates=[{"reward_scope":"objective progress from attributed physical execution",
+        "reward":1.0,"source_observation_id":"ep:2"}]
+    explorer.assessor.last_features.difference=0.0
+    assert policy._visual_progress(signal,observation) is True
+
+
+def test_prolonged_inactivity_recovers_only_with_grounded_candidate_and_not_explicit_wait():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    class Lumine:
+        metrics={}; trace_writer=None; controller_id="lumine2"
+        last_trace={}
+        async def decide(self,_obs):
+            return SimpleNamespace(controller_id="lumine2",decision=SimpleNamespace(
+                plan=SimpleNamespace(actions=[{"action":"wait","duration":.2}])))
+    class Explorer:
+        controller_id="cpu-adaptive-explorer-v2"
+        _last_signal=SimpleNamespace(new_evidence=True,stagnated=False,
+            measured_at_monotonic_s=20.0,visual_change=0.0)
+        assessor=SimpleNamespace(last_features=None)
+        async def decide(self,_obs,**_kwargs): return SimpleNamespace()
+        def select_from_assessment(self,_obs):
+            return SimpleNamespace(candidate_id="move-w", decision=SimpleNamespace(plan=SimpleNamespace(
+                actions=[{"action":"press_key","key":"W"}])))
+    class Lifecycle:
+        def observe(self,*_args,**_kwargs): return SimpleNamespace(state="active",action=None,
+            control_required=False,evidence=(),source_recognition=None,transition=None)
+    policy=Lumine2CPUPolicy(lumine=Lumine(),explorer=Explorer(),lifecycle=Lifecycle())
+    policy._allowed_keys={"W"}
+    policy._unproductive_since_s=0.0
+    obs=SimpleNamespace(observation_id="ep:20",episode_id="ep",scene_id="scene",t=12.0,
+        captured_at_monotonic_s=20.0,public_info={"controls":"Press W to move"},
+        visual_frame=object(),action_outcome=None)
+    result=asyncio.run(policy.decide(obs))
+    assert result.controller_id == "lumine2-cpu-recovery"
+    assert result.decision.note == "prolonged_unproductive_inactivity"
+
+    policy._recovery_started_s=None
+    policy._owner="lumine2"
+    policy._unproductive_since_s=0.0
+    obs.action_outcome=SimpleNamespace(actions=({"action":"wait","duration":20.0},),
+        input_events=({"controller_id":"lumine2","event":"dispatched"},),execution_events=())
+    obs.observation_id="ep:30"
+    obs.t=30.0
+    policy.lumine.last_trace={"lumine_thought":"Wait for the visible animation to finish."}
+    result=asyncio.run(policy.decide(obs))
+    assert result.controller_id == "lumine2"
+    assert policy.cpu_owner_active is False
+
+
+def test_lumine_chunk_without_confirmed_inputs_can_represent_intentional_wait():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    class Fake:
+        metrics={}; trace_writer=None; last_trace={"lumine_thought":"Let it finish before moving."}
+    policy=Lumine2CPUPolicy(lumine=Fake(),explorer=Fake(),lifecycle=Fake())
+    policy._owner="lumine2"
+    observation=SimpleNamespace(action_outcome=SimpleNamespace(actions=({
+        "action":"press_key", "key":"Space"},)))
+    assert policy._intentional_lumine_wait(observation) is True
 
 
 def test_controller_handoff_releases_previous_owners_held_keys_before_new_action():

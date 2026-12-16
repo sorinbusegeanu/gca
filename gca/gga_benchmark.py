@@ -971,6 +971,18 @@ _VERSION_EXECUTION_PROFILES["V10.2.76-lumine2-cpu-verified-recovery"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.75-lumine2-cpu-arbitration"],
     "profile_description": "CPU recovery requires observed failure of a dispatched non-wait Lumine action and a current visually grounded action supported by public mechanics; stagnation alone retains Lumine ownership",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.77-lumine2-execution-history"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.73-lumine2-force15"],
+    "profile_description": "Lumine2 receives screenshot-indexed confirmed action feedback across Lumine and CPU-owned turns",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.77-lumine2-cpu-execution-history"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.76-lumine2-cpu-verified-recovery"],
+    "profile_description": "CPU-assisted Lumine2 receives screenshot-indexed confirmed action feedback across controller handoffs",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.78-lumine2-cpu-recovery"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.77-lumine2-cpu-execution-history"],
+    "profile_description": "CPU recovery recognizes semantically repeated ineffective input and prolonged inactivity, using only current visually grounded alternatives; productive gameplay and intentional waiting preserve Lumine ownership",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],

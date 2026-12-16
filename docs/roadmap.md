@@ -1,6 +1,6 @@
-# GCA Development Roadmap — Revision 2.70
+# GCA Development Roadmap — Revision 2.72
 
-**Revision date:** 2026-12-15
+**Revision date:** 2026-12-16
 **Status:** Authoritative development roadmap  
 **Supersedes:** Revision 2.0 and revision 1.0; prior revisions are preserved in `roadmap-revision-1.0.md` and Git history.
 
@@ -8,6 +8,8 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 2.72 | 2026-12-16 | Registers opt-in V10.2.78-lumine2-cpu-recovery. Recovery groups ineffective Lumine actions by control intent, counts only fresh action-correlated visual or objective progress, and supports prolonged unproductive inactivity. CPU takeover requires a current screenshot-grounded native alternative validated against public controls and relevant visual targets; intentional waiting and productive gameplay retain Lumine ownership. Focused tests pass; matched gameplay validation and ABTI remain pending. V10.2.60 remains the overall default. |
+| 2.71 | 2026-12-16 | Registers opt-in V10.2.77 standalone and CPU-assisted Lumine execution-history profiles. Every GGA screenshot receives an episode-local index; confirmed six-slice action feedback and screenshot pairs accumulate across CPU ownership and pending inference, and only successfully returned requests advance submission state. Focused regression coverage added; gameplay score remains unvalidated pending matched benchmarks and ABTI. V10.2.60 remains the overall default. |
 | 2.70 | 2026-12-16 | Registers V10.2.76-lumine2-cpu-verified-recovery. Visual stagnation now prompts assessment only; active-game CPU recovery requires repeated observed failure of a dispatched non-wait Lumine action and a current visually grounded alternative supported by public mechanics. Intentional waits and visually stable gameplay preserve Lumine ownership; recovery returns when progress is observed or justification expires. Regression tests added; four-game 300-second seed-67 benchmark against V10.2.75 pending. V10.2.60 remains the overall default. |
 | 2.69 | 2026-12-16 | Registers V10.2.75-lumine2-cpu-arbitration. The CPU-assisted policy generates observation-grounded candidates and arbitrates title/menu, terminal, recovery, repeated-ineffective, empty/unavailable Lumine, and normal gameplay ownership while preserving the Lumine session. Regression tests added; four-game 300-second seed-67 comparison against V10.2.74 pending. V10.2.60 remains the overall default. |
 | 2.68 | 2026-12-15 | Records the V9 offline Lumine2 Kaggle deployment validated on the RTX PRO 6000 Blackwell: offline dependencies installed, SASH loaded the Lumine2-EN input, the requested server configuration passed `/health`, and the official GGA adapter returned a protocol-valid physical key action and completed an episode transition/session reset. Kernel version 7 is serving the official inference interface. Competition submission 59938567 is pending scoring; gameplay score remains unvalidated until episodes complete. V10.2.60 remains the overall default. |

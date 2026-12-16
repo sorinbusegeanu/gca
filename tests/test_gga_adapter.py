@@ -47,6 +47,8 @@ def test_official_observation_converts_with_history_timestamps_and_no_evaluator_
 
     mapped = observation_to_harness(obs, runtime=runtime, episode_id="episode-a",
                                    screenshot_root=tmp_path,
+                                   observation_index=3,
+                                   execution_history=({"observation_index": 2},),
                                    last_execution={
                                        "tool": "sequence", "execution_id": "exec-7",
                                        "controller_id": "cpu", "candidate_id": "candidate-1",
@@ -58,6 +60,8 @@ def test_official_observation_converts_with_history_timestamps_and_no_evaluator_
     assert mapped.observation_id == "episode-a:24"
     assert mapped.episode_id == "episode-a"
     assert mapped.frame_number == 24
+    assert mapped.observation_index == 3
+    assert mapped.execution_history == ({"observation_index": 2},)
     assert mapped.program_left_s == 0.4
     assert mapped.held_state == {"keys": ["w"], "buttons": [], "pointer": None}
     assert mapped.visual_frame.original_size == (320, 200)
@@ -125,6 +129,28 @@ def test_confirmed_official_key_input_is_a_causal_dispatch_and_execution_record(
     assert outcome.execution_events[0]["intended_effect"] == "move toward target"
     assert outcome.execution_events[0]["component_influence"]["strategic_request_id"] == "strat-1"
     assert outcome.input_events[0]["component_influence"]["cpu_candidate_id"] == "right"
+
+
+def test_lumine_history_pairs_prior_screenshot_with_confirmed_action():
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    adapter = GGAAgentAdapter(runtime=runtime,
+        harness=SimpleNamespace(controller_id="lumine2", metrics={}))
+    adapter._lumine_history_frame = {"observation_index": 7, "image": _jpeg()}
+    adapter._finalize_lumine_history(SimpleNamespace(
+        last_action={"ok": True}, held={"keys": ["ArrowLeft"], "buttons": []},
+        info={"width": 320, "height": 200}), {
+            "canonical_actions": [{"action": "press_key", "key": "ArrowLeft", "duration": .2}],
+            "mode": "cpu",
+        })
+
+    entry = adapter._lumine_execution_history[0]
+    assert entry["observation_index"] == 7
+    assert entry["image_bytes"] == _jpeg()
+    from agents.lumine2 import parse_lumine_output
+    _, slices = parse_lumine_output(entry["executed_action"])
+    assert len(slices) == 6
+    assert all(keys == ["left"] for _, keys in slices)
+    adapter.close()
 
 
 def test_confirmed_tactical_selection_is_linked_to_physical_execution():

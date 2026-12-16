@@ -473,6 +473,111 @@ def test_lumine_inference_sends_current_screenshot_as_data_url(tmp_path):
     assert policy.metrics["inference_events"][0]["observation_index"] == 0
 
 
+def test_lumine_client_includes_native_execution_history_payload(monkeypatch):
+    calls = []
+
+    class Response:
+        status_code = 200
+        def raise_for_status(self):
+            pass
+        def json(self):
+            return {"choices": [{"message": {"content": "reply"}}]}
+
+    class Session:
+        def get(self, *args, **kwargs):
+            return Response()
+        def post(self, url, **kwargs):
+            calls.append(__import__("json").loads(kwargs["data"]))
+            return Response()
+        def close(self):
+            pass
+
+    monkeypatch.setattr("agents.lumine2.requests.Session", Session)
+    client = Lumine2Client("http://localhost:8000", "Lumine2")
+    client.server_reasoning = False
+    history = [{"observation_index": 3,
+        "executed_action": "<|action_start|>0 0 0<|action_sep|> W<|action_sep|> W<|action_sep|> W<|action_sep|> W<|action_sep|> W<|action_sep|> W<|action_end|>",
+        "image": "data:image/jpeg;base64,AA=="}]
+
+    client.complete([{"role": "user", "content": []}], observation_index=4,
+                    execution_history=history)
+
+    assert calls[0]["execution_history"] == history
+    assert calls[0]["messages"][-1]["observation_index"] == 4
+
+
+def test_execution_history_action_uses_six_confirmed_native_slices():
+    from agents.lumine2 import encode_lumine_execution_action, parse_lumine_output
+
+    action = encode_lumine_execution_action(
+        [{"action": "press_key", "key": "ArrowRight", "duration": .2}],
+        held_state={"keys": ["ArrowRight"], "buttons": []}, accepted=True,
+        viewport=(320, 200), screenshot_size=(320, 200))
+    _, slices = parse_lumine_output(action)
+
+    assert len(slices) == 6
+    assert all(keys == ["right"] for _, keys in slices)
+
+    continued = encode_lumine_execution_action([], held_state={
+        "keys": ["Space"], "buttons": ["left"]}, continued=True)
+    _, continued_slices = parse_lumine_output(continued)
+    assert all(keys == ["space", "LMB"] for _, keys in continued_slices)
+
+    idle = encode_lumine_execution_action([], held_state={}, accepted=True)
+    _, idle_slices = parse_lumine_output(idle)
+    assert all(not keys and mouse == (0, 0, 0) for mouse, keys in idle_slices)
+
+    pointer_action = encode_lumine_execution_action(
+        [{"action": "mouse_move", "x": 100, "y": 50},
+         {"action": "scroll", "dy": -3}],
+        held_state={"pointer": (50, 25)}, viewport=(320, 200),
+        screenshot_size=(320, 200))
+    _, pointer_slices = parse_lumine_output(pointer_action)
+    assert sum(mouse[0] for mouse, _ in pointer_slices) == 50
+    assert sum(mouse[1] for mouse, _ in pointer_slices) == 25
+    assert sum(mouse[2] for mouse, _ in pointer_slices) == 3
+
+
+def test_lumine_policy_retains_history_until_successful_request(tmp_path):
+    image = tmp_path / "frame.jpg"
+    Image.new("RGB", (32, 24), "black").save(image)
+
+    class Client:
+        mode = "instant"
+        server_reasoning = False
+        def __init__(self):
+            self.calls = []
+            self.fail = True
+        def complete(self, messages, **kwargs):
+            self.calls.append(kwargs)
+            if self.fail:
+                self.fail = False
+                raise RuntimeError("temporary failure")
+            return "<|action_start|>0 0 0<|action_sep|><|action_end|>"
+
+    from agents.lumine2 import Lumine2Policy
+    client = Client()
+    policy = Lumine2Policy(client=client)
+    history = [{"observation_index": 0,
+        "executed_action": "<|action_start|>0 0 0<|action_sep|><|action_end|>",
+        "image": "data:image/jpeg;base64,AA=="}]
+    def observation(index):
+        return SimpleNamespace(screenshot_path=image, public_info={
+            "game_id": "blarglike", "width": 32, "height": 24},
+            observation_id=f"ep:{index}", frame_number=index, held_state={},
+            observation_index=index, execution_history=history)
+
+    import asyncio
+    with pytest.raises(RuntimeError, match="temporary failure"):
+        asyncio.run(policy.decide(observation(1)))
+    asyncio.run(policy.decide(observation(2)))
+
+    assert client.calls[0]["execution_history"] == history
+    assert client.calls[1]["execution_history"] == history
+    asyncio.run(policy.decide(observation(3)))
+    assert client.calls[2]["execution_history"] == []
+
+
 def test_lumine_policy_records_http_latency_separately(tmp_path):
     image = tmp_path / "frame.jpg"
     Image.new("RGB", (32, 24), "black").save(image)
@@ -709,6 +814,15 @@ def test_lumine2_protocol_correction_has_registered_isolated_profile():
     assert _resolve_version_execution_profile(
         args, selected_ids=("blarglike",), duration_s=60, run_count=1, base_seed=67
     ) is None
+
+
+def test_lumine_execution_history_profiles_cover_both_modes():
+    standalone = _version_execution_profile("V10.2.77-lumine2-execution-history")
+    cpu = _version_execution_profile("V10.2.77-lumine2-cpu-execution-history")
+    assert standalone["agent"] == "lumine2"
+    assert cpu["agent"] == "lumine2-cpu"
+    assert "confirmed action feedback" in standalone["profile_description"]
+    assert "controller handoffs" in cpu["profile_description"]
 
 
 def test_lumine_game_prompt_refactor_has_registered_isolated_profile():

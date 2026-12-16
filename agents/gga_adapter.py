@@ -150,6 +150,8 @@ def observation_to_harness(
     last_execution: Mapping[str, Any] | None = None,
     standalone_lumine: bool = False,
     cpu_visual_monitoring: bool = False,
+    observation_index: int | None = None,
+    execution_history: tuple[dict[str, Any], ...] = (),
 ) -> HarnessObservation:
     """Convert an actual GGA API 1.3 Observation without evaluator-side fields."""
     conversion_started = time.perf_counter()
@@ -263,6 +265,8 @@ def observation_to_harness(
             **({"browser_frame_age_s": source_frame_age_s}
                if source_frame_age_s is not None else {}),
         },
+        observation_index=observation_index,
+        execution_history=execution_history,
     )
 
 
@@ -878,6 +882,9 @@ class GGAAgentAdapter:
         self._previous_observation: Any | None = None
         self._previous_game_id: str | None = None
         self._previous_execution: dict[str, Any] | None = None
+        self._lumine_observation_index = 0
+        self._lumine_execution_history: list[dict[str, Any]] = []
+        self._lumine_history_frame: dict[str, Any] | None = None
         self._episode_counter = 0
         self.episode_id: str | None = None
         self.current_game_id: str | None = None
@@ -926,6 +933,9 @@ class GGAAgentAdapter:
         self.episode_id = f"gga-{self._episode_counter}:{game_id}"
         self._scene_generation = 0
         self._previous_execution = None
+        self._lumine_observation_index = 0
+        self._lumine_execution_history.clear()
+        self._lumine_history_frame = None
         self._last_lumine_action = None
         self._pending_lumine_state = None
         context = _build_context(obs, episode_id=self.episode_id, runtime=self.runtime,
@@ -1273,6 +1283,47 @@ class GGAAgentAdapter:
                 self._emit_program_terminal("failed", str(last.get("error") or last.get("notice") or
                                                             "official runtime rejected the program"))
         self._previous_execution = None
+
+    def _finalize_lumine_history(self, obs: Any, execution: Mapping[str, Any] | None) -> None:
+        """Pair the preceding screenshot with the inputs confirmed by this observation."""
+        frame = self._lumine_history_frame
+        if not isinstance(frame, Mapping):
+            return
+        self._lumine_history_frame = None
+        from agents.lumine2 import encode_lumine_execution_action
+        last = dict(getattr(obs, "last_action", {}) or {})
+        held = dict(getattr(obs, "held", {}) or {})
+        execution = execution if isinstance(execution, Mapping) else {}
+        accepted = bool(last.get("ok")) and not last.get("notice") and not last.get("error")
+        continued = bool(execution.get("continued_program") or execution.get("program_owner"))
+        actions = (execution.get("dispatched_canonical_actions") or
+                   execution.get("canonical_actions") or ())
+        if not actions and execution.get("canonical_action"):
+            actions = [execution["canonical_action"]]
+        info = dict(getattr(obs, "info", {}) or {})
+        width, height = int(info.get("width") or 1280), int(info.get("height") or 720)
+        try:
+            width, height = _frame_image(bytes(frame["image"]))
+            action = encode_lumine_execution_action(actions, held_state=held,
+                accepted=accepted, continued=continued,
+                viewport=(int(info.get("width") or width), int(info.get("height") or height)),
+                screenshot_size=(width, height))
+        except Exception as exc:
+            self._report_runtime_failure("lumine_execution_history_encoding", exc,
+                fallback="record a neutral six-slice action for this screenshot")
+            action = "<|action_start|>0 0 0" + "<|action_sep|>" * 6 + "<|action_end|>"
+        self._lumine_execution_history.append({
+            "observation_index": int(frame["observation_index"]),
+            "executed_action": action,
+            "image_bytes": bytes(frame["image"]),
+        })
+
+    def _retain_lumine_history_frame(self, observation: Any, observation_index: int) -> None:
+        image = getattr(observation, "image_bytes", None)
+        if image is None:
+            image = bytes(getattr(observation, "image"))
+        self._lumine_history_frame = {"observation_index": observation_index,
+                                     "image": bytes(image)}
 
     def _emit_program_terminal(self, state: str, reason: str) -> None:
         if self._active_program is None:
@@ -1654,15 +1705,26 @@ class GGAAgentAdapter:
         if _episode_is_new(self._previous_observation, obs, self._previous_game_id, game_id):
             self._new_episode(obs, game_id)
         last_execution = self._previous_execution
+        lumine_mode = self._is_lumine2_controller()
+        if lumine_mode:
+            self._finalize_lumine_history(obs, last_execution)
         self._confirm_previous(obs)
         self._previous_observation, self._previous_game_id = obs, game_id
+        observation_index = self._lumine_observation_index if lumine_mode else None
+        if lumine_mode:
+            self._lumine_observation_index += 1
+        execution_history = tuple(dict(item) for item in self._lumine_execution_history)
         screenshot_root = self.screenshot_root / "observations"
         observation = observation_to_harness(obs, runtime=self.runtime,
             episode_id=str(self.episode_id), screenshot_root=screenshot_root,
             scene_id=f"{self.episode_id}:{self._scene_generation}",
             last_execution=last_execution,
             standalone_lumine=self._is_lumine2_controller(),
-            cpu_visual_monitoring=self._is_lumine2_cpu_controller())
+            cpu_visual_monitoring=self._is_lumine2_cpu_controller(),
+            observation_index=observation_index,
+            execution_history=execution_history)
+        if lumine_mode:
+            self._retain_lumine_history_frame(obs, int(observation_index))
         self._scene_generation += bool((dict(getattr(obs, "last_action", {}) or {}).get("dropped") or ()))
         paired_post = bool(last_execution and last_execution.get("pre_action_screenshot_ref") and
             observation.action_outcome and observation.action_outcome.input_events)

@@ -404,3 +404,19 @@ def test_lumine_cpu_mode_enables_only_applicable_capabilities_and_requires_trace
         build_capability_health({}, config)["aggregate"]}
     assert no_trace["lumine_cpu_visual_monitoring"]["status"] == "NOT_EXERCISED"
     assert no_trace["standalone_lumine_inference"]["enabled"] is True
+
+
+def test_lumine_cpu_recovery_health_accepts_grounded_inactivity_takeover():
+    trace = {"episode": [_event("lumine_cpu.assessment", "blarglike", {
+        "state": "recovery_action_selected",
+        "recovery_trigger": "prolonged_unproductive_inactivity",
+        "unproductive_duration_s": 12.0,
+        "takeover_requires_failed_lumine_action": True,
+        "lumine_failure_observations": 0,
+        "cpu_action_grounded": True}, 1)]}
+    rows = {row["capability_id"]: row for row in build_capability_health(
+        trace, {"agent": "lumine2-cpu", "games": ["blarglike"]})["aggregate"]}
+    recovery = rows["lumine_cpu_verified_recovery"]
+    assert recovery["activation_opportunities"] == 1
+    assert recovery["successful_outputs"] == 1
+    assert recovery["status"] == "PASS"
