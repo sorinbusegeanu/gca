@@ -91,6 +91,7 @@ def _hybrid_decision_trace(harness: Any, observation: HarnessObservation | None 
         "lifecycle", "execution_lifecycle_owner", "cpu_suppressed_by_lifecycle",
         "selected_execution_mode", "cpu_action", "selected_action",
         "selected_candidate_id", "visual_signatures_recognized",
+        "arbitration_outcomes",
         "cpu_candidate_scores", "cpu_counterfactual_candidate_id", "current_objective",
         "current_objective_id", "guidance", "guidance_effect", "action_effects",
         "internal_reward_updates", "objective_reward_events", "tactical_recommendation",

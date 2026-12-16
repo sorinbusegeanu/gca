@@ -1042,6 +1042,14 @@ _VERSION_EXECUTION_PROFILES["V10.2.86-lumine2-cpu-cpu-first-selection"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.85-lumine2-cpu-async-execution"],
     "profile_description": "Continuous CPU selection ranks grounded asynchronous Lumine proposals against CPU candidates, preserves candidates with attributed positive effects, and records terminal inference, selected action, lifecycle owner and physical execution evidence",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.87-lumine2-shared-candidate-pool"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.86-lumine2-cpu-first-selection"],
+    "profile_description": "CPU and Lumine native proposals share the CPU exploration scorer; proposals retain freshness-scoped reconsideration, and executed Lumine actions receive the same verified effect learning and trace attribution as CPU actions",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.87-lumine2-cpu-shared-candidate-pool"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.86-lumine2-cpu-cpu-first-selection"],
+    "profile_description": "CPU and Lumine native proposals share the CPU exploration scorer; proposals retain freshness-scoped reconsideration, and executed Lumine actions receive the same verified effect learning and trace attribution as CPU actions",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],

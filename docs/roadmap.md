@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 2.82
+# GCA Development Roadmap — Revision 2.83
 
 **Revision date:** 2026-12-16
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,7 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 2.83 | 2026-12-16 | Registers V10.2.87 standalone and CPU-assisted profiles. Lumine and CPU proposals now share CPU exploration scoring; historical productivity contributes to ranking without blocking Lumine selection, and fresh losing proposals can be reconsidered. Actual Lumine dispatches enter verified explorer effect learning. Pending CPU execution refreshes selection traces, held-state confirmation requires observed key and button state, and arbitration emits one reasoned outcome per proposal. Grounded fallback restores least-rejected exploration behavior. 99 focused regressions pass; gameplay score remains unvalidated pending a matched run. |
 | 2.82 | 2026-12-16 | Removes stale references naming one hybrid/model combination as the overall default. Benchmark version resolution remains registry-driven for the selected agent; historical run identities and measured results are preserved. |
 | 2.81 | 2026-12-16 | Registers V10.2.86 standalone and CPU-assisted profiles. Keeps the CPU as the continuous active-game selector, ranks fresh grounded Lumine proposals against CPU action-effect evidence, and removes watchdog ownership handoffs. ABTI now distinguishes pending from terminal inference, derives capability enablement from effective flags, checks dispatch gaps against physical input and confirmed held state, and records execution/lifecycle ownership for accounting. Focused regression tests added; gameplay score remains unvalidated pending a matched 60-second run and ABTI. |
 | 2.80 | 2026-12-16 | Registers V10.2.85 standalone and CPU-assisted asynchronous Lumine proposal profiles. Restores the V8.1b CPU-first active-gameplay path: grounded CPU proposals are dispatched each observation while one serialized Lumine inference runs in the background; delayed native Lumine slices are revalidated against current public controls and visual targets. Actual execution history retains cumulative server acknowledgements for reliable adapter pruning. Focused tests pass; the 60-second smoke scored 0.0729 but is not duration-matched, so gameplay improvement remains unvalidated. |

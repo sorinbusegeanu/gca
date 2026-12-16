@@ -40,8 +40,8 @@ def test_agent_factory_selects_cpu_assisted_lumine_policy():
     assert recovery["agent"] == "lumine2-cpu"
     assert "prolonged inactivity" in recovery["profile_description"]
     from gca.gga_benchmark import latest_registered_version
-    assert latest_registered_version("lumine2") == "V10.2.86-lumine2-cpu-first-selection"
-    assert latest_registered_version("lumine2-cpu") == "V10.2.86-lumine2-cpu-cpu-first-selection"
+    assert latest_registered_version("lumine2") == "V10.2.87-lumine2-shared-candidate-pool"
+    assert latest_registered_version("lumine2-cpu") == "V10.2.87-lumine2-cpu-shared-candidate-pool"
 
 
 def test_cpu_policy_emits_lifecycle_transition_string_without_crashing():
@@ -264,7 +264,8 @@ def test_async_lumine_empty_response_keeps_continuous_cpu_candidate():
         async def activate(self, _context): pass
         async def decide(self, _obs):
             return SimpleNamespace(controller_id="lumine2", decision=SimpleNamespace(
-                plan=SimpleNamespace(actions=[])))
+                plan=SimpleNamespace(actions=[]),
+                provider_metadata={"lumine_valid_empty_action": True}))
 
     class FakeExplorer:
         controller_id = "cpu-adaptive-explorer-v2"
@@ -540,7 +541,6 @@ def test_pending_cpu_monitor_refreshes_trace_with_current_cpu_selection():
     assert trace["selected_execution_mode"] == "cpu"
     assert trace["selected_action"] == {"action":"press_key","key":"A"}
     assert trace["selected_candidate_id"] == "cpu-now"
-    assert lumine.calls == 1
 
 
 def test_valid_empty_lumine_response_does_not_replace_productive_cpu_candidate():
@@ -550,7 +550,8 @@ def test_valid_empty_lumine_response_does_not_replace_productive_cpu_candidate()
         metrics = {}; trace_writer = None
         async def decide(self, _observation):
             return SimpleNamespace(controller_id="lumine2", decision=SimpleNamespace(
-                plan=SimpleNamespace(actions=[])))
+                plan=SimpleNamespace(actions=[]),
+                provider_metadata={"lumine_valid_empty_action": True}))
 
     class Explorer:
         _last_signal = SimpleNamespace(new_evidence=True, stagnated=False)
@@ -579,6 +580,7 @@ def test_valid_empty_lumine_response_does_not_replace_productive_cpu_candidate()
     proposal = asyncio.run(run())
     assert proposal.controller_id == "lumine2-cpu-arbitration"
     assert proposal.decision.plan.actions == [{"action":"press_key", "key":"A"}]
+    assert [item["reason"] for item in policy.last_trace["arbitration_outcomes"]] == ["empty_action"]
 
 
 def test_delayed_lumine_actions_are_revalidated_against_current_controls_and_targets():

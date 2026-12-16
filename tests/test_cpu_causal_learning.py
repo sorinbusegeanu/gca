@@ -6,6 +6,7 @@ from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
 from harnesses.vlm.temporal_memory import ActionEffectRelationshipMemory
 from harnesses.vlm.temporal_memory import TemporalVisualMemory
 from harnesses.base import ActionOutcome, HarnessObservation
+from harnesses.runtime import AssessmentSignal
 from PIL import Image
 
 
@@ -66,6 +67,43 @@ def test_unverified_objective_outcome_never_becomes_persistence_evidence():
         candidate_id="action-a", trial_ids=("trial-a",), learning_eligible=True,
         attribution_confidence=.95)
     assert explorer._recent_objective_by_candidate["action-a"]["trial_ids"] == ("trial-a",)
+
+
+def test_lumine_external_candidate_uses_verified_explorer_action_effect_learning():
+    explorer = AdaptiveExplorer(ExplorerConfig(seed=3))
+    features = type("Features", (), {"difference": .08, "novelty": .7,
+        "scene_change": False, "perceptual_hash": "stable", "changed_fraction": .1})()
+    class Assessor:
+        extractor = type("Extractor", (), {"_hash_distance": staticmethod(lambda *_args: 1.0)})()
+        last_features = features
+        async def assess(self, _previous, _current):
+            self.last_features = features
+            return AssessmentSignal(observation_id="ep:2", measured_at_monotonic_s=10.2,
+                visual_change=.08, stagnated=False, new_evidence=True)
+    explorer.assessor = Assessor()
+    context = explorer._context_key(features)
+    score = explorer.score_external_candidate({"action":"press_key", "key":"A",
+        "_candidate_key":"lumine-native:move-a"}, context)
+    candidate_id = score["candidate_id"]
+    explorer.register_external_selection(candidate_id, "lumine-trial", context)
+    assert explorer.confirm_physical_dispatch(candidate_id, "lumine-trial", 10.05)
+    outcome = ActionOutcome(
+        input_events=({"execution_id":"exec-lumine", "physical_dispatch_id":"dispatch-lumine",
+            "input_dispatch_monotonic_s":10.05},),
+        execution_events=({"execution_id":"exec-lumine", "controller_id":"lumine2",
+            "candidate_id":candidate_id, "candidate_trial_id":"lumine-trial",
+            "pre_action_observation_id":"ep:1", "observed_at_monotonic_s":10.1,
+            "state":"completed", "actual_input":True},))
+    observation = HarnessObservation(step_index=2, t=.4, episode_id="ep",
+        observation_id="ep:2", captured_at_monotonic_s=10.2, scene_id="scene",
+        action_outcome=outcome)
+
+    import asyncio
+    asyncio.run(explorer.decide(observation, select_action=False))
+
+    assert explorer.last_reward_updates[-1]["candidate_id"] == candidate_id
+    assert explorer.last_reward_updates[-1]["execution_verified"] is True
+    assert explorer._trial_stat(context, candidate_id)[1] == 1
 
 
 def test_rejection_filter_covers_normal_and_stagnation_selection():

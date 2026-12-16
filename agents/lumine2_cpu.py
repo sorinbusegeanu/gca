@@ -1190,8 +1190,7 @@ class Lumine2CPUPolicy:
             score, proposal, meta, score_row = selected_lumine
             candidate_id = str(score_row["candidate_id"])
             trial_id = uuid.uuid4().hex
-            context = str(self.explorer._context_key(
-                getattr(self.explorer, "_last_features", None)))
+            context = self._explorer_context()
             register = getattr(self.explorer, "register_external_selection", None)
             if callable(register):
                 discard = getattr(self.explorer, "discard_pending_outcome", None)
@@ -1279,8 +1278,7 @@ class Lumine2CPUPolicy:
         """Return the selected CPU candidate's existing exploration score."""
         candidate_id = str(getattr(candidate, "candidate_id", "") or "")
         row = next((item for item in getattr(self.explorer, "last_selection_scores", ()) or ()
-                    if isinstance(item, dict) and item.get("candidate_id") == candidate_id and
-                    item.get("eligible", True)), {})
+                    if isinstance(item, dict) and item.get("candidate_id") == candidate_id), {})
         try:
             score = float(row.get("final_score", 0.0))
             if not math.isfinite(score):
@@ -1336,12 +1334,18 @@ class Lumine2CPUPolicy:
         if not callable(scorer):
             return None
         features = getattr(self.explorer, "_last_features", None)
-        context = str(self.explorer._context_key(features))
+        context = self._explorer_context(features)
         row = scorer(candidate, context)
         row["candidate_action"] = candidate
         row["context_key"] = context
         row["target_grounding_key"] = target_key
         return row
+
+    def _explorer_context(self, features=None) -> str:
+        builder = getattr(self.explorer, "_context_key", None)
+        if features is None:
+            features = getattr(self.explorer, "_last_features", None)
+        return str(builder(features) if callable(builder) else "context|active")
 
     def _record_arbitration(self, observation, outcome: dict[str, Any]) -> None:
         record = {**outcome, "observation_id": getattr(observation, "observation_id", None)}
