@@ -31,6 +31,14 @@ _GAMEPLAY_CONTROL_VERBS = frozenset({
 })
 
 
+def _sign(value) -> int:
+    try:
+        number = float(value or 0)
+        return 1 if number > 0 else -1 if number < 0 else 0
+    except (TypeError, ValueError):
+        return 0
+
+
 class Lumine2CPUPolicy:
     """Keep Lumine as gameplay policy and delegate evidenced recovery to CPU."""
 
@@ -56,6 +64,8 @@ class Lumine2CPUPolicy:
         self._cached_observation_id: str | None = None
         self._cached_proposal = None
         self._cached_candidate = None
+        self._cached_candidate_observation_id = None
+        self._cached_candidate_lifecycle_state = None
         self._ineffective_action_signature: tuple | None = None
         self._ineffective_action_count = 0
         self._unproductive_since_s: float | None = None
@@ -105,6 +115,8 @@ class Lumine2CPUPolicy:
         self._cached_observation_id = None
         self._cached_proposal = None
         self._cached_candidate = None
+        self._cached_candidate_observation_id = None
+        self._cached_candidate_lifecycle_state = None
         self._ineffective_action_signature = None
         self._ineffective_action_count = 0
         self._unproductive_since_s = None
@@ -118,6 +130,8 @@ class Lumine2CPUPolicy:
         self._cached_observation_id = None
         self._cached_proposal = None
         self._cached_candidate = None
+        self._cached_candidate_observation_id = None
+        self._cached_candidate_lifecycle_state = None
         self._recovery_started_s = None
         self._ineffective_action_signature = None
         self._ineffective_action_count = 0
@@ -211,14 +225,7 @@ class Lumine2CPUPolicy:
                     return True
             except (TypeError, ValueError):
                 continue
-        candidate_ids = {str(event.get("candidate_id")) for event in events
-                         if event.get("candidate_id")}
-        recent = getattr(self.explorer, "_recent_objective_by_candidate", {})
-        now = time.monotonic()
-        return any(candidate in candidate_ids and isinstance(record, dict) and
-                   record.get("classification") == "positive" and
-                   now - float(record.get("at", 0)) <= 2.0
-                   for candidate, record in (recent.items() if isinstance(recent, dict) else ()))
+        return False
 
     def _visual_progress(self, signal, observation=None, *, controller_family=None) -> bool:
         """Count visual change as progress only after matching confirmed input."""
@@ -252,8 +259,8 @@ class Lumine2CPUPolicy:
                     not getattr(signal, "stagnated", False))
 
     @staticmethod
-    def _semantic_action_signature(actions) -> tuple | None:
-        """Describe control intent while ignoring coordinates, distances and timing."""
+    def _semantic_action_signature(actions, observation=None) -> tuple | None:
+        """Capture reusable control intent while tolerating small geometry changes."""
         def key_set(action):
             kind = str(action.get("action") or "").casefold()
             if kind == "press_key":
@@ -269,6 +276,20 @@ class Lumine2CPUPolicy:
                     normalized.append(str(key).casefold())
             return tuple(sorted(set(item for item in normalized if item)))
 
+        public = getattr(observation, "public_info", {}) or {}
+        width, height = max(1, int(public.get("width", 1280))), max(1, int(public.get("height", 720)))
+        def target(action, xkey="x", ykey="y"):
+            identity = (action.get("_entity_track_id") or action.get("_entity_tactical_id") or
+                        action.get("target_id") or action.get("_entity_semantic_role"))
+            if identity is not None:
+                return ("entity", str(identity).casefold())
+            x, y = action.get(xkey), action.get(ykey)
+            try:
+                if action.get("coordinate_space") == "normalized":
+                    x, y = float(x) * width, float(y) * height
+                return ("grid", int(float(x) / width * 8), int(float(y) / height * 8))
+            except (TypeError, ValueError):
+                return None
         intents = []
         for action in actions or ():
             if not isinstance(action, dict):
@@ -283,11 +304,12 @@ class Lumine2CPUPolicy:
             elif kind in {"click", "click_hold", "right_click", "drag"}:
                 button = str(action.get("button") or
                               ("right" if kind == "right_click" else "left")).casefold()
-                intents.append(("pointer", "drag" if kind in {"drag", "click_hold"} else "click", button))
+                intent = "drag" if kind in {"drag", "click_hold"} else "click"
+                intents.append(("pointer", intent, button, target(action)))
             elif kind in {"mouse_move", "move"}:
-                intents.append(("mouse_move",))
+                intents.append(("mouse_move", _sign(action.get("dx", 0)), _sign(action.get("dy", 0))))
             elif kind in {"scroll", "wheel"}:
-                intents.append(("scroll",))
+                intents.append(("scroll", _sign(action.get("dy", action.get("wheel", 0)))))
             elif kind == "lumine_chunk":
                 step_intents = []
                 for step in action.get("steps", ()):
@@ -297,9 +319,13 @@ class Lumine2CPUPolicy:
                     buttons = tuple(sorted(str(button).casefold() for button in
                                            step.get("buttons", ()) if button))
                     if keys or buttons:
-                        step_intents.append((keys, buttons))
+                        step_intents.append((keys, buttons,
+                            _sign(step.get("dx", 0)), _sign(step.get("dy", 0))))
                 if step_intents:
                     intents.append(("slices", tuple(step_intents)))
+                pointer_target = target(action, "x", "y")
+                if pointer_target:
+                    intents.append(("target", pointer_target))
                 if any(int(step.get("wheel", 0)) for step in action.get("steps", ())
                        if isinstance(step, dict)):
                     intents.append(("scroll",))
@@ -311,7 +337,11 @@ class Lumine2CPUPolicy:
                                             *, meaningful_progress=False) -> bool:
         outcome = getattr(observation, "action_outcome", None)
         events = self._confirmed_input_events(observation, signal, controller_family="lumine")
-        signature = self._semantic_action_signature(getattr(outcome, "actions", ()) or ())
+        signature = self._semantic_action_signature(getattr(outcome, "actions", ()) or (), observation)
+        if self._intentional_lumine_wait(observation):
+            self._ineffective_action_signature = None
+            self._ineffective_action_count = 0
+            return False
         if meaningful_progress:
             self._ineffective_action_signature = None
             self._ineffective_action_count = 0
@@ -384,6 +414,7 @@ class Lumine2CPUPolicy:
                        for target in targets if isinstance(target, dict))
         diagnostics = getattr(self.explorer, "last_visual_candidate_diagnostics", {}) or {}
         if (diagnostics.get("episode_id") != getattr(observation, "episode_id", None) or
+                diagnostics.get("source_observation_id") != getattr(observation, "observation_id", None) or
                 str(track_id) not in {str(value) for value in diagnostics.get("accepted_track_ids", ())}):
             return False
         return any(isinstance(candidate, dict) and str(candidate.get("_entity_track_id") or
@@ -491,6 +522,9 @@ class Lumine2CPUPolicy:
 
         try:
             await self.explorer.decide(observation, select_action=False)
+            diagnostics = getattr(self.explorer, "last_visual_candidate_diagnostics", None)
+            if isinstance(diagnostics, dict):
+                diagnostics["source_observation_id"] = observation_id
             signal = getattr(self.explorer, "_last_signal", None)
             features = getattr(getattr(self.explorer, "assessor", None), "last_features", None)
             self.metrics["cpu_visual_assessments"] += int(bool(
@@ -517,6 +551,15 @@ class Lumine2CPUPolicy:
         proposal = None
         candidate_grounded = False
 
+        if lifecycle.state != "active":
+            self._cached_candidate = None
+            self._cached_candidate_observation_id = None
+            self._cached_candidate_lifecycle_state = None
+            self._cached_proposal = None
+            self._cached_observation_id = None
+            if self._recovery_started_s is not None:
+                self._end_recovery(float(getattr(observation, "t", 0.0)), observation,
+                                   "lifecycle_transition")
         if lifecycle.state != "active" and lifecycle.control_required:
             self._unproductive_since_s = None
             self._ineffective_action_signature = None
@@ -533,6 +576,8 @@ class Lumine2CPUPolicy:
             select_candidate = getattr(self.explorer, "select_from_assessment", None)
             cpu_candidate = select_candidate(observation) if callable(select_candidate) else None
             self._cached_candidate = cpu_candidate
+            self._cached_candidate_observation_id = observation_id
+            self._cached_candidate_lifecycle_state = lifecycle.state
             now = float(getattr(observation, "t", 0.0))
             lumine_progress = self._visual_progress(signal, observation, controller_family="lumine")
             cpu_progress = self._visual_progress(signal, observation, controller_family="cpu")
@@ -548,10 +593,7 @@ class Lumine2CPUPolicy:
                 expired = now - self._recovery_started_s >= VisualLifecycleManager.OWNERSHIP_LIMIT_S
                 if progress or expired:
                     reason = "visible_progress" if progress else "ownership_watchdog"
-                    self._recovery_started_s = None
-                    self._recovery_cooldown_until_s = now + VisualLifecycleManager.OWNERSHIP_LIMIT_S
-                    self.metrics["cpu_recovery_returns"] += 1
-                    self._set_owner("lumine2", observation, reason)
+                    self._end_recovery(now, observation, reason)
                 else:
                     actions = [dict(action) for action in getattr(getattr(
                         getattr(cpu_candidate, "decision", None), "plan", None), "actions", ())]
@@ -561,8 +603,7 @@ class Lumine2CPUPolicy:
                             reason="recovery_window_active", release_inputs=False,
                             selected=cpu_candidate)
                     else:
-                        self._recovery_started_s = None
-                        self._set_owner("lumine2", observation, "recovery_no_longer_justified")
+                        self._end_recovery(now, observation, "recovery_no_longer_justified")
 
             signal_stagnated = bool(signal is not None and getattr(signal, "new_evidence", False)
                                     and getattr(signal, "stagnated", False))
@@ -634,7 +675,7 @@ class Lumine2CPUPolicy:
 
     def _cpu_recovery_proposal(self, observation, *, reason: str, release_inputs: bool,
                                selected=None):
-        selected = selected or self._cached_candidate
+        selected = selected or self._candidate_for_observation(observation)
         if selected is None:
             select_candidate = getattr(self.explorer, "select_from_assessment", None)
             selected = select_candidate(observation) if callable(select_candidate) else None
@@ -650,6 +691,20 @@ class Lumine2CPUPolicy:
         return self._proposal("lumine2-cpu-recovery", actions, reason,
                               release_inputs=release_inputs, source=selected)
 
+    def _candidate_for_observation(self, observation):
+        if (self._cached_candidate_observation_id != getattr(observation, "observation_id", None) or
+                self._cached_candidate_lifecycle_state != "active"):
+            return None
+        return self._cached_candidate
+
+    def _end_recovery(self, now: float, observation, reason: str) -> None:
+        if self._recovery_started_s is None:
+            return
+        self._recovery_started_s = None
+        self._recovery_cooldown_until_s = now + VisualLifecycleManager.OWNERSHIP_LIMIT_S
+        self._metrics["cpu_recovery_returns"] += 1
+        self._set_owner("lumine2", observation, reason)
+
     async def decide_cpu_while_lumine_pending(self, observation):
         """Assess this fresh frame while the sequential Lumine HTTP call is pending."""
         return await self._monitor(observation)
@@ -659,7 +714,7 @@ class Lumine2CPUPolicy:
         if cpu_proposal is not None:
             return cpu_proposal
         self._set_owner("lumine2", observation, "lumine_gameplay_policy_selected")
-        cpu_candidate = self._cached_candidate
+        cpu_candidate = self._candidate_for_observation(observation)
         cpu_actions = [dict(action) for action in getattr(
             getattr(getattr(cpu_candidate, "decision", None), "plan", None), "actions", ())]
         cpu_actions_grounded = bool(cpu_actions) and all(

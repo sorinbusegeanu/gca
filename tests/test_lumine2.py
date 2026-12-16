@@ -4,6 +4,7 @@ import io
 from types import SimpleNamespace
 
 import pytest
+import requests
 from PIL import Image
 
 from agents.lumine2 import (
@@ -504,6 +505,8 @@ def test_lumine_client_includes_native_execution_history_payload(monkeypatch):
 
     assert calls[0]["execution_history"] == history
     assert calls[0]["messages"][-1]["observation_index"] == 4
+    assert client.last_request_metrics["server_confirmed_observation_indices"] == [3, 4]
+    assert client.last_request_metrics["server_confirmed_execution_indices"] == [3]
 
 
 def test_execution_history_action_uses_six_confirmed_native_slices():
@@ -576,6 +579,112 @@ def test_lumine_policy_retains_history_until_successful_request(tmp_path):
     assert client.calls[1]["execution_history"] == history
     asyncio.run(policy.decide(observation(3)))
     assert client.calls[2]["execution_history"] == []
+
+
+def test_lumine_policy_sends_action_correction_without_redundant_image_and_missing_frames_with_images(tmp_path):
+    image = tmp_path / "frame.jpg"
+    Image.new("RGB", (32, 24), "black").save(image)
+    class Client:
+        mode = "instant"
+        server_reasoning = False
+        last_request_metrics = {}
+        def __init__(self): self.calls=[]
+        def complete(self, _messages, **kwargs):
+            self.calls.append(kwargs)
+            self.last_request_metrics = {
+                "server_confirmed_observation_indices": [2],
+                "server_confirmed_execution_indices": [0, 1],
+            }
+            return "<|action_start|>0 0 0<|action_sep|><|action_end|>"
+    from agents.lumine2 import Lumine2Policy
+    client=Client(); policy=Lumine2Policy(client=client)
+    policy._server_seen_observation_indices={0}
+    history=[
+        {"observation_index":0,"executed_action":"correction","image_bytes":b"seen"},
+        {"observation_index":1,"executed_action":"intermediate","image_bytes":_jpeg()},
+    ]
+    observation=SimpleNamespace(screenshot_path=image,public_info={
+        "game_id":"blarglike","width":32,"height":24},observation_id="ep:2",
+        observation_index=2,execution_history=history,held_state={})
+
+    __import__("asyncio").run(policy.decide(observation))
+
+    sent=client.calls[0]["execution_history"]
+    assert sent[0] == {"observation_index":0,"executed_action":"correction"}
+    assert sent[1]["observation_index"] == 1
+    assert sent[1]["image"].startswith("data:image/jpeg;base64,")
+    assert policy.last_trace["lumine_server_confirmed_execution_indices"] == [0,1]
+
+
+def test_lumine_delays_latest_action_feedback_until_server_advances(tmp_path):
+    import asyncio
+    image = tmp_path / "frame.jpg"
+    Image.new("RGB", (32, 24), "black").save(image)
+    action = "<|action_start|>0 0 0<|action_sep|><|action_end|>"
+
+    class Client:
+        mode = "instant"
+        server_reasoning = False
+        def __init__(self): self.calls=[]; self.last_request_metrics={}; self.calls_seen=0
+        def complete(self, _messages, **kwargs):
+            self.calls.append(kwargs)
+            self.calls_seen += 1
+            self.last_request_metrics = {
+                "server_confirmed_observation_indices": [kwargs["observation_index"]],
+                "server_confirmed_execution_indices": [i["observation_index"]
+                    for i in kwargs["execution_history"]],
+            }
+            return action
+
+    client = Client()
+    policy = __import__("agents.lumine2", fromlist=["Lumine2Policy"]).Lumine2Policy(client=client)
+    history = [{"observation_index": 4, "executed_action": action}]
+    def obs(index, execution_history=()):
+        return SimpleNamespace(screenshot_path=image, public_info={"game_id":"blarglike",
+            "width":32,"height":24}, observation_id=f"ep:{index}", observation_index=index,
+            execution_history=execution_history, held_state={}, episode_id="episode")
+
+    asyncio.run(policy.decide(obs(4)))
+    asyncio.run(policy.decide(obs(5, history)))
+    assert client.calls[1]["execution_history"] == []
+    asyncio.run(policy.decide(obs(6, history)))
+    assert client.calls[2]["execution_history"] == [{
+        "observation_index": 4, "executed_action": action}]
+
+
+def test_lumine_failed_request_does_not_advance_server_confirmed_indices(monkeypatch):
+    calls=[]
+    class Response:
+        status_code=503
+        text="temporarily unavailable"
+        def raise_for_status(self):
+            import requests
+            raise requests.HTTPError("503 unavailable", response=self)
+    class Session:
+        def post(self,*args,**kwargs): calls.append(kwargs); return Response()
+        def close(self): pass
+    monkeypatch.setattr("agents.lumine2.requests.Session",Session)
+    client=Lumine2Client("http://localhost:8000","Lumine2")
+    client.server_reasoning=False
+    with pytest.raises(Exception):
+        client.complete([{"role":"user","content":[]}],observation_index=9,
+            execution_history=[{"observation_index":8,"executed_action":"act"}])
+    assert client.last_request_metrics.get("server_confirmed_execution_indices",[]) == []
+    assert client.last_request_metrics.get("server_confirmed_observation_indices",[]) == []
+
+
+def test_lumine_transport_timeout_does_not_reuse_previous_receipt(monkeypatch):
+    client = Lumine2Client("http://localhost:8000", "Lumine2")
+    client.last_request_metrics = {"server_confirmed_execution_indices": [0],
+        "server_confirmed_observation_indices": [0, 1]}
+    class Session:
+        def post(self, *_args, **_kwargs):
+            raise requests.Timeout("uncertain delivery")
+    client.session = Session()
+    with pytest.raises(requests.Timeout):
+        client.complete([{"role": "user", "content": "x"}], observation_index=2,
+            execution_history=[{"observation_index": 1, "executed_action": "act"}])
+    assert "server_confirmed_execution_indices" not in client.last_request_metrics
 
 
 def test_lumine_policy_records_http_latency_separately(tmp_path):
@@ -823,6 +932,16 @@ def test_lumine_execution_history_profiles_cover_both_modes():
     assert cpu["agent"] == "lumine2-cpu"
     assert "confirmed action feedback" in standalone["profile_description"]
     assert "controller handoffs" in cpu["profile_description"]
+    synced = _version_execution_profile("V10.2.79-lumine2-history-sync")
+    cpu_synced = _version_execution_profile("V10.2.79-lumine2-cpu-history-sync")
+    assert synced["agent"] == "lumine2"
+    assert cpu_synced["agent"] == "lumine2-cpu"
+    assert "server-confirmed observation indices" in synced["profile_description"]
+    recovery = _version_execution_profile("V10.2.80-lumine2-history-recovery")
+    cpu_recovery = _version_execution_profile("V10.2.80-lumine2-cpu-history-recovery")
+    assert recovery["agent"] == "lumine2"
+    assert cpu_recovery["agent"] == "lumine2-cpu"
+    assert "delays latest-action feedback" in recovery["profile_description"]
 
 
 def test_lumine_game_prompt_refactor_has_registered_isolated_profile():

@@ -1302,6 +1302,15 @@ class GGAAgentAdapter:
             actions = [execution["canonical_action"]]
         info = dict(getattr(obs, "info", {}) or {})
         width, height = int(info.get("width") or 1280), int(info.get("height") or 720)
+        confirmed_execution = {
+            "accepted": accepted,
+            "continued": continued,
+            "actions": [dict(action) for action in actions if isinstance(action, Mapping)],
+            "held_state": {key: value for key, value in held.items()
+                           if key in {"keys", "buttons", "pointer"}},
+            "last_action": {key: last[key] for key in ("ok", "notice", "error", "frame")
+                            if key in last},
+        }
         try:
             width, height = _frame_image(bytes(frame["image"]))
             action = encode_lumine_execution_action(actions, held_state=held,
@@ -1310,13 +1319,32 @@ class GGAAgentAdapter:
                 screenshot_size=(width, height))
         except Exception as exc:
             self._report_runtime_failure("lumine_execution_history_encoding", exc,
-                fallback="record a neutral six-slice action for this screenshot")
-            action = "<|action_start|>0 0 0" + "<|action_sep|>" * 6 + "<|action_end|>"
+                fallback="retain confirmed execution facts and omit this unencodable entry")
+            self._lumine_execution_history.append({
+                "observation_index": int(frame["observation_index"]),
+                "executed_action": None,
+                "image_bytes": bytes(frame["image"]),
+                "confirmed_execution": confirmed_execution,
+                "encoding_error": {"type": type(exc).__name__, "message": str(exc)[:300]},
+            })
+            return
         self._lumine_execution_history.append({
             "observation_index": int(frame["observation_index"]),
             "executed_action": action,
             "image_bytes": bytes(frame["image"]),
+            "confirmed_execution": confirmed_execution,
         })
+
+    def _prune_lumine_execution_history(self) -> None:
+        trace = getattr(self.harness, "last_trace", {})
+        if not isinstance(trace, Mapping) or trace.get("lumine_server_episode_id") != self.episode_id:
+            return
+        acknowledged = {int(index) for index in
+            trace.get("lumine_server_confirmed_execution_indices", ())
+            if type(index) is int}
+        if acknowledged:
+            self._lumine_execution_history[:] = [entry for entry in
+                self._lumine_execution_history if entry.get("observation_index") not in acknowledged]
 
     def _retain_lumine_history_frame(self, observation: Any, observation_index: int) -> None:
         image = getattr(observation, "image_bytes", None)
@@ -1707,6 +1735,7 @@ class GGAAgentAdapter:
         last_execution = self._previous_execution
         lumine_mode = self._is_lumine2_controller()
         if lumine_mode:
+            self._prune_lumine_execution_history()
             self._finalize_lumine_history(obs, last_execution)
         self._confirm_previous(obs)
         self._previous_observation, self._previous_game_id = obs, game_id

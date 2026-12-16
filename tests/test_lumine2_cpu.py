@@ -301,8 +301,12 @@ def test_cpu_recovery_candidate_requires_mechanical_grounding_and_current_visual
         "_entity_track_id":"block-1", "_entity_semantic_role":"interactable"}
     policy.explorer.candidates = [dict(click)]
     policy.explorer.last_visual_candidate_diagnostics = {
-        "episode_id":"ep", "accepted_track_ids":["block-1"]}
+        "episode_id":"ep", "source_observation_id":"ep:1",
+        "accepted_track_ids":["block-1"]}
     assert policy._candidate_grounded(click,cavebots) is True
+    policy.explorer.last_visual_candidate_diagnostics["source_observation_id"] = "ep:0"
+    assert policy._candidate_grounded(click,cavebots) is False
+    policy.explorer.last_visual_candidate_diagnostics["source_observation_id"] = "ep:1"
     assert policy._candidate_grounded({"action":"execute_python"},cavebots) is False
     assert policy._candidate_grounded({"action":"click","x":10,"y":20,"button":"left"},cavebots) is False
     cavebots.visual_frame=None
@@ -370,8 +374,9 @@ def test_ineffective_lumine_action_matching_ignores_coordinates_distances_and_du
     assert repeated is True
     assert policy._ineffective_action_count == 3
     pointer_signatures = [policy._semantic_action_signature(({
-        "action":"click", "x":x, "y":y, "duration":duration},))
-        for x, y, duration in ((10, 20, .1), (240, 80, .8), (55, 150, .4))]
+        "action":"click", "x":x, "y":y, "duration":duration},),
+        SimpleNamespace(public_info={"width":320,"height":200}))
+        for x, y, duration in ((10, 20, .1), (12, 22, .8), (11, 21, .4))]
     assert pointer_signatures[0] == pointer_signatures[1] == pointer_signatures[2]
     chunk_signatures = [policy._semantic_action_signature(({
         "action":"lumine_chunk", "dx":distance, "dy":0,
@@ -379,6 +384,84 @@ def test_ineffective_lumine_action_matching_ignores_coordinates_distances_and_du
                   "duration_ms":duration}]},))
         for distance, duration in ((2, 100), (14, 800), (7, 400))]
     assert chunk_signatures[0] == chunk_signatures[1] == chunk_signatures[2]
+
+
+def test_semantic_signatures_preserve_movement_direction_target_and_interaction_kind():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    policy=Lumine2CPUPolicy(lumine=SimpleNamespace(metrics={},trace_writer=None),
+        explorer=SimpleNamespace(),lifecycle=SimpleNamespace())
+    obs=SimpleNamespace(public_info={"width":320,"height":200})
+    right=policy._semantic_action_signature(({"action":"press_key","key":"ArrowRight"},),obs)
+    left=policy._semantic_action_signature(({"action":"press_key","key":"ArrowLeft"},),obs)
+    near=policy._semantic_action_signature(({"action":"click","x":70,"y":80},),obs)
+    same_target=policy._semantic_action_signature(({"action":"click","x":72,"y":82},),obs)
+    other_target=policy._semantic_action_signature(({"action":"click","x":260,"y":150},),obs)
+    right_click=policy._semantic_action_signature(({"action":"right_click","x":70,"y":80},),obs)
+    assert right != left
+    assert near == same_target
+    assert near != other_target
+    assert near != right_click
+
+
+def test_intentional_wait_suppresses_repeated_action_recovery_trigger():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    class Fake:
+        metrics={};trace_writer=None;last_trace={"lumine_thought":"Wait for the door to open."}
+    policy=Lumine2CPUPolicy(lumine=Fake(),explorer=Fake(),lifecycle=Fake())
+    policy._owner="lumine2"
+    signal=SimpleNamespace(new_evidence=True,stagnated=True,measured_at_monotonic_s=10.0)
+    for i in range(3):
+        observation=SimpleNamespace(episode_id="ep",scene_id="scene",observation_id=f"ep:{i}",
+            action_outcome=SimpleNamespace(actions=({"action":"press_key","key":"Space"},),
+                input_events=({"controller_id":"lumine2","event":"keydown"},)))
+        assert policy._repeated_ineffective_lumine_action(observation,signal) is False
+    assert policy._ineffective_action_count == 0
+
+
+def test_failed_cpu_recovery_candidate_ends_with_cooldown():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    class Lumine:
+        metrics={};trace_writer=None;last_trace={}
+        async def decide(self,_obs): return SimpleNamespace()
+    class Explorer:
+        controller_id="cpu-adaptive-explorer-v2"
+        _last_signal=SimpleNamespace(new_evidence=True,stagnated=False,measured_at_monotonic_s=20)
+        assessor=SimpleNamespace(last_features=None)
+        async def decide(self,_obs,**_kwargs): return SimpleNamespace()
+        def select_from_assessment(self,_obs): return SimpleNamespace(decision=SimpleNamespace(
+            plan=SimpleNamespace(actions=[{"action":"unsupported"}])))
+    class Lifecycle:
+        def observe(self,*_a,**_k): return SimpleNamespace(state="active",action=None,
+            control_required=False,evidence=(),source_recognition=None,transition=None)
+    policy=Lumine2CPUPolicy(lumine=Lumine(),explorer=Explorer(),lifecycle=Lifecycle())
+    policy._recovery_started_s=8.0
+    obs=SimpleNamespace(observation_id="ep:20",episode_id="ep",scene_id="scene",t=9.0,
+        public_info={"controls":"Press W to move"},visual_frame=object(),action_outcome=None)
+
+    asyncio.run(policy._monitor(obs))
+
+    assert policy._recovery_started_s is None
+    from harnesses.lifecycle import VisualLifecycleManager
+    assert policy._recovery_cooldown_until_s == 9.0 + VisualLifecycleManager.OWNERSHIP_LIMIT_S
+
+
+def test_cached_cpu_candidate_is_invalidated_when_lifecycle_changes():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    class Fake:
+        metrics={};trace_writer=None
+        async def decide(self,_obs,**_kwargs): return SimpleNamespace()
+    class Lifecycle:
+        def observe(self,*_a,**_k): return SimpleNamespace(state="title",action=None,
+            control_required=False,evidence=(),source_recognition=None,transition="active->title")
+    policy=Lumine2CPUPolicy(lumine=Fake(),explorer=Fake(),lifecycle=Lifecycle())
+    policy._cached_candidate=SimpleNamespace(candidate_id="stale")
+    policy._cached_candidate_observation_id="ep:2"
+    policy._cached_candidate_lifecycle_state="active"
+    obs=SimpleNamespace(observation_id="ep:3",episode_id="ep",t=3,public_info={})
+
+    asyncio.run(policy._monitor(obs))
+
+    assert policy._candidate_for_observation(obs) is None
 
 
 def test_visual_progress_requires_fresh_lumine_correlated_change_or_objective_evidence():

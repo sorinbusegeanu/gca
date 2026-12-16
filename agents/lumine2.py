@@ -333,8 +333,10 @@ class Lumine2Client:
         return "reasoning" if self.server_reasoning else "instant"
 
     def reset(self) -> None:
+        self.last_request_metrics = {}
         response = self.session.post(self._route("/reset"), headers=self._headers(), timeout=10)
         response.raise_for_status()
+        self.last_request_metrics = {}
 
     def complete(self, messages: list[dict], *, observation_index: int | None = None,
                  execution_history: list[dict] | None = None) -> str:
@@ -351,6 +353,16 @@ class Lumine2Client:
         else:
             payload["action_only"] = True
         encoded_payload = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        history_indices = sorted({int(item["observation_index"]) for item in
+            (execution_history or ()) if isinstance(item, dict) and
+            type(item.get("observation_index")) is int and
+            isinstance(item.get("executed_action"), str)})
+        self.last_request_metrics = {
+            "observation_index": observation_index,
+            "request_execution_indices": history_indices,
+            "request_observation_indices": ([observation_index]
+                if type(observation_index) is int else []),
+        }
         with self._request_lock:
             response = self.session.post(self.api_url, data=encoded_payload,
                                          headers=self._headers(), timeout=self.timeout)
@@ -358,7 +370,28 @@ class Lumine2Client:
             "http_request_latency_s": time.perf_counter() - started,
             "status_code": getattr(response, "status_code", None),
             "observation_index": observation_index,
+            "request_execution_indices": history_indices,
+            "request_observation_indices": ([observation_index]
+                if type(observation_index) is int else []),
         }
+        if 200 <= int(getattr(response, "status_code", 0) or 0) < 300:
+            # SASH reconciles execution_history before producing this response.
+            # Its successful response is the receipt; failed HTTP requests must
+            # never advance the caller's acknowledgement watermark.
+            confirmed_observations = set(history_indices)
+            if type(observation_index) is int:
+                confirmed_observations.add(observation_index)
+            self.last_request_metrics.update({
+                "server_confirmed_execution_indices": history_indices,
+                "server_confirmed_observation_indices": sorted(confirmed_observations),
+            })
+        else:
+            try:
+                error_body = response.json()
+                if isinstance(error_body, dict) and isinstance(error_body.get("detail"), str):
+                    self.last_request_metrics["server_error_detail"] = error_body["detail"][:500]
+            except (ValueError, TypeError, AttributeError):
+                pass
         response.raise_for_status()
         body = response.json()
         try:
@@ -369,11 +402,20 @@ class Lumine2Client:
             content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
         if not isinstance(content, str) or not content.strip():
             raise ValueError("Lumine response contains an empty message")
+        confirmed_observations = set(self.last_request_metrics.get(
+            "server_confirmed_observation_indices", ()))
         if self.server_reasoning:
             context = body.get("reasoning_context")
             if not isinstance(context, dict) or not isinstance(context.get("history"), list):
                 raise ValueError("Lumine reasoning response lacks reasoning_context.history")
             self.last_request_metrics["reasoning_context_rounds"] = len(context["history"])
+            for round_messages in context["history"]:
+                for message in round_messages if isinstance(round_messages, list) else ():
+                    if (isinstance(message, dict) and message.get("role") == "user" and
+                            type(message.get("observation_index")) is int):
+                        confirmed_observations.add(message["observation_index"])
+            self.last_request_metrics["server_confirmed_observation_indices"] = sorted(
+                confirmed_observations)
         return content
 
     def close(self) -> None:
@@ -392,19 +434,28 @@ class Lumine2Policy:
                         "prompt_compositions": []}
         self._episode_prompt: str | None = None
         self._observation_index = 0
-        self._submitted_history_through = -1
+        self._server_seen_observation_indices: set[int] = set()
+        self._server_confirmed_execution_indices: set[int] = set()
+        self._deferred_checkpoint_corrections: set[int] = set()
+        self._last_server_inference_observation_index: int | None = None
 
     async def activate(self, context) -> None:
         self.client.check_server_config()
         self.client.reset()
         self._episode_prompt = None
         self._observation_index = 0
-        self._submitted_history_through = -1
+        self._server_seen_observation_indices.clear()
+        self._server_confirmed_execution_indices.clear()
+        self._deferred_checkpoint_corrections.clear()
+        self._last_server_inference_observation_index = None
 
     async def finish_episode(self) -> None:
         self.client.reset()
         self._episode_prompt = None
-        self._submitted_history_through = -1
+        self._server_seen_observation_indices.clear()
+        self._server_confirmed_execution_indices.clear()
+        self._deferred_checkpoint_corrections.clear()
+        self._last_server_inference_observation_index = None
 
     async def close(self) -> None:
         self.client.close()
@@ -436,6 +487,29 @@ class Lumine2Policy:
             writer.emit("lumine.prompt_composition", dict(event),
                 correlations={"observation_id": observation_id} if observation_id else {},
                 critical=True)
+
+    def _record_server_history_receipt(self, current_index: int | None, *,
+                                       fallback_execution_indices=(),
+                                       successful_response=False) -> dict[str, list[int]]:
+        metrics = getattr(self.client, "last_request_metrics", {}) or {}
+        if "server_confirmed_execution_indices" in metrics:
+            execution_indices = metrics.get("server_confirmed_execution_indices", ())
+            observation_indices = metrics.get("server_confirmed_observation_indices", ())
+        elif successful_response:
+            # Simple client doubles and older compatible servers confirm the
+            # request indices on a successful complete() return.
+            execution_indices = fallback_execution_indices
+            observation_indices = (current_index,) if current_index is not None else ()
+        else:
+            execution_indices, observation_indices = (), ()
+        execution_indices = sorted({int(index) for index in execution_indices
+                                    if type(index) is int})
+        observation_indices = sorted({int(index) for index in observation_indices
+                                      if type(index) is int})
+        self._server_confirmed_execution_indices.update(execution_indices)
+        self._server_seen_observation_indices.update(observation_indices)
+        return {"lumine_server_confirmed_execution_indices": execution_indices,
+                "lumine_server_confirmed_observation_indices": observation_indices}
 
     async def decide(self, observation):
         public = observation.public_info or {}
@@ -474,22 +548,38 @@ class Lumine2Policy:
             ]
             history = []
             for item in (getattr(observation, "execution_history", ()) or ()):
-                if (not isinstance(item, dict) or not
-                        self._submitted_history_through < int(item.get("observation_index", -1)) < observation_index):
+                if (not isinstance(item, dict) or
+                        type(item.get("observation_index")) is not int or
+                        item["observation_index"] >= observation_index or
+                        item["observation_index"] in self._server_confirmed_execution_indices or
+                        item["observation_index"] in self._deferred_checkpoint_corrections or
+                        item["observation_index"] == self._last_server_inference_observation_index or
+                        not isinstance(item.get("executed_action"), str)):
                     continue
                 entry = dict(item)
                 historical_image = entry.pop("image_bytes", None)
-                if historical_image is not None:
-                    encoded, _, _, _ = prepare_lumine_image(historical_image)
-                    entry["image"] = "data:image/jpeg;base64," + encoded
+                if item["observation_index"] not in self._server_seen_observation_indices:
+                    if historical_image is not None:
+                        encoded, _, _, _ = prepare_lumine_image(historical_image)
+                        entry["image"] = "data:image/jpeg;base64," + encoded
+                else:
+                    entry.pop("image", None)
                 history.append(entry)
+            attempt["execution_history_indices"] = [item["observation_index"] for item in history]
             self.metrics["model_calls"] += 1
             raw = await asyncio.to_thread(self.client.complete, messages,
                 observation_index=observation_index, execution_history=history)
-            if history:
-                self._submitted_history_through = max(
-                    self._submitted_history_through,
-                    max(int(item["observation_index"]) for item in history))
+            receipt = self._record_server_history_receipt(observation_index,
+                fallback_execution_indices=attempt["execution_history_indices"],
+                successful_response=True)
+            receipt["lumine_server_episode_id"] = getattr(observation, "episode_id", None)
+            if type(observation_index) is int:
+                self._deferred_checkpoint_corrections = {
+                    index for index in self._deferred_checkpoint_corrections
+                    if index >= observation_index
+                }
+                self._last_server_inference_observation_index = observation_index
+            attempt.update(receipt)
             attempt["raw_output"] = raw[:4000]
             attempt["stage"] = "response_parsing"
             thought, actions = parse_lumine_output(raw)
@@ -512,7 +602,7 @@ class Lumine2Policy:
                 "lumine_http_latency_s": http_latency, "lumine_total_latency_s": total_latency,
                 "lumine_valid_empty_action": attempt["valid_empty_action"],
                 "lumine_image_preparation_latency_s": preparation_latency,
-                "lumine_image_original_jpeg_reused": original_reused}
+                "lumine_image_original_jpeg_reused": original_reused, **receipt}
             decision = SimpleNamespace(plan=SimpleNamespace(actions=[chunk]), note=thought,
                 inference_latency_s=total_latency, provider_metadata={
                     "lumine_mode": self.client.mode, "lumine_http_latency_s": http_latency,
@@ -531,7 +621,20 @@ class Lumine2Policy:
                            error_type=type(exc).__name__, error=str(exc)[:1000],
                            latency_s=time.perf_counter() - started)
             attempt.update(dict(getattr(self.client, "last_request_metrics", {}) or {}))
+            error_detail = str(attempt.get("server_error_detail") or "")
+            latest_index = self._last_server_inference_observation_index
+            if ("Action correction checkpoint has expired" in error_detail and
+                    type(latest_index) is int and
+                    latest_index in attempt.get("execution_history_indices", ())):
+                # Let the next indexed observation advance server state. Then
+                # this still-pending action is older than the server's latest
+                # observation and can be reconciled as a screenshot/action pair.
+                self._deferred_checkpoint_corrections.add(latest_index)
+            receipt = self._record_server_history_receipt(None)
+            receipt["lumine_server_episode_id"] = getattr(observation, "episode_id", None)
+            attempt.update(receipt)
             self.last_trace = {"lumine_mode": self.client.mode, "lumine_total_latency_s": attempt["latency_s"]}
+            self.last_trace.update(receipt)
             raise
 
 

@@ -983,6 +983,22 @@ _VERSION_EXECUTION_PROFILES["V10.2.78-lumine2-cpu-recovery"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.77-lumine2-cpu-execution-history"],
     "profile_description": "CPU recovery recognizes semantically repeated ineffective input and prolonged inactivity, using only current visually grounded alternatives; productive gameplay and intentional waiting preserve Lumine ownership",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.79-lumine2-history-sync"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.77-lumine2-execution-history"],
+    "profile_description": "Lumine2 execution history uses server-confirmed observation indices, action-only corrections for known screenshots, and screenshots for unseen intermediate observations",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.79-lumine2-cpu-history-sync"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.78-lumine2-cpu-recovery"],
+    "profile_description": "CPU-assisted Lumine2 uses server-confirmed indexed execution history and grounded, fresh recovery candidates with semantic failure matching and consistent cooldowns",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.80-lumine2-history-recovery"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.79-lumine2-history-sync"],
+    "profile_description": "Standalone Lumine2 delays latest-action feedback for one successful indexed turn, then reconciles it as an older screenshot/action pair to avoid expired decode checkpoints",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.80-lumine2-cpu-history-recovery"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.79-lumine2-cpu-history-sync"],
+    "profile_description": "CPU-assisted Lumine2 delays latest-action feedback for one successful indexed turn, then reconciles it as an older screenshot/action pair to avoid expired decode checkpoints",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],
