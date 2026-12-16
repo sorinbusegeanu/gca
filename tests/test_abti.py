@@ -239,6 +239,8 @@ def test_runtime_inference_check_accepts_official_request_and_response_events():
     assert found["R-06"]["status"] == "PASS"
     assert found["R-06"]["observed"]["submitted_requests"] == 1
     assert found["R-06"]["observed"]["completed_requests"] == 1
+    assert found["R-06"]["observed"]["successful_responses"] == 1
+    assert found["R-06"]["observed"]["valid_empty_requests"] == 0
 
 
 def test_runtime_inference_check_counts_valid_empty_lumine_action_as_success():
@@ -250,6 +252,19 @@ def test_runtime_inference_check_counts_valid_empty_lumine_action_as_success():
     assert found["R-06"]["status"] == "PASS"
     assert found["R-06"]["observed"]["submitted_requests"] == 1
     assert found["R-06"]["observed"]["completed_requests"] == 1
+    assert found["R-06"]["observed"]["successful_responses"] == 0
+    assert found["R-06"]["observed"]["valid_empty_requests"] == 1
+
+
+def test_pending_lumine_inference_is_not_reported_as_success_or_timeout():
+    config = standard_config() | {"agent": "lumine2", "duration_s_per_game": 60}
+    trace = events(("lumine.inference_attempt", {"observation_id":"obs-pending",
+        "request_id":"request-pending", "state":"pending"}))
+    found = {row["check_id"]: row for row in run_checks(
+        trace, config=config, results=standard_results(config), references=[])}
+    assert found["R-06"]["status"] == "INSUFFICIENT_EVIDENCE"
+    assert found["R-06"]["observed"]["pending_requests"] == 1
+    assert found["R-06"]["observed"]["completed_requests"] == 0
 
 
 def test_lumine_standalone_profile_uses_configured_model_duration_and_runtime():
@@ -273,6 +288,22 @@ def test_lumine_standalone_profile_uses_configured_model_duration_and_runtime():
         "capabilities": cpu_profile["capabilities"],
     }
     assert _profile_mismatches(cpu_config) == []
+
+
+def test_lumine_profiles_with_descriptive_suffixes_are_checked_by_registry_agent():
+    from gca.gga_benchmark import _version_execution_profile
+    from tools.abti.checks import _profile_mismatches
+    for version, agent in (
+        ("V10.2.86-lumine2-cpu-first-selection", "lumine2"),
+        ("V10.2.86-lumine2-cpu-cpu-first-selection", "lumine2-cpu"),
+    ):
+        profile = _version_execution_profile(version)
+        config = standard_config() | {"benchmark_version":version, "agent":agent,
+            "duration_s_per_game":60.0, "runs":1, "seed":67,
+            "backend":"official Lumine 2 HTTP API", "runtime":"official-kaggle-gga",
+            "model":"Lumine2-EN", "lumine2":{"model":"Lumine2-EN"}}
+        assert profile["agent"] == agent
+        assert _profile_mismatches(config) == []
 
 
 def test_trace_summary_uses_current_score_not_final_retained_best():
@@ -1029,6 +1060,8 @@ def test_missed_boundaries_action_errors_and_model_parse_failures():
     inference = next(row for row in rows if row["check_id"] == "R-06")
     assert inference["observed"] == {"failed_requests": 0, "parse_failures": 1,
         "submitted_requests": 0, "completed_requests": 0,
+        "pending_requests": 0, "actual_timeouts": 0,
+        "successful_responses": 0, "valid_empty_requests": 0,
         "valid_empty_actions": 0,
         "in_episode_parse_failures": 1, "post_episode_parse_failures": 0}
 
@@ -2062,8 +2095,11 @@ def test_lifecycle_starvation_excludes_waiting_and_held_inputs():
     assert not episode_runtime(events)["starvation_intervals"]
     for event in events:
         event["payload"]["turn_ready"] = True
-        event["payload"]["held_state"] = {"keys": ["Space"]}
+        event["payload"]["held_state"] = {"keys": ["Space"], "confirmed": True}
     assert not episode_runtime(events)["starvation_intervals"]
+    for event in events:
+        event["payload"]["held_state"] = {"keys": ["Space"], "confirmed": False}
+    assert episode_runtime(events)["starvation_intervals"]
 
 
 def test_episode_runtime_accepts_official_decision_payload_without_hybrid_block():
@@ -2398,3 +2434,88 @@ def test_episode_runtime_reports_survival_score_and_reward_diagnostics():
     assert result["score_reset_count"] == 1
     assert result["score_gained_per_active_second"] == .5
     assert result["objective_rewards_by_execution_type"]["cpu_action"]["beneficial"] == 1
+
+
+def test_episode_runtime_reconciles_selection_completion_and_physical_dispatch_ids():
+    from tools.abti.runtime_evidence import episode_runtime
+    events = [
+        {"event_type":"agent.decision", "elapsed_gameplay_s":0.0, "payload":{
+            "observation_id":"o1", "execution_id":"x1", "action":{"tool":"press_key"},
+            "lifecycle_state":"active", "execution_lifecycle_owner":"cpu-selection"}},
+        {"event_type":"action.execution_feedback", "elapsed_gameplay_s":0.2, "payload":{
+            "execution_id":"child-x1", "parent_execution_id":"x1", "state":"completed"}},
+        {"event_type":"input.dispatched", "elapsed_gameplay_s":0.1, "payload":{
+            "execution_id":"x1", "physical_dispatch_id":"x1:0:0", "event":"keydown", "key":"a"}},
+        {"event_type":"input.dispatched", "elapsed_gameplay_s":0.15, "payload":{
+            "execution_id":"x1", "physical_dispatch_id":"x1:0:1", "event":"mousemove", "x":12, "y":14}},
+        {"event_type":"agent.decision", "elapsed_gameplay_s":0.4, "payload":{
+            "observation_id":"o2", "execution_id":"x2", "action":{"tool":"press_key"},
+            "lifecycle_state":"active", "execution_lifecycle_owner":"cpu-selection"}},
+        {"event_type":"action.execution_feedback", "elapsed_gameplay_s":0.6, "payload":{
+            "execution_id":"x2", "state":"completed"}},
+        {"event_type":"input.dispatched", "elapsed_gameplay_s":0.5, "payload":{
+            "execution_id":"x2", "physical_dispatch_id":"x2:0:0", "event":"keydown", "key":"d"}},
+    ]
+    evidence = episode_runtime(events)
+    assert evidence["selected_execution_ids"] == ["x1", "x2"]
+    assert evidence["completed_execution_ids"] == ["child-x1", "x2"]
+    assert evidence["physical_execution_ids"] == ["x1", "x2"]
+    assert evidence["unmatched_completed_execution_ids"] == []
+    assert evidence["completed_without_physical_dispatch_ids"] == []
+    assert evidence["physical_dispatch_events"] == 3
+    assert evidence["physical_action_dispatches"] == 2
+    assert evidence["physical_dispatch_interval_mean_s"] == 0.4
+
+
+def test_inference_event_without_state_is_not_counted_as_pending():
+    config = standard_config() | {"agent":"lumine2", "duration_s_per_game":60}
+    trace = events(("lumine.inference_attempt", {"observation_id":"obs-unknown"}))
+    found = {row["check_id"]: row for row in run_checks(
+        trace, config=config, results=standard_results(config), references=[])}
+    assert found["R-06"]["status"] == "INSUFFICIENT_EVIDENCE"
+    assert found["R-06"]["observed"]["pending_requests"] == 0
+
+
+def test_lumine_terminal_attempt_reconciles_request_with_completed_empty_response():
+    config = standard_config() | {"agent":"lumine2", "duration_s_per_game":60}
+    trace = events(
+        ("model.request.created", {"request_id":"r-empty", "state":"submitted"}),
+        ("lumine.inference_attempt", {"request_id":"r-empty", "observation_id":"o-empty",
+            "state":"completed_empty", "valid_empty_action":True}),
+    )
+    found = {row["check_id"]: row for row in run_checks(
+        trace, config=config, results=standard_results(config), references=[])}
+    assert found["R-06"]["observed"]["valid_empty_requests"] == 1
+    assert found["R-07"]["observed"]["unmatched"] == 0
+
+
+def test_lifecycle_check_accepts_consistent_top_level_state_and_owner_fields():
+    trace = {"episode": [
+        {"event_type":"agent.decision", "elapsed_gameplay_s":0.0,
+         "episode_id":"ep", "game_id":"asteroid_capitalist",
+         "payload":{"lifecycle_state":"active", "execution_lifecycle_owner":"cpu-selection"}},
+        {"event_type":"agent.decision", "elapsed_gameplay_s":0.2,
+         "episode_id":"ep", "game_id":"asteroid_capitalist",
+         "payload":{"lifecycle_state":"active", "execution_lifecycle_owner":"cpu-selection"}},
+    ]}
+    result = {row["check_id"]: row for row in run_checks(
+        trace, config=standard_config(), results=standard_results(), references=[])}
+    assert result["R-11"]["status"] == "PASS"
+    assert result["R-11"]["observed"]["asteroid_capitalist"]["lifecycle_owner_samples"] == 2
+
+
+def test_physical_dispatch_cadence_ignores_release_events_and_wait_decisions():
+    from tools.abti.runtime_evidence import episode_runtime
+    events = []
+    for step in range(65):
+        elapsed = step * .2
+        events.append({"event_type":"agent.decision", "elapsed_gameplay_s":elapsed,
+            "episode_id":"ep", "payload":{"action":{"tool":"wait"},
+                "lifecycle_state":"active", "execution_lifecycle_owner":"cpu-selection"}})
+        if step:
+            events.append({"event_type":"input.dispatched", "elapsed_gameplay_s":elapsed,
+                "episode_id":"ep", "payload":{"execution_id":f"x{step}",
+                    "event":"keyup", "key":"a"}})
+    result = episode_runtime(events)
+    assert result["cpu_opportunities"] == 0
+    assert result["physical_dispatch_events"] == 0

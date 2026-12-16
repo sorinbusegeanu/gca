@@ -224,6 +224,34 @@ def test_lumine_history_encoding_failure_retains_confirmed_execution_facts(monke
     adapter.close()
 
 
+def test_decision_trace_records_lifecycle_owner_and_execution_on_all_dispatch_paths():
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    harness = SimpleNamespace(controller_id="lumine2-cpu", metrics={}, last_trace={
+        "lifecycle":{"state":"active"}, "execution_lifecycle_owner":"cpu-selection"})
+    adapter = GGAAgentAdapter(runtime=runtime, harness=harness)
+    recorded = []
+    adapter._trace = SimpleNamespace(emit=lambda kind, payload, **kwargs:
+        recorded.append((kind, payload, kwargs)))
+    observation = SimpleNamespace(observation_id="ep:9", episode_id="ep", t=1.8,
+        frame_number=9, held={"keys":["a"], "buttons":[], "pointer":None},
+        image_bytes=_jpeg())
+    execution = {"execution_id":"x9", "observation_id":"ep:9",
+        "controller_id":"lumine2-cpu", "mode":"cpu"}
+    action = SimpleNamespace(tool="press_key", params={"key":"a"})
+
+    adapter._emit_agent_decision_event(observation, action, execution, mode="cpu",
+        latency_s=.01)
+
+    kind, payload, _kwargs = recorded[0]
+    assert kind == "agent.decision"
+    assert payload["execution_id"] == "x9"
+    assert payload["lifecycle_state"] == "active"
+    assert payload["execution_lifecycle_owner"] == "cpu-selection"
+    assert payload["held_state_confirmed"] is True
+    adapter._trace = None
+    adapter.close()
+
+
 def test_confirmed_tactical_selection_is_linked_to_physical_execution():
     calls = []
     harness = SimpleNamespace(record_tactical_dispatch=calls.append)

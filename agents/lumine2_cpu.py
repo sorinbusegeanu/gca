@@ -83,6 +83,9 @@ class Lumine2CPUPolicy:
         self._lumine_task: asyncio.Task | None = None
         self._lumine_task_meta: dict[str, Any] | None = None
         self._lumine_last_submitted_observation_id: str | None = None
+        self._decision_lifecycle: dict[str, Any] = {"state": "unknown"}
+        self._last_selected_source = "cpu"
+        self._last_selected_action = None
 
     @property
     def metrics(self) -> dict[str, Any]:
@@ -104,7 +107,13 @@ class Lumine2CPUPolicy:
     @property
     def last_trace(self):
         return {**dict(getattr(self.lumine, "last_trace", {}) or {}),
-                "lumine_cpu_owner": self._owner}
+                "lumine_cpu_owner": self._owner,
+                "lifecycle": dict(self._decision_lifecycle),
+                "execution_lifecycle_owner": self._owner,
+                "selected_execution_mode": ("lumine2" if self._last_selected_source == "lumine2"
+                    else "cpu"),
+                **({"selected_action": self._last_selected_action}
+                   if self._last_selected_action is not None else {})}
 
     @property
     def agent_id(self) -> str:
@@ -135,6 +144,9 @@ class Lumine2CPUPolicy:
         self._lumine_task = None
         self._lumine_task_meta = None
         self._lumine_last_submitted_observation_id = None
+        self._decision_lifecycle = {"state": "unknown"}
+        self._last_selected_source = "cpu"
+        self._last_selected_action = None
 
     async def finish_episode(self) -> None:
         # Drain an in-flight request before resetting Lumine's server context.
@@ -161,6 +173,9 @@ class Lumine2CPUPolicy:
         self._visual_target_tracker.reset(episode_id=None)
         self._visual_tracker_episode_id = None
         self._lumine_last_submitted_observation_id = None
+        self._decision_lifecycle = {"state": "unknown"}
+        self._last_selected_source = "cpu"
+        self._last_selected_action = None
 
     async def close(self) -> None:
         if self._lumine_task is not None:
@@ -820,6 +835,9 @@ class Lumine2CPUPolicy:
             self.metrics["cpu_visual_assessments"] += int(bool(
                 signal is not None and getattr(signal, "new_evidence", False)))
             lifecycle = self._build_lifecycle_decision(observation, features)
+            self._decision_lifecycle = {"state": str(lifecycle.state),
+                "transition": (str(lifecycle.transition) if lifecycle.transition else None),
+                "observation_id": observation_id}
         except Exception as exc:
             self._emit("lumine_cpu.assessment", {
                 "state": "error", "profile": "lumine2-cpu",
@@ -939,57 +957,13 @@ class Lumine2CPUPolicy:
             intentional_wait = self._intentional_lumine_wait(observation)
             if intentional_wait:
                 self._unproductive_since_s = now
-            if self._recovery_started_s is not None:
-                expired = now - self._recovery_started_s >= VisualLifecycleManager.OWNERSHIP_LIMIT_S
-                if progress or expired:
-                    reason = "visible_progress" if progress else "ownership_watchdog"
-                    self._end_recovery(now, observation, reason)
-                else:
-                    actions = [dict(action) for action in getattr(getattr(
-                        getattr(cpu_candidate, "decision", None), "plan", None), "actions", ())]
-                    if actions:
-                        candidate_grounded = True
-                        proposal = self._cpu_recovery_proposal(observation,
-                            reason="recovery_window_active", release_inputs=False,
-                            selected=cpu_candidate)
-                    else:
-                        proposal = self._proposal("lumine2-cpu-recovery",
-                            [{"action": "wait", "duration": 0.2}],
-                            "recovery_candidate_temporarily_unavailable")
-
-            signal_stagnated = bool(signal is not None and getattr(signal, "new_evidence", False)
-                                    and getattr(signal, "stagnated", False))
-            inactivity_start = (now if self._unproductive_since_s is None
-                                else self._unproductive_since_s)
-            inactivity_s = max(0.0, now - inactivity_start)
-            inactivity_trigger = (inactivity_s >= _RECOVERY_INACTIVITY_LIMIT_S and
-                                  not intentional_wait and
-                                  self._has_current_visual_evidence(observation))
-            recovery_trigger = repeated_ineffective or inactivity_trigger
-            recovery_reason = ("repeated_ineffective_action" if repeated_ineffective else
-                               "prolonged_unproductive_inactivity")
             candidate_actions = [dict(action) for action in getattr(getattr(
                 getattr(cpu_candidate, "decision", None), "plan", None), "actions", ())]
             candidate_grounded = bool(candidate_actions)
-            if (proposal is None and self._recovery_started_s is None and
-                    recovery_trigger and candidate_grounded and
-                    now >= self._recovery_cooldown_until_s):
-                candidate_proposal = self._cpu_recovery_proposal(observation,
-                    reason=recovery_reason, release_inputs=True, selected=cpu_candidate)
-                if candidate_proposal is not None:
-                    self._recovery_started_s = now
-                    self.metrics["cpu_recovery_takeovers"] += 1
-                    if inactivity_trigger and not repeated_ineffective:
-                        self.metrics["cpu_inactivity_recoveries"] += 1
-                    self._set_owner("cpu-recovery", observation, recovery_reason)
-                    proposal = candidate_proposal
-            elif (proposal is None and self._recovery_started_s is not None and
-                  not expired):
-                proposal = self._proposal("lumine2-cpu-recovery",
-                    [{"action": "wait", "duration": 0.2}],
-                    "recovery_candidate_temporarily_unavailable")
-            elif proposal is None and self._recovery_started_s is None:
-                self._set_owner("lumine2", observation, "active_gameplay_confirmed")
+            # CPU remains the active-game selector on every observation.
+            # Failure and progress evidence update candidate scores; no
+            # watchdog transfers active gameplay ownership to Lumine.
+            self._set_owner("cpu-selection", observation, "continuous_active_selection")
 
         if proposal is not None:
             payload = {
@@ -1001,6 +975,7 @@ class Lumine2CPUPolicy:
                 "source_observation_id": observation_id,
                 "profile": "lumine2-cpu",
                 "lifecycle_state": lifecycle.state,
+                "execution_lifecycle_owner": self._owner,
                 "stagnated": bool(getattr(signal, "stagnated", False)),
                 "new_evidence": bool(getattr(signal, "new_evidence", False)),
                 "takeover_requires_failed_lumine_action": lifecycle.state == "active",
@@ -1024,6 +999,7 @@ class Lumine2CPUPolicy:
                 "source_observation_id": observation_id,
                 "profile": "lumine2-cpu",
                 "lifecycle_state": lifecycle.state,
+                "execution_lifecycle_owner": self._owner,
                 "stagnated": bool(getattr(signal, "stagnated", False)),
                 "new_evidence": bool(getattr(signal, "new_evidence", False)),
                 "current_visual_target_count": visual_mouse_target_count,
@@ -1075,7 +1051,12 @@ class Lumine2CPUPolicy:
 
     async def decide(self, observation):
         cpu_proposal = await self._monitor(observation)
+        self._last_selected_source = "cpu"
+        self._last_selected_action = None
         if cpu_proposal is not None:
+            lifecycle_actions = getattr(getattr(getattr(cpu_proposal, "decision", None),
+                "plan", None), "actions", ()) or ()
+            self._last_selected_action = lifecycle_actions[0] if lifecycle_actions else None
             return cpu_proposal
         cpu_candidate = self._candidate_for_observation(observation)
         cpu_actions = [dict(action) for action in getattr(
@@ -1111,18 +1092,34 @@ class Lumine2CPUPolicy:
                     "plan", None), "actions", ()) or ())
                 grounded_lumine = fresh and self._lumine_proposal_grounded(
                     lumine_proposal, observation)
+                valid_empty = bool(
+                    (getattr(getattr(lumine_proposal, "decision", None),
+                     "provider_metadata", {}) or {}).get("lumine_valid_empty_action"))
                 if grounded_lumine and lumine_actions:
-                    self._set_owner("lumine2", observation, "fresh_async_lumine_proposal")
+                    cpu_score, cpu_productive = self._cpu_candidate_evidence(cpu_candidate)
+                    lumine_score = self._lumine_candidate_score(lumine_proposal, age_s)
+                    selected_lumine = not cpu_productive and lumine_score > cpu_score
                     self._emit("lumine_cpu.arbitration", {
-                        "selected": "lumine2", "reason": "fresh_async_proposal",
+                        "selected": "lumine2" if selected_lumine else "cpu",
+                        "reason": ("fresh_async_proposal_outscored_cpu" if selected_lumine else
+                            "productive_cpu_candidate_preserved" if cpu_productive else
+                            "cpu_candidate_ranked_higher"),
                         "proposal_observation_id": (response_meta or {}).get("observation_id"),
                         "observation_id": observation_id, "proposal_age_s": age_s,
                         "cpu_candidate_available": cpu_actions_grounded,
-                        "lumine_candidate_available": True}, observation)
-                    return lumine_proposal
+                        "lumine_candidate_available": True,
+                        "cpu_candidate_score": cpu_score,
+                        "cpu_candidate_productive": cpu_productive,
+                        "lumine_candidate_score": lumine_score}, observation)
+                    if selected_lumine:
+                        self._last_selected_source = "lumine2"
+                        self._last_selected_action = lumine_actions[0]
+                        return lumine_proposal
                 self._emit("lumine_cpu.arbitration", {
                     "selected": "cpu", "reason": (
                         "stale_async_lumine_proposal" if not fresh else
+                        "valid_empty_lumine_action" if valid_empty else
+                        "empty_lumine_proposal" if not lumine_actions else
                         "ungrounded_async_lumine_proposal"),
                     "proposal_observation_id": (response_meta or {}).get("observation_id"),
                     "observation_id": observation_id, "proposal_age_s": age_s}, observation)
@@ -1141,7 +1138,7 @@ class Lumine2CPUPolicy:
             self._lumine_task = asyncio.create_task(self.lumine.decide(observation))
 
         if cpu_actions_grounded:
-            self._set_owner("cpu-proposer", observation, "continuous_cpu_gameplay")
+            self._set_owner("cpu-selection", observation, "continuous_cpu_gameplay")
             self._emit("lumine_cpu.arbitration", {
                 "selected": "cpu", "reason": "continuous_cpu_proposal",
                 "observation_id": observation_id,
@@ -1152,12 +1149,49 @@ class Lumine2CPUPolicy:
 
         # Keep a physical idle decision while the grounded candidate pool is
         # temporarily empty; the next screenshot will be assessed again.
-        self._set_owner("cpu-proposer", observation, "continuous_cpu_idle")
+        self._set_owner("cpu-selection", observation, "continuous_cpu_idle")
+        self._last_selected_action = {"action": "wait", "duration": 0.2}
         return self._proposal("lumine2-cpu-idle", [{"action": "wait", "duration": 0.2}],
                               "no_grounded_cpu_candidate")
 
+    def _cpu_candidate_evidence(self, candidate) -> tuple[float, bool]:
+        """Use the explorer's current UCB/effect evidence in joint selection."""
+        candidate_id = str(getattr(candidate, "candidate_id", "") or "")
+        row = next((item for item in getattr(self.explorer, "last_selection_scores", ()) or ()
+                    if isinstance(item, dict) and item.get("candidate_id") == candidate_id and
+                    item.get("eligible", True)), {})
+        try:
+            score = float(row.get("final_score", 0.0))
+            if not math.isfinite(score):
+                score = 0.0
+        except (TypeError, ValueError):
+            score = 0.0
+        try:
+            proven_effect = (float(row.get("objective_exploitation", 0.0)) > 0 and
+                             float(row.get("objective_trials", 0.0)) > 0)
+        except (TypeError, ValueError):
+            proven_effect = False
+        rationale = str(row.get("rationale", "")).casefold()
+        confirmed_rationale = rationale == "productive behavior: objective progress confirmed"
+        return score, bool(proven_effect or confirmed_rationale)
+
+    @staticmethod
+    def _lumine_candidate_score(proposal, age_s: float) -> float:
+        """Score only grounded Lumine proposals and decay them with observation age."""
+        metadata = getattr(getattr(proposal, "decision", None), "provider_metadata", {}) or {}
+        try:
+            confidence = float(metadata.get("proposal_confidence", 0.5))
+            if not math.isfinite(confidence):
+                confidence = 0.5
+        except (TypeError, ValueError):
+            confidence = 0.5
+        confidence = min(1.0, max(0.0, confidence))
+        return confidence * max(0.0, 1.0 - max(0.0, age_s) / _LUMINE_ASYNC_PROPOSAL_MAX_AGE_S)
+
     def _arbitration_proposal(self, observation, candidate, actions, reason, detail=None):
-        self._set_owner("cpu-arbitration", observation, reason)
+        self._last_selected_source = "cpu"
+        self._last_selected_action = actions[0] if actions else None
+        self._set_owner("cpu-selection", observation, reason)
         self._emit("lumine_cpu.arbitration", {
             "selected": "cpu", "reason": reason, "detail": detail,
             "cpu_candidate_available": bool(actions), "lumine_candidate_available": False,

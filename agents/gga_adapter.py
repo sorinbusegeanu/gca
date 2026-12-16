@@ -98,9 +98,11 @@ def _hybrid_decision_trace(harness: Any, observation: HarnessObservation | None 
     )
     result = {key: source[key] for key in fields if key in source}
     if observation is not None:
-        result.update(decision_source_observation_id=observation.observation_id,
-            source_frame_id=observation.frame_number, source_screenshot_ref=screenshot_ref,
-            screenshot_available=bool(observation.screenshot_path or observation.image_bytes))
+        result.update(decision_source_observation_id=getattr(observation, "observation_id", None),
+            source_frame_id=getattr(observation, "frame_number", getattr(observation, "frame", None)),
+            source_screenshot_ref=screenshot_ref,
+            screenshot_available=bool(getattr(observation, "screenshot_path", None) or
+                getattr(observation, "image_bytes", None) or getattr(observation, "image", None)))
     return result
 
 
@@ -1422,6 +1424,59 @@ class GGAAgentAdapter:
                     correlations={"observation_id": observation_id} if observation_id else {},
                     critical=True)
 
+    def _emit_agent_decision_event(self, observation: Any, action: Any,
+                                   execution: Mapping[str, Any], *,
+                                   mode: str, latency_s: float | None,
+                                   decision: Any = None,
+                                   runtime_started: float | None = None) -> None:
+        if self._trace is None:
+            return
+        screenshot_ref = getattr(self, "_current_screenshot_ref", None)
+        hybrid_trace = _hybrid_decision_trace(self.harness, observation, screenshot_ref)
+        lifecycle = hybrid_trace.get("lifecycle")
+        observation_id = (getattr(observation, "observation_id", None) or
+                          execution.get("observation_id"))
+        lifecycle_state = (lifecycle.get("state") if isinstance(lifecycle, Mapping)
+                           else None)
+        lifecycle_state = lifecycle_state or "unknown"
+        owner = (hybrid_trace.get("execution_lifecycle_owner") or
+                 execution.get("controller_id") or mode)
+        elapsed = getattr(observation, "t", getattr(observation, "elapsed_s", None))
+        held = dict(getattr(observation, "held", {}) or {})
+        decision_metadata = dict(getattr(decision, "provider_metadata", {}) or {})
+        self._trace.emit("agent.decision", {
+            "observation_id": observation_id,
+            "execution_id": execution.get("execution_id"),
+            "decision_latency_s": latency_s,
+            "inference_latency_s": getattr(decision, "inference_latency_s", None),
+            "provider_metadata": decision_metadata,
+            "runtime_step_latency_s": (time.perf_counter() - runtime_started
+                if runtime_started is not None else None),
+            "selected_execution_mode": mode,
+            "action": {"tool": action.tool, "params": action.params},
+            "controller_id": execution.get("controller_id"),
+            "execution_lifecycle_owner": owner,
+            "lifecycle_state": lifecycle_state,
+            "held_state": {key: value for key, value in held.items()
+                if key in {"keys", "buttons", "pointer"}},
+            "held_state_confirmed": True,
+            "candidate_id": execution.get("candidate_id"),
+            "source_frame_id": getattr(observation, "frame_number",
+                getattr(observation, "frame", None)),
+            "screenshot_ref": screenshot_ref,
+            "screenshot_available": bool(getattr(observation, "screenshot_path", None) or
+                getattr(observation, "image_bytes", None) or getattr(observation, "image", None)),
+            "note": str(getattr(decision, "note", "") or
+                execution.get("fallback_reason") or
+                ("decision pending CPU fallback" if execution.get("pending_fallback") else ""))[:300],
+            "hybrid": hybrid_trace,
+        }, elapsed_s=elapsed,
+            correlations={"observation_id": observation_id,
+                "execution_id": execution.get("execution_id")}
+                if observation_id else {
+                    "execution_id": execution.get("execution_id")}
+                if execution.get("execution_id") else {})
+
     def _pending_cpu_fallback(self, obs: Any, tools: Any) -> Any | None:
         """Repeat the last single CPU action while a slow decision is finishing."""
         previous = self._previous_execution
@@ -1926,6 +1981,11 @@ class GGAAgentAdapter:
                                 bool(getattr(self.harness, "cpu_owner_active", False)) and
                                 self._pending_lumine_state is not None):
                             self._pending_lumine_state["cpu_intervened"] = True
+                        fallback_execution = self._previous_execution or {}
+                        self._emit_agent_decision_event(observation, fallback,
+                            fallback_execution, mode=str(fallback_execution.get("mode") or "cpu"),
+                            latency_s=time.monotonic() - started,
+                            runtime_started=runtime_started)
                         return fallback
                 return self._skip("gca_decision_budget_exhausted")
             except Exception as exc:
@@ -1966,26 +2026,9 @@ class GGAAgentAdapter:
             execution["fallback_reason"] = f"{type(exc).__name__}: {exc}"
         execution["pre_action_screenshot_ref"] = getattr(self, "_current_screenshot_ref", None)
         self._previous_execution = execution
-        if self._trace is not None:
-            decision = getattr(proposal, "decision", proposal)
-            self._trace.emit("agent.decision", {
-                "observation_id": observation.observation_id,
-                "decision_latency_s": latency,
-                "inference_latency_s": getattr(decision, "inference_latency_s", None),
-                "provider_metadata": dict(getattr(decision, "provider_metadata", {}) or {}),
-                "runtime_step_latency_s": time.perf_counter() - runtime_started,
-                "selected_execution_mode": mode,
-                "action": {"tool": action.tool, "params": action.params},
-                "controller_id": execution.get("controller_id"),
-                "candidate_id": execution.get("candidate_id"),
-                "source_frame_id": observation.frame_number,
-                "screenshot_ref": getattr(self, "_current_screenshot_ref", None),
-                "screenshot_available": bool(observation.screenshot_path or observation.image_bytes),
-                "note": str(getattr(decision, "note", "") or "")[:300],
-                "hybrid": _hybrid_decision_trace(self.harness, observation,
-                    getattr(self, "_current_screenshot_ref", None)),
-            }, elapsed_s=observation.t,
-                correlations={"observation_id": observation.observation_id})
+        decision = getattr(proposal, "decision", proposal)
+        self._emit_agent_decision_event(observation, action, execution, mode=mode,
+            latency_s=latency, decision=decision, runtime_started=runtime_started)
         return action
 
     def close(self) -> None:

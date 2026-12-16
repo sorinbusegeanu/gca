@@ -128,6 +128,12 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
     if extended_scope:
         expected["benchmark_scope"] = "extended_14_game"
     version = str(config.get("benchmark_version") or "")
+    lumine_execution_profile = {}
+    if version.startswith("V10.2."):
+        from gca.gga_benchmark import _version_execution_profile
+        registered = _version_execution_profile(version)
+        if registered.get("agent") in {"lumine2", "lumine2-cpu"}:
+            lumine_execution_profile = registered
     v82_modes = {"V8.2": "coach", "V8.2a": "observe", "V8.2b": "learn", "V8.2c": "coach"}
     v82_base = next((key for key in v82_modes if version == key or version.startswith(key + "-seed")), None)
     v888_variants = {"V8.8.8", "V8.8.8-A", "V8.8.8-B", "V8.8.8-C"}
@@ -138,10 +144,8 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
     if tactical_enabled_expected:
         capability_names.append("tactical_vlm")
     experiment_profile = None
-    if (version.startswith("V10.2.") and
-            version.endswith(("-lumine2", "-lumine2-cpu"))):
-        from gca.gga_benchmark import _version_execution_profile
-        profile = _version_execution_profile(version)
+    if lumine_execution_profile:
+        profile = lumine_execution_profile
         lumine_config = config.get("lumine2") if isinstance(config.get("lumine2"), dict) else {}
         expected.update({"agent": profile.get("agent", "lumine2"),
             "backend": "official Lumine 2 HTTP API",
@@ -294,10 +298,8 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
                     "actual": tactical.get(name), "expected": expected_value})
     actual_duration = config.get("duration_s_per_game")
     lumine_profile_duration = None
-    if (version.startswith("V10.2.") and
-            version.endswith(("-lumine2", "-lumine2-cpu"))):
-        from gca.gga_benchmark import _version_execution_profile
-        lumine_profile_duration = _version_execution_profile(version).get("duration_s_per_game")
+    if lumine_execution_profile:
+        lumine_profile_duration = lumine_execution_profile.get("duration_s_per_game")
     duration_valid = (isinstance(actual_duration, (int, float)) and
         not isinstance(actual_duration, bool) and math.isfinite(float(actual_duration)) and
         actual_duration > 0 and (actual_duration in {300, 600} or
@@ -965,7 +967,16 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
         identity = request_id or _payload(e).get("observation_id") or _payload(e).get("event_id")
         if identity:
             latest[(_episode_ref(e), str(identity))] = e
-    for e in latest.values():
+    terminal_states = {"completed", "completed_empty", "success", "succeeded", "parsed",
+                       "accepted", "failed", "error", "timeout", "timed_out",
+                       "connection_failed", "translation_failed", "parsing_failed",
+                       "cancelled", "canceled"}
+    terminal_latest = {key: event for key, event in latest.items()
+        if str(_payload(event).get("state", "")).lower() in terminal_states}
+    pending_latest = {key: event for key, event in latest.items()
+        if str(_payload(event).get("state", "")).lower() in
+        {"created", "queued", "submitted", "started", "pending", "in_flight", "running"}}
+    for e in terminal_latest.values():
         state = str(_payload(e).get("state", "")).lower()
         reason = str(_payload(e).get("reason", "")).lower()
         if state == "parsing_failed":
@@ -996,21 +1007,34 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
     submitted_requests.update((_episode_ref(e), str(_payload(e).get("observation_id")))
         for e in inference_events if e.get("event_type") == "lumine.inference_attempt" and
         _payload(e).get("observation_id"))
-    completed_requests = {key for key, event in latest.items()
+    completed_requests = {key for key, event in terminal_latest.items()
         if str(_payload(event).get("state", "")).lower() in {
             "completed", "completed_empty", "success", "succeeded", "parsed", "accepted"}}
+    successful_responses = {key for key, event in terminal_latest.items()
+        if str(_payload(event).get("state", "")).lower() in {
+            "completed", "success", "succeeded", "parsed", "accepted"}}
+    valid_empty_requests = {key for key, event in terminal_latest.items()
+        if str(_payload(event).get("state", "")).lower() == "completed_empty" and
+        _payload(event).get("valid_empty_action", True) is True}
+    has_terminal_evidence = bool(terminal_latest) or bool(parse_failures)
     explanation = ("Inference failure or response parsing failure occurred during gameplay." if
         failed_inference or in_episode_parse_failures else
+        f"{len(pending_latest)} inference request(s) have explicit pending states and no terminal response yet." if
+        pending_latest and not has_terminal_evidence else
         f"{len(post_episode_parse_failures)} response parsing failure(s) were recorded after the configured episode duration; "
         "they are retained for diagnostics and were not available to affect gameplay." if post_episode_parse_failures else
         "Recorded inference lifecycle completed without failures." if inference_events else
         "No inference lifecycle evidence.")
-    has_terminal_evidence = bool(latest) or bool(parse_failures)
     checks.append(_result(CHECK_BY_ID["R-06"], "WARNING" if bad_model else "PASS" if has_terminal_evidence else "INSUFFICIENT_EVIDENCE",
         explanation, occurrences=bad_model, observed={"failed_requests": len(failed_inference),
             "parse_failures": len(parse_failures),
             "submitted_requests": len(submitted_requests),
+            "pending_requests": len(pending_latest),
             "completed_requests": len(completed_requests),
+            "successful_responses": len(successful_responses),
+            "valid_empty_requests": len(valid_empty_requests),
+            "actual_timeouts": sum(str(_payload(event).get("state", "")).lower()
+                in {"timeout", "timed_out"} for event in terminal_latest.values()),
             "valid_empty_actions": sum(
                 str(_payload(event).get("state", "")).lower() == "completed_empty"
                 for event in inference_events if event.get("event_type") == "lumine.inference_attempt"),
@@ -1126,10 +1150,28 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
 
     requests = [e for e in flat if e.get("event_type") == "model.request.created"]
     responses = [e for e in flat if e.get("event_type") == "model.response"]
-    response_ids = {str((e.get("correlations") or {}).get("request_id") or _payload(e).get("request_id")) for e in responses}
-    response_ids.update(key for key, event in latest.items() if _payload(event).get("state") in
-        {"completed", "failed", "timed_out", "parsing_failed", "cancelled", "canceled"})
-    orphaned_requests = [e for e in requests if str((e.get("correlations") or {}).get("request_id") or _payload(e).get("request_id")) not in response_ids]
+    response_ids = set()
+    for event in responses:
+        request_id = ((event.get("correlations") or {}).get("request_id") or
+                      _payload(event).get("request_id"))
+        if request_id:
+            response_ids.add((_episode_ref(event), str(request_id)))
+    request_terminal_states = {"completed", "completed_empty", "success", "succeeded",
+        "failed", "timeout", "timed_out", "parsing_failed", "connection_failed",
+        "translation_failed", "cancelled", "canceled"}
+    for event in latest.values():
+        if str(_payload(event).get("state", "")).lower() not in request_terminal_states:
+            continue
+        request_id = ((event.get("correlations") or {}).get("request_id") or
+                      _payload(event).get("request_id"))
+        if request_id:
+            response_ids.add((_episode_ref(event), str(request_id)))
+    orphaned_requests = []
+    for event in requests:
+        request_id = ((event.get("correlations") or {}).get("request_id") or
+                      _payload(event).get("request_id"))
+        if request_id and (_episode_ref(event), str(request_id)) not in response_ids:
+            orphaned_requests.append(event)
     episode_end_pending = []
     pending_grace_s = max(1.0, float(config.get("inference_timeout_s", 2.5) or 2.5))
     unresolved_at_episode_end = []
@@ -1285,18 +1327,33 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
             occurrences=[gap["event"] for gap in gaps], severity="high"))
     lifecycle_rows = [row for row in evidence.values() if row["lifecycle_samples"]]
     complete = lifecycle_rows and len(lifecycle_rows) == len(evidence) and all(
-        row["decision_count"] == row["lifecycle_samples"] for row in lifecycle_rows)
+        row["decision_count"] == row["lifecycle_samples"] == row["lifecycle_owner_samples"]
+        for row in lifecycle_rows)
     checks.append(_result(CHECK_BY_ID["R-11"], "PASS" if complete else "WARNING" if lifecycle_rows else "INSUFFICIENT_EVIDENCE",
         "Lifecycle state coverage across recorded decisions.", observed={
-            game: {key: row[key] for key in ("lifecycle_samples", "decision_count", "recovery")}
+            game: {key: row[key] for key in ("lifecycle_samples", "lifecycle_owner_samples",
+                "decision_count", "recovery")}
             for game, row in evidence.items()}))
     accounting = {game: {key: row[key] for key in ("cpu_opportunities", "selected_decisions",
         "cpu_suppressed_by_lifecycle", "dispatched_actions", "completed_actions", "physical_inputs",
-        "completed_without_physical_dispatch", "completed_programs", "selected_action_decisions")}
+        "completed_without_physical_dispatch", "completed_programs", "selected_action_decisions",
+        "selected_execution_ids", "completed_execution_ids", "physical_execution_ids",
+        "unmatched_completed_execution_ids", "completed_without_physical_dispatch_ids")}
         | {"effective_actions": games.get(game, {}).get("effective_actions")}
         for game, row in evidence.items()}
     accounting_faults = []
     for game, row in accounting.items():
+        effective = row["effective_actions"]
+        completed_count = row["completed_actions"]
+        row["effective_minus_traced_completed"] = (
+            effective - completed_count if isinstance(effective, (int, float)) and
+            isinstance(completed_count, (int, float)) else None)
+        if (row["effective_minus_traced_completed"] is not None and
+                abs(row["effective_minus_traced_completed"]) > 1e-9):
+            accounting_faults.append({"game": game,
+                "issue": "effective action total differs from traced completed actions",
+                "effective_actions": effective, "completed_actions": completed_count,
+                "delta": row["effective_minus_traced_completed"]})
         selected = row["selected_action_decisions"]
         if (isinstance(row["effective_actions"], (int, float)) and isinstance(selected, int)
                 and row["effective_actions"] > selected):
@@ -1308,6 +1365,10 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
             accounting_faults.append({"game": game,
                 "issue": "completed action feedback exceeds selected non-skip decisions",
                 "completed_actions": row["completed_actions"], "selected_action_decisions": selected})
+        if row["selected_execution_ids"] and row["unmatched_completed_execution_ids"]:
+            accounting_faults.append({"game": game,
+                "issue": "completed execution has no matching selected decision",
+                "execution_ids": row["unmatched_completed_execution_ids"]})
     accounting_available = any(row["effective_actions"] is not None or
                                isinstance(row["selected_action_decisions"], int)
                                for row in accounting.values())

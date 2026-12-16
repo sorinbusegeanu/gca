@@ -111,6 +111,7 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | V10.2.74-lumine2-cpu-force15 (run lumine2-cpu_four_games_300_seed67_force15_matched_02) | Lumine2-EN / None | 430.000 / 0.074653 | 2.000 / 0.001110 | 100.000 / 0.166667 | 57.000 / 0.072983 | 0.078853 | 0.078853 | 4/4 | 54.625 / 70.600 | 0.062 / 0.210 | 0.117 / 0.261 | 2.2817 | 1480 | N/A | 0 errors / 320 timeouts |
 | V10.2.75-lumine2-cpu-arbitration | Lumine2-EN / None | 70.000 / 0.012153 | 1.000 / 0.000000 | 105.000 / 0.175000 | 49.000 / 0.062740 | 0.062473 | 0.062473 | 4/4 | 54.525 / 70.900 | 0.052 / 0.208 | 0.107 / 0.261 | 2.2183 | 1304 | N/A | 0 errors / 232 timeouts |
 | V10.2.76-lumine2-cpu-verified-recovery | Lumine2-EN / None | 0.000 / 0.000000 | 1.000 / 0.000000 | 107.000 / 0.178333 | 46.000 / 0.058899 | 0.059308 | 0.059308 | 4/4 | 55.576 / 72.600 | 0.133 / 0.214 | 0.189 / 0.282 | 0.4075 | 2908 | N/A | 0 errors / 635 timeouts |
+| V10.2.85-lumine2-cpu-async-execution | Lumine2-EN / None | 530.000 / 0.092014 | 1.000 / 0.000000 | 89.000 / 0.148333 | 46.000 / 0.058899 | 0.074812 | 0.074812 | 4/4 | 53.887 / 71.800 | 0.023 / 0.043 | 0.077 / 0.101 | 7.9617 | 976 | N/A | 0 errors / 20 timeouts |
 
 ### V8.8.8 tactical ablation runs
 

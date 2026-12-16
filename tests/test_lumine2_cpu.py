@@ -39,8 +39,8 @@ def test_agent_factory_selects_cpu_assisted_lumine_policy():
     assert recovery["agent"] == "lumine2-cpu"
     assert "prolonged inactivity" in recovery["profile_description"]
     from gca.gga_benchmark import latest_registered_version
-    assert latest_registered_version("lumine2") == "V10.2.85-lumine2-async-cpu-execution"
-    assert latest_registered_version("lumine2-cpu") == "V10.2.85-lumine2-cpu-async-execution"
+    assert latest_registered_version("lumine2") == "V10.2.86-lumine2-cpu-first-selection"
+    assert latest_registered_version("lumine2-cpu") == "V10.2.86-lumine2-cpu-cpu-first-selection"
 
 
 def test_cpu_policy_emits_lifecycle_transition_string_without_crashing():
@@ -68,6 +68,9 @@ def test_cpu_policy_emits_lifecycle_transition_string_without_crashing():
 
     assert proposal is None
     assert policy.controller_id == "lumine2-cpu"
+    trace = policy.last_trace
+    assert trace["lifecycle"]["state"] == "active"
+    assert trace["execution_lifecycle_owner"] == "cpu-selection"
 
 
 def test_lumine2_mode_starts_under_cpu_lifecycle_ownership():
@@ -337,6 +340,63 @@ def test_fresh_async_lumine_proposal_can_win_later_arbitration():
     assert result.decision.plan.actions[0]["action"] == "lumine_chunk"
 
 
+def test_productive_cpu_candidate_outranks_grounded_lumine_proposal():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+
+    class Lumine:
+        metrics = {}; trace_writer = None; controller_id = "lumine2"
+        async def decide(self, _obs):
+            return SimpleNamespace(controller_id="lumine2", decision=SimpleNamespace(
+                plan=SimpleNamespace(actions=[{"action":"lumine_chunk", "steps":[
+                    {"keys":["A"], "buttons":[], "wheel":0, "x":160, "y":100}
+                    for _ in range(6)]}])))
+
+    class Explorer:
+        controller_id = "cpu-adaptive-explorer-v2"
+        _last_signal = SimpleNamespace(new_evidence=True, stagnated=False)
+        assessor = SimpleNamespace(last_features=None)
+        last_selection_scores = [{"candidate_id":"cpu-a", "final_score":0.7,
+            "objective_exploitation":0.4, "objective_trials":2,
+            "causal_effect_preference":0.1,
+            "eligible":True}]
+        async def decide(self, _obs, **_kwargs): return SimpleNamespace()
+        def select_from_assessment(self, _obs): return SimpleNamespace(candidate_id="cpu-a",
+            decision=SimpleNamespace(plan=SimpleNamespace(actions=[{"action":"press_key", "key":"A"}])))
+
+    class Lifecycle:
+        def observe(self, *_args, **_kwargs): return SimpleNamespace(state="active", action=None,
+            control_required=False, evidence=(), source_recognition=None, transition=None)
+
+    observation = SimpleNamespace(observation_id="ep:21", episode_id="ep", scene_id="scene",
+        t=4.2, public_info={"controls":"Press A to move", "width":320, "height":200},
+        visual_frame=object())
+    policy = Lumine2CPUPolicy(lumine=Lumine(), explorer=Explorer(), lifecycle=Lifecycle())
+    policy._allowed_keys = {"A"}
+
+    async def run():
+        await policy.decide(observation)
+        await policy._lumine_task
+        later = SimpleNamespace(**{**vars(observation), "observation_id":"ep:22", "t":4.4})
+        return await policy.decide(later)
+
+    selected = asyncio.run(run())
+    assert selected.controller_id == "lumine2-cpu-arbitration"
+    assert selected.decision.plan.actions == [{"action":"press_key", "key":"A"}]
+
+
+def test_unattributed_cpu_preferences_do_not_count_as_productive_evidence():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    explorer = SimpleNamespace(last_selection_scores=[{"candidate_id":"cpu-a",
+        "final_score":0.7, "objective_exploitation":0.4, "objective_trials":0,
+        "causal_effect_preference":0.2, "eligible":True}])
+    candidate = SimpleNamespace(candidate_id="cpu-a")
+    policy = Lumine2CPUPolicy(lumine=SimpleNamespace(metrics={}, trace_writer=None),
+        explorer=explorer, lifecycle=SimpleNamespace())
+    score, productive = policy._cpu_candidate_evidence(candidate)
+    assert score == 0.7
+    assert productive is False
+
+
 def test_cpu_keeps_selecting_actions_while_lumine_inference_is_pending():
     from agents.lumine2_cpu import Lumine2CPUPolicy
 
@@ -390,6 +450,44 @@ def test_cpu_keeps_selecting_actions_while_lumine_inference_is_pending():
     assert second.decision.plan.actions == expected
     assert third.controller_id == "lumine2"
     assert lumine.calls == 1
+
+
+def test_valid_empty_lumine_response_does_not_replace_productive_cpu_candidate():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+
+    class Lumine:
+        metrics = {}; trace_writer = None
+        async def decide(self, _observation):
+            return SimpleNamespace(controller_id="lumine2", decision=SimpleNamespace(
+                plan=SimpleNamespace(actions=[])))
+
+    class Explorer:
+        _last_signal = SimpleNamespace(new_evidence=True, stagnated=False)
+        assessor = SimpleNamespace(last_features=None)
+        async def decide(self, _observation, **_kwargs): return SimpleNamespace()
+        def select_from_assessment(self, observation):
+            return SimpleNamespace(candidate_id=observation.observation_id,
+                decision=SimpleNamespace(plan=SimpleNamespace(actions=[
+                    {"action":"press_key", "key":"A"}])))
+
+    class Lifecycle:
+        def observe(self, *_args, **_kwargs): return SimpleNamespace(state="active", action=None,
+            control_required=False, evidence=(), source_recognition=None, transition=None)
+
+    observation = SimpleNamespace(observation_id="ep:11", episode_id="ep", scene_id="scene",
+        t=2.2, public_info={"controls":"Press A to move"}, visual_frame=object())
+    policy = Lumine2CPUPolicy(lumine=Lumine(), explorer=Explorer(), lifecycle=Lifecycle())
+    policy._allowed_keys = {"A"}
+
+    async def run():
+        await policy.decide(observation)
+        await policy._lumine_task
+        next_observation = SimpleNamespace(**{**vars(observation), "observation_id":"ep:12", "t":2.4})
+        return await policy.decide(next_observation)
+
+    proposal = asyncio.run(run())
+    assert proposal.controller_id == "lumine2-cpu-arbitration"
+    assert proposal.decision.plan.actions == [{"action":"press_key", "key":"A"}]
 
 
 def test_delayed_lumine_actions_are_revalidated_against_current_controls_and_targets():
@@ -491,7 +589,7 @@ def test_intentional_lumine_wait_is_not_counted_as_failed_gameplay():
     assert policy._repeated_ineffective_lumine_action(observation,signal) is False
 
 
-def test_verified_ineffective_lumine_action_allows_grounded_cpu_recovery():
+def test_verified_ineffective_lumine_action_keeps_continuous_cpu_selection():
     from agents.lumine2_cpu import Lumine2CPUPolicy
     class Lumine:
         metrics={}; trace_writer=None; controller_id="lumine2"
@@ -516,7 +614,7 @@ def test_verified_ineffective_lumine_action_allows_grounded_cpu_recovery():
     policy._ineffective_action_signature=policy._semantic_action_signature(obs.action_outcome.actions)
     policy._ineffective_action_count=2
     result=asyncio.run(policy.decide(obs))
-    assert result.controller_id == "lumine2-cpu-recovery"
+    assert result.controller_id == "lumine2-cpu-arbitration"
     assert result.decision.plan.actions == [{"action":"press_key","key":"W"}]
 
 
@@ -800,7 +898,7 @@ def test_visual_progress_requires_fresh_lumine_correlated_change_or_objective_ev
     assert policy._visual_progress(signal,observation) is True
 
 
-def test_prolonged_inactivity_recovers_only_with_grounded_candidate_and_not_explicit_wait():
+def test_prolonged_inactivity_keeps_cpu_selection_without_watchdog_ownership_handoff():
     from agents.lumine2_cpu import Lumine2CPUPolicy
     class Lumine:
         metrics={}; trace_writer=None; controller_id="lumine2"
@@ -827,8 +925,8 @@ def test_prolonged_inactivity_recovers_only_with_grounded_candidate_and_not_expl
         captured_at_monotonic_s=20.0,public_info={"controls":"Press W to move"},
         visual_frame=object(),action_outcome=None)
     result=asyncio.run(policy.decide(obs))
-    assert result.controller_id == "lumine2-cpu-recovery"
-    assert result.decision.note == "prolonged_unproductive_inactivity"
+    assert result.controller_id == "lumine2-cpu-arbitration"
+    assert result.decision.note == "continuous_cpu_proposal"
 
     policy._recovery_started_s=None
     policy._owner="lumine2"

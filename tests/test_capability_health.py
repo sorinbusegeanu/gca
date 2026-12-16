@@ -62,6 +62,17 @@ def test_lumine_dynamic_prompt_health_requires_successful_composition_evidence()
     assert row["successful_outputs"] == 0
 
 
+def test_effective_capability_flags_override_agent_family_defaults():
+    trace = {"episode": [_event("lumine.inference_attempt", "blarglike",
+        {"state":"completed"}, 1)]}
+    health = build_capability_health(trace, {"agent":"lumine2", "games":["blarglike"],
+        "capabilities":{"lumine2":False}}, {})
+    inference = next(row for row in health["aggregate"]
+        if row["capability_id"] == "standalone_lumine_inference")
+    assert inference["enabled"] is False
+    assert inference["status"] == "DISABLED"
+
+
 def test_health_distinguishes_disabled_not_exercised_pass_and_failed_capabilities_per_game():
     config = {
         "games": ["asteroid_capitalist", "cavebots"],

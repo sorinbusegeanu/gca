@@ -110,6 +110,15 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
         features = enabled.get("v51_features", {}) if isinstance(enabled, Mapping) else {}
     key = definition.config_key
     agent = str(config.get("agent", "")).casefold()
+    # The resolved capability map is the runtime source of truth. Agent modes
+    # provide defaults only for older artifacts that do not record per-feature
+    # flags; an explicit effective flag must always win.
+    for effective in (config.get("runtime_capabilities"),
+                      config.get("agent_capabilities"), flags):
+        if isinstance(effective, Mapping):
+            for name in (definition.capability_id, key):
+                if name and name in effective and isinstance(effective[name], bool):
+                    return effective[name]
     if agent == "lumine2":
         return definition.capability_id in {
             "runtime_initialization", "visual_capture_processing", "local_evaluator_scoring",

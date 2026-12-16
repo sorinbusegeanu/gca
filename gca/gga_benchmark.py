@@ -1034,6 +1034,14 @@ _VERSION_EXECUTION_PROFILES["V10.2.85-lumine2-cpu-async-execution"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.84-lumine2-cpu-gameplay-recovery"],
     "profile_description": "CPU selects a grounded native action on every active observation while serialized Lumine2 inference runs asynchronously as an additional fresh action proposal source; delayed Lumine slices are revalidated against current controls and visual targets, and actual dispatched inputs remain cumulatively acknowledged",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.86-lumine2-cpu-first-selection"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.85-lumine2-async-cpu-execution"],
+    "profile_description": "Continuous CPU selection ranks grounded asynchronous Lumine proposals against CPU candidates, preserves candidates with attributed positive effects, and records terminal inference, selected action, lifecycle owner and physical execution evidence",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.86-lumine2-cpu-cpu-first-selection"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.85-lumine2-cpu-async-execution"],
+    "profile_description": "Continuous CPU selection ranks grounded asynchronous Lumine proposals against CPU candidates, preserves candidates with attributed positive effects, and records terminal inference, selected action, lifecycle owner and physical execution evidence",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],

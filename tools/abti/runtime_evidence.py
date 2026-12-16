@@ -7,6 +7,7 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
     inputs = []
     actions = []
     action_feedback = []
+    execution_records = []
     score_samples = []
     reward_by_execution_type = {}
     for event in events:
@@ -19,8 +20,10 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
             inputs.append((elapsed, payload))
         elif kind in {"action.execution", "legacy.actions"}:
             actions.append(payload)
+            execution_records.append((payload, event))
         elif kind == "action.execution_feedback":
             action_feedback.append(payload)
+            execution_records.append((payload, event))
         elif kind == "evaluator.score":
             reading = payload.get("reading") if isinstance(payload.get("reading"), dict) else {}
             value = reading.get("value", payload.get("best"))
@@ -42,9 +45,14 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
         1 for _elapsed, payload, _event in decisions
         if isinstance(payload.get("action"), dict) and
         payload["action"].get("tool", payload["action"].get("action")) not in {None, "skip"})
-    timed_inputs = sorted((t, i) for i, (t, _) in enumerate(inputs) if isinstance(t, (int, float)))
+    physical_inputs = [(t, payload) for t, payload in inputs
+        if str(payload.get("event", "")).lower() in
+        {"keydown", "mousedown", "mousemove", "wheel"} and
+        isinstance(t, (int, float))]
+    timed_inputs = sorted((t, i) for i, (t, _) in enumerate(physical_inputs))
     state_seconds = Counter()
     transitions = owned = suppressed = opportunities = samples = selected = recognized = 0
+    owner_samples = 0
     last_state = None
     lifecycle_timeline = []
     recovery = None
@@ -66,14 +74,16 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
                 "last_observation_id": last["payload"].get("observation_id") or
                     f"{last.get('episode_id')}:{last['payload'].get('step')}",
                 "preceding_execution_id": neighbor,
-                "event": first, "lifecycle_owned": bool(first_hybrid.get("execution_lifecycle_owner")),
+                "event": first, "lifecycle_owned": bool(
+                    first_hybrid.get("execution_lifecycle_owner") or
+                    first["payload"].get("execution_lifecycle_owner")),
             })
 
     previous_input = None
     for index, (t, payload, event) in enumerate(decisions):
         hybrid = payload.get("hybrid") or {}
         lifecycle = hybrid.get("lifecycle") or {}
-        state = lifecycle.get("state")
+        state = lifecycle.get("state") or payload.get("lifecycle_state")
         dt = max(0, decisions[index + 1][0] - t) if index + 1 < len(decisions) else 0
         if state:
             samples += 1
@@ -81,11 +91,17 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
             transitions += int(bool(lifecycle.get("transition")) or last_state is not None and last_state != state)
             last_state = state
             lifecycle_timeline.append((t, state))
-        owner = bool(hybrid.get("execution_lifecycle_owner"))
+        owner_value = hybrid.get("execution_lifecycle_owner") or payload.get(
+            "execution_lifecycle_owner")
+        owner = bool(owner_value)
+        owner_samples += int(
+            hybrid.get("execution_lifecycle_owner") is not None or
+            payload.get("execution_lifecycle_owner") is not None)
         owned += dt if owner else 0
         candidate = (hybrid.get("cpu_action") or payload.get("action") or
                      next(iter(payload.get("executed_actions", ())), None))
-        is_wait = isinstance(candidate, dict) and candidate.get("action") in {"wait", "noop", "no_op"}
+        is_wait = isinstance(candidate, dict) and candidate.get(
+            "action", candidate.get("tool")) in {"wait", "noop", "no_op", "skip"}
         execution_mode = str(hybrid.get("selected_execution_mode") or "cpu")
         opportunity = bool(candidate and not is_wait and payload.get("proposal_valid", True)
             and execution_mode in {"cpu", "unknown"})
@@ -98,12 +114,14 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
         for record in hybrid.get("action_rejections", ()):
             rejections.add(tuple(str(record.get(key)) for key in ("observation_id", "execution_id", "text")))
         while cursor < len(timed_inputs) and timed_inputs[cursor][0] < t:
-            previous_input = inputs[timed_inputs[cursor][1]][1].get("execution_id")
+            previous_input = physical_inputs[timed_inputs[cursor][1]][1].get("execution_id")
             cursor += 1
         dispatch = cursor < len(timed_inputs) and timed_inputs[cursor][0] < t + dt
         held = payload.get("held_state") or {}
+        held_confirmed = (payload.get("held_state_confirmed") is True or
+                          held.get("confirmed") is True)
         intentional = (payload.get("intentional_wait") or payload.get("turn_ready") is False or
-                       is_wait or held.get("keys") or held.get("buttons") or
+                       is_wait or held_confirmed and (held.get("keys") or held.get("buttons")) or
                        (payload.get("program_left_s") or 0) > 0 or (payload.get("macro_runtime") or {}).get("active"))
         owned_gap = owned_gap + dt if owner and not dispatch and not intentional else 0
         longest_owned_gap = max(longest_owned_gap, owned_gap)
@@ -120,6 +138,39 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
     duration = sum(state_seconds.values())
     completed_programs = [a for a in actions if a.get("state") == "completed" or a.get("status") == "complete"]
     completed_feedback = [a for a in action_feedback if a.get("state") in {"completed", "complete"}]
+    selected_execution_ids = set()
+    for _time, payload, event in decisions:
+        for identity in (payload.get("execution_id"), payload.get("parent_execution_id"),
+                         (event.get("correlations") or {}).get("execution_id")):
+            if identity:
+                selected_execution_ids.add(str(identity))
+    completed_execution_ids = {str(row["execution_id"]) for row in
+        [*completed_programs, *completed_feedback] if row.get("execution_id")}
+    physical_execution_ids = {str(payload["execution_id"]) for _, payload in physical_inputs
+                              if payload.get("execution_id")}
+    physical_identity_aliases = set(physical_execution_ids)
+    for _time, payload in physical_inputs:
+        if payload.get("parent_execution_id"):
+            physical_identity_aliases.add(str(payload["parent_execution_id"]))
+    unmatched_completed_execution_ids = set()
+    completed_without_physical_dispatch_ids = set()
+    for row, event in execution_records:
+        if row.get("state", row.get("status")) not in {"completed", "complete"}:
+            continue
+        identity = row.get("execution_id")
+        if not identity:
+            continue
+        identity = str(identity)
+        aliases = {identity}
+        if row.get("parent_execution_id"):
+            aliases.add(str(row["parent_execution_id"]))
+        correlations = event.get("correlations") or {}
+        if correlations.get("execution_id"):
+            aliases.add(str(correlations["execution_id"]))
+        if selected_execution_ids and not aliases.intersection(selected_execution_ids):
+            unmatched_completed_execution_ids.add(identity)
+        if physical_identity_aliases and not aliases.intersection(physical_identity_aliases):
+            completed_without_physical_dispatch_ids.add(identity)
     cancelled = [a for a in action_feedback if a.get("state") in {"cancelled", "canceled", "interrupted"}]
     held_since = {}
     held_input_seconds = 0.0
@@ -138,8 +189,15 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
             if started is not None:
                 held_input_seconds += max(0.0, float(elapsed) - started)
     held_input_seconds += sum(max(0.0, final_elapsed - started) for started in held_since.values())
-    dispatched = {p["execution_id"] for _, p in inputs if p.get("execution_id") and
-                  p.get("event") in {"keydown", "mousedown", "mousemove", "wheel"}}
+    dispatched = {p["execution_id"] for _, p in physical_inputs if p.get("execution_id")}
+    first_dispatch_by_execution = {}
+    for elapsed, payload in physical_inputs:
+        identity = (payload.get("execution_id") or payload.get("parent_execution_id") or
+                    payload.get("physical_dispatch_id") or payload.get("event_id") or id(payload))
+        first_dispatch_by_execution[str(identity)] = min(
+            float(elapsed), first_dispatch_by_execution.get(str(identity), float(elapsed)))
+    dispatch_times = sorted(first_dispatch_by_execution.values())
+    dispatch_intervals = [right - left for left, right in zip(dispatch_times, dispatch_times[1:])]
     lifecycle_timeline.sort()
     first_active = next((t for t, state in lifecycle_timeline if state == "active"), None)
     death_count = sum(1 for (_, before), (_, after) in zip(lifecycle_timeline, lifecycle_timeline[1:])
@@ -161,6 +219,7 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
         del bucket["reward_sum"]
     return {
         "decision_count": len(decisions), "lifecycle_samples": samples,
+        "lifecycle_owner_samples": owner_samples,
         "lifecycle_state_seconds": dict(state_seconds) if samples else None,
         "lifecycle_state_percent": {k: round(v * 100 / duration, 2) for k, v in state_seconds.items()} if duration else None,
         "lifecycle_transitions": transitions if samples else None,
@@ -172,6 +231,10 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
         "action_rejections": len(rejections) if samples else None,
         "cpu_opportunities": opportunities, "selected_decisions": selected,
         "physical_inputs": len(inputs) if inputs else None,
+        "physical_dispatch_events": len(physical_inputs),
+        "physical_dispatch_interval_mean_s": (
+            sum(dispatch_intervals) / len(dispatch_intervals) if dispatch_intervals else None),
+        "physical_action_dispatches": len(first_dispatch_by_execution),
         "held_input_control_s": held_input_seconds if inputs else None,
         "dispatch_rate_hz": len(inputs) / duration if duration and inputs else None,
         "dispatched_actions": len(dispatched) if inputs else None,
@@ -179,6 +242,11 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
         "completed_actions": (len(completed_feedback) if action_feedback else
                               len(completed_programs) if actions else None),
         "completed_programs": len(completed_programs) if actions else None,
+        "selected_execution_ids": sorted(selected_execution_ids),
+        "completed_execution_ids": sorted(completed_execution_ids),
+        "physical_execution_ids": sorted(physical_execution_ids),
+        "unmatched_completed_execution_ids": sorted(unmatched_completed_execution_ids),
+        "completed_without_physical_dispatch_ids": sorted(completed_without_physical_dispatch_ids),
         "cancelled_actions": len(cancelled) if action_feedback else
                              sum(a.get("state") in {"cancelled", "canceled"} for a in actions) if actions else None,
         "completed_without_physical_dispatch": sum(
