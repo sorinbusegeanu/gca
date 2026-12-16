@@ -32,6 +32,9 @@ def test_agent_factory_selects_cpu_assisted_lumine_policy():
     arbitration = _version_execution_profile("V10.2.75-lumine2-cpu-arbitration")
     assert arbitration["agent"] == "lumine2-cpu"
     assert "action candidates arbitrate" in arbitration["profile_description"]
+    verified = _version_execution_profile("V10.2.76-lumine2-cpu-verified-recovery")
+    assert verified["agent"] == "lumine2-cpu"
+    assert "stagnation alone retains Lumine ownership" in verified["profile_description"]
 
 
 def test_cpu_policy_emits_lifecycle_transition_string_without_crashing():
@@ -212,7 +215,8 @@ def test_cpu_arbitration_generates_candidate_and_uses_it_for_empty_lumine_respon
                 evidence=(), source_recognition=None, transition=None)
 
     obs = SimpleNamespace(observation_id="ep:1", episode_id="ep", t=1,
-        public_info={"game_id":"demo", "width":320, "height":200, "controls":"Space"})
+        public_info={"game_id":"demo", "width":320, "height":200,
+            "controls":"Hold Space to fire"}, visual_frame=object())
     explorer = FakeExplorer()
     policy = Lumine2CPUPolicy(lumine=FakeLumine(), explorer=explorer,
         lifecycle=FakeLifecycle())
@@ -250,6 +254,89 @@ def test_cpu_arbitration_prefers_lumine_during_normal_gameplay():
     result=asyncio.run(policy.decide(obs))
     assert result.controller_id == "lumine2"
     assert result.decision.plan.actions == [{"action":"wait","duration":.2}]
+
+
+def test_visual_stagnation_alone_does_not_take_cpu_ownership():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+
+    class Lumine:
+        metrics={}; trace_writer=None; controller_id="lumine2"
+        async def decide(self,_obs): return SimpleNamespace(controller_id="lumine2",
+            decision=SimpleNamespace(plan=SimpleNamespace(actions=[{"action":"wait","duration":.2}])))
+    class Explorer:
+        controller_id="cpu-adaptive-explorer-v2"
+        _last_signal=SimpleNamespace(new_evidence=True,stagnated=True)
+        assessor=SimpleNamespace(last_features=None)
+        async def decide(self,_obs,**_kwargs): return SimpleNamespace()
+        def select_from_assessment(self,_obs): return SimpleNamespace(decision=SimpleNamespace(
+            plan=SimpleNamespace(actions=[{"action":"press_key","key":"ArrowDown"}])))
+    class Lifecycle:
+        def observe(self,*_a,**_k): return SimpleNamespace(state="active",action=None,
+            control_required=False,evidence=(),source_recognition=None,transition=None)
+    obs=SimpleNamespace(observation_id="ep:3",episode_id="ep",t=3,
+        public_info={"game_id":"cavebots","controls":"Arrow keys scroll; click blocks to dig"},
+        action_outcome=None,visual_frame=object())
+    policy=Lumine2CPUPolicy(lumine=Lumine(),explorer=Explorer(),lifecycle=Lifecycle())
+    result=asyncio.run(policy.decide(obs))
+    assert result.controller_id == "lumine2"
+    assert policy.cpu_owner_active is False
+
+
+def test_cpu_recovery_candidate_requires_mechanical_grounding_and_current_visual_target():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+
+    class Fake:
+        metrics={}; trace_writer=None
+    policy=Lumine2CPUPolicy(lumine=Fake(),explorer=Fake(),lifecycle=Fake())
+    cavebots=SimpleNamespace(public_info={"controls":
+        "Click blocks next to open ground to dig; arrow keys scroll."}, visual_frame=object())
+    assert policy._candidate_grounded({"action":"press_key","key":"ArrowDown"},cavebots) is False
+    assert policy._candidate_grounded({"action":"click","x":10,"y":20,"button":"left"},cavebots) is True
+    cavebots.visual_frame=None
+    cavebots.image_bytes=None
+    cavebots.screenshot_path=None
+    assert policy._candidate_grounded({"action":"click","x":10,"y":20,"button":"left"},cavebots) is False
+
+
+def test_intentional_lumine_wait_is_not_counted_as_failed_gameplay():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    class Fake:
+        metrics={}; trace_writer=None
+    policy=Lumine2CPUPolicy(lumine=Fake(),explorer=Fake(),lifecycle=Fake())
+    observation=SimpleNamespace(action_outcome=SimpleNamespace(
+        input_events=({"controller_id":"lumine2","event":"dispatched"},),
+        actions=({"action":"wait","duration":.8},)))
+    signal=SimpleNamespace(new_evidence=True,stagnated=True)
+    assert policy._repeated_ineffective_lumine_action(observation,signal) is False
+
+
+def test_verified_ineffective_lumine_action_allows_grounded_cpu_recovery():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    class Lumine:
+        metrics={}; trace_writer=None; controller_id="lumine2"
+        async def decide(self,_obs): return SimpleNamespace(controller_id="lumine2",
+            decision=SimpleNamespace(plan=SimpleNamespace(actions=[{"action":"press_key","key":"A"}])))
+    class Explorer:
+        controller_id="cpu-adaptive-explorer-v2"
+        _last_signal=SimpleNamespace(new_evidence=True,stagnated=True)
+        assessor=SimpleNamespace(last_features=None)
+        async def decide(self,_obs,**_kwargs): return SimpleNamespace()
+        def select_from_assessment(self,_obs): return SimpleNamespace(candidate_id="grounded-w",
+            decision=SimpleNamespace(plan=SimpleNamespace(actions=[{"action":"press_key","key":"W"}])))
+    class Lifecycle:
+        def observe(self,*_a,**_k): return SimpleNamespace(state="active",action=None,
+            control_required=False,evidence=(),source_recognition=None,transition=None)
+    obs=SimpleNamespace(observation_id="ep:4",episode_id="ep",t=8,
+        public_info={"game_id":"game","controls":"Press W to build"}, visual_frame=object(),
+        action_outcome=SimpleNamespace(
+            input_events=({"controller_id":"lumine2","event":"dispatched"},),
+            actions=({"action":"press_key","key":"A"},)))
+    policy=Lumine2CPUPolicy(lumine=Lumine(),explorer=Explorer(),lifecycle=Lifecycle())
+    policy._ineffective_action_signature=repr(obs.action_outcome.actions)
+    policy._ineffective_action_count=2
+    result=asyncio.run(policy.decide(obs))
+    assert result.controller_id == "lumine2-cpu-recovery"
+    assert result.decision.plan.actions == [{"action":"press_key","key":"W"}]
 
 
 def test_controller_handoff_releases_previous_owners_held_keys_before_new_action():

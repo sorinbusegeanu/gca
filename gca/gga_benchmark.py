@@ -967,6 +967,10 @@ _VERSION_EXECUTION_PROFILES["V10.2.75-lumine2-cpu-arbitration"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.74-lumine2-cpu-force15"],
     "profile_description": "CPU action candidates arbitrate lifecycle, recovery, ineffective, and unavailable Lumine actions while Lumine remains preferred during normal gameplay",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.76-lumine2-cpu-verified-recovery"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.75-lumine2-cpu-arbitration"],
+    "profile_description": "CPU recovery requires observed failure of a dispatched non-wait Lumine action and a current visually grounded action supported by public mechanics; stagnation alone retains Lumine ownership",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],

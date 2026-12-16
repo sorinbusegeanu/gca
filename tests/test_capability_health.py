@@ -29,6 +29,7 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
         "lumine_dynamic_prompt_composition",
         "lumine_cpu_visual_monitoring",
         "lumine_cpu_action_arbitration",
+        "lumine_cpu_verified_recovery",
     } <= ids
     assert "generated_controller_replay_validation" not in ids
     assert "controller_effectiveness_monitoring" not in ids
@@ -380,6 +381,12 @@ def test_lumine_cpu_mode_enables_only_applicable_capabilities_and_requires_trace
             "action": {"tool": "press_key", "params": {}}}, 3),
         _event("input.dispatched", "blarglike", {
             "controller_id": "lumine2-cpu-lifecycle", "key": "Enter"}, 4),
+        _event("lumine_cpu.arbitration", "blarglike", {
+            "selected": "lumine2", "reason": "normal_gameplay"}, 5),
+        _event("lumine_cpu.assessment", "blarglike", {
+            "state": "recovery_action_selected", "stagnated": True,
+            "takeover_requires_failed_lumine_action": True,
+            "lumine_failure_observations": 3, "cpu_action_grounded": True}, 6),
     ]}
     rows = {row["capability_id"]: row for row in
         build_capability_health(trace, config)["aggregate"]}
@@ -390,6 +397,8 @@ def test_lumine_cpu_mode_enables_only_applicable_capabilities_and_requires_trace
     assert rows["cpu_exploration_action_execution"]["enabled"] is True
     assert rows["cpu_exploration_action_execution"]["successful_outputs"] == 1
     assert rows["lumine_cpu_visual_monitoring"]["status"] == "PASS"
+    assert rows["lumine_cpu_action_arbitration"]["successful_outputs"] == 1
+    assert rows["lumine_cpu_verified_recovery"]["successful_outputs"] == 1
 
     no_trace = {row["capability_id"]: row for row in
         build_capability_health({}, config)["aggregate"]}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+import re
 from types import SimpleNamespace
 from typing import Any
 
@@ -155,6 +156,9 @@ class Lumine2CPUPolicy:
                 getattr(signal, "new_evidence", False) and getattr(signal, "stagnated", False)):
             return False
         actions = tuple(getattr(outcome, "actions", ()) or ())
+        if not actions or all(isinstance(action, dict) and action.get("action") in
+                              {"wait", "noop", "skip"} for action in actions):
+            return False
         signature = repr(actions) if actions else repr(tuple(
             (event.get("event"), event.get("key"), event.get("button")) for event in events))
         if signature == self._ineffective_action_signature:
@@ -163,6 +167,49 @@ class Lumine2CPUPolicy:
             self._ineffective_action_signature = signature
             self._ineffective_action_count = 1
         return self._ineffective_action_count >= 3
+
+    @staticmethod
+    def _has_current_visual_evidence(observation) -> bool:
+        return bool(getattr(observation, "visual_frame", None) is not None or
+                    getattr(observation, "image_bytes", None) or
+                    getattr(observation, "screenshot_path", None))
+
+    def _candidate_grounded(self, action: dict[str, Any], observation) -> bool:
+        """Require a current visual target and a public mechanic for CPU takeover."""
+        if not isinstance(action, dict) or not self._has_current_visual_evidence(observation):
+            return False
+        public = getattr(observation, "public_info", None) or {}
+        controls = " ".join((str(public.get("controls") or ""),
+                             str(public.get("description") or ""))).casefold()
+        kind = str(action.get("action", "")).casefold()
+        if kind in {"click", "click_hold", "drag", "right_click"}:
+            button = str(action.get("button", "left")).casefold()
+            button_terms = ("right-click", "right click", "right mouse") if button == "right" else (
+                "click", "left mouse", "left-click", "left click")
+            has_mechanic = any(term in controls for term in button_terms)
+            return has_mechanic and all(key in action for key in ("x", "y"))
+        if kind in {"press_key", "set_keys", "press_keys"}:
+            keys = action.get("keys", ()) if kind != "press_key" else (action.get("key"),)
+            keys = tuple(str(key).casefold() for key in keys if key)
+            if not keys:
+                return False
+            aliases = {"arrowup": ("up", "arrowup", "arrow up"),
+                "arrowdown": ("down", "arrowdown", "arrow down"),
+                "arrowleft": ("left", "arrowleft", "arrow left"),
+                "arrowright": ("right", "arrowright", "arrow right"),
+                "space": ("space", "spacebar"), "enter": ("enter", "return")}
+            gameplay_terms = ("move", "dig", "build", "attack", "fire", "shoot", "start",
+                "restart", "jump", "steer", "turn", "boost", "select", "confirm", "use")
+            clauses = re.split(r"[.;\n]", controls)
+            for key in keys:
+                names = aliases.get(key, (key,))
+                if not any(any(re.search(rf"\b{re.escape(name)}\b", clause)
+                               for name in names) and
+                           any(term in clause for term in gameplay_terms)
+                           for clause in clauses):
+                    return False
+            return True
+        return False
 
     def _build_lifecycle_decision(self, observation, features):
         game = self._active_game
@@ -213,6 +260,7 @@ class Lumine2CPUPolicy:
                 "observation_id": observation_id,
             }, observation)
         proposal = None
+        candidate_grounded = False
 
         if lifecycle.state != "active" and lifecycle.control_required:
             changed = self._set_owner("cpu-lifecycle", observation,
@@ -238,23 +286,33 @@ class Lumine2CPUPolicy:
                     self.metrics["cpu_recovery_returns"] += 1
                     self._set_owner("lumine2", observation, reason)
                 else:
-                    proposal = self._cpu_recovery_proposal(observation,
-                        reason="recovery_window_active", release_inputs=False,
-                        selected=cpu_candidate)
+                    actions = [dict(action) for action in getattr(getattr(
+                        getattr(cpu_candidate, "decision", None), "plan", None), "actions", ())]
+                    if actions and all(self._candidate_grounded(action, observation) for action in actions):
+                        candidate_grounded = True
+                        proposal = self._cpu_recovery_proposal(observation,
+                            reason="recovery_window_active", release_inputs=False,
+                            selected=cpu_candidate)
+                    else:
+                        self._recovery_started_s = None
+                        self._set_owner("lumine2", observation, "recovery_no_longer_justified")
 
             signal_stagnated = bool(signal is not None and getattr(signal, "new_evidence", False)
                                     and getattr(signal, "stagnated", False))
-            recovery_trigger = signal_stagnated or repeated_ineffective
+            recovery_trigger = repeated_ineffective
+            candidate_actions = [dict(action) for action in getattr(getattr(
+                getattr(cpu_candidate, "decision", None), "plan", None), "actions", ())]
+            candidate_grounded = bool(candidate_actions) and all(
+                self._candidate_grounded(action, observation) for action in candidate_actions)
             if (proposal is None and self._recovery_started_s is None and
-                    recovery_trigger and now >= self._recovery_cooldown_until_s):
+                    recovery_trigger and candidate_grounded and
+                    now >= self._recovery_cooldown_until_s):
                 self._recovery_started_s = now
                 self.metrics["cpu_recovery_takeovers"] += 1
                 self._set_owner("cpu-recovery", observation,
-                    "repeated_ineffective_input" if repeated_ineffective else
-                    "prolonged_visual_stagnation")
+                    "repeated_ineffective_input")
                 proposal = self._cpu_recovery_proposal(observation,
-                    reason="repeated_ineffective_action" if repeated_ineffective else
-                    "no_observable_progress", release_inputs=True, selected=cpu_candidate)
+                    reason="repeated_ineffective_action", release_inputs=True, selected=cpu_candidate)
             elif proposal is None and self._recovery_started_s is None:
                 self._set_owner("lumine2", observation, "active_gameplay_confirmed")
 
@@ -270,6 +328,9 @@ class Lumine2CPUPolicy:
                 "lifecycle_state": lifecycle.state,
                 "stagnated": bool(getattr(signal, "stagnated", False)),
                 "new_evidence": bool(getattr(signal, "new_evidence", False)),
+                "takeover_requires_failed_lumine_action": lifecycle.state == "active",
+                "lumine_failure_observations": self._ineffective_action_count,
+                "cpu_action_grounded": candidate_grounded,
                 "evidence": list(lifecycle.evidence)[:8],
             }
             self._emit("lumine_cpu.assessment", payload, observation)
@@ -320,10 +381,12 @@ class Lumine2CPUPolicy:
         cpu_candidate = self._cached_candidate
         cpu_actions = [dict(action) for action in getattr(
             getattr(getattr(cpu_candidate, "decision", None), "plan", None), "actions", ())]
+        cpu_actions_grounded = bool(cpu_actions) and all(
+            self._candidate_grounded(action, observation) for action in cpu_actions)
         try:
             lumine_proposal = await self.lumine.decide(observation)
         except Exception as exc:
-            if cpu_actions:
+            if cpu_actions_grounded:
                 return self._arbitration_proposal(observation, cpu_candidate, cpu_actions,
                     "lumine_unavailable", f"{type(exc).__name__}: {exc}")
             self._emit("lumine_cpu.arbitration", {"selected": "lumine2",
@@ -333,7 +396,7 @@ class Lumine2CPUPolicy:
 
         lumine_actions = list(getattr(getattr(getattr(lumine_proposal, "decision", None),
             "plan", None), "actions", ()) or ())
-        if not lumine_actions and cpu_actions:
+        if not lumine_actions and cpu_actions_grounded:
             return self._arbitration_proposal(observation, cpu_candidate, cpu_actions,
                 "lumine_empty_response")
         self._emit("lumine_cpu.arbitration", {
