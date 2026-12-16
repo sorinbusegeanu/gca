@@ -9,7 +9,7 @@ import pytest
 from PIL import Image
 
 from catalog.models import load_model
-from gca.gga_benchmark import DEFAULT_CURRENT_VERSION, _version_execution_profile
+from gca.gga_benchmark import latest_registered_version, _version_execution_profile
 from harnesses.cpu.frames import CapturedFrame, preprocess_frame
 from harnesses.cpu.adaptive_explorer import AdaptiveExplorer
 from harnesses.tactical import (
@@ -102,13 +102,13 @@ def test_tactical_worker_submit_records_separated_full_controls(tmp_path):
     assert captured["text"].splitlines()[0] == "Goal: Reach the exit."
 
 
-def test_tactical_profile_is_sglang_bf16_and_current_profile_is_latest_patch():
+def test_tactical_profile_is_sglang_bf16_and_registry_has_hybrid_default():
     profile = load_model("qwen3.5-0.8b-tactical")
     assert profile.backend == "http_chat"
     assert profile.serve.engine == "sglang"
     assert "bfloat16" in profile.serve.args
     assert profile.model == "Qwen/Qwen3.5-0.8B"
-    assert DEFAULT_CURRENT_VERSION == "V10.2.60"
+    assert _version_execution_profile(latest_registered_version("hybrid"))["agent"] == "hybrid"
     profile_config = _version_execution_profile("V8.8.4")
     assert profile_config["artifact_profile"] == "lean"
     assert profile_config["capabilities"]["tactical_vlm"] is True

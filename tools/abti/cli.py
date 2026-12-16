@@ -16,7 +16,7 @@ from .analysis import (DEFAULT_ANALYSIS_MODEL, DEFAULT_ANALYSIS_REASONING,
                        _artifact_exists, _read_json, analyse_artifacts)
 from . import staged
 from harnesses.capabilities import CAPABILITY_FIELDS
-from gca.gga_benchmark import DEFAULT_CURRENT_VERSION
+from gca.gga_benchmark import resolve_registered_version
 from gca.gga import OFFICIAL_GAME_ORDER, load_practice_games, load_ds01_games
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -83,8 +83,8 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="abti", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     benchmark = sub.add_parser("benchmark", help="run selected official GGA games and analyse the saved artifacts")
-    benchmark.add_argument("--version", default=DEFAULT_CURRENT_VERSION,
-                           help=f"development benchmark version (default: {DEFAULT_CURRENT_VERSION})")
+    benchmark.add_argument("--version",
+                           help="development benchmark version (defaults to the latest registered version for --agent)")
     benchmark.add_argument("--runs", type=int, default=1,
                            help="number of benchmark repetitions (default: 1)")
     benchmark.add_argument("--duration", type=_positive_int, default=300,
@@ -294,6 +294,7 @@ def main(argv: list[str] | None = None) -> int:
                    refresh_classification=args.refresh_classification, rerun_issues=tuple(args.rerun_issue),
                    report_label=args.report_label)
     if args.command == "benchmark":
+        args.version = resolve_registered_version(args.agent, args.version)
         if args.extended and args.games:
             raise SystemExit("--games cannot be combined with --extended")
         if args.runs <= 0:

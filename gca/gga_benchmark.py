@@ -78,7 +78,6 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2.60"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -1019,6 +1018,22 @@ _VERSION_EXECUTION_PROFILES["V10.2.83-lumine2-cpu-lifecycle-candidate-fix"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.82-lumine2-cpu-lifecycle-ownership"],
     "profile_description": "CPU-assisted Lumine2 lifecycle ownership with immutable-safe construction of grounded CPU candidates",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.84-lumine2-gameplay-recovery"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.83-lumine2-lifecycle-candidate-fix"],
+    "profile_description": "Standalone Lumine2 CPU recovery ranks a native continuous-fire action only against a current visually tracked moving target when public controls explicitly describe mouse aiming and firing",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.84-lumine2-cpu-gameplay-recovery"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.83-lumine2-cpu-lifecycle-candidate-fix"],
+    "profile_description": "CPU-assisted Lumine2 recovery ranks a native continuous-fire action only against a current visually tracked moving target when public controls explicitly describe mouse aiming and firing",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.85-lumine2-async-cpu-execution"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.84-lumine2-gameplay-recovery"],
+    "profile_description": "CPU selects a grounded native action on every active observation while serialized Lumine2 inference runs asynchronously as an additional fresh action proposal source; delayed Lumine slices are revalidated against current controls and visual targets, and actual dispatched inputs remain cumulatively acknowledged",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.85-lumine2-cpu-async-execution"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.84-lumine2-cpu-gameplay-recovery"],
+    "profile_description": "CPU selects a grounded native action on every active observation while serialized Lumine2 inference runs asynchronously as an additional fresh action proposal source; delayed Lumine slices are revalidated against current controls and visual targets, and actual dispatched inputs remain cumulatively acknowledged",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],
@@ -1085,6 +1100,42 @@ for label, added, capability, reward_mode, tactical_mode in _E889_STAGES:
             "tactical_max_visual_crops": 4,
             "tactical_max_output_tokens": 128})
     _VERSION_EXECUTION_PROFILES[label] = profile
+
+
+def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...]:
+    """Order registered labels by numeric version, then natural suffix."""
+    match = re.match(r"^[vV]?(\d+(?:\.\d+)*)(.*)$", str(label))
+    if not match:
+        return ((), (), registration_order)
+    numbers = [int(part) for part in match.group(1).split(".")]
+    while len(numbers) > 1 and numbers[-1] == 0:
+        numbers.pop()
+    suffix = tuple(
+        (0, int(token)) if token.isdigit() else (1, token.casefold())
+        for token in re.findall(r"\d+|[A-Za-z]+", match.group(2))
+    )
+    return (tuple(numbers), suffix, registration_order)
+
+
+def latest_registered_version(agent: str,
+                              registry: Mapping[str, Mapping[str, Any]] | None = None) -> str:
+    """Return the numerically latest registered profile compatible with agent."""
+    profiles = _VERSION_EXECUTION_PROFILES if registry is None else registry
+    compatible = [
+        (label, index) for index, (label, profile) in enumerate(profiles.items())
+        if profile.get("agent", "hybrid") == agent and
+        re.match(r"^[vV]?\d+(?:\.\d+)*", str(label))
+    ]
+    if not compatible:
+        raise ValueError(f"No registered benchmark version is compatible with agent {agent!r}")
+    return max(compatible,
+        key=lambda item: _version_sort_key(item[0], item[1]))[0]
+
+
+def resolve_registered_version(agent: str, requested: str | None = None,
+                               registry: Mapping[str, Mapping[str, Any]] | None = None) -> str:
+    """Keep explicit labels; otherwise select the latest compatible registry entry."""
+    return str(requested) if requested is not None else latest_registered_version(agent, registry)
 
 
 def _version_execution_profile(version: Any) -> dict[str, Any]:
@@ -1155,7 +1206,7 @@ def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
     configured_reward_mode = getattr(args, "objective_reward_mode", None)
     expected_reward_mode = profile.get("objective_reward_mode")
     if (expected_reward_mode and configured_reward_mode not in (None, expected_reward_mode) and
-            (version != DEFAULT_CURRENT_VERSION or profile.get("strict_protocol"))):
+            (version != latest_registered_version("hybrid") or profile.get("strict_protocol"))):
         raise SystemExit(f"{version} requires objective_reward_mode={expected_reward_mode}; got {configured_reward_mode!r}")
     args.objective_reward_mode = configured_reward_mode or expected_reward_mode or "disabled"
     expected_runs = int(profile.get("runs", 1))
@@ -4868,15 +4919,10 @@ async def run_gga_benchmark(args) -> int:
     unknown = set(requested_ids) - games.keys()
     if unknown:
         raise SystemExit(f"Unknown GGA practice games: {', '.join(sorted(unknown))}")
-    has_custom_execution = any(getattr(args, name, None) is not None for name in
-        ("hybrid_config", "games", "duration_s", "hybrid_response_mode", "model_endpoint",
-         "objective_reward_mode")) or any(
-            getattr(args, name, None) is not None for name in CAPABILITY_FIELDS)
-    has_custom_model = getattr(args, "model", "gpt-6-luna") != "gpt-6-luna"
-    benchmark_version = (getattr(args, "benchmark_version", None) or
-        (DEFAULT_CURRENT_VERSION if not has_custom_execution and not has_custom_model else None))
-    if getattr(args, "benchmark_version", None) is None and benchmark_version is not None:
-        args.benchmark_version = benchmark_version
+    agent_kind = getattr(args, "agent", None) or "hybrid"
+    benchmark_version = resolve_registered_version(
+        agent_kind, getattr(args, "benchmark_version", None))
+    args.benchmark_version = benchmark_version
     execution_profile = _version_execution_profile(benchmark_version)
     artifact_profile = getattr(args, "artifact_profile", None) or execution_profile.get(
         "artifact_profile", "lean")
@@ -4886,7 +4932,6 @@ async def run_gga_benchmark(args) -> int:
     duration_s = float(args.duration_s or execution_profile.get("duration_s_per_game") or GGA_DEFAULT_DURATION_S)
     run_count = int(args.runs or 1)
     base_seed = int(args.seed)
-    agent_kind = getattr(args, "agent", None) or "hybrid"
     if agent_kind in {"lumine2", "lumine2-cpu"}:
         args._lumine2_server_health = _check_lumine_server_readiness(args)
     if getattr(args, "objective_reward_mode", None) is None and execution_profile.get("objective_reward_mode"):

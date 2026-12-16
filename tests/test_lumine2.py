@@ -454,6 +454,12 @@ def test_lumine_inference_sends_current_screenshot_as_data_url(tmp_path):
     from agents.lumine2 import Lumine2Policy
 
     policy = Lumine2Policy(client=Client())
+    class TraceWriter:
+        def __init__(self): self.events = []
+        def emit(self, kind, payload, **kwargs):
+            self.events.append((kind, dict(payload), kwargs))
+    trace_writer = TraceWriter()
+    policy.trace_writer = trace_writer
     observation = SimpleNamespace(
         screenshot_path=image,
         public_info={"game_id": "asteroid_capitalist", "title": "Test", "description": "Move.", "controls": "W.",
@@ -472,6 +478,9 @@ def test_lumine_inference_sends_current_screenshot_as_data_url(tmp_path):
     assert policy.metrics["inference_events"][0]["state"] == "completed"
     assert captured["observation_indices"] == [0]
     assert policy.metrics["inference_events"][0]["observation_index"] == 0
+    terminal = [event for event in trace_writer.events
+        if event[0] == "lumine.inference_attempt" and event[1].get("state") == "completed"]
+    assert len(terminal) == 1
 
 
 def test_lumine_client_includes_native_execution_history_payload(monkeypatch):
@@ -614,6 +623,7 @@ def test_lumine_policy_sends_action_correction_without_redundant_image_and_missi
     assert sent[1]["observation_index"] == 1
     assert sent[1]["image"].startswith("data:image/jpeg;base64,")
     assert policy.last_trace["lumine_server_confirmed_execution_indices"] == [0,1]
+    assert policy.last_trace["lumine_server_acknowledged_execution_indices"] == [0,1]
 
 
 def test_lumine_delays_latest_action_feedback_until_server_advances(tmp_path):

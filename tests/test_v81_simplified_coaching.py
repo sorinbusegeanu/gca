@@ -1049,32 +1049,35 @@ def test_v82_ablation_profiles_accept_single_default_and_explicit_repetitions(ve
             duration_s=300, run_count=1, base_seed=73)
 
 
-def test_v10240_is_default_complete_profile_and_abti_matches():
+def test_latest_registered_hybrid_profile_and_abti_match_the_registry():
     from gca.benchmark import parser
     from gca.gga import OFFICIAL_GAME_ORDER
-    from gca.gga_benchmark import (DEFAULT_CURRENT_VERSION,
-        _VERSION_EXECUTION_PROFILES, _resolve_version_execution_profile)
+    from gca.gga_benchmark import (_VERSION_EXECUTION_PROFILES,
+        _resolve_version_execution_profile, latest_registered_version)
     from tools.abti.cli import _parser as abti_parser
-    assert DEFAULT_CURRENT_VERSION == "V10.2.60"
-    assert abti_parser().parse_args(["benchmark"]).version == DEFAULT_CURRENT_VERSION
+    default_version = latest_registered_version("hybrid")
+    assert _VERSION_EXECUTION_PROFILES[default_version]["agent"] == "hybrid"
+    assert abti_parser().parse_args(["benchmark"]).version is None
     assert abti_parser().parse_args(["benchmark"]).runs == 1
     args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V10.2.8"])
     assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
         duration_s=300, run_count=1, base_seed=67) == "V8.1"
-    profile = _VERSION_EXECUTION_PROFILES[DEFAULT_CURRENT_VERSION]
+    profile = _VERSION_EXECUTION_PROFILES[default_version]
     assert args.agent == profile["agent"] == "hybrid"
     assert args.model == profile["model"] == "gpt-6-luna"
     assert args.reasoning_effort == "medium"
     assert args.hybrid_response_mode == "v8.1b-coaching"
     assert args.objective_reward_mode == "coach"
-    assert all(getattr(args, name) for name in profile["capabilities"])
-    ablated = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V10.2.60",
+    from harnesses.capabilities import CAPABILITY_FIELDS
+    assert all(getattr(args, name) for name in profile["capabilities"]
+               if name in CAPABILITY_FIELDS)
+    ablated = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", default_version,
         "--no-continuous-capture", "--objective-reward-mode", "learn"])
     assert _resolve_version_execution_profile(ablated, selected_ids=OFFICIAL_GAME_ORDER,
         duration_s=300, run_count=1, base_seed=67) == "V8.1"
     assert not ablated.continuous_capture and ablated.objective_reward_mode == "learn"
     # Direct benchmark and ABTI both resolve through this exact shared profile.
-    assert abti_parser().parse_args(["benchmark"]).version == DEFAULT_CURRENT_VERSION
+    assert abti_parser().parse_args(["benchmark"]).version is None
     assert abti_parser().parse_args(["benchmark", "--version", "V8.8.5"]).version == "V8.8.5"
 
 

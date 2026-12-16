@@ -1352,9 +1352,10 @@ class GGAAgentAdapter:
         trace = getattr(self.harness, "last_trace", {})
         if not isinstance(trace, Mapping) or trace.get("lumine_server_episode_id") != self.episode_id:
             return
-        acknowledged = {int(index) for index in
-            trace.get("lumine_server_confirmed_execution_indices", ())
-            if type(index) is int}
+        acknowledged = {int(index) for field in (
+                "lumine_server_confirmed_execution_indices",
+                "lumine_server_acknowledged_execution_indices")
+            for index in trace.get(field, ()) if type(index) is int}
         if acknowledged:
             self._lumine_execution_history[:] = [entry for entry in
                 self._lumine_execution_history if entry.get("observation_index") not in acknowledged]

@@ -366,7 +366,7 @@ def test_lumine_visual_capture_health_uses_retained_screenshot_reference():
         {"agent": "lumine2", "games": ["blarglike"]})
     rows = {row["capability_id"]: row for row in health["aggregate"]}
     assert rows["visual_capture_processing"]["successful_outputs"] == 1
-    assert rows["cpu_exploration_action_execution"]["enabled"] is False
+    assert rows["cpu_exploration_action_execution"]["enabled"] is True
 
 
 def test_lumine_cpu_mode_enables_only_applicable_capabilities_and_requires_trace_success():
@@ -404,6 +404,24 @@ def test_lumine_cpu_mode_enables_only_applicable_capabilities_and_requires_trace
         build_capability_health({}, config)["aggregate"]}
     assert no_trace["lumine_cpu_visual_monitoring"]["status"] == "NOT_EXERCISED"
     assert no_trace["standalone_lumine_inference"]["enabled"] is True
+
+
+def test_standalone_lumine_lifecycle_profile_assesses_its_cpu_recovery_path():
+    config = {"agent": "lumine2", "games": ["asteroid_capitalist"]}
+    trace = {"episode": [
+        _event("lumine_cpu.assessment", "asteroid_capitalist", {
+            "state": "recovery_action_selected", "source_observation_id": "obs-2",
+            "recovery_trigger": "prolonged_unproductive_inactivity",
+            "unproductive_duration_s": 12.0, "takeover_requires_failed_lumine_action": True,
+            "lumine_failure_observations": 0, "cpu_action_grounded": True}, 1),
+        _event("lumine_cpu.arbitration", "asteroid_capitalist", {
+            "selected": "cpu", "reason": "prolonged_unproductive_inactivity"}, 2),
+    ]}
+    rows = {row["capability_id"]: row for row in
+        build_capability_health(trace, config)["aggregate"]}
+    assert rows["lumine_cpu_verified_recovery"]["enabled"] is True
+    assert rows["lumine_cpu_verified_recovery"]["successful_outputs"] == 1
+    assert rows["lumine_cpu_verified_recovery"]["status"] == "PASS"
 
 
 def test_lumine_cpu_recovery_health_accepts_grounded_inactivity_takeover():

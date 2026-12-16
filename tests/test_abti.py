@@ -1712,7 +1712,8 @@ def test_benchmark_cli_streams_game_progress_and_captures_logs(tmp_path, monkeyp
 
 
 def test_abti_default_and_explicit_current_version_forward_same_single_run_profile(tmp_path, monkeypatch):
-    from gca.gga_benchmark import DEFAULT_CURRENT_VERSION
+    from gca.gga_benchmark import latest_registered_version
+    default_version = latest_registered_version("hybrid")
     monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
     commands = []
     class FakeProcess:
@@ -1724,7 +1725,7 @@ def test_abti_default_and_explicit_current_version_forward_same_single_run_profi
     monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
     # Exit at the mocked gameplay failure; this test only verifies invocation.
     assert abti_cli.main(["benchmark", "--run-id", "default"]) == 1
-    assert abti_cli.main(["benchmark", "--version", DEFAULT_CURRENT_VERSION, "--runs", "1",
+    assert abti_cli.main(["benchmark", "--version", default_version, "--runs", "1",
                           "--run-id", "explicit"]) == 1
     def semantic_args(command):
         result = []
@@ -1740,7 +1741,7 @@ def test_abti_default_and_explicit_current_version_forward_same_single_run_profi
         return result
     assert semantic_args(commands[0]) == semantic_args(commands[1])
     for command in commands:
-        assert command[command.index("--benchmark-version") + 1] == DEFAULT_CURRENT_VERSION
+        assert command[command.index("--benchmark-version") + 1] == default_version
         assert command[command.index("--runs") + 1] == "1"
         assert command[command.index("--duration-s") + 1] == "300"
         assert command[command.index("--artifact-profile") + 1] == "lean"
@@ -1886,7 +1887,7 @@ def test_abti_explicit_v86_is_forwarded_unchanged(tmp_path, monkeypatch):
 
 
 def test_abti_forwards_explicit_600_second_duration(tmp_path, monkeypatch):
-    from gca.gga_benchmark import DEFAULT_CURRENT_VERSION
+    from gca.gga_benchmark import latest_registered_version
     monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
     commands = []
     class FakeProcess:
@@ -1899,7 +1900,7 @@ def test_abti_forwards_explicit_600_second_duration(tmp_path, monkeypatch):
     assert abti_cli.main(["benchmark", "--duration", "600", "--run-id", "long"]
         ) == 1
     assert commands[0][commands[0].index("--duration-s") + 1] == "600"
-    assert commands[0][commands[0].index("--benchmark-version") + 1] == DEFAULT_CURRENT_VERSION
+    assert commands[0][commands[0].index("--benchmark-version") + 1] == latest_registered_version("hybrid")
 
 
 def test_abti_forwards_selected_game_and_lists_official_games(tmp_path, monkeypatch, capsys):

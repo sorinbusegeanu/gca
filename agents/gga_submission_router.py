@@ -1,4 +1,4 @@
-"""Kaggle-only routing between the four official starter solvers and Lumine2."""
+"""Kaggle routing that preserves GGA Starter specialist behavior and falls back to Lumine2 CPU."""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
@@ -21,25 +21,29 @@ def _default_specialist_factories() -> dict[str, Callable[[], Any]]:
 
 
 class SubmissionAgent:
-    """Route the four official practice games to their starter solvers.
+    """Keep the starter's routing, episode detection, and five-error fallback.
 
-    Every other game uses the repository's current GGA adapter configured for
-    standalone Lumine2. Specialist code is loaded only when its game is seen.
+    Official starter solvers receive their original observations and tools and
+    return their original actions unchanged. The current GGA adapter runs the
+    Lumine2 CPU policy for all other games and after the starter's five-failure
+    limit is reached.
     """
 
     def __init__(self, *, lumine_agent_factory: Callable[[], Any] | None = None,
                  specialist_factories: Mapping[str, Callable[[], Any]] | None = None,
-                 protocol_factory: Callable[[], Any] | None = None):
+                 force_general: bool = False):
         self._lumine_agent_factory = lumine_agent_factory
         self._lumine_agent = None
-        self._protocol_factory = protocol_factory
-        self._protocol = None
         self._specialist_factories = dict(
             _default_specialist_factories() if specialist_factories is None else specialist_factories)
+        self._force_general = bool(force_general)
+        self._key = None
+        self._last_elapsed = float("inf")
         self._specialist = None
-        self._specialist_game_id: str | None = None
-        self._last_elapsed: float | None = None
-        self._last_frame: int | None = None
+        self._failures = 0
+        # Prepare the general policy before the first game step, as the starter
+        # prepares its general fallback at Agent construction time.
+        self._get_lumine_agent()
 
     @property
     def adapter(self):
@@ -55,60 +59,28 @@ class SubmissionAgent:
             self._lumine_agent = factory()
         return self._lumine_agent
 
-    def _get_protocol(self):
-        if self._protocol is None:
-            factory = self._protocol_factory
-            if factory is None:
-                from agents.gga_adapter import discover_official_gga_runtime
-                factory = lambda: discover_official_gga_runtime().activate().protocol
-            self._protocol = factory()
-        return self._protocol
-
-    def _reset_specialist(self, game_id: str, obs: Any) -> None:
-        self._specialist_game_id = game_id
-        self._specialist = self._specialist_factories[game_id]()
-        self._last_elapsed = float(getattr(obs, "elapsed_s", 0.0))
-        frame = getattr(obs, "frame", None)
-        self._last_frame = int(frame) if frame is not None else None
-
-    def _episode_restarted(self, obs: Any) -> bool:
-        elapsed = float(getattr(obs, "elapsed_s", 0.0))
-        frame = getattr(obs, "frame", None)
-        frame = int(frame) if frame is not None else None
-        restarted = ((self._last_elapsed is not None and elapsed + 1e-6 < self._last_elapsed)
-                     or (frame is not None and self._last_frame is not None
-                         and frame < self._last_frame))
-        self._last_elapsed = elapsed
-        self._last_frame = frame
-        return restarted
+    def _new_game(self, obs: Any) -> None:
+        self._failures = 0
+        game_id = obs.info.get("game_id")
+        factory = None if self._force_general else self._specialist_factories.get(game_id)
+        self._specialist = factory() if factory is not None else None
 
     def step(self, obs: Any, tools: Any) -> Any:
-        info = getattr(obs, "info", {}) or {}
-        game_id = str(info.get("game_id") or "unknown-game")
-        if game_id not in self._specialist_factories:
-            self._specialist = None
-            self._specialist_game_id = None
-            self._last_elapsed = None
-            self._last_frame = None
-            return self._get_lumine_agent().step(obs, tools)
+        info = obs.info
+        key = (info.get("game_id"), info.get("description"), info.get("controls"))
+        elapsed = float(getattr(obs, "elapsed_s", 0.0))
+        if (key != self._key or elapsed < self._last_elapsed or
+                (elapsed == self._last_elapsed and not getattr(obs, "last_action", None))):
+            self._key = key
+            self._new_game(obs)
+        self._last_elapsed = elapsed
 
-        if (self._specialist is None or self._specialist_game_id != game_id
-                or self._episode_restarted(obs)):
-            self._reset_specialist(game_id, obs)
-        try:
-            action = self._specialist.step(obs, tools)
-            width, height = int(info.get("width") or 0), int(info.get("height") or 0)
-            protocol = self._get_protocol()
-            protocol.validate(action.tool, action.params, width, height)
-            action.meta.update({"source": "starter-specialist", "owner": game_id})
-            return action
-        except Exception as exc:
-            print(f"starter specialist failed for {game_id}: {type(exc).__name__}: {exc}; using Lumine2")
-            self._specialist = None
-            self._specialist_game_id = None
-            self._last_elapsed = None
-            self._last_frame = None
-            return self._get_lumine_agent().step(obs, tools)
+        if self._specialist is not None and self._failures < 5:
+            try:
+                return self._specialist.step(obs, tools)
+            except Exception:
+                self._failures += 1
+        return self._get_lumine_agent().step(obs, tools)
 
     def close(self) -> None:
         if self._lumine_agent is not None:

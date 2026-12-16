@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 import re
 import math
@@ -10,6 +11,7 @@ from typing import Any
 
 from harnesses.base import Decision
 from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
+from harnesses.cpu.tracking import AutonomousObjectTracker
 from harnesses.lifecycle import VisualLifecycleManager
 from harnesses.actions import normalize_key
 
@@ -27,6 +29,7 @@ _GAMEPLAY_CONTROL_VERBS = frozenset({
     "turn", "boost", "select", "confirm", "use", "interact", "navigate",
     "collect", "gather", "open", "activate", "avoid",
 })
+_LUMINE_ASYNC_PROPOSAL_MAX_AGE_S = 1.5
 
 
 def _sign(value) -> int:
@@ -71,10 +74,15 @@ class Lumine2CPUPolicy:
         self._ineffective_action_count = 0
         self._unproductive_since_s: float | None = None
         self._intentional_wait_observation_id: str | None = None
+        self._visual_target_tracker = AutonomousObjectTracker(max_objects=24)
+        self._visual_tracker_episode_id: str | None = None
         self._allowed_keys: set[str] = set()
         self._lifecycle_keys: set[str] = set()
         self._allow_mouse = False
         self._trace_writer = None
+        self._lumine_task: asyncio.Task | None = None
+        self._lumine_task_meta: dict[str, Any] | None = None
+        self._lumine_last_submitted_observation_id: str | None = None
 
     @property
     def metrics(self) -> dict[str, Any]:
@@ -122,8 +130,20 @@ class Lumine2CPUPolicy:
         self._ineffective_action_signature = None
         self._ineffective_action_count = 0
         self._unproductive_since_s = None
+        self._visual_target_tracker.reset(episode_id=None)
+        self._visual_tracker_episode_id = None
+        self._lumine_task = None
+        self._lumine_task_meta = None
+        self._lumine_last_submitted_observation_id = None
 
     async def finish_episode(self) -> None:
+        # Drain an in-flight request before resetting Lumine's server context.
+        # Cancelling asyncio.to_thread leaves the HTTP request running and can
+        # race the reset against server-side execution-history reconciliation.
+        if self._lumine_task is not None:
+            await asyncio.gather(self._lumine_task, return_exceptions=True)
+            self._lumine_task = None
+            self._lumine_task_meta = None
         await self.lumine.finish_episode()
         finish = getattr(self.explorer, "finish_episode", None)
         if callable(finish):
@@ -138,8 +158,15 @@ class Lumine2CPUPolicy:
         self._ineffective_action_signature = None
         self._ineffective_action_count = 0
         self._unproductive_since_s = None
+        self._visual_target_tracker.reset(episode_id=None)
+        self._visual_tracker_episode_id = None
+        self._lumine_last_submitted_observation_id = None
 
     async def close(self) -> None:
+        if self._lumine_task is not None:
+            await asyncio.gather(self._lumine_task, return_exceptions=True)
+            self._lumine_task = None
+            self._lumine_task_meta = None
         await self.lumine.close()
         close = getattr(self.explorer, "close", None)
         if callable(close):
@@ -424,6 +451,13 @@ class Lumine2CPUPolicy:
             return any(not (target.get("track_id") or target.get("entity_id") or
                             target.get("_entity_track_id")) and matches(target)
                        for target in targets if isinstance(target, dict))
+        if any(isinstance(target, dict) and
+                str(target.get("track_id") or target.get("entity_id") or
+                    target.get("_entity_track_id") or "") == str(track_id) and
+                target.get("source") == "cpu_visual_motion" and
+                target.get("episode_id") == getattr(observation, "episode_id", None) and
+                matches(target) for target in targets):
+            return True
         diagnostics = getattr(self.explorer, "last_visual_candidate_diagnostics", {}) or {}
         if (diagnostics.get("episode_id") != getattr(observation, "episode_id", None) or
                 diagnostics.get("source_observation_id") != getattr(observation, "observation_id", None) or
@@ -534,6 +568,83 @@ class Lumine2CPUPolicy:
             )
         return None
 
+    def _lumine_proposal_grounded(self, proposal, observation) -> bool:
+        """Revalidate delayed native Lumine slices against current controls/targets."""
+        plan = getattr(getattr(proposal, "decision", None), "plan", None)
+        actions = list(getattr(plan, "actions", ()) or ())
+        if len(actions) != 1 or not isinstance(actions[0], dict):
+            return False
+        chunk = actions[0]
+        steps = chunk.get("steps")
+        if (chunk.get("action") != "lumine_chunk" or not isinstance(steps, list) or
+                len(steps) != 6):
+            return False
+        public = getattr(observation, "public_info", {}) or {}
+        clauses = self._control_clauses(public)
+        controls = " ".join(clauses)
+        width, height = int(public.get("width") or 1280), int(public.get("height") or 720)
+        targets = (getattr(observation, "visual_results", {}) or {}).get("targets", ())
+
+        def target_matches(target, x, y) -> bool:
+            if (not isinstance(target, dict) or target.get("visible") is not True or
+                    target.get("observation_id") != getattr(observation, "observation_id", None) or
+                    target.get("episode_id") not in (None, getattr(observation, "episode_id", None))):
+                return False
+            try:
+                tx, ty = float(target["x"]), float(target["y"])
+                radius = max(12.0, float(target.get("radius", target.get("size", 24)) or 24))
+                return math.hypot(x - tx, y - ty) <= radius
+            except (KeyError, TypeError, ValueError, OverflowError):
+                return False
+
+        physical_input = False
+        for step in steps:
+            if not isinstance(step, dict):
+                return False
+            keys = step.get("keys", ())
+            buttons = step.get("buttons", ())
+            try:
+                wheel = int(step.get("wheel", 0) or 0)
+            except (TypeError, ValueError, OverflowError):
+                return False
+            if not isinstance(keys, (list, tuple)) or not isinstance(buttons, (list, tuple)):
+                return False
+            if not all(self._key_control_relevant(str(key), clauses) for key in keys):
+                return False
+            if wheel and not any(term in controls for term in ("scroll", "wheel")):
+                return False
+            if keys or buttons or wheel:
+                physical_input = True
+            if buttons:
+                if not self._allow_mouse or not isinstance(step.get("x"), (int, float)) or not isinstance(
+                        step.get("y"), (int, float)):
+                    return False
+                x, y = float(step["x"]), float(step["y"])
+                if not (0 <= x < width and 0 <= y < height):
+                    return False
+                button_names = {str(button).casefold() for button in buttons}
+                if not button_names:
+                    return False
+                for button in button_names:
+                    if button == "left":
+                        relevant = any(term in controls for term in (
+                            "click", "left mouse", "left-click", "left click",
+                            "fire", "shoot", "attack"))
+                    elif button == "right":
+                        relevant = any(term in controls for term in (
+                            "right-click", "right click", "right mouse"))
+                    elif button == "middle":
+                        relevant = any(term in controls for term in (
+                            "middle-click", "middle click", "middle mouse"))
+                    else:
+                        relevant = False
+                    if not relevant:
+                        return False
+                target_match = any(target_matches(target, x, y) for target in targets)
+                if not target_match:
+                    return False
+        return physical_input
+
     def _build_lifecycle_decision(self, observation, features):
         game = self._active_game
         public = observation.public_info or {}
@@ -550,6 +661,98 @@ class Lumine2CPUPolicy:
                       int(public.get("height") or getattr(game, "height", 720))),
             scene_id=getattr(observation, "scene_id", None),
         )
+
+    def _update_visual_mouse_targets(self, observation) -> None:
+        """Track current moving objects for explicitly described mouse-aim controls."""
+        public = getattr(observation, "public_info", {}) or {}
+        controls = " ".join((str(public.get("controls") or ""),
+                              str(public.get("description") or ""))).casefold()
+        aim_and_fire = (self._allow_mouse and "aim" in controls and
+            re.search(r"\b(fire|shoot|attack)\w*\b", controls) and
+            re.search(r"\b(hold|continuous|continuously)\b", controls))
+        frame = getattr(observation, "visual_frame", None)
+        episode_id = str(getattr(observation, "episode_id", "") or "")
+        if episode_id != self._visual_tracker_episode_id:
+            self._visual_target_tracker.reset(episode_id=episode_id)
+            self._visual_tracker_episode_id = episode_id
+        if not aim_and_fire or frame is None:
+            return
+        image_factory = getattr(frame, "rgb_image", None)
+        if not callable(image_factory):
+            return
+        try:
+            image = image_factory()
+            timestamp = float(getattr(frame, "captured_at_monotonic_s",
+                                      getattr(observation, "t", 0.0)))
+            scene_id = getattr(observation, "scene_id", None)
+            tracks = self._visual_target_tracker.update(image,
+                observation_id=str(getattr(observation, "observation_id", "")),
+                episode_id=episode_id, scene_id=str(scene_id) if scene_id is not None else None,
+                timestamp_s=timestamp)
+        except (OSError, ValueError, TypeError, RuntimeError):
+            return
+        targets = []
+        for track in tracks:
+            speed = math.hypot(*track.velocity)
+            if track.missed_observations or track.confidence < .4 or speed < 8.0:
+                continue
+            x, y = track.centroid
+            targets.append({"visible": True,
+                "observation_id": str(getattr(observation, "observation_id", "")),
+                "episode_id": getattr(observation, "episode_id", None),
+                "track_id": track.track_id, "x": float(x), "y": float(y),
+                "radius": max(12.0, math.sqrt(track.area / math.pi) * 2),
+                "velocity": tuple(track.velocity), "source": "cpu_visual_motion"})
+        visual_results = getattr(observation, "visual_results", None)
+        if isinstance(visual_results, dict):
+            visual_results["targets"] = targets
+
+    def _rank_visual_mouse_candidate(self, observation) -> None:
+        """Offer a target-grounded continuous-fire action to recovery selection."""
+        public = getattr(observation, "public_info", {}) or {}
+        controls = " ".join((str(public.get("controls") or ""),
+                              str(public.get("description") or ""))).casefold()
+        if not (self._allow_mouse and "aim" in controls and
+                re.search(r"\b(fire|shoot|attack)\w*\b", controls) and
+                re.search(r"\b(hold|continuous|continuously)\b", controls)):
+            return
+        targets = (getattr(observation, "visual_results", {}) or {}).get("targets", ())
+        eligible = [target for target in targets if isinstance(target, dict) and
+            target.get("source") == "cpu_visual_motion" and target.get("visible") is True and
+            target.get("observation_id") == getattr(observation, "observation_id", None)]
+        if not eligible:
+            return
+        # Favor a clear, well tracked moving object; coordinates always come from
+        # this observation and are revalidated by _candidate_grounded.
+        target = max(eligible, key=lambda row: float(row.get("radius", 0)))
+        action = {"_candidate_key": f"click:cpu-visual-target:{target['track_id']}",
+            "_entity_track_id": str(target["track_id"]),
+            "_entity_type": "moving_visual_object", "_entity_semantic_role": "threat",
+            "action": "click_hold", "x": float(target["x"]), "y": float(target["y"]),
+            "coordinate_space": "pixels", "button": "left", "duration": .2}
+        candidates = getattr(self.explorer, "candidates", None)
+        if not isinstance(candidates, list):
+            return
+        candidates[:] = [candidate for candidate in candidates
+            if not str(candidate.get("_candidate_key", "")).startswith("click:cpu-visual-target:")]
+        candidates.append(action)
+        ranked = getattr(self.explorer, "last_selection_scores", None)
+        action_id = getattr(self.explorer, "_action_id", None)
+        if callable(action_id):
+            ranked_rows = list(ranked or ())
+            candidate_id = str(action_id(len(candidates) - 1, action))
+            ranked_rows = [row for row in ranked_rows if isinstance(row, dict) and
+                str(row.get("candidate_id", "")) != candidate_id]
+            ranked_rows.insert(0, {"candidate_id": candidate_id, "eligible": True,
+                "score": float("inf"), "source": "current_visual_target"})
+            self.explorer.last_selection_scores = ranked_rows
+        diagnostics = getattr(self.explorer, "last_visual_candidate_diagnostics", None)
+        if isinstance(diagnostics, dict):
+            diagnostics["episode_id"] = getattr(observation, "episode_id", None)
+            diagnostics["source_observation_id"] = getattr(observation, "observation_id", None)
+            accepted = set(map(str, diagnostics.get("accepted_track_ids", ())))
+            accepted.add(str(target["track_id"]))
+            diagnostics["accepted_track_ids"] = sorted(accepted)
 
     def _intentional_lumine_wait(self, observation) -> bool:
         if self._owner != "lumine2":
@@ -602,10 +805,12 @@ class Lumine2CPUPolicy:
 
     async def _monitor(self, observation):
         observation_id = getattr(observation, "observation_id", None)
+        public = getattr(observation, "public_info", {}) or {}
         if observation_id is not None and observation_id == self._cached_observation_id:
             return self._cached_proposal
 
         try:
+            self._update_visual_mouse_targets(observation)
             await self.explorer.decide(observation, select_action=False)
             diagnostics = getattr(self.explorer, "last_visual_candidate_diagnostics", None)
             if isinstance(diagnostics, dict):
@@ -635,6 +840,12 @@ class Lumine2CPUPolicy:
             }, observation)
         proposal = None
         candidate_grounded = False
+        visual_mouse_target_count = sum(1 for target in
+            (getattr(observation, "visual_results", {}) or {}).get("targets", ())
+            if isinstance(target, dict) and target.get("source") == "cpu_visual_motion")
+        visual_mouse_candidate_grounded = False
+        visual_mouse_candidate_count = 0
+        visual_mouse_grounding_checks: dict[str, bool] = {}
 
         if lifecycle.state != "active":
             self._cached_candidate = None
@@ -662,6 +873,55 @@ class Lumine2CPUPolicy:
                 "; ".join(lifecycle.evidence) or f"lifecycle state: {lifecycle.state}",
                 release_inputs=changed or lifecycle.action is not None)
         elif lifecycle.state == "active":
+            self._rank_visual_mouse_candidate(observation)
+            visual_candidates = [candidate for candidate in getattr(self.explorer,
+                "candidates", ()) or () if str(candidate.get("_candidate_key", "")).startswith(
+                    "click:cpu-visual-target:")]
+            visual_mouse_candidate_count = len(visual_candidates)
+            if visual_candidates:
+                candidate = visual_candidates[0]
+                clauses = self._control_clauses(public)
+                controls = " ".join(clauses)
+                track_id = str(candidate.get("_entity_track_id") or "")
+                diagnostics = getattr(self.explorer, "last_visual_candidate_diagnostics", {}) or {}
+                target_rows = (getattr(observation, "visual_results", {}) or {}).get("targets", ())
+                matching_target = next((row for row in target_rows if isinstance(row, dict) and
+                    str(row.get("track_id") or row.get("entity_id") or
+                        row.get("_entity_track_id") or "") == track_id), None)
+                target_match = False
+                if matching_target is not None:
+                    try:
+                        target_match = (matching_target.get("visible") is True and
+                            matching_target.get("observation_id") == observation_id and
+                            math.hypot(float(candidate.get("x")) - float(matching_target.get("x")),
+                                float(candidate.get("y")) - float(matching_target.get("y"))) <=
+                                max(12.0, float(matching_target.get("radius", 24) or 24)))
+                    except (TypeError, ValueError):
+                        target_match = False
+                pool_match = any(isinstance(row, dict) and
+                    str(row.get("_entity_track_id") or row.get("_tactical_entity_id") or "") == track_id
+                    for row in getattr(self.explorer, "candidates", ()) or ())
+                visual_mouse_grounding_checks = {
+                    "visual_evidence": self._has_current_visual_evidence(observation),
+                    "current_target": self._has_current_visual_target(candidate, observation),
+                    "target_coordinate_match": target_match,
+                    "candidate_pool_match": pool_match,
+                    "episode_metadata_current": diagnostics.get("episode_id") ==
+                        getattr(observation, "episode_id", None),
+                    "observation_metadata_current": diagnostics.get("source_observation_id") ==
+                        observation_id,
+                    "track_metadata_accepted": track_id in {str(value) for value in
+                        diagnostics.get("accepted_track_ids", ())},
+                    "left_mouse_mechanic": any(term in controls for term in
+                        ("click", "left mouse", "left-click", "left click")),
+                    "fire_relevance": any(term in controls for term in
+                        ("interact", "dig", "build", "collect", "gather", "select",
+                         "open", "use", "activate", "attack", "fire", "shoot")),
+                    "mouse_permitted": self._allow_mouse,
+                    "supported_action": str(candidate.get("action", "")).casefold()
+                        in _SUPPORTED_CPU_ACTIONS,
+                }
+                visual_mouse_candidate_grounded = self._candidate_grounded(candidate, observation)
             select_candidate = getattr(self.explorer, "select_from_assessment", None)
             cpu_candidate = select_candidate(observation) if callable(select_candidate) else None
             cpu_candidate = self._highest_ranked_grounded_candidate(observation, cpu_candidate)
@@ -749,6 +1009,10 @@ class Lumine2CPUPolicy:
                     recovery_trigger else None,
                 "unproductive_duration_s": inactivity_s if lifecycle.state == "active" else None,
                 "cpu_action_grounded": candidate_grounded,
+                "current_visual_target_count": visual_mouse_target_count,
+                "visual_mouse_candidate_grounded": visual_mouse_candidate_grounded,
+                "visual_mouse_candidate_count": visual_mouse_candidate_count,
+                "visual_mouse_grounding_checks": visual_mouse_grounding_checks,
                 "evidence": list(lifecycle.evidence)[:8],
             }
             self._emit("lumine_cpu.assessment", payload, observation)
@@ -762,6 +1026,10 @@ class Lumine2CPUPolicy:
                 "lifecycle_state": lifecycle.state,
                 "stagnated": bool(getattr(signal, "stagnated", False)),
                 "new_evidence": bool(getattr(signal, "new_evidence", False)),
+                "current_visual_target_count": visual_mouse_target_count,
+                "visual_mouse_candidate_grounded": visual_mouse_candidate_grounded,
+                "visual_mouse_candidate_count": visual_mouse_candidate_count,
+                "visual_mouse_grounding_checks": visual_mouse_grounding_checks,
             }
             self._emit("lumine_cpu.assessment", payload, observation)
             self._emit("cpu.visual_assessment", payload, observation)
@@ -809,36 +1077,84 @@ class Lumine2CPUPolicy:
         cpu_proposal = await self._monitor(observation)
         if cpu_proposal is not None:
             return cpu_proposal
-        self._set_owner("lumine2", observation, "lumine_gameplay_policy_selected")
         cpu_candidate = self._candidate_for_observation(observation)
         cpu_actions = [dict(action) for action in getattr(
             getattr(getattr(cpu_candidate, "decision", None), "plan", None), "actions", ())]
         cpu_actions_grounded = bool(cpu_actions) and all(
             self._candidate_grounded(action, observation) for action in cpu_actions)
-        try:
-            lumine_proposal = await self.lumine.decide(observation)
-        except Exception as exc:
-            if cpu_actions_grounded:
-                return self._arbitration_proposal(observation, cpu_candidate, cpu_actions,
-                    "lumine_unavailable", f"{type(exc).__name__}: {exc}")
-            self._emit("lumine_cpu.arbitration", {"selected": "lumine2",
-                "reason": "lumine_unavailable_no_cpu_candidate", "cpu_candidate_available": False},
-                observation)
-            raise
+        observation_id = getattr(observation, "observation_id", None)
+        episode_id = getattr(observation, "episode_id", None)
+        scene_id = getattr(observation, "scene_id", None)
+        now = time.monotonic()
 
-        lumine_actions = list(getattr(getattr(getattr(lumine_proposal, "decision", None),
-            "plan", None), "actions", ()) or ())
-        if not lumine_actions and cpu_actions_grounded:
+        # Consume completed inference only when its screenshot still describes
+        # this active scene. Waiting for it is never part of the action path.
+        lumine_proposal = None
+        response_meta = self._lumine_task_meta
+        if self._lumine_task is not None and self._lumine_task.done():
+            task = self._lumine_task
+            self._lumine_task = None
+            self._lumine_task_meta = None
+            try:
+                lumine_proposal = task.result()
+            except Exception as exc:
+                self._emit("lumine_cpu.arbitration", {
+                    "selected": "cpu", "reason": "lumine_unavailable",
+                    "detail": f"{type(exc).__name__}: {exc}"[:300],
+                    "observation_id": observation_id}, observation)
+            if lumine_proposal is not None:
+                age_s = now - float((response_meta or {}).get("started_monotonic_s", now))
+                fresh = (age_s <= _LUMINE_ASYNC_PROPOSAL_MAX_AGE_S and
+                    (response_meta or {}).get("episode_id") == episode_id and
+                    (response_meta or {}).get("scene_id") == scene_id)
+                lumine_actions = list(getattr(getattr(getattr(lumine_proposal, "decision", None),
+                    "plan", None), "actions", ()) or ())
+                grounded_lumine = fresh and self._lumine_proposal_grounded(
+                    lumine_proposal, observation)
+                if grounded_lumine and lumine_actions:
+                    self._set_owner("lumine2", observation, "fresh_async_lumine_proposal")
+                    self._emit("lumine_cpu.arbitration", {
+                        "selected": "lumine2", "reason": "fresh_async_proposal",
+                        "proposal_observation_id": (response_meta or {}).get("observation_id"),
+                        "observation_id": observation_id, "proposal_age_s": age_s,
+                        "cpu_candidate_available": cpu_actions_grounded,
+                        "lumine_candidate_available": True}, observation)
+                    return lumine_proposal
+                self._emit("lumine_cpu.arbitration", {
+                    "selected": "cpu", "reason": (
+                        "stale_async_lumine_proposal" if not fresh else
+                        "ungrounded_async_lumine_proposal"),
+                    "proposal_observation_id": (response_meta or {}).get("observation_id"),
+                    "observation_id": observation_id, "proposal_age_s": age_s}, observation)
+
+        # Serialize requests and submit each screenshot index at most once.
+        # The observation carries the adapter's unacknowledged physical action
+        # history snapshot, so Lumine history remains independent of proposals.
+        if (self._lumine_task is None and cpu_proposal is None and
+                observation_id is not None and
+                observation_id != self._lumine_last_submitted_observation_id):
+            self._lumine_last_submitted_observation_id = observation_id
+            self._lumine_task_meta = {
+                "observation_id": observation_id, "episode_id": episode_id,
+                "scene_id": scene_id, "started_monotonic_s": now,
+            }
+            self._lumine_task = asyncio.create_task(self.lumine.decide(observation))
+
+        if cpu_actions_grounded:
+            self._set_owner("cpu-proposer", observation, "continuous_cpu_gameplay")
+            self._emit("lumine_cpu.arbitration", {
+                "selected": "cpu", "reason": "continuous_cpu_proposal",
+                "observation_id": observation_id,
+                "cpu_candidate_available": True,
+                "lumine_request_pending": self._lumine_task is not None}, observation)
             return self._arbitration_proposal(observation, cpu_candidate, cpu_actions,
-                "lumine_empty_response")
-        self._emit("lumine_cpu.arbitration", {
-            "selected": "lumine2", "reason": "normal_gameplay" if lumine_actions else
-                "lumine_empty_no_cpu_candidate", "cpu_candidate_available": bool(cpu_actions),
-            "lumine_candidate_available": bool(lumine_actions),
-            "cpu_candidate_actions": cpu_actions[:8],
-            "lumine_candidate_actions": lumine_actions[:8],
-            "observation_id": getattr(observation, "observation_id", None)}, observation)
-        return lumine_proposal
+                "continuous_cpu_proposal")
+
+        # Keep a physical idle decision while the grounded candidate pool is
+        # temporarily empty; the next screenshot will be assessed again.
+        self._set_owner("cpu-proposer", observation, "continuous_cpu_idle")
+        return self._proposal("lumine2-cpu-idle", [{"action": "wait", "duration": 0.2}],
+                              "no_grounded_cpu_candidate")
 
     def _arbitration_proposal(self, observation, candidate, actions, reason, detail=None):
         self._set_owner("cpu-arbitration", observation, reason)

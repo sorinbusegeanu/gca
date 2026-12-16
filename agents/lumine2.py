@@ -14,6 +14,7 @@ import threading
 import uuid
 from io import BytesIO
 from pathlib import Path
+from typing import Mapping
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -488,6 +489,16 @@ class Lumine2Policy:
                 correlations={"observation_id": observation_id} if observation_id else {},
                 critical=True)
 
+    def _emit_inference_attempt(self, attempt: Mapping[str, Any], observation) -> None:
+        """Emit terminal inference state even when async CPU owns the adapter call."""
+        writer = getattr(self, "trace_writer", None)
+        if writer is None:
+            return
+        observation_id = getattr(observation, "observation_id", None)
+        writer.emit("lumine.inference_attempt", dict(attempt),
+            correlations={"observation_id": observation_id} if observation_id else {},
+            critical=True)
+
     def _record_server_history_receipt(self, current_index: int | None, *,
                                        fallback_execution_indices=(),
                                        successful_response=False) -> dict[str, list[int]]:
@@ -509,7 +520,12 @@ class Lumine2Policy:
         self._server_confirmed_execution_indices.update(execution_indices)
         self._server_seen_observation_indices.update(observation_indices)
         return {"lumine_server_confirmed_execution_indices": execution_indices,
-                "lumine_server_confirmed_observation_indices": observation_indices}
+                "lumine_server_confirmed_observation_indices": observation_indices,
+                # Adapter polling is observation-cadenced while inference may
+                # finish between polls. Keep an episode-cumulative receipt so
+                # a later response cannot hide an earlier acknowledgement.
+                "lumine_server_acknowledged_execution_indices": sorted(
+                    self._server_confirmed_execution_indices)}
 
     async def decide(self, observation):
         public = observation.public_info or {}
@@ -597,6 +613,7 @@ class Lumine2Policy:
             total_latency = time.perf_counter() - started
             attempt.update({**request_metrics, "latency_s": total_latency,
                             "reasoning_emitted": bool(thought)})
+            self._emit_inference_attempt(attempt, observation)
             self.last_trace = {"lumine_thought": thought,
                 "lumine_observation_id": getattr(observation, "observation_id", None),
                 "lumine_mode": self.client.mode,
@@ -623,6 +640,7 @@ class Lumine2Policy:
                            error_type=type(exc).__name__, error=str(exc)[:1000],
                            latency_s=time.perf_counter() - started)
             attempt.update(dict(getattr(self.client, "last_request_metrics", {}) or {}))
+            self._emit_inference_attempt(attempt, observation)
             error_detail = str(attempt.get("server_error_detail") or "")
             latest_index = self._last_server_inference_observation_index
             if ("Action correction checkpoint has expired" in error_detail and

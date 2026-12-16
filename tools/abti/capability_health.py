@@ -49,7 +49,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("lumine_dynamic_prompt_composition", "Lumine dynamic public-metadata prompt composition", "lumine2"),
     CapabilityDefinition("lumine_action_execution", "Lumine validated physical input execution", "lumine2"),
     CapabilityDefinition("lumine_cpu_visual_monitoring", "CPU visual monitoring alongside Lumine gameplay", "lumine2-cpu"),
-    CapabilityDefinition("lumine_cpu_action_arbitration", "CPU and Lumine action arbitration", "lumine2-cpu"),
+    CapabilityDefinition("lumine_cpu_action_arbitration", "Continuous CPU proposals with asynchronous Lumine action arbitration", "lumine2-cpu"),
     CapabilityDefinition("lumine_cpu_verified_recovery", "Evidence-gated CPU recovery takeover", "lumine2-cpu"),
 )
 
@@ -114,7 +114,9 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
         return definition.capability_id in {
             "runtime_initialization", "visual_capture_processing", "local_evaluator_scoring",
             "standalone_lumine_inference", "lumine_dynamic_prompt_composition",
-            "lumine_action_execution"}
+            "lumine_action_execution", "lumine_cpu_visual_monitoring",
+            "cpu_exploration_action_execution", "lumine_cpu_action_arbitration",
+            "lumine_cpu_verified_recovery"}
     if agent == "lumine2-cpu":
         return definition.capability_id in {
             "runtime_initialization", "cpu_exploration_action_execution",

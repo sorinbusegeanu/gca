@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "run_id": "v10-2-84-asteroid-30s-grounded-recovery-r1-20261216",
+  "source_directory": "data/experiments/V10.2.84-lumine2-gameplay-recovery/v10-2-84-asteroid-30s-grounded-recovery-r1-20261216",
+  "destination_directory": "abti/v10-2-84-asteroid-30s-grounded-recovery-r1-20261216",
+  "benchmark_status": "complete",
+  "benchmark_completeness": "complete",
+  "episode_ids": [
+    "v10-2-84-asteroid-30s-grounded-recovery-r1-20261216_r01_01_asteroid_capitalist_asteroid_capitalist"
+  ],
+  "file_limit_bytes": 104857600,
+  "lossless_gzip_threshold_bytes": 1048576,
+  "files": [
+    {
+      "source": "config.json",
+      "size_bytes": 10991,
+      "sha256": "2635589e4033d782a7e88c3af79489f4a49f6a7acc2433044721cb785381f2d8",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "config.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "results.json",
+      "size_bytes": 45839,
+      "sha256": "cc5354c9a25b566e76fd8636a845b9968e0096d80b4bb4024fc0b6de77bfd580",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "results.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v10-2-84-asteroid-30s-grounded-recovery-r1-20261216_r01_01_asteroid_capitalist_asteroid_capitalist/trace.jsonl",
+      "size_bytes": 1246492,
+      "sha256": "b040dbbb85480962c0f1ce4d64c1bf1a5314a970f088d7b8ae57370eb00367ed",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v10-2-84-asteroid-30s-grounded-recovery-r1-20261216_r01_01_asteroid_capitalist_asteroid_capitalist/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v10-2-84-asteroid-30s-grounded-recovery-r1-20261216_r01_01_asteroid_capitalist_asteroid_capitalist/trace_metrics.json",
+      "size_bytes": 32464,
+      "sha256": "5ac3bc4765d4413b31dcd448e0d4828bf4e4f88801cc1f94b31134a0c26dfd33",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v10-2-84-asteroid-30s-grounded-recovery-r1-20261216_r01_01_asteroid_capitalist_asteroid_capitalist/trace_metrics.json"
+      ],
+      "status": "published"
+    }
+  ],
+  "missing_evidence": [],
+  "status": "complete"
+}

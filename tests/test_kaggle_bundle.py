@@ -343,14 +343,17 @@ def test_lumine2_notebook_uses_official_gga_agent_and_offline_sash_inputs():
 
     assert "GGAInferenceServer" in sources
     assert "'agent_kind': LUMINE2_MODE" in sources
-    assert "LUMINE2_MODE = 'lumine2'" in sources
-    assert "lumine2-cpu" not in sources
+    assert 'LUMINE2_MODE = "lumine2-cpu"' in sources
+    assert "LUMINE2_MODE = 'lumine2'" not in sources
+    assert "starter specialist failed" not in sources
+    assert "failures < 5" in (ROOT / "agents/gga_submission_router.py").read_text()
     assert "Lumine2-EN" in sources
     assert "nvidia-cuda-nvcc" in sources or "nvcc" in sources
     assert "--no-index" in sources
     assert "agents.gga_submission_router import SubmissionAgent as Agent" in sources
-    assert "starter solvers" in sources
-    assert "all other games route to the latest GGA adapter" in sources
+    assert "the original starter solvers" in sources
+    assert "lumine2-cpu" in sources
+    assert "five specialist step exceptions" in sources
     assert "agents.lumine2_prompt" in sources or "build_lumine_prompt" in sources
     assert "force-thinking-steps" in sources or "FORCE_THINKING_STEPS" in sources
     assert "python_runtime_sha256" in sources

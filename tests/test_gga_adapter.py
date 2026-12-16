@@ -190,7 +190,8 @@ def test_lumine_history_prunes_acknowledged_entries_and_their_images():
     adapter = GGAAgentAdapter(runtime=discover_official_gga_runtime(project_root=ROOT).activate(),
         harness=SimpleNamespace(controller_id="lumine2", metrics={}, last_trace={
             "lumine_server_episode_id": "episode-1",
-            "lumine_server_confirmed_execution_indices": [3, 5]}))
+            "lumine_server_confirmed_execution_indices": [3],
+            "lumine_server_acknowledged_execution_indices": [3, 5]}))
     adapter.episode_id = "episode-1"
     adapter._lumine_execution_history.extend([
         {"observation_index": index, "executed_action": "action", "image_bytes": _jpeg()}

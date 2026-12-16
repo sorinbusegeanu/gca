@@ -1,0 +1,142 @@
+{
+  "benchmark": "v10-2-84-asteroid-grounding-diagnostic-20261216",
+  "issues": [
+    {
+      "issue_id": "AST-UNCERTAIN-LIFECYCLE",
+      "title": "Lifecycle uncertainty during startup and early gameplay",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "asteroid_capitalist",
+      "evidence": "Lifecycle transition event 0acbef593b0c4bb194b409f5f0dd49e7 records unknown->uncertain at observation gga-1:asteroid_capitalist:4. The report says lifecycle remained uncertain for 2.0 seconds, then title and active states were observed; it also reports missing runtime gate diagnostics. This short run does not establish which gate delayed confirmation or whether the delay reduced score.",
+      "source": "Trace evidence: episode trace line 4, event 0acbef593b0c4bb194b409f5f0dd49e7; line 5, event b70569037a45487682c91571fa788fcc. Later action reference: line 81, event 6c0aed8ec4c04dc0a0ebfc2b99ef81f7. Screenshot path as given above. The artifact index references tools/abti/analysis.py for finding generation, but no runtime gate source function is established by this evidence. Runtime source functions: unresolved.",
+      "root_cause": "Unresolved. The evidence establishes that positive lifecycle evidence was not accepted despite a frame showing the title screen, but does not identify which freshness or confirmation gate rejected it. The later click is consistent with delayed startup interaction, but the available evidence does not show that the uncertainty state suppressed that action or establish a causal effect.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which freshness or confirmation gate prevented positive lifecycle confirmation at observation gga-1:asteroid_capitalist:4, and did that delay suppress a useful action?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Lifecycle transition event 0acbef593b0c4bb194b409f5f0dd49e7 records unknown->uncertain at observation gga-1:asteroid_capitalist:4. The report says lifecycle remained uncertain for 2.0 seconds, then title and active states were observed; it also reports missing runtime gate diagnostics. This short run does not establish which gate delayed confirmation or whether the delay reduced score.",
+      "classification_source": "tools/abti/analysis.py: lifecycle uncertainty finding generation; exact runtime gate source is not established by supplied evidence.",
+      "classification_root_cause": "Unresolved: the evidence lacks gate-level diagnostics needed to identify the rejecting or missing lifecycle evidence.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "At trace line 4, event 0acbef593b0c4bb194b409f5f0dd49e7 records lifecycle unknown->uncertain at observation gga-1:asteroid_capitalist:4, 0.2 seconds into gameplay. At that same observation, event b70569037a45487682c91571fa788fcc records a recovery action selection with evidence “uncertain=True” and “no positive gameplay or lifecycle evidence.” The referenced screenshot, episodes/v10-2-84-asteroid-grounding-diagnostic-20261216_r01_01_asteroid_capitalist_asteroid_capitalist/screenshots/frame-000000004.jpg, visibly shows the title screen and a Play button. The supplied index records a later click at observation gga-1:asteroid_capitalist:44, at 2.2 seconds. No gate-level diagnostic or action decision for observation :4 is supplied.",
+      "confidence": "High that the lifecycle was uncertain at observation :4 and that its screenshot depicts the title screen; low on which gate blocked confirmation or whether the delay suppressed a useful action.",
+      "correction": "Add bounded lifecycle diagnostics at the decision boundary that record each confirmation gate’s result and relevant input: frame age and timestamp confidence, episode/scene match, post-dispatch ordering, activity streak, OCR freshness, and stronger terminal evidence. For the retained title-screen frame, identify and correct the first rejecting gate only if the frame meets its intended source and freshness requirements; preserve lifecycle confirmation rather than bypassing it.",
+      "test": "Add a regression test using the retained observation :4 screenshot and matching trace context. Assert the gate timeline explains every rejection and that a fresh, source-valid title-screen observation can produce the intended lifecycle state and an eligible Play interaction. Include stale-frame and unmatched-scene cases to verify confirmation remains blocked when evidence is invalid. Do not claim a behavioral result until those tests run.",
+      "acceptance": "For the retained observation :4 case, runtime diagnostics name the gate and its evidence that determines the lifecycle result; the reproduced case confirms the title-screen lifecycle state and makes the Play interaction eligible within the first fresh observation. Stale or unmatched evidence remains unconfirmed. To establish whether the prior delay suppressed a useful action, a paired replay must show the pre/post lifecycle state and action eligibility at the same observations; no score-based causal claim is accepted without controlled comparison.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F2",
+          "F7"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The trace and screenshot demonstrate uncertainty alongside a visible title screen, but omit gate-level results and do not establish action suppression. Keep the issue as an investigation; a defect classification and patch version are unsupported."
+      },
+      "uncertainties": "No semantic decision assessment is included: the supplied evidence has a screenshot at observation :4 and a later click at :44, but lacks exact paired pre/post screenshots and trace evidence to assess that decision’s appropriateness or causal outcome. Relevant prior context used: earlier GCA ABTI investigations also found lifecycle uncertainty without confirmed root causes.\n",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "AST-LONG-DISPATCH-GAP",
+      "title": "Long gap between confirmed physical dispatches",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "asteroid_capitalist",
+      "evidence": "The ABTI finding cites physical-dispatch events 4d3717fe5e984b188b5c0907fcd030bd and ec87d0ac09214d3083feb9bf6af8b6c5 and reports a maximum inter-dispatch gap of 10.8 seconds. The benchmark also records 13 decision timeouts, but supplied evidence does not map those timeouts to the gap or establish whether an input remained held during it. CPU recovery later selected and dispatched ArrowLeft at decision event 334de3c1a7cb40f49eaeae2c30a8757f and physical event ec87d0ac09214d3083feb9bf6af8b6c5, sourced from observation gga-1:asteroid_capitalist:260.",
+      "source": "agents/lumine2_cpu.py: Lumine2CPUPolicy._monitor (inactivity trigger and recovery selection around lines 855–883), decide_cpu_while_lumine_pending, decide (around lines 699 and 964–1002), and _arbitration_proposal. Relevant rule: _RECOVERY_INACTIVITY_LIMIT_S=10.0 at line 21. Evidence is from the referenced episode trace lines 82–90, 356–373 and the named event IDs.",
+      "root_cause": "The gap was not bridged by held input. Repeated decision timeouts and neutral/empty Lumine execution left controls released. At observation :252, a CPU candidate was available, but the pending Lumine decision path selected normal gameplay and the timed-out result was discarded as stale (305634c348fa487481bfdca73bd9d23a, reason=cpu_intervention_requires_latest_observation). Recovery waited until the inactivity trigger at observation :260, then dispatched. Thus the supported cause is delayed CPU recovery arbitration after inactivity, not a stuck or held input. Evidence does not show that the candidate was available before :252.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "During the 10.8-second interval, was an input confirmed held, and if not, which decision or execution event prevented an available action from being dispatched?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The ABTI finding cites physical-dispatch events 4d3717fe5e984b188b5c0907fcd030bd and ec87d0ac09214d3083feb9bf6af8b6c5 and reports a maximum inter-dispatch gap of 10.8 seconds. The benchmark also records 13 decision timeouts, but supplied evidence does not map those timeouts to the gap or establish whether an input remained held during it. CPU recovery later selected and dispatched ArrowLeft at decision event 334de3c1a7cb40f49eaeae2c30a8757f and physical event ec87d0ac09214d3083feb9bf6af8b6c5, sourced from observation gga-1:asteroid_capitalist:260.",
+      "classification_source": "agents/lumine2_cpu.py: recovery arbitration in the supplied source excerpt (around lines 780–860); evidence does not establish the cause of the earlier gap.",
+      "classification_root_cause": "Unresolved: the trace summary does not show whether a confirmed held action covered the gap or whether the decision path failed to dispatch an available action.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In episode gga-1:asteroid_capitalist, physical dispatch 4d3717fe5e984b188b5c0907fcd030bd clicked the Play control at 2.4 s (source observation gga-1:asteroid_capitalist:44). Its execution was followed by no-input feedback 9850ba4af43e4a26801357cf538d0a3f with held_buttons=[\"left\"], then feedback c5f3c5fecba44001888936feb38590d6 at 2.6 s with held_keys=[] and held_buttons=[]. No confirmed input remained held through the gap. During the gap, decision timeouts included eb6f751b3b2043feb7483c693e8d44b4 (observation :56), 5fdc08bd94c74b7d9b1ed00d66822c64 (:96), 4f6d084b52504095993a1b6f47c0f7d7 (:120), 1be27a68e1e344139b7096a41865f96d (:140), 17a778e437b544d2a8ef3b01fec8cf6c (:192), d874d2f8d4a44f7a956403ea6b66a0d1 (:204), 7921cdd1dcaf4db3a085c43e5459f334 (:216), 996ac0b93077404a84abd671758c0ef0 (:228), e2f000dafb644e21a627b6c984ac53a4 (:240), and a064a3b1a1fc4398a4d58696a64bdabc (:252). At 12.6 s, event 2a98ec1a027f47599d29ae86b4784b2c recorded a CPU ArrowLeft candidate as available but selected Lumine for normal gameplay. The 0.2 s decision budget then timed out at a064a3b1a1fc4398a4d58696a64bdabc; neutral fallback event 7cd0ef3aa2aa417f8e8867c875c5add4 and no-input completion 450b18b74231453cb35b74f9eb7b837f preceded recovery. At observation gga-1:asteroid_capitalist:260 (13.0 s), recovery event d3504043a10541eaa53675cd8bf2eaa1 selected grounded ArrowLeft; decision 334de3c1a7cb40f49eaeae2c30a8757f led to physical dispatch ec87d0ac09214d3083feb9bf6af8b6c5 at 13.2 s. Screenshot evidence: frame-000000004.jpg shows the title Play screen; frame-000000260.jpg shows active play at the recovery decision; frame-000000296.jpg is later gameplay. The trace does not establish that the ArrowLeft candidate was grounded before observation :252.",
+      "confidence": "High that no input remained held; high that inactivity-triggered recovery delayed the subsequent physical dispatch; medium on attributing the full interval to CPU suppression because earlier candidate availability is not established.",
+      "correction": "When the latest observation has no confirmed held input and a grounded CPU candidate is available, let a Lumine timeout or valid empty action trigger CPU arbitration on that same fresh observation instead of waiting for the full prolonged-inactivity threshold. Preserve the existing freshness check and avoid dispatching candidates grounded on stale observations.",
+      "test": "Add a focused test in tests/test_lumine2_cpu.py that supplies a fresh observation with no held keys/buttons, a grounded CPU candidate, and a pending/timed-out or valid-empty Lumine result. Assert CPU arbitration selects the candidate on that observation and emits a physical action without first completing the inactivity threshold. Also assert stale-observation candidates remain rejected. Do not run tests as part of this read-only investigation.",
+      "acceptance": "In the focused regression, the fresh grounded candidate is selected on the timeout/empty-result observation, with no neutral fallback decision delaying it; stale candidates are never dispatched. In a matched benchmark rerun, report inter-dispatch gaps and require no-input gaps with a grounded candidate and Lumine timeout/empty result to be at most 1.0 s. Report score separately; do not treat score change alone as proof of this cause.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "medium",
+        "functions": [
+          "F7"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "V10.2.84-lumine2-gameplay-recovery",
+        "blocks_progression": false,
+        "justification": "Trace evidence identifies a correctable recovery-arbitration delay: a CPU candidate was available at observation :252, but normal Lumine selection and the inactivity threshold deferred CPU dispatch until observation :260. The proposal targets the current corrective patch without asserting earlier candidate availability."
+      },
+      "uncertainties": "Previously established: The trace does not prove when before observation :252 the ArrowLeft candidate first became available or grounded. The 13 timeouts are associated with the interval, but only the cited :252 timeout is directly tied to the candidate-available arbitration state. No semantic effectiveness or causal score outcome is assessed.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "AST-VISUAL-BEHAVIOR-EVIDENCE",
+      "title": "Behavior effectiveness lacks sampled visual assessments",
+      "category": "INVESTIGATION",
+      "severity": "low",
+      "affected_games": "asteroid_capitalist",
+      "evidence": "ABTI reports 13 behavior transitions but zero reusable-behavior candidate observations and zero sampled visual assessments. The CPU recovery decision event 334de3c1a7cb40f49eaeae2c30a8757f has a retained pre-action screenshot for observation gga-1:asteroid_capitalist:260, but the supplied component_decision_windows and attached_visual_evidence are empty. The evidence therefore does not provide the required matched action outcome window for behavior effectiveness classification.",
+      "source": "Referenced analysis source: tools/abti/analysis.py. Relevant functions observed: _component_trace_windows selects behavior windows; the functional diagnostics aggregation records reusable_behavior_pipeline and visual_assessment_coverage; finding generation emits visual_quality_not_assessed when transitions lack judgments. The available excerpt does not identify the enclosing aggregation function name.",
+      "root_cause": "Unresolved. The indexed transition is a CPU recovery action, and the supplied evidence does not show whether it corresponds to a reusable behavior candidate or provide final-arbitration evidence. It therefore cannot distinguish a runtime retention defect from bounded assessment sampling or an action outside reusable-behavior tracking.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Can retained trace and screenshot records establish candidate availability, CPU selection, final arbitration, physical dispatch, and matched visual progress for representative behavior transitions?",
+      "functions": [
+        "F3",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI reports 13 behavior transitions but zero reusable-behavior candidate observations and zero sampled visual assessments. The CPU recovery decision event 334de3c1a7cb40f49eaeae2c30a8757f has a retained pre-action screenshot for observation gga-1:asteroid_capitalist:260, but the supplied component_decision_windows and attached_visual_evidence are empty. The evidence therefore does not provide the required matched action outcome window for behavior effectiveness classification.",
+      "classification_source": "tools/abti/analysis.py: reusable-behavior and visual-assessment aggregation (finding generation around line 3106); source of the absent behavior windows is unresolved.",
+      "classification_root_cause": "The supplied analysis package contains no sampled behavior windows with associated visual outcome evidence; it does not establish whether this is a runtime evidence-retention defect or an assessment-sampling limitation.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "For episode gga-1:asteroid_capitalist, decision event 334de3c1a7cb40f49eaeae2c30a8757f at trace line 367 links observation gga-1:asteroid_capitalist:260 to CPU recovery controller lumine2-cpu-recovery and candidate_id action:e6b8a9f3941bb9e6. It records a 200 ms ArrowLeft sequence and screenshot_ref frame-000000260.jpg. Dispatch event ec87d0ac09214d3083feb9bf6af8b6c5 at line 368 links that observation and candidate to execution a3eff7dc472744f0b83dc6d0b9e70c15; feedback event d894a57e49904a9ba805417537a0bb14 at line 369 confirms the execution was running with actual_input=true. The retained pre-action screenshot shows the game scene but cannot establish progress without a matched post-action image. These records establish CPU recovery selection and physical dispatch for this action, but do not establish reusable-behavior candidate availability or final arbitration.",
+      "confidence": "High that this indexed recovery action was CPU-selected and physically dispatched; low on the investigation question as a whole because candidate availability, arbitration, and matched visual outcome are not evidenced.",
+      "correction": "For future sampled behavior transitions, retain bounded links from candidate availability through CPU selection, final arbitration, execution and confirmed physical dispatch, then attach exact pre-action and post-action screenshots for the same observation/execution window. Keep unsampled transitions explicitly marked as sampling gaps; do not infer behavior effectiveness from selection, dispatch, or score alone.",
+      "test": "Add a synthetic trace regression covering candidate_available → CPU selection → final arbitration → correlated dispatch → post-action screenshot association, plus cases where each link or screenshot is missing. Verify the analyzer reports each pipeline stage separately and classifies visual outcome as inconclusive when the matched screenshot pair is incomplete.",
+      "acceptance": "For every sampled transition with complete trace links, report candidate availability, CPU selection, final arbitration, and physical dispatch with correlated IDs; attach the exact pre/post screenshots for the same action window. Report a visual judgment only when both images are retained and linked. Missing evidence must be reported by stage and remain inconclusive rather than being counted as effective or ineffective.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "low",
+        "functions": [
+          "F3",
+          "F7"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The indexed evidence confirms one CPU recovery selection and dispatch, but does not establish reusable-behavior availability, final arbitration, or matched visual progress. It cannot justify classifying this as a runtime defect or selecting a roadmap milestone."
+      },
+      "uncertainties": "Previously established: Only the indexed trace events and referenced pre-action screenshot support conclusions here. The supplied event does not identify a reusable behavior type; no final-arbitration event or matched post-action screenshot is included in the compact evidence. No causal gameplay outcome is established.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    }
+  ]
+}

@@ -1,0 +1,87 @@
+import pytest
+
+
+def test_latest_registered_version_sorts_numeric_parts_and_suffixes_by_agent():
+    from gca.gga_benchmark import latest_registered_version
+
+    profiles = {
+        "V10.2.9-release": {"agent": "hybrid"},
+        "V10.2.10-experiment2": {"agent": "hybrid"},
+        "V10.2.10-experiment11": {"agent": "hybrid"},
+        "V10.2.99-lumine2": {"agent": "lumine2"},
+        "V10.2.100-lumine2-cpu": {"agent": "lumine2-cpu"},
+    }
+
+    assert latest_registered_version("hybrid", profiles) == "V10.2.10-experiment11"
+    assert latest_registered_version("lumine2", profiles) == "V10.2.99-lumine2"
+    assert latest_registered_version("lumine2-cpu", profiles) == "V10.2.100-lumine2-cpu"
+    with pytest.raises(ValueError, match="No registered benchmark version"):
+        latest_registered_version("unknown-agent", profiles)
+
+
+def test_registered_version_resolution_preserves_explicit_version():
+    from gca.gga_benchmark import resolve_registered_version
+
+    assert resolve_registered_version("lumine2", "V8.8.5") == "V8.8.5"
+
+
+def test_explicit_version_still_enforces_registered_agent_compatibility():
+    from gca.benchmark import parser
+    from gca.gga import OFFICIAL_GAME_ORDER
+    from gca.gga_benchmark import (_resolve_version_execution_profile,
+                                   latest_registered_version)
+
+    args = parser().parse_args([
+        "--suite", "gga-practice", "--agent", "lumine2",
+        "--benchmark-version", latest_registered_version("hybrid"),
+    ])
+    with pytest.raises(SystemExit, match="requires agent=hybrid"):
+        _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
+            duration_s=300, run_count=1, base_seed=67)
+
+
+def test_abti_and_benchmark_use_agent_compatible_registry_defaults():
+    from gca.benchmark import parser as benchmark_parser
+    from gca.gga_benchmark import latest_registered_version, resolve_registered_version
+    from tools.abti.cli import _parser as abti_parser
+
+    for agent in ("hybrid", "lumine2", "lumine2-cpu"):
+        expected = latest_registered_version(agent)
+        abti_args = abti_parser().parse_args(["benchmark", "--agent", agent])
+        assert abti_args.version is None
+        assert resolve_registered_version(agent, abti_args.version) == expected
+
+        benchmark_args = benchmark_parser().parse_args([
+            "--suite", "gga-practice", "--agent", agent,
+        ])
+        assert benchmark_args.benchmark_version is None
+        assert resolve_registered_version(agent, benchmark_args.benchmark_version) == expected
+
+    explicit = abti_parser().parse_args(["benchmark", "--agent", "hybrid",
+                                         "--version", "V8.8.5"])
+    assert resolve_registered_version("hybrid", explicit.version) == "V8.8.5"
+
+
+def test_abti_forwards_latest_registered_version_for_each_agent(tmp_path, monkeypatch):
+    import tools.abti.cli as cli
+    from gca.gga_benchmark import latest_registered_version
+
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    commands = []
+
+    class FailedProcess:
+        def __init__(self, command, **kwargs):
+            commands.append(command)
+            self.stdout = iter(())
+
+        def wait(self):
+            return 1
+
+    monkeypatch.setattr(cli.subprocess, "Popen", FailedProcess)
+    for agent in ("hybrid", "lumine2", "lumine2-cpu"):
+        assert cli.main(["benchmark", "--agent", agent, "--run-id", agent]) == 1
+
+    assert len(commands) == 3
+    for agent, command in zip(("hybrid", "lumine2", "lumine2-cpu"), commands):
+        assert command[command.index("--agent") + 1] == agent
+        assert command[command.index("--benchmark-version") + 1] == latest_registered_version(agent)
