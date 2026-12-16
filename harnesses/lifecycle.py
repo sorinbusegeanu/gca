@@ -1102,7 +1102,7 @@ class VisualLifecycleManager:
     def classify_text(text: str) -> str | None:
         if _SUCCESS.search(text): return "success"
         if _FAIL.search(text): return "failure"
-        if (_START.search(text) or
+        if (_START.search(text) or _KEY_START.search(text) or _CLICK_START.search(text) or
                 (_PLAY_MENU.search(text) and (_MENU_CONTEXT.search(text) or
                  _CONTROL_INSTRUCTION_CONTEXT.search(text)))): return "title"
         if _OVERLAY.search(text): return "overlay"

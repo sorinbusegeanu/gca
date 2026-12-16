@@ -394,6 +394,10 @@ def test_lumine_cpu_mode_enables_only_applicable_capabilities_and_requires_trace
             "controller_id": "lumine2-cpu-lifecycle", "key": "Enter"}, 4),
         _event("lumine_cpu.arbitration", "blarglike", {
             "selected": "lumine2", "reason": "normal_gameplay"}, 5),
+        _event("lumine_cpu.arbitration", "blarglike", {
+            "candidate_source": "cpu", "candidate_id": "cpu-low",
+            "selected": False, "selected_source": "lumine2",
+            "reason": "ranking_rejection"}, 5.5),
         _event("lumine_cpu.assessment", "blarglike", {
             "state": "recovery_action_selected", "stagnated": True,
             "takeover_requires_failed_lumine_action": True,

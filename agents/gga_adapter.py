@@ -327,6 +327,60 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
         # frame, so retain the frame-clock provenance for downstream causal
         # attribution instead of marking every accepted action uncertain.
         dispatch_time_uncertain = dispatch_game_time is None
+        if action.get("action") == "lumine_chunk" and source != "program_state":
+            steps = [step for step in action.get("steps", ()) if isinstance(step, Mapping)]
+            if execution.get("tool") == "scroll":
+                wheel = sum(int(step.get("wheel", 0) or 0) for step in steps)
+                if wheel:
+                    x, y = action.get("mouse_endpoint", (0, 0))
+                    event = {"event": "wheel", "delta_x": 0, "delta_y": -wheel,
+                             "client_x": x, "client_y": y}
+                    result.append({**_dispatch_provenance(event, action, execution,
+                        action_index, input_index, dispatch_time, dispatch_game_time, source),
+                        "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
+                    input_index += 1
+                continue
+            if execution.get("tool") == "sequence":
+                previous_keys: set[str] = set()
+                previous_buttons: set[str] = set()
+                previous_point = None
+                elapsed_slice_s = 0.0
+                for slice_index, step in enumerate(steps):
+                    keys = {str(key) for key in step.get("keys", ()) or ()}
+                    buttons = {str(button) for button in step.get("buttons", ()) or ()}
+                    point = (step.get("x"), step.get("y"))
+                    step_action = {**dict(action), "slice_index": slice_index,
+                        "keys": sorted(keys), "buttons": sorted(buttons),
+                        "x": point[0], "y": point[1]}
+                    slice_time = dispatch_time + elapsed_slice_s
+                    slice_game_time = (dispatch_game_time + elapsed_slice_s
+                                       if dispatch_game_time is not None else None)
+                    for key in sorted(keys - previous_keys):
+                        result.append({**_dispatch_provenance(
+                            {"event": "keydown", "key": key}, step_action, execution,
+                            action_index, input_index, slice_time, slice_game_time, source),
+                            "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
+                        input_index += 1
+                    for button in sorted(buttons - previous_buttons):
+                        event = {"event": "mousedown", "button": button}
+                        if all(isinstance(value, (int, float)) for value in point):
+                            event.update(client_x=int(point[0]), client_y=int(point[1]))
+                        result.append({**_dispatch_provenance(event, step_action, execution,
+                            action_index, input_index, slice_time, slice_game_time, source),
+                            "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
+                        input_index += 1
+                    if (all(isinstance(value, (int, float)) for value in point) and
+                            point != previous_point):
+                        event = {"event": "mousemove", "client_x": int(point[0]),
+                                 "client_y": int(point[1])}
+                        result.append({**_dispatch_provenance(event, step_action, execution,
+                            action_index, input_index, slice_time, slice_game_time, source),
+                            "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
+                        input_index += 1
+                    previous_keys, previous_buttons = keys, buttons
+                    previous_point = point
+                    elapsed_slice_s += max(0, int(step.get("duration_ms", 33) or 0)) / 1000
+                continue
         for key in _action_keys(action):
             event = {"event": "keydown", "key": key}
             result.append({**_dispatch_provenance(event, action, execution,
@@ -348,15 +402,6 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
                                         int(execution.get("viewport_height", 720)))
             result.append({**_dispatch_provenance({"event": "mousemove", **{
                     "client_x": coords.get("x", 0), "client_y": coords.get("y", 0)}},
-                action, execution, action_index, input_index, dispatch_time,
-                dispatch_game_time, source),
-                "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
-            input_index += 1
-        if action.get("action") == "lumine_chunk" and execution.get("tool") == "scroll":
-            wheel = sum(int(step.get("wheel", 0)) for step in action.get("steps", ()))
-            x, y = action.get("mouse_endpoint", (0, 0))
-            result.append({**_dispatch_provenance({"event": "wheel", "delta_x": 0,
-                    "delta_y": -wheel, "client_x": x, "client_y": y},
                 action, execution, action_index, input_index, dispatch_time,
                 dispatch_game_time, source),
                 "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})

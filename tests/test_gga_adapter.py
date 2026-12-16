@@ -12,7 +12,7 @@ from harnesses.cpu.adaptive_explorer import AdaptiveExplorer, ExplorerConfig
 from tools.gga_runtime import discover_official_gga_runtime
 from agents.gga_adapter import (GGAAgentAdapter, canonical_actions_to_gga,
                                 observation_to_harness, _hybrid_decision_trace,
-                                _build_context)
+                                _build_context, _physical_input_events)
 from gca.benchmark import parser as benchmark_parser
 from gca.gga_benchmark import _version_execution_profile
 
@@ -1029,3 +1029,39 @@ def test_adapter_does_not_route_legacy_generated_owner_to_executable_mode():
     assert actions == [{"action": "press_key", "key": "ArrowRight"}]
     assert mode == "cpu"
     assert macro is None
+
+
+def test_lumine_scroll_dispatch_does_not_claim_unexecuted_keyboard_or_mouse_input():
+    chunk = {"action": "lumine_chunk", "steps": [
+        {"keys": ["Space"], "buttons": ["left"], "x": 120, "y": 80,
+         "dx": 5, "dy": 0, "wheel": 2, "duration_ms": 33},
+        *[{"keys": [], "buttons": [], "x": 120, "y": 80,
+           "dx": 0, "dy": 0, "wheel": 0, "duration_ms": 33} for _ in range(5)]],
+        "mouse_endpoint": (120, 80)}
+
+    events = _physical_input_events((chunk,), {"execution_id": "scroll-exec",
+        "tool": "scroll", "observation_id": "ep:1"}, {"frame": 10}, 1.0,
+        fps=20, frame=10)
+
+    assert [event["event"] for event in events] == ["wheel"]
+    assert events[0]["delta_y"] == -2
+
+
+def test_lumine_sequence_dispatch_attributes_each_native_input_slice():
+    chunk = {"action": "lumine_chunk", "steps": [
+        {"keys": ["Space"], "buttons": ["left"], "x": 100, "y": 50,
+         "dx": 2, "dy": 0, "wheel": 0, "duration_ms": 33},
+        {"keys": ["ArrowLeft"], "buttons": [], "x": 90, "y": 50,
+         "dx": -10, "dy": 0, "wheel": 0, "duration_ms": 66},
+        *[{"keys": [], "buttons": [], "x": 90, "y": 50,
+           "dx": 0, "dy": 0, "wheel": 0, "duration_ms": 33} for _ in range(4)]],
+        "mouse_endpoint": (90, 50)}
+
+    events = _physical_input_events((chunk,), {"execution_id": "sequence-exec",
+        "tool": "sequence", "observation_id": "ep:1"}, {"frame": 10}, 1.0,
+        fps=20, frame=10)
+
+    assert [event["event"] for event in events] == [
+        "keydown", "mousedown", "mousemove", "keydown", "mousemove"]
+    assert [event.get("key") for event in events if event["event"] == "keydown"] == [
+        "Space", "ArrowLeft"]

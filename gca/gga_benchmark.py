@@ -1050,6 +1050,25 @@ _VERSION_EXECUTION_PROFILES["V10.2.87-lumine2-cpu-shared-candidate-pool"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.86-lumine2-cpu-cpu-first-selection"],
     "profile_description": "CPU and Lumine native proposals share the CPU exploration scorer; proposals retain freshness-scoped reconsideration, and executed Lumine actions receive the same verified effect learning and trace attribution as CPU actions",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.88-lumine2-shared-candidate-corrections"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.87-lumine2-shared-candidate-pool"],
+    "profile_description": "Lumine proposals preserve native action slices and share CPU exploration scoring and verified effect evidence",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.88-lumine2-cpu-spatial-feedback"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.87-lumine2-cpu-shared-candidate-pool"],
+    "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2.87-lumine2-cpu-shared-candidate-pool"]["capabilities"],
+        "spatial_world_model": True, "robust_spatial_correlation": True,
+        "autonomous_object_discovery": True},
+    "profile_description": "Continuous CPU selection and asynchronous Lumine proposals share an input-correlated spatial world model; verified movement displacement and blockage outcomes update candidate preferences",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.89-lumine2-proposal-corrections"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.88-lumine2-shared-candidate-corrections"],
+    "profile_description": "Fresh Lumine proposals are revalidated against current visual and spatial evidence; native action slices preserve ordered control intent and share semantic effectiveness evidence with CPU candidates",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.89-lumine2-cpu-proposal-corrections"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.88-lumine2-cpu-spatial-feedback"],
+    "profile_description": "Continuous CPU selection and asynchronous Lumine inference use fresh grounded proposals, shared eligibility fallback, semantic action evidence, and per-candidate arbitration traces",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],

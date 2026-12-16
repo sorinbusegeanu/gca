@@ -106,6 +106,69 @@ def test_lumine_external_candidate_uses_verified_explorer_action_effect_learning
     assert explorer._trial_stat(context, candidate_id)[1] == 1
 
 
+def test_candidate_identity_preserves_order_duration_direction_and_execution_parameters():
+    explorer = AdaptiveExplorer(ExplorerConfig())
+    base = {"action": "lumine_chunk", "_candidate_key": "same-intent",
+        "steps": [
+            {"keys": ["ArrowLeft"], "buttons": [], "dx": -8, "dy": 0,
+             "wheel": 0, "duration_ms": 33},
+            {"keys": [], "buttons": ["left"], "dx": 0, "dy": 4,
+             "wheel": 0, "duration_ms": 66},
+        ]}
+    identity = lambda action: explorer._action_id(0, action)
+
+    reordered = {**base, "steps": list(reversed(base["steps"]))}
+    longer = {**base, "steps": [dict(base["steps"][0], duration_ms=99), base["steps"][1]]}
+    opposite = {**base, "steps": [dict(base["steps"][0], dx=8), base["steps"][1]]}
+    different_button = {**base, "steps": [base["steps"][0],
+        dict(base["steps"][1], buttons=["right"])]}
+
+    assert len({identity(base), identity(reordered), identity(longer),
+                identity(opposite), identity(different_button)}) == 5
+
+
+def test_lumine_and_cpu_equivalent_key_actions_share_effectiveness_evidence():
+    explorer = AdaptiveExplorer(ExplorerConfig(seed=3))
+    features = type("Features", (), {"difference": .08, "novelty": .7,
+        "scene_change": False, "perceptual_hash": "stable", "changed_fraction": .1})()
+
+    class Assessor:
+        extractor = type("Extractor", (), {"_hash_distance": staticmethod(lambda *_args: 1.0)})()
+        last_features = features
+        async def assess(self, _previous, _current):
+            self.last_features = features
+            return AssessmentSignal(observation_id="ep:2", measured_at_monotonic_s=10.2,
+                visual_change=.08, stagnated=False, new_evidence=True)
+
+    explorer.assessor = Assessor()
+    context = explorer._context_key(features)
+    lumine_action = {"action": "lumine_chunk", "steps":[
+        {"keys":["ArrowLeft"],"buttons":[],"dx":0,"dy":0,"wheel":0,
+         "duration_ms":33} for _ in range(6)]}
+    score = explorer.score_external_candidate(lumine_action, context)
+    candidate_id = score["candidate_id"]
+    explorer.register_external_selection(candidate_id, "lumine-trial", context)
+    assert explorer.confirm_physical_dispatch(candidate_id, "lumine-trial", 10.05)
+    outcome = ActionOutcome(
+        input_events=({"execution_id":"exec-lumine", "physical_dispatch_id":"dispatch-lumine",
+            "input_dispatch_monotonic_s":10.05},),
+        execution_events=({"execution_id":"exec-lumine", "controller_id":"lumine2",
+            "candidate_id":candidate_id, "candidate_trial_id":"lumine-trial",
+            "pre_action_observation_id":"ep:1", "observed_at_monotonic_s":10.1,
+            "state":"completed", "actual_input":True},))
+    observation = HarnessObservation(step_index=2, t=.4, episode_id="ep",
+        observation_id="ep:2", captured_at_monotonic_s=10.2, scene_id="scene",
+        action_outcome=outcome)
+
+    import asyncio
+    asyncio.run(explorer.decide(observation, select_action=False))
+    cpu_equivalent = {"action":"press_key", "key":"ArrowLeft", "duration_ms":200}
+    cpu_score = explorer.score_external_candidate(cpu_equivalent, context)
+
+    assert score["semantic_candidate_id"] == cpu_score["semantic_candidate_id"]
+    assert cpu_score["trial_count"] == 1
+
+
 def test_rejection_filter_covers_normal_and_stagnation_selection():
     explorer = AdaptiveExplorer(ExplorerConfig(seed=4))
     explorer.candidates = [{"action": "press_key", "key": "a"},

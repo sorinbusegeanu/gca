@@ -185,7 +185,8 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
                 bool(payload.get("source_observation_id")))
     if capability_id == "lumine_cpu_action_arbitration":
         return (kind == "lumine_cpu.arbitration" and
-                payload.get("selected") in {"cpu", "lumine2"} and
+                (payload.get("selected") is True if payload.get("candidate_source") else
+                 payload.get("selected") in {"cpu", "lumine2"}) and
                 bool(payload.get("reason")))
     if capability_id == "lumine_cpu_verified_recovery":
         trigger = payload.get("recovery_trigger")

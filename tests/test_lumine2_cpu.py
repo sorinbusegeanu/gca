@@ -5,6 +5,8 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -40,8 +42,134 @@ def test_agent_factory_selects_cpu_assisted_lumine_policy():
     assert recovery["agent"] == "lumine2-cpu"
     assert "prolonged inactivity" in recovery["profile_description"]
     from gca.gga_benchmark import latest_registered_version
-    assert latest_registered_version("lumine2") == "V10.2.87-lumine2-shared-candidate-pool"
-    assert latest_registered_version("lumine2-cpu") == "V10.2.87-lumine2-cpu-shared-candidate-pool"
+    assert latest_registered_version("lumine2") == "V10.2.89-lumine2-proposal-corrections"
+    assert latest_registered_version("lumine2-cpu") == "V10.2.89-lumine2-cpu-proposal-corrections"
+    spatial = _version_execution_profile("V10.2.88-lumine2-cpu-spatial-feedback")
+    assert spatial["capabilities"]["spatial_world_model"] is True
+    assert spatial["capabilities"]["robust_spatial_correlation"] is True
+    assert spatial["capabilities"]["autonomous_object_discovery"] is True
+
+
+def test_spatial_movement_effect_changes_shared_direction_candidate_preferences():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+
+    class FakeLumine:
+        metrics = {}; trace_writer = None
+
+    class FakeExplorer:
+        candidates = [
+            {"action": "press_key", "key": "ArrowLeft"},
+            {"action": "press_key", "key": "ArrowRight"},
+            {"action": "press_key", "key": "ArrowUp"},
+            {"action": "press_key", "key": "ArrowDown"},
+        ]
+        @staticmethod
+        def _action_id(index, action):
+            return f"candidate-{index}-{action['key']}"
+        def set_effect_preferences(self, preferences):
+            self.effect_preferences = preferences
+
+    policy = Lumine2CPUPolicy(lumine=FakeLumine(), explorer=FakeExplorer(), lifecycle=None)
+    entity = lambda x, y, observation: SimpleNamespace(
+        world_position=(x, y), source_observation_id=observation, confidence=.95)
+    previous = SimpleNamespace(episode_id="ep", scene_id="scene", timestamp_s=10.0,
+        player_track_id="player", player_identity_confidence=.95,
+        observation_id="ep:1", entities={"player": entity(20, 30, "ep:1")})
+    current = SimpleNamespace(episode_id="ep", scene_id="scene", timestamp_s=11.0,
+        player_track_id="player", player_identity_confidence=.95,
+        observation_id="ep:2", entities={"player": entity(50, 30, "ep:2")})
+    policy._spatial_last_snapshot = previous
+    policy._spatial_input_history = [{"input_dispatch_monotonic_s": 10.5,
+        "action": {"action": "press_key", "key": "ArrowRight"},
+        "candidate_id": "executed-right"}]
+
+    effect = policy._apply_spatial_effect(current)
+
+    assert effect["outcome"] == "displacement_confirmed"
+    assert effect["direction"] == "right"
+    assert policy.explorer.effect_preferences["candidate-1-ArrowRight"] > 0
+    assert "candidate-0-ArrowLeft" not in policy.explorer.effect_preferences
+
+
+def test_spatial_feedback_ignores_unconfirmed_player_or_ambiguous_direction():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+
+    class FakeLumine:
+        metrics = {}; trace_writer = None
+
+    class FakeExplorer:
+        candidates = []
+        def set_effect_preferences(self, preferences):
+            self.effect_preferences = preferences
+
+    policy = Lumine2CPUPolicy(lumine=FakeLumine(), explorer=FakeExplorer(), lifecycle=None)
+    entity = lambda x, observation: SimpleNamespace(
+        world_position=(x, 20), source_observation_id=observation, confidence=.95)
+    policy._spatial_last_snapshot = SimpleNamespace(episode_id="ep", scene_id="scene",
+        timestamp_s=10.0, player_track_id="player", player_identity_confidence=.95,
+        observation_id="ep:1", entities={"player": entity(20, "ep:1")})
+    current = SimpleNamespace(episode_id="ep", scene_id="scene", timestamp_s=11.0,
+        player_track_id="player", player_identity_confidence=.4,
+        observation_id="ep:2", entities={"player": entity(50, "ep:2")})
+    policy._spatial_input_history = [{"input_dispatch_monotonic_s": 10.5,
+        "action": {"action": "press_keys", "keys": ["ArrowRight", "ArrowUp"]}}]
+
+    assert policy._apply_spatial_effect(current) is None
+    assert policy._spatial_direction_effects == {}
+
+
+def test_async_lumine_proposal_uses_learned_spatial_direction_effect():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+
+    class FakeLumine:
+        metrics = {}; trace_writer = None
+
+    class FakeExplorer:
+        _last_features = None
+        def score_external_candidate(self, _candidate, _context):
+            return {"candidate_id": "lumine-action", "final_score": .4,
+                "causal_effect_preference": 0.0, "eligible": True}
+
+    policy = Lumine2CPUPolicy(lumine=FakeLumine(), explorer=FakeExplorer(), lifecycle=None)
+    policy._spatial_direction_effects["right"] = -.18
+    proposal = SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(actions=[{
+        "action": "lumine_chunk", "steps":[
+            {"keys": ["ArrowRight"], "buttons": [], "wheel": 0}
+            for _ in range(6)]}])))
+    observation = SimpleNamespace(observation_id="ep:2", episode_id="ep", scene_id="scene",
+        public_info={"width": 320, "height": 200}, visual_results={})
+
+    score = policy._lumine_score_candidate(proposal, observation)
+
+    assert score["spatial_action_effect"] == -.18
+    assert abs(score["final_score"] - .22) < 1e-9
+
+
+def test_async_lumine_proposal_uses_duration_specific_movement_feedback():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+
+    class FakeLumine:
+        metrics = {}; trace_writer = None
+
+    class FakeExplorer:
+        _last_features = None
+        def score_external_candidate(self, _candidate, _context):
+            return {"candidate_id": "lumine-action", "final_score": .4,
+                "causal_effect_preference": 0.0, "eligible": True}
+
+    policy = Lumine2CPUPolicy(lumine=FakeLumine(), explorer=FakeExplorer(), lifecycle=None)
+    policy._spatial_timing_effects["right:600ms"] = -.18
+    proposal = SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(actions=[{
+        "action": "lumine_chunk", "steps":[
+            {"keys": ["ArrowRight"], "buttons": [], "duration_ms": 100}
+            for _ in range(6)]}])))
+    observation = SimpleNamespace(observation_id="ep:2", episode_id="ep", scene_id="scene",
+        public_info={"width": 320, "height": 200}, visual_results={})
+
+    score = policy._lumine_score_candidate(proposal, observation)
+
+    assert score["spatial_action_timing_effect"] == -.18
+    assert abs(score["final_score"] - .22) < 1e-9
 
 
 def test_cpu_policy_emits_lifecycle_transition_string_without_crashing():
@@ -72,6 +200,38 @@ def test_cpu_policy_emits_lifecycle_transition_string_without_crashing():
     trace = policy.last_trace
     assert trace["lifecycle"]["state"] == "active"
     assert trace["execution_lifecycle_owner"] == "cpu-selection"
+
+
+def test_spatial_model_ignores_nonactive_lifecycle_screens():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+
+    class FakeLumine:
+        metrics = {}; trace_writer = None
+
+    class FakeExplorer:
+        _last_signal = None
+        assessor = SimpleNamespace(last_features=None)
+        async def decide(self, _observation, **_kwargs):
+            return SimpleNamespace()
+
+    class FakeLifecycle:
+        def observe(self, *_args, **_kwargs):
+            return SimpleNamespace(state="title", action={"action":"press_key", "key":"Enter"},
+                control_required=True, evidence=("start prompt visible",),
+                source_recognition=None, transition=None)
+
+    policy = Lumine2CPUPolicy(lumine=FakeLumine(), explorer=FakeExplorer(),
+        lifecycle=FakeLifecycle())
+    spatial_updates = []
+    policy._update_visual_mouse_targets = lambda _obs: (object(), [])
+    policy._update_spatial_state = lambda *args: spatial_updates.append(args)
+    observation = SimpleNamespace(observation_id="ep:1", episode_id="ep", scene_id="title",
+        t=.2, remaining_s=59.8, public_info={}, visual_frame=object(),
+        visual_results={}, action_outcome=None)
+
+    asyncio.run(policy._monitor(observation))
+
+    assert spatial_updates == []
 
 
 def test_lumine2_mode_starts_under_cpu_lifecycle_ownership():
@@ -330,13 +490,15 @@ def test_fresh_async_lumine_proposal_can_win_later_arbitration():
         def observe(self,*_args,**_kwargs): return SimpleNamespace(state="active",action=None,
             control_required=False,evidence=(),source_recognition=None,transition=None)
     obs=SimpleNamespace(observation_id="ep:2",episode_id="ep",scene_id="scene",t=1,
+        captured_at_monotonic_s=1.0,
         public_info={"game_id":"demo","width":320,"height":200,"controls":"Press A to move"},
         visual_frame=object())
     policy=Lumine2CPUPolicy(lumine=FakeLumine(),explorer=FakeExplorer(),lifecycle=FakeLifecycle())
     async def run():
         first = await policy.decide(obs)
         await asyncio.sleep(0)
-        later = SimpleNamespace(**{**vars(obs), "observation_id":"ep:3", "t":1.2})
+        later = SimpleNamespace(**{**vars(obs), "observation_id":"ep:3", "t":1.2,
+            "captured_at_monotonic_s":1.2})
         return first, await policy.decide(later)
     first, result = asyncio.run(run())
     assert first.controller_id == "lumine2-cpu-arbitration"
@@ -396,7 +558,7 @@ def test_losing_lumine_proposal_is_reconsidered_while_fresh_and_grounded():
     assert third.controller_id == "lumine2"
     assert third.candidate_id == "lum"
     assert [row["reason"] for row in policy.last_trace["arbitration_outcomes"]
-        if row.get("proposal_id") == "ep:1"] == ["highest_comparable_score"]
+        if row.get("proposal_id") == "ep:1"] == ["selected"]
 
 
 def test_cpu_effectiveness_ranks_against_lumine_without_an_absolute_gate():
@@ -497,7 +659,8 @@ def test_cpu_keeps_selecting_actions_while_lumine_inference_is_pending():
     policy._allowed_keys = {"A"}
     def observation(index):
         return SimpleNamespace(observation_id=f"ep:{index}", episode_id="ep", scene_id="scene",
-            t=index * .2, public_info={"controls":"Press A to move"}, visual_frame=object())
+            t=index * .2, captured_at_monotonic_s=index * .2,
+            public_info={"controls":"Press A to move"}, visual_frame=object())
 
     async def run():
         first = await policy.decide(observation(1))
@@ -505,13 +668,16 @@ def test_cpu_keeps_selecting_actions_while_lumine_inference_is_pending():
         second = await policy.decide(observation(2))
         lumine.release.set()
         await policy._lumine_task
+        lumine.started.clear()
         third = await policy.decide(observation(3))
+        await lumine.started.wait()
         return first, second, third
 
     first, second, third = asyncio.run(run())
     expected = [{"action":"press_key", "key":"A"}]
     assert first.decision.plan.actions == expected
     assert second.decision.plan.actions == expected
+    assert lumine.calls == 2
     assert third.controller_id == "lumine2"
 
 
@@ -580,7 +746,8 @@ def test_valid_empty_lumine_response_does_not_replace_productive_cpu_candidate()
     proposal = asyncio.run(run())
     assert proposal.controller_id == "lumine2-cpu-arbitration"
     assert proposal.decision.plan.actions == [{"action":"press_key", "key":"A"}]
-    assert [item["reason"] for item in policy.last_trace["arbitration_outcomes"]] == ["empty_action"]
+    assert [item["reason"] for item in policy.last_trace["arbitration_outcomes"]] == [
+        "empty_action", "selected"]
 
 
 def test_delayed_lumine_actions_are_revalidated_against_current_controls_and_targets():
@@ -600,6 +767,15 @@ def test_delayed_lumine_actions_are_revalidated_against_current_controls_and_tar
     assert not policy._lumine_proposal_grounded(proposal({"keys":[],"buttons":[],"wheel":0}), obs)
     assert not policy._lumine_proposal_grounded(proposal({"keys":["Escape"],"buttons":[],"wheel":0}), obs)
     click = {"keys":[], "buttons":["left"], "wheel":0, "x":40, "y":50}
+    assert policy._lumine_proposal_grounded(proposal(click), obs)
+    spatial_entity = SimpleNamespace(track_id="target-1", viewport_position=(180, 150),
+        estimated_speed_px_s=0.0)
+    obs.scene_id = "scene"
+    obs.captured_at_monotonic_s = 5.0
+    policy._spatial_result = SimpleNamespace(snapshot=SimpleNamespace(timestamp_s=5.0,
+        episode_id="ep", scene_id="scene", entities={"target-1":spatial_entity}))
+    assert not policy._lumine_proposal_grounded(proposal(click), obs)
+    spatial_entity.viewport_position = (42, 52)
     assert policy._lumine_proposal_grounded(proposal(click), obs)
     click["x"] = 200
     assert not policy._lumine_proposal_grounded(proposal(click), obs)
@@ -1180,9 +1356,234 @@ def test_cpu_mouse_recovery_rejects_static_or_noncombat_visual_targets():
     policy._update_visual_mouse_targets(obs)
     policy._rank_visual_mouse_candidate(obs)
     assert not explorer.candidates
-
-    obs.public_info["controls"]="Click a visible object to interact"
-    obs.visual_results["targets"]=[{"visible":True,"observation_id":"ep:1","x":44,"y":55}]
+    obs.public_info["controls"] = "Click a visible object to interact"
+    obs.visual_results["targets"] = [{"visible": True, "observation_id": "ep:1",
+        "x": 44, "y": 55}]
     policy._rank_visual_mouse_candidate(obs)
     assert not explorer.candidates
+
+
+def test_lumine_scoring_preserves_all_six_native_slices():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+
+    class Explorer:
+        _last_features = None
+        def _context_key(self, _features):
+            return "ctx|active"
+        def score_external_candidate(self, candidate, _context):
+            self.scored = candidate
+            return {"candidate_id": "id", "final_score": 1.0, "eligible": True}
+
+    steps = [
+        {"keys": ["ArrowLeft"], "buttons": [], "dx": -5, "dy": 1,
+         "x": 90, "y": 51, "wheel": 0, "duration_ms": 33},
+        {"keys": [], "buttons": ["left"], "dx": 0, "dy": 4,
+         "x": 90, "y": 55, "wheel": 0, "duration_ms": 66},
+        {"keys": ["Space"], "buttons": ["right"], "dx": 2, "dy": 0,
+         "x": 92, "y": 55, "wheel": -1, "duration_ms": 99},
+        {"keys": [], "buttons": [], "dx": 0, "dy": 0,
+         "x": 92, "y": 55, "wheel": 0, "duration_ms": 33},
+        {"keys": ["ArrowUp"], "buttons": [], "dx": 0, "dy": -2,
+         "x": 92, "y": 53, "wheel": 0, "duration_ms": 33},
+        {"keys": [], "buttons": ["middle"], "dx": 1, "dy": 0,
+         "x": 93, "y": 53, "wheel": 2, "duration_ms": 33},
+    ]
+    proposal = SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(actions=[{
+        "action": "lumine_chunk", "steps": steps, "mouse_endpoint": (93, 53),
+        "release_at_end": False}])) )
+    explorer = Explorer()
+    policy = Lumine2CPUPolicy(lumine=SimpleNamespace(metrics={}, trace_writer=None),
+        explorer=explorer, lifecycle=SimpleNamespace())
+
+    policy._lumine_score_candidate(proposal, SimpleNamespace(observation_id="ep:1",
+        visual_results={"targets": []}))
+
+    assert explorer.scored["steps"] == steps
+    assert explorer.scored["mouse_endpoint"] == (93, 53)
+    assert explorer.scored["release_at_end"] is False
+
+
+def test_absolute_mouse_destination_has_direction_from_confirmed_pointer():
+    from harnesses.base import HarnessObservation
+    from harnesses.cpu.adaptive_explorer import AdaptiveExplorer, ExplorerConfig
+
+    explorer = AdaptiveExplorer(ExplorerConfig())
+    explorer._last_observation = HarnessObservation(step_index=0, t=0.0,
+        held_state={"pointer": (50, 50)})
+    right = explorer._semantic_action_id({"action": "mouse_move", "x": 80, "y": 52})
+    left = explorer._semantic_action_id({"action": "mouse_move", "x": 20, "y": 52})
+
+    assert right != left
+
+
+def test_blocked_movement_penalizes_timing_without_blacklisting_direction():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+
+    class FakeLumine:
+        metrics = {}; trace_writer = None
+
+    class FakeExplorer:
+        candidates = [
+            {"action": "press_key", "key": "ArrowRight", "duration_ms": 100},
+            {"action": "press_key", "key": "ArrowRight", "duration_ms": 500},
+        ]
+        @staticmethod
+        def _action_id(index, action):
+            return f"candidate-{index}-{action['duration_ms']}"
+        def set_effect_preferences(self, preferences):
+            self.effect_preferences = preferences
+
+    policy = Lumine2CPUPolicy(lumine=FakeLumine(), explorer=FakeExplorer(), lifecycle=None)
+    entity = lambda x, observation: SimpleNamespace(
+        world_position=(x, 30), source_observation_id=observation, confidence=.95)
+    policy._spatial_last_snapshot = SimpleNamespace(episode_id="ep", scene_id="scene",
+        timestamp_s=10.0, player_track_id="player", player_identity_confidence=.95,
+        observation_id="ep:1", entities={"player": entity(20, "ep:1")})
+    policy._spatial_input_history = [{"input_dispatch_monotonic_s": 10.5,
+        "action": {"action": "press_key", "key": "ArrowRight", "duration_ms": 100},
+        "candidate_id": "short-right"}]
+    current = SimpleNamespace(episode_id="ep", scene_id="scene", timestamp_s=11.0,
+        player_track_id="player", player_identity_confidence=.95,
+        observation_id="ep:2", entities={"player": entity(20, "ep:2")})
+
+    result = policy._apply_spatial_effect(current)
+
+    assert result["outcome"] == "movement_blocked_or_unresponsive"
+    assert policy._spatial_direction_effects == {}
+    assert policy.explorer.effect_preferences["candidate-0-100"] < 0
+    assert "candidate-1-500" not in policy.explorer.effect_preferences
+
+
+def test_lumine_proposal_age_uses_source_screenshot_capture_not_response_time():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+
+    class Explorer:
+        _last_signal = SimpleNamespace(new_evidence=True, stagnated=False)
+        assessor = SimpleNamespace(last_features=None)
+        candidates = []
+        last_selection_scores = []
+        async def decide(self, _observation, **_kwargs):
+            return SimpleNamespace()
+        def select_from_assessment(self, _observation):
+            return None
+
+    class Lifecycle:
+        def observe(self, *_args, **_kwargs):
+            return SimpleNamespace(state="active", action=None, control_required=False,
+                evidence=(), source_recognition=None, transition=None)
+
+    proposal = SimpleNamespace(controller_id="lumine2", decision=SimpleNamespace(
+        plan=SimpleNamespace(actions=[{"action":"lumine_chunk", "steps":[]}])) )
+    policy = Lumine2CPUPolicy(lumine=SimpleNamespace(metrics={}, trace_writer=None),
+        explorer=Explorer(), lifecycle=Lifecycle())
+    policy._cached_lumine_proposals = [(proposal, {
+        "proposal_id":"p1", "observation_id":"ep:10", "episode_id":"ep",
+        "scene_id":"scene", "source_screenshot_capture_monotonic_s":10.0,
+        "completed_monotonic_s":time.monotonic()})]
+    observation = SimpleNamespace(observation_id="ep:20", episode_id="ep",
+        scene_id="scene", t=12.1, captured_at_monotonic_s=12.1,
+        public_info={"controls":"Press A to move"}, visual_frame=object())
+
+    asyncio.run(policy.decide(observation, submit_lumine=False))
+
+    assert any(row.get("proposal_id") == "p1" and row.get("reason") == "expired"
+        and row.get("proposal_age_s") == pytest.approx(2.1)
+        for row in policy.last_trace["arbitration_outcomes"])
+
+
+def test_empty_grounded_pool_refreshes_current_visual_exploration_candidates():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+
+    class Explorer:
+        candidates = []
+        last_selection_scores = []
+        refreshed = False
+        def update_visual_candidates(self, entities, **kwargs):
+            self.refreshed = True
+            assert kwargs["lifecycle_state"] == "active"
+            assert kwargs["timestamp_s"] == 4.0
+            assert entities[0]["source_observation_id"] == "ep:3"
+            self.candidates[:] = [{"action":"press_key", "key":"W"}]
+            self.last_selection_scores[:] = [{"candidate_id":"explore-w",
+                "eligible":True, "final_score":.2}]
+        def _action_id(self, _index, _action): return "explore-w"
+        def select_from_assessment(self, _observation):
+            return SimpleNamespace(controller_id="cpu", candidate_id="explore-w",
+                decision=SimpleNamespace(plan=SimpleNamespace(actions=self.candidates)))
+
+    explorer = Explorer()
+    policy = Lumine2CPUPolicy(lumine=SimpleNamespace(metrics={}, trace_writer=None),
+        explorer=explorer, lifecycle=None)
+    policy._allowed_keys = {"W"}
+    entity = SimpleNamespace(track_id="target-1", semantic_role="target",
+        viewport_position=(30, 40), velocity=(0, 0), confidence=.9,
+        source_timestamp_s=3.9, source_observation_id="ep:3")
+    snapshot = SimpleNamespace(timestamp_s=3.9, episode_id="ep", scene_id="scene",
+        observation_id="ep:3", entities={"target-1":entity}, player_track_id=None,
+        player_identity_confidence=0.0)
+    policy._spatial_result = SimpleNamespace(snapshot=snapshot, navigation={})
+    observation = SimpleNamespace(observation_id="ep:4", episode_id="ep", scene_id="scene",
+        captured_at_monotonic_s=4.0, public_info={"controls":"Press W to move"},
+        visual_frame=object())
+
+    selected = policy._refresh_exploration_candidates(observation)
+
+    assert explorer.refreshed
+    assert selected.candidate_id == "explore-w"
+    assert selected.decision.plan.actions == explorer.candidates
+
+
+@pytest.mark.parametrize(("cpu_grounded", "cpu_eligible", "cpu_penalty", "lumine_eligible",
+                          "lumine_penalty", "expected_source"), [
+    (True, True, 0.0, False, 0.9, "cpu"),
+    (True, False, 0.8, False, 0.1, "lumine2"),
+    (False, False, 0.8, False, 0.1, "lumine2"),
+])
+def test_cpu_and_lumine_candidates_share_eligibility_fallback(
+        cpu_grounded, cpu_eligible, cpu_penalty, lumine_eligible, lumine_penalty,
+        expected_source):
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    cpu_action = {"action":"press_key", "key":"A"}
+    lumine_action = {"action":"lumine_chunk", "steps":[
+        {"keys":["A"], "buttons":[], "wheel":0, "x":100, "y":100} for _ in range(6)]}
+    cpu_candidate = SimpleNamespace(candidate_id="cpu-id", candidate_eligible=cpu_eligible,
+        candidate_rejection_penalty=cpu_penalty, decision=SimpleNamespace(
+            plan=SimpleNamespace(actions=[cpu_action])))
+    proposal = SimpleNamespace(controller_id="lumine2", episode_id="ep", decision=SimpleNamespace(
+        plan=SimpleNamespace(actions=[lumine_action])))
+    policy = Lumine2CPUPolicy(lumine=SimpleNamespace(metrics={}, trace_writer=None),
+        explorer=SimpleNamespace(candidates=[cpu_action, {"action":"press_key", "key":"B"}],
+            last_selection_scores=[{"candidate_id":"cpu-id", "eligible":cpu_eligible,
+                "rejection_penalty":cpu_penalty, "final_score":1.0},
+                {"candidate_id":"cpu-other", "eligible":cpu_eligible,
+                    "rejection_penalty":cpu_penalty, "final_score":.5}],
+            _action_id=lambda index, _action: ("cpu-id", "cpu-other")[index]),
+        lifecycle=SimpleNamespace())
+    policy._decision_lifecycle = {"state":"active"}
+    async def monitor(_observation): return None
+    policy._monitor = monitor
+    policy._candidate_for_observation = lambda _observation: cpu_candidate
+    policy._candidate_grounded = lambda _action, _observation: cpu_grounded
+    policy._lumine_proposal_grounded = lambda _proposal, _observation: True
+    policy._lumine_score_candidate = lambda _proposal, _observation: {
+        "candidate_id":"lumine-id", "final_score":100.0, "eligible":lumine_eligible,
+        "rejection_penalty":lumine_penalty}
+    policy._cached_lumine_proposals = [(proposal, {"proposal_id":"l1",
+        "observation_id":"ep:1", "episode_id":"ep", "scene_id":"scene",
+        "source_screenshot_capture_monotonic_s":1.0})]
+    observation = SimpleNamespace(observation_id="ep:1", episode_id="ep", scene_id="scene",
+        captured_at_monotonic_s=1.0, public_info={}, visual_frame=object())
+
+    selected = asyncio.run(policy.decide(observation, submit_lumine=False))
+
+    assert ("lumine2" if selected.controller_id == "lumine2" else "cpu") == expected_source
+    outcomes = policy.last_trace["arbitration_outcomes"]
+    assert len([row for row in outcomes if row.get("candidate_source") == "cpu"]) == 2
+    assert {row["candidate_id"] for row in outcomes
+        if row.get("candidate_source") == "cpu"} == {"cpu-id", "cpu-other"}
+    cpu_rows = [row for row in outcomes if row.get("candidate_source") == "cpu"]
+    assert sum(bool(row["selected"]) for row in cpu_rows) == int(expected_source == "cpu")
+    lumine_rows = [row for row in outcomes if row.get("candidate_source") == "lumine2"]
+    assert len(lumine_rows) == 1
+    assert bool(lumine_rows[0]["selected"]) == (expected_source == "lumine2")
 

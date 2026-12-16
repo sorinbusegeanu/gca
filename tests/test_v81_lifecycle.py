@@ -638,6 +638,7 @@ def test_lifecycle_recognizes_terminal_and_overlay_text():
     assert VisualLifecycleManager.classify_text("Level complete! Continue") == "success"
     assert VisualLifecycleManager.classify_text("Paused - press Escape to resume") == "overlay"
     assert VisualLifecycleManager.classify_text("Press Space to start") == "title"
+    assert VisualLifecycleManager.classify_text("Press Any Key to Begin!") == "title"
     assert VisualLifecycleManager.classify_text("Loading, please wait") == "loading"
 
 

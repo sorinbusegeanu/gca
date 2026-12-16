@@ -105,6 +105,7 @@ class AdaptiveExplorer:
         self.last_selection_scores: list[dict[str, Any]] = []
         self.last_decision_stages_s: dict[str, float] = {}
         self._candidate_contexts: dict[str, str] = {}
+        self._candidate_semantic_ids: dict[str, str] = {}
         self.last_reward_updates: list[dict[str, Any]] = []
         self.duration_levels: dict[str, int] = {}
         self.context_duration_levels: dict[tuple[str, str], int] = {}
@@ -279,6 +280,7 @@ class AdaptiveExplorer:
         self.objective_evidence_state = "unknown"
         self.last_selection_scores.clear()
         self._candidate_contexts.clear()
+        self._candidate_semantic_ids.clear()
         self.duration_levels.clear()
         self.context_duration_levels.clear()
         self._pending = None
@@ -1148,6 +1150,8 @@ class AdaptiveExplorer:
                 not self.config.require_verified_execution or has_outcome):
                 continue
             action_id, context_key, before = pending
+            semantic_id = self._candidate_semantic_ids.get(action_id)
+            learning_ids = tuple(dict.fromkeys((action_id, semantic_id or action_id)))
             # A proposal is not evidence that the browser received input. Learn only
             # when an executor record for this exact candidate/controller confirms a
             # dispatched input in the interval (or a persistent held input).
@@ -1205,16 +1209,17 @@ class AdaptiveExplorer:
                     first_sample = trial_key not in self._counted_trial_ids
                     self._counted_trial_ids.add(trial_key)
                     for stat_context in self._context_chain(context_key):
-                        values = self.stats.setdefault((stat_context, action_id), [0.0, 0.0])
-                        values[0] += new_means[0] - old_means[0]
-                        if first_sample:
-                            values[1] += 1
-                        key = (stat_context, action_id)
-                        self.exploration_reward_sums[key] = self.exploration_reward_sums.get(key, 0.0) + new_means[1] - old_means[1]
-                        self.controllability_reward_sums[key] = self.controllability_reward_sums.get(key, 0.0) + new_means[2] - old_means[2]
-                        if first_sample:
-                            self.exploration_reward_counts[key] = self.exploration_reward_counts.get(key, 0) + 1
-                            self.controllability_reward_counts[key] = self.controllability_reward_counts.get(key, 0) + 1
+                        for learning_id in learning_ids:
+                            values = self.stats.setdefault((stat_context, learning_id), [0.0, 0.0])
+                            values[0] += new_means[0] - old_means[0]
+                            if first_sample:
+                                values[1] += 1
+                            key = (stat_context, learning_id)
+                            self.exploration_reward_sums[key] = self.exploration_reward_sums.get(key, 0.0) + new_means[1] - old_means[1]
+                            self.controllability_reward_sums[key] = self.controllability_reward_sums.get(key, 0.0) + new_means[2] - old_means[2]
+                            if first_sample:
+                                self.exploration_reward_counts[key] = self.exploration_reward_counts.get(key, 0) + 1
+                                self.controllability_reward_counts[key] = self.controllability_reward_counts.get(key, 0) + 1
                 self.last_reward_updates.append({
                     "candidate_id": action_id, "context_key": context_key,
                     "reward": reward, "stagnated": bool(signal.stagnated),
@@ -1312,7 +1317,11 @@ class AdaptiveExplorer:
         # The candidate may have disappeared after dispatch; provenance, not the
         # current candidate list, determines whether delayed evidence is eligible.
         context = context_key or contexts[-1]
-        previous_mean, previous_count = self._objective_stat(context, candidate_id)
+        semantic_id = self._candidate_semantic_ids.get(candidate_id, candidate_id)
+        learning_ids = tuple(dict.fromkeys((candidate_id, semantic_id)))
+        previous_mean, previous_count = self._objective_stat(context, semantic_id)
+        if not previous_count and semantic_id != candidate_id:
+            previous_mean, previous_count = self._objective_stat(context, candidate_id)
         weight = math.prod(max(0.0, min(1.0, value)) for value in dimensions)
         per_context_weight = weight / len(contexts)
         context_updates: dict[str, float] = {}
@@ -1320,11 +1329,12 @@ class AdaptiveExplorer:
             for stat_context in self._context_chain(source_context):
                 context_updates[stat_context] = context_updates.get(stat_context, 0.0) + per_context_weight
         for stat_context, context_weight in context_updates.items():
-            key = (stat_context, candidate_id)
-            values = self.objective_reward_stats.setdefault(key, [0.0, 0.0, 0.0])
-            values[0] += context_weight * max(-1.0, min(1.0, reward))
-            values[1] += context_weight
-            values[2] += context_weight / max(weight, 1e-12)
+            for learning_id in learning_ids:
+                key = (stat_context, learning_id)
+                values = self.objective_reward_stats.setdefault(key, [0.0, 0.0, 0.0])
+                values[0] += context_weight * max(-1.0, min(1.0, reward))
+                values[1] += context_weight
+                values[2] += context_weight / max(weight, 1e-12)
         self._objective_reward_event_ids.add(event_id)
         if len(self._objective_reward_event_ids) > 4096:
             self._objective_reward_event_ids = set(list(self._objective_reward_event_ids)[-2048:])
@@ -1976,12 +1986,19 @@ class AdaptiveExplorer:
                          force_explore: bool, least_penalized_fallback: bool = False) -> dict[str, Any]:
         action = self.candidates[index]
         action_id = self._action_id(index, action)
-        _, count = self._trial_stat(context, action_id)
-        objective_mean, objective_count = self._objective_stat(context, action_id)
-        explore_key = next(((ctx, action_id) for ctx in self._context_chain(context)
-                            if self.exploration_reward_counts.get((ctx, action_id), 0)), None)
-        control_key = next(((ctx, action_id) for ctx in self._context_chain(context)
-                            if self.controllability_reward_counts.get((ctx, action_id), 0)), None)
+        semantic_id = self._semantic_action_id(action)
+        self._candidate_semantic_ids[action_id] = semantic_id
+        _, count = self._trial_stat(context, semantic_id)
+        if not count and semantic_id != action_id:
+            _, count = self._trial_stat(context, action_id)
+        objective_mean, objective_count = self._objective_stat(context, semantic_id)
+        if not objective_count and semantic_id != action_id:
+            objective_mean, objective_count = self._objective_stat(context, action_id)
+        stat_id = semantic_id if count or objective_count else action_id
+        explore_key = next(((ctx, stat_id) for ctx in self._context_chain(context)
+                            if self.exploration_reward_counts.get((ctx, stat_id), 0)), None)
+        control_key = next(((ctx, stat_id) for ctx in self._context_chain(context)
+                            if self.controllability_reward_counts.get((ctx, stat_id), 0)), None)
         explore_n = self.exploration_reward_counts.get(explore_key, 0) if explore_key else 0
         control_n = self.controllability_reward_counts.get(control_key, 0) if control_key else 0
         explore_mean = (self.exploration_reward_sums.get(explore_key, 0.0) / explore_n
@@ -2004,7 +2021,8 @@ class AdaptiveExplorer:
                      -.20 if guidance and action_id in guidance.ineffective_actions else 0.0)
         tactical = min(.20, max(0.0, self._tactical_preference_weight)) if action_id == self._tactical_candidate_id else 0.0
         mechanics = min(.20, max(0.0, self._mechanics_preferences.get(action_id, 0.0)))
-        causal_effect = min(.25, max(-.25, self._effect_preferences.get(action_id, 0.0)))
+        causal_effect = min(.25, max(-.25, self._effect_preferences.get(semantic_id,
+            self._effect_preferences.get(action_id, 0.0))))
         behavior = .25 if (action_id == self._behavior_candidate_id or
             str(action.get("_candidate_key", "")).startswith("behavior:")) else 0.0
         plan_priority = (max(0.0, min(.2,
@@ -2025,6 +2043,7 @@ class AdaptiveExplorer:
         final = (objective_exploitation + exploration_bonus + exploration_component +
                  controllability_component + preference - rejection - switching_cost)
         return {"index": index, "candidate_id": action_id,
+            "semantic_candidate_id": semantic_id,
             "objective_state": "known" if objective_count else "unknown",
             "objective_trials": objective_count,
             "objective_exploitation": objective_exploitation,
@@ -2318,6 +2337,21 @@ class AdaptiveExplorer:
         if key.startswith("behavior:"):
             return key.removeprefix("behavior:").replace("_", " ")
         action = candidate.get("action")
+        if action == "lumine_chunk":
+            steps = [step for step in candidate.get("steps", ()) if isinstance(step, dict)]
+            keys = list(dict.fromkeys(str(key) for step in steps
+                for key in (step.get("keys", ()) or ())))
+            buttons = list(dict.fromkeys(str(button) for step in steps
+                for button in (step.get("buttons", ()) or ())))
+            wheel = sum(int(step.get("wheel", 0) or 0) for step in steps)
+            effects = [f"apply {key} control" for key in keys]
+            effects.extend(f"activate with {button} mouse button" for button in buttons)
+            if any(int(step.get("dx", 0) or 0) or int(step.get("dy", 0) or 0)
+                   for step in steps):
+                effects.append("move pointer along the ordered six-slice path")
+            if wheel:
+                effects.append(f"scroll {'up' if wheel > 0 else 'down'}")
+            return "; ".join(effects) if effects else "wait without changing inputs"
         return {"press_key": f"produce the documented effect of {candidate.get('key', 'the key')}",
                 "set_keys": "produce displacement or another documented control effect",
                 "click": "activate the selected screen region"}.get(str(action), "advance the active objective")
@@ -2429,13 +2463,101 @@ class AdaptiveExplorer:
 
     @staticmethod
     def _action_id(index: int, action: dict[str, Any]) -> str:
-        if action.get("_candidate_key"):
-            return f"action:semantic:{action['_candidate_key']}"
-        canonical = json.dumps({key: value for key, value in action.items()
-                                if key not in {"coordinate_space", "_candidate_key"}}, sort_keys=True, separators=(",", ":"),
-                                ensure_ascii=True)
+        # Candidate identity describes the executable program, not just its
+        # label. Keep native sequence order, per-slice duration, movement,
+        # pointer, button and wheel parameters so physically different trials
+        # cannot inherit one another's evidence by accident.
+        canonical = json.dumps(action, sort_keys=True, separators=(",", ":"),
+                               ensure_ascii=True, allow_nan=False)
         digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
         return f"action:{digest}"
+
+    def _semantic_action_id(self, action: dict[str, Any]) -> str:
+        """Identify the observable control intent shared by equivalent native actions."""
+        states: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+        mouse_directions: list[tuple[int, int]] = []
+        absolute_destinations: list[tuple[int, int]] = []
+        wheel = 0
+        kind = str(action.get("action") or "").casefold()
+        observation = self._last_observation
+        held = getattr(observation, "held_state", None) or {}
+        pointer = held.get("pointer") if isinstance(held, dict) else None
+        pointer_xy = (tuple(float(value) for value in pointer[:2])
+                      if isinstance(pointer, (list, tuple)) and len(pointer) >= 2 else None)
+        if kind == "lumine_chunk":
+            for step in action.get("steps", ()) or ():
+                if not isinstance(step, dict):
+                    continue
+                raw_keys = step.get("keys", ()) or ()
+                raw_buttons = step.get("buttons", ()) or ()
+                keys = [raw_keys] if isinstance(raw_keys, str) else list(raw_keys)
+                buttons = [raw_buttons] if isinstance(raw_buttons, str) else list(raw_buttons)
+                state = (tuple(sorted(normalize_key(str(key)) for key in keys)),
+                         tuple(sorted(str(button).casefold() for button in buttons)))
+                if not states or states[-1] != state:
+                    states.append(state)
+                dx, dy = int(step.get("dx", 0) or 0), int(step.get("dy", 0) or 0)
+                if dx or dy:
+                    mouse_directions.append(((dx > 0) - (dx < 0), (dy > 0) - (dy < 0)))
+                    if isinstance(step.get("x"), (int, float)) and isinstance(
+                            step.get("y"), (int, float)):
+                        pointer_xy = (float(step["x"]), float(step["y"]))
+                elif isinstance(step.get("x"), (int, float)) and isinstance(
+                        step.get("y"), (int, float)):
+                    destination = (float(step["x"]), float(step["y"]))
+                    if pointer_xy is not None and destination != pointer_xy:
+                        mx, my = destination[0] - pointer_xy[0], destination[1] - pointer_xy[1]
+                        mouse_directions.append(((mx > 0) - (mx < 0), (my > 0) - (my < 0)))
+                    elif pointer_xy is None:
+                        absolute_destinations.append((round(destination[0] / 64),
+                                                      round(destination[1] / 64)))
+                    pointer_xy = destination
+                wheel += int(step.get("wheel", 0) or 0)
+        else:
+            raw_keys = ([action.get("key")] if kind in {"press_key", "key_down"} else
+                        action.get("keys", ()) or ())
+            if isinstance(raw_keys, str):
+                raw_keys = [raw_keys]
+            raw_buttons = action.get("buttons", ()) or ()
+            if kind in {"click", "click_hold", "drag", "right_click"}:
+                raw_buttons = [action.get("button") or
+                    ("right" if kind == "right_click" else "left")]
+            elif isinstance(raw_buttons, str):
+                raw_buttons = [raw_buttons]
+            state = (tuple(sorted(normalize_key(str(key)) for key in raw_keys if key)),
+                     tuple(sorted(str(button).casefold() for button in raw_buttons if button)))
+            states.append(state)
+            dx, dy = int(action.get("dx", 0) or 0), int(action.get("dy", 0) or 0)
+            if dx or dy:
+                mouse_directions.append(((dx > 0) - (dx < 0), (dy > 0) - (dy < 0)))
+            elif kind in {"mouse_move", "move"}:
+                x, y = action.get("x"), action.get("y")
+                if isinstance(x, (int, float)) and isinstance(y, (int, float)):
+                    if action.get("coordinate_space") == "normalized":
+                        width, height = getattr(observation, "public_info", {}).get("width", 1280), \
+                            getattr(observation, "public_info", {}).get("height", 720)
+                        x, y = float(x) * float(width), float(y) * float(height)
+                    destination = (float(x), float(y))
+                    if pointer_xy is not None:
+                        mx, my = destination[0] - pointer_xy[0], destination[1] - pointer_xy[1]
+                        if mx or my:
+                            mouse_directions.append(((mx > 0) - (mx < 0),
+                                                     (my > 0) - (my < 0)))
+                    else:
+                        absolute_destinations.append((round(destination[0] / 64),
+                                                      round(destination[1] / 64)))
+            wheel = int(action.get("wheel", action.get("delta_y", action.get("dy_scroll", 0))) or 0)
+            if kind == "scroll":
+                wheel = int(action.get("delta_y", action.get("dy", 0)) or 0)
+        if not states:
+            states = [((), ())]
+        semantic = {"states": states,
+            "mouse_directions": mouse_directions,
+            "absolute_destinations": absolute_destinations,
+            "wheel_direction": (wheel > 0) - (wheel < 0)}
+        encoded = json.dumps(semantic, sort_keys=True, separators=(",", ":"),
+                             ensure_ascii=True)
+        return "effect:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
 
     def _context_chain(self, context: str) -> tuple[str, ...]:
         dimensions = dict(part.split("=", 1) for part in context.split("|")[1:]
