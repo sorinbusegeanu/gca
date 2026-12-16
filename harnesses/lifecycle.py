@@ -551,8 +551,10 @@ def _ocr_image(path: Any, executable: str) -> str:
     play_region = None
     menu_crop_text = ""
     try:
-        left, right = round(width * .275), round(width * .725)
-        top, bottom = round(height * .29), round(height * .74)
+        # Keep the full start-control box and the nearby control hint in the
+        # crop. Some browser games place PLAY just below the central title copy.
+        left, right = round(width * .20), round(width * .80)
+        top, bottom = round(height * .20), round(height * .82)
         menu_crop = source.crop((left, top, right, bottom)).resize(
             (max(1, (right - left) * 2), max(1, (bottom - top) * 2)),
             Image.Resampling.BICUBIC)
@@ -2129,7 +2131,8 @@ class VisualLifecycleManager:
                 raw = {"action": "press_key", "key": key, "duration": 0.05}
             elif _CLICK_START.search(instructions) and allow_mouse and visual and visual.get("region"):
                 raw = {"action": "click"}
-            elif (_PLAY_MENU.search(self._text) and _MENU_CONTEXT.search(self._text)
+            elif (_PLAY_MENU.search(self._text) and (_MENU_CONTEXT.search(self._text) or
+                    _CONTROL_INSTRUCTION_CONTEXT.search(self._text))
                     and allow_mouse and ocr_source and ocr_source.play_region):
                 region = ocr_source.play_region
                 raw = {"action": "click"}
@@ -2156,7 +2159,8 @@ class VisualLifecycleManager:
             raw = visual["associated_action"]
             actionable = True
         if (state == "title" and ocr_source and ocr_source.play_region and
-                _PLAY_MENU.search(self._text) and _MENU_CONTEXT.search(self._text)):
+                _PLAY_MENU.search(self._text) and (_MENU_CONTEXT.search(self._text) or
+                _CONTROL_INSTRUCTION_CONTEXT.search(self._text))):
             region = tuple(ocr_source.play_region)
         elif visual and visual.get("region"):
             region = tuple(visual["region"])

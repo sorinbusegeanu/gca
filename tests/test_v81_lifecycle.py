@@ -309,7 +309,7 @@ def test_numeric_hud_recognition_finds_small_score_glyph_with_blue_object_distra
 
 @pytest.mark.skipif(shutil.which("tesseract") is None, reason="optional OCR executable unavailable")
 def test_official_frame_order_recognizes_source_ocr_score_after_confirmed_input():
-    from harnesses.lifecycle import _OcrResult, _ocr_image
+    from harnesses.lifecycle import _OcrResult, _frame_perceptual_hash, _ocr_image
 
     screenshot_path = Path(__file__).parent / "fixtures/lifecycle/v10_2_off_line_active.png"
     ocr = _ocr_image(screenshot_path, shutil.which("tesseract"))
@@ -778,6 +778,31 @@ def test_play_control_with_visible_game_instructions_is_a_general_start_menu():
     assert decision.action == {"action":"click","x":800,"y":594}
 
 
+def test_v10_2_80_asteroid_title_screenshot_yields_cpu_grounded_play_click():
+    executable=shutil.which("tesseract")
+    if not executable:
+        pytest.skip("tesseract is required for the retained screenshot OCR regression")
+    from harnesses.lifecycle import _OcrResult, _frame_perceptual_hash, _ocr_image
+    screenshot=Path(__file__).parent / "fixtures/lifecycle/asteroid_capitalist_play_menu_v10_2_80.jpg"
+    now=time.monotonic()
+    result=_ocr_image(screenshot,executable)
+    image_hash=_frame_perceptual_hash(screenshot)
+    manager=VisualLifecycleManager(ocr_executable=None)
+    manager._text=str(result)
+    manager._text_source=_OcrResult(str(result),"ep:4",4,now,False,.2,"scene",
+        image_hash, "ep",str(screenshot),result.play_region,
+        result.numeric_indicator,result.full_frame_scan_complete)
+    observation=replace(_observation(4,.2),captured_at_monotonic_s=now,
+        screenshot_path=screenshot,capture_timestamp_uncertain=False)
+    decision=manager.observe(observation,features=_features(image_hash),
+        scene_id="scene",allow_mouse=True,
+        viewport=(1600,900))
+    assert decision.state == "title"
+    assert decision.action and decision.action["action"] == "click"
+    assert .35 <= decision.action["x"] / 1600 <= .65
+    assert .5 <= decision.action["y"] / 900 <= .75
+
+
 def test_ocr_play_control_region_is_extracted_from_tesseract_word_box(tmp_path, monkeypatch):
     import subprocess
     import harnesses.lifecycle as lifecycle
@@ -785,8 +810,8 @@ def test_ocr_play_control_region_is_extracted_from_tesseract_word_box(tmp_path, 
     image = tmp_path / "menu.png"
     Image.new("RGB", (1000, 600), "white").save(image)
     tsv = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
-    # The localized menu crop is enlarged 2x before OCR, so these are crop
-    # coordinates that map back to the original 400x300 viewport location.
+    # The expanded menu crop is enlarged 2x before OCR, so these are crop
+    # coordinates that map back to the original 1000x600 viewport location.
     tsv += "5\t1\t1\t1\t1\t1\t250\t252\t200\t80\t92\tPLAY\n"
     calls = 0
     def fake_run(args, **kwargs):
@@ -799,7 +824,7 @@ def test_ocr_play_control_region_is_extracted_from_tesseract_word_box(tmp_path, 
     monkeypatch.setattr(subprocess, "run", fake_run)
     result = lifecycle._ocr_image(image, "tesseract")
     assert str(result) == "PLAY SETTINGS CREDITS"
-    assert result.play_region == (.4, .5, .1, 40 / 600)
+    assert result.play_region == (.325, .41, .1, 40 / 600)
     assert calls == 5
 
 
@@ -910,8 +935,8 @@ def test_cavebots_captured_title_crop_recovers_play_control_missed_by_full_frame
     assert "SETTINGS" in str(result)
     assert "CREDITS" in str(result)
     assert result.play_region is not None
-    assert result.play_region[0] == pytest.approx(.4716, abs=.002)
-    assert result.play_region[1] == pytest.approx(.355, abs=.002)
+    assert result.play_region[0] == pytest.approx(.3966, abs=.002)
+    assert result.play_region[1] == pytest.approx(.265, abs=.002)
     assert result.play_region[3] == pytest.approx(.0311, abs=.002)
     assert len(calls) == 5
 

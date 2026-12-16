@@ -1424,15 +1424,22 @@ class GGAAgentAdapter:
     def _pending_cpu_fallback(self, obs: Any, tools: Any) -> Any | None:
         """Repeat the last single CPU action while a slow decision is finishing."""
         previous = self._previous_execution
-        if (self._active_program is not None or not isinstance(previous, dict) or
-                previous.get("mode") != "cpu"):
+        if self._active_program is not None:
             return None
+        previous = previous if isinstance(previous, dict) else {}
+        cpu_lifecycle_owner = (bool(getattr(self.harness, "cpu_lifecycle_enabled", False)) and
+            bool(getattr(self.harness, "cpu_owner_active", False)))
         actions = previous.get("canonical_actions") or ()
         if not actions and previous.get("canonical_action"):
             actions = (previous["canonical_action"],)
-        if len(actions) != 1:
+        if previous.get("mode") == "cpu" and len(actions) == 1:
+            action = dict(actions[0])
+        elif cpu_lifecycle_owner:
+            # During startup/uncertain lifecycle ownership, a slow monitor must
+            # not fall back to a Lumine action or leave prior gameplay inputs held.
+            action = {"action": "wait", "duration": .2, "release_inputs": True}
+        else:
             return None
-        action = dict(actions[0])
         if action.get("action") not in {"press_key", "set_keys", "press_keys", "click",
                                        "click_hold", "mouse_move", "wait"}:
             return None
@@ -1458,7 +1465,8 @@ class GGAAgentAdapter:
         self._previous_execution = {
             "tool": fallback.tool, "canonical_action": action,
             "canonical_actions": [action], "execution_id": uuid.uuid4().hex,
-            "controller_id": previous.get("controller_id") or "hybrid-cpu-explorer-async-vlm-v3",
+            "controller_id": (previous.get("controller_id") if previous.get("mode") == "cpu"
+                else "lumine2-cpu-lifecycle"),
             "candidate_id": previous.get("candidate_id"),
             "candidate_trial_id": previous.get("candidate_trial_id"),
             "candidate_context_key": previous.get("candidate_context_key"),
@@ -1490,8 +1498,9 @@ class GGAAgentAdapter:
                 {"lumine2", "lumine2-cpu"})
 
     def _is_lumine2_cpu_controller(self) -> bool:
-        return (getattr(getattr(self, "harness", None), "controller_id", None) ==
-                "lumine2-cpu" or bool(getattr(self.harness, "cpu_lifecycle_enabled", False)) or
+        harness = getattr(self, "harness", None)
+        return (getattr(harness, "controller_id", None) ==
+                "lumine2-cpu" or bool(getattr(harness, "cpu_lifecycle_enabled", False)) or
                 str(getattr(self, "config", {}).get("agent_kind", "")) ==
                 "lumine2-cpu")
 

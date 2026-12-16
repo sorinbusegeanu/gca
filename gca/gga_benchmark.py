@@ -1003,6 +1003,14 @@ _VERSION_EXECUTION_PROFILES["V10.2.81-lumine2-cpu-grounded-recovery"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.80-lumine2-cpu-history-recovery"],
     "profile_description": "CPU-assisted Lumine2 recovery validates action-associated waiting and attributed progress, selects the highest-ranked grounded candidate, validates tracked and untracked mouse targets, retains recovery through unresolved failure, and preserves per-slice mouse direction signatures",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.82-lumine2-lifecycle-ownership"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.80-lumine2-history-recovery"],
+    "profile_description": "Standalone Lumine2 is gated behind CPU lifecycle ownership until positive active-game confirmation; generic Play recognition accepts visible controls instructions and grounded OCR target regions",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.82-lumine2-cpu-lifecycle-ownership"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.81-lumine2-cpu-grounded-recovery"],
+    "profile_description": "CPU lifecycle ownership persists through startup, uncertain states, overlays and terminal recovery; lifecycle dispatch is physically verified before Lumine2 receives active gameplay",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],

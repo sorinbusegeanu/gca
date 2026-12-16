@@ -1,0 +1,183 @@
+{
+  "benchmark": "20261216_1428",
+  "issues": [
+    {
+      "issue_id": "V889-02",
+      "title": "Asteroid Capitalist lifecycle confirmation is unavailable in the standalone Lumine profile",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "asteroid_capitalist",
+      "evidence": "Run 20261216_1428 reports lifecycle disabled, 0 lifecycle samples across 12 decisions, and 0.75 uncertain-state time fraction. Functional diagnostic records one lifecycle-uncertainty finding for 1.8 seconds. Roadmap revision 2.76 attributes the V10.2.80 screenshot issue to lifecycle being disabled in standalone Lumine and says a visible Play control lacked Settings/Credits context; V10.2.82 adds lifecycle ownership and Play-control OCR, with validation pending. This run does not establish whether those later changes are present or effective.",
+      "source": "Artifact `config.json` and `official_agent_config.json` (V10.2.80, source revision above); trace event `4b84b27e8cf64f438bfaf59c0e0a9a2a`, observation `gga-1:asteroid_capitalist:4`; initial screenshot path above. Source functions: `agents/gga_adapter.py` profile option construction; `agents/lumine2_cpu.py:make_lumine2_cpu_policy` and `_build_lifecycle_decision`; `harnesses/lifecycle.py:_ocr_screenshot` menu crop and Play-region/context recognition. Roadmap `docs/roadmap.md` revisions 2.76 and 2.74 describe the subsequent proposed correction and pending validation.",
+      "root_cause": "Confirmed for the exact V10.2.80 run: lifecycle was disabled in the profile. Independently, the exact committed OCR crop omitted the visible Play control and nearby instructions, so Play localization could not use the generic control-instruction context. The visible Play control and instruction text are confirmed by the retained initial screenshot. No exact post-transition screenshot evidence establishes that the later active transition was visually correct.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Does the exact V10.2.80 source revision and standalone profile omit lifecycle ownership and Play-control OCR as described in roadmap revision 2.76, and do current screenshots confirm the expected active transition?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Run 20261216_1428 reports lifecycle disabled, 0 lifecycle samples across 12 decisions, and 0.75 uncertain-state time fraction. Functional diagnostic records one lifecycle-uncertainty finding for 1.8 seconds. Roadmap revision 2.76 attributes the V10.2.80 screenshot issue to lifecycle being disabled in standalone Lumine and says a visible Play control lacked Settings/Credits context; V10.2.82 adds lifecycle ownership and Play-control OCR, with validation pending. This run does not establish whether those later changes are present or effective.",
+      "classification_source": "docs/roadmap.md — revision history entries 2.76 and 2.74; lifecycle issue evidence references finding asteroid_capitalist:lifecycle_uncertainty, event 4b84b27e8cf64f438bfaf59c0e0a9a2a",
+      "classification_root_cause": "The configured standalone profile has lifecycle disabled. The supplied evidence does not establish whether the later V10.2.82 lifecycle and OCR correction is present in this run’s source tree or whether it resolves the observed uncertainty.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The artifact identifies benchmark version V10.2.80 and source revision `43eed42641f3d4018f8a724431f1f73ae6ff1d85`. Its `v81_features.visual_lifecycle` is false. At event `4b84b27e8cf64f438bfaf59c0e0a9a2a`, observation `gga-1:asteroid_capitalist:4` was classified `uncertain`; the associated decision was wait. Screenshot `episodes/20261216_1428_r01_01_asteroid_capitalist_asteroid_capitalist/screenshots/frame-000000004.jpg` shows a Play button and WASD/arrow/mouse instructions. In the exact committed source, `harnesses/lifecycle.py` OCR menu crop spans 27.5–72.5% of image height, ending above the visible control instructions and button region; although the classifier accepts instruction context, this crop does not include it. The standalone `make_lumine2_cpu_policy` factory did create an enabled `VisualLifecycleManager`, but the run’s configured feature flag disabled lifecycle, so ownership alone did not provide confirmation. The current checkout contains uncommitted changes that widen the crop and adjust lifecycle routing; those changes are not evidence that this run exercised the correction. The trace later records transition to `active` at observation `gga-1:asteroid_capitalist:52`, but no paired screenshot was supplied in the compact evidence to visually confirm that transition.",
+      "confidence": "High for the profile and crop mismatch; unresolved for whether later changes are effective in an executed run.",
+      "correction": "For standalone Lumine, route decisions through lifecycle ownership and enable visual lifecycle assessment. Extend the OCR crop to include the complete Play control and its nearby instructions, then require a fresh, source-valid post-input observation to confirm the active transition before handing gameplay to Lumine. Keep bounded retries and input release behavior. The current working tree appears to contain changes in this direction, but this investigation did not execute or validate them.",
+      "test": "Add or retain a regression using the exact V10.2.80 Asteroid title screenshot and standalone profile. Assert that OCR localizes the Play control from the instruction context, lifecycle owns the initial uncertain state, emits a grounded click at the localized region, and does not hand control to Lumine until a fresh post-dispatch observation confirms active gameplay. Include a negative case where the frame lacks sufficient context and remains uncertain.",
+      "acceptance": "Focused regression passes on the retained screenshot and standalone profile; trace shows lifecycle enabled, a grounded Play action tied to its source observation, and active ownership only after fresh post-dispatch confirmation. In a subsequent Asteroid validation run, lifecycle samples are present and the active transition has a retained, visually matching screenshot. Gameplay score improvement remains unvalidated until measured; do not infer causal impact from score alone.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F7"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "V10.2.80",
+        "blocks_progression": true,
+        "justification": "The V10.2.80 standalone profile disabled lifecycle and its committed OCR crop excluded the visible Play control/context, directly preventing startup confirmation in this episode. A current corrective patch may use the supplied version, but later correction effectiveness and active-transition visual validity remain unverified. V10 is an authoritative roadmap milestone."
+      },
+      "uncertainties": "The artifact records `source_tree_dirty: true`, so current working-tree changes cannot be attributed to the executed revision. The V10.2.82 experiment document describes the correction but says the 60-second validation is pending. No post-transition screenshot was inspected, so the trace’s later `active` transition is not visually confirmed.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "V889-04",
+      "title": "Action accounting reports more effective actions than selected decisions",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "asteroid_capitalist",
+      "evidence": "Check R-12 fails: 12 selected non-skip decisions, 12 completed actions, 1 dispatched action, 1 confirmed physical input, but 24 effective actions. The check identifies the inconsistency as effective actions exceeding selected action decisions. Trace integrity and persistence checks pass, with 534 trace events written and no drops. The supplied evidence does not identify the source function or explain how the effective-action count was computed.",
+      "source": "`gca/gga_official_benchmark.py::_read_official_run` (effective-action aggregation); `tools/abti/runtime_evidence.py::episode_runtime` (trace-side decision/completion/dispatch counts); `tools/abti/checks.py::run_checks` (R-12 comparison). Evidence: `results.json` effective_actions=24; trace lines 9–10 and 74–75, event IDs and observation IDs stated above. Indexed screenshot paths include `episodes/20261216_1428_r01_01_asteroid_capitalist_asteroid_capitalist/screenshots/frame-000000004.jpg` and `frame-000000040.jpg`.",
+      "root_cause": "Confirmed aggregation defect: `_read_official_run` adds completed execution IDs and accepted atomic steps without deduplicating the same high-level action across those sources. The indexed sample confirms both sources can describe one selected action. The indexed totals show the two 12-count terms produce 24. The one physical dispatch is a separate measure and is not the source of the doubling.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which trace events and aggregation path produced 24 effective actions from 12 selected decisions, 12 completed actions, and 1 physical dispatch?",
+      "functions": [
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Check R-12 fails: 12 selected non-skip decisions, 12 completed actions, 1 dispatched action, 1 confirmed physical input, but 24 effective actions. The check identifies the inconsistency as effective actions exceeding selected action decisions. Trace integrity and persistence checks pass, with 534 trace events written and no drops. The supplied evidence does not identify the source function or explain how the effective-action count was computed.",
+      "classification_source": "docs/abti-issues.md — V889-04, action cancellation accounting; ABTI check R-12 evidence in run 20261216_1428",
+      "classification_root_cause": "The reported effective-action total is inconsistent with selected decisions and physical dispatches. Supplied evidence does not determine whether the defect is in runtime counting or result aggregation.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The result row records 24 effective actions. The trace index reports 12 selected non-skip decisions, 12 completed action feedback events, one dispatched execution, and one physical input. Trace event `a76ed50002884da6be6e407f7fd5c` at line 74 selects a click for observation `gga-1:asteroid_capitalist:40`; event `c41cc3f2972c4fd2ad6ac7a98351880d` at line 75 dispatches that click under execution ID `cbdff203f2624a1ab69319cf5541eb9d` from the same observation. Event `daa6bb762ab449eca10f2c5581f91cfc` at line 9 selects a wait for observation `gga-1:asteroid_capitalist:4`, and event `870abd9275204cb4846060fc2738c255` at line 10 records its completion with `actual_input: false`. In `gca/gga_official_benchmark.py`, `_read_official_run` counts unique completed execution IDs from `action.execution` and `action.execution_feedback`, then adds accepted non-skip, non-sequence runner steps (lines 768–778). That sum is reported as `effective_actions`. ABTI's `episode_runtime` separately counts decisions, completed feedback, and dispatched executions; `checks.run_checks` compares the resulting selected-decision count against the result-row effective-action metric (in `tools/abti/runtime_evidence.py` and `tools/abti/checks.py`).",
+      "confidence": "high",
+      "correction": "Count each completed high-level action once. Reconcile accepted runner steps with completion events by a shared execution/decision identifier where available; otherwise use one authoritative source for the action class rather than summing overlapping counters. Keep physical dispatches, completions, and selected decisions as separate reported measures.",
+      "test": "Add a focused `_read_official_run` regression fixture containing one accepted atomic step and its matching completed execution feedback; assert effective_actions is 1, not 2. Include a completed wait with no physical dispatch and an unmatched accepted step to verify the chosen accounting rule and ensure physical input events do not inflate effective-action counts. Add an R-12 fixture asserting the resulting metric does not exceed the 12 selected action decisions for this artifact.",
+      "acceptance": "For the supplied episode, the official result reports no more than 12 effective high-level actions, matching the selected/completed action-command accounting after deduplication; the one physical dispatch remains reported as one. R-12 passes for this case. Regression tests cover matched and unmatched step/completion records and a completed wait without input dispatch.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "medium",
+        "functions": [
+          "F7",
+          "F8"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "V10.2.80",
+        "blocks_progression": false,
+        "justification": "The result aggregation double-counts overlapping accepted-step and completed-execution evidence. A corrective patch can use the current version per instruction; no authoritative roadmap milestone association is supported by the supplied issue evidence."
+      },
+      "uncertainties": "The compact evidence does not expose the runner-step identifiers, so exact one-to-one matching for all 12 accepted steps and completions cannot be verified from the allowed indexed trace excerpts. The aggregation expression itself and the indexed totals establish the double-counting path. No gameplay causality or decision-quality conclusion is supported or assessed.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "NEW-01",
+      "title": "Benchmark configuration does not match the standard protocol",
+      "category": "INVESTIGATION",
+      "severity": "low",
+      "affected_games": "asteroid_capitalist",
+      "evidence": "Check B-01 fails because the run uses Lumine2-EN instead of the declared gpt-6-luna reference model and a 30-second duration without a matching explicit duration override. The run is explicitly labeled custom_game_subset, so its zero aggregate score is not comparable to the standard version benchmark.",
+      "source": "Run metadata: `/home/zodrak/gca/data/experiments/V10.2.80/20261216_1428/abti/deterministic-evidence.json` (`benchmark.config`). Matching smoke metadata: `/home/zodrak/gca/data/experiments/V10.2.80-lumine2-history-recovery/v10-2-80-gca-smoke-20261216/config.json`. No source function is implicated by this configuration-only finding.",
+      "root_cause": "No gameplay defect is established. The run is a custom smoke test whose metadata does not record the explicit 30-second override present in the matching recovery artifact. The model and duration differ from the standard reference by design for this custom run.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Was this run intended as a custom smoke test or as evidence for the standard version benchmark?",
+      "functions": [],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Check B-01 fails because the run uses Lumine2-EN instead of the declared gpt-6-luna reference model and a 30-second duration without a matching explicit duration override. The run is explicitly labeled custom_game_subset, so its zero aggregate score is not comparable to the standard version benchmark.",
+      "classification_source": "docs/roadmap.md — standard GGA version benchmark protocol; ABTI check B-01 evidence in run 20261216_1428",
+      "classification_root_cause": "This is a custom 30-second Lumine run evaluated against standard profile configuration expectations; supplied evidence does not indicate a gameplay implementation defect.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The run was intended as a custom smoke test, not standard version-benchmark evidence. Its `config` in `abti/deterministic-evidence.json` explicitly sets `benchmark_scope: custom_game_subset`, one game, 30 seconds, `duration_override_s: null`, and model `Lumine2-EN`. The referenced recovery artifact is explicitly named `v10-2-80-gca-smoke-20261216` and its `config.json` records the same game, model, and duration with `duration_override_s: 30.0`. The older V1 reference is also a custom 30-second Lumine subset. Thus B-01 flags the current artifact’s missing duration override and mismatch with standard profile expectations; it does not show that this run was meant to satisfy the standard protocol.",
+      "confidence": "High",
+      "correction": "No code correction is supported. Preserve this run as custom smoke evidence and keep it out of standard version comparisons. For future custom runs, persist the explicit duration override and purpose in run metadata; use the declared reference model, four-game set, and standard duration when producing standard benchmark evidence.",
+      "test": "Regression test: construct a custom one-game 30-second Lumine run configuration and verify it persists `benchmark_scope=custom_game_subset`, `duration_override_s=30.0`, and a smoke-test purpose; verify B-01 does not treat it as standard benchmark evidence. Separately verify a standard profile still requires its declared model and 300/600-second duration. No test was run during this read-only investigation.",
+      "acceptance": "For a custom 30-second smoke configuration, persisted metadata contains the matching explicit override and custom scope, and standard benchmark aggregation excludes it. For standard evidence, configuration matches the declared reference model, game set, and duration. Validate by inspecting the persisted configuration and B-01 classification; do not infer gameplay improvement from scores.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "low",
+        "functions": [],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The investigation question is resolved: this was a custom smoke test. No gameplay implementation defect or authorized roadmap change is evidenced; the run is not comparable to the standard version benchmark."
+      },
+      "uncertainties": "Previously established: The compact index and referenced configs establish intended custom-smoke scope. They do not establish who authored the run or the original command invocation. No additional trace or screenshot inspection was needed to resolve this configuration-intent question.\n\nValidation gap: Completion validation: completed investigation lacks an exact trace event or observation reference",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "NEW-02",
+      "title": "Reusable-behavior outcomes lack assessment evidence",
+      "category": "INVESTIGATION",
+      "severity": "low",
+      "affected_games": "asteroid_capitalist",
+      "evidence": "The G3 diagnostics show 3 behavior transitions but 0 reusable-behavior candidates or CPU selections, and 0 of 3 transition windows were sampled for visual assessment. No component_decision_windows or attached_visual_evidence were supplied. Candidate availability, CPU selection, arbitration, physical dispatch and progress therefore cannot be reconciled or judged for these transitions.",
+      "source": "Artifact `/home/zodrak/gca/data/experiments/V10.2.80/20261216_1428/episodes/20261216_1428_r01_01_asteroid_capitalist_asteroid_capitalist/trace.jsonl`, especially lines 4–10, 69–83, and 88–94. Retained screenshots: `episodes/20261216_1428_r01_01_asteroid_capitalist_asteroid_capitalist/screenshots/frame-000000004.jpg`, `frame-000000040.jpg`, `frame-000000044.jpg`, and `frame-000000048.jpg`. Relevant source functions: `tools/abti/analysis.py::_component_trace_windows` (transition-window sampling) and the reusable-behavior evidence aggregation in the G3 analysis block (candidate, arbitration, dispatch, and outcome correlation).",
+      "root_cause": "The issue is an evidence-window coverage gap, not an observed reusable-behavior selection/arbitration failure: this trace has no reusable-behavior candidate or selection events to reconcile for these transitions. The transition at observation 52 is additionally obscured by a runtime failure. Exact screenshots exist for frames 4, 40, 44, and 48, but no retained screenshot is evidenced for observation 52; therefore a complete exact pre/post pair for the final transition cannot be confirmed.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "For the three transitions, what candidate, selection, arbitration, dispatch and outcome events correspond to the supplied missing assessment windows, and can their exact pre/post screenshots be retained?",
+      "functions": [
+        "F3",
+        "F4",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The G3 diagnostics show 3 behavior transitions but 0 reusable-behavior candidates or CPU selections, and 0 of 3 transition windows were sampled for visual assessment. No component_decision_windows or attached_visual_evidence were supplied. Candidate availability, CPU selection, arbitration, physical dispatch and progress therefore cannot be reconciled or judged for these transitions.",
+      "classification_source": "Run 20261216_1428 — functional_diagnostics G3 and findings asteroid_capitalist:visual_quality_not_assessed; supplied component_decision_windows and attached_visual_evidence are empty",
+      "classification_root_cause": "The supplied evidence package contains no sampled behavior windows or paired screenshots for visual assessment.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "For episode `20261216_1428_r01_01_asteroid_capitalist_asteroid_capitalist`, the three lifecycle transitions map to: (1) `unknown->uncertain`, event `4b84b27e8cf64f438bfaf59c0e0a9a2a`, observation `gga-1:asteroid_capitalist:4`; (2) `uncertain->title`, event `d2414c883e624b4ba876608a9dc8468f`, observation `gga-1:asteroid_capitalist:40`; (3) `title->active`, event `f9f8dcbaa1644dd69aeb5904e0a41613`, observation `gga-1:asteroid_capitalist:52`. The trace contains no reusable-behavior, CPU candidate, selection, or arbitration events. At observation 4, the lifecycle controller selected `wait` (decision `daa6bb762ab449eca10f2c5581f91cfc`; no-input execution `870abd9275204cb4846060fc2738c255`). At observation 40, it selected a click at (794,629) (decision `a76ed50002884da6be6e407f7fd7fd5c`), dispatched as `c41cc3f2972c4fd2ad6ac7a98351880d`, and execution `5ff65254d2e34e8ebaff41dbbe649c2f` confirms physical input. Observation 44 decision `0c3e016b907f4fcd974b6394829ce4ee` selected `wait`; its screenshot still shows the title screen. Frame 48 screenshot, referenced by trace event `8f770dc461104b148f918d40e3fbccb4`, shows active gameplay, though its execution feedback reports no input. At observation 52, the runtime failed before a final decision: event `b95503f25c5646dc97a487fb1db2bd70`, `FrozenInstanceError: cannot assign to field 'decision'`, fallback `return skip action`. Thus the logged active transition has no matching final decision, dispatch, or post-transition screenshot.",
+      "confidence": "High for trace-to-transition mapping and absence of candidate/selection events; medium for visual interpretation of the frame 48 lifecycle timing. No cause is attributed to score or to a reusable-behavior decision.",
+      "correction": "For visual assessment, create a bounded window per lifecycle transition, including transitions with no reusable candidate. Link each window to candidate-pool evidence when present, otherwise record explicit `no candidate observed`; correlate CPU selection, final arbitration, physical dispatch, and outcome independently. Retain exact pre-action and post-action screenshots where available and emit an explicit missing-frame reason where not. Keep the observation-52 runtime failure visible as a failed decision rather than inferring arbitration or dispatch.",
+      "test": "Add a synthetic trace regression covering: a lifecycle transition with no candidate events; a CPU candidate that is not finally selected; a selected candidate with confirmed dispatch; and a transition whose decision fails before arbitration. Assert that each transition yields an assessment window, absent stages are reported explicitly, exact screenshot pairs are linked only by observation/execution correlation, and failure is not labeled as arbitration rejection. Include a retained-artifact regression for this episode asserting that frame 52 is reported as missing rather than fabricated or replaced by a nearest frame.",
+      "acceptance": "For a fixture with three lifecycle transitions, report 3/3 transition windows and separately reconcile candidate availability, CPU selection, final arbitration, dispatch, and outcome for each; report zero candidates when none are evidenced. Every attached screenshot must match the exact correlated observation, and missing post frames must have a specific reason. Re-analysis of this artifact must identify the observation-52 runtime failure and must not claim a retained exact post-transition frame.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "low",
+        "functions": [
+          "F3",
+          "F4",
+          "F7"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The evidence resolves the transition-to-trace mapping and confirms missing reusable-behavior events, but does not establish a runtime behavior defect or an authoritative roadmap milestone. This remains an evidence investigation; no persistent register change is proposed."
+      },
+      "uncertainties": "The screenshot at frame 48 visibly shows gameplay, while the lifecycle transition is logged at observation 52. Without an exact retained screenshot for observation 52, the precise visual boundary and post-transition state at that observation remain unverified. The screenshots establish that the frame-40 click targeted the visible Play control and that frame 44 remained on the title screen; they do not establish whether that click caused the later active state.",
+      "investigation_status": "complete"
+    }
+  ]
+}

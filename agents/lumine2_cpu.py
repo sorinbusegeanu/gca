@@ -43,7 +43,10 @@ class Lumine2CPUPolicy:
     controller_id = "lumine2-cpu"
 
     def __init__(self, *, lumine: Lumine2Policy, explorer: AdaptiveExplorer,
-                 lifecycle: VisualLifecycleManager):
+                 lifecycle: VisualLifecycleManager, standalone: bool = False):
+        self.controller_id = "lumine2" if standalone else "lumine2-cpu"
+        self.cpu_lifecycle_enabled = True
+        self._standalone_mode = bool(standalone)
         self.lumine = lumine
         self.explorer = explorer
         self.lifecycle = lifecycle
@@ -53,7 +56,7 @@ class Lumine2CPUPolicy:
             "cpu_inactivity_recoveries": 0,
             "owner_transitions": [],
         }
-        self._owner = "cpu"
+        self._owner = "cpu-lifecycle"
         self._active_game = None
         self._lifecycle_keys: set[str] = set()
         self._allow_mouse = False
@@ -108,7 +111,7 @@ class Lumine2CPUPolicy:
         self._allowed_keys = set(getattr(controls, "allowed_keys", ()) or ())
         self._allow_mouse = bool(getattr(controls, "allow_clicks", True))
         self._active_game = getattr(context, "game", None)
-        self._owner = "cpu"
+        self._owner = "cpu-lifecycle"
         self._recovery_started_s = None
         self._recovery_cooldown_until_s = 0.0
         self._cached_observation_id = None
@@ -624,9 +627,10 @@ class Lumine2CPUPolicy:
             self._cached_proposal = None
             self._cached_observation_id = None
             if self._recovery_started_s is not None:
-                self._end_recovery(float(getattr(observation, "t", 0.0)), observation,
-                                   "lifecycle_transition")
-        if lifecycle.state != "active" and lifecycle.control_required:
+                self._recovery_started_s = None
+                self._recovery_cooldown_until_s = (float(getattr(observation, "t", 0.0)) +
+                    VisualLifecycleManager.OWNERSHIP_LIMIT_S)
+        if lifecycle.state != "active":
             self._unproductive_since_s = None
             self._ineffective_action_signature = None
             self._ineffective_action_count = 0
@@ -635,6 +639,9 @@ class Lumine2CPUPolicy:
             actions = [dict(lifecycle.action)] if lifecycle.action else []
             if changed:
                 self.metrics["cpu_lifecycle_takeovers"] += 1
+            if not actions:
+                actions = [{"action": "wait", "duration": 0.2,
+                            "release_inputs": bool(changed)}]
             proposal = self._proposal("lumine2-cpu-lifecycle", actions,
                 "; ".join(lifecycle.evidence) or f"lifecycle state: {lifecycle.state}",
                 release_inputs=changed or lifecycle.action is not None)
@@ -828,13 +835,13 @@ class Lumine2CPUPolicy:
         return self._proposal("lumine2-cpu-arbitration", actions, reason, source=candidate)
 
 
-def make_lumine2_cpu_policy(config: dict) -> Lumine2CPUPolicy:
+def make_lumine2_cpu_policy(config: dict, *, standalone: bool = False) -> Lumine2CPUPolicy:
     # The shared factory keeps endpoint/model/session settings identical across modes.
     lumine = make_lumine2_policy(config)
     seed = int(config.get("seed", 67))
     return Lumine2CPUPolicy(lumine=lumine,
         explorer=AdaptiveExplorer(ExplorerConfig(seed=seed)),
-        lifecycle=VisualLifecycleManager(enabled=True))
+        lifecycle=VisualLifecycleManager(enabled=True), standalone=standalone)
 
 
 __all__ = ["Lumine2CPUPolicy", "make_lumine2_cpu_policy"]

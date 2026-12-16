@@ -614,6 +614,29 @@ def test_candidate_selection_skips_higher_ranked_ungrounded_candidate():
     assert grounded.candidate_id == "next"
 
 
+def test_candidate_selection_handles_frozen_explorer_proposals():
+    from dataclasses import make_dataclass
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    top={"action":"press_key","key":"Q"}
+    next_candidate={"action":"press_key","key":"W"}
+    explorer=SimpleNamespace(candidates=[top,next_candidate],
+        last_selection_scores=[{"candidate_id":"top","eligible":True,"final_score":2},
+            {"candidate_id":"next","eligible":True,"final_score":1}],
+        _action_id=lambda index,_candidate: ("top","next")[index])
+    policy=Lumine2CPUPolicy(lumine=SimpleNamespace(metrics={},trace_writer=None),
+        explorer=explorer,lifecycle=SimpleNamespace())
+    policy._allowed_keys={"W"}
+    obs=SimpleNamespace(observation_id="ep:1",episode_id="ep",public_info={
+        "controls":"Press W to move"},visual_frame=object())
+    FrozenProposal=make_dataclass("FrozenProposal",[("decision",object),("candidate_id",object),
+        ("candidate_trial_id",object),("candidate_context_key",object)],frozen=True)
+    selected=FrozenProposal(SimpleNamespace(plan=SimpleNamespace(actions=[top])),"top","trial-top","ctx")
+    grounded=policy._highest_ranked_grounded_candidate(obs,selected)
+    assert grounded.decision.plan.actions == [next_candidate]
+    assert grounded.candidate_id == "next"
+    assert grounded.candidate_trial_id is None
+
+
 def test_cached_cpu_candidate_is_invalidated_when_lifecycle_changes():
     from agents.lumine2_cpu import Lumine2CPUPolicy
     class Fake:

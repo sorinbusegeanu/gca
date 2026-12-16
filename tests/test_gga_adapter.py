@@ -143,6 +143,27 @@ def test_accepted_wait_retains_its_source_observation_without_physical_input():
     assert outcome.execution_events[0]["actual_input"] is False
 
 
+def test_standalone_lumine_pending_fallback_preserves_cpu_lifecycle_ownership():
+    from agents.gga_adapter import GGAAgentAdapter
+    runtime=discover_official_gga_runtime(project_root=ROOT).activate()
+    adapter=GGAAgentAdapter.__new__(GGAAgentAdapter)
+    adapter.runtime=runtime
+    adapter.harness=SimpleNamespace(controller_id="lumine2",cpu_lifecycle_enabled=True,
+        cpu_owner_active=True)
+    adapter.config={"agent_kind":"lumine2"}
+    adapter._previous_execution=None
+    adapter._active_program=None
+    adapter.episode_id="gga-1:asteroid_capitalist"
+    obs=SimpleNamespace(info={"width":1600,"height":900},frame=8)
+    tools=runtime.protocol.tools(1600,900)
+    assert adapter._is_lumine2_controller()
+    assert adapter._is_lumine2_cpu_controller()
+    fallback=adapter._pending_cpu_fallback(obs,tools)
+    assert fallback is not None and fallback.tool == "wait"
+    assert fallback.params["release_inputs"] is True
+    assert adapter._previous_execution["controller_id"] == "lumine2-cpu-lifecycle"
+
+
 def test_lumine_history_pairs_prior_screenshot_with_confirmed_action():
     runtime = discover_official_gga_runtime(project_root=ROOT).activate()
     adapter = GGAAgentAdapter(runtime=runtime,
