@@ -33,6 +33,10 @@ LOGGER = logging.getLogger(__name__)
 _START = re.compile(r"\b(title|press .{1,18} to start|click .{1,18} to start|start game|new game)\b", re.I)
 _PLAY_MENU = re.compile(r"\bplay\b", re.I)
 _MENU_CONTEXT = re.compile(r"\b(settings|credits|options)\b", re.I)
+_CONTROL_INSTRUCTION_CONTEXT = re.compile(
+    r"\b(?:use\s+.{0,35}(?:wasd|arrow\s+keys|keyboard)|"
+    r"(?:wasd|arrow\s+keys).{0,45}(?:move|steer|aim)|"
+    r"(?:aim|shoot|fire).{0,35}mouse)\b", re.I)
 _FAIL = re.compile(r"\b(game over|you died|dead|try again|failed|failure|restart)\b", re.I)
 _SUCCESS = re.compile(r"\b(level complete|level completed|you win|victory|mission complete|success)\b", re.I)
 _OVERLAY = re.compile(r"\b(pause|paused|resume|continue|settings|confirm|cancel|dialog)\b", re.I)
@@ -581,7 +585,7 @@ def _ocr_image(path: Any, executable: str) -> str:
                         (top + y / 2) / height,
                         (w / 2) / width, (h / 2) / height))
             has_menu_context = bool(_MENU_CONTEXT.search(menu_crop_text) or
-                                    _MENU_CONTEXT.search(text))
+                _MENU_CONTEXT.search(text) or _CONTROL_INSTRUCTION_CONTEXT.search(text))
             if candidates and has_menu_context:
                 _, x, y, w, h = max(candidates)
                 play_region = (x, y, w, h)
@@ -1096,7 +1100,9 @@ class VisualLifecycleManager:
     def classify_text(text: str) -> str | None:
         if _SUCCESS.search(text): return "success"
         if _FAIL.search(text): return "failure"
-        if _START.search(text) or (_PLAY_MENU.search(text) and _MENU_CONTEXT.search(text)): return "title"
+        if (_START.search(text) or
+                (_PLAY_MENU.search(text) and (_MENU_CONTEXT.search(text) or
+                 _CONTROL_INSTRUCTION_CONTEXT.search(text)))): return "title"
         if _OVERLAY.search(text): return "overlay"
         if re.search(r"\bcredits\b", text, re.I): return "title"
         if _LOADING.search(text): return "loading"

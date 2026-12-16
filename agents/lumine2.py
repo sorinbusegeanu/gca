@@ -597,7 +597,9 @@ class Lumine2Policy:
             total_latency = time.perf_counter() - started
             attempt.update({**request_metrics, "latency_s": total_latency,
                             "reasoning_emitted": bool(thought)})
-            self.last_trace = {"lumine_thought": thought, "lumine_mode": self.client.mode,
+            self.last_trace = {"lumine_thought": thought,
+                "lumine_observation_id": getattr(observation, "observation_id", None),
+                "lumine_mode": self.client.mode,
                 "lumine_raw_output": raw[:4000], "lumine_action": chunk,
                 "lumine_http_latency_s": http_latency, "lumine_total_latency_s": total_latency,
                 "lumine_valid_empty_action": attempt["valid_empty_action"],

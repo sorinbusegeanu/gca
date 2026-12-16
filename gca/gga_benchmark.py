@@ -999,6 +999,10 @@ _VERSION_EXECUTION_PROFILES["V10.2.80-lumine2-cpu-history-recovery"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.79-lumine2-cpu-history-sync"],
     "profile_description": "CPU-assisted Lumine2 delays latest-action feedback for one successful indexed turn, then reconciles it as an older screenshot/action pair to avoid expired decode checkpoints",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.81-lumine2-cpu-grounded-recovery"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.80-lumine2-cpu-history-recovery"],
+    "profile_description": "CPU-assisted Lumine2 recovery validates action-associated waiting and attributed progress, selects the highest-ranked grounded candidate, validates tracked and untracked mouse targets, retains recovery through unresolved failure, and preserves per-slice mouse direction signatures",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],

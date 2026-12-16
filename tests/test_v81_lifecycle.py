@@ -762,6 +762,22 @@ def test_play_menu_click_uses_detected_control_region_not_fixed_coordinates():
     assert decision.action == {"action": "click", "x": 720, "y": 576}
 
 
+def test_play_control_with_visible_game_instructions_is_a_general_start_menu():
+    from harnesses.lifecycle import _OcrResult
+    now=time.monotonic()
+    text=("ASTEROID CAPITALIST PLAY USE WASD OR ARROW KEYS TO MOVE "
+          "AIM AND SHOOT WITH THE MOUSE")
+    manager=VisualLifecycleManager(ocr_executable=None)
+    manager._text=text
+    manager._text_source=_OcrResult(text,"ep:0",4,now,False,.2,"scene","abcd","ep",
+        "retained-v10.2.80-frame-4.jpg",(.42,.62,.16,.08))
+    observation=replace(_observation(0,.2),captured_at_monotonic_s=now)
+    decision=manager.observe(observation,features=_features("abcd"),scene_id="scene",
+        allow_mouse=True,viewport=(1600,900))
+    assert decision.state == "title"
+    assert decision.action == {"action":"click","x":800,"y":594}
+
+
 def test_ocr_play_control_region_is_extracted_from_tesseract_word_box(tmp_path, monkeypatch):
     import subprocess
     import harnesses.lifecycle as lifecycle

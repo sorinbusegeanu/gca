@@ -476,6 +476,19 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
             "held_buttons": list((held_state or {}).get("buttons", ())),
         }
         execution_events.append(execution_event)
+    if accepted and not execution_events:
+        # Keep the observation/action association for accepted non-input
+        # decisions (for example, an intentional wait). This lets policies
+        # validate the exact decision whose physical input state is empty.
+        execution_events.append({
+            "execution_id": execution_id,
+            "controller_id": execution.get("controller_id"),
+            "pre_action_observation_id": execution.get("observation_id"),
+            "candidate_id": execution.get("candidate_id"),
+            "state": "completed", "actual_input": bool(dispatch),
+            "held_keys": list((held_state or {}).get("keys", ())),
+            "held_buttons": list((held_state or {}).get("buttons", ())),
+        })
     for event in dispatch:
         event["held_keys"] = list((held_state or {}).get("keys", ()))
         event["held_buttons"] = list((held_state or {}).get("buttons", ()))
@@ -812,8 +825,8 @@ def _default_harness_factory(config: Mapping[str, Any]) -> Any:
     kind = str(config.get("agent_kind", "hybrid"))
     seed = int(config.get("seed", 67))
     if kind == "lumine2":
-        from agents.lumine2 import make_lumine2_policy
-        return make_lumine2_policy(dict(config))
+        from agents.lumine2_cpu import make_lumine2_cpu_policy
+        return make_lumine2_cpu_policy(dict(config), standalone=True)
     if kind == "lumine2-cpu":
         from agents.lumine2_cpu import make_lumine2_cpu_policy
         return make_lumine2_cpu_policy(dict(config))
@@ -1478,7 +1491,8 @@ class GGAAgentAdapter:
 
     def _is_lumine2_cpu_controller(self) -> bool:
         return (getattr(getattr(self, "harness", None), "controller_id", None) ==
-                "lumine2-cpu" or str(getattr(self, "config", {}).get("agent_kind", "")) ==
+                "lumine2-cpu" or bool(getattr(self.harness, "cpu_lifecycle_enabled", False)) or
+                str(getattr(self, "config", {}).get("agent_kind", "")) ==
                 "lumine2-cpu")
 
     def _pending_lumine_fallback(self, obs: Any, tools: Any) -> Any | None:

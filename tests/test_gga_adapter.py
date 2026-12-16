@@ -131,6 +131,18 @@ def test_confirmed_official_key_input_is_a_causal_dispatch_and_execution_record(
     assert outcome.input_events[0]["component_influence"]["cpu_candidate_id"] == "right"
 
 
+def test_accepted_wait_retains_its_source_observation_without_physical_input():
+    from agents.gga_adapter import _action_outcome
+    outcome = _action_outcome(
+        {"tool":"wait","ok":True,"frame":25},
+        {"tool":"wait","canonical_action":{"action":"wait","duration":0.2},
+         "execution_id":"exec-wait","controller_id":"lumine2","observation_id":"ep:21"},
+        50.4)
+    assert outcome.input_events == ()
+    assert outcome.execution_events[0]["pre_action_observation_id"] == "ep:21"
+    assert outcome.execution_events[0]["actual_input"] is False
+
+
 def test_lumine_history_pairs_prior_screenshot_with_confirmed_action():
     runtime = discover_official_gga_runtime(project_root=ROOT).activate()
     adapter = GGAAgentAdapter(runtime=runtime,
