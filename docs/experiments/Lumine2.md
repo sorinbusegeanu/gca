@@ -101,3 +101,9 @@ entered gameplay at 25.8 seconds. The standard four-game 300-second seed-67 run
 scored 0.143648 aggregate (Asteroid 100, Blarglike 1, Cavebots 299, Off Line 46);
 the live server used 20 thinking steps, so this is not a matched comparison with
 earlier prompt runs. See [V10.2.71-lumine2](V10.2.71-lumine2.md).
+The V10.2.72 CPU-assisted 300-second rerun completed at 0.078360 aggregate
+(Asteroid 490, Blarglike 1, Cavebots 94, Off Line 56). CPU assistance improved
+Asteroid and Off Line, matched Blarglike, and reduced Cavebots; the aggregate was
+below standalone V10.2.71. The run also fixed a lifecycle-transition trace crash
+that ended the initial CPU attempt before Off Line completed. See
+[V10.2.72-lumine2-cpu](V10.2.72-lumine2-cpu.md).

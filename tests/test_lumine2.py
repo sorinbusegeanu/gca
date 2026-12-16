@@ -738,6 +738,12 @@ def test_lumine_dynamic_prompt_click_mapping_fix_has_registered_profile():
     assert not any(profile["capabilities"].values())
 
 
+def test_lumine_force15_matched_benchmark_profile_is_registered():
+    profile = _version_execution_profile("V10.2.73-lumine2-force15")
+    assert profile["agent"] == "lumine2"
+    assert "15 forced thinking steps" in profile["profile_description"]
+
+
 def test_lumine_cpu_assisted_profile_is_registered_and_isolated():
     profile = _version_execution_profile("V10.2.70-lumine2-cpu")
     assert profile["agent"] == "lumine2-cpu"

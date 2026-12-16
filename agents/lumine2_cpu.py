@@ -206,7 +206,7 @@ class Lumine2CPUPolicy:
             }, observation)
         if getattr(lifecycle, "transition", None):
             self._emit("lifecycle.transition", {
-                **dict(lifecycle.transition), "state": lifecycle.state,
+                "transition": str(lifecycle.transition), "state": lifecycle.state,
                 "observation_id": observation_id,
             }, observation)
         proposal = None

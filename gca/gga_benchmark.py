@@ -947,9 +947,21 @@ _VERSION_EXECUTION_PROFILES["V10.2.70-lumine2-cpu"] = {
     "agent": "lumine2-cpu", "duration_s_per_game": 60.0,
     "profile_description": "Lumine2 gameplay with exclusive generic CPU lifecycle, visual monitoring, and recovery assistance",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.72-lumine2-cpu"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.70-lumine2-cpu"],
+    "profile_description": "CPU-assisted Lumine safely records lifecycle transition strings during visual monitoring",
+}
 _VERSION_EXECUTION_PROFILES["V10.2.71-lumine2"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.68-lumine2"],
     "profile_description": "Lumine dynamic prompts map resized-image mouse deltas, visible click controls, and title-screen initialization",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.73-lumine2-force15"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.71-lumine2"],
+    "profile_description": "Standalone Lumine2 with the matched server configuration at 15 forced thinking steps",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.74-lumine2-cpu-force15"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.72-lumine2-cpu"],
+    "profile_description": "CPU-assisted Lumine2 with the matched server configuration at 15 forced thinking steps",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],

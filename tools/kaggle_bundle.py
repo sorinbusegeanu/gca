@@ -106,6 +106,13 @@ def _git_dirty(root: Path) -> bool | None:
         return None
 
 
+def _bundle_payload_paths(output: Path) -> list[Path]:
+    """List payload files, excluding metadata Kaggle strips from dataset inputs."""
+    ignored_names = {"gca-kaggle-bundle.json", "dataset-metadata.json"}
+    return sorted(path for path in Path(output).rglob("*")
+                  if path.is_file() and path.name not in ignored_names)
+
+
 def kaggle_runtime_requirements(pyproject: Path) -> list[str]:
     """Resolve direct GCA requirements, excluding runner-provided Playwright."""
     project = tomllib.loads(Path(pyproject).read_text(encoding="utf-8"))["project"]
@@ -381,15 +388,36 @@ def _validate_wheel_filename(filename: str) -> None:
         raise ValueError(f"Invalid wheel filename: {filename}")
 
 
+def _snapshot_wheel_member(distribution: str, version: str, member: PurePosixPath) -> PurePosixPath:
+    """Map installed console scripts into a wheel's .data/scripts area safely."""
+    member = PurePosixPath(member)
+    if member.is_absolute():
+        raise ValueError(f"Absolute path in installed wheel snapshot: {member}")
+    if ".." not in member.parts:
+        return member
+    if (len(member.parts) == 5 and member.parts[:4] == ("..", "..", "..", "bin")
+            and member.parts[4] not in {"", ".", ".."}):
+        safe_distribution = re.sub(r"[-_.]+", "_", distribution)
+        safe_version = version.replace("-", "_")
+        return PurePosixPath(
+            f"{safe_distribution}-{safe_version}.data/scripts/{member.parts[4]}"
+        )
+    raise ValueError(f"Unsupported traversal in installed wheel snapshot: {member}")
+
+
 def _snapshot_installed_wheel(python: Path, package: str, wheelhouse: Path) -> Path:
     """Repackage an installed, tested binary distribution when its wheel was delisted upstream."""
     script = r'''
 import importlib.metadata as metadata
+import base64
+import csv
+import hashlib
+import io
 import re
 import sys
 import zipfile
-from pathlib import Path
-from tools.kaggle_bundle import _snapshot_wheel_filename
+from pathlib import Path, PurePosixPath
+from tools.kaggle_bundle import _snapshot_wheel_filename, _snapshot_wheel_member
 
 name, output = sys.argv[1], Path(sys.argv[2])
 dist = metadata.distribution(name)
@@ -401,15 +429,33 @@ filename = _snapshot_wheel_filename(dist.metadata["Name"], dist.version, tags)
 destination = output / filename
 files = sorted((item for item in (dist.files or ()) if not any(
     part == "__pycache__" or part.endswith(".pyc") for part in item.parts)), key=str)
+payload = {}
+record_path = None
+for item in files:
+    source = Path(dist.locate_file(item))
+    if not source.is_file():
+        continue
+    member = _snapshot_wheel_member(dist.metadata["Name"], dist.version,
+                                    PurePosixPath(item.as_posix()))
+    if member.name == "RECORD" and member.parent.name.endswith(".dist-info"):
+        record_path = member
+        continue
+    payload[member.as_posix()] = source.read_bytes()
+if record_path is None:
+    raise SystemExit(f"No RECORD found while snapshotting {name}")
+record = io.StringIO(newline="")
+writer = csv.writer(record, lineterminator="\n")
+for member, data in sorted(payload.items()):
+    digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+    writer.writerow((member, "sha256=" + digest, len(data)))
+writer.writerow((record_path.as_posix(), "", ""))
+payload[record_path.as_posix()] = record.getvalue().encode()
 with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_STORED) as archive:
-    for item in files:
-        source = Path(dist.locate_file(item))
-        if not source.is_file():
-            continue
-        info = zipfile.ZipInfo(item.as_posix(), date_time=(1980, 1, 1, 0, 0, 0))
+    for member, data in sorted(payload.items()):
+        info = zipfile.ZipInfo(member, date_time=(1980, 1, 1, 0, 0, 0))
         info.compress_type = zipfile.ZIP_STORED
         info.external_attr = 0o100644 << 16
-        archive.writestr(info, source.read_bytes())
+        archive.writestr(info, data)
 with zipfile.ZipFile(destination) as archive:
     bad = archive.testzip()
     if bad:
@@ -715,10 +761,9 @@ def _build(args: argparse.Namespace) -> None:
         "source_archive": archive.name,
         "files": {},
     }
-    for path in sorted(output.rglob("*")):
-        if path.is_file() and path.name != "gca-kaggle-bundle.json":
-            relative = path.relative_to(output).as_posix()
-            manifest["files"][relative] = _sha256_file(path)
+    for path in _bundle_payload_paths(output):
+        relative = path.relative_to(output).as_posix()
+        manifest["files"][relative] = _sha256_file(path)
     server_root = Path(args.lumine2_root).resolve() if args.lumine2_root else root.parent / "Lumine2" / "server"
     if server_root.is_dir():
         server_python = (Path(args.lumine2_python).absolute() if args.lumine2_python else

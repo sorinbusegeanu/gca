@@ -35,6 +35,15 @@ def _jpeg() -> bytes:
     return buffer.getvalue()
 
 
+def test_bundle_payload_excludes_kaggle_stripped_dataset_metadata(tmp_path):
+    from tools.kaggle_bundle import _bundle_payload_paths
+
+    (tmp_path / "dataset-metadata.json").write_text("{}")
+    (tmp_path / "requirements.lock").write_text("package==1.0\n")
+
+    assert [path.name for path in _bundle_payload_paths(tmp_path)] == ["requirements.lock"]
+
+
 def test_source_archive_contains_runtime_assets_and_verifiable_manifest(tmp_path):
     archive = tmp_path / "gca-source.zip"
     build_source_archive(ROOT, archive, revision="test-revision")
@@ -42,7 +51,10 @@ def test_source_archive_contains_runtime_assets_and_verifiable_manifest(tmp_path
     with zipfile.ZipFile(archive) as bundle:
         names = set(bundle.namelist())
         assert "gca_source/agents/gga_adapter.py" in names
-        assert not any("gga_starter_specialists" in name for name in names)
+        assert "gca_source/agents/gga_starter_specialists/off_line.py" in names
+        assert "gca_source/agents/gga_starter_specialists/blarglike.py" in names
+        assert "gca_source/agents/gga_starter_specialists/asteroid_capitalist.py" in names
+        assert "gca_source/agents/gga_starter_specialists/cavebots.py" in names
         assert "gca_source/catalog/models/_base.py" in names
         assert "gca_source/env/browser_scripts/offline_network.js" in names
         assert "gca_source/docs/qwen-you-have-10-minutes-gga.ipynb" not in names
@@ -132,6 +144,16 @@ def test_snapshotted_wheel_filename_uses_valid_tag_separators():
     assert parse_wheel_filename(filename)[0] == "causal-conv1d"
     with pytest.raises(ValueError, match="Invalid wheel filename"):
         _validate_wheel_filename("causal_conv1d-1.6.2.post1-cp313_cp313_linux_x86_64.whl")
+
+
+def test_snapshotted_wheel_script_is_mapped_without_path_traversal():
+    from tools.kaggle_bundle import _snapshot_wheel_member
+
+    assert _snapshot_wheel_member(
+        "torch", "2.12.0+cu130", Path("../../../bin/torchfrtrace")
+    ).as_posix() == "torch-2.12.0+cu130.data/scripts/torchfrtrace"
+    with pytest.raises(ValueError, match="Unsupported traversal"):
+        _snapshot_wheel_member("torch", "2.12.0+cu130", Path("../../escape"))
 
 
 def test_lumine2_runtime_lock_rejects_cpu_torch():
@@ -321,12 +343,14 @@ def test_lumine2_notebook_uses_official_gga_agent_and_offline_sash_inputs():
 
     assert "GGAInferenceServer" in sources
     assert "'agent_kind': LUMINE2_MODE" in sources
-    assert "LUMINE2_MODE = os.environ.get('LUMINE2_MODE', 'lumine2')" in sources
-    assert "'lumine2-cpu'" in sources
+    assert "LUMINE2_MODE = 'lumine2'" in sources
+    assert "lumine2-cpu" not in sources
     assert "Lumine2-EN" in sources
     assert "nvidia-cuda-nvcc" in sources or "nvcc" in sources
     assert "--no-index" in sources
-    assert "agents.gga_adapter import Agent" in sources
+    assert "agents.gga_submission_router import SubmissionAgent as Agent" in sources
+    assert "starter solvers" in sources
+    assert "all other games route to the latest GGA adapter" in sources
     assert "agents.lumine2_prompt" in sources or "build_lumine_prompt" in sources
     assert "force-thinking-steps" in sources or "FORCE_THINKING_STEPS" in sources
     assert "python_runtime_sha256" in sources

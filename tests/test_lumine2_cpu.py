@@ -22,6 +22,40 @@ def test_agent_factory_selects_cpu_assisted_lumine_policy():
 
     assert isinstance(policy, Lumine2CPUPolicy)
     assert policy.controller_id == "lumine2-cpu"
+    from gca.gga_benchmark import _version_execution_profile
+    profile = _version_execution_profile("V10.2.72-lumine2-cpu")
+    assert profile["agent"] == "lumine2-cpu"
+    assert "lifecycle transition strings" in profile["profile_description"]
+    force15 = _version_execution_profile("V10.2.74-lumine2-cpu-force15")
+    assert force15["agent"] == "lumine2-cpu"
+    assert "15 forced thinking steps" in force15["profile_description"]
+
+
+def test_cpu_policy_emits_lifecycle_transition_string_without_crashing():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+
+    class FakeLumine:
+        metrics = {}
+        trace_writer = None
+
+    class FakeExplorer:
+        async def decide(self, _observation, **_kwargs):
+            return SimpleNamespace()
+
+    class FakeLifecycle:
+        def observe(self, *_args, **_kwargs):
+            return SimpleNamespace(state="active", action=None, control_required=False,
+                evidence=("active gameplay visible",), source_recognition=None,
+                transition="title->active")
+
+    policy = Lumine2CPUPolicy(lumine=FakeLumine(), explorer=FakeExplorer(),
+        lifecycle=FakeLifecycle())
+    observation = SimpleNamespace(observation_id="ep:8", public_info={}, t=1.6)
+
+    proposal = asyncio.run(policy._monitor(observation))
+
+    assert proposal is None
+    assert policy.controller_id == "lumine2-cpu"
 
 
 def test_cpu_assisted_lumine_observation_keeps_raw_jpeg_and_cpu_visual_frame(tmp_path):

@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "run_id": "lumine2-cpu_four_games_300_seed67_promptfix_02",
+  "source_directory": "data/experiments/V10.2.72-lumine2-cpu/lumine2-cpu_four_games_300_seed67_promptfix_02",
+  "destination_directory": "abti/lumine2-cpu_four_games_300_seed67_promptfix_02",
+  "benchmark_status": "complete",
+  "benchmark_completeness": "complete",
+  "episode_ids": [
+    "lumine2-cpu_four_games_300_seed67_promptfix_02_r01_01_asteroid_capitalist_asteroid_capitalist",
+    "lumine2-cpu_four_games_300_seed67_promptfix_02_r01_02_blarglike_blarglike",
+    "lumine2-cpu_four_games_300_seed67_promptfix_02_r01_03_cavebots_cavebots",
+    "lumine2-cpu_four_games_300_seed67_promptfix_02_r01_04_off_line_off_line"
+  ],
+  "file_limit_bytes": 104857600,
+  "lossless_gzip_threshold_bytes": 1048576,
+  "files": [
+    {
+      "source": "config.json",
+      "size_bytes": 10642,
+      "sha256": "d7f744a174caae036ebbc72cedc23c327cd34503328326d62380e12899dbf2f2",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "config.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "results.json",
+      "size_bytes": 1251535,
+      "sha256": "4279e877a3926c30a521f6c62bc9db6c72b20f9fc06bd8ad56398650bb0506ef",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "results.json.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/lumine2-cpu_four_games_300_seed67_promptfix_02_r01_01_asteroid_capitalist_asteroid_capitalist/trace.jsonl",
+      "size_bytes": 24194502,
+      "sha256": "51ddbcc8837266025ae695999fa733cab89da98d4fe24b741fc1cf566aa8a9ac",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/lumine2-cpu_four_games_300_seed67_promptfix_02_r01_01_asteroid_capitalist_asteroid_capitalist/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/lumine2-cpu_four_games_300_seed67_promptfix_02_r01_01_asteroid_capitalist_asteroid_capitalist/trace_metrics.json",
+      "size_bytes": 311247,
+      "sha256": "ac209c0495cc097b6368be0ad782d05dccc8292c1a9c7d763084c64fdde9da22",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/lumine2-cpu_four_games_300_seed67_promptfix_02_r01_01_asteroid_capitalist_asteroid_capitalist/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/lumine2-cpu_four_games_300_seed67_promptfix_02_r01_02_blarglike_blarglike/trace.jsonl",
+      "size_bytes": 17759330,
+      "sha256": "ae2fbb1f55bb3e52820098d2c50a77b981df9980fc299e9c8b020d729d9c2173",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/lumine2-cpu_four_games_300_seed67_promptfix_02_r01_02_blarglike_blarglike/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/lumine2-cpu_four_games_300_seed67_promptfix_02_r01_02_blarglike_blarglike/trace_metrics.json",
+      "size_bytes": 332422,
+      "sha256": "70b213a60e430b61e83d2916798783917e8239aed5c5c3fa9df8a51ed9570f86",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/lumine2-cpu_four_games_300_seed67_promptfix_02_r01_02_blarglike_blarglike/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/lumine2-cpu_four_games_300_seed67_promptfix_02_r01_03_cavebots_cavebots/trace.jsonl",
+      "size_bytes": 9297609,
+      "sha256": "2dc03a054eb52bcc639f1e1ef3c5ce7a9a3498ec3663e08e43919c462a517324",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/lumine2-cpu_four_games_300_seed67_promptfix_02_r01_03_cavebots_cavebots/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/lumine2-cpu_four_games_300_seed67_promptfix_02_r01_03_cavebots_cavebots/trace_metrics.json",
+      "size_bytes": 285692,
+      "sha256": "95a5d9f10c23a9f20355b60459b9f77bd243c795d57cc0c66c12a8fd703de961",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/lumine2-cpu_four_games_300_seed67_promptfix_02_r01_03_cavebots_cavebots/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/lumine2-cpu_four_games_300_seed67_promptfix_02_r01_04_off_line_off_line/trace.jsonl",
+      "size_bytes": 24274141,
+      "sha256": "772f5f6e35b99c668bbb9c322df279ed60a9e327b412fc8f4104eef496aa297d",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/lumine2-cpu_four_games_300_seed67_promptfix_02_r01_04_off_line_off_line/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/lumine2-cpu_four_games_300_seed67_promptfix_02_r01_04_off_line_off_line/trace_metrics.json",
+      "size_bytes": 412354,
+      "sha256": "5e38f7c8ca420c95b49f6302e5c523dbadb865dfc0e54c1c501681a9a3b6d319",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/lumine2-cpu_four_games_300_seed67_promptfix_02_r01_04_off_line_off_line/trace_metrics.json"
+      ],
+      "status": "published"
+    }
+  ],
+  "missing_evidence": [],
+  "status": "complete"
+}
