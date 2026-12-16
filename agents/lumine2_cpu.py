@@ -36,6 +36,7 @@ class Lumine2CPUPolicy:
         self._recovery_cooldown_until_s = 0.0
         self._cached_observation_id: str | None = None
         self._cached_proposal = None
+        self._cached_candidate = None
         self._ineffective_action_signature: str | None = None
         self._ineffective_action_count = 0
         self._trace_writer = None
@@ -79,6 +80,7 @@ class Lumine2CPUPolicy:
         self._recovery_cooldown_until_s = 0.0
         self._cached_observation_id = None
         self._cached_proposal = None
+        self._cached_candidate = None
         self._ineffective_action_signature = None
         self._ineffective_action_count = 0
 
@@ -90,6 +92,7 @@ class Lumine2CPUPolicy:
         self.lifecycle.reset()
         self._cached_observation_id = None
         self._cached_proposal = None
+        self._cached_candidate = None
         self._recovery_started_s = None
 
     async def close(self) -> None:
@@ -221,6 +224,9 @@ class Lumine2CPUPolicy:
                 "; ".join(lifecycle.evidence) or f"lifecycle state: {lifecycle.state}",
                 release_inputs=changed or lifecycle.action is not None)
         elif lifecycle.state == "active":
+            select_candidate = getattr(self.explorer, "select_from_assessment", None)
+            cpu_candidate = select_candidate(observation) if callable(select_candidate) else None
+            self._cached_candidate = cpu_candidate
             now = float(getattr(observation, "t", 0.0))
             progress = self._visual_progress(signal)
             if self._recovery_started_s is not None:
@@ -233,7 +239,8 @@ class Lumine2CPUPolicy:
                     self._set_owner("lumine2", observation, reason)
                 else:
                     proposal = self._cpu_recovery_proposal(observation,
-                        reason="recovery_window_active", release_inputs=False)
+                        reason="recovery_window_active", release_inputs=False,
+                        selected=cpu_candidate)
 
             signal_stagnated = bool(signal is not None and getattr(signal, "new_evidence", False)
                                     and getattr(signal, "stagnated", False))
@@ -247,7 +254,7 @@ class Lumine2CPUPolicy:
                     "prolonged_visual_stagnation")
                 proposal = self._cpu_recovery_proposal(observation,
                     reason="repeated_ineffective_action" if repeated_ineffective else
-                    "no_observable_progress", release_inputs=True)
+                    "no_observable_progress", release_inputs=True, selected=cpu_candidate)
             elif proposal is None and self._recovery_started_s is None:
                 self._set_owner("lumine2", observation, "active_gameplay_confirmed")
 
@@ -283,8 +290,12 @@ class Lumine2CPUPolicy:
         self._cached_proposal = proposal
         return proposal
 
-    def _cpu_recovery_proposal(self, observation, *, reason: str, release_inputs: bool):
-        selected = self.explorer.select_from_assessment(observation)
+    def _cpu_recovery_proposal(self, observation, *, reason: str, release_inputs: bool,
+                               selected=None):
+        selected = selected or self._cached_candidate
+        if selected is None:
+            select_candidate = getattr(self.explorer, "select_from_assessment", None)
+            selected = select_candidate(observation) if callable(select_candidate) else None
         actions = [dict(action) for action in getattr(
             getattr(getattr(selected, "decision", None), "plan", None), "actions", ())]
         if not actions:
@@ -306,7 +317,43 @@ class Lumine2CPUPolicy:
         if cpu_proposal is not None:
             return cpu_proposal
         self._set_owner("lumine2", observation, "lumine_gameplay_policy_selected")
-        return await self.lumine.decide(observation)
+        cpu_candidate = self._cached_candidate
+        cpu_actions = [dict(action) for action in getattr(
+            getattr(getattr(cpu_candidate, "decision", None), "plan", None), "actions", ())]
+        try:
+            lumine_proposal = await self.lumine.decide(observation)
+        except Exception as exc:
+            if cpu_actions:
+                return self._arbitration_proposal(observation, cpu_candidate, cpu_actions,
+                    "lumine_unavailable", f"{type(exc).__name__}: {exc}")
+            self._emit("lumine_cpu.arbitration", {"selected": "lumine2",
+                "reason": "lumine_unavailable_no_cpu_candidate", "cpu_candidate_available": False},
+                observation)
+            raise
+
+        lumine_actions = list(getattr(getattr(getattr(lumine_proposal, "decision", None),
+            "plan", None), "actions", ()) or ())
+        if not lumine_actions and cpu_actions:
+            return self._arbitration_proposal(observation, cpu_candidate, cpu_actions,
+                "lumine_empty_response")
+        self._emit("lumine_cpu.arbitration", {
+            "selected": "lumine2", "reason": "normal_gameplay" if lumine_actions else
+                "lumine_empty_no_cpu_candidate", "cpu_candidate_available": bool(cpu_actions),
+            "lumine_candidate_available": bool(lumine_actions),
+            "cpu_candidate_actions": cpu_actions[:8],
+            "lumine_candidate_actions": lumine_actions[:8],
+            "observation_id": getattr(observation, "observation_id", None)}, observation)
+        return lumine_proposal
+
+    def _arbitration_proposal(self, observation, candidate, actions, reason, detail=None):
+        self._set_owner("cpu-arbitration", observation, reason)
+        self._emit("lumine_cpu.arbitration", {
+            "selected": "cpu", "reason": reason, "detail": detail,
+            "cpu_candidate_available": bool(actions), "lumine_candidate_available": False,
+            "cpu_candidate_actions": actions[:8],
+            "candidate_id": getattr(candidate, "candidate_id", None),
+            "observation_id": getattr(observation, "observation_id", None)}, observation)
+        return self._proposal("lumine2-cpu-arbitration", actions, reason, source=candidate)
 
 
 def make_lumine2_cpu_policy(config: dict) -> Lumine2CPUPolicy:

@@ -28,6 +28,7 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
         "visual_navigation_reconstruction", "short_horizon_spatial_control",
         "lumine_dynamic_prompt_composition",
         "lumine_cpu_visual_monitoring",
+        "lumine_cpu_action_arbitration",
     } <= ids
     assert "generated_controller_replay_validation" not in ids
     assert "controller_effectiveness_monitoring" not in ids

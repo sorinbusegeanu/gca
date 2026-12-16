@@ -49,6 +49,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("lumine_dynamic_prompt_composition", "Lumine dynamic public-metadata prompt composition", "lumine2"),
     CapabilityDefinition("lumine_action_execution", "Lumine validated physical input execution", "lumine2"),
     CapabilityDefinition("lumine_cpu_visual_monitoring", "CPU visual monitoring alongside Lumine gameplay", "lumine2-cpu"),
+    CapabilityDefinition("lumine_cpu_action_arbitration", "CPU and Lumine action arbitration", "lumine2-cpu"),
 )
 
 _CAPABILITY_BY_ID = {item.capability_id: item for item in CAPABILITY_CATALOGUE}
@@ -119,7 +120,7 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
             "visual_capture_processing", "lifecycle_recognition_recovery",
             "local_evaluator_scoring", "standalone_lumine_inference",
             "lumine_dynamic_prompt_composition", "lumine_action_execution",
-            "lumine_cpu_visual_monitoring"}
+            "lumine_cpu_visual_monitoring", "lumine_cpu_action_arbitration"}
     if key == "lumine2":
         return agent in {"lumine2", "lumine2-cpu"}
     if key == "lumine2-cpu":
@@ -169,6 +170,10 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
         return (kind == "lumine_cpu.assessment" and state in {
                     "assessed", "recovery_action_selected", "cpu_owns_lifecycle"} and
                 bool(payload.get("source_observation_id")))
+    if capability_id == "lumine_cpu_action_arbitration":
+        return (kind == "lumine_cpu.arbitration" and
+                payload.get("selected") in {"cpu", "lumine2"} and
+                bool(payload.get("reason")))
     if capability_id == "visual_capture_processing":
         return ((kind == "observation.available" and bool(
                     payload.get("screenshot_available") or payload.get("screenshot"))) or
@@ -301,6 +306,8 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
         return kind == "lumine.prompt_composition"
     if capability_id == "lumine_cpu_visual_monitoring":
         return kind == "lumine_cpu.assessment"
+    if capability_id == "lumine_cpu_action_arbitration":
+        return kind == "lumine_cpu.arbitration"
     if capability_id == "visual_capture_processing":
         return kind in {"observation.available", "cpu.visual_assessment"}
     if capability_id == "lumine_action_execution":
@@ -378,6 +385,8 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
         return kind == "lumine.prompt_composition"
     if capability_id == "lumine_cpu_visual_monitoring":
         return kind == "lumine_cpu.assessment"
+    if capability_id == "lumine_cpu_action_arbitration":
+        return kind in {"lumine_cpu.assessment", "lumine.inference_attempt"}
     if capability_id == "lumine_action_execution":
         action = payload.get("action") if isinstance(payload.get("action"), Mapping) else {}
         params = action.get("params") if isinstance(action.get("params"), Mapping) else {}
@@ -458,6 +467,8 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
         return (kind == "lumine_cpu.assessment" and
                 (state in {"error", "failed", "failure"} or
                  bool(payload.get("error") or payload.get("exception"))))
+    if capability_id == "lumine_cpu_action_arbitration":
+        return kind == "lumine_cpu.arbitration" and state in {"error", "failed", "failure"}
     explicit_error = bool(payload.get("error") or payload.get("exception")) or state in {"error", "failed", "failure"}
     target = str(payload.get("capability_id") or payload.get("capability") or "").casefold()
     identified_for_capability = (target == capability_id or

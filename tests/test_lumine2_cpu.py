@@ -29,6 +29,9 @@ def test_agent_factory_selects_cpu_assisted_lumine_policy():
     force15 = _version_execution_profile("V10.2.74-lumine2-cpu-force15")
     assert force15["agent"] == "lumine2-cpu"
     assert "15 forced thinking steps" in force15["profile_description"]
+    arbitration = _version_execution_profile("V10.2.75-lumine2-cpu-arbitration")
+    assert arbitration["agent"] == "lumine2-cpu"
+    assert "action candidates arbitrate" in arbitration["profile_description"]
 
 
 def test_cpu_policy_emits_lifecycle_transition_string_without_crashing():
@@ -177,6 +180,76 @@ def test_cpu_assisted_lumine_returns_to_latest_observation_and_preserves_reasoni
     assert result.controller_id == "lumine2"
     assert lumine.observations == ["episode:10"]
     assert lumine.resets == 0
+
+
+def test_cpu_arbitration_generates_candidate_and_uses_it_for_empty_lumine_response():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+
+    class FakeLumine:
+        metrics = {}
+        trace_writer = None
+        controller_id = "lumine2"
+        async def activate(self, _context): pass
+        async def decide(self, _obs):
+            return SimpleNamespace(controller_id="lumine2", decision=SimpleNamespace(
+                plan=SimpleNamespace(actions=[])))
+
+    class FakeExplorer:
+        controller_id = "cpu-adaptive-explorer-v2"
+        _last_signal = SimpleNamespace(new_evidence=True, stagnated=False)
+        assessor = SimpleNamespace(last_features=None)
+        def __init__(self): self.selected = 0
+        async def activate(self, _context): pass
+        async def decide(self, _obs, **_kwargs): return SimpleNamespace()
+        def select_from_assessment(self, _obs):
+            self.selected += 1
+            return SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(
+                actions=[{"action": "press_key", "key": "Space"}])) , candidate_id="cpu-1")
+
+    class FakeLifecycle:
+        def observe(self, *_args, **_kwargs):
+            return SimpleNamespace(state="active", action=None, control_required=False,
+                evidence=(), source_recognition=None, transition=None)
+
+    obs = SimpleNamespace(observation_id="ep:1", episode_id="ep", t=1,
+        public_info={"game_id":"demo", "width":320, "height":200, "controls":"Space"})
+    explorer = FakeExplorer()
+    policy = Lumine2CPUPolicy(lumine=FakeLumine(), explorer=explorer,
+        lifecycle=FakeLifecycle())
+    result = asyncio.run(policy.decide(obs))
+
+    assert explorer.selected == 1
+    assert result.controller_id == "lumine2-cpu-arbitration"
+    assert result.decision.plan.actions == [{"action":"press_key", "key":"Space"}]
+    assert result.decision.note == "lumine_empty_response"
+
+
+def test_cpu_arbitration_prefers_lumine_during_normal_gameplay():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+
+    class FakeLumine:
+        metrics = {}; trace_writer = None; controller_id = "lumine2"
+        async def activate(self, _context): pass
+        async def decide(self, _obs):
+            return SimpleNamespace(controller_id="lumine2", decision=SimpleNamespace(
+                plan=SimpleNamespace(actions=[{"action":"wait", "duration":.2}])))
+    class FakeExplorer:
+        controller_id="cpu-adaptive-explorer-v2"
+        _last_signal=SimpleNamespace(new_evidence=True, stagnated=False)
+        assessor=SimpleNamespace(last_features=None)
+        async def activate(self,_context): pass
+        async def decide(self,_obs,**_kwargs): return SimpleNamespace()
+        def select_from_assessment(self,_obs):
+            return SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(actions=[{"action":"press_key","key":"A"}])))
+    class FakeLifecycle:
+        def observe(self,*_args,**_kwargs): return SimpleNamespace(state="active",action=None,
+            control_required=False,evidence=(),source_recognition=None,transition=None)
+    obs=SimpleNamespace(observation_id="ep:2",episode_id="ep",t=1,
+        public_info={"game_id":"demo","width":320,"height":200,"controls":"A"})
+    policy=Lumine2CPUPolicy(lumine=FakeLumine(),explorer=FakeExplorer(),lifecycle=FakeLifecycle())
+    result=asyncio.run(policy.decide(obs))
+    assert result.controller_id == "lumine2"
+    assert result.decision.plan.actions == [{"action":"wait","duration":.2}]
 
 
 def test_controller_handoff_releases_previous_owners_held_keys_before_new_action():

@@ -963,6 +963,10 @@ _VERSION_EXECUTION_PROFILES["V10.2.74-lumine2-cpu-force15"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.72-lumine2-cpu"],
     "profile_description": "CPU-assisted Lumine2 with the matched server configuration at 15 forced thinking steps",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.75-lumine2-cpu-arbitration"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.74-lumine2-cpu-force15"],
+    "profile_description": "CPU action candidates arbitrate lifecycle, recovery, ineffective, and unavailable Lumine actions while Lumine remains preferred during normal gameplay",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],

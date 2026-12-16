@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 2.68
+# GCA Development Roadmap — Revision 2.69
 
 **Revision date:** 2026-12-15
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,7 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 2.69 | 2026-12-16 | Registers V10.2.75-lumine2-cpu-arbitration. The CPU-assisted policy generates observation-grounded candidates and arbitrates title/menu, terminal, recovery, repeated-ineffective, empty/unavailable Lumine, and normal gameplay ownership while preserving the Lumine session. Regression tests added; four-game 300-second seed-67 comparison against V10.2.74 pending. V10.2.60 remains the overall default. |
 | 2.68 | 2026-12-15 | Records the V9 offline Lumine2 Kaggle deployment validated on the RTX PRO 6000 Blackwell: offline dependencies installed, SASH loaded the Lumine2-EN input, the requested server configuration passed `/health`, and the official GGA adapter returned a protocol-valid physical key action and completed an episode transition/session reset. Kernel version 7 is serving the official inference interface. Competition submission 59938567 is pending scoring; gameplay score remains unvalidated until episodes complete. V10.2.60 remains the overall default. |
 | 2.67 | 2026-12-15 | Registers matched V10.2.73-lumine2-force15 and V10.2.74-lumine2-cpu-force15 benchmark profiles. The Lumine2-EN server is restarted with only `force_thinking_steps` changed from 20 to 15; run both four-game 300-second seed-67 benchmarks and compare against the completed 20-step standalone and CPU runs. Results pending. V10.2.60 remains the overall default. |
 | 2.66 | 2026-12-15 | Adds V10.2.72-lumine2-cpu to fix the CPU lifecycle monitor assuming `LifecycleDecision.transition` is a mapping when the runtime returns a string. The initial CPU comparison exposed the defect in Off Line; the targeted regression and 250 focused tests pass. The corrected four-game 300-second seed-67 suite completed at aggregate normalized 0.078360 with 4/4 coverage and zero execution errors. ABTI completed with limited investigation status (19/51 supported); long inter-dispatch gaps and lifecycle uncertainty remain unresolved findings. Compared with standalone V10.2.71, the aggregate is lower by 0.065289, with mixed per-game results. V10.2.60 remains the overall default. |
