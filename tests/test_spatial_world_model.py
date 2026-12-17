@@ -147,14 +147,21 @@ def test_route_progress_requires_confirmed_dispatch_and_classifies_progress():
         "source_observation_id":"o1", "target_track_id":"goal", "target_role":"objective"}
     assert tracker.start(suggestion, {"action":"press_key", "key":"ArrowRight"},
         observation_id="o1", episode_id="e", scene_id="s",
-        player_position=(10, 10), timestamp_s=1.0, cell_size_px=32)
+        player_position=(10, 10), timestamp_s=1.0, cell_size_px=32,
+        candidate_id="route-candidate")
     def snapshot(oid, x):
         player = SimpleNamespace(viewport_position=(x, 10), source_observation_id=oid,
             source_timestamp_s=1.3)
         return SimpleNamespace(episode_id="e", scene_id="s", observation_id=oid,
             player_track_id="p", player_identity_confidence=.9, entities={"p":player})
+    wrong = [{"action":{"action":"press_key", "key":"ArrowRight"},
+        "source_observation_id":"other", "execution_id":"wrong-execution",
+        "candidate_id":"route-candidate", "input_dispatch_monotonic_s":1.05}]
+    assert tracker.observe(snapshot("o2", 40), timestamp_s=1.3,
+        input_events=wrong) is None
     events = [{"action":{"action":"press_key", "key":"ArrowRight"},
-        "input_dispatch_monotonic_s":1.05}]
+        "source_observation_id":"o1", "execution_id":"route-execution",
+        "candidate_id":"route-candidate", "input_dispatch_monotonic_s":1.05}]
     assert tracker.observe(snapshot("o2", 40), timestamp_s=1.3,
         input_events=events)["state"] == "reached"
     assert tracker.outcomes["reached"] == 1
@@ -168,13 +175,16 @@ def test_route_progress_classifies_blockage_and_does_not_claim_unconfirmed_actio
         "source_observation_id":"o1"}
     action = {"action":"press_key", "key":"d"}
     assert tracker.start(suggestion, action, observation_id="o1", episode_id="e",
-        scene_id="s", player_position=(10, 10), timestamp_s=1.0, cell_size_px=32)
+        scene_id="s", player_position=(10, 10), timestamp_s=1.0, cell_size_px=32,
+        candidate_id="route-2")
     player = SimpleNamespace(viewport_position=(10, 10), source_observation_id="o2",
         source_timestamp_s=1.3)
     snapshot = SimpleNamespace(episode_id="e", scene_id="s", observation_id="o2",
         player_track_id="p", player_identity_confidence=.9, entities={"p":player})
     result = tracker.observe(snapshot, timestamp_s=1.3, input_events=[{
         "action":{"action":"press_key", "key":"d"},
+        "source_observation_id":"o1", "execution_id":"execution-2",
+        "candidate_id":"route-2",
         "input_dispatch_monotonic_s":1.05}])
     assert result["state"] == "blocked"
     assert tracker.start(suggestion, action, observation_id="o1", episode_id="e",

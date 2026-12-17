@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 4.0
+# GCA Development Roadmap — Revision 4.1
 
 **Revision date:** 2026-12-17
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,7 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 4.1 | 2026-12-17 | Registers V10.2.115 GCA Starter served-model selection. Adds `--model gamescaling` and `--model qwen3.5-0.8B`, mapping the latter to vLLM's standard `Qwen/Qwen3.5-0.8B` model ID while retaining the GameScaling prompt and six-slice parser. Runner regressions verify model selection and score-only stdout; no gameplay run was performed, so Qwen adherence and score impact remain unvalidated. See `docs/experiments/V10.2.115-gcastarter-model-select.md`. |
 | 4.0 | 2026-12-17 | Registers V10.2.114 ordered collision path. Collision prediction now simulates movement segments in execution order, so combined native action sequences cannot evade near-term risk scoring through vector cancellation. A targeted regression covers an intersecting right-then-down trajectory; the focused controller suite passes (212). Gameplay score and live collision-avoidance effect remain unvalidated. See `docs/experiments/V10.2.114-ordered-collision-path.md`. |
 | 3.9 | 2026-12-17 | Registers V10.2.113 closed-loop feedback. Directional resource costs and allowed-cell constraints now affect route search; verified route-step outcomes feed persistent strategy/correction and movement-mechanic memory; fresh moving-track collision risk adjusts the common candidate score and blocks unsafe direct dispatch across CPU, GameScaling and Lumine2; GameScaling also schedules bounded asynchronous vLLM visual annotations and attaches labels only to matching current tracks. ABTI records semantic outputs and risk-adjusted grounded selections. Focused spatial, memory, arbitration and health tests pass (211). Lumine2 semantic integration and end-to-end gameplay validation remain missing; score impact is unvalidated. See `docs/experiments/V10.2.113-closed-loop-feedback.md`. |
 | 3.8 | 2026-12-17 | Registers V10.2.112 GCA Starter notebook parity. Restores the original explorer arm set, blob and opener sequence, non-stationary reward and freeze handling, held-input skip semantics, four-second game-clock response freshness, direct GameScaling priority and 1.2-second CPU suppression with opener exceptions. Preserves GameScaling's six-slice actions and confirmed history. Targeted parity regressions pass; gameplay score impact is unvalidated pending a new standard run. See `docs/experiments/V10.2.112-gcastarter-notebook-parity.md`. |

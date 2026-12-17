@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
@@ -16,7 +17,11 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V10.2.112-gcastarter-notebook-parity"
+VERSION = "V10.2.115-gcastarter-model-select"
+MODEL_NAMES = {
+    "gamescaling": "gamescaling",
+    "qwen3.5-0.8B": "Qwen/Qwen3.5-0.8B",
+}
 
 
 def score_line(row: dict) -> str:
@@ -27,16 +32,22 @@ def score_line(row: dict) -> str:
     return f"{row['game_id']} raw={raw_text} normalized={normalized_text}"
 
 
+def _argument_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", choices=tuple(MODEL_NAMES), default="gamescaling",
+        help="served vision model (default: gamescaling)")
+    return parser
+
+
 def main(argv: list[str] | None = None) -> int:
-    if argv:
-        print("tools.gcastarter does not accept arguments", file=sys.stderr)
-        return 2
+    cli = _argument_parser().parse_args(argv)
     run_id = datetime.now(timezone.utc).strftime("gcastarter-%Y%m%dT%H%M%SZ")
     output = ROOT / "data" / "experiments" / VERSION / run_id
     args = benchmark_parser().parse_args([
         "--suite", "gga-practice", "--runtime", "official", "--agent", "gcastarter",
         "--games", ",".join(OFFICIAL_GAME_ORDER), "--duration-s", "300", "--seed", "67",
         "--runs", "1", "--benchmark-version", VERSION, "--artifact-profile", "lean",
+        "--gamescaling-model", MODEL_NAMES[cli.model],
         "--run-id", run_id, "--output", str(output),
     ])
     captured_stdout, captured_stderr = io.StringIO(), io.StringIO()

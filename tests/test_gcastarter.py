@@ -265,6 +265,40 @@ def test_score_line_has_only_game_and_scores():
         "blarglike raw=12 normalized=0.250000")
 
 
+@pytest.mark.parametrize(("argv", "expected_model"), [
+    ([], "gamescaling"),
+    (["--model", "gamescaling"], "gamescaling"),
+    (["--model", "qwen3.5-0.8B"], "Qwen/Qwen3.5-0.8B"),
+])
+def test_runner_model_option_selects_served_model_without_changing_score_output(
+        argv, expected_model, monkeypatch, tmp_path, capsys):
+    import json
+    from pathlib import Path
+    import tools.gcastarter as runner
+    from gca.gga import OFFICIAL_GAME_ORDER
+
+    observed = {}
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+
+    async def fake_benchmark(args):
+        observed["model"] = args.gamescaling_model
+        output = Path(args.output)
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "results.json").write_text(json.dumps({"runs": [{"games": [
+            {"game_id": game, "raw_score": i, "normalized_score": i / 10,
+             "status": "complete"} for i, game in enumerate(OFFICIAL_GAME_ORDER)
+        ]}]}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
+
+    assert runner.main(argv) == 0
+    assert observed["model"] == expected_model
+    output = capsys.readouterr()
+    assert len(output.out.splitlines()) == 4
+    assert output.err == ""
+
+
 def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import latest_registered_version
     from tools.gcastarter import VERSION

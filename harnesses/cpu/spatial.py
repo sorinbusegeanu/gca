@@ -379,7 +379,7 @@ class RouteProgressTracker:
     def start(self, suggestion: Mapping[str, Any], action: Mapping[str, Any], *,
               observation_id: str, episode_id: str, scene_id: str | None,
               player_position: tuple[float, float], timestamp_s: float,
-              cell_size_px: float) -> bool:
+              cell_size_px: float, candidate_id: str | None = None) -> bool:
         path = suggestion.get("path")
         direction = suggestion.get("direction")
         if (not isinstance(path, (list, tuple)) or len(path) < 2 or
@@ -404,7 +404,10 @@ class RouteProgressTracker:
             "start_cell":cells[0], "expected_cell":cells[1], "path":cells,
             "direction":direction, "cell_size_px":float(cell_size_px),
             "target_track_id":suggestion.get("target_track_id"),
-            "target_role":suggestion.get("target_role"), "action":dict(action)}
+            "target_role":suggestion.get("target_role"), "action":dict(action),
+            "action_signature":self._action_signature(action),
+            "candidate_id":str(candidate_id) if candidate_id is not None else None,
+            "execution_id":None}
         return True
 
     def observe(self, snapshot: Any, *, timestamp_s: float,
@@ -423,11 +426,10 @@ class RouteProgressTracker:
             self.pending = None
             return {"state":"invalidated", "reason":"out_of_order_observation",
                 "source_observation_id":pending["observation_id"]}
-        dispatched = any(isinstance(event, Mapping) and
-            self._event_direction(event) == pending["direction"] and
-            self._event_time(event) is not None and
-            pending["source_timestamp_s"] - .05 <= self._event_time(event) <= timestamp_s
-            for event in input_events)
+        matching_dispatches = [event for event in input_events if isinstance(event, Mapping) and
+            self._event_matches_route(event, pending) and self._event_time(event) is not None and
+            pending["source_timestamp_s"] - .05 <= self._event_time(event) <= timestamp_s]
+        dispatched = bool(matching_dispatches)
         if not dispatched:
             if elapsed <= self.dispatch_timeout_s:
                 return None
@@ -435,6 +437,8 @@ class RouteProgressTracker:
             self.outcomes["unconfirmed"] += 1
             return {"state":"unconfirmed", "reason":"no_matching_confirmed_dispatch",
                 "source_observation_id":pending["observation_id"]}
+        if pending["execution_id"] is None:
+            pending["execution_id"] = str(matching_dispatches[0].get("execution_id"))
         player_id = getattr(snapshot, "player_track_id", None)
         player = getattr(snapshot, "entities", {}).get(player_id) if player_id else None
         if (player is None or getattr(snapshot, "player_identity_confidence", 0.0) < .6 or
@@ -442,7 +446,7 @@ class RouteProgressTracker:
                 float(timestamp_s) - float(getattr(player, "source_timestamp_s", -math.inf)) > .6):
             return None
         event_time = max((self._event_time(event) for event in input_events
-            if isinstance(event, Mapping) and self._event_direction(event) == pending["direction"] and
+            if isinstance(event, Mapping) and self._event_matches_route(event, pending) and
             self._event_time(event) is not None), default=timestamp_s)
         if float(timestamp_s) - event_time < self.minimum_response_s:
             return None
@@ -461,7 +465,8 @@ class RouteProgressTracker:
             "direction":pending["direction"], "expected_cell":pending["expected_cell"],
             "observed_cell":current_cell, "target_track_id":pending["target_track_id"],
             "target_role":pending["target_role"], "elapsed_s":round(elapsed, 4),
-            "action":pending["action"],
+            "action":pending["action"], "execution_id":pending["execution_id"],
+            "candidate_id":pending["candidate_id"],
             "verified":True,
             "evaluator_data_used":False}
 
@@ -469,6 +474,36 @@ class RouteProgressTracker:
     def _event_direction(cls, event: Mapping[str, Any]) -> str | None:
         action = event.get("action") if isinstance(event.get("action"), Mapping) else event
         return ResourceLedger._cardinal_action_direction(action)
+
+    @staticmethod
+    def _action_signature(action: Mapping[str, Any]) -> tuple[Any, ...]:
+        kind = str(action.get("action") or "").casefold()
+        key = str(action.get("key") or "").casefold()
+        keys = tuple(sorted(str(value).casefold() for value in action.get("keys", ()) or ()))
+        duration = action.get("duration_ms")
+        if not isinstance(duration, (int, float)):
+            try:
+                duration = float(action.get("duration", 0) or 0) * 1000
+            except (TypeError, ValueError, OverflowError):
+                duration = None
+        return (kind, key, keys, RouteProgressTracker._event_direction({"action":action}),
+            round(float(duration), 2) if isinstance(duration, (int, float)) and math.isfinite(float(duration)) else None)
+
+    @classmethod
+    def _event_matches_route(cls, event: Mapping[str, Any], pending: Mapping[str, Any]) -> bool:
+        source = event.get("source_observation_id") or event.get("pre_action_observation_id")
+        execution_id = event.get("execution_id")
+        if (str(source or "") != str(pending.get("observation_id") or "") or
+                not isinstance(execution_id, str) or not execution_id or
+                cls._event_direction(event) != pending.get("direction")):
+            return False
+        expected_candidate = pending.get("candidate_id")
+        if expected_candidate is not None and str(event.get("candidate_id") or "") != expected_candidate:
+            return False
+        if pending.get("execution_id") is not None and execution_id != pending.get("execution_id"):
+            return False
+        action = event.get("action") if isinstance(event.get("action"), Mapping) else event
+        return cls._action_signature(action) == pending.get("action_signature")
 
     @staticmethod
     def _event_time(event: Mapping[str, Any]) -> float | None:

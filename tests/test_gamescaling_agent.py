@@ -57,12 +57,26 @@ def test_gamescaling_feeds_confirmed_spatial_state_to_shared_explorer():
         def update(self, *_args, **_kwargs):
             return [SimpleNamespace(track_id="p", centroid=(40.0, 50.0),
                 velocity=(4.0, 0.0), confidence=.9, bbox=(35, 45, 45, 55),
-                last_observation_id="o1", last_timestamp_s=10.0)]
+                last_observation_id="o1", last_timestamp_s=10.0,
+                missed_observations=2)]
     player = SimpleNamespace(track_id="p", viewport_position=(40.0, 50.0),
         velocity=(4.0, 0.0), confidence=.9, source_observation_id="o1",
-        source_timestamp_s=10.0)
+        source_timestamp_s=10.0, freshness_s=.1)
+    objective = SimpleNamespace(track_id="goal", semantic_role="objective",
+        viewport_position=(60.0, 50.0), velocity=(0.0, 0.0), confidence=.91,
+        source_observation_id="o1", source_timestamp_s=9.9, freshness_s=.1)
+    resource = SimpleNamespace(track_id="resource", semantic_role="resource",
+        viewport_position=(62.0, 50.0), velocity=(0.0, 0.0), confidence=.86,
+        source_observation_id="o1", source_timestamp_s=9.9, freshness_s=.1)
+    threat = SimpleNamespace(track_id="threat", semantic_role="threat",
+        viewport_position=(64.0, 50.0), velocity=(0.0, 0.0), confidence=.82,
+        source_observation_id="o1", source_timestamp_s=9.9, freshness_s=.1)
+    obstacle = SimpleNamespace(track_id="obstacle", semantic_role="obstacle",
+        viewport_position=(66.0, 50.0), velocity=(0.0, 0.0), confidence=.8,
+        source_observation_id="o1", source_timestamp_s=9.9, freshness_s=.1)
     snapshot = SimpleNamespace(episode_id="ep", scene_id="scene", timestamp_s=10.0,
-        observation_id="o1", entities={"p":player}, player_track_id="p",
+        observation_id="o1", entities={"p":player, "goal":objective, "resource":resource,
+            "threat":threat, "obstacle":obstacle}, player_track_id="p",
         player_identity_confidence=.9, player_identity_provenance="confirmed_input_motion_correlation",
         camera_motion=(0.0, 0.0), camera_confidence=.5, camera_following=False)
     result = SimpleNamespace(snapshot=snapshot, navigation={"direction":"right",
@@ -89,7 +103,61 @@ def test_gamescaling_feeds_confirmed_spatial_state_to_shared_explorer():
     assert explorer.spatial_kwargs["spatial_control"] is True
     assert explorer.spatial_kwargs["player_position"] == (40.0, 50.0)
     assert explorer.spatial_kwargs["navigation_direction"] == "right"
-    assert explorer.entities[0]["semantic_role"] == "player"
+    roles = {row["track_id"]: row["semantic_role"] for row in explorer.entities}
+    assert roles == {"p":"player", "goal":"objective", "resource":"resource",
+        "threat":"threat", "obstacle":"obstacle"}
+    player_row = next(row for row in explorer.entities if row["track_id"] == "p")
+    assert player_row["confidence"] == .9
+    assert player_row["freshness_s"] == player_row["tracking_freshness_s"] == .1
+    assert player_row["missed_observations"] == 2
+
+
+def test_gamescaling_invalidates_spatial_results_when_stale_or_context_changes():
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingCPUAdapter
+    policy = GameScalingCPUAdapter(client=SimpleNamespace(metrics={}, last_trace={}),
+        explorer=SimpleNamespace(), lifecycle=SimpleNamespace())
+    stale = SimpleNamespace(snapshot=SimpleNamespace(observation_id="old",
+        episode_id="ep", scene_id="scene", timestamp_s=1.0), navigation={"direction":"right"})
+    policy._spatial_result = stale
+    policy._spatial_context_key = ("ep", "scene")
+    policy._update_shared_spatial_state(SimpleNamespace(episode_id="ep", scene_id="scene",
+        observation_id="o2", captured_at_monotonic_s=2.0, visual_frame=None))
+    assert policy._spatial_result is None
+
+    policy._spatial_result = SimpleNamespace(snapshot=SimpleNamespace(observation_id="old",
+        episode_id="ep", scene_id="scene", timestamp_s=2.0), navigation={"direction":"right"})
+    policy._spatial_context_key = ("ep", "scene")
+    policy._update_shared_spatial_state(SimpleNamespace(episode_id="ep", scene_id="new-scene",
+        observation_id="o3", captured_at_monotonic_s=2.1, visual_frame=None))
+    assert policy._spatial_result is None
+
+
+def test_gamescaling_spatial_update_without_explorer_updater_keeps_navigation_initialized():
+    from PIL import Image
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingCPUAdapter
+    player = SimpleNamespace(track_id="p", semantic_role="player",
+        viewport_position=(20.0, 20.0), velocity=(0.0, 0.0), confidence=.9,
+        source_observation_id="o1", source_timestamp_s=5.0, freshness_s=0.0)
+    result = SimpleNamespace(snapshot=SimpleNamespace(observation_id="o1", episode_id="ep",
+        scene_id="scene", timestamp_s=5.0, entities={"p":player}, player_track_id="p",
+        player_identity_confidence=.9, player_identity_provenance="confirmed"),
+        navigation={"direction":"right", "target_role":"objective", "path":[(0, 0),(1, 0)]},
+        grid={}, movement_cost_samples={})
+    class Worker:
+        def submit(self, *_args, **_kwargs): return result, 1
+    class Tracker:
+        def update(self, *_args, **_kwargs): return []
+    policy = GameScalingCPUAdapter(client=SimpleNamespace(metrics={}, last_trace={}),
+        explorer=SimpleNamespace(), lifecycle=SimpleNamespace(), spatial_worker=Worker(),
+        visual_tracker=Tracker())
+    policy._update_shared_spatial_state(SimpleNamespace(
+        visual_frame=SimpleNamespace(rgb_image=lambda:Image.new("RGB", (40, 40))),
+        episode_id="ep", scene_id="scene", observation_id="o1",
+        captured_at_monotonic_s=5.0, t=1.0, action_outcome=None,
+        held_state={}, public_info={}, visual_results={}))
+    assert policy._spatial_result is result
 
 
 def test_gamescaling_starts_route_feedback_only_for_matching_selected_step():
@@ -102,7 +170,7 @@ def test_gamescaling_starts_route_feedback_only_for_matching_selected_step():
         def emit(self, kind, payload, **_kwargs): self.rows.append((kind, payload))
     player = SimpleNamespace(viewport_position=(10.0, 10.0), source_observation_id="o1")
     snapshot = SimpleNamespace(player_track_id="p", entities={"p":player},
-        episode_id="ep", scene_id="scene")
+        episode_id="ep", scene_id="scene", timestamp_s=10.0)
     result = SimpleNamespace(snapshot=snapshot, grid={"cell_size_px":32},
         navigation={"direction":"right", "path":[(0, 0), (1, 0)],
             "source_observation_id":"o1", "target_role":"frontier"})
@@ -111,10 +179,11 @@ def test_gamescaling_starts_route_feedback_only_for_matching_selected_step():
     policy._spatial_result = result
     trace = Trace()
     policy.trace_writer = trace
-    observation = SimpleNamespace(observation_id="o1", captured_at_monotonic_s=10.0, t=1.0)
+    observation = SimpleNamespace(observation_id="o1", episode_id="ep", scene_id="scene",
+        captured_at_monotonic_s=10.0, t=1.0)
 
     policy._emit_navigation_arbitration(observation,
-        {"action":"press_key", "key":"ArrowRight"})
+        {"action":"press_key", "key":"ArrowRight"}, candidate_id="route-candidate")
     assert policy.route_progress.pending["expected_cell"] == (1, 0)
     event = next(payload for kind, payload in trace.rows
         if kind == "gamescaling.navigation_arbitration")
@@ -912,6 +981,163 @@ def test_gamescaling_deadline_uses_remaining_episode_time():
         await policy._submit_if_due(obs, now)
         assert policy._task_meta["deadline_s"] <= now + .21
         await policy.finish_episode()
+    asyncio.run(run())
+
+
+def test_gamescaling_request_times_out_at_proposal_deadline_and_resubmits_latest():
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingCPUAdapter
+    class Client:
+        timeout_s = 10.0
+        metrics = {}
+        last_trace = {}
+        trace_writer = None
+        def __init__(self): self.calls = []
+        async def decide_with_deadline(self, observation, *, timeout_s, request_id):
+            self.calls.append((observation.observation_id, timeout_s, request_id))
+            await asyncio.Event().wait()
+    async def run():
+        client = Client()
+        policy = GameScalingCPUAdapter(client=client, explorer=SimpleNamespace(),
+            lifecycle=SimpleNamespace())
+        policy._last_lifecycle_state = "active"
+        policy._inference_enabled = True
+        now = time.monotonic()
+        first = SimpleNamespace(observation_id="o1", episode_id="ep", scene_id="scene",
+            captured_at_monotonic_s=now, public_info={"remaining_time_s":.06})
+        latest = SimpleNamespace(observation_id="o2", episode_id="ep", scene_id="scene",
+            captured_at_monotonic_s=now+.01, public_info={"remaining_time_s":.5})
+        policy._latest_observation = first
+        await policy._submit_if_due(first, now)
+        assert client.calls[0][1] <= .061
+        policy._latest_observation = latest
+        for _ in range(200):
+            if len(client.calls) >= 2:
+                break
+            await asyncio.sleep(.005)
+        assert [call[0] for call in client.calls[:2]] == ["o1", "o2"]
+        assert policy.metrics["gamescaling_deadline_timeouts"] == 1
+        policy._invalidate_proposals()
+        await asyncio.sleep(0)
+    asyncio.run(run())
+
+
+def test_gamescaling_skips_requests_after_observation_or_episode_deadline():
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingCPUAdapter
+    class Client:
+        metrics = {}; last_trace = {}; timeout_s = 1.0
+        async def decide(self, _observation): raise AssertionError("expired request submitted")
+    policy = GameScalingCPUAdapter(client=Client(), explorer=SimpleNamespace(),
+        lifecycle=SimpleNamespace())
+    now = time.monotonic()
+    stale = SimpleNamespace(observation_id="old", episode_id="ep", scene_id="s",
+        captured_at_monotonic_s=now-2.0, public_info={})
+    asyncio.run(policy._submit_if_due(stale, now))
+    assert policy._task is None
+    assert policy._last_submitted_observation_id is None
+    expired_episode = SimpleNamespace(observation_id="ended", episode_id="ep", scene_id="s",
+        captured_at_monotonic_s=now, public_info={"remaining_time_s":0})
+    asyncio.run(policy._submit_if_due(expired_episode, now))
+    assert policy._task is None
+
+
+def test_gamescaling_completion_time_and_context_gate_proposal_cache():
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingCPUAdapter
+    class Explorer:
+        def _context_key(self, _features): return "current-context"
+        assessor = SimpleNamespace(last_features=None)
+    class Client:
+        metrics = {}; last_trace = {}; trace_writer = None
+    class Trace:
+        def __init__(self): self.events = []
+        def emit(self, kind, payload, **_kwargs): self.events.append((kind, payload))
+    async def run():
+        client, explorer = Client(), Explorer()
+        policy = GameScalingCPUAdapter(client=client, explorer=explorer,
+            lifecycle=SimpleNamespace())
+        trace = Trace()
+        policy.trace_writer = trace
+        policy._last_lifecycle_state = "active"
+        policy._inference_enabled = False
+        now = time.monotonic()
+        observation = SimpleNamespace(observation_id="current", episode_id="ep", scene_id="s",
+            captured_at_monotonic_s=now, public_info={})
+        policy._latest_observation = observation
+        proposal = SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(actions=[
+            {"action":"press_key", "key":"A"}])))
+        task = asyncio.get_running_loop().create_future()
+        task.set_result(proposal)
+        policy._task = task
+        policy._task_meta = {"observation_id":"source", "request_id":"late-request",
+            "capture_s":now-.01, "deadline_s":now-.001, "generation":policy._request_generation,
+            "proposal_generation":policy._proposal_generation, "episode_id":"ep", "scene_id":"s",
+            "source_context_key":"current-context"}
+        policy._inference_request_completed(task)
+        assert not policy._cached_proposals
+        outcome = next(payload for kind, payload in trace.events if kind == "gamescaling.arbitration")
+        assert outcome["request_id"] == "late-request"
+        assert outcome["reason"] == "expired_or_context_changed"
+        # Fresh time alone cannot rescue a response whose originating context changed.
+        explorer._context_key = lambda _features: "different-context"
+        policy._task = asyncio.get_running_loop().create_future()
+        task2 = policy._task
+        task2.set_result(proposal)
+        policy._task_meta = {**policy._task_meta, "request_id":"context-request",
+            "capture_s":now, "deadline_s":time.monotonic()+1,
+            "source_context_key":"old-context"}
+        policy._inference_request_completed(task2)
+        assert not policy._cached_proposals
+        assert any(payload.get("request_id") == "context-request"
+            for kind, payload in trace.events if kind == "gamescaling.arbitration")
+    asyncio.run(run())
+
+
+def test_gamescaling_cache_capacity_eviction_emits_request_and_proposal_ids():
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingCPUAdapter
+    class Client:
+        metrics = {}; last_trace = {}; trace_writer = None
+    class Trace:
+        def __init__(self): self.events = []
+        def emit(self, kind, payload, **_kwargs): self.events.append((kind, payload))
+    async def run():
+        policy = GameScalingCPUAdapter(client=Client(), explorer=SimpleNamespace(),
+            lifecycle=SimpleNamespace())
+        trace = Trace()
+        policy.trace_writer = trace
+        policy._last_lifecycle_state = "active"
+        policy._inference_enabled = False
+        capture = time.monotonic()
+        policy._latest_observation = SimpleNamespace(observation_id="current", episode_id="ep",
+            scene_id="s", captured_at_monotonic_s=capture, public_info={})
+        for index in range(9):
+            proposal = SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(actions=[
+                {"action":"press_key", "key":"A"}])))
+            task = asyncio.get_running_loop().create_future()
+            task.set_result(proposal)
+            policy._task = task
+            policy._task_meta = {"observation_id":f"o{index}", "request_id":f"r{index}",
+                "capture_s":capture, "deadline_s":capture+2, "generation":policy._request_generation,
+                "proposal_generation":policy._proposal_generation, "episode_id":"ep", "scene_id":"s",
+                "source_context_key":policy._context_key()}
+            policy._inference_request_completed(task)
+        assert len(policy._cached_proposals) == 8
+        evicted = next(payload for kind, payload in trace.events
+            if kind == "gamescaling.arbitration" and
+            payload.get("reason") == "proposal_cache_capacity_eviction")
+        assert evicted["request_id"] == "r0"
+        assert evicted["proposal_id"]
+        assert evicted["selected"] is False
     asyncio.run(run())
 
 
