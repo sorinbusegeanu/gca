@@ -57,7 +57,7 @@ def test_gamescaling_feeds_confirmed_spatial_state_to_shared_explorer():
         def update(self, *_args, **_kwargs):
             return [SimpleNamespace(track_id="p", centroid=(40.0, 50.0),
                 velocity=(4.0, 0.0), confidence=.9, bbox=(35, 45, 45, 55),
-                last_observation_id="o1", last_timestamp_s=10.0,
+                last_observation_id="o1", last_timestamp_s=9.9,
                 missed_observations=2)]
     player = SimpleNamespace(track_id="p", viewport_position=(40.0, 50.0),
         velocity=(4.0, 0.0), confidence=.9, source_observation_id="o1",
@@ -108,7 +108,9 @@ def test_gamescaling_feeds_confirmed_spatial_state_to_shared_explorer():
         "threat":"threat", "obstacle":"obstacle"}
     player_row = next(row for row in explorer.entities if row["track_id"] == "p")
     assert player_row["confidence"] == .9
-    assert player_row["freshness_s"] == player_row["tracking_freshness_s"] == .1
+    assert player_row["tracking_confidence"] == .9
+    assert abs(player_row["freshness_s"] - .1) < 1e-9
+    assert abs(player_row["tracking_freshness_s"] - .1) < 1e-9
     assert player_row["missed_observations"] == 2
 
 
@@ -1011,6 +1013,10 @@ def test_gamescaling_request_times_out_at_proposal_deadline_and_resubmits_latest
             captured_at_monotonic_s=now+.01, public_info={"remaining_time_s":.5})
         policy._latest_observation = first
         await policy._submit_if_due(first, now)
+        for _ in range(20):
+            if client.calls:
+                break
+            await asyncio.sleep(0)
         assert client.calls[0][1] <= .061
         policy._latest_observation = latest
         for _ in range(200):
@@ -1076,10 +1082,11 @@ def test_gamescaling_completion_time_and_context_gate_proposal_cache():
         task = asyncio.get_running_loop().create_future()
         task.set_result(proposal)
         policy._task = task
-        policy._task_meta = {"observation_id":"source", "request_id":"late-request",
+        meta = {"observation_id":"source", "request_id":"late-request",
             "capture_s":now-.01, "deadline_s":now-.001, "generation":policy._request_generation,
             "proposal_generation":policy._proposal_generation, "episode_id":"ep", "scene_id":"s",
             "source_context_key":"current-context"}
+        policy._task_meta = dict(meta)
         policy._inference_request_completed(task)
         assert not policy._cached_proposals
         outcome = next(payload for kind, payload in trace.events if kind == "gamescaling.arbitration")
@@ -1090,7 +1097,7 @@ def test_gamescaling_completion_time_and_context_gate_proposal_cache():
         policy._task = asyncio.get_running_loop().create_future()
         task2 = policy._task
         task2.set_result(proposal)
-        policy._task_meta = {**policy._task_meta, "request_id":"context-request",
+        policy._task_meta = {**meta, "request_id":"context-request",
             "capture_s":now, "deadline_s":time.monotonic()+1,
             "source_context_key":"old-context"}
         policy._inference_request_completed(task2)
@@ -1217,6 +1224,7 @@ def test_gamescaling_lifecycle_uncertainty_keeps_pending_request_and_continues_i
 
 def test_gamescaling_retries_after_failed_and_empty_requests_with_latest_observation_history():
     import asyncio
+    import time
     from types import SimpleNamespace
     from agents.gamescaling import GameScalingCPUAdapter
 
@@ -1248,13 +1256,14 @@ def test_gamescaling_retries_after_failed_and_empty_requests_with_latest_observa
         client = Client()
         policy = GameScalingCPUAdapter(client=client, explorer=Explorer(), lifecycle=Lifecycle())
         policy._spatial_image = lambda _observation: None
+        now = time.monotonic()
         first = SimpleNamespace(observation_id="o1", episode_id="e", scene_id="s",
-            captured_at_monotonic_s=10.0, image_bytes=b"frame-1", execution_history=(),
+            captured_at_monotonic_s=now, image_bytes=b"frame-1", execution_history=(),
             public_info={}, t=1)
         latest_history = ({"observation_index": 7, "image_bytes": b"history-7",
             "executed_action":"confirmed-action-7", "confirmed":True},)
         latest = SimpleNamespace(observation_id="o2", episode_id="e", scene_id="s",
-            captured_at_monotonic_s=10.2, image_bytes=b"frame-2",
+            captured_at_monotonic_s=now+.2, image_bytes=b"frame-2",
             execution_history=latest_history, public_info={}, t=1.2)
         await policy.decide(first, submit_gamescaling=False)
         await asyncio.sleep(0)

@@ -1197,6 +1197,10 @@ _VERSION_EXECUTION_PROFILES["V10.2.115-gcastarter-model-select"] = {
     "repeat_same_seed": True, "artifact_profile": "lean",
     "profile_description": "Notebook-faithful GCA Starter with a selectable GameScaling or Qwen3.5-0.8B served multimodal model; both use the GameScaling six-slice response contract",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.116-gamescaling-spatial-deadline-corrections"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.114-ordered-collision-path"],
+    "profile_description": "Preserve semantic and tracking evidence in GameScaling spatial state; correlate route learning to confirmed selected actions; expire stale spatial and inference state at its gameplay deadline",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],

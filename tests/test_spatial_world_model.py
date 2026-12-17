@@ -148,7 +148,7 @@ def test_route_progress_requires_confirmed_dispatch_and_classifies_progress():
     assert tracker.start(suggestion, {"action":"press_key", "key":"ArrowRight"},
         observation_id="o1", episode_id="e", scene_id="s",
         player_position=(10, 10), timestamp_s=1.0, cell_size_px=32,
-        candidate_id="route-candidate")
+        candidate_id="route-candidate", require_execution_correlation=True)
     def snapshot(oid, x):
         player = SimpleNamespace(viewport_position=(x, 10), source_observation_id=oid,
             source_timestamp_s=1.3)
@@ -176,7 +176,7 @@ def test_route_progress_classifies_blockage_and_does_not_claim_unconfirmed_actio
     action = {"action":"press_key", "key":"d"}
     assert tracker.start(suggestion, action, observation_id="o1", episode_id="e",
         scene_id="s", player_position=(10, 10), timestamp_s=1.0, cell_size_px=32,
-        candidate_id="route-2")
+        candidate_id="route-2", require_execution_correlation=True)
     player = SimpleNamespace(viewport_position=(10, 10), source_observation_id="o2",
         source_timestamp_s=1.3)
     snapshot = SimpleNamespace(episode_id="e", scene_id="s", observation_id="o2",

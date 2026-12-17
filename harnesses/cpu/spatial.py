@@ -379,7 +379,8 @@ class RouteProgressTracker:
     def start(self, suggestion: Mapping[str, Any], action: Mapping[str, Any], *,
               observation_id: str, episode_id: str, scene_id: str | None,
               player_position: tuple[float, float], timestamp_s: float,
-              cell_size_px: float, candidate_id: str | None = None) -> bool:
+              cell_size_px: float, candidate_id: str | None = None,
+              require_execution_correlation: bool = False) -> bool:
         path = suggestion.get("path")
         direction = suggestion.get("direction")
         if (not isinstance(path, (list, tuple)) or len(path) < 2 or
@@ -407,6 +408,7 @@ class RouteProgressTracker:
             "target_role":suggestion.get("target_role"), "action":dict(action),
             "action_signature":self._action_signature(action),
             "candidate_id":str(candidate_id) if candidate_id is not None else None,
+            "require_execution_correlation":bool(require_execution_correlation),
             "execution_id":None}
         return True
 
@@ -491,6 +493,8 @@ class RouteProgressTracker:
 
     @classmethod
     def _event_matches_route(cls, event: Mapping[str, Any], pending: Mapping[str, Any]) -> bool:
+        if not pending.get("require_execution_correlation"):
+            return cls._event_direction(event) == pending.get("direction")
         source = event.get("source_observation_id") or event.get("pre_action_observation_id")
         execution_id = event.get("execution_id")
         if (str(source or "") != str(pending.get("observation_id") or "") or

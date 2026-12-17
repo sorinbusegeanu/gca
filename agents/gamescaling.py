@@ -879,6 +879,19 @@ class GameScalingCPUAdapter:
         tracks = self.visual_tracker.update(image, observation_id=str(observation_id),
             episode_id=str(episode_id), scene_id=str(scene_id) if scene_id is not None else None,
             timestamp_s=timestamp)
+        track_quality = {}
+        for track in tracks:
+            track_id = str(getattr(track, "track_id", ""))
+            last_timestamp = getattr(track, "last_timestamp_s", timestamp)
+            try:
+                tracking_freshness = max(0.0, timestamp - float(last_timestamp))
+            except (TypeError, ValueError, OverflowError):
+                tracking_freshness = .601
+            track_quality[track_id] = {
+                "tracking_confidence": getattr(track, "confidence", None),
+                "tracking_freshness_s": tracking_freshness,
+                "missed_observations": int(getattr(track, "missed_observations", 0) or 0),
+            }
         entities = [{"track_id": row.track_id, "semantic_role": "unknown",
             "centroid": row.centroid, "velocity": row.velocity,
             "confidence": row.confidence, "bbox": row.bbox,
@@ -991,22 +1004,23 @@ class GameScalingCPUAdapter:
         if spatial_control:
             player_position = tuple(player.viewport_position)
             player_velocity = tuple(player.velocity)
-        tracked_entities = {str(row.get("track_id")): row for row in entities
-            if isinstance(row, Mapping) and row.get("track_id") is not None}
         valid_roles = {"player", "avatar", "target", "resource", "objective",
             "interactable", "threat", "enemy", "hazard", "environment", "obstacle"}
         rows = []
         for entity in (getattr(snapshot, "entities", {}) or {}).values():
             semantic_role = str(getattr(entity, "semantic_role", "unknown") or "unknown").casefold()
+            if spatial_control and str(entity.track_id) == str(player_id):
+                semantic_role = "player"
             if semantic_role not in valid_roles:
                 semantic_role = "unknown"
-            tracking = tracked_entities.get(str(entity.track_id), {})
-            freshness = max(0.0, float(getattr(entity, "freshness_s",
-                timestamp - float(entity.source_timestamp_s))))
+            tracking = track_quality.get(str(entity.track_id), {})
+            freshness = max(0.0, float(tracking.get("tracking_freshness_s",
+                getattr(entity, "freshness_s", timestamp - float(entity.source_timestamp_s)))))
             rows.append({"track_id": str(entity.track_id),
                 "semantic_role": semantic_role,
                 "centroid": entity.viewport_position, "velocity": entity.velocity,
                 "confidence": entity.confidence, "captured_at_monotonic_s": entity.source_timestamp_s,
+                "tracking_confidence": tracking.get("tracking_confidence", entity.confidence),
                 "timestamp_s": entity.source_timestamp_s,
                 "freshness_s": freshness, "tracking_freshness_s": freshness,
                 "source_observation_id": entity.source_observation_id,
@@ -1114,7 +1128,8 @@ class GameScalingCPUAdapter:
                 player_position=tuple(player.viewport_position),
                 timestamp_s=float(capture if isinstance(capture, (int, float)) else time.monotonic()),
                 cell_size_px=float(getattr(result, "grid", {}).get("cell_size_px", 32)),
-                candidate_id=candidate_id or action.get("candidate_id"))
+                candidate_id=candidate_id or action.get("candidate_id"),
+                require_execution_correlation=True)
         self._emit("gamescaling.navigation_arbitration", {
             "navigation_target_role": navigation.get("target_role"),
             "navigation_path_cells": len(navigation.get("path", ()) or ()),
@@ -1180,7 +1195,8 @@ class GameScalingCPUAdapter:
                 timeout_s=effective_timeout, request_id=self._task_meta["request_id"])
         else:
             request_coro = self.client.decide(observation)
-        self._task = asyncio.create_task(asyncio.wait_for(request_coro,
+        request_task = asyncio.create_task(request_coro)
+        self._task = asyncio.create_task(asyncio.wait_for(request_task,
             timeout=effective_timeout))
         self._task.add_done_callback(self._inference_request_completed)
 
