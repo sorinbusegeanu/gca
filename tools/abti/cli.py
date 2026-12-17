@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -171,6 +172,19 @@ def _analyse_with_log(artifacts: Path, *, references: list[Path], model: str,
     with log_path.open("w", encoding="utf-8") as log, redirect_stdout(log), redirect_stderr(log):
         return analyse_artifacts(artifacts, references=references, model=model,
             reasoning=reasoning, timeout_s=timeout_s, **options)
+
+
+def _analyse_with_sysout_log(artifacts: Path, **options):
+    """Run ABTI analysis with wall-clock timing on the caller's stdout."""
+    started_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    started = time.perf_counter()
+    print(f"ABTI analysis START | {started_at} | {artifacts}", flush=True)
+    try:
+        return _analyse_with_log(artifacts, **options)
+    finally:
+        ended_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        elapsed_s = time.perf_counter() - started
+        print(f"ABTI analysis END | {ended_at} | elapsed={elapsed_s:.2f}s", flush=True)
 
 
 def _merge_extended_results(official: dict, ds01: dict, ds_cases: list[tuple[str, str]],
@@ -425,14 +439,13 @@ def main(argv: list[str] | None = None) -> int:
         refs = args.reference or _references(args.version, duration_s=args.duration)
         (output / "abti").mkdir(parents=True, exist_ok=True)
         (output / "abti" / "benchmark.log").write_text(benchmark_output, encoding="utf-8")
-        print(f"ABTI analysis START | {output}", flush=True)
-        data = _analyse_with_log(output, references=refs, model=args.analysis_model,
+        data = _analyse_with_sysout_log(output, references=refs, model=args.analysis_model,
             reasoning=args.analysis_reasoning, timeout_s=args.analysis_timeout_s,
             log_path=output / "abti" / "investigation.log", **options)
         print(f"ABTI analysis DONE | status={data['investigation']['status']}", flush=True)
     else:
         refs = args.reference or _references(exclude=args.artifacts)
-        data = _analyse_with_log(args.artifacts, references=refs, model=args.model,
+        data = _analyse_with_sysout_log(args.artifacts, references=refs, model=args.model,
             reasoning=args.reasoning, timeout_s=args.timeout_s,
             log_path=args.artifacts / "abti" / "investigation.log", **options)
     print(f"ABTI complete | {data['artifact_directory']} | config {data['configuration_validity']} | "

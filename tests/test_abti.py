@@ -2519,3 +2519,35 @@ def test_physical_dispatch_cadence_ignores_release_events_and_wait_decisions():
     result = episode_runtime(events)
     assert result["cpu_opportunities"] == 0
     assert result["physical_dispatch_events"] == 0
+
+
+def test_abti_analysis_stdout_logs_start_timestamp_and_elapsed_time(tmp_path, monkeypatch, capsys):
+    from tools.abti import cli
+
+    monkeypatch.setattr(cli, "_analyse_with_log", lambda *_args, **_kwargs: {"ok":True})
+    result = cli._analyse_with_sysout_log(tmp_path, references=[], model="model",
+        reasoning="medium", timeout_s=1, log_path=tmp_path / "investigation.log")
+
+    output = capsys.readouterr().out.splitlines()
+    assert result == {"ok":True}
+    assert output[0].startswith("ABTI analysis START | 20")
+    assert str(tmp_path) in output[0]
+    assert output[1].startswith("ABTI analysis END | ")
+    assert "elapsed=" in output[1] and output[1].endswith("s")
+
+
+def test_abti_analysis_stdout_logs_duration_when_analysis_fails(tmp_path, monkeypatch, capsys):
+    from tools.abti import cli
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("investigation failed")
+    monkeypatch.setattr(cli, "_analyse_with_log", fail)
+
+    with pytest.raises(RuntimeError, match="investigation failed"):
+        cli._analyse_with_sysout_log(tmp_path, references=[], model="model",
+            reasoning="medium", timeout_s=1, log_path=tmp_path / "investigation.log")
+
+    output = capsys.readouterr().out.splitlines()
+    assert output[0].startswith("ABTI analysis START | 20")
+    assert output[1].startswith("ABTI analysis END | ")
+    assert "elapsed=" in output[1]

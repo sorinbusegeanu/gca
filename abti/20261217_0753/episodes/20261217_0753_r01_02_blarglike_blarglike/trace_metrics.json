@@ -1,0 +1,214 @@
+{
+  "events": 19257,
+  "written": 19257,
+  "dropped": 0,
+  "dropped_essential": 0,
+  "saturation": 0,
+  "write_errors": 0,
+  "queue_capacity": 4096,
+  "instrumentation_overhead_s": 1.0359431274409872,
+  "producer_overhead_s": 0.0,
+  "total_instrumentation_overhead_s": 1.0359431274409872,
+  "serialization_s": 0.39191597065655515,
+  "writer_busy_s": 1.237188855826389,
+  "queue_occupancy": 0,
+  "queue_peak": 74,
+  "bytes_written": 34652965,
+  "trace_bytes": 34652965,
+  "writer_terminated": true,
+  "flush_complete": true,
+  "flush_duration_s": 6.381998537108302e-05,
+  "trace_writer": {
+    "events": 19257,
+    "written": 19257,
+    "dropped": 0,
+    "dropped_essential": 0,
+    "saturation": 0,
+    "write_errors": 0,
+    "queue_capacity": 4096,
+    "instrumentation_overhead_s": 1.0359431274409872,
+    "producer_overhead_s": 0.0,
+    "total_instrumentation_overhead_s": 1.0359431274409872,
+    "serialization_s": 0.39191597065655515,
+    "writer_busy_s": 1.237188855826389,
+    "queue_occupancy": 0,
+    "queue_peak": 74,
+    "bytes_written": 34652965,
+    "trace_bytes": 34652965,
+    "writer_terminated": true,
+    "flush_complete": true,
+    "flush_duration_s": 6.381998537108302e-05
+  },
+  "agent_metrics": {
+    "cpu_visual_assessments": 0,
+    "owner_transitions": [
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:24"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:344"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:428"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:832"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:860"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:1300"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:1408"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:1764"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:1868"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:2184"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:2292"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:2872"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:2900"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:3300"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:3328"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:3656"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:3684"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:4032"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:4136"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:4496"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:4604"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:4960"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:5064"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:5372"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:5480"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:5840"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:5944"
+      }
+    ],
+    "inference_attempts": 555,
+    "inference_failures": 0,
+    "inference_calls": 555
+  },
+  "persistence_status": "complete",
+  "finalized": true
+}

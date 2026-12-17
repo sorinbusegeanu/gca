@@ -1,0 +1,58 @@
+{
+  "events": 19372,
+  "written": 19372,
+  "dropped": 0,
+  "dropped_essential": 0,
+  "saturation": 0,
+  "write_errors": 0,
+  "queue_capacity": 4096,
+  "instrumentation_overhead_s": 1.0107048181816936,
+  "producer_overhead_s": 0.0,
+  "total_instrumentation_overhead_s": 1.0107048181816936,
+  "serialization_s": 0.3846202658605762,
+  "writer_busy_s": 1.2509935191483237,
+  "queue_occupancy": 0,
+  "queue_peak": 74,
+  "bytes_written": 32626911,
+  "trace_bytes": 32626911,
+  "writer_terminated": true,
+  "flush_complete": true,
+  "flush_duration_s": 6.0784019296988845e-05,
+  "trace_writer": {
+    "events": 19372,
+    "written": 19372,
+    "dropped": 0,
+    "dropped_essential": 0,
+    "saturation": 0,
+    "write_errors": 0,
+    "queue_capacity": 4096,
+    "instrumentation_overhead_s": 1.0107048181816936,
+    "producer_overhead_s": 0.0,
+    "total_instrumentation_overhead_s": 1.0107048181816936,
+    "serialization_s": 0.3846202658605762,
+    "writer_busy_s": 1.2509935191483237,
+    "queue_occupancy": 0,
+    "queue_peak": 74,
+    "bytes_written": 32626911,
+    "trace_bytes": 32626911,
+    "writer_terminated": true,
+    "flush_complete": true,
+    "flush_duration_s": 6.0784019296988845e-05
+  },
+  "agent_metrics": {
+    "cpu_visual_assessments": 0,
+    "owner_transitions": [
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:cavebots:64"
+      }
+    ],
+    "inference_attempts": 838,
+    "inference_failures": 0,
+    "inference_calls": 838
+  },
+  "persistence_status": "complete",
+  "finalized": true
+}
