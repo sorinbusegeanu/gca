@@ -31,6 +31,91 @@ def test_confirmed_action_effect_persists_without_evaluator_data(tmp_path):
     assert rows[0]["provenance"]["observation_id"] == "obs-current"
 
 
+def test_verified_route_outcomes_persist_productive_and_corrective_memory(tmp_path):
+    store = GameKnowledgeStore(tmp_path)
+    explorer = AdaptiveExplorer(knowledge_store=store)
+    explorer._knowledge_game_id = "route-game"
+    explorer._allowed_keys = {"ArrowRight"}
+    action = {"action":"press_key", "key":"ArrowRight"}
+    observation = type("Observation", (), {"observation_id":"obs-route"})()
+    outcome = {"verified":True, "state":"reached", "action":action,
+        "source_observation_id":"obs-before", "result_observation_id":"obs-route",
+        "direction":"right", "target_role":"objective"}
+
+    async def run():
+        explorer.record_verified_route_progress(outcome, observation)
+        await explorer._flush_memory_tasks()
+    asyncio.run(run())
+
+    rows = store.load_candidates("route-game")
+    assert {row["category"] for row in rows} == {
+        "successful_strategies", "confirmed_mechanics"}
+    mechanic = next(row for row in rows if row["category"] == "confirmed_mechanics")
+    assert mechanic["content"]["direction"] == "right"
+    assert "displaces_player" in mechanic["content"]["mechanic"]
+    assert mechanic["provenance"]["source"] == "verified_route_execution"
+    strategy = next(row for row in rows if row["category"] == "successful_strategies")
+    assert strategy["content"]["mean_reward"] > 0
+
+    outcome["state"] = "blocked"
+    observation = type("Observation", (), {"observation_id":"obs-blocked"})()
+    async def save_failure():
+        explorer.record_verified_route_progress(outcome, observation)
+        await explorer._flush_memory_tasks()
+    asyncio.run(save_failure())
+    rows = store.load_candidates("route-game")
+    assert {row["category"] for row in rows} == {
+        "successful_strategies", "confirmed_mechanics", "corrective_adaptations"}
+
+    explorer._provisional_action_memory = rows
+    explorer.candidates = [action]
+    current = type("Observation", (), {"observation_id":"obs-next",
+        "visual_frame":object()})()
+    context = explorer._context_key(None)
+    async def revalidate_route_memory():
+        explorer._refresh_persistent_action_memory(current, context)
+        await asyncio.sleep(.02)
+        explorer._refresh_persistent_action_memory(current, context)
+    asyncio.run(revalidate_route_memory())
+    events = explorer.drain_learning_events()
+    assert any(event["kind"] == "persistent_mechanic_revalidated" for event in events)
+    assert explorer._mechanics_preferences
+
+
+def test_directional_resource_cost_memory_is_revalidated_before_reuse(tmp_path):
+    store = GameKnowledgeStore(tmp_path)
+    explorer = AdaptiveExplorer(knowledge_store=store)
+    explorer._knowledge_game_id = "resource-game"
+    explorer._allowed_keys = {"ArrowRight"}
+    change = {"resource_id":"energy", "delta":-2.0, "action_id":"exec-1",
+        "direction":"right", "replenished":False}
+    observation = type("Observation", (), {"observation_id":"obs-cost"})()
+
+    async def persist():
+        explorer.persist_confirmed_resource_costs([change], observation)
+        await explorer._flush_memory_tasks()
+    asyncio.run(persist())
+    saved = store.load_candidates("resource-game")
+    assert len(saved) == 1
+    assert saved[0]["category"] == "behavior_parameters"
+    assert saved[0]["content"]["mean_cost"] == 2.0
+
+    explorer._provisional_action_memory = saved
+    explorer.candidates = [{"action":"press_key", "key":"ArrowRight"}]
+    context = explorer._context_key(None)
+    current = type("Observation", (), {"observation_id":"obs-current",
+        "visual_frame":object()})()
+    async def revalidate():
+        explorer._refresh_persistent_action_memory(current, context)
+        await asyncio.sleep(.02)
+        explorer._refresh_persistent_action_memory(current, context)
+    asyncio.run(revalidate())
+    events = explorer.drain_learning_events()
+    assert any(event["kind"] == "persistent_resource_cost_revalidated" and
+        event["direction"] == "right" and event["mean_cost"] == 2.0
+        for event in events)
+
+
 def test_persisted_action_effect_applies_only_after_current_visual_revalidation(tmp_path):
     store = GameKnowledgeStore(tmp_path)
     action = {"action":"press_key", "key":"ArrowRight"}

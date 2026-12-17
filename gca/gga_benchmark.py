@@ -1175,6 +1175,23 @@ _VERSION_EXECUTION_PROFILES["V10.2.111-closed-loop-resource-memory-foundation"] 
     **_VERSION_EXECUTION_PROFILES["V10.2.110-gamescaling-inference-accounting"],
     "profile_description": "Consume fresh screenshot-grounded resource budgets in spatial routing and persist confirmed adaptive-explorer action effects for context-matched revalidation",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.112-gcastarter-notebook-parity"] = {
+    "agent": "gcastarter", "duration_s_per_game": 300.0, "runs": 1,
+    "repeat_same_seed": True, "artifact_profile": "lean",
+    "profile_description": "Notebook-faithful generic explorer and background planner with GameScaling vLLM inference, held-input persistence and four-second proposal freshness",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.113-closed-loop-feedback"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.111-closed-loop-resource-memory-foundation"],
+    "capabilities": {
+        **_VERSION_EXECUTION_PROFILES["V10.2.111-closed-loop-resource-memory-foundation"]["capabilities"],
+        "entity_discovery": True,
+    },
+    "profile_description": "Use verified route-step outcomes, observed directional resource costs, persistent route/action effects and fresh predicted collision risk in the shared GameScaling and Lumine2 candidate selector",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.114-ordered-collision-path"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.113-closed-loop-feedback"],
+    "profile_description": "Preserve ordered multi-step movement trajectories when scoring fresh predicted collision risk",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],

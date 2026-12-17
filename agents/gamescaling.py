@@ -22,7 +22,9 @@ from agents._gamescaling.keymaps import MOUSE_BUTTONS, TO_PLAYWRIGHT, PLAYWRIGHT
 from agents._gamescaling.prompt import USER_TURN_TEXT, build_system_prompt, translate_controls
 from harnesses.actions import ActionPlan
 from harnesses.base import Decision
-from harnesses.cpu.spatial import ResourceLedger, SpatialUpdateWorker, SpatialWorldModel
+from harnesses.cpu.spatial import (ResourceLedger, RouteProgressTracker,
+    SpatialUpdateWorker, SpatialWorldModel, merge_current_semantic_entities)
+from harnesses.cpu.semantic_observer import AsyncVisualSemanticObserver
 from harnesses.cpu.tracking import AutonomousObjectTracker
 
 
@@ -83,6 +85,7 @@ class GameScalingProposalClient:
         self.history_len = int(history_len)
         self.reasoning = bool(reasoning)
         self.session = requests.Session()
+        self._semantic_session = requests.Session()
         self.system_prompt = ""
         self.metrics: dict[str, Any] = {}
         self.last_trace: dict[str, Any] = {}
@@ -136,6 +139,66 @@ class GameScalingProposalClient:
 
     async def close(self) -> None:
         self.session.close()
+        self._semantic_session.close()
+
+    def analyze_visual_scene(self, image_bytes: bytes, instructions: str,
+                             observation_id: str | None = None) -> str:
+        """Return bounded JSON visual labels for the asynchronous spatial worker."""
+        request_id = uuid.uuid4().hex
+        started = time.monotonic()
+        metrics = getattr(self, "metrics", None)
+        if isinstance(metrics, dict):
+            metrics["semantic_http_requests"] = int(metrics.get("semantic_http_requests", 0)) + 1
+        image = _image_url(bytes(image_bytes))
+        prompt = ("Inspect this game screenshot using only visible evidence. "
+            "Return JSON only with schema {\"entities\":[{\"bbox\":[left,top,right,bottom],"
+            "\"role\":\"player|target|resource|objective|interactable|threat|enemy|hazard|"
+            "environment|obstacle|wall\",\"name\":string,\"confidence\":number}],"
+            "\"resources\":[{\"name\":string,\"value\":number,\"capacity\":number|null,"
+            "\"confidence\":number,\"replenishment_visible\":boolean}]}. Bounding boxes are "
+            "normalized to 0..1. Include only clearly visible entities/resources. Do not infer "
+            "hidden state or game score. Game instructions: " + str(instructions or "")[:1200])
+        self._emit_model_event("model.request.created", {"request_id":request_id,
+            "observation_id":observation_id, "request_type":"visual_semantic_observation",
+            "model_id":self.model, "state":"submitted",
+            "request_started_monotonic_s":started}, request_id=request_id,
+            observation_id=observation_id)
+        try:
+            response = self._semantic_session.post(self.url, headers=self._headers(), timeout=self.timeout_s,
+                json={"model":self.model, "messages":[
+                    {"role":"system", "content":"You are a screenshot-only visual annotation service. Output valid JSON."},
+                    {"role":"user", "content":[{"type":"text", "text":prompt},
+                        {"type":"image_url", "image_url":{"url":image}}]}],
+                    "temperature":0, "max_tokens":512})
+            response.raise_for_status()
+            body = response.json()
+            choices = body.get("choices", ()) if isinstance(body, Mapping) else ()
+            message = choices[0].get("message", {}) if choices else {}
+            content = message.get("content", "") if isinstance(message, Mapping) else ""
+            if isinstance(content, list):
+                content = "".join(str(part.get("text", "")) for part in content
+                    if isinstance(part, Mapping))
+            if not isinstance(content, str):
+                raise ValueError("visual semantics response content was not text")
+            usage = body.get("usage", {}) if isinstance(body, Mapping) else {}
+            if isinstance(metrics, dict) and isinstance(usage, Mapping):
+                for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                    if isinstance(usage.get(key), (int, float)):
+                        metrics[f"semantic_{key}"] = int(metrics.get(f"semantic_{key}", 0)) + max(
+                            0, int(usage[key]))
+            self._emit_model_event("model.response", {"request_id":request_id,
+                "observation_id":observation_id, "request_type":"visual_semantic_observation",
+                "model_id":self.model, "state":"completed",
+                "latency_s":max(0.0, time.monotonic()-started), **dict(usage)},
+                request_id=request_id, observation_id=observation_id)
+            return content
+        except Exception as exc:
+            self._emit_model_event("model.response", {"request_id":request_id,
+                "observation_id":observation_id, "request_type":"visual_semantic_observation",
+                "model_id":self.model, "state":"failed", "error_type":type(exc).__name__,
+                "latency_s":max(0.0, time.monotonic()-started)}, request_id=request_id,
+                observation_id=observation_id)
+            raise
 
     def _observation_image(self, observation) -> bytes:
         image = getattr(observation, "image_bytes", None)
@@ -598,10 +661,14 @@ class GameScalingCPUAdapter:
             reconstruct_visual_grid=True, smooth_motion=True))
         self.visual_tracker = visual_tracker or AutonomousObjectTracker(max_objects=24)
         self.resource_ledger = ResourceLedger()
+        self.route_progress = RouteProgressTracker()
+        self.semantic_observer = AsyncVisualSemanticObserver(interval_s=8.0,
+            max_label_age_s=4.0)
         self._spatial_input_history: list[dict[str, Any]] = []
         self._spatial_result = None
         self._spatial_generation = 0
         self.resource_ledger.reset()
+        self.route_progress.reset()
         self._metrics: dict[str, Any] = {"cpu_visual_assessments": 0,
             "owner_transitions": [], "gamescaling_proposals": 0}
         self._trace_writer = None
@@ -686,6 +753,7 @@ class GameScalingCPUAdapter:
         self._last_lifecycle_state = None
         self._last_lifecycle_transition_key = None
         self._latest_observation = None
+        self.semantic_observer.reset()
         if isinstance(getattr(self.client, "metrics", None), dict):
             self.client.metrics.clear()
         await self.client.activate(context)
@@ -697,8 +765,10 @@ class GameScalingCPUAdapter:
         self._spatial_input_history.clear()
         self._spatial_result = None
         self.resource_ledger.reset()
+        self.route_progress.reset()
         self._spatial_generation = 0
         self.lifecycle.reset()
+        self.semantic_observer.reset()
         game = getattr(context, "game", None)
         player = getattr(game, "player", None)
         controls = getattr(player, "controls", None)
@@ -722,10 +792,13 @@ class GameScalingCPUAdapter:
         self._spatial_input_history.clear()
         self._spatial_result = None
         self.resource_ledger.reset()
+        self.route_progress.reset()
         self.lifecycle.reset()
+        self.semantic_observer.reset()
 
     async def close(self) -> None:
         self._invalidate_proposals()
+        self.semantic_observer.reset()
         await self.client.close()
         close = getattr(self.explorer, "close", None)
         if callable(close):
@@ -773,13 +846,54 @@ class GameScalingCPUAdapter:
             "timestamp_s": getattr(row, "timestamp_s", row.last_timestamp_s),
             "episode_id": str(episode_id),
             "scene_id": scene_id} for row in tracks]
+        visual_results = getattr(observation, "visual_results", None)
+        if not isinstance(visual_results, dict):
+            visual_results = {}
+            observation.visual_results = visual_results
+        semantic_result = self.semantic_observer.poll(observation_id=str(observation_id),
+            episode_id=str(episode_id), scene_id=str(scene_id) if scene_id is not None else None,
+            timestamp_s=timestamp, entities=entities, width=image.width, height=image.height)
+        if semantic_result.get("state") not in {"pending", "cancelled"}:
+            self._emit("visual.semantic_observation", {key:value for key,value in semantic_result.items()
+                if key not in {"semantic_entities", "resource_indicators"}}, observation)
+        if semantic_result.get("state") == "completed":
+            visual_results["semantic_entities"] = [
+                *(visual_results.get("semantic_entities", ()) or ()),
+                *semantic_result.get("semantic_entities", ())]
+            visual_results["resource_indicators"] = [
+                *(visual_results.get("resource_indicators", ()) or ()),
+                *semantic_result.get("resource_indicators", ())]
+        image_bytes = None
+        try:
+            image_bytes = self.client._observation_image(observation)
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        infer_semantics = getattr(self.client, "analyze_visual_scene", None)
+        if callable(infer_semantics) and image_bytes:
+            started = self.semantic_observer.submit(infer_semantics,
+                image_bytes=image_bytes, instructions=self._public_instructions,
+                observation_id=str(observation_id), episode_id=str(episode_id),
+                scene_id=str(scene_id) if scene_id is not None else None,
+                timestamp_s=timestamp, game_time_s=float(getattr(observation, "t", 0.0)),
+                entities=entities, width=image.width, height=image.height)
+            if started:
+                self._emit("visual.semantic_observation", {"state":"started",
+                    "source_observation_id":str(observation_id),
+                    "episode_id":str(episode_id), "scene_id":scene_id}, observation)
+        entities = merge_current_semantic_entities(entities,
+            visual_results,
+            observation_id=str(observation_id), episode_id=str(episode_id),
+            scene_id=str(scene_id) if scene_id is not None else None,
+            timestamp_s=timestamp)
         outcome = getattr(observation, "action_outcome", None)
         confirmed_action_id = None
         confirmed_action_time_s = None
+        confirmed_action = None
         for event in reversed(getattr(outcome, "input_events", ()) or ()):
             if isinstance(event, Mapping) and event.get("input_dispatch_monotonic_s") is not None:
                 confirmed_action_id = str(event.get("execution_id") or event.get("event_id") or "") or None
                 confirmed_action_time_s = event.get("input_dispatch_monotonic_s")
+                confirmed_action = event.get("action") if isinstance(event.get("action"), Mapping) else None
                 break
         for event in getattr(outcome, "input_events", ()) or ():
             if not isinstance(event, Mapping) or event.get("input_dispatch_monotonic_s") is None:
@@ -794,8 +908,14 @@ class GameScalingCPUAdapter:
         resource_result = self.resource_ledger.observe_visual_results(
             getattr(observation, "visual_results", None), observation_id=str(observation_id),
             timestamp_s=timestamp, confirmed_action_id=confirmed_action_id,
-            confirmed_action_time_s=confirmed_action_time_s)
+            confirmed_action_time_s=confirmed_action_time_s,
+            confirmed_action=confirmed_action)
+        persist_costs = getattr(self.explorer, "persist_confirmed_resource_costs", None)
+        if callable(persist_costs):
+            persist_costs(resource_result["changes"], observation)
         resource_budgets = self.resource_ledger.available_budgets(timestamp)
+        directional_resource_use = self.resource_ledger.directional_costs()
+        resource_sources = self.resource_ledger.source_observation_ids()
         result, generation = self.spatial_worker.submit(image,
             observation_id=str(observation_id), episode_id=str(episode_id),
             scene_id=str(scene_id) if scene_id is not None else None,
@@ -803,7 +923,8 @@ class GameScalingCPUAdapter:
             input_events=self._spatial_input_history,
             held_state=getattr(observation, "held_state", None) or {},
             elapsed_gameplay_s=float(getattr(observation, "t", 0.0)),
-            resource_budgets=resource_budgets)
+            resource_budgets=resource_budgets,
+            directional_resource_use=directional_resource_use)
         if result is None or generation == self._spatial_generation:
             return
         snapshot = result.snapshot
@@ -814,6 +935,14 @@ class GameScalingCPUAdapter:
         self._spatial_result, self._spatial_generation = result, generation
         player_id = getattr(snapshot, "player_track_id", None)
         player = (snapshot.entities.get(player_id) if player_id else None)
+        outcome = self.route_progress.observe(snapshot, timestamp_s=timestamp,
+            input_events=getattr(getattr(observation, "action_outcome", None),
+                "input_events", ()) or ())
+        if outcome is not None:
+            learn_route = getattr(self.explorer, "record_verified_route_progress", None)
+            if callable(learn_route):
+                learn_route(outcome, observation)
+            self._emit("spatial.route_progress", outcome, observation)
         player_position = player_velocity = None
         spatial_control = bool(player is not None and
             snapshot.player_identity_confidence >= .6 and
@@ -875,8 +1004,10 @@ class GameScalingCPUAdapter:
             "resource_rejected_count": resource_result["rejected"],
             "resource_change_count": len(resource_result["changes"]),
             "resource_budgets": resource_budgets,
-            "resource_budget_source_observation_id": (str(observation_id)
-                if resource_budgets else None),
+            "directional_resource_costs": directional_resource_use,
+            "resource_budget_source_observation_id": (next(iter(set(resource_sources.values())))
+                if resource_sources and len(set(resource_sources.values())) == 1 else None),
+            "resource_budget_source_observation_ids": resource_sources,
             "provisional_entity_count": len(entities),
             "evaluator_data_used": False}, observation)
 
@@ -913,12 +1044,28 @@ class GameScalingCPUAdapter:
                 if isinstance(step, Mapping):
                     keys.update(str(key) for key in step.get("keys", ()) or ())
         direction = navigation.get("direction")
+        route_action_selected = (direction in direction_keys and
+            bool(keys.intersection(direction_keys[direction])))
+        route_started = False
+        snapshot = getattr(result, "snapshot", None)
+        player_id = getattr(snapshot, "player_track_id", None)
+        player = getattr(snapshot, "entities", {}).get(player_id) if player_id else None
+        if route_action_selected and player is not None:
+            observation_id = getattr(observation, "observation_id", None)
+            capture = getattr(observation, "captured_at_monotonic_s", None)
+            route_started = self.route_progress.start(navigation, action,
+                observation_id=str(observation_id or ""),
+                episode_id=str(getattr(snapshot, "episode_id", "")),
+                scene_id=getattr(snapshot, "scene_id", None),
+                player_position=tuple(player.viewport_position),
+                timestamp_s=float(capture if isinstance(capture, (int, float)) else time.monotonic()),
+                cell_size_px=float(getattr(result, "grid", {}).get("cell_size_px", 32)))
         self._emit("gamescaling.navigation_arbitration", {
             "navigation_target_role": navigation.get("target_role"),
             "navigation_path_cells": len(navigation.get("path", ()) or ()),
             "navigation_direction": direction,
-            "route_action_selected": direction in direction_keys and
-                bool(keys.intersection(direction_keys[direction])),
+            "route_action_selected": route_action_selected,
+            "route_step_tracking_started": route_started,
             "selected_action_keys": sorted(keys)[:8],
             "source_observation_id": navigation.get("source_observation_id")}, observation)
 
@@ -1091,6 +1238,10 @@ class GameScalingCPUAdapter:
         drain_learning = getattr(self.explorer, "drain_learning_events", None)
         if callable(drain_learning):
             for event in drain_learning():
+                if event.get("kind") == "persistent_resource_cost_revalidated":
+                    self.resource_ledger.restore_directional_cost(
+                        event.get("direction"), event.get("resource_id"),
+                        mean=event.get("mean_cost"), samples=event.get("sample_count", 1))
                 self._emit("learning.persistent_memory", event, observation)
         features = getattr(getattr(self.explorer, "assessor", None), "last_features", None)
         lifecycle = self.lifecycle.observe(observation, features=features,
@@ -1152,16 +1303,35 @@ class GameScalingCPUAdapter:
             except Exception as exc:
                 score_row = {"score_error": f"{type(exc).__name__}: {exc}"[:240]}
             score_row = score_row if isinstance(score_row, Mapping) else {}
+            if "predicted_collision_penalty" not in score_row:
+                risk_estimator = getattr(self.explorer, "_predicted_collision_risk", None)
+                if callable(risk_estimator):
+                    try:
+                        risk, clearance = risk_estimator(candidate)
+                        score_row = {**score_row, "predicted_collision_penalty":risk,
+                            "predicted_minimum_clearance_px":clearance}
+                    except Exception:
+                        score_row = {**score_row, "predicted_collision_penalty":1.0}
             try:
                 score = float(score_row.get("final_score", 0.0) or 0.0)
                 if not math.isfinite(score):
                     score = 0.0
             except (TypeError, ValueError, OverflowError):
                 score = 0.0
+            risk = float(score_row.get("predicted_collision_penalty", 0.0) or 0.0)
+            risk_threshold = float(getattr(self.explorer, "collision_risk_threshold", .45))
+            if not math.isfinite(risk) or risk >= risk_threshold:
+                outcomes.append({"candidate_source":"gamescaling",
+                    "proposal_id":meta.get("proposal_id"), "request_id":meta.get("request_id"),
+                    "reason":"predicted_collision_risk", "selected":False,
+                    "grounded":True, "observation_id":getattr(observation, "observation_id", None),
+                    "predicted_collision_penalty":risk,
+                    "predicted_minimum_clearance_px":score_row.get(
+                        "predicted_minimum_clearance_px")})
+                continue
             kept.append((model_proposal, meta, candidate, score_row, score))
-        # A hard-valid model proposal is executable at this boundary regardless
-        # of learned ranking or the CPU score. If several are still fresh, use
-        # the one grounded in the newest source screenshot.
+        # Fresh grounded proposals with a predicted near-term collision yield to
+        # the shared CPU candidate pool; otherwise the newest screenshot wins.
         selected = max(enumerate(kept), key=lambda indexed: (
             float(indexed[1][1].get("capture_s", float("-inf"))),
             float(indexed[1][1].get("completed_s", 0.0)), indexed[0]),
@@ -1178,11 +1348,14 @@ class GameScalingCPUAdapter:
                 "request_id": row[1].get("request_id"),
                 "reason": "selected_direct_fresh_proposal" if is_selected else
                     superseded_reason,
-                "selected": is_selected,
+                "selected": is_selected, "grounded": True,
+                "observation_id": getattr(observation, "observation_id", None),
                 "proposal_source_capture_s": row[1].get("capture_s"),
                 **({"score_error": row[3]["score_error"]}
                     if row[3].get("score_error") else {}),
-                "gamescaling_candidate_score": row[4], "cpu_candidate_score": cpu_score})
+                "gamescaling_candidate_score": row[4], "cpu_candidate_score": cpu_score,
+                "predicted_collision_penalty": row[3].get("predicted_collision_penalty", 0.0),
+                "predicted_minimum_clearance_px": row[3].get("predicted_minimum_clearance_px")})
         model_wins = selected is not None
         self._last_trace["gamescaling_arbitration_outcomes"] = outcomes
         for outcome in outcomes:
@@ -1224,11 +1397,18 @@ class GameScalingCPUAdapter:
     def _sync_client_metrics(self) -> None:
         source = self.client.metrics if isinstance(getattr(self.client, "metrics", None), Mapping) else {}
         for name in ("inference_attempts", "inference_failures", "inference_calls",
-                     "http_requests", "tokens", "prompt_tokens", "completion_tokens"):
+                     "http_requests", "tokens", "prompt_tokens", "completion_tokens",
+                     "semantic_http_requests", "semantic_prompt_tokens",
+                     "semantic_completion_tokens", "semantic_total_tokens"):
             self._metrics[name] = int(source.get(name, 0) or 0)
             self._metrics[f"gamescaling_{name}"] = self._metrics[name]
-        self._metrics["model_calls"] = int(source.get("model_calls",
-            source.get("http_requests", 0)) or 0)
+        for target, source_key in (("tokens", "semantic_total_tokens"),
+                                   ("prompt_tokens", "semantic_prompt_tokens"),
+                                   ("completion_tokens", "semantic_completion_tokens")):
+            self._metrics[target] += int(source.get(source_key, 0) or 0)
+        self._metrics["model_calls"] = (int(source.get("model_calls",
+            source.get("http_requests", 0)) or 0) +
+            int(source.get("semantic_http_requests", 0) or 0))
 
     def _exploration_fallback(self, observation, selected) -> list[dict[str, Any]]:
         """Reuse CPU exploration scoring and return the best currently grounded action."""
@@ -1242,7 +1422,9 @@ class GameScalingCPUAdapter:
             candidate = next((item for index, item in enumerate(candidates)
                 if callable(action_id) and str(action_id(index, item)) ==
                     str(row.get("candidate_id", ""))), None)
-            if isinstance(candidate, dict) and self._native_action_grounded(candidate, observation):
+            if (isinstance(candidate, dict) and self._native_action_grounded(candidate, observation) and
+                    float(row.get("predicted_collision_penalty", 0.0) or 0.0) <
+                        float(getattr(self.explorer, "collision_risk_threshold", .45))):
                 grounded_rows.append((row, float(row.get("final_score", 0.0) or 0.0), candidate))
         eligible = [item for item in grounded_rows if self._candidate_is_eligible(item[0])]
         if not eligible and grounded_rows:
@@ -1254,7 +1436,11 @@ class GameScalingCPUAdapter:
             return [dict(max(eligible, key=lambda item: item[1])[2])]
         actions = list(getattr(getattr(getattr(selected, "decision", None),
             "plan", None), "actions", ()) or ())
-        return [dict(actions[0])] if actions and self._native_action_grounded(actions[0], observation) else []
+        score_row = next((row for row in ranked if isinstance(row, Mapping) and
+            row.get("candidate_id") == getattr(selected, "candidate_id", None)), {})
+        return [dict(actions[0])] if (actions and self._native_action_grounded(actions[0], observation)
+            and float(score_row.get("predicted_collision_penalty", 0.0) or 0.0) <
+                float(getattr(self.explorer, "collision_risk_threshold", .45))) else []
 
     async def decide_cpu_while_model_pending(self, observation):
         return await self.decide(observation, submit_gamescaling=False)

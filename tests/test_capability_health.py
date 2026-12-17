@@ -15,7 +15,8 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
     assert {
         "runtime_initialization", "cpu_exploration_action_execution",
         "visual_capture_processing", "lifecycle_recognition_recovery",
-        "strategic_llm_scheduling_guidance", "entity_discovery", "entity_tracking",
+        "strategic_llm_scheduling_guidance", "entity_discovery",
+        "async_visual_semantic_observation", "entity_tracking",
         "dynamic_cpu_candidate_generation", "objective_understanding",
         "objective_indicator_extraction", "objective_reward_learning",
         "semantic_learning", "reusable_behaviors", "productive_persistence",
@@ -62,6 +63,26 @@ def test_lumine_dynamic_prompt_health_requires_successful_composition_evidence()
                if item["capability_id"] == "lumine_dynamic_prompt_composition")
     assert row["status"] == "NOT_EXERCISED"
     assert row["successful_outputs"] == 0
+
+
+def test_async_visual_semantics_health_requires_track_or_resource_output():
+    config = {"agent":"gamescaling", "games":["blarglike"],
+        "capabilities":{"entity_discovery":True}}
+    trace = {"episode":[
+        _event("visual.semantic_observation", "blarglike", {"state":"started"}, 1),
+        _event("visual.semantic_observation", "blarglike", {
+            "state":"completed", "source_observation_id":"obs-1",
+            "matched_track_count":2, "resource_reading_count":0}, 2),
+        _event("visual.semantic_observation", "blarglike", {
+            "state":"completed", "matched_track_count":0,
+            "resource_reading_count":0}, 3),
+    ]}
+    row = next(row for row in build_capability_health(trace, config)["aggregate"]
+        if row["capability_id"] == "async_visual_semantic_observation")
+    assert row["enabled"] is True
+    assert row["activation_opportunities"] == 3
+    assert row["activations"] == 1
+    assert row["successful_outputs"] == 1
 
 
 def test_effective_capability_flags_override_agent_family_defaults():
@@ -172,6 +193,22 @@ def test_spatial_capability_success_requires_concrete_trace_outputs():
     assert rows["spatial_world_model_resource_navigation"]["successful_outputs"] == 1
 
 
+def test_collision_avoidance_success_requires_risk_adjusted_grounded_selection():
+    config = {"agent":"gamescaling", "games":["blarglike"],
+        "capabilities":{"spatial_world_model":True}}
+    opportunity = _event("gamescaling.arbitration", "blarglike", {
+        "selected":False, "grounded":True, "predicted_collision_penalty":.4,
+        "observation_id":"obs-1"}, 1)
+    selected = _event("lumine_cpu.arbitration", "blarglike", {
+        "selected":True, "grounded":True, "predicted_collision_penalty":.2,
+        "observation_id":"obs-2"}, 2)
+    row = next(row for row in build_capability_health(
+        {"episode":[opportunity, selected]}, config)["aggregate"]
+        if row["capability_id"] == "predictive_interception_collision_avoidance")
+    assert row["activation_opportunities"] == 2
+    assert row["successful_outputs"] == 1
+
+
 def test_frontier_exploration_health_requires_a_grounded_route_output():
     config = {"games": ["blarglike"], "capabilities": {"spatial_world_model": True}}
     trace = {"episode": [
@@ -223,6 +260,26 @@ def test_gamescaling_frontier_arbitration_is_included_in_health_evidence():
         {"agent":"gamescaling", "games":["blarglike"]})["aggregate"]
         if row["capability_id"] == "spatial_frontier_exploration")
 
+    assert row["enabled"] is True
+    assert row["activation_opportunities"] == 1
+    assert row["activations"] == 1
+    assert row["successful_outputs"] == 1
+
+
+def test_verified_route_feedback_requires_a_correlated_physical_outcome():
+    trace = {"episode":[
+        _event("gamescaling.navigation_arbitration", "blarglike", {
+            "route_action_selected":True, "route_step_tracking_started":True,
+            "navigation_target_role":"frontier", "navigation_path_cells":2,
+        }, 1),
+        _event("spatial.route_progress", "blarglike", {
+            "state":"blocked", "verified":True,
+            "source_observation_id":"o1", "result_observation_id":"o2",
+        }, 2),
+    ]}
+    row = next(row for row in build_capability_health(trace,
+        {"agent":"gamescaling", "games":["blarglike"]})["aggregate"]
+        if row["capability_id"] == "verified_route_step_feedback")
     assert row["enabled"] is True
     assert row["activation_opportunities"] == 1
     assert row["activations"] == 1
@@ -587,6 +644,17 @@ def test_gamescaling_cpu_health_is_independent_of_lumine_recovery():
     assert rows["gamescaling_cpu_arbitration"]["status"] == "PASS"
     assert rows["lumine_cpu_visual_monitoring"]["enabled"] is False
     assert rows["lumine_cpu_action_arbitration"]["enabled"] is False
+
+
+def test_gcastarter_does_not_claim_the_gamescaling_lifecycle_arbitration_path():
+    trace = {"episode": [_event("gamescaling.arbitration", "blarglike",
+        {"selected": True, "candidate_source": "gcastarter_cpu"}, 1)]}
+    rows = {row["capability_id"]: row for row in build_capability_health(
+        trace, {"agent": "gcastarter", "games": ["blarglike"]})["aggregate"]}
+
+    assert rows["gamescaling_cpu_arbitration"]["enabled"] is False
+    assert rows["gamescaling_cpu_arbitration"]["status"] == "DISABLED"
+    assert rows["gamescaling_async_proposals"]["enabled"] is True
 
 
 def test_direct_fresh_proposal_events_establish_both_arbitration_capabilities():

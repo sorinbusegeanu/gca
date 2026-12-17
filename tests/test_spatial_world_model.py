@@ -32,7 +32,8 @@ def test_resource_ledger_tracks_fresh_inventory_costs_and_visible_replenishment(
     spent = ledger.observe([reading("o2", 6)], observation_id="o2", timestamp_s=2.0,
         confirmed_action_id="execution-1", confirmed_action_time_s=1.5)
     assert spent["changes"] == [{"resource_id":"energy", "delta":-2.0,
-        "action_id":"execution-1", "replenished":False, "observation_id":"o2"}]
+        "action_id":"execution-1", "direction":None, "replenished":False,
+        "observation_id":"o2"}]
     assert ledger.action_cost("execution-1", "energy") == {"mean":2.0,"samples":1.0}
     replenished = ledger.observe([reading("o3", 8, replenishment=True)],
         observation_id="o3", timestamp_s=3.0)
@@ -56,9 +57,131 @@ def test_resource_ledger_keeps_unknown_or_stale_readings_out_of_route_budgets():
     invalid = {"resource_id":"fuel", "value":0, "capacity":10, "confidence":.9,
         "observation_id":"old", "captured_at_monotonic_s":1.0,
         "visual_provenance":"screen", "visible":True}
-    result = ledger.observe([invalid], observation_id="now", timestamp_s=2.0)
+    result = ledger.observe([invalid], observation_id="now", timestamp_s=5.0)
     assert result["accepted"] == 0 and result["rejected"] == 1
-    assert ledger.available_budgets(2.0) == {}
+    assert ledger.available_budgets(5.0) == {}
+
+
+def test_resource_ledger_accepts_fresh_async_visual_value_with_source_provenance():
+    from harnesses.cpu.spatial import ResourceLedger
+    ledger = ResourceLedger(max_age_s=.6)
+    async_reading = {"resource_id":"fuel", "value":6, "capacity":10,
+        "confidence":.9, "observation_id":"source-frame-4",
+        "captured_at_monotonic_s":10.0, "visual_provenance":"async_vllm_current_screenshot",
+        "visible":True, "async_visual_semantic":True}
+    accepted = ledger.observe([async_reading], observation_id="current-frame-5", timestamp_s=10.4)
+    assert accepted["accepted"] == 1
+    assert ledger.available_budgets(10.4) == {"fuel":5.0}
+    assert ledger.source_observation_ids() == {"fuel":"source-frame-4"}
+    expired = ledger.observe([{**async_reading, "value":7}],
+        observation_id="current-frame-6", timestamp_s=10.7)
+    assert expired["accepted"] == 0
+
+
+def test_resource_ledger_learns_directional_action_cost_and_path_budget_uses_it():
+    from harnesses.cpu.spatial import ResourceLedger
+    ledger = ResourceLedger(reserve_fraction=0)
+    def row(oid, value, captured):
+        return {"resource_id":"energy", "value":value, "capacity":10,
+            "confidence":.9, "observation_id":oid,
+            "captured_at_monotonic_s":captured,
+            "visual_provenance":"screenshot_hud", "visible":True}
+    ledger.observe([row("o1", 8, 1.0)], observation_id="o1", timestamp_s=1.0)
+    ledger.observe([row("o2", 6, 2.0)], observation_id="o2", timestamp_s=2.0,
+        confirmed_action_id="exec-1", confirmed_action_time_s=1.5,
+        confirmed_action={"action":"press_key", "key":"ArrowRight"})
+    costs = ledger.directional_costs()
+    assert costs == {"right":{"energy":2.0}}
+    path = find_grid_path((0, 0), (1, 0), width=2, height=1,
+        resource_budgets={"energy":1}, directional_resource_use=costs)
+    assert path == []
+
+
+def test_visual_semantics_merge_only_when_current_and_provenance_matched():
+    from harnesses.cpu.spatial import merge_current_semantic_entities
+    provisional = [{"track_id":"p", "centroid":(10, 10), "velocity":(0, 0),
+        "semantic_role":"unknown", "confidence":.8}]
+    results = {"semantic_entities":[
+        {"track_id":"p", "semantic_role":"player", "centroid":(11, 10),
+         "confidence":.9, "observation_id":"o2", "episode_id":"e", "scene_id":"s",
+         "semantic_source_observation_id":"o1"},
+        {"track_id":"stale", "semantic_role":"threat", "centroid":(40, 40),
+         "confidence":.99, "observation_id":"o1"},
+        {"track_id":"uncertain", "semantic_role":"resource", "centroid":(50, 50),
+         "confidence":.3, "observation_id":"o2"},
+        {"track_id":"ammo", "entity_type":"ammunition", "semantic_role":"resource",
+         "centroid":(60, 50), "confidence":.9, "observation_id":"o2",
+         "resource_value":4, "capacity":8, "visible":True},
+    ]}
+    rows = merge_current_semantic_entities(provisional, results,
+        observation_id="o2", episode_id="e", scene_id="s", timestamp_s=2.0)
+    assert len(rows) == 2
+    assert rows[0]["semantic_role"] == "player"
+    assert rows[0]["centroid"] == (11, 10)
+    assert rows[0]["semantic_provenance"] == "current_visual_semantic_observation"
+    assert rows[0]["semantic_source_observation_id"] == "o1"
+    assert results["resource_indicators"][0]["resource_id"] == "ammunition"
+    assert results["resource_indicators"][0]["value"] == 4
+
+
+def test_resource_directional_cost_ignores_ambiguous_or_nonmovement_action():
+    from harnesses.cpu.spatial import ResourceLedger
+    ledger = ResourceLedger(reserve_fraction=0)
+    def row(oid, value, captured):
+        return {"resource_id":"fuel", "value":value, "capacity":10,
+            "confidence":.9, "observation_id":oid,
+            "captured_at_monotonic_s":captured,
+            "visual_provenance":"screenshot_hud", "visible":True}
+    ledger.observe([row("o1", 8, 1)], observation_id="o1", timestamp_s=1)
+    ledger.observe([row("o2", 7, 2)], observation_id="o2", timestamp_s=2,
+        confirmed_action_id="exec", confirmed_action_time_s=1.5,
+        confirmed_action={"action":"set_keys", "keys":["ArrowRight", "ArrowUp"]})
+    assert ledger.directional_costs() == {}
+
+
+def test_route_progress_requires_confirmed_dispatch_and_classifies_progress():
+    from types import SimpleNamespace
+    from harnesses.cpu.spatial import RouteProgressTracker
+    tracker = RouteProgressTracker()
+    suggestion = {"direction":"right", "path":[(0, 0), (1, 0)],
+        "source_observation_id":"o1", "target_track_id":"goal", "target_role":"objective"}
+    assert tracker.start(suggestion, {"action":"press_key", "key":"ArrowRight"},
+        observation_id="o1", episode_id="e", scene_id="s",
+        player_position=(10, 10), timestamp_s=1.0, cell_size_px=32)
+    def snapshot(oid, x):
+        player = SimpleNamespace(viewport_position=(x, 10), source_observation_id=oid,
+            source_timestamp_s=1.3)
+        return SimpleNamespace(episode_id="e", scene_id="s", observation_id=oid,
+            player_track_id="p", player_identity_confidence=.9, entities={"p":player})
+    events = [{"action":{"action":"press_key", "key":"ArrowRight"},
+        "input_dispatch_monotonic_s":1.05}]
+    assert tracker.observe(snapshot("o2", 40), timestamp_s=1.3,
+        input_events=events)["state"] == "reached"
+    assert tracker.outcomes["reached"] == 1
+
+
+def test_route_progress_classifies_blockage_and_does_not_claim_unconfirmed_action():
+    from types import SimpleNamespace
+    from harnesses.cpu.spatial import RouteProgressTracker
+    tracker = RouteProgressTracker(minimum_response_s=.1, dispatch_timeout_s=.4)
+    suggestion = {"direction":"right", "path":[(0, 0), (1, 0)],
+        "source_observation_id":"o1"}
+    action = {"action":"press_key", "key":"d"}
+    assert tracker.start(suggestion, action, observation_id="o1", episode_id="e",
+        scene_id="s", player_position=(10, 10), timestamp_s=1.0, cell_size_px=32)
+    player = SimpleNamespace(viewport_position=(10, 10), source_observation_id="o2",
+        source_timestamp_s=1.3)
+    snapshot = SimpleNamespace(episode_id="e", scene_id="s", observation_id="o2",
+        player_track_id="p", player_identity_confidence=.9, entities={"p":player})
+    result = tracker.observe(snapshot, timestamp_s=1.3, input_events=[{
+        "action":{"action":"press_key", "key":"d"},
+        "input_dispatch_monotonic_s":1.05}])
+    assert result["state"] == "blocked"
+    assert tracker.start(suggestion, action, observation_id="o1", episode_id="e",
+        scene_id="s", player_position=(10, 10), timestamp_s=1.0, cell_size_px=32)
+    assert tracker.observe(snapshot, timestamp_s=1.5, input_events=[]) == {
+        "state":"unconfirmed", "reason":"no_matching_confirmed_dispatch",
+        "source_observation_id":"o1"}
 
 
 def shifted_scene(dx: int, dy: int = 0) -> Image.Image:
@@ -231,6 +354,17 @@ def test_grid_pathfinding_uses_obstacles_and_resource_costs():
     assert weighted[1] == (0, 2)
 
 
+def test_grid_pathfinding_prefers_lower_resource_cost_and_limits_known_cells():
+    occupancy = {(1, 1):"obstacle"}
+    path = find_grid_path((0, 1), (2, 1), width=3, height=3,
+        occupancy=occupancy, resource_budgets={"energy":5},
+        directional_resource_use={"up":{"energy":4}})
+    assert path[1] == (0, 2)
+    known = {(0, 1), (0, 2), (1, 2)}
+    assert find_grid_path((0, 1), (2, 1), width=3, height=3,
+        occupancy=occupancy, allowed_cells=known) == []
+
+
 def test_visited_cells_follow_world_position_across_camera_motion(monkeypatch):
     import harnesses.cpu.spatial as spatial
     from harnesses.cpu.spatial import CameraEstimate, SpatialWorldModel
@@ -311,6 +445,7 @@ def test_navigation_confidence_preserves_unknown_camera_uncertainty():
                 {"track_id":"t", "semantic_role":"resource", "centroid":(112, 16), "confidence":.9}],
             input_events=([{"input_dispatch_monotonic_s":1.05,
                 "action":{"keys":["ArrowRight"]}}] if index == 2 else []))
+    model.last_grid["traversable_cells"] = [(x, 0) for x in range(4)]
 
     suggestion = model.navigation_suggestion()
 
@@ -329,7 +464,7 @@ def test_navigation_selects_reachable_objective_when_nearest_is_blocked():
             {"track_id":"reachable", "semantic_role":"target", "centroid":(16, 80), "confidence":.95}])
     model.last_grid = {"width":5, "height":3, "cell_size_px":32,
         "occupancy":{(2, 0):"obstacle"}, "resource_costs":{}, "resource_use":{},
-        "traversable_cells":[], "geometry_confidence":.8}
+        "traversable_cells":[(0, 0), (0, 1), (0, 2)], "geometry_confidence":.8}
 
     suggestion = model.navigation_suggestion(target_roles=("target",))
 
@@ -427,6 +562,7 @@ def test_navigation_suggestion_uses_learned_player_identity_and_resource_target(
             {"track_id": "r", "semantic_role": "resource", "centroid": (112, 16), "confidence": .9},
         ], input_events=[{"input_dispatch_monotonic_s": 1.25,
             "action": {"keys": ["ArrowRight"]}}])
+    model.last_grid["traversable_cells"] = [(x, 0) for x in range(4)]
     suggestion = model.navigation_suggestion()
     assert suggestion and suggestion["direction"] == "right"
     assert suggestion["target_track_id"] == "r"

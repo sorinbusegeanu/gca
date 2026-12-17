@@ -92,6 +92,41 @@ def test_gamescaling_feeds_confirmed_spatial_state_to_shared_explorer():
     assert explorer.entities[0]["semantic_role"] == "player"
 
 
+def test_gamescaling_starts_route_feedback_only_for_matching_selected_step():
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingCPUAdapter
+    class Explorer:
+        def score_external_candidate(self, *_args): return {}
+    class Trace:
+        def __init__(self): self.rows = []
+        def emit(self, kind, payload, **_kwargs): self.rows.append((kind, payload))
+    player = SimpleNamespace(viewport_position=(10.0, 10.0), source_observation_id="o1")
+    snapshot = SimpleNamespace(player_track_id="p", entities={"p":player},
+        episode_id="ep", scene_id="scene")
+    result = SimpleNamespace(snapshot=snapshot, grid={"cell_size_px":32},
+        navigation={"direction":"right", "path":[(0, 0), (1, 0)],
+            "source_observation_id":"o1", "target_role":"frontier"})
+    policy = GameScalingCPUAdapter(client=SimpleNamespace(metrics={}, last_trace={}),
+        explorer=Explorer(), lifecycle=SimpleNamespace())
+    policy._spatial_result = result
+    trace = Trace()
+    policy.trace_writer = trace
+    observation = SimpleNamespace(observation_id="o1", captured_at_monotonic_s=10.0, t=1.0)
+
+    policy._emit_navigation_arbitration(observation,
+        {"action":"press_key", "key":"ArrowRight"})
+    assert policy.route_progress.pending["expected_cell"] == (1, 0)
+    event = next(payload for kind, payload in trace.rows
+        if kind == "gamescaling.navigation_arbitration")
+    assert event["route_action_selected"] is True
+    assert event["route_step_tracking_started"] is True
+
+    policy.route_progress.reset()
+    policy._emit_navigation_arbitration(observation,
+        {"action":"press_key", "key":"ArrowUp"})
+    assert policy.route_progress.pending is None
+
+
 def test_gamescaling_history_right_click_and_partial_unknown_input():
     from agents.gamescaling import encode_gamescaling_execution_action
     right = encode_gamescaling_execution_action([{"action":"right_click", "duration_ms":66}],
@@ -430,16 +465,103 @@ def test_gamescaling_version_is_default_for_its_agent_and_explicit_label_is_pres
     from gca.gga_benchmark import latest_registered_version, resolve_registered_version
 
     version = latest_registered_version("gamescaling")
-    assert version == latest_registered_version("gamescaling")
+    assert version == "V10.2.114-ordered-collision-path"
     assert resolve_registered_version("gamescaling", None) == version
     assert resolve_registered_version("gamescaling",
         "V10.2.110-gamescaling-inference-accounting") == \
         "V10.2.110-gamescaling-inference-accounting"
     assert resolve_registered_version("gamescaling",
+        "V10.2.113-closed-loop-feedback") == "V10.2.113-closed-loop-feedback"
+    assert resolve_registered_version("gamescaling",
         "V10.2.107-gamescaling-continuous-inference") == \
         "V10.2.107-gamescaling-continuous-inference"
     assert resolve_registered_version("gamescaling", "V10.2.94-gamescaling-independent-cpu-adapter") == \
         "V10.2.94-gamescaling-independent-cpu-adapter"
+
+
+def test_gamescaling_visual_semantic_request_uses_current_multimodal_image_and_counts_calls():
+    from agents.gamescaling import GameScalingProposalClient
+    from PIL import Image
+    import io
+
+    client = GameScalingProposalClient(base_url="http://vllm.local/v1", model="vision-model")
+    image = Image.new("RGB", (40, 30), "white")
+    encoded = io.BytesIO()
+    image.save(encoded, format="PNG")
+    request = {}
+    class Response:
+        def raise_for_status(self): pass
+        def json(self):
+            return {"choices":[{"message":{"content":
+                '{"entities":[],"resources":[]}'} }],
+                "usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}}
+    class Session:
+        def post(self, url, **kwargs):
+            request.update({"url":url, **kwargs})
+            return Response()
+    client._semantic_session = Session()
+    events = []
+    client.trace_writer = type("Writer", (), {"emit":lambda self, kind, payload, **kwargs:
+        events.append((kind, payload))})()
+    raw = client.analyze_visual_scene(encoded.getvalue(), "move with arrow keys")
+    assert '"entities"' in raw
+    assert request["url"].endswith("/v1/chat/completions")
+    message = request["json"]["messages"][-1]
+    assert any(part["type"] == "image_url" for part in message["content"])
+    assert "move with arrow keys" in message["content"][0]["text"]
+    assert client.metrics["semantic_http_requests"] == 1
+    assert client.metrics["semantic_total_tokens"] == 14
+    assert [kind for kind, _ in events] == ["model.request.created", "model.response"]
+    assert events[-1][1]["request_type"] == "visual_semantic_observation"
+
+
+def test_gamescaling_async_visual_semantics_attach_to_current_spatial_track():
+    import asyncio
+    import io
+    import json
+    import time
+    from PIL import Image
+    from agents.gamescaling import GameScalingCPUAdapter, GameScalingProposalClient
+
+    image = Image.new("RGB", (100, 100), "white")
+    stream = io.BytesIO()
+    image.save(stream, format="PNG")
+    image_bytes = stream.getvalue()
+    client = GameScalingProposalClient()
+    client.analyze_visual_scene = lambda *_args: json.dumps({"entities":[{
+        "bbox":[.4,.4,.6,.6], "role":"objective", "name":"goal", "confidence":.95}],
+        "resources":[]})
+    worker = type("Worker", (), {"submit":lambda self, _image, **kwargs:
+        (setattr(self, "entities", kwargs["entities"]) or (None, 0))})()
+    class Tracker:
+        def update(self, _image, *, observation_id, **kwargs):
+            return [SimpleNamespace(track_id="track-1", centroid=(50, 50),
+                velocity=(0, 0), confidence=.9, bbox=(40,40,60,60),
+                last_observation_id=observation_id, last_timestamp_s=kwargs["timestamp_s"])]
+    policy = GameScalingCPUAdapter(client=client,
+        explorer=SimpleNamespace(), lifecycle=SimpleNamespace(), spatial_worker=worker,
+        visual_tracker=Tracker())
+
+    async def run():
+        first_time = time.monotonic()
+        first = SimpleNamespace(visual_frame=SimpleNamespace(rgb_image=lambda:image),
+            image_bytes=image_bytes, episode_id="ep", scene_id="scene", observation_id="o1",
+            captured_at_monotonic_s=first_time, t=0.0, action_outcome=None,
+            held_state={}, public_info={}, visual_results={})
+        policy._update_shared_spatial_state(first)
+        await asyncio.sleep(.02)
+        second = SimpleNamespace(visual_frame=SimpleNamespace(rgb_image=lambda:image),
+            image_bytes=image_bytes, episode_id="ep", scene_id="scene", observation_id="o2",
+            captured_at_monotonic_s=first_time+.1, t=.1, action_outcome=None,
+            held_state={}, public_info={}, visual_results={})
+        policy._update_shared_spatial_state(second)
+        return second
+
+    second = asyncio.run(run())
+    assert worker.entities[0]["semantic_role"] == "objective"
+    assert worker.entities[0]["source_observation_id"] == "o2"
+    assert worker.entities[0]["semantic_source_observation_id"] == "o1"
+    assert second.visual_results["semantic_entities"][0]["track_id"] == "track-1"
 
 
 def test_abti_accepts_registered_gamescaling_runtime_configuration():
@@ -617,6 +739,60 @@ def test_gamescaling_selects_newest_hard_valid_screenshot_proposal():
         "older": "request-older", "newer": "request-newer"}
     assert next(row for row in outcomes if row["proposal_id"] == "newer")["score_error"] == \
         "RuntimeError: candidate evidence unavailable"
+
+
+def test_gamescaling_yields_a_grounded_model_action_with_imminent_collision_risk():
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingCPUAdapter
+
+    cpu_action = {"action":"press_key", "key":"ArrowLeft"}
+    gs_action = {"action":"gamescaling_chunk", "steps":[
+        {"keys":["ArrowRight"], "buttons":[], "wheel":0, "x":160, "y":100}
+        for _ in range(6)]}
+    class Client:
+        metrics = {}; trace_writer = None; last_trace = {}
+        async def decide(self, *_args, **_kwargs): return SimpleNamespace()
+    class Explorer:
+        controller_id = "cpu-adaptive-explorer-v2"
+        assessor = SimpleNamespace(last_features=None)
+        last_selection_scores = [{"candidate_id":"cpu", "final_score":1.0,
+            "eligible":True, "rejection_penalty":0.0,
+            "predicted_collision_penalty":0.0}]
+        async def decide(self, *_args, **_kwargs): return SimpleNamespace()
+        def select_from_assessment(self, _observation):
+            return SimpleNamespace(candidate_id="cpu", decision=SimpleNamespace(
+                plan=SimpleNamespace(actions=[cpu_action])))
+        def score_external_candidate(self, _action, _context):
+            return {"candidate_id":"gamescaling", "final_score":100,
+                "eligible":True, "predicted_collision_penalty":.6,
+                "predicted_minimum_clearance_px":2.0}
+    class Lifecycle:
+        def observe(self, *_args, **_kwargs):
+            return SimpleNamespace(state="active", action=None, evidence=(),
+                transition=None, source_recognition=None)
+
+    policy = GameScalingCPUAdapter(client=Client(), explorer=Explorer(),
+        lifecycle=Lifecycle())
+    policy._update_shared_spatial_state = lambda _obs: None
+    async def no_submit(*_args, **_kwargs): pass
+    policy._submit_if_due = no_submit
+    policy._proposal_is_fresh = lambda *_args, **_kwargs: True
+    policy._gamescaling_action_grounded = lambda *_args, **_kwargs: True
+    policy._native_action_grounded = lambda *_args, **_kwargs: True
+    policy._context_key = lambda: "context|active"
+    now = time.monotonic()
+    proposal = SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(
+        actions=[gs_action])))
+    policy._cached_proposals = [(proposal, {"proposal_id":"risky", "request_id":"r1",
+        "capture_s":now, "completed_s":now, "episode_id":"ep", "scene_id":"scene"})]
+    observation = SimpleNamespace(observation_id="o1", episode_id="ep", scene_id="scene",
+        t=1, captured_at_monotonic_s=now, public_info={"controls":"Press arrows to move"})
+
+    selected = asyncio.run(policy.decide(observation))
+    assert selected.controller_id == "gamescaling-cpu-arbitration"
+    assert selected.decision.plan.actions == [cpu_action]
     assert not policy._cached_proposals
 
 

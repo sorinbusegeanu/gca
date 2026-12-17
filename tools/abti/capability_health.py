@@ -23,6 +23,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("lifecycle_recognition_recovery", "Lifecycle recognition and recovery", None, True),
     CapabilityDefinition("strategic_llm_scheduling_guidance", "Strategic LLM scheduling and guidance", "slow_llm"),
     CapabilityDefinition("entity_discovery", "Entity discovery", "entity_discovery"),
+    CapabilityDefinition("async_visual_semantic_observation", "Asynchronous visual semantic observation", "entity_discovery"),
     CapabilityDefinition("entity_tracking", "Entity tracking", "entity_tracking"),
     CapabilityDefinition("dynamic_cpu_candidate_generation", "Dynamic CPU candidate generation", "dynamic_cpu_candidates"),
     CapabilityDefinition("objective_understanding", "Objective understanding", "objective_understanding"),
@@ -41,6 +42,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("predictive_interception_collision_avoidance", "Predictive interception and collision avoidance", "spatial_world_model"),
     CapabilityDefinition("spatial_world_model_resource_navigation", "Spatial world modelling and resource-aware navigation", "spatial_world_model"),
     CapabilityDefinition("spatial_frontier_exploration", "Evidence-bounded frontier exploration", "spatial_world_model"),
+    CapabilityDefinition("verified_route_step_feedback", "Verified route-step execution feedback", "spatial_world_model"),
     CapabilityDefinition("multi_frame_strategic_visual_context", "Multi-frame strategic visual context", "temporal_memory"),
     CapabilityDefinition("autonomous_cpu_object_discovery", "Autonomous CPU object discovery and tracking", "autonomous_object_discovery"),
     CapabilityDefinition("adaptive_spatial_motion_model", "Adaptive motion, inertia and camera-follow estimation", "robust_spatial_correlation"),
@@ -137,8 +139,14 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
             "local_evaluator_scoring", "standalone_lumine_inference",
             "lumine_dynamic_prompt_composition", "lumine_action_execution",
             "lumine_cpu_visual_monitoring", "lumine_cpu_action_arbitration",
+            "verified_route_step_feedback",
             "lumine_cpu_verified_recovery", "productive_persistence"}
-    if agent in {"gamescaling", "gcastarter"}:
+    if agent == "gcastarter":
+        return definition.capability_id in {
+            "runtime_initialization", "visual_capture_processing",
+            "cpu_exploration_action_execution", "local_evaluator_scoring",
+            "gamescaling_async_proposals", "gamescaling_execution_history"}
+    if agent == "gamescaling":
         return definition.capability_id in {
             "runtime_initialization", "visual_capture_processing",
             "lifecycle_recognition_recovery", "cpu_exploration_action_execution",
@@ -147,14 +155,15 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
             "productive_persistence",
             "player_identification_input_movement", "camera_movement_estimation_compensation",
             "entity_velocity_trajectory_prediction", "spatial_world_model_resource_navigation",
-            "spatial_frontier_exploration", "autonomous_cpu_object_discovery",
+            "spatial_frontier_exploration", "verified_route_step_feedback",
+            "autonomous_cpu_object_discovery",
             "adaptive_spatial_motion_model", "visual_navigation_reconstruction"}
     if key == "lumine2":
         return agent in {"lumine2", "lumine2-cpu"}
     if key == "lumine2-cpu":
         return agent == "lumine2-cpu"
     if key == "gamescaling":
-        return agent in {"gamescaling", "gcastarter"}
+        return agent == "gamescaling"
     if definition.always_enabled:
         return True
     if key == "objective_understanding":
@@ -201,6 +210,10 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
             and isinstance(indices, (list, tuple)) and bool(indices))
     if capability_id == "gamescaling_cpu_arbitration":
         return kind == "gamescaling.arbitration" and payload.get("selected") is True
+    if capability_id == "async_visual_semantic_observation":
+        return (kind == "visual.semantic_observation" and state == "completed" and
+            (_integer(payload.get("matched_track_count")) > 0 or
+             _integer(payload.get("resource_reading_count")) > 0))
     if capability_id == "lumine_dynamic_prompt_composition":
         return (kind == "lumine.prompt_composition" and state == "completed" and
                 bool(payload.get("prompt_sha256")))
@@ -323,19 +336,30 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "entity_velocity_trajectory_prediction":
         return kind == "spatial.world_state" and _integer(payload.get("predicted_entity_count")) > 0
     if capability_id == "predictive_interception_collision_avoidance":
-        return ((kind == "cpu.dynamic_candidate_evaluation" or kind == "spatial.world_state") and
-                _integer(payload.get("prediction_action_count")) > 0)
+        return (((kind == "cpu.dynamic_candidate_evaluation" or kind == "spatial.world_state") and
+                _integer(payload.get("prediction_action_count")) > 0) or
+                (kind in {"lumine_cpu.arbitration", "gamescaling.arbitration"} and
+                 payload.get("selected") is True and payload.get("grounded") is True and
+                 _finite_number(payload.get("predicted_collision_penalty")) > 0 and
+                 bool(payload.get("observation_id"))))
     if capability_id == "spatial_world_model_resource_navigation":
+        resource_sources = payload.get("resource_budget_source_observation_ids")
         return kind == "spatial.world_state" and (
             bool(payload.get("navigation_suggestion_available")) or
             _integer(payload.get("movement_cost_sample_count")) > 0 or
             _integer(payload.get("resource_reading_count")) > 0 and
-            bool(payload.get("resource_budget_source_observation_id")))
+            (bool(payload.get("resource_budget_source_observation_id")) or
+             isinstance(resource_sources, Mapping) and bool(resource_sources)))
     if capability_id == "spatial_frontier_exploration":
         return (kind in {"lumine_cpu.navigation_arbitration", "gamescaling.navigation_arbitration"} and
             payload.get("navigation_target_role") == "frontier" and
             bool(payload.get("route_action_selected")) and
             _integer(payload.get("navigation_path_cells")) >= 2)
+    if capability_id == "verified_route_step_feedback":
+        return (kind == "spatial.route_progress" and payload.get("verified") is True and
+                payload.get("state") in {"reached", "blocked", "deviated"} and
+                bool(payload.get("source_observation_id")) and
+                bool(payload.get("result_observation_id")))
     if capability_id == "multi_frame_strategic_visual_context":
         return kind == "model.request" and _integer(payload.get("strategic_image_count",
             len(payload.get("screenshot_frame_ids", ()) or ()))) > 1
@@ -362,6 +386,8 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
     kind = str(event.get("event_type") or "")
     payload = _payload(event)
     state = str(payload.get("state") or payload.get("event") or "").casefold()
+    if capability_id == "async_visual_semantic_observation":
+        return kind == "visual.semantic_observation" and state == "started"
     if capability_id == "standalone_lumine_inference":
         return kind == "lumine.inference_attempt"
     if capability_id == "gamescaling_async_proposals":
@@ -441,12 +467,16 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "entity_velocity_trajectory_prediction":
         return kind == "spatial.world_state" and _integer(payload.get("entity_count")) > 0
     if capability_id == "predictive_interception_collision_avoidance":
-        return kind in {"cpu.dynamic_candidate_evaluation", "spatial.world_state"}
+        return (kind in {"cpu.dynamic_candidate_evaluation", "spatial.world_state"} or
+            kind in {"lumine_cpu.arbitration", "gamescaling.arbitration"} and
+            _finite_number(payload.get("predicted_collision_penalty")) > 0)
     if capability_id == "spatial_world_model_resource_navigation":
         return kind == "spatial.world_state"
     if capability_id == "spatial_frontier_exploration":
         return (kind in {"lumine_cpu.navigation_arbitration", "gamescaling.navigation_arbitration"} and
             payload.get("navigation_target_role") == "frontier")
+    if capability_id == "verified_route_step_feedback":
+        return kind == "spatial.route_progress"
     if capability_id == "multi_frame_strategic_visual_context":
         return kind == "model.request"
     return _successful(event, capability_id)
@@ -455,6 +485,8 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
 def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators: set[str]) -> bool:
     kind = str(event.get("event_type") or "")
     payload = _payload(event)
+    if capability_id == "async_visual_semantic_observation":
+        return kind == "visual.semantic_observation"
     if capability_id == "standalone_lumine_inference":
         return kind == "lumine.inference_attempt"
     if capability_id == "gamescaling_async_proposals":
@@ -525,8 +557,14 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
         return (kind == "spatial.world_state" and
             bool(payload.get("player_position_available")) and
             _integer(payload.get("navigation_semantic_target_count")) == 0)
+    if capability_id == "verified_route_step_feedback":
+        return (kind in {"lumine_cpu.navigation_arbitration", "gamescaling.navigation_arbitration"} and
+                payload.get("route_action_selected") is True and
+                payload.get("route_step_tracking_started") is True)
     if capability_id == "predictive_interception_collision_avoidance":
-        return kind in {"cpu.dynamic_candidate_evaluation", "spatial.world_state"}
+        return (kind in {"cpu.dynamic_candidate_evaluation", "spatial.world_state"} or
+            kind in {"lumine_cpu.arbitration", "gamescaling.arbitration"} and
+            _finite_number(payload.get("predicted_collision_penalty")) > 0)
     if capability_id == "multi_frame_strategic_visual_context":
         return kind == "model.request"
     if capability_id == "autonomous_cpu_object_discovery":
@@ -541,6 +579,9 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
 def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
     kind = str(event.get("event_type") or "").casefold()
     payload = _payload(event)
+    if capability_id == "async_visual_semantic_observation":
+        return kind == "visual.semantic_observation" and str(payload.get("state")) in {
+            "invalid_response"}
     state = str(payload.get("state") or payload.get("status") or "").casefold()
     if capability_id == "standalone_lumine_inference":
         return kind == "lumine.inference_attempt" and state in {

@@ -22,10 +22,12 @@ from agents.gamescaling import GameScalingProposalClient, gamescaling_action_to_
 
 ARROWS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]
 WASD = ["a", "d", "w", "s"]
+OPENERS = ["click_center", "Space", "Enter", "click_blobs", "Space+click", "r", "any"]
 
 
 def _gray(jpeg: bytes, size: tuple[int, int] = (96, 60)) -> np.ndarray:
     with Image.open(io.BytesIO(jpeg)) as image:
+        image.draft("L", (size[0] * 4, size[1] * 4))
         return np.asarray(image.convert("L").resize(size, Image.Resampling.BILINEAR),
                           dtype=np.float32)
 
@@ -43,13 +45,44 @@ def _parse_brief(text: str) -> dict[str, Any]:
             keys.append(key)
     for match in re.finditer(r"(?<![A-Za-z'’])([A-Z0-9])(?![A-Za-z'’])", text):
         char = match.group(1)
-        if char != "I":
-            keys.append(char.lower())
+        if char == "I":
+            continue
+        if char == "A" and not re.search(
+                r"(?:press|hold|key|keys|use)\s+A\b|[,/]\s*A\b|\bA\s*[,/]|"
+                r"\bA\s+(?:and|or)\s+[A-Z]\b|\b(?:and|or)\s+A\s+[a-z]*\b(?=.*\bD\b)", text):
+            continue
+        keys.append(char.lower())
     for match in re.finditer(r"\b([1-9])\s*[-–]\s*([1-9])\b", text):
         keys.extend(str(value) for value in range(int(match.group(1)), int(match.group(2)) + 1))
     mouse = bool(re.search(r"mouse|click|cursor|drag|aim|pointer|hover|tap", low))
     return {"keys": list(dict.fromkeys(keys)), "mouse": mouse,
-            "fire": bool(re.search(r"fire|shoot|attack|hold.*mouse", low))}
+            "fire": bool(re.search(
+                r"hold (?:down )?the (?:left )?mouse|hold the left|continuously|fire", low))}
+
+
+def blobs(gray: np.ndarray, limit: int = 6) -> list[tuple[float, float]]:
+    """Find compact high-contrast screen regions that may be menu buttons."""
+    from scipy import ndimage
+
+    local = ndimage.uniform_filter(gray, 3)
+    background = ndimage.uniform_filter(gray, 15)
+    mask = np.abs(local - background) > 28
+    mask = ndimage.binary_closing(mask, np.ones((3, 3)))
+    labels, _ = ndimage.label(mask)
+    candidates = []
+    height, width = gray.shape
+    for index, box in enumerate(ndimage.find_objects(labels), 1):
+        if box is None:
+            continue
+        ys, xs = box
+        box_height, box_width = ys.stop - ys.start, xs.stop - xs.start
+        area = int((labels[box] == index).sum())
+        if (3 <= box_height <= height * 0.35 and 6 <= box_width <= width * 0.6 and
+                area >= 0.4 * box_height * box_width):
+            candidates.append((area, ((xs.start + xs.stop) / 2 / width,
+                                      (ys.start + ys.stop) / 2 / height)))
+    candidates.sort(reverse=True)
+    return [point for _, point in candidates[:limit]]
 
 
 class NotebookExplorer:
@@ -69,6 +102,9 @@ class NotebookExplorer:
         self.arm: tuple[Any, ...] | None = None
         self.arm_age = 0
         self.stats: dict[tuple[Any, ...], list[float]] = {}
+        self.restarts = 0
+        self.recent_diffs = deque(maxlen=12)
+        self.diff = 0.0
         self.rng = random.Random(self.seed)
         self.brief = _parse_brief(" ".join((str((info or {}).get("controls") or ""),
                                              str((info or {}).get("description") or ""))))
@@ -80,13 +116,22 @@ class NotebookExplorer:
         arms: list[tuple[Any, ...]] = [("idle",)]
         arms.extend(("keys", (key,)) for key in keys)
         movement = [key for key in keys if key in ARROWS or key in WASD]
-        for index, first in enumerate(movement):
-            for second in movement[index + 1:]:
+        for first in movement:
+            for second in movement:
+                if first >= second:
+                    continue
                 if {first, second} not in ({"ArrowLeft", "ArrowRight"},
                     {"ArrowUp", "ArrowDown"}, {"a", "d"}, {"w", "s"}):
                     arms.append(("keys", (first, second)))
+        if "Space" in keys:
+            arms.extend(("keys", (key, "Space")) for key in movement[:4])
         if self.brief["mouse"]:
             arms.extend(("click", (x / 8, y / 5)) for x in range(1, 8) for y in range(1, 5))
+            if self.brief["fire"]:
+                for x in (0.2, 0.5, 0.8):
+                    for y in (0.25, 0.5, 0.75):
+                        arms.append(("fire", (x, y)))
+                        arms.extend(("firekey", (x, y, key)) for key in movement[:4])
         return arms
 
     @staticmethod
@@ -110,43 +155,86 @@ class NotebookExplorer:
         if arm[0] == "idle":
             return {"action": "wait", "duration": 0.2, "release_inputs": True}
         if arm[0] == "keys":
-            return {"action": "set_keys", "keys": list(arm[1]), "duration": 0.2}
-        x, y = self._point(info, *arm[1])
-        return {"action": "click", "x": x, "y": y, "button": "left"}
+            return self._held_chunk(list(arm[1]))
+        x, y = self._point(info, *arm[1][:2])
+        if arm[0] == "click":
+            return {"action": "click", "x": x, "y": y, "button": "left"}
+        keys = [arm[1][2]] if arm[0] == "firekey" else []
+        return self._held_chunk(keys, ["left"], x, y)
+
+    @staticmethod
+    def _held_chunk(keys: list[str], buttons: list[str] | None = None,
+                    x: int = 0, y: int = 0) -> dict[str, Any]:
+        """Represent a notebook-held state over GameScaling's six native slices."""
+        held_buttons = list(buttons or [])
+        steps = [{"keys": list(keys), "buttons": held_buttons, "wheel": 0,
+                  "duration_ms": 33, **({"x": x, "y": y} if held_buttons else {})}
+                 for _ in range(6)]
+        return {"action": "gamescaling_chunk", "steps": steps,
+            **({"mouse_endpoint": (x, y)} if held_buttons else {}),
+            "release_at_end": False,
+            "gamescaling_native": True}
+
+    def _opener(self, info: Mapping[str, Any], gray: np.ndarray) -> dict[str, Any]:
+        name = OPENERS[self.opener_index % len(OPENERS)]
+        index = self.opener_index
+        self.opener_index += 1
+        if name == "click_center":
+            x, y = self._point(info, 0.5, 0.5)
+            return {"action": "click", "x": x, "y": y, "button": "left"}
+        if name == "click_blobs":
+            points = blobs(gray) or [(0.5, 0.6), (0.5, 0.4)]
+            fx, fy = points[(index // len(OPENERS)) % len(points)]
+            x, y = self._point(info, fx, fy)
+            return {"action": "click", "x": x, "y": y, "button": "left"}
+        if name == "Space+click":
+            x, y = self._point(info, 0.5, 0.55)
+            steps = [{"keys": ["Space"], "buttons": ["left"], "x": x, "y": y,
+                      "wheel": 0, "duration_ms": 33} for _ in range(4)]
+            steps.extend({"keys": [], "buttons": [], "x": x, "y": y,
+                          "wheel": 0, "duration_ms": 33} for _ in range(2))
+            return {"action": "gamescaling_chunk", "steps": steps,
+                    "mouse_endpoint": (x, y), "release_at_end": False,
+                    "gamescaling_native": True}
+        if name == "any":
+            name = self.rng.choice(self.brief["keys"] or ["Space", "Enter", "ArrowRight"])
+        return {"action": "press_key", "key": name, "duration": 0.12}
 
     def step(self, observation) -> dict[str, Any]:
         info = observation.info
-        if observation.elapsed_s < self.last_elapsed:
+        if observation.elapsed_s < self.last_elapsed or (
+                observation.elapsed_s == self.last_elapsed and not observation.last_action):
             self.reset_game(info)
         self.last_elapsed = observation.elapsed_s
+        dropped = (observation.last_action or {}).get("dropped", [])
+        if any(item.get("code") in ("reload", "relaunch") for item in dropped) and self.restarts < 3:
+            self.restarts += 1
+            self.static_run, self.opener_index = 0, 0
         self.t += 1
         gray = _gray(observation.image)
         difference = (0.0 if self.previous is None else
                       float(np.abs(gray - self.previous).mean()))
         self.previous = gray
+        self.diff = difference
+        self.recent_diffs.append(difference)
         signature = (gray[::10, ::10] // 32).astype(np.uint8).tobytes()
         novel = signature not in self.seen
         if len(self.seen) < 4000:
             self.seen.add(signature)
-        self.static_run = self.static_run + 1 if self.t <= 2 or difference < 0.15 else 0
-        if self.arm is not None:
-            row = self.stats.setdefault(self.arm, [0.0, 0.0])
-            reward = -0.3 if self.static_run >= 3 else min(difference / 6.0, 1.0) + (0.35 if novel else 0.0)
-            row[0] = row[0] * 0.92 + reward
-            row[1] = row[1] * 0.92 + 1.0
-        if self.t == 1 or (self.static_run >= 3 and self.static_run % 3 == 0):
-            self.last_kind = "opener"
-            self.opener_index += 1
-            opener = ("click_center", "Space", "Enter", "r", "any")[(self.opener_index - 1) % 5]
-            if opener == "click_center":
-                x, y = self._point(info, 0.5, 0.5)
-                return {"action": "click", "x": x, "y": y, "button": "left"}
-            if opener == "any":
-                opener = self.rng.choice(self.brief["keys"] or ["Space", "Enter", "ArrowRight"])
-            return {"action": "press_key", "key": opener, "duration": 0.12}
-        if self.static_run >= 3:
+        if self.t <= 2 or difference < 0.15:
+            self.static_run += 1
+        else:
+            self.static_run = 0
+        if self.t == 1 or self.static_run >= 3:
+            self._credit(-0.3 if self.arm is not None and self.static_run >= 3 else 0.0)
+            self.arm = None
+            if self.t == 1 or (self.static_run >= 3 and self.static_run % 3 == 0):
+                self.last_kind = "opener"
+                return self._opener(info, gray)
             self.last_kind = "skip"
-            return {"action": "wait", "duration": 0.2, "release_inputs": True}
+            return {"action": "skip"}
+        reward = min(difference / 6.0, 1.0) + (0.35 if novel else 0.0)
+        self._credit(reward)
         self.arm_age += 1
         if self.arm is None or self.arm_age >= 4 or self.rng.random() < 0.08:
             self.arm = self._choose()
@@ -154,14 +242,21 @@ class NotebookExplorer:
             self.last_kind = "arm"
             return self._action(info, self.arm)
         self.last_kind = "skip"
-        return {"action": "wait", "duration": 0.2, "release_inputs": True}
+        return {"action": "skip"}
+
+    def _credit(self, reward: float) -> None:
+        if self.arm is None:
+            return
+        row = self.stats.setdefault(self.arm, [0.0, 0.0])
+        row[0] = row[0] * 0.92 + reward
+        row[1] = row[1] * 0.92 + 1.0
 
 
 class GcaStarterPolicy:
     """Notebook-style CPU actions with fresh asynchronous GameScaling overrides."""
 
     controller_id = "gamescaling"
-    cpu_lifecycle_enabled = True
+    cpu_lifecycle_enabled = False
 
     def __init__(self, config: Mapping[str, Any] | None = None):
         config = dict(config or {})
@@ -178,9 +273,11 @@ class GcaStarterPolicy:
             timeout_s=float(config.get("gamescaling_timeout_s", 30.0)),
             history_len=int(config.get("gamescaling_history_len", 5)),
             reasoning=bool(config.get("gamescaling_reasoning", True)))
-        self.explorer = NotebookExplorer(seed=int(config.get("seed", 7)))
+        self.explorer = NotebookExplorer(seed=int(config.get("gcastarter_explorer_seed", 7)))
         self._task: asyncio.Task | None = None
-        self._proposal: tuple[Any, float, float, str | None, str | None] | None = None
+        self._proposal: tuple[Any, float, str | None] | None = None
+        self._request_generation = 0
+        self._mute_until = -1.0
         self._context = None
         self._allowed_keys: set[str] = set()
         self._allow_mouse = True
@@ -208,6 +305,7 @@ class GcaStarterPolicy:
         return {**dict(self.client.last_trace or {}), **self._last_trace}
 
     async def activate(self, context) -> None:
+        self._invalidate_episode_requests()
         self._context = context
         await self.client.activate(context)
         self.explorer.reset_game(None)
@@ -218,7 +316,15 @@ class GcaStarterPolicy:
         self._task = None
 
     async def finish_episode(self) -> None:
+        self._invalidate_episode_requests()
         self._proposal = None
+
+    def _invalidate_episode_requests(self) -> None:
+        self._request_generation += 1
+        self.client.invalidate_pending()
+        task, self._task = self._task, None
+        if task is not None and not task.done():
+            task.cancel()
 
     async def close(self) -> None:
         if self._task and not self._task.done():
@@ -243,16 +349,13 @@ class GcaStarterPolicy:
                 return False
         return True
 
-    def _request_finished(self, task: asyncio.Task, observation) -> None:
-        if self._task is not task:
+    def _request_finished(self, task: asyncio.Task, observation, generation: int) -> None:
+        if self._task is not task or generation != self._request_generation:
             return
         self._task = None
         try:
             result = task.result()
-            self._proposal = (result, time.monotonic(),
-                float(getattr(observation, "captured_at_monotonic_s", None) or time.monotonic()),
-                getattr(observation, "episode_id", None),
-                getattr(observation, "scene_id", None))
+            self._proposal = (result, float(observation.t), observation.episode_id)
         except asyncio.CancelledError:
             pass
         except Exception as exc:
@@ -262,19 +365,16 @@ class GcaStarterPolicy:
 
     def _submit(self, observation) -> None:
         if self._task is None:
+            generation = self._request_generation
             self._task = asyncio.create_task(self.client.decide(observation))
-            self._task.add_done_callback(lambda task: self._request_finished(task, observation))
+            self._task.add_done_callback(lambda task: self._request_finished(
+                task, observation, generation))
 
     @staticmethod
-    def _proposal_fresh(meta: tuple[Any, float, float, str | None, str | None],
-                        observation, now: float | None = None) -> bool:
-        _proposal, completed, source_capture, episode_id, scene_id = meta
-        current = time.monotonic() if now is None else float(now)
-        captured_now = getattr(observation, "captured_at_monotonic_s", None)
-        captured_now = float(captured_now) if isinstance(captured_now, (int, float)) else current
-        return bool(0 <= current - completed <= 1.5 and
-            0 <= captured_now - source_capture <= 1.5 and
-            episode_id == observation.episode_id and scene_id == observation.scene_id)
+    def _proposal_fresh(meta: tuple[Any, float, str | None], observation) -> bool:
+        _proposal, source_elapsed, episode_id = meta
+        age = float(observation.t) - source_elapsed
+        return bool(0.0 <= age <= 4.0 and episode_id == observation.episode_id)
 
     @staticmethod
     def _cpu_action(action: Mapping[str, Any]) -> dict[str, Any]:
@@ -288,6 +388,8 @@ class GcaStarterPolicy:
         cpu_observation = SimpleNamespace(image=bytes(image), elapsed_s=float(observation.t),
             info=info, last_action=observation.previous_result or {})
         cpu_action = self._cpu_action(self.explorer.step(cpu_observation))
+        if cpu_action.get("action") == "skip":
+            cpu_action = None
         self._submit(observation)
         chosen = cpu_action
         source = "gcastarter_cpu"
@@ -295,10 +397,15 @@ class GcaStarterPolicy:
         if meta is not None:
             proposal = meta[0]
             if self._proposal_fresh(meta, observation):
-                candidates = list(getattr(getattr(proposal, "decision", None), "plan", None).actions or ())
+                plan = getattr(getattr(proposal, "decision", None), "plan", None)
+                candidates = list(getattr(plan, "actions", ()) or ())
                 if len(candidates) == 1 and self._ground_model_action(candidates[0]):
                     chosen, source = dict(candidates[0]), "gamescaling"
-                    self._proposal = None
+                    self._mute_until = float(observation.t) + 1.2
+            self._proposal = None
+        if (source != "gamescaling" and float(observation.t) < self._mute_until and
+                self.explorer.last_kind != "opener"):
+            chosen = None
         self._last_trace = {"gcastarter_selected_source": source}
         if self._trace_writer is not None:
             self._trace_writer.emit("gamescaling.arbitration", {
@@ -307,7 +414,7 @@ class GcaStarterPolicy:
                 "observation_id": observation.observation_id}, elapsed_s=observation.t,
                 correlations={"observation_id": observation.observation_id}, critical=False)
         return SimpleNamespace(controller_id=source,
-            decision=Decision(plan=ActionPlan(actions=[chosen]), note=source))
+            decision=Decision(plan=ActionPlan(actions=[chosen] if chosen is not None else []), note=source))
 
 
 def make_gcastarter_policy(config: dict[str, Any]):

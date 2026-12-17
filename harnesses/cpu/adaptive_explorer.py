@@ -81,6 +81,7 @@ class AdaptiveExplorer:
     """GameplayController implementation. No evaluator state enters this class."""
 
     controller_id = "cpu-adaptive-explorer-v2"
+    collision_risk_threshold = .45
 
     def __init__(self, config: ExplorerConfig | None = None, *,
                  knowledge_store: GameKnowledgeStore | None = None):
@@ -102,6 +103,7 @@ class AdaptiveExplorer:
         self._tactical_candidates: dict[str, dict[str, Any]] = {}
         self._current_scene_id: str | None = None
         self._current_objective_id: str | None = None
+        self._dynamic_scene: dict[str, Any] | None = None
         self.stats: dict[tuple[str, str], list[float]] = {}
         self.exploration_reward_sums: dict[tuple[str, str], float] = {}
         self.controllability_reward_sums: dict[tuple[str, str], float] = {}
@@ -435,6 +437,125 @@ class AdaptiveExplorer:
         self._memory_write_tasks.add(task)
         task.add_done_callback(self._memory_write_completed)
 
+    def record_verified_route_progress(self, outcome: dict[str, Any], observation) -> None:
+        """Learn and persist only physically verified route-step consequences."""
+        state = str(outcome.get("state") or "")
+        action = outcome.get("action")
+        observation_id = getattr(observation, "observation_id", None)
+        if (not outcome.get("verified") or state not in {"reached", "blocked", "deviated"} or
+                not isinstance(action, dict) or not observation_id or not self._knowledge_game_id):
+            return
+        try:
+            semantic_id = self._semantic_action_id(action)
+        except (TypeError, ValueError):
+            return
+        context = self._context_key(getattr(self.assessor, "last_features", None))
+        reward = .35 if state == "reached" else -.25
+        key = (context, semantic_id)
+        values = self.stats.setdefault(key, [0.0, 0.0])
+        values[0] += reward
+        values[1] += 1.0
+        category = "successful_strategies" if state == "reached" else "corrective_adaptations"
+        memory_key = f"route:{category}:{semantic_id}|{context}"
+        now = time.monotonic()
+        if now - self._last_memory_write_s.get(memory_key, float("-inf")) < 3.0:
+            return
+        self._last_memory_write_s[memory_key] = now
+        content = {"semantic_action_id":semantic_id, "context_key":context,
+            "mean_reward":reward, "sample_count":1, "controls":sorted(self._allowed_keys),
+            "target_role":str(outcome.get("target_role") or "unknown"),
+            "direction":str(outcome.get("direction") or "unknown")}
+        game_id = self._knowledge_game_id
+        current_observation_id = str(observation_id)
+        evidence = [f"confirmed route action {state} from {outcome.get('source_observation_id')} "
+            f"to {outcome.get('result_observation_id')} at {current_observation_id}"]
+
+        def write():
+            with self._memory_write_lock:
+                return self.knowledge_store.remember(game_id, category, content,
+                    confidence=.7, provenance={"source":"verified_route_execution",
+                        "observation_id":current_observation_id,
+                        "confidence_method":"confirmed_dispatch_and_fresh_player_position"},
+                    evidence=evidence)
+
+        task = asyncio.create_task(asyncio.to_thread(write))
+        self._memory_write_tasks.add(task)
+        task.add_done_callback(self._memory_write_completed)
+        if state == "reached":
+            mechanic_key = f"mechanic:movement:{semantic_id}|{context}"
+            if now - self._last_memory_write_s.get(mechanic_key, float("-inf")) >= 3.0:
+                self._last_memory_write_s[mechanic_key] = now
+                mechanic = {"semantic_action_id":semantic_id, "context_key":context,
+                    "mechanic":"confirmed_route_direction_displaces_player_toward_target",
+                    "direction":str(outcome.get("direction") or "unknown"),
+                    "target_role":str(outcome.get("target_role") or "unknown"),
+                    "mean_reward":.08, "sample_count":1,
+                    "controls":sorted(self._allowed_keys)}
+                def write_mechanic():
+                    with self._memory_write_lock:
+                        return self.knowledge_store.remember(game_id, "confirmed_mechanics",
+                            mechanic, confidence=.7,
+                            provenance={"source":"verified_route_execution",
+                                "observation_id":current_observation_id,
+                                "confidence_method":"confirmed_dispatch_and_fresh_player_position"},
+                            evidence=evidence)
+                mechanic_task = asyncio.create_task(asyncio.to_thread(write_mechanic))
+                self._memory_write_tasks.add(mechanic_task)
+                mechanic_task.add_done_callback(self._memory_write_completed)
+
+    def persist_confirmed_resource_costs(self, changes: list[dict[str, Any]], observation) -> None:
+        """Persist attributed directional resource costs for later revalidation."""
+        if not self._knowledge_game_id or not getattr(observation, "observation_id", None):
+            return
+        aliases = {"left": ("ArrowLeft", "a"), "right": ("ArrowRight", "d"),
+            "up": ("ArrowUp", "w"), "down": ("ArrowDown", "s")}
+        now = time.monotonic()
+        for change in changes:
+            if not isinstance(change, dict) or change.get("direction") not in aliases:
+                continue
+            try:
+                delta = float(change.get("delta"))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if delta >= 0 or not change.get("action_id"):
+                continue
+            direction = str(change["direction"])
+            key = next((name for name in aliases[direction] if name in self._allowed_keys), None)
+            if key is None:
+                continue
+            action = {"action":"press_key", "key":key}
+            semantic_id = self._semantic_action_id(action)
+            context = self._context_key(getattr(self.assessor, "last_features", None))
+            resource_id = str(change.get("resource_id") or "")[:64]
+            if not resource_id:
+                continue
+            memory_key = f"resource:{semantic_id}:{resource_id}|{context}"
+            if now - self._last_memory_write_s.get(memory_key, float("-inf")) < 3.0:
+                continue
+            self._last_memory_write_s[memory_key] = now
+            content = {"semantic_action_id":semantic_id, "context_key":context,
+                "direction":direction, "resource_id":resource_id,
+                "mean_cost":-delta, "sample_count":1,
+                "controls":sorted(self._allowed_keys)}
+            game_id = self._knowledge_game_id
+            observation_id = str(observation.observation_id)
+            evidence = [f"resource {resource_id} decreased by {-delta:g} after confirmed "
+                f"{direction} input at {observation_id}"]
+
+            def write(content=content, game_id=game_id, observation_id=observation_id,
+                      evidence=evidence):
+                with self._memory_write_lock:
+                    return self.knowledge_store.remember(game_id, "behavior_parameters",
+                        content, confidence=.7,
+                        provenance={"source":"confirmed_visual_resource_cost",
+                            "observation_id":observation_id,
+                            "confidence_method":"timestamped_visual_delta_and_confirmed_input"},
+                        evidence=evidence)
+
+            task = asyncio.create_task(asyncio.to_thread(write))
+            self._memory_write_tasks.add(task)
+            task.add_done_callback(self._memory_write_completed)
+
     def _memory_write_completed(self, task: asyncio.Task) -> None:
         self._memory_write_tasks.discard(task)
         try:
@@ -449,8 +570,9 @@ class AdaptiveExplorer:
             del self._knowledge_events[:-128]
             del self._pending_learning_events[:-128]
             return
-        event = {"event_id":uuid.uuid4().hex, "kind":"persistent_action_effect_saved",
+        event = {"event_id":uuid.uuid4().hex, "kind":"persistent_gameplay_knowledge_saved",
             "state":"saved", "knowledge_id":row.get("knowledge_id"),
+            "category":row.get("category"),
             "game_id":self._knowledge_game_id,
             "semantic_action_id":row.get("content", {}).get("semantic_action_id"),
             "context_key":row.get("content", {}).get("context_key"),
@@ -503,18 +625,60 @@ class AdaptiveExplorer:
                     list(content.get("controls", ())) != current_controls):
                 self._memory_rejected_ids.add(str(validated.get("knowledge_id") or ""))
                 continue
+            category = validated.get("category")
             try:
-                mean = max(-1.0, min(1.0, float(content["mean_reward"])))
+                mean = (0.0 if category == "behavior_parameters" else
+                    max(-1.0, min(1.0, float(content["mean_reward"]))))
                 count = max(1.0, min(32.0, float(content.get("sample_count", 1))))
             except (KeyError, TypeError, ValueError):
                 continue
-            self.stats[(source_context, semantic_id)] = [mean * count, count]
+            if category == "behavior_parameters":
+                resource_id = str(content.get("resource_id") or "")
+                direction = str(content.get("direction") or "")
+                mean_cost = content.get("mean_cost")
+                if (resource_id and direction in {"left", "right", "up", "down"} and
+                        isinstance(mean_cost, (int, float)) and math.isfinite(float(mean_cost)) and
+                        float(mean_cost) >= 0):
+                    event = {"event_id":uuid.uuid4().hex,
+                        "kind":"persistent_resource_cost_revalidated", "state":"revalidated",
+                        "knowledge_id":validated.get("knowledge_id"),
+                        "resource_id":resource_id, "direction":direction,
+                        "mean_cost":float(mean_cost),
+                        "sample_count":content.get("sample_count", 1),
+                        "observation_id":observation_id, "evaluator_data_used":False}
+                else:
+                    self._memory_rejected_ids.add(str(validated.get("knowledge_id")))
+                    continue
+            elif category == "confirmed_mechanics":
+                matched_actions = []
+                for index, action in enumerate(self.candidates):
+                    if not isinstance(action, dict):
+                        continue
+                    try:
+                        if self._semantic_action_id(action) == semantic_id:
+                            matched_actions.append(self._action_id(index, action))
+                    except (TypeError, ValueError):
+                        continue
+                if not matched_actions or not str(content.get("mechanic") or ""):
+                    self._memory_rejected_ids.add(str(validated.get("knowledge_id")))
+                    continue
+                for action_id in matched_actions:
+                    self._mechanics_preferences[action_id] = max(
+                        self._mechanics_preferences.get(action_id, 0.0), min(.2, max(0.0, mean)))
+                event = {"event_id":uuid.uuid4().hex,
+                    "kind":"persistent_mechanic_revalidated", "state":"revalidated",
+                    "knowledge_id":validated.get("knowledge_id"),
+                    "semantic_action_id":semantic_id,
+                    "mechanic":str(content.get("mechanic"))[:120],
+                    "observation_id":observation_id, "evaluator_data_used":False}
+            else:
+                self.stats[(source_context, semantic_id)] = [mean * count, count]
+                event = {"event_id":uuid.uuid4().hex,
+                    "kind":"persistent_action_effect_revalidated", "state":"revalidated",
+                    "knowledge_id":validated.get("knowledge_id"),
+                    "semantic_action_id":semantic_id, "context_key":source_context,
+                    "observation_id":observation_id, "evaluator_data_used":False}
             self._memory_applied_ids.add(str(validated.get("knowledge_id")))
-            event = {"event_id":uuid.uuid4().hex,
-                "kind":"persistent_action_effect_revalidated", "state":"revalidated",
-                "knowledge_id":validated.get("knowledge_id"),
-                "semantic_action_id":semantic_id, "context_key":source_context,
-                "observation_id":observation_id, "evaluator_data_used":False}
             self._knowledge_events.append(event)
             self._pending_learning_events.append(event)
             del self._knowledge_events[:-128]
@@ -527,7 +691,8 @@ class AdaptiveExplorer:
             content = row.get("content", {})
             semantic_id = str(content.get("semantic_action_id") or "")
             source_context = str(content.get("context_key") or "")
-            if (row.get("category") != "action_effectiveness" or not knowledge_id or
+            if (row.get("category") not in {"action_effectiveness", "confirmed_mechanics", "successful_strategies",
+                    "corrective_adaptations", "behavior_parameters"} or not knowledge_id or
                     knowledge_id in pending_ids or semantic_id not in current_semantics or
                     source_context not in current_contexts or
                     list(content.get("controls", ())) != current_controls):
@@ -721,6 +886,22 @@ class AdaptiveExplorer:
         except (TypeError, ValueError):
             player_position = None
             player_velocity = None
+        # Keep only the current validated visual snapshot for the shared scorer.
+        # Both CPU and external (GameScaling) proposals are checked against it.
+        self._dynamic_scene = {
+            "timestamp_s": float(decision_capture) if decision_capture is not None else None,
+            "player": tuple(player_position) if player_position is not None else None,
+            "player_velocity": tuple(player_velocity) if player_velocity is not None else None,
+            # Unknown moving tracks are included conservatively: collision is a
+            # geometric consequence and does not require guessing enemy intent.
+            "threats": tuple((tuple(map(float, row["centroid"])),
+                tuple(map(float, row.get("velocity") or (0.0, 0.0))))
+                for row in entities if str(row.get("semantic_role", "")).casefold()
+                    not in {"player", "avatar"} and
+                    float(row.get("confidence", 0.0)) >= .6 and
+                    row.get("velocity") is not None and
+                    math.hypot(*map(float, row["velocity"])) >= 5.0),
+        }
         for entity in entities:
             raw_role = str(entity.get("semantic_role", "entity")).casefold()
             role = {"avatar": "player", "enemy": "threat", "hazard": "threat",
@@ -2080,11 +2261,103 @@ class AdaptiveExplorer:
                 force_explore=False,
                 least_penalized_fallback=self._candidate_rejection_penalty(
                     self._action_id(index, item), context) >= .75)
-            score["eligible"] = score["rejection_penalty"] < .75
+            score["eligible"] = (score["rejection_penalty"] < .75 and
+                score.get("predicted_collision_penalty", 0.0) < self.collision_risk_threshold)
             self._candidate_contexts[score["candidate_id"]] = context
             return score
         finally:
             self.candidates.pop()
+
+    def _predicted_collision_risk(self, action: dict[str, Any]) -> tuple[float, float | None]:
+        """Return a bounded risk penalty using fresh player and threat tracks."""
+        scene = getattr(self, "_dynamic_scene", None)
+        if not isinstance(scene, dict) or scene.get("player") is None or not scene.get("threats"):
+            return 0.0, None
+        try:
+            captured = float(scene["timestamp_s"])
+            now = time.monotonic()
+            if not math.isfinite(captured) or now - captured > .6:
+                return 0.0, None
+            player = tuple(map(float, scene["player"]))
+            threats = tuple(scene["threats"])
+            width, height = self.viewport
+            radius = max(12.0, min(width, height) * .025)
+            vectors = {"ArrowLeft":(-1,0), "a":(-1,0), "A":(-1,0),
+                "ArrowRight":(1,0), "d":(1,0), "D":(1,0),
+                "ArrowUp":(0,-1), "w":(0,-1), "W":(0,-1),
+                "ArrowDown":(0,1), "s":(0,1), "S":(0,1)}
+            def movement_vector(keys: Any) -> tuple[float, float]:
+                vector = [0.0, 0.0]
+                for key in keys:
+                    direction = vectors.get(str(key))
+                    if direction:
+                        vector[0] += direction[0]
+                        vector[1] += direction[1]
+                norm = math.hypot(*vector)
+                return ((vector[0] / norm, vector[1] / norm)
+                        if norm else (0.0, 0.0))
+
+            raw_steps = action.get("steps")
+            segments: list[tuple[float, tuple[float, float]]] = []
+            if isinstance(raw_steps, (list, tuple)) and raw_steps:
+                for step in raw_steps:
+                    if not isinstance(step, dict):
+                        continue
+                    keys = list(step.get("keys", ()) or ())
+                    if isinstance(step.get("key"), str):
+                        keys.append(step["key"])
+                    try:
+                        duration = float(step.get("duration_ms", 0.0)) / 1000.0
+                        if duration <= 0:
+                            duration = float(step.get("duration_s", 0.0))
+                    except (TypeError, ValueError):
+                        duration = 0.0
+                    if duration > 0:
+                        segments.append((duration, movement_vector(keys)))
+            else:
+                keys = list(action.get("keys", ()) or ())
+                if isinstance(action.get("key"), str):
+                    keys.append(action["key"])
+                try:
+                    duration = float(action.get("duration_s", .45))
+                    if action.get("duration_ms") is not None:
+                        duration = float(action["duration_ms"]) / 1000.0
+                except (TypeError, ValueError):
+                    duration = .45
+                segments.append((duration, movement_vector(keys)))
+            horizon = min(1.0, max(.2, sum(duration for duration, _ in segments)))
+            segments = [(min(duration, horizon), vector)
+                        for duration, vector in segments]
+            if not segments or not any(vector != (0.0, 0.0) for _, vector in segments):
+                return 0.0, None
+            measured_speed = math.hypot(*map(float, scene.get("player_velocity") or (0.0, 0.0)))
+            speed = max(40.0, min(500.0, measured_speed or 100.0))
+            closest = float("inf")
+            def player_at(t: float) -> tuple[float, float]:
+                x, y, elapsed = player[0], player[1], 0.0
+                for duration, vector in segments:
+                    active = min(duration, max(0.0, t - elapsed))
+                    x += vector[0] * speed * active
+                    y += vector[1] * speed * active
+                    elapsed += duration
+                    if elapsed >= t:
+                        break
+                return x, y
+            tick = .05
+            while tick < horizon + .001:
+                t = min(horizon, tick)
+                px, py = player_at(t)
+                for position, velocity in threats:
+                    tx = position[0] + velocity[0] * t
+                    ty = position[1] + velocity[1] * t
+                    closest = min(closest, math.hypot(px - tx, py - ty))
+                tick += .05
+            if closest >= radius * 2:
+                return 0.0, closest
+            penalty = min(.6, max(0.0, (radius * 2 - closest) / (radius * 2) * .6))
+            return penalty, closest
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return 0.0, None
 
     def register_external_selection(self, candidate_id: str, trial_id: str,
                                     context: str, before: float = 0.0) -> None:
@@ -2213,6 +2486,7 @@ class AdaptiveExplorer:
             and str(action.get("_candidate_key", "")).startswith("avoid:") else 0.0)
         sequence = min(.15, max(-.15, self._sequence_preferences.get(action_id, 0.0)))
         rejection = self._candidate_rejection_penalty(action_id, context)
+        collision_penalty, predicted_clearance = self._predicted_collision_risk(action)
         switching_cost = (.035 if self._last_selected_candidate_id and
             action_id != self._last_selected_candidate_id and
             time.monotonic() - self._last_selected_at_s <= 1.0 else 0.0)
@@ -2221,7 +2495,8 @@ class AdaptiveExplorer:
                          min(.10 if regression else .50,
                              strategic + tactical + mechanics + behavior + plan_priority + survival_component + sequence + causal_effect))
         final = (objective_exploitation + exploration_bonus + exploration_component +
-                 controllability_component + preference - rejection - switching_cost)
+                 controllability_component + preference - rejection - switching_cost -
+                 collision_penalty)
         return {"index": index, "candidate_id": action_id,
             "semantic_candidate_id": semantic_id,
             "objective_state": "known" if objective_count else "unknown",
@@ -2234,6 +2509,8 @@ class AdaptiveExplorer:
             "behavior_plan_priority": plan_priority,
             "mechanics_preference": mechanics, "causal_effect_preference": causal_effect,
             "rejection_penalty": rejection, "switching_cost": switching_cost,
+            "predicted_collision_penalty": collision_penalty,
+            "predicted_minimum_clearance_px": predicted_clearance,
             "final_score": final, "least_penalized_fallback": least_penalized_fallback,
             "trial_count": count, "rationale": ("least penalized applicable candidate"
                 if least_penalized_fallback else "finite objective UCB")}
@@ -2253,11 +2530,17 @@ class AdaptiveExplorer:
             self._action_id(index, action))[1] for index, action in enumerate(self.candidates)))
         penalties = [self._candidate_rejection_penalty(self._action_id(index, action), context)
                      for index, action in enumerate(self.candidates)]
-        eligible = [index for index, penalty in enumerate(penalties) if penalty < .75]
+        risks = [self._predicted_collision_risk(action)[0] for action in self.candidates]
+        eligible = [index for index, penalty in enumerate(penalties)
+            if penalty < .75 and risks[index] < self.collision_risk_threshold]
         fallback = not eligible
         if fallback:
-            least = min(penalties)
-            eligible = [index for index, penalty in enumerate(penalties) if penalty == least]
+            nonrejected = [index for index, penalty in enumerate(penalties) if penalty < .75]
+            pool = nonrejected or list(range(len(self.candidates)))
+            least_risk = min(risks[index] for index in pool)
+            safest = [index for index in pool if math.isclose(risks[index], least_risk)]
+            least_penalty = min(penalties[index] for index in safest)
+            eligible = [index for index in safest if penalties[index] == least_penalty]
         avoid_index = next((index for index, action in enumerate(self.candidates)
             if self._action_id(index, action) == self._avoid_candidate_once), None)
         if avoid_index in eligible and len(eligible) > 1:
@@ -2283,7 +2566,8 @@ class AdaptiveExplorer:
                 record["eligible"] = False
                 score_by_id[action_id] = record
         for item in scores:
-            item["eligible"] = True
+            item["eligible"] = (item["rejection_penalty"] < .75 and
+                item.get("predicted_collision_penalty", 0.0) < self.collision_risk_threshold)
         self.last_selection_scores = sorted((dict(item) for item in score_by_id.values()),
             key=lambda item: (item["final_score"], item["candidate_id"]), reverse=True)
         # A validated strategic behavior proposal is an explicit mechanism

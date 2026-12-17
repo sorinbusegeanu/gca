@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import time
 
 from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
 from harnesses.vlm.temporal_memory import ActionEffectRelationshipMemory
@@ -167,6 +168,48 @@ def test_lumine_and_cpu_equivalent_key_actions_share_effectiveness_evidence():
 
     assert score["semantic_candidate_id"] == cpu_score["semantic_candidate_id"]
     assert cpu_score["trial_count"] == 1
+
+
+def test_shared_candidate_scoring_penalizes_fresh_predicted_collisions_only():
+    explorer = AdaptiveExplorer(ExplorerConfig(seed=5))
+    explorer._dynamic_scene = {"timestamp_s":time.monotonic(), "player":(100.0, 100.0),
+        "player_velocity":(0.0, 0.0), "threats":(((145.0, 100.0), (-20.0, 0.0)),)}
+    context = "scene|active"
+    toward = explorer.score_external_candidate(
+        {"action":"press_key", "key":"ArrowRight"}, context)
+    away = explorer.score_external_candidate(
+        {"action":"press_key", "key":"ArrowLeft"}, context)
+    assert toward["predicted_collision_penalty"] > 0
+    assert toward["eligible"] is False
+    assert toward["final_score"] < away["final_score"]
+    assert toward["predicted_minimum_clearance_px"] < away["predicted_minimum_clearance_px"]
+
+    explorer._dynamic_scene["timestamp_s"] = time.monotonic() - 1.0
+    stale = explorer.score_external_candidate(
+        {"action":"press_key", "key":"ArrowRight"}, context)
+    assert stale["predicted_collision_penalty"] == 0
+
+    explorer._dynamic_scene["timestamp_s"] = time.monotonic()
+    explorer.candidates = [{"action":"press_key", "key":"ArrowRight"},
+        {"action":"press_key", "key":"ArrowLeft"}]
+    selected, _ = explorer._select(context, force_explore=False)
+    assert explorer.candidates[selected]["key"] == "ArrowLeft"
+    risky_id = explorer._action_id(0, explorer.candidates[0])
+    assert next(row for row in explorer.last_selection_scores
+        if row["candidate_id"] == risky_id)["eligible"] is False
+
+
+def test_collision_prediction_preserves_ordered_sequence_path():
+    explorer = AdaptiveExplorer(ExplorerConfig(seed=5))
+    explorer._dynamic_scene = {"timestamp_s":time.monotonic(), "player":(100.0, 100.0),
+        "player_velocity":(0.0, 0.0), "threats":(((135.0, 110.0), (0.0, 0.0)),)}
+    sequence = {"action":"sequence", "steps":[
+        {"keys":["ArrowRight"], "duration_ms":500},
+        {"keys":["ArrowDown"], "duration_ms":500},
+    ]}
+    penalty, clearance = explorer._predicted_collision_risk(sequence)
+    assert penalty > 0
+    assert clearance is not None and clearance < 24
 
 
 def test_rejection_filter_covers_normal_and_stagnation_selection():

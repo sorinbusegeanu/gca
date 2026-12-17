@@ -82,29 +82,35 @@ class ResourceLedger:
         self.max_resources = int(max_resources)
         self._current: dict[str, dict[str, Any]] = {}
         self._action_costs: dict[tuple[str, str], list[float]] = {}
+        self._directional_costs: dict[tuple[str, str], list[float]] = {}
 
     def reset(self) -> None:
         self._current.clear()
         self._action_costs.clear()
+        self._directional_costs.clear()
 
     def observe_visual_results(self, visual_results: Any, *, observation_id: str,
                                timestamp_s: float,
                                confirmed_action_id: str | None = None,
-                               confirmed_action_time_s: float | None = None) -> dict[str, Any]:
+                               confirmed_action_time_s: float | None = None,
+                               confirmed_action: Mapping[str, Any] | None = None) -> dict[str, Any]:
         if not isinstance(visual_results, Mapping):
             return self.observe((), observation_id=observation_id,
                 timestamp_s=timestamp_s, confirmed_action_id=confirmed_action_id,
-                confirmed_action_time_s=confirmed_action_time_s)
+                confirmed_action_time_s=confirmed_action_time_s,
+                confirmed_action=confirmed_action)
         rows = visual_results.get("resource_indicators", visual_results.get("resources", ()))
         if not isinstance(rows, (list, tuple)):
             rows = ()
         return self.observe(rows, observation_id=observation_id,
             timestamp_s=timestamp_s, confirmed_action_id=confirmed_action_id,
-            confirmed_action_time_s=confirmed_action_time_s)
+            confirmed_action_time_s=confirmed_action_time_s,
+            confirmed_action=confirmed_action)
 
     def observe(self, rows: Iterable[Mapping[str, Any] | ResourceObservation], *, observation_id: str,
                 timestamp_s: float, confirmed_action_id: str | None = None,
-                confirmed_action_time_s: float | None = None
+                confirmed_action_time_s: float | None = None,
+                confirmed_action: Mapping[str, Any] | None = None
                 ) -> dict[str, Any]:
         if not observation_id or not math.isfinite(float(timestamp_s)):
             return {"accepted": 0, "rejected": 0, "changes": []}
@@ -139,7 +145,8 @@ class ResourceLedger:
                     capacity is not None and (not math.isfinite(capacity) or capacity <= 0) or
                     value < 0 or capacity is not None and value > capacity or
                     confidence < self.minimum_confidence or confidence > 1 or
-                    source != observation_id or not provenance or not bool(row.get("visible", False)) or
+                    not source or source != observation_id and row.get("async_visual_semantic") is not True or
+                    not provenance or not bool(row.get("visible", False)) or
                     age < -.01 or age > self.max_age_s):
                 rejected += 1
                 continue
@@ -159,14 +166,22 @@ class ResourceLedger:
                 replenished = delta > 0 and bool(row.get("replenishment_visible", False))
                 consumed = delta < 0 and attributed
                 if replenished or consumed:
+                    direction = (self._cardinal_action_direction(confirmed_action)
+                        if consumed else None)
                     changes.append({"resource_id":name, "delta":delta,
                         "action_id":confirmed_action_id if consumed else None,
+                        "direction":direction,
                         "replenished":replenished, "observation_id":source})
                     if consumed:
                         key = (str(confirmed_action_id), name)
                         values = self._action_costs.setdefault(key, [])
                         values.append(-delta)
                         del values[:-32]
+                        if direction is not None:
+                            directional = self._directional_costs.setdefault(
+                                (direction, name), [])
+                            directional.append(-delta)
+                            del directional[:-32]
             self._current[name] = {"value":value, "capacity":capacity,
                 "confidence":confidence, "observation_id":source,
                 "captured_at_monotonic_s":captured,
@@ -199,6 +214,269 @@ class ResourceLedger:
         if not values:
             return None
         return {"mean":sum(values) / len(values), "samples":float(len(values))}
+
+    def directional_costs(self) -> dict[str, dict[str, float]]:
+        """Return bounded observed resource cost per unambiguous cardinal input."""
+        result: dict[str, dict[str, float]] = {}
+        for (direction, resource), values in self._directional_costs.items():
+            if values:
+                result.setdefault(direction, {})[resource] = sum(values) / len(values)
+        return result
+
+    def source_observation_ids(self) -> dict[str, str]:
+        """Return provenance for each currently budgeted visual resource."""
+        return {name:str(row.get("observation_id")) for name, row in self._current.items()
+            if row.get("observation_id")}
+
+    def restore_directional_cost(self, direction: str, resource_id: str, *,
+                                 mean: float, samples: int = 1) -> bool:
+        """Load a cost prior only after its caller has revalidated the memory."""
+        try:
+            mean, samples = float(mean), int(samples)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if (direction not in {"left", "right", "up", "down"} or
+                not resource_id or not math.isfinite(mean) or mean < 0 or samples < 1):
+            return False
+        self._directional_costs[(direction, str(resource_id))] = [mean] * min(32, samples)
+        return True
+
+    @staticmethod
+    def _cardinal_action_direction(action: Mapping[str, Any] | None) -> str | None:
+        if not isinstance(action, Mapping):
+            return None
+        aliases = {"arrowleft":"left", "left":"left", "a":"left",
+            "arrowright":"right", "right":"right", "d":"right",
+            "arrowup":"up", "up":"up", "w":"up",
+            "arrowdown":"down", "down":"down", "s":"down"}
+        action_rows = (action.get("steps") if action.get("action") in
+            {"lumine_chunk", "gamescaling_chunk"} else None)
+        sources = action_rows if isinstance(action_rows, list) else [action]
+        directions = set()
+        for source in sources:
+            if not isinstance(source, Mapping):
+                continue
+            keys = source.get("keys", ())
+            if isinstance(source.get("key"), str):
+                keys = [*keys, source["key"]] if isinstance(keys, (list, tuple)) else [source["key"]]
+            if isinstance(keys, str):
+                keys = [keys]
+            if not isinstance(keys, (list, tuple)):
+                continue
+            directions.update(aliases[str(key).casefold()] for key in keys
+                if str(key).casefold() in aliases)
+        return next(iter(directions)) if len(directions) == 1 else None
+
+
+def merge_current_semantic_entities(provisional: Iterable[Mapping[str, Any]],
+                                    visual_results: Any, *, observation_id: str,
+                                    episode_id: str, scene_id: str | None,
+                                    timestamp_s: float) -> list[dict[str, Any]]:
+    """Merge current observation grounded semantic labels onto provisional tracks."""
+    rows = [dict(row) for row in provisional if isinstance(row, Mapping)]
+    if not isinstance(visual_results, Mapping):
+        return rows
+    semantic_rows = visual_results.get("semantic_entities",
+        visual_results.get("recognized_entities", ()))
+    if not isinstance(semantic_rows, (list, tuple)):
+        return rows
+    by_id = {str(row.get("track_id")): row for row in rows if row.get("track_id") is not None}
+    resource_readings = []
+    allowed_roles = {"player", "target", "resource", "objective", "interactable",
+        "threat", "enemy", "hazard", "environment", "obstacle"}
+    for semantic in semantic_rows:
+        if not isinstance(semantic, Mapping):
+            continue
+        try:
+            role = str(semantic.get("semantic_role") or "").casefold()
+            confidence = float(semantic.get("confidence", 0.0))
+            captured = float(semantic.get("captured_at_monotonic_s", timestamp_s))
+            center = semantic.get("centroid", semantic.get("position"))
+            x, y = float(center[0]), float(center[1])
+        except (TypeError, ValueError, IndexError, KeyError, OverflowError):
+            continue
+        source_id = str(semantic.get("source_observation_id") or
+                        semantic.get("observation_id") or "")
+        semantic_episode = semantic.get("episode_id")
+        semantic_scene = semantic.get("scene_id")
+        track_id = str(semantic.get("track_id") or "")
+        if (not track_id or role not in allowed_roles or confidence < .6 or confidence > 1 or
+                not math.isfinite(captured) or not math.isfinite(x) or not math.isfinite(y) or
+                not observation_id or source_id != observation_id or
+                timestamp_s < captured - .001 or timestamp_s - captured > .6 or
+                semantic_episode is not None and str(semantic_episode) != episode_id or
+                semantic_scene is not None and str(semantic_scene) != str(scene_id)):
+            continue
+        target = by_id.get(track_id)
+        if target is None:
+            target = {"track_id":track_id, "centroid":(x, y), "velocity":(0.0, 0.0),
+                "confidence":confidence, "missed_observations":0}
+            rows.append(target)
+            by_id[track_id] = target
+        target.update({"semantic_role":role,
+            "entity_type":str(semantic.get("entity_type") or role)[:96],
+            "centroid":(x, y), "confidence":confidence,
+            "source_observation_id":source_id,
+            "captured_at_monotonic_s":captured,
+            "timestamp_s":captured, "episode_id":episode_id,
+            "scene_id":scene_id,
+            "semantic_source_observation_id":str(semantic.get(
+                "semantic_source_observation_id") or source_id),
+            "semantic_provenance":str(semantic.get("semantic_provenance") or
+                semantic.get("source") or "current_visual_semantic_observation")})
+        if role == "resource" and isinstance(visual_results, dict):
+            raw_value = semantic.get("resource_value", semantic.get("value"))
+            try:
+                value = float(raw_value)
+                capacity = (None if semantic.get("capacity") is None
+                    else float(semantic["capacity"]))
+            except (TypeError, ValueError, OverflowError):
+                value, capacity = math.nan, None
+            if math.isfinite(value) and value >= 0 and (capacity is None or
+                    math.isfinite(capacity) and capacity > 0 and value <= capacity):
+                resource_readings.append({"resource_id":str(semantic.get("resource_id") or
+                        semantic.get("entity_type") or track_id)[:64],
+                    "value":value, "capacity":capacity, "confidence":confidence,
+                    "observation_id":observation_id,
+                    "captured_at_monotonic_s":captured,
+                    "visual_provenance":str(semantic.get("semantic_provenance") or
+                        semantic.get("source") or "current_visual_semantic_observation"),
+                    "visible":True,
+                    "replenishment_visible":semantic.get("replenishment_visible") is True})
+        velocity = semantic.get("velocity")
+        if isinstance(velocity, (list, tuple)) and len(velocity) == 2:
+            try:
+                values = tuple(float(value) for value in velocity)
+                if all(math.isfinite(value) for value in values):
+                    target["velocity"] = values
+            except (TypeError, ValueError, OverflowError):
+                pass
+    if resource_readings:
+        existing = visual_results.get("resource_indicators", ())
+        existing = list(existing) if isinstance(existing, (list, tuple)) else []
+        seen = {str(row.get("resource_id")) for row in existing if isinstance(row, Mapping)}
+        visual_results["resource_indicators"] = [*existing,
+            *(row for row in resource_readings if row["resource_id"] not in seen)]
+    return rows
+
+
+class RouteProgressTracker:
+    """Correlate one selected route step with its confirmed physical result."""
+
+    def __init__(self, *, minimum_response_s: float = .12, dispatch_timeout_s: float = 1.0):
+        if (not math.isfinite(minimum_response_s) or minimum_response_s < 0 or
+                not math.isfinite(dispatch_timeout_s) or dispatch_timeout_s <= 0):
+            raise ValueError("route progress timing must be finite and nonnegative")
+        self.minimum_response_s = float(minimum_response_s)
+        self.dispatch_timeout_s = float(dispatch_timeout_s)
+        self.pending: dict[str, Any] | None = None
+        self.outcomes = {"reached": 0, "blocked": 0, "deviated": 0, "unconfirmed": 0}
+
+    def reset(self) -> None:
+        self.pending = None
+        self.outcomes = {"reached": 0, "blocked": 0, "deviated": 0, "unconfirmed": 0}
+
+    def start(self, suggestion: Mapping[str, Any], action: Mapping[str, Any], *,
+              observation_id: str, episode_id: str, scene_id: str | None,
+              player_position: tuple[float, float], timestamp_s: float,
+              cell_size_px: float) -> bool:
+        path = suggestion.get("path")
+        direction = suggestion.get("direction")
+        if (not isinstance(path, (list, tuple)) or len(path) < 2 or
+                suggestion.get("source_observation_id") != observation_id or
+                direction not in {"left", "right", "up", "down"} or
+                ResourceLedger._cardinal_action_direction(action) != direction or
+                not math.isfinite(timestamp_s) or not math.isfinite(cell_size_px) or
+                cell_size_px <= 0 or len(player_position) != 2 or
+                not all(math.isfinite(float(value)) for value in player_position)):
+            return False
+        if self.pending is not None:
+            return False
+        try:
+            cells = tuple((int(cell[0]), int(cell[1])) for cell in path[:32])
+        except (TypeError, ValueError, IndexError):
+            return False
+        if not cells or cells[0] != (int(player_position[0] // cell_size_px),
+                                     int(player_position[1] // cell_size_px)):
+            return False
+        self.pending = {"observation_id":observation_id, "episode_id":episode_id,
+            "scene_id":scene_id, "source_timestamp_s":float(timestamp_s),
+            "start_cell":cells[0], "expected_cell":cells[1], "path":cells,
+            "direction":direction, "cell_size_px":float(cell_size_px),
+            "target_track_id":suggestion.get("target_track_id"),
+            "target_role":suggestion.get("target_role"), "action":dict(action)}
+        return True
+
+    def observe(self, snapshot: Any, *, timestamp_s: float,
+                input_events: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
+        pending = self.pending
+        if pending is None:
+            return None
+        input_events = tuple(input_events)
+        if (getattr(snapshot, "episode_id", None) != pending["episode_id"] or
+                getattr(snapshot, "scene_id", None) != pending["scene_id"]):
+            self.pending = None
+            return {"state":"invalidated", "reason":"episode_or_scene_changed",
+                "source_observation_id":pending["observation_id"]}
+        elapsed = float(timestamp_s) - pending["source_timestamp_s"]
+        if not math.isfinite(elapsed) or elapsed < 0:
+            self.pending = None
+            return {"state":"invalidated", "reason":"out_of_order_observation",
+                "source_observation_id":pending["observation_id"]}
+        dispatched = any(isinstance(event, Mapping) and
+            self._event_direction(event) == pending["direction"] and
+            self._event_time(event) is not None and
+            pending["source_timestamp_s"] - .05 <= self._event_time(event) <= timestamp_s
+            for event in input_events)
+        if not dispatched:
+            if elapsed <= self.dispatch_timeout_s:
+                return None
+            self.pending = None
+            self.outcomes["unconfirmed"] += 1
+            return {"state":"unconfirmed", "reason":"no_matching_confirmed_dispatch",
+                "source_observation_id":pending["observation_id"]}
+        player_id = getattr(snapshot, "player_track_id", None)
+        player = getattr(snapshot, "entities", {}).get(player_id) if player_id else None
+        if (player is None or getattr(snapshot, "player_identity_confidence", 0.0) < .6 or
+                getattr(player, "source_observation_id", None) != getattr(snapshot, "observation_id", None) or
+                float(timestamp_s) - float(getattr(player, "source_timestamp_s", -math.inf)) > .6):
+            return None
+        event_time = max((self._event_time(event) for event in input_events
+            if isinstance(event, Mapping) and self._event_direction(event) == pending["direction"] and
+            self._event_time(event) is not None), default=timestamp_s)
+        if float(timestamp_s) - event_time < self.minimum_response_s:
+            return None
+        current_cell = (int(player.viewport_position[0] // pending["cell_size_px"]),
+                        int(player.viewport_position[1] // pending["cell_size_px"]))
+        if current_cell == pending["expected_cell"]:
+            state = "reached"
+        elif current_cell == pending["start_cell"]:
+            state = "blocked"
+        else:
+            state = "deviated"
+        self.pending = None
+        self.outcomes[state] += 1
+        return {"state":state, "source_observation_id":pending["observation_id"],
+            "result_observation_id":getattr(snapshot, "observation_id", None),
+            "direction":pending["direction"], "expected_cell":pending["expected_cell"],
+            "observed_cell":current_cell, "target_track_id":pending["target_track_id"],
+            "target_role":pending["target_role"], "elapsed_s":round(elapsed, 4),
+            "action":pending["action"],
+            "verified":True,
+            "evaluator_data_used":False}
+
+    @classmethod
+    def _event_direction(cls, event: Mapping[str, Any]) -> str | None:
+        action = event.get("action") if isinstance(event.get("action"), Mapping) else event
+        return ResourceLedger._cardinal_action_direction(action)
+
+    @staticmethod
+    def _event_time(event: Mapping[str, Any]) -> float | None:
+        try:
+            value = float(event.get("input_dispatch_monotonic_s"))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return value if math.isfinite(value) else None
 
 
 def spatial_relation(source: Mapping[str, Any], target: Mapping[str, Any], *,
@@ -1573,7 +1851,9 @@ class SpatialWorldModel:
 
     def navigation_suggestion(self, *, target_roles: tuple[str, ...] = ("objective", "resource", "target"),
                               cell_size_px: int | None = None,
-                              resource_budgets: Mapping[str, float] | None = None) -> dict[str, Any] | None:
+                              resource_budgets: Mapping[str, float] | None = None,
+                              directional_resource_use: Mapping[str, Mapping[str, float]] | None = None
+                              ) -> dict[str, Any] | None:
         """Return the first grid direction toward the nearest visible useful target."""
         snapshot = self._latest_snapshot
         player_id = snapshot.player_track_id if snapshot else None
@@ -1599,27 +1879,34 @@ class SpatialWorldModel:
             path = find_grid_path(start, goal, width=int(grid["width"]), height=int(grid["height"]),
                 occupancy=grid.get("occupancy"), resource_costs=grid.get("resource_costs"),
                 direction_costs=self.movement_costs, resource_budgets=resource_budgets,
-                resource_use=grid.get("resource_use"), cell_size_px=cell_size)
+                directional_resource_use=directional_resource_use,
+                resource_use=grid.get("resource_use"), cell_size_px=cell_size,
+                allowed_cells=grid.get("traversable_cells"))
             if len(path) < 2:
                 continue
-            cost = self._route_cost(path, grid, self.movement_costs)
-            rank = (role_priority.get(target.semantic_role, len(role_priority)),
-                    cost + (1.0 - target.confidence) * cell_size)
+            cost = self._route_cost(path, grid, self.movement_costs,
+                directional_resource_use=directional_resource_use)
+            role_penalty = role_priority.get(target.semantic_role, len(role_priority)) * cell_size
+            rank = cost + role_penalty + (1.0 - target.confidence) * cell_size
             reachable.append((rank, target, path, cost))
         if not reachable:
-            return self._frontier_navigation_suggestion(snapshot, player, grid)
+            return self._frontier_navigation_suggestion(snapshot, player, grid,
+                resource_budgets=resource_budgets,
+                directional_resource_use=directional_resource_use)
         _, target, path, route_cost = min(reachable, key=lambda row: row[0])
         dx, dy = path[1][0] - path[0][0], path[1][1] - path[0][1]
         direction = {(1, 0): "right", (-1, 0): "left", (0, 1): "down", (0, -1): "up"}.get((dx, dy))
         return {"direction": direction, "path": path, "target_track_id": target.track_id,
                 "target_role": target.semantic_role, "source_observation_id": snapshot.observation_id,
                 "route_cost": route_cost,
+                "directional_resource_use": dict(directional_resource_use or {}),
                 "confidence": min(player.confidence, target.confidence,
                     max(0.0, min(1.0, snapshot.camera_confidence)))}
 
     @staticmethod
     def _route_cost(path: list[tuple[int, int]], grid: Mapping[str, Any],
-                    direction_costs: Mapping[str, float]) -> float:
+                    direction_costs: Mapping[str, float], *,
+                    directional_resource_use: Mapping[str, Mapping[str, float]] | None = None) -> float:
         cell_scale = max(1.0, float(grid.get("cell_size_px", 32))) / 32.0
         resource_costs = grid.get("resource_costs", {}) or {}
         directions = {(1, 0): "right", (-1, 0): "left",
@@ -1627,13 +1914,19 @@ class SpatialWorldModel:
         total = 0.0
         for first, second in zip(path, path[1:]):
             delta = (second[0] - first[0], second[1] - first[1])
-            total += float(direction_costs.get(directions.get(delta, ""), 1.0)) * cell_scale
+            direction = directions.get(delta, "")
+            total += float(direction_costs.get(direction, 1.0)) * cell_scale
             total += float(resource_costs.get(second, 0.0))
+            total += sum(float(amount) for amount in
+                (directional_resource_use or {}).get(direction, {}).values())
         return total
 
     def _frontier_navigation_suggestion(self, snapshot: SpatialSnapshot,
                                         player: SpatialEntity,
-                                        grid: Mapping[str, Any]) -> dict[str, Any] | None:
+                                        grid: Mapping[str, Any], *,
+                                        resource_budgets: Mapping[str, float] | None = None,
+                                        directional_resource_use: Mapping[str, Mapping[str, float]] | None = None
+                                        ) -> dict[str, Any] | None:
         """Suggest one unknown step after a route through confirmed traversable cells."""
         try:
             width, height = int(grid.get("width", 0)), int(grid.get("height", 0))
@@ -1677,7 +1970,23 @@ class SpatialWorldModel:
                         queue.append(neighbor)
                     continue
                 candidate_path = [*path, neighbor]
-                route_cost = self._route_cost(candidate_path, grid, self.movement_costs)
+                path_resource_use: dict[str, float] = {}
+                directions_by_delta = {(1, 0): "right", (-1, 0): "left",
+                    (0, 1): "down", (0, -1): "up"}
+                feasible = True
+                for first, second in zip(candidate_path, candidate_path[1:]):
+                    direction = directions_by_delta[(second[0] - first[0], second[1] - first[1])]
+                    for name, amount in (directional_resource_use or {}).get(direction, {}).items():
+                        path_resource_use[name] = path_resource_use.get(name, 0.0) + float(amount)
+                    for name, amount in (grid.get("resource_use", {}) or {}).get(second, {}).items():
+                        path_resource_use[name] = path_resource_use.get(name, 0.0) + float(amount)
+                if any(amount > float((resource_budgets or {}).get(name, math.inf))
+                       for name, amount in path_resource_use.items()):
+                    feasible = False
+                if not feasible:
+                    continue
+                route_cost = self._route_cost(candidate_path, grid, self.movement_costs,
+                    directional_resource_use=directional_resource_use)
                 outcome = self.frontier_outcomes.get(neighbor, {})
                 # Confirmed prior successes are useful exploration signals;
                 # confirmed failures increase the route's cost for reconsideration.
@@ -1699,7 +2008,9 @@ class SpatialWorldModel:
                 target_cell[1] * cell_size + cell_size * .5 - self._camera_offset[1])
         return {"direction": direction, "path": path, "target_track_id": None,
                 "target_role": "frontier", "exploration_step": True,
-                "route_cost": self._route_cost(path, grid, self.movement_costs),
+                "route_cost": self._route_cost(path, grid, self.movement_costs,
+                    directional_resource_use=directional_resource_use),
+                "directional_resource_use": dict(directional_resource_use or {}),
                 "source_observation_id": snapshot.observation_id,
                 "confidence": min(player.confidence, snapshot.player_identity_confidence,
                     geometry_confidence)}
@@ -1780,7 +2091,8 @@ class SpatialUpdateWorker:
                held_state: Mapping[str, Any] | None = None,
                elapsed_gameplay_s: float | None = None,
                target_roles: tuple[str, ...] = ("objective", "resource", "target"),
-               resource_budgets: Mapping[str, float] | None = None
+               resource_budgets: Mapping[str, float] | None = None,
+               directional_resource_use: Mapping[str, Mapping[str, float]] | None = None
                ) -> tuple[SpatialUpdateResult | None, int]:
         frame = image.copy() if isinstance(image, Image.Image) else image
         job = {"image": frame, "observation_id": observation_id,
@@ -1790,6 +2102,8 @@ class SpatialUpdateWorker:
             "semantic_player_claims": tuple(dict(row) for row in semantic_player_claims),
             "held_state": dict(held_state or {}), "target_roles": tuple(target_roles),
             "resource_budgets": dict(resource_budgets or {}),
+            "directional_resource_use": {str(direction):dict(costs)
+                for direction, costs in (directional_resource_use or {}).items()},
             "elapsed_gameplay_s": elapsed_gameplay_s}
         with self._lock:
             if self._closed:
@@ -1839,7 +2153,8 @@ class SpatialUpdateWorker:
             entities=job["entities"], input_events=job["input_events"],
             held_state=job["held_state"])
         navigation = self.model.navigation_suggestion(
-            target_roles=job["target_roles"], resource_budgets=job["resource_budgets"])
+            target_roles=job["target_roles"], resource_budgets=job["resource_budgets"],
+            directional_resource_use=job["directional_resource_use"])
         return SpatialUpdateResult(snapshot=snapshot, navigation=navigation,
             context=self.model.strategic_context(), grid=copy.deepcopy(self.model.last_grid),
             movement_cost_samples=dict(self.model.movement_cost_samples),
@@ -1928,12 +2243,15 @@ def find_grid_path(start: tuple[int, int], goal: tuple[int, int], *, width: int,
                    resource_costs: Mapping[tuple[int, int], float] | None = None,
                    movement_cost: float = 1.0,
                    direction_costs: Mapping[str, float] | None = None,
+                   directional_resource_use: Mapping[str, Mapping[str, float]] | None = None,
                    resource_budgets: Mapping[str, float] | None = None,
                    resource_use: Mapping[tuple[int, int], Mapping[str, float]] | None = None,
+                   allowed_cells: Iterable[tuple[int, int]] | None = None,
                    cell_size_px: float = 32.0
                    ) -> list[tuple[int, int]]:
     """Four-neighbor A* over observed free cells with nonnegative terrain costs."""
     blocked = {cell for cell, kind in (occupancy or {}).items() if kind == "obstacle"}
+    allowed = set(allowed_cells) if allowed_cells is not None else None
     costs = resource_costs or {}
     directional = direction_costs or {}
     if not math.isfinite(float(cell_size_px)) or cell_size_px <= 0:
@@ -1941,15 +2259,21 @@ def find_grid_path(start: tuple[int, int], goal: tuple[int, int], *, width: int,
     cell_scale = float(cell_size_px) / 32.0
     minimum_step = min([movement_cost, *(float(value) for value in directional.values())]) * cell_scale
     minimum_step = max(0.0, minimum_step)
-    if width <= 0 or height <= 0 or start in blocked or goal in blocked:
+    if (width <= 0 or height <= 0 or start in blocked or goal in blocked or
+            allowed is not None and (start not in allowed or goal not in allowed)):
         return []
     budgets = {str(key): float(value) for key, value in (resource_budgets or {}).items()}
     use_by_cell = resource_use or {}
+    use_by_direction = directional_resource_use or {}
     if any(not math.isfinite(value) or value < 0 for value in budgets.values()):
         raise ValueError("resource budgets must be finite and nonnegative")
     if any(not math.isfinite(float(amount)) or float(amount) < 0
            for costs_at_cell in use_by_cell.values() for amount in costs_at_cell.values()):
         raise ValueError("resource use must be finite and nonnegative")
+    if any(not math.isfinite(float(amount)) or float(amount) < 0
+           for costs_at_direction in use_by_direction.values()
+           for amount in costs_at_direction.values()):
+        raise ValueError("directional resource use must be finite and nonnegative")
     initial_resources = tuple(budgets.get(key, math.inf) for key in sorted(budgets))
     start_state = (start, initial_resources)
     queue: list[tuple[float, float, tuple[int, int], tuple[float, ...]]] = [
@@ -1973,18 +2297,24 @@ def find_grid_path(start: tuple[int, int], goal: tuple[int, int], *, width: int,
         for nxt in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
             if not (0 <= nxt[0] < width and 0 <= nxt[1] < height) or nxt in blocked:
                 continue
+            if allowed is not None and nxt not in allowed:
+                continue
+            dx, dy = nxt[0] - x, nxt[1] - y
+            direction = {(1, 0): "right", (-1, 0): "left",
+                         (0, 1): "down", (0, -1): "up"}[(dx, dy)]
             spent = use_by_cell.get(nxt, {})
-            next_remaining = tuple(value - float(spent.get(name, 0.0))
+            delta = use_by_direction.get(direction, {})
+            next_remaining = tuple(value - float(spent.get(name, 0.0)) -
+                                   float(delta.get(name, 0.0))
                                    for name, value in zip(resource_names, remaining))
             if any(value < -1e-9 for value in next_remaining):
                 continue
             next_remaining = tuple(max(0.0, value) for value in next_remaining)
             next_state = (nxt, next_remaining)
-            dx, dy = nxt[0] - x, nxt[1] - y
-            direction = {(1, 0): "right", (-1, 0): "left",
-                         (0, 1): "down", (0, -1): "up"}[(dx, dy)]
             step_cost = max(0.0, float(directional.get(direction, movement_cost)) * cell_scale +
-                            float(costs.get(nxt, 0.0)))
+                            float(costs.get(nxt, 0.0)) +
+                            sum(float(amount) for name, amount in delta.items()
+                                if name in budgets))
             candidate = current_cost + step_cost
             if candidate >= cost_to.get(next_state, math.inf):
                 continue
@@ -1995,7 +2325,9 @@ def find_grid_path(start: tuple[int, int], goal: tuple[int, int], *, width: int,
     return []
 
 
-__all__ = ["CameraEstimate", "SpatialEntity", "SpatialSnapshot", "SpatialWorldModel",
+__all__ = ["CameraEstimate", "ResourceObservation", "ResourceLedger", "RouteProgressTracker",
+    "merge_current_semantic_entities",
+    "SpatialEntity", "SpatialSnapshot", "SpatialWorldModel",
     "MotionParameters", "simulate_motion_sequence", "plan_short_horizon",
     "estimate_camera_motion", "estimate_interception", "estimate_time_to_collision",
     "choose_evasion_direction", "find_grid_path"]

@@ -1,0 +1,85 @@
+{
+  "benchmark": "gcastarter-20261217T085315Z",
+  "issues": [
+    {
+      "issue_id": "G3-visual-quality-assessment",
+      "title": "Reusable behavior outcomes lack visual assessment evidence",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "asteroid_capitalist, blarglike, cavebots, off_line",
+      "evidence": "The G3 findings report 1,172, 1,308, 1,228 and 1,353 behavior transitions respectively, but zero reusable-behavior candidates, CPU-selected observations, sampled windows, or pre/post screenshot pairs. Findings cite event IDs 1bc144e29de24fdc96f9cd3eeaaa7839, f2c2dfee406d463aa5b648344e9c0a62, a1a6c3999b9a4a73acd04e2cb71cbffd, 39e1d78972774246998afcf22edf41ca (Asteroid); ac333c459a1644b2a37dfd827a28a4e6, ca0adc2477d94d42b5abac4d5c7381f9, 37ddad750910420db075769a915cca85, e21713631b4e46a5ac04fc2fcc1abb1e (Blarglike); 88012538db444050bc73c89fd0067bab, 5ecc6c00ecda4f31bb6b0dc2d276de8f, 162d830ebb0e4ec4ab4cfd6318720e95, c5ee8bded8154595bf27bffb26a50715 (Cavebots); b7ff7666e9c94421beaf614bb74d6cf5, 301f27404ad84bf683a77089d4ec6ea0, 6e0b22d127634c8485825666580f7455, bdb92a5e14f24fe8989b6a819d2f9158 (Off Line). component_decision_windows and attached_visual_evidence are empty, so no behavior can be judged.",
+      "source": "Artifact root gcastarter-20261217T085315Z: supplied event IDs and referenced screenshot files. Runtime evidence aggregation is in tools/abti/analysis.py::_functional_diagnostics (around lines 1727 and 2451–2870), which separately correlates behavior.lifecycle, cpu.action_selection, arbitration, input.dispatched, progress/completion, and sampled visual pairs. Visual-window selection is in tools/abti/analysis.py::_component_trace_windows (around line 3967). Regression coverage includes tests/test_abti_functional.py::test_reusable_behavior_pipeline_correlates_candidate_selection_dispatch_and_progress and ::test_visual_assessment_budget_prioritizes_reusable_behavior_transitions.",
+      "root_cause": "Confirmed evidence gap: the retained representative windows are startup or generic decision samples, not trace-linked reusable-behavior windows with matched candidate, arbitration, dispatch, and post-action evidence. The artifact evidence supplied cannot distinguish whether reusable behaviors were unavailable, not selected, rejected in arbitration, or executed. The screenshot pair inspected supports that conclusion only for the Asteroid Capitalist startup window; the rest of the episodes remain unresolved.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "Medium; assess representative windows once trace-linked candidate, arbitration, physical dispatch, and retained pre/post screenshots are available.",
+      "investigation_question": "For representative behavior windows, which candidates were available, what did CPU select, what survived final arbitration, what was physically dispatched, and what progress is visible in the paired frames?",
+      "functions": [
+        "F3",
+        "F4",
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The G3 findings report 1,172, 1,308, 1,228 and 1,353 behavior transitions respectively, but zero reusable-behavior candidates, CPU-selected observations, sampled windows, or pre/post screenshot pairs. Findings cite event IDs 1bc144e29de24fdc96f9cd3eeaaa7839, f2c2dfee406d463aa5b648344e9c0a62, a1a6c3999b9a4a73acd04e2cb71cbffd, 39e1d78972774246998afcf22edf41ca (Asteroid); ac333c459a1644b2a37dfd827a28a4e6, ca0adc2477d94d42b5abac4d5c7381f9, 37ddad750910420db075769a915cca85, e21713631b4e46a5ac04fc2fcc1abb1e (Blarglike); 88012538db444050bc73c89fd0067bab, 5ecc6c00ecda4f31bb6b0dc2d276de8f, 162d830ebb0e4ec4ab4cfd6318720e95, c5ee8bded8154595bf27bffb26a50715 (Cavebots); b7ff7666e9c94421beaf614bb74d6cf5, 301f27404ad84bf683a77089d4ec6ea0, 6e0b22d127634c8485825666580f7455, bdb92a5e14f24fe8989b6a819d2f9158 (Off Line). component_decision_windows and attached_visual_evidence are empty, so no behavior can be judged.",
+      "classification_source": "Supplied ABTI functional_diagnostics G3 and findings; no repository source paths or function/line references were supplied.",
+      "classification_root_cause": "Insufficient evidence to distinguish whether reusable behaviors were unavailable, not selected, rejected during arbitration, or physically executed. The aggregate transition counts do not establish candidate selection or execution.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The supplied representative event IDs resolve to ordinary agent.decision records, not reusable-behavior candidate lifecycle records. In particular, Asteroid Capitalist event 1bc144e29de24fdc96f9cd3eeaaa7839 is tied to observation gga-1:asteroid_capitalist:4 and has candidate_id=null; the paired retained frames frame-000000004.jpg and frame-000000008.jpg show the title/instructions screen and no gameplay progress. Other supplied sample decisions likewise include null candidate IDs or generic actions, including Cavebots events 88012538db444050bc73c89fd0067bab and 5ecc6c00ecda4f31bb6b0dc2d276de8f, Blarglike event e21713631b4e46a5ac04fc2fcc1abb1e, and Off Line events 301f27404ad84bf683a77089d4ec6ea0 and 6e0b22d127634c8485825666580f7455. These records do not establish which reusable-behavior candidates were available, selected, arbitrated, or physically dispatched. The supplied evidence index reports zero candidate/selection/assessment windows and empty attached visual evidence.",
+      "confidence": "High that this evidence package does not answer the behavior pipeline question; low on any claim about runtime behavior availability or execution.",
+      "correction": "For the next evidence collection or analysis pass, select actual reusable-behavior lifecycle/CPU-selection observations, then retain the same observation's candidate IDs, arbitration outcome and reason, execution ID, confirmed input.dispatched event, and exact pre/post screenshots. Ensure the visual-assessment budget samples these windows and reports any missing link explicitly. No policy change is justified by this artifact.",
+      "test": "Add or extend a deterministic ABTI fixture covering candidate_available → CPU selected → final arbitration → physical dispatch → progress, with exact observation/candidate/trial/execution correlation and retained pre/post screenshot references. Include negative fixtures for unavailable candidates, arbitration rejection, and missing dispatch or screenshot evidence; assert the pipeline labels each stage separately and never infers execution or visual progress from transition counts.",
+      "acceptance": "On a retained artifact or deterministic fixture, each sampled behavior window identifies candidate availability, CPU selection, final arbitration outcome, and confirmed physical dispatch by correlated IDs; where dispatch is confirmed, both exact pre/post screenshot references resolve. Report per-stage counts and explicit missing-evidence reasons. Visual judgment remains inconclusive when either screenshot or the trace link is absent.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F3",
+          "F4",
+          "F7",
+          "F8"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "No runtime defect is demonstrated. The evidence confirms that the indexed samples are inadequate to determine behavior availability, arbitration, dispatch, or progress; retain the investigation pending behavior-linked representative windows."
+      },
+      "uncertainties": "No complete candidate/arbitration/dispatch lifecycle window was present in the supplied compact index. The inspected Asteroid Capitalist frames are startup screens, and the supplied trace IDs are not proof that candidate events were absent elsewhere in the episodes. No semantic behavior effectiveness or causal outcome classification is supported.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "G4-long-inter-dispatch-gap",
+      "title": "Long physical dispatch gaps have unresolved cause",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "cavebots, off_line",
+      "evidence": "Cavebots reports 40 inter-dispatch gaps over one second and a maximum 5.4-second gap; Off Line reports 17 and a maximum 6.0 seconds. Findings cite Cavebots event IDs 9074faf6143446dead88ef33db1c4a17, 3c51ac18365947b0907b7131a77bcb3c, d44a9276650840d68158515808df80d5, e01193f809e14ca3bdfbbbc0d7e2cf95, 2793860837644303b8c8e0d7a620f259, 998229939db943afb4da9314cfe6e1e5, a066f379b1324f7b998442ce38eeb149; Off Line event IDs 175c7f8ea94a4242aeb0868398523157, 2e2399cd31ab47bb9d6b8278102f1fa6, 6858974273ef4164a30dae8ff1486b57, 1dfac3019e5a4bdb8021a4d6a0cbc43b, 21469c47c1994ef99e97a942fc8f4c7a, 3d0d79104fc144c387694f891ea80b0d, 0b8b032106154235bb2bc062a5170c03, df33b2f917cd4d5fa22ff81ee8185d2a. Supplied evidence does not establish whether a confirmed held action spans these gaps or whether decision logic returned wait/suppressed an executable action.",
+      "source": "Supplied ABTI functional_diagnostics G4 and findings; no repository source paths or function/line references were supplied.",
+      "root_cause": "Unresolved: dispatch-gap evidence alone does not show whether an action remained physically held or an executable action was omitted.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "High, after score-impact-ranked issues; the supplied findings flag high potential but do not establish a cause or an action-level effect.",
+      "investigation_question": "For each cited gap, was a supported input confirmed held throughout the interval? If not, which decision or arbitration event caused the absence of physical dispatch?",
+      "functions": [
+        "F4",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Cavebots reports 40 inter-dispatch gaps over one second and a maximum 5.4-second gap; Off Line reports 17 and a maximum 6.0 seconds. Findings cite Cavebots event IDs 9074faf6143446dead88ef33db1c4a17, 3c51ac18365947b0907b7131a77bcb3c, d44a9276650840d68158515808df80d5, e01193f809e14ca3bdfbbbc0d7e2cf95, 2793860837644303b8c8e0d7a620f259, 998229939db943afb4da9314cfe6e1e5, a066f379b1324f7b998442ce38eeb149; Off Line event IDs 175c7f8ea94a4242aeb0868398523157, 2e2399cd31ab47bb9d6b8278102f1fa6, 6858974273ef4164a30dae8ff1486b57, 1dfac3019e5a4bdb8021a4d6a0cbc43b, 21469c47c1994ef99e97a942fc8f4c7a, 3d0d79104fc144c387694f891ea80b0d, 0b8b032106154235bb2bc062a5170c03, df33b2f917cd4d5fa22ff81ee8185d2a. Supplied evidence does not establish whether a confirmed held action spans these gaps or whether decision logic returned wait/suppressed an executable action.",
+      "classification_source": "Supplied ABTI functional_diagnostics G4 and findings; no repository source paths or function/line references were supplied.",
+      "classification_root_cause": "Unresolved: dispatch-gap evidence alone does not show whether an action remained physically held or an executable action was omitted.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    }
+  ]
+}

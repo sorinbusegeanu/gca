@@ -16,7 +16,7 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V10.2.109-gcastarter-gamescaling"
+VERSION = "V10.2.112-gcastarter-notebook-parity"
 
 
 def score_line(row: dict) -> str:
