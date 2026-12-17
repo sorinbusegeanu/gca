@@ -117,6 +117,7 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | V10.2.95-lumine2-cpu-quoted-restart-prompts | Lumine2 / None | 690.000 / 0.119792 | 1.000 / 0.000000 | 89.000 / 0.148333 | 82.000 / 0.104994 | 0.093280 | 0.093280 | 4/4 | 54.058 / 71.600 | 0.062 / 0.121 | 0.116 / 0.183 | 7.3117 | 923 | N/A | 0 errors / 31 timeouts |
 | V10.2.97-lumine2-cpu-busy-reset-recovery | Lumine2 / None | 710.000 / 0.123264 | 1.000 / 0.000000 | 89.000 / 0.148333 | 24.000 / 0.030730 | 0.075582 | 0.075582 | 4/4 | 54.628 / 71.700 | 0.062 / 0.120 | 0.117 / 0.186 | 4.6175 | 845 | N/A | 0 errors / 22 timeouts |
 | V10.2.100-lumine2-cpu-frontier-arbitration | Lumine2 / None | 710.000 / 0.123264 | 1.000 / 0.000000 | 89.000 / 0.148333 | 24.000 / 0.030730 | 0.075582 | 0.075582 | 4/4 | 54.373 / 72.100 | 0.067 / 0.133 | 0.121 / 0.200 | 4.0958 | 872 | N/A | 0 errors / 70 timeouts |
+| V10.2.104-lumine2-cpu-smart-quote-restart-dispatch | Lumine2-EN / None | 540.000 / 0.093750 | 4.000 / 0.003330 | 89.000 / 0.148333 | 24.000 / 0.030730 | 0.069036 | 0.069036 | 4/4 | 53.930 / 72.000 | 0.057 / 0.111 | 0.111 / 0.171 | 4.2475 | 635 | N/A | 0 errors / 30 timeouts |
 
 ### V8.8.8 tactical ablation runs
 

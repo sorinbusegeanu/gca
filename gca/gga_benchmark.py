@@ -1129,6 +1129,14 @@ _VERSION_EXECUTION_PROFILES["V10.2.104-lumine2-cpu-smart-quote-restart-dispatch"
     **_VERSION_EXECUTION_PROFILES["V10.2.103-lumine2-cpu-clear-visual-association"],
     "profile_description": "Extract explicitly instructed lifecycle keys when OCR nests straight and typographic quotes around the key",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.105-lumine2-cpu-spatial-arbitration-corrections"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.104-lumine2-cpu-smart-quote-restart-dispatch"],
+    "profile_description": "Attribute movement feedback to completed physical intervals, preserve camera and grid-stable spatial memory, route across fresh reachable objectives and invalidate Lumine proposals across gameplay attempts",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.106-lumine2-cpu-direct-fresh-proposals"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.105-lumine2-cpu-spatial-arbitration-corrections"],
+    "profile_description": "Execute the newest fresh grounded Lumine proposal at the next CPU arbitration boundary while preserving lifecycle, control and visual-target validation",
+}
 _VERSION_EXECUTION_PROFILES["V10.2.93-gamescaling-cpu-proposals"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.92-lumine2-cpu-preserved-action-coverage"],
     "agent": "gamescaling", "duration_s_per_game": 60.0,
@@ -1137,6 +1145,14 @@ _VERSION_EXECUTION_PROFILES["V10.2.93-gamescaling-cpu-proposals"] = {
 _VERSION_EXECUTION_PROFILES["V10.2.94-gamescaling-independent-cpu-adapter"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.93-gamescaling-cpu-proposals"],
     "profile_description": "GameScaling owns an independent CPU lifecycle and continuous candidate-selection loop, with asynchronous six-slice proposals ranked by the shared explorer",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.95-gamescaling-history-grounding-corrections"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.94-gamescaling-independent-cpu-adapter"],
+    "profile_description": "GameScaling proposal freshness, lifecycle invalidation, shared candidate eligibility, mouse grounding, windowed actual-action history and episode-safe inference are corrected",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.96-gamescaling-direct-fresh-proposals"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.95-gamescaling-history-grounding-corrections"],
+    "profile_description": "Execute the newest fresh grounded GameScaling proposal at the next CPU arbitration boundary while preserving lifecycle, control and visual-target validation",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],

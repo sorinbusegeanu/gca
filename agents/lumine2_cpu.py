@@ -94,6 +94,9 @@ class Lumine2CPUPolicy:
         self._spatial_lifecycle_state: str | None = None
         self._spatial_direction_effects: dict[str, float] = {}
         self._spatial_timing_effects: dict[str, float] = {}
+        self._spatial_context_direction_effects: dict[str, float] = {}
+        self._spatial_context_timing_effects: dict[str, float] = {}
+        self._spatial_consumed_measurements: set[str] = set()
         self._allowed_keys: set[str] = set()
         self._lifecycle_keys: set[str] = set()
         self._allow_mouse = False
@@ -102,6 +105,9 @@ class Lumine2CPUPolicy:
         self._lumine_task_meta: dict[str, Any] | None = None
         self._lumine_last_submitted_observation_id: str | None = None
         self._cached_lumine_proposals: list[tuple[Any, dict[str, Any]]] = []
+        self._gameplay_attempt_counter = 0
+        self._gameplay_attempt_id: str | None = None
+        self._gameplay_attempt_episode_id: str | None = None
         self._decision_lifecycle: dict[str, Any] = {"state": "unknown"}
         self._last_selected_source = "cpu"
         self._last_selected_action = None
@@ -171,10 +177,16 @@ class Lumine2CPUPolicy:
         self._spatial_lifecycle_state = None
         self._spatial_direction_effects.clear()
         self._spatial_timing_effects.clear()
+        self._spatial_context_direction_effects.clear()
+        self._spatial_context_timing_effects.clear()
+        self._spatial_consumed_measurements.clear()
         self._lumine_task = None
         self._lumine_task_meta = None
         self._lumine_last_submitted_observation_id = None
         self._cached_lumine_proposals.clear()
+        self._gameplay_attempt_counter = 0
+        self._gameplay_attempt_id = None
+        self._gameplay_attempt_episode_id = None
         self._decision_lifecycle = {"state": "unknown"}
         self._last_selected_source = "cpu"
         self._last_selected_action = None
@@ -200,6 +212,11 @@ class Lumine2CPUPolicy:
         self._spatial_result = None
         self._spatial_last_snapshot = None
         self._spatial_lifecycle_state = None
+        self._spatial_direction_effects.clear()
+        self._spatial_timing_effects.clear()
+        self._spatial_context_direction_effects.clear()
+        self._spatial_context_timing_effects.clear()
+        self._spatial_consumed_measurements.clear()
         self._cached_observation_id = None
         self._cached_proposal = None
         self._cached_candidate = None
@@ -213,6 +230,9 @@ class Lumine2CPUPolicy:
         self._visual_tracker_episode_id = None
         self._lumine_last_submitted_observation_id = None
         self._cached_lumine_proposals.clear()
+        self._gameplay_attempt_counter = 0
+        self._gameplay_attempt_id = None
+        self._gameplay_attempt_episode_id = None
         self._decision_lifecycle = {"state": "unknown"}
         self._last_selected_source = "cpu"
         self._last_selected_action = None
@@ -295,6 +315,20 @@ class Lumine2CPUPolicy:
                 continue
             confirmed.append(event)
         return confirmed
+
+    def _update_gameplay_attempt(self, lifecycle_state: str, episode_id) -> str | None:
+        """Advance an attempt ID at each positively observed active-play entry."""
+        if lifecycle_state == "active":
+            if (self._gameplay_attempt_id is None or
+                    self._gameplay_attempt_episode_id != episode_id or
+                    self._spatial_lifecycle_state != "active"):
+                self._gameplay_attempt_counter += 1
+                self._gameplay_attempt_episode_id = episode_id
+                self._gameplay_attempt_id = f"{episode_id}:{self._gameplay_attempt_counter}"
+        elif self._lumine_task_meta is not None:
+            self._lumine_task_meta["invalidated"] = True
+            self._lumine_task_meta["invalidation_reason"] = "lifecycle_transition"
+        return self._gameplay_attempt_id
 
     def _objective_progress(self, observation, *, controller_family=None) -> bool:
         """Accept only fresh, positive objective evidence tied to this dispatched action."""
@@ -910,6 +944,7 @@ class Lumine2CPUPolicy:
                 "bbox": tuple(getattr(track, "bbox", (*centroid, *centroid))),
                 "velocity": tuple(track.velocity),
                 "confidence": float(track.confidence), "missed_observations": 0,
+                "tracking_uncertainty_px": max(1.0, (1.0 - float(track.confidence)) * 32.0),
                 "area": int(getattr(track, "area", 0)), "mean_rgb": appearance,
                 "appearance_signature": appearance,
                 "source_observation_id": str(getattr(observation, "observation_id", "")),
@@ -990,6 +1025,46 @@ class Lumine2CPUPolicy:
             return None
         return int(max(0, min(30000, round(total_ms / 50.0) * 50)))
 
+    @staticmethod
+    def _spatial_local_context(snapshot) -> str | None:
+        """Return a scene-local world cell for contextual movement evidence."""
+        player_id = getattr(snapshot, "player_track_id", None)
+        player = getattr(snapshot, "entities", {}).get(player_id) if player_id else None
+        if player is None:
+            return None
+        cell_size = 64
+        return f"{snapshot.episode_id}:{snapshot.scene_id}:{int(player.world_position[0] // cell_size)}:{int(player.world_position[1] // cell_size)}"
+
+    @staticmethod
+    def _spatial_event_key(event: dict[str, Any]) -> str:
+        identity = (event.get("physical_dispatch_id") or event.get("event_id") or
+            f"{event.get('execution_id')}:{event.get('action_index')}:{event.get('input_dispatch_monotonic_s')}")
+        return str(identity)
+
+    @classmethod
+    def _spatial_event_duration_s(cls, action: Any) -> float | None:
+        duration_ms = cls._spatial_action_duration_ms(action)
+        if duration_ms is not None:
+            return duration_ms / 1000.0
+        if isinstance(action, dict):
+            for key in ("executed_duration_s", "physical_duration_s", "duration_s"):
+                value = action.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value)):
+                    return max(0.0, min(30.0, float(value)))
+        return None
+
+    def _spatial_effect_value(self, direction_name: str, timing_key: str | None,
+                              snapshot=None) -> float:
+        context = self._spatial_local_context(snapshot or self._spatial_last_snapshot)
+        directional = (self._spatial_context_direction_effects.get(f"{context}:{direction_name}", 0.0)
+            if context else 0.0)
+        timing = (self._spatial_context_timing_effects.get(f"{context}:{timing_key}", 0.0)
+            if context and timing_key else 0.0)
+        if context:
+            return max(-.25, min(.25, directional + timing))
+        return max(-.25, min(.25, self._spatial_direction_effects.get(direction_name, 0.0) +
+            (self._spatial_timing_effects.get(timing_key, 0.0) if timing_key else 0.0)))
+
     @classmethod
     def _spatial_timing_key(cls, direction: tuple[int, int], action: Any) -> str | None:
         duration_ms = cls._spatial_action_duration_ms(action)
@@ -1031,22 +1106,69 @@ class Lumine2CPUPolicy:
         delta = (player.world_position[0] - prior_player.world_position[0],
                  player.world_position[1] - prior_player.world_position[1])
         distance = math.hypot(*delta)
-        events = [event for event in self._spatial_input_history
-            if isinstance(event.get("input_dispatch_monotonic_s"), (int, float)) and
-            previous.timestamp_s - .8 <= float(event["input_dispatch_monotonic_s"]) <= snapshot.timestamp_s]
-        if not events:
+        events_by_action: dict[str, list[tuple[dict[str, Any], dict[str, Any], str,
+            float, float]]] = {}
+        for event in self._spatial_input_history:
+            dispatched = event.get("input_dispatch_monotonic_s")
+            if not isinstance(dispatched, (int, float)) or isinstance(dispatched, bool):
+                continue
+            action = event.get("action") if isinstance(event.get("action"), dict) else event
+            duration_s = self._spatial_event_duration_s(action)
+            key = self._spatial_event_key(event)
+            # A measurement only belongs to actions dispatched in the observed
+            # interval (or still physically held across its start), and only
+            # after the native duration plus a visual response allowance.
+            if (key in self._spatial_consumed_measurements or
+                    float(dispatched) > snapshot.timestamp_s or
+                    float(dispatched) < previous.timestamp_s - .8):
+                continue
+            if duration_s is None:
+                duration_s = .05
+            entity_delay = max(0.0, float(getattr(player, "input_response_delay_s", 0.0) or 0.0))
+            response_delay_s = min(.8, max(.1, entity_delay))
+            completed = float(event.get("input_completed_monotonic_s",
+                event.get("physical_end_monotonic_s", float(dispatched) + duration_s)))
+            if (completed < previous.timestamp_s or
+                    completed + response_delay_s > snapshot.timestamp_s):
+                continue
+            group_key = (f"{event.get('execution_id')}:{event.get('action_index')}"
+                if event.get("execution_id") is not None and
+                   event.get("action_index") is not None else key)
+            events_by_action.setdefault(group_key, []).append(
+                (event, action, key, float(dispatched), completed))
+        if not events_by_action:
             return None
-        event = max(events, key=lambda row: float(row["input_dispatch_monotonic_s"]))
-        action = event.get("action") if isinstance(event.get("action"), dict) else event
+        # Do not assign a multi-action displacement interval to one input. A
+        # composed physical action may yield several events; group those by
+        # execution/action index and consume them together.
+        if len(events_by_action) != 1:
+            return None
+        grouped_events = next(iter(events_by_action.values()))
+        directions = {self._spatial_direction(row[1]) for row in grouped_events}
+        directions.discard(None)
+        if len(directions) != 1:
+            return None
+        event, action, _event_key, dispatched, completed = max(grouped_events,
+            key=lambda row: row[4])
         direction = self._spatial_direction(action)
         if direction is None:
             return None
-        game = getattr(self, "_active_game", None)
-        width = int(getattr(game, "width", 1280) or 1280)
-        height = int(getattr(game, "height", 720) or 720)
-        # Motion below one percent of the shorter viewport dimension is within
-        # sprite/track jitter for many games. Do not reward it as displacement.
-        minimum_displacement = max(3.0, min(width, height) * .01)
+        # Consume the causal interval before any downstream learning to make
+        # retries and repeated snapshot delivery idempotent.
+        measurement_key = next(iter(events_by_action))
+        self._spatial_consumed_measurements.add(measurement_key)
+        self._spatial_consumed_measurements.update(row[2] for row in grouped_events)
+        if len(self._spatial_consumed_measurements) > 256:
+            self._spatial_consumed_measurements = set(list(self._spatial_consumed_measurements)[-192:])
+        duration_s = max(.01, completed - dispatched)
+        learned_speed = max(float(getattr(player, "estimated_speed_px_s", 0.0) or 0.0),
+                            float(getattr(prior_player, "estimated_speed_px_s", 0.0) or 0.0))
+        uncertainty = (float(getattr(player, "tracking_uncertainty_px", 0.0) or 0.0) +
+                       float(getattr(prior_player, "tracking_uncertainty_px", 0.0) or 0.0))
+        identity_uncertainty = (1.0 - max(0.0, min(1.0,
+            float(snapshot.player_identity_confidence)))) * 8.0
+        minimum_displacement = max(3.0, uncertainty + identity_uncertainty,
+            learned_speed * duration_s * .3)
         if distance >= minimum_displacement:
             alignment = (delta[0] * direction[0] + delta[1] * direction[1]) / distance
             if alignment < .5:
@@ -1057,14 +1179,23 @@ class Lumine2CPUPolicy:
         else:
             return None
         name = {(1, 0): "right", (-1, 0): "left", (0, 1): "down", (0, -1): "up"}[direction]
+        local_context = self._spatial_local_context(snapshot)
         timing_key = self._spatial_timing_key(direction, action)
-        if outcome == "displacement_confirmed":
-            old = self._spatial_direction_effects.get(name, 0.0)
-            self._spatial_direction_effects[name] = max(-.25, min(.25, .7 * old + .3 * preference))
+        old = self._spatial_direction_effects.get(name, 0.0)
+        self._spatial_direction_effects[name] = max(-.25, min(.25, .7 * old + .3 * preference))
+        if local_context:
+            key = f"{local_context}:{name}"
+            old = self._spatial_context_direction_effects.get(key, 0.0)
+            self._spatial_context_direction_effects[key] = max(-.25, min(.25, .7 * old + .3 * preference))
         if timing_key is not None:
             old_timing = self._spatial_timing_effects.get(timing_key, 0.0)
             self._spatial_timing_effects[timing_key] = max(-.25, min(.25,
                 .7 * old_timing + .3 * preference))
+            if local_context:
+                key = f"{local_context}:{timing_key}"
+                old_timing = self._spatial_context_timing_effects.get(key, 0.0)
+                self._spatial_context_timing_effects[key] = max(-.25, min(.25,
+                    .7 * old_timing + .3 * preference))
         preferences = {}
         for index, candidate in enumerate(getattr(self.explorer, "candidates", ()) or ()):
             candidate_direction = self._spatial_direction(candidate)
@@ -1072,10 +1203,8 @@ class Lumine2CPUPolicy:
                 continue
             candidate_name = {(1, 0): "right", (-1, 0): "left",
                 (0, 1): "down", (0, -1): "up"}[candidate_direction]
-            effect = self._spatial_direction_effects.get(candidate_name, 0.0)
             candidate_timing_key = self._spatial_timing_key(candidate_direction, candidate)
-            if candidate_timing_key is not None:
-                effect += self._spatial_timing_effects.get(candidate_timing_key, 0.0)
+            effect = self._spatial_effect_value(candidate_name, candidate_timing_key, snapshot)
             if effect:
                 preferences[self.explorer._action_id(index, candidate)] = max(-.25, min(.25, effect))
         setter = getattr(self.explorer, "set_effect_preferences", None)
@@ -1086,7 +1215,9 @@ class Lumine2CPUPolicy:
             "alignment": (round((delta[0] * direction[0] + delta[1] * direction[1]) /
                 max(distance, 1e-9), 3) if distance else None),
             "duration_ms": self._spatial_action_duration_ms(action),
-            "effect_preference": self._spatial_direction_effects.get(name, 0.0),
+            "minimum_displacement_px": round(minimum_displacement, 2),
+            "local_context": local_context,
+            "effect_preference": self._spatial_effect_value(name, timing_key, snapshot),
             "timing_effect_preference": (self._spatial_timing_effects.get(timing_key)
                 if timing_key is not None else None),
             "source_observation_id": snapshot.observation_id}
@@ -1273,9 +1404,12 @@ class Lumine2CPUPolicy:
             self.metrics["cpu_visual_assessments"] += int(bool(
                 signal is not None and getattr(signal, "new_evidence", False)))
             lifecycle = self._build_lifecycle_decision(observation, features)
+            episode_id = getattr(observation, "episode_id", None)
+            gameplay_attempt_id = self._update_gameplay_attempt(str(lifecycle.state), episode_id)
             self._decision_lifecycle = {"state": str(lifecycle.state),
                 "transition": (str(lifecycle.transition) if lifecycle.transition else None),
-                "observation_id": observation_id}
+                "observation_id": observation_id,
+                "gameplay_attempt_id": gameplay_attempt_id}
             if lifecycle.state == "active":
                 self._update_spatial_state(observation, spatial_image, spatial_entities)
             elif self._spatial_lifecycle_state == "active":
@@ -1324,7 +1458,10 @@ class Lumine2CPUPolicy:
                 self._record_arbitration(observation, {
                     "proposal_id": meta.get("proposal_id"),
                     "proposal_observation_id": meta.get("observation_id"),
-                    "selected": "cpu", "reason": "lifecycle_invalidated"})
+                    "selected": False, "selected_source": "cpu-lifecycle",
+                    "reason": "lifecycle_invalidated",
+                    "gameplay_attempt_id": meta.get("gameplay_attempt_id"),
+                    "current_gameplay_attempt_id": self._gameplay_attempt_id})
             self._cached_lumine_proposals.clear()
             if self._recovery_started_s is not None:
                 self._recovery_started_s = None
@@ -1554,6 +1691,7 @@ class Lumine2CPUPolicy:
             "observation_id": observation_id,
             "episode_id": getattr(observation, "episode_id", None),
             "scene_id": getattr(observation, "scene_id", None),
+            "gameplay_attempt_id": self._gameplay_attempt_id,
             "started_monotonic_s": now,
             "source_screenshot_capture_monotonic_s": getattr(
                 observation, "captured_at_monotonic_s", None),
@@ -1574,19 +1712,29 @@ class Lumine2CPUPolicy:
             self._last_selected_action = lifecycle_actions[0] if lifecycle_actions else None
             self._last_selected_candidate_id = getattr(cpu_proposal, "candidate_id", None)
             return cpu_proposal
+        observation_id = getattr(observation, "observation_id", None)
+        episode_id = getattr(observation, "episode_id", None)
+        scene_id = getattr(observation, "scene_id", None)
         cpu_candidate = self._candidate_for_observation(observation)
         cpu_actions = [dict(action) for action in getattr(
             getattr(getattr(cpu_candidate, "decision", None), "plan", None), "actions", ())]
         cpu_actions_grounded = bool(cpu_actions) and all(
             self._candidate_grounded(action, observation) for action in cpu_actions)
-        observation_id = getattr(observation, "observation_id", None)
-        episode_id = getattr(observation, "episode_id", None)
-        scene_id = getattr(observation, "scene_id", None)
-
-        # Completed model actions join the same scored pool as CPU candidates.
-        # Keep losing proposals for later boundaries while their screenshot and
-        # target grounding remain current.
+        if not cpu_actions_grounded:
+            refreshed = self._refresh_exploration_candidates(observation)
+            refreshed_actions = [dict(action) for action in getattr(getattr(getattr(
+                refreshed, "decision", None), "plan", None), "actions", ())]
+            if refreshed_actions and all(self._candidate_grounded(action, observation)
+                                         for action in refreshed_actions):
+                cpu_candidate, cpu_actions, cpu_actions_grounded = (
+                    refreshed, refreshed_actions, True)
+                self._cached_candidate = refreshed
+                self._cached_candidate_observation_id = observation_id
+                self._cached_candidate_lifecycle_state = "active"
+        # Completed model actions are revalidated here against their source
+        # screenshot and current grounding before direct boundary selection.
         response_meta = self._lumine_task_meta
+        invalidated_responses: list[dict[str, Any]] = []
         if self._lumine_task is not None and self._lumine_task.done():
             task = self._lumine_task
             self._lumine_task = None
@@ -1602,11 +1750,24 @@ class Lumine2CPUPolicy:
                 response_meta = dict(response_meta or {})
                 response_meta["completed_monotonic_s"] = now
                 response_meta["proposal_id"] = str(response_meta.get("observation_id") or uuid.uuid4().hex)
+                if (response_meta.get("invalidated") or
+                        response_meta.get("gameplay_attempt_id") != self._gameplay_attempt_id or
+                        self._decision_lifecycle.get("state") != "active"):
+                    invalidated_responses.append({
+                        "candidate_source":"lumine2", "proposal_id":response_meta["proposal_id"],
+                        "proposal_observation_id":response_meta.get("observation_id"),
+                        "selected_source":None, "selected":False,
+                        "reason":response_meta.get("invalidation_reason", "gameplay_attempt_mismatch"),
+                        "gameplay_attempt_id":response_meta.get("gameplay_attempt_id"),
+                        "current_gameplay_attempt_id":self._gameplay_attempt_id})
+                    lumine_proposal = None
                 actions = list(getattr(getattr(getattr(lumine_proposal, "decision", None),
                     "plan", None), "actions", ()) or ())
                 valid_empty = bool((getattr(getattr(lumine_proposal, "decision", None),
                     "provider_metadata", {}) or {}).get("lumine_valid_empty_action"))
-                if not actions:
+                if lumine_proposal is None:
+                    pass
+                elif not actions:
                     self._record_arbitration(observation, {
                         "proposal_id": response_meta["proposal_id"],
                         "proposal_observation_id": response_meta.get("observation_id"),
@@ -1625,6 +1786,7 @@ class Lumine2CPUPolicy:
         ranked_lumine: list[tuple[float, Any, dict[str, Any], dict[str, Any]]] = []
         retained: list[tuple[Any, dict[str, Any]]] = []
         rejected_lumine: list[dict[str, Any]] = []
+        rejected_lumine.extend(invalidated_responses)
         for proposal, meta in self._cached_lumine_proposals:
             source_capture = meta.get("source_screenshot_capture_monotonic_s")
             current_capture = getattr(observation, "captured_at_monotonic_s", None)
@@ -1632,18 +1794,25 @@ class Lumine2CPUPolicy:
                 not isinstance(source_capture, bool) and math.isfinite(float(source_capture)) and
                 isinstance(current_capture, (int, float)) and
                 not isinstance(current_capture, bool) and math.isfinite(float(current_capture)))
-            age_s = (max(0.0, float(current_capture) - float(source_capture))
+            age_s = (float(current_capture) - float(source_capture)
                      if capture_times_valid else None)
-            fresh = (age_s is not None and age_s <= _LUMINE_ASYNC_PROPOSAL_MAX_AGE_S and
+            fresh = (age_s is not None and 0.0 <= age_s <= _LUMINE_ASYNC_PROPOSAL_MAX_AGE_S and
                 meta.get("episode_id") == episode_id and meta.get("scene_id") == scene_id and
+                meta.get("gameplay_attempt_id") == self._gameplay_attempt_id and
                 bool(getattr(getattr(proposal, "decision", None), "plan", None)))
             if not fresh:
+                invalid_reason = ("gameplay_attempt_mismatch" if
+                    meta.get("gameplay_attempt_id") != self._gameplay_attempt_id else
+                    "episode_or_scene_mismatch" if meta.get("episode_id") != episode_id or
+                        meta.get("scene_id") != scene_id else
+                    "proposal_timestamp_out_of_order" if age_s is not None and age_s < 0 else
+                    "expired" if age_s is not None else "capture_timestamp_unavailable")
                 rejected_lumine.append({
                     "candidate_source": "lumine2",
                     "proposal_id": meta.get("proposal_id"),
                     "proposal_observation_id": meta.get("observation_id"),
-                    "selected": "cpu", "reason": ("expired" if age_s is not None else
-                        "capture_timestamp_unavailable"),
+                    "selected": False, "selected_source": None,
+                    "reason": invalid_reason,
                     "observation_id": observation_id, "proposal_age_s": age_s})
                 continue
             if not self._lumine_proposal_grounded(proposal, observation):
@@ -1654,79 +1823,99 @@ class Lumine2CPUPolicy:
                     "selected": "cpu", "reason": "grounding_failure",
                     "observation_id": observation_id, "proposal_age_s": age_s})
                 continue
-            score_candidate = self._lumine_score_candidate(proposal, observation)
-            if score_candidate is None:
-                rejected_lumine.append({
-                    "candidate_source": "lumine2",
-                    "proposal_id": meta.get("proposal_id"),
-                    "proposal_observation_id": meta.get("observation_id"),
-                    "selected": "cpu", "reason": "unsupported_candidate",
-                    "observation_id": observation_id, "proposal_age_s": age_s})
-                continue
-            score = score_candidate["final_score"]
+            score_error = None
+            try:
+                score_candidate = self._lumine_score_candidate(proposal, observation)
+            except Exception as exc:
+                score_candidate = None
+                score_error = f"{type(exc).__name__}: {exc}"[:240]
+            if not isinstance(score_candidate, dict):
+                actions = list(getattr(getattr(getattr(proposal, "decision", None),
+                    "plan", None), "actions", ()) or ())
+                score_candidate = {"candidate_id": f"lumine:{meta.get('proposal_id') or uuid.uuid4().hex}",
+                    "final_score": 0.0, "eligible": True, "rejection_penalty": 0.0,
+                    "candidate_action": actions[0] if actions else {}}
+            try:
+                score = float(score_candidate.get("final_score", 0.0) or 0.0)
+                if not math.isfinite(score):
+                    score = 0.0
+            except (TypeError, ValueError, OverflowError):
+                score = 0.0
+            score_candidate["final_score"] = score
+            if score_error:
+                score_candidate["score_error"] = score_error
+            score_candidate.setdefault("candidate_id",
+                f"lumine:{meta.get('proposal_id') or uuid.uuid4().hex}")
+            # Grounding above is the hard gate. The scorer's eligibility is a
+            # recoverable ranking penalty and remains available for fallback.
+            score_candidate["hard_eligible"] = True
             ranked_lumine.append((score, proposal, meta, score_candidate))
             retained.append((proposal, meta))
         self._cached_lumine_proposals = retained
 
-        cpu_eligible = bool(getattr(cpu_candidate, "candidate_eligible", True))
-        eligible_lumine = [row for row in ranked_lumine if row[3].get("eligible", True)]
-        cpu_penalty = float(getattr(cpu_candidate, "candidate_rejection_penalty", 0.0) or 0.0)
-        if cpu_actions_grounded and cpu_eligible:
-            selected_lumine = max(eligible_lumine, key=lambda row: row[0], default=None)
-            choose_lumine = selected_lumine is not None and selected_lumine[0] > cpu_score
-        elif eligible_lumine:
-            selected_lumine = max(eligible_lumine, key=lambda row: row[0])
-            choose_lumine = True
-        elif cpu_actions_grounded and ranked_lumine:
-            # When every grounded option is ineligible, use the same
-            # least-penalized fallback rule for both proposal sources.
-            best_penalty = min([cpu_penalty, *[
-                float(row[3].get("rejection_penalty", 0.0) or 0.0)
-                for row in ranked_lumine]])
-            fallback_lumine = [row for row in ranked_lumine if math.isclose(
-                float(row[3].get("rejection_penalty", 0.0) or 0.0), best_penalty)]
-            selected_lumine = max(fallback_lumine, key=lambda row: row[0], default=None)
-            choose_lumine = (selected_lumine is not None and
-                (float(selected_lumine[3].get("rejection_penalty", 0.0) or 0.0) < cpu_penalty or
-                 (math.isclose(float(selected_lumine[3].get("rejection_penalty", 0.0) or 0.0),
-                               cpu_penalty) and selected_lumine[0] > cpu_score)))
-        elif ranked_lumine:
-            best_penalty = min(float(row[3].get("rejection_penalty", 0.0) or 0.0)
-                               for row in ranked_lumine)
-            fallback_lumine = [row for row in ranked_lumine if math.isclose(
-                float(row[3].get("rejection_penalty", 0.0) or 0.0), best_penalty)]
-            selected_lumine = max(fallback_lumine, key=lambda row: row[0], default=None)
-            choose_lumine = selected_lumine is not None
-        else:
-            selected_lumine = max(ranked_lumine, key=lambda row: row[0], default=None)
-            choose_lumine = selected_lumine is not None
+        hard_eligible_lumine = [row for row in ranked_lumine
+            if row[3].get("hard_eligible", False)]
+        # Learned rejection and CPU score remain useful evidence, but a fresh
+        # grounded Lumine proposal is executed directly at this boundary.
+        selected_lumine = max(hard_eligible_lumine, key=lambda row: (
+            float(row[2].get("source_screenshot_capture_monotonic_s", float("-inf"))),
+            float(row[2].get("started_monotonic_s", 0.0))), default=None)
+        choose_lumine = selected_lumine is not None
         selected_proposal_id = (selected_lumine[2].get("proposal_id")
             if selected_lumine is not None and choose_lumine else None)
+        winner_source = ("lumine2" if choose_lumine else
+            "cpu" if cpu_actions_grounded else "idle")
+        if winner_source == "lumine2" and selected_lumine is not None:
+            winner_actions = list(getattr(getattr(getattr(selected_lumine[1], "decision", None),
+                "plan", None), "actions", ()) or ())
+            winner_action = winner_actions[0] if winner_actions else None
+            winner_candidate_id = selected_lumine[3].get("candidate_id")
+        elif winner_source == "cpu":
+            winner_action = cpu_actions[0] if cpu_actions else None
+            winner_candidate_id = getattr(cpu_candidate, "candidate_id", None)
+        else:
+            winner_action = {"action":"wait", "duration":.2}
+            winner_candidate_id = None
         for outcome in rejected_lumine:
-            self._record_arbitration(observation, outcome)
+            self._record_arbitration(observation, {**outcome,
+                "selected":False, "selected_source":winner_source,
+                "winner_candidate_id":winner_candidate_id, "winner_action":winner_action})
         for score, _proposal, meta, score_row in ranked_lumine:
             selected = meta.get("proposal_id") == selected_proposal_id
-            reason = ("selected" if selected and score_row.get("eligible", True) else
-                "selected_eligibility_fallback" if selected else
-                "eligibility_fallback_rejection" if not score_row.get("eligible", True) else
-                "ranking_rejection")
+            selected_capture = (float(selected_lumine[2].get(
+                "source_screenshot_capture_monotonic_s", float("-inf")))
+                if selected_lumine is not None else float("-inf"))
+            proposal_capture = float(meta.get(
+                "source_screenshot_capture_monotonic_s", float("-inf")))
+            superseded_reason = ("superseded_by_newer_source_screenshot"
+                if proposal_capture < selected_capture else
+                "superseded_by_later_proposal_same_source_screenshot")
+            reason = ("selected_direct_fresh_proposal" if selected else
+                superseded_reason)
             self._record_arbitration(observation, {
                 "candidate_source": "lumine2", "proposal_id": meta.get("proposal_id"),
                 "proposal_observation_id": meta.get("observation_id"),
                 "candidate_id": score_row.get("candidate_id"),
                 "candidate_action": list(getattr(getattr(getattr(_proposal, "decision", None),
                     "plan", None), "actions", ()) or ())[0],
-                "selected": selected, "selected_source": "lumine2" if selected else "cpu",
+                "selected": selected, "selected_source": winner_source,
+                "winner_candidate_id":winner_candidate_id, "winner_action":winner_action,
                 "reason": reason,
                 "eligible": bool(score_row.get("eligible", True)), "grounded": True,
+                "hard_eligible": bool(score_row.get("hard_eligible", False)),
+                **({"score_error": score_row["score_error"]}
+                    if score_row.get("score_error") else {}),
                 "observation_id": observation_id, "proposal_age_s": max(0.0,
                     float(getattr(observation, "captured_at_monotonic_s", now) or now) -
                     float(meta.get("source_screenshot_capture_monotonic_s", now))),
+                "proposal_source_capture_s": meta.get(
+                    "source_screenshot_capture_monotonic_s"),
                 "cpu_candidate_score": cpu_score, "lumine_candidate_score": score,
                 "rejection_penalty": score_row.get("rejection_penalty")})
         if selected_lumine is not None and choose_lumine:
             score, proposal, meta, score_row = selected_lumine
-            candidate_id = str(score_row["candidate_id"])
+            candidate_id = str(score_row.get("candidate_id") or
+                f"lumine:{meta.get('proposal_id') or uuid.uuid4().hex}")
             trial_id = uuid.uuid4().hex
             context = self._explorer_context()
             register = getattr(self.explorer, "register_external_selection", None)
@@ -1751,8 +1940,9 @@ class Lumine2CPUPolicy:
                 max_observation_age_s=getattr(proposal, "max_observation_age_s", 1.0),
                 release_inputs=getattr(proposal, "release_inputs", False),
                 lumine_proposal_source_observation_id=meta.get("observation_id"))
-            self._cached_lumine_proposals = [row for row in self._cached_lumine_proposals
-                if row[1].get("proposal_id") != meta.get("proposal_id")]
+            # All eligible proposals were considered at this boundary; consume
+            # the winner and discard older valid proposals.
+            self._cached_lumine_proposals.clear()
             self._last_selected_source = "lumine2"
             self._last_selected_action = list(getattr(getattr(updated.decision, "plan", None),
                 "actions", ()) or ())[0]
@@ -1878,11 +2068,11 @@ class Lumine2CPUPolicy:
         if direction is not None:
             name = {(1, 0): "right", (-1, 0): "left",
                 (0, 1): "down", (0, -1): "up"}[direction]
-            direction_effect = self._spatial_direction_effects.get(name, 0.0)
             timing_key = self._spatial_timing_key(direction, candidate)
+            effect = self._spatial_effect_value(name, timing_key)
+            direction_effect = self._spatial_direction_effects.get(name, 0.0)
             timing_effect = (self._spatial_timing_effects.get(timing_key, 0.0)
                 if timing_key is not None else 0.0)
-            effect = max(-.25, min(.25, direction_effect + timing_effect))
             if effect:
                 row["causal_effect_preference"] = max(-.25, min(.25,
                     float(row.get("causal_effect_preference", 0.0)) + effect))

@@ -31,6 +31,7 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
         "lumine_cpu_action_arbitration",
         "lumine_cpu_verified_recovery",
         "gamescaling_async_proposals",
+        "gamescaling_execution_history",
     } <= ids
     assert "generated_controller_replay_validation" not in ids
     assert "controller_effectiveness_monitoring" not in ids
@@ -510,6 +511,20 @@ def test_gamescaling_capability_requires_successful_inference_trace():
     assert proposal["status"] == "PASS"
 
 
+def test_gamescaling_execution_history_requires_a_confirmed_pair_in_successful_request():
+    config = {"agent": "gamescaling", "games": ["blarglike"]}
+    trace = {"episode": [
+        _event("gamescaling.inference_attempt", "blarglike", {
+            "state":"completed", "history_observation_indices":[]}, 1),
+        _event("gamescaling.inference_attempt", "blarglike", {
+            "state":"completed", "history_observation_indices":[4,5]}, 2),
+    ]}
+    rows = {row["capability_id"]: row for row in
+        build_capability_health(trace, config)["aggregate"]}
+    assert rows["gamescaling_execution_history"]["status"] == "PASS"
+    assert rows["gamescaling_execution_history"]["successful_outputs"] == 1
+
+
 def test_gamescaling_cpu_health_is_independent_of_lumine_recovery():
     trace = {"episode": [
         _event("gamescaling.arbitration", "blarglike", {
@@ -520,3 +535,23 @@ def test_gamescaling_cpu_health_is_independent_of_lumine_recovery():
     assert rows["gamescaling_cpu_arbitration"]["status"] == "PASS"
     assert rows["lumine_cpu_visual_monitoring"]["enabled"] is False
     assert rows["lumine_cpu_action_arbitration"]["enabled"] is False
+
+
+def test_direct_fresh_proposal_events_establish_both_arbitration_capabilities():
+    lumine = build_capability_health({"episode":[_event("lumine_cpu.arbitration",
+        "blarglike", {"candidate_source":"lumine2", "selected":True,
+            "reason":"selected_direct_fresh_proposal"}, 1)]},
+        {"agent":"lumine2-cpu", "games":["blarglike"]})
+    lumine_row = next(row for row in lumine["aggregate"]
+        if row["capability_id"] == "lumine_cpu_action_arbitration")
+    assert lumine_row["successful_outputs"] == 1
+    assert lumine_row["status"] == "PASS"
+
+    gamescaling = build_capability_health({"episode":[_event("gamescaling.arbitration",
+        "blarglike", {"candidate_source":"gamescaling", "selected":True,
+            "reason":"selected_direct_fresh_proposal"}, 1)]},
+        {"agent":"gamescaling", "games":["blarglike"]})
+    gamescaling_row = next(row for row in gamescaling["aggregate"]
+        if row["capability_id"] == "gamescaling_cpu_arbitration")
+    assert gamescaling_row["successful_outputs"] == 1
+    assert gamescaling_row["status"] == "PASS"

@@ -50,10 +50,11 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("lumine_dynamic_prompt_composition", "Lumine dynamic public-metadata prompt composition", "lumine2"),
     CapabilityDefinition("lumine_action_execution", "Lumine validated physical input execution", "lumine2"),
     CapabilityDefinition("lumine_cpu_visual_monitoring", "CPU visual monitoring alongside Lumine gameplay", "lumine2-cpu"),
-    CapabilityDefinition("lumine_cpu_action_arbitration", "Continuous CPU proposals with asynchronous Lumine action arbitration", "lumine2-cpu"),
+    CapabilityDefinition("lumine_cpu_action_arbitration", "Continuous CPU selection with direct execution of fresh grounded Lumine proposals", "lumine2-cpu"),
     CapabilityDefinition("lumine_cpu_verified_recovery", "Evidence-gated CPU recovery takeover", "lumine2-cpu"),
     CapabilityDefinition("gamescaling_async_proposals", "Asynchronous GameScaling vLLM action proposals", "gamescaling"),
-    CapabilityDefinition("gamescaling_cpu_arbitration", "Independent GameScaling CPU lifecycle and candidate arbitration", "gamescaling"),
+    CapabilityDefinition("gamescaling_execution_history", "Confirmed screenshot and executed-action history sent to GameScaling", "gamescaling"),
+    CapabilityDefinition("gamescaling_cpu_arbitration", "Independent GameScaling CPU lifecycle with direct execution of fresh grounded proposals", "gamescaling"),
 )
 
 _CAPABILITY_BY_ID = {item.capability_id: item for item in CAPABILITY_CATALOGUE}
@@ -142,7 +143,7 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
             "runtime_initialization", "visual_capture_processing",
             "lifecycle_recognition_recovery", "cpu_exploration_action_execution",
             "local_evaluator_scoring", "gamescaling_async_proposals",
-            "gamescaling_cpu_arbitration"}
+            "gamescaling_execution_history", "gamescaling_cpu_arbitration"}
     if key == "lumine2":
         return agent in {"lumine2", "lumine2-cpu"}
     if key == "lumine2-cpu":
@@ -189,6 +190,10 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
         return kind == "lumine.inference_attempt" and state in {"completed", "completed_empty"}
     if capability_id == "gamescaling_async_proposals":
         return kind == "gamescaling.inference_attempt" and state in {"completed", "completed_empty"}
+    if capability_id == "gamescaling_execution_history":
+        indices = payload.get("history_observation_indices")
+        return (kind == "gamescaling.inference_attempt" and state in {"completed", "completed_empty"}
+            and isinstance(indices, (list, tuple)) and bool(indices))
     if capability_id == "gamescaling_cpu_arbitration":
         return kind == "gamescaling.arbitration" and payload.get("selected") is True
     if capability_id == "lumine_dynamic_prompt_composition":
@@ -352,6 +357,8 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
         return kind == "lumine.inference_attempt"
     if capability_id == "gamescaling_async_proposals":
         return kind == "gamescaling.inference_attempt"
+    if capability_id == "gamescaling_execution_history":
+        return kind == "gamescaling.inference_attempt"
     if capability_id == "gamescaling_cpu_arbitration":
         return kind == "gamescaling.arbitration"
     if capability_id == "lumine_dynamic_prompt_composition":
@@ -441,6 +448,8 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
         return kind == "lumine.inference_attempt"
     if capability_id == "gamescaling_async_proposals":
         return kind == "gamescaling.inference_attempt"
+    if capability_id == "gamescaling_execution_history":
+        return kind == "gamescaling.inference_attempt"
     if capability_id == "lumine_dynamic_prompt_composition":
         return kind == "lumine.prompt_composition"
     if capability_id == "lumine_cpu_visual_monitoring":
@@ -525,6 +534,9 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
         return kind == "lumine.inference_attempt" and state in {
             "failed", "timeout", "timed_out", "connection_failed", "parsing_failed", "translation_failed"}
     if capability_id == "gamescaling_async_proposals":
+        return kind == "gamescaling.inference_attempt" and state in {
+            "failed", "timeout", "timed_out", "connection_failed", "parsing_failed", "translation_failed"}
+    if capability_id == "gamescaling_execution_history":
         return kind == "gamescaling.inference_attempt" and state in {
             "failed", "timeout", "timed_out", "connection_failed", "parsing_failed", "translation_failed"}
     if capability_id == "lumine_dynamic_prompt_composition":

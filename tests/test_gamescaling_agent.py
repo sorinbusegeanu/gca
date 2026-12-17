@@ -46,6 +46,58 @@ def test_gamescaling_execution_history_encodes_confirmed_native_action():
         "<|action_start|>156 0 0 ; Right ; Right ; Right ; LB ; LB ; LB<|action_end|>")
 
 
+def test_gamescaling_history_right_click_and_partial_unknown_input():
+    from agents.gamescaling import encode_gamescaling_execution_action
+    right = encode_gamescaling_execution_action([{"action":"right_click", "duration_ms":66}],
+        held_state={}, accepted=True, continued=False, viewport=(320, 200))
+    mixed = encode_gamescaling_execution_action([{"action":"press_keys",
+        "keys":["ArrowLeft", "UnmappedKey"], "duration_ms":66}], held_state={},
+        accepted=True, continued=False, viewport=(320, 200))
+    assert "RB" in right and "LB" not in right
+    assert "Left" in mixed
+
+
+def test_gamescaling_history_splits_long_execution_into_ordered_windows():
+    from agents._gamescaling.action import parse_action
+    from agents.gamescaling import encode_gamescaling_execution_windows
+    windows = encode_gamescaling_execution_windows([
+        {"action":"press_key", "key":"ArrowRight", "duration_ms":450}],
+        held_state={}, accepted=True, continued=False, viewport=(320, 200))
+    assert len(windows) == 3
+    assert all("Right" in window and window.count(";") == 6 for window in windows)
+    ordered = encode_gamescaling_execution_windows([
+        {"action":"press_key", "key":"ArrowRight", "duration_ms":100},
+        {"action":"click", "button":"left", "duration_ms":100}],
+        held_state={}, accepted=True, continued=False, viewport=(320, 200))
+    assert len(ordered) == 2
+    assert parse_action(ordered[0]).steps == [
+        ["Right"], ["Right"], ["Right"], ["Right"], ["LB"], ["LB"]]
+    assert parse_action(ordered[1]).steps == [["LB"], ["LB"], [], [], [], []]
+    scrolled = encode_gamescaling_execution_windows([
+        {"action":"scroll", "dy":2, "duration_ms":450}], held_state={}, accepted=True,
+        continued=False, viewport=(320, 200))
+    assert [parse_action(item).mouse[2] for item in scrolled] == [-2, 0, 0]
+
+
+def test_gamescaling_unsupported_only_input_is_not_fabricated_as_neutral():
+    import pytest
+    from agents.gamescaling import encode_gamescaling_execution_action
+    with pytest.raises(ValueError, match="no controls representable"):
+        encode_gamescaling_execution_action([{"action":"press_key", "key":"UnmappedKey",
+            "duration_ms":99}], held_state={"keys":["UnmappedKey"]}, accepted=True,
+            continued=False, viewport=(320, 200))
+
+
+def test_gamescaling_unsupported_window_does_not_discard_later_representable_history():
+    from agents.gamescaling import encode_gamescaling_execution_windows
+    windows = encode_gamescaling_execution_windows([
+        {"action":"press_key", "key":"UnmappedKey", "duration_ms":198},
+        {"action":"press_key", "key":"ArrowRight", "duration_ms":198}],
+        held_state={}, accepted=True, continued=False, viewport=(320, 200))
+    assert windows[0] is None
+    assert windows[1] is not None and "Right" in windows[1]
+
+
 def test_gamescaling_client_uses_actual_history_and_current_screenshot(monkeypatch):
     import base64
     import io
@@ -175,7 +227,7 @@ def test_gamescaling_history_retains_physical_facts_when_encoding_fails(monkeypa
     adapter = GGAAgentAdapter(runtime=discover_official_gga_runtime().activate(),
         harness=SimpleNamespace(controller_id="gamescaling", metrics={}))
     adapter._gamescaling_history_frame = {"observation_index": 6, "image_bytes": screenshot}
-    monkeypatch.setattr("agents.gamescaling.encode_gamescaling_execution_action",
+    monkeypatch.setattr("agents.gamescaling.encode_gamescaling_execution_windows",
         lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("unsupported actual key")))
     actions = [{"action":"press_key", "key":"UnmappedKey", "duration_ms":100}]
     adapter._finalize_gamescaling_history(SimpleNamespace(last_action={"ok":True},
@@ -190,18 +242,43 @@ def test_gamescaling_history_retains_physical_facts_when_encoding_fails(monkeypa
     adapter.close()
 
 
+def test_gamescaling_gga_history_expands_long_actions_into_screenshot_paired_windows():
+    import io
+    from PIL import Image
+    from types import SimpleNamespace
+    from agents.gga_adapter import GGAAgentAdapter
+    from tools.gga_runtime import discover_official_gga_runtime
+    buffer = io.BytesIO()
+    Image.new("RGB", (320, 200), "green").save(buffer, format="JPEG")
+    adapter = GGAAgentAdapter(runtime=discover_official_gga_runtime().activate(),
+        harness=SimpleNamespace(controller_id="gamescaling", metrics={}))
+    adapter._gamescaling_history_frame = {"observation_index":12,
+        "image_bytes":buffer.getvalue()}
+    adapter._finalize_gamescaling_history(SimpleNamespace(last_action={"ok":True},
+        held={"keys":[],"buttons":[],"pointer":[10,20]},
+        info={"width":320,"height":200}), {"canonical_actions":[
+            {"action":"press_key", "key":"ArrowRight", "duration_ms":450}]})
+    entries = adapter._gamescaling_execution_history
+    assert len(entries) == 3
+    assert [entry["observation_index"] for entry in entries] == [12,12,12]
+    assert all(entry["image_bytes"] == buffer.getvalue() and "Right" in entry["executed_action"]
+        for entry in entries)
+    adapter.close()
+
+
 def test_gamescaling_version_is_default_for_its_agent_and_explicit_label_is_preserved():
     from gca.gga_benchmark import latest_registered_version, resolve_registered_version
 
     version = latest_registered_version("gamescaling")
-    assert version == "V10.2.94-gamescaling-independent-cpu-adapter"
-    assert resolve_registered_version("gamescaling", "V10.2.94-gamescaling-independent-cpu-adapter") == version
+    assert version == "V10.2.96-gamescaling-direct-fresh-proposals"
+    assert resolve_registered_version("gamescaling", "V10.2.94-gamescaling-independent-cpu-adapter") == \
+        "V10.2.94-gamescaling-independent-cpu-adapter"
 
 
 def test_abti_accepts_registered_gamescaling_runtime_configuration():
     from tools.abti.checks import _profile_mismatches
     from gca.gga import OFFICIAL_GAME_ORDER
-    config = {"benchmark_version":"V10.2.94-gamescaling-independent-cpu-adapter",
+    config = {"benchmark_version":"V10.2.95-gamescaling-history-grounding-corrections",
         "benchmark_scope":"standard_four_game", "games":list(OFFICIAL_GAME_ORDER),
         "runs":1,"seed":67,"headless":True,"agent":"gamescaling",
         "backend":"OpenAI-compatible vLLM GameScaling API",
@@ -264,13 +341,15 @@ def test_gamescaling_proposal_is_arbitrated_asynchronously_with_cpu_candidate():
         controller_id="cpu-adaptive-explorer-v2"
         _last_signal=SimpleNamespace(new_evidence=True, stagnated=False)
         assessor=SimpleNamespace(last_features=None)
+        last_selection_scores=[{"candidate_id":"cpu-action", "final_score":100.0,
+            "eligible":True,"rejection_penalty":0.0}]
         async def decide(self,_observation,**_kwargs): return SimpleNamespace()
         def select_from_assessment(self,_observation):
             return SimpleNamespace(candidate_id="cpu-action",decision=SimpleNamespace(
                 plan=SimpleNamespace(actions=[{"action":"press_key","key":"A"}])))
         def score_external_candidate(self,_candidate,_context):
-            return {"candidate_id":"gs-action","final_score":1.0,
-                "eligible":True,"rejection_penalty":0.0}
+            return {"candidate_id":"gs-action","final_score":-100.0,
+                "eligible":False,"rejection_penalty":1.0}
     class Lifecycle:
         def reset(self): pass
         def observe(self,*_args,**_kwargs):
@@ -293,3 +372,302 @@ def test_gamescaling_proposal_is_arbitrated_asynchronously_with_cpu_candidate():
     assert first.controller_id == "gamescaling-cpu-arbitration"
     assert selected.controller_id == "gamescaling"
     assert selected.decision.plan.actions[0]["action"] == "gamescaling_chunk"
+
+
+def test_gamescaling_selects_newest_hard_valid_screenshot_proposal():
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingCPUAdapter
+
+    class Client:
+        metrics = {}
+        trace_writer = None
+        last_trace = {}
+        async def activate(self, _context): pass
+        async def finish_episode(self): pass
+        async def close(self): pass
+
+    class Explorer:
+        _last_signal = SimpleNamespace(new_evidence=True, stagnated=False)
+        assessor = SimpleNamespace(last_features=None)
+        last_selection_scores = [{"candidate_id":"cpu", "final_score":100.0,
+            "eligible":True, "rejection_penalty":0.0}]
+        async def decide(self, _observation, **_kwargs): return SimpleNamespace()
+        def select_from_assessment(self, _observation):
+            return SimpleNamespace(candidate_id="cpu", decision=SimpleNamespace(
+                plan=SimpleNamespace(actions=[{"action":"press_key", "key":"A"}])))
+        def score_external_candidate(self, _candidate, _context):
+            raise RuntimeError("candidate evidence unavailable")
+
+    class Lifecycle:
+        def reset(self): pass
+        def observe(self, *_args, **_kwargs):
+            return SimpleNamespace(state="active", action=None, control_required=False,
+                evidence=(), source_recognition=None, transition=None)
+
+    policy = GameScalingCPUAdapter(client=Client(), explorer=Explorer(), lifecycle=Lifecycle())
+    now = time.monotonic()
+    observation = SimpleNamespace(observation_id="ep:current", episode_id="ep", scene_id="scene",
+        t=1.0, captured_at_monotonic_s=now,
+        public_info={"game_id":"demo", "width":320, "height":200,
+            "controls":"Press A to move"}, visual_frame=object())
+    def proposal(key):
+        return SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(actions=[{
+            "action":"gamescaling_chunk", "steps":[{"keys":[key], "buttons":[],
+                "wheel":0, "x":160, "y":100} for _ in range(6)]}])))
+    policy._cached_proposals = [
+        (proposal("A"), {"proposal_id":"older", "capture_s":now-.2,
+            "completed_s":now, "deadline_s":now+1, "generation":policy._request_generation,
+            "episode_id":"ep", "scene_id":"scene", "source_context_key":policy._context_key()}),
+        (proposal("B"), {"proposal_id":"newer", "capture_s":now-.1,
+            "completed_s":now, "deadline_s":now+1, "generation":policy._request_generation,
+            "episode_id":"ep", "scene_id":"scene", "source_context_key":policy._context_key()}),
+    ]
+    policy._gamescaling_action_grounded = lambda *_args: True
+
+    selected = asyncio.run(policy.decide(observation, submit_gamescaling=False))
+
+    assert selected.controller_id == "gamescaling"
+    assert selected.decision.plan.actions[0]["steps"][0]["keys"] == ["B"]
+    outcomes = policy.last_trace["gamescaling_arbitration_outcomes"]
+    assert {row["proposal_id"]:row["reason"] for row in outcomes} == {
+        "older":"superseded_by_newer_source_screenshot",
+        "newer":"selected_direct_fresh_proposal"}
+    assert next(row for row in outcomes if row["proposal_id"] == "newer")["score_error"] == \
+        "RuntimeError: candidate evidence unavailable"
+    assert not policy._cached_proposals
+
+
+def test_gamescaling_button_and_scroll_permissions_are_independent():
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingCPUAdapter
+    policy = GameScalingCPUAdapter(client=SimpleNamespace(metrics={}, last_trace={}, close=lambda:None),
+        explorer=SimpleNamespace(), lifecycle=SimpleNamespace())
+    policy._allow_mouse = True
+    observation = SimpleNamespace(observation_id="o1", episode_id="e1",
+        public_info={"controls":"click visible targets; scroll to zoom", "width":100,"height":100},
+        held_state={"pointer":[50,50]}, visual_results={"targets":[{"visible":True,
+            "observation_id":"o1","x":50,"y":50,"radius":8}]})
+    def chunk(**step):
+        return {"action":"gamescaling_chunk", "steps":[
+            {"keys":[],"buttons":[],"wheel":0,"x":50,"y":50, **step} for _ in range(6)]}
+    assert policy._gamescaling_action_grounded(chunk(buttons=["left"]), observation)
+    assert not policy._gamescaling_action_grounded(chunk(buttons=["right"]), observation)
+    assert policy._gamescaling_action_grounded(chunk(wheel=1), observation)
+    observation.public_info["controls"] = "click visible targets"
+    assert not policy._gamescaling_action_grounded(chunk(wheel=1), observation)
+
+
+def test_gamescaling_cpu_mouse_move_scroll_drag_need_controls_and_current_target():
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingCPUAdapter
+    policy = GameScalingCPUAdapter(client=SimpleNamespace(metrics={}, last_trace={}, close=lambda:None),
+        explorer=SimpleNamespace(), lifecycle=SimpleNamespace())
+    policy._allow_mouse = True
+    observation = SimpleNamespace(observation_id="o1", episode_id="e1",
+        public_info={"controls":"move mouse to aim at target; scroll to zoom; drag objects",
+            "width":100,"height":100}, held_state={"pointer":[20,20]},
+        visual_results={"targets":[{"visible":True,"observation_id":"o1","x":40,"y":40,
+            "radius":10}]})
+    assert policy._native_action_grounded({"action":"mouse_move","x":40,"y":40}, observation)
+    assert policy._native_action_grounded({"action":"scroll","dy":1,"x":40,"y":40}, observation)
+    assert policy._native_action_grounded({"action":"drag","x1":20,"y1":20,
+        "x2":40,"y2":40,"button":"left"}, observation)
+    assert not policy._native_action_grounded({"action":"mouse_move","x":90,"y":90}, observation)
+
+
+def test_gamescaling_finish_episode_cancels_pending_request_without_waiting():
+    import asyncio
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingCPUAdapter
+    class Client:
+        metrics={}; last_trace={}
+        async def close(self): pass
+    async def run():
+        policy = GameScalingCPUAdapter(client=Client(), explorer=SimpleNamespace(),
+            lifecycle=SimpleNamespace(reset=lambda:None))
+        async def pending(_observation):
+            await asyncio.Event().wait()
+        policy.client.decide = pending
+        policy._task = asyncio.create_task(policy.client.decide(None))
+        await asyncio.wait_for(policy.finish_episode(), timeout=.05)
+        assert policy._task is None and not policy._cached_proposals
+    asyncio.run(run())
+
+
+def test_gamescaling_metrics_mirror_client_inference_counters():
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingCPUAdapter
+    client = SimpleNamespace(metrics={"inference_calls":3,"inference_attempts":4,
+        "inference_failures":1}, last_trace={})
+    policy = GameScalingCPUAdapter(client=client, explorer=SimpleNamespace(), lifecycle=SimpleNamespace())
+    policy._sync_client_metrics()
+    assert policy.metrics["inference_calls"] == 3
+    assert policy.metrics["gamescaling_inference_failures"] == 1
+
+
+def test_gamescaling_request_trace_records_only_pairs_in_actual_request(monkeypatch):
+    import io
+    from PIL import Image
+    from types import SimpleNamespace
+    import agents.gamescaling as module
+    from agents.gamescaling import GameScalingProposalClient
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), "black").save(buffer, format="JPEG")
+    class Response:
+        def raise_for_status(self): pass
+        def json(self):
+            return {"choices":[{"message":{"content":"<think></think>"},
+                "finish_reason":"stop"}]}
+    class Session:
+        def post(self, *_args, **_kwargs): return Response()
+    monkeypatch.setattr(module, "_image_url", lambda _image: "image-url")
+    client = GameScalingProposalClient(history_len=1)
+    client.session = Session()
+    observation = SimpleNamespace(image_bytes=buffer.getvalue(), observation_id="o4", t=1,
+        execution_history=({"observation_index":1,"image_bytes":buffer.getvalue(),
+            "executed_action":"A"}, {"observation_index":2,"image_bytes":buffer.getvalue(),
+            "executed_action":"B"}, {"observation_index":3,"image_bytes":buffer.getvalue(),
+            "executed_action":"C","confirmed":False}))
+    client._infer(observation)
+    assert client.last_trace["gamescaling_history_observation_indices"] == [2]
+
+
+def test_gamescaling_deadline_uses_remaining_episode_time():
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingCPUAdapter
+    class Client:
+        metrics={}; last_trace={}
+        async def decide(self, _observation): await asyncio.Event().wait()
+        def invalidate_pending(self): pass
+    class Lifecycle:
+        def reset(self): pass
+    async def run():
+        policy = GameScalingCPUAdapter(client=Client(), explorer=SimpleNamespace(), lifecycle=Lifecycle())
+        now = time.monotonic()
+        obs = SimpleNamespace(observation_id="o", episode_id="e", scene_id="s",
+            captured_at_monotonic_s=now, public_info={"remaining_time_s":.2})
+        await policy._submit_if_due(obs, now)
+        assert policy._task_meta["deadline_s"] <= now + .21
+        await policy.finish_episode()
+    asyncio.run(run())
+
+
+def test_gamescaling_proposal_freshness_checks_capture_deadline_episode_scene_and_context():
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingCPUAdapter
+    class Explorer:
+        context = "state-a"
+        def _context_key(self, _features): return self.context
+    explorer = Explorer()
+    policy = GameScalingCPUAdapter(client=SimpleNamespace(metrics={}, last_trace={}),
+        explorer=explorer, lifecycle=SimpleNamespace())
+    policy._request_generation = 3
+    observation = SimpleNamespace(captured_at_monotonic_s=10.5, episode_id="e",
+        scene_id="s", public_info={})
+    meta = {"capture_s":10.0,"deadline_s":11.0,"generation":3,"episode_id":"e",
+        "scene_id":"s","source_context_key":"state-a"}
+    assert policy._proposal_is_fresh(meta, observation, now_monotonic_s=10.6)
+    assert not policy._proposal_is_fresh(meta, observation, now_monotonic_s=11.1)
+    explorer.context = "state-b"
+    assert not policy._proposal_is_fresh(meta, observation, now_monotonic_s=10.6)
+    assert policy._contexts_compatible(
+        "ctx|objective=collect|lifecycle=active|target=left|movement=up",
+        "ctx|objective=collect|lifecycle=active|target=right|movement=down")
+    assert not policy._contexts_compatible(
+        "ctx|objective=collect|lifecycle=active|target=left",
+        "ctx|objective=escape|lifecycle=active|target=left")
+
+
+def test_gamescaling_cpu_and_model_candidates_require_the_same_explicit_finite_eligibility():
+    from agents.gamescaling import GameScalingCPUAdapter
+    eligible = {"eligible":True,"final_score":.25}
+    assert GameScalingCPUAdapter._candidate_is_eligible(eligible)
+    assert not GameScalingCPUAdapter._candidate_is_eligible({"final_score":.25})
+    assert not GameScalingCPUAdapter._candidate_is_eligible({"eligible":1,"final_score":.25})
+    assert not GameScalingCPUAdapter._candidate_is_eligible({"eligible":True,"final_score":float("nan")})
+
+
+def test_gamescaling_lifecycle_invalidation_updates_owner_trace_and_discards_task():
+    import asyncio
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingCPUAdapter
+    class Client:
+        metrics={}; last_trace={}
+        async def decide(self, _observation): await asyncio.Event().wait()
+        def invalidate_pending(self): self.invalidated = True
+    class Explorer:
+        assessor=SimpleNamespace(last_features=None)
+        async def decide(self, *_args, **_kwargs): pass
+    class Lifecycle:
+        transition = None
+        def observe(self, *_args, **_kwargs):
+            return SimpleNamespace(state="menu", action={"action":"wait"}, evidence=(), transition=None)
+        def reset(self): pass
+    async def run():
+        client = Client()
+        policy = GameScalingCPUAdapter(client=client, explorer=Explorer(), lifecycle=Lifecycle())
+        policy._task = asyncio.create_task(client.decide(None))
+        observation = SimpleNamespace(observation_id="o", episode_id="e", scene_id="s",
+            public_info={}, t=1)
+        result = await policy.decide(observation)
+        assert result.controller_id == "gamescaling-cpu-lifecycle"
+        assert policy._task is None and client.invalidated
+        assert policy.last_trace["execution_lifecycle_owner"] == "cpu-lifecycle"
+    asyncio.run(run())
+
+
+def test_gamescaling_worker_response_after_invalidation_cannot_overwrite_new_episode_trace(monkeypatch):
+    import io
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from PIL import Image
+    from types import SimpleNamespace
+    import agents.gamescaling as module
+    from agents.gamescaling import GameScalingProposalClient
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), "black").save(buffer, format="JPEG")
+    started, release = threading.Event(), threading.Event()
+    class Response:
+        def raise_for_status(self): pass
+        def json(self):
+            return {"choices":[{"message":{"content":"<think></think>"},
+                "finish_reason":"stop"}]}
+    class Session:
+        def post(self, *_args, **_kwargs):
+            started.set()
+            assert release.wait(2)
+            return Response()
+    monkeypatch.setattr(module, "_image_url", lambda _image: "image-url")
+    client = GameScalingProposalClient()
+    client.session = Session()
+    observation = SimpleNamespace(image_bytes=buffer.getvalue(), observation_id="old", t=1)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        result = executor.submit(client._infer, observation)
+        assert started.wait(1)
+        client.invalidate_pending()
+        client.last_trace = {"gamescaling_observation_id":"new"}
+        release.set()
+        result.result(timeout=2)
+    assert client.last_trace == {"gamescaling_observation_id":"new"}
+
+
+def test_gamescaling_uses_ranked_exploration_fallback_when_selected_candidate_empty():
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingCPUAdapter
+    action = {"action":"press_key", "key":"A"}
+    class Explorer:
+        candidates=[action]
+        last_selection_scores=[{"candidate_id":"candidate-a","final_score":.7,
+            "eligible":True,"rejection_penalty":0.0}]
+        def _action_id(self, _index, _candidate): return "candidate-a"
+        def select_from_assessment(self, _observation):
+            return SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(actions=[])))
+    policy = GameScalingCPUAdapter(client=SimpleNamespace(metrics={}, last_trace={}),
+        explorer=Explorer(), lifecycle=SimpleNamespace())
+    fallback = policy._exploration_fallback(SimpleNamespace(),
+        SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(actions=[]))))
+    assert fallback == [action]

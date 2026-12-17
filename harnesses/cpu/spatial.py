@@ -246,6 +246,7 @@ class SpatialEntity:
     estimated_speed_px_s: float = 0.0
     estimated_acceleration_px_s2: float = 0.0
     estimated_inertia_s: float | None = None
+    tracking_uncertainty_px: float = 0.0
 
     def predicted_position(self, horizon_s: float) -> tuple[float, float]:
         horizon = max(0.0, float(horizon_s))
@@ -550,6 +551,11 @@ class SpatialWorldModel:
         self.movement_costs: dict[str, float] = {}
         self.movement_cost_samples: dict[str, int] = {}
         self._visited_cells: set[tuple[int, int]] = set()
+        # Retain visited cell extents as world-space rectangles. Reprojecting
+        # rectangles supports both camera motion and changed grid cell sizes.
+        self._visited_world_regions: list[tuple[float, float, float, float]] = []
+        self.frontier_outcomes: dict[tuple[int, int], dict[str, int]] = {}
+        self._last_frontier_world_target: tuple[float, float] | None = None
         self._held_input_vector: tuple[float, float] = (0.0, 0.0)
         self._motion_profiles: dict[str, dict[str, Any]] = {}
         self._camera_follow_history: deque[float] = deque(maxlen=16)
@@ -751,6 +757,9 @@ class SpatialWorldModel:
             self._player_track_id = None
             self._player_last_seen_s = None
             self._visited_cells.clear()
+            self._visited_world_regions.clear()
+            self.frontier_outcomes.clear()
+            self._last_frontier_world_target = None
             self._held_input_vector = (0.0, 0.0)
             self.last_grid = {"width": 0, "height": 0, "occupancy": {}, "resource_costs": {}}
         if new_episode:
@@ -861,9 +870,12 @@ class SpatialWorldModel:
                 x, y = map(float, raw.get("centroid", raw.get("position")))
                 confidence = float(raw.get("confidence", .5))
                 captured_at = float(raw.get("captured_at_monotonic_s", timestamp))
+                tracking_uncertainty = float(raw.get("tracking_uncertainty_px",
+                    (1.0 - max(0.0, min(1.0, confidence))) * 16.0))
             except (TypeError, ValueError):
                 continue
-            if not all(math.isfinite(value) for value in (x, y, confidence, captured_at)):
+            if not all(math.isfinite(value) for value in
+                    (x, y, confidence, captured_at, tracking_uncertainty)):
                 continue
             semantic_role = str(raw.get("semantic_role", "unknown")).casefold()
             appearance = raw.get("appearance_signature", raw.get("appearance", raw.get("mean_rgb")))
@@ -935,7 +947,8 @@ class SpatialWorldModel:
                 previous_position=prior[0] if prior else None,
                 estimated_speed_px_s=float(profile.get("speed_px_s", speed)),
                 estimated_acceleration_px_s2=math.hypot(*acceleration),
-                estimated_inertia_s=profile.get("inertia_s"))
+                estimated_inertia_s=profile.get("inertia_s"),
+                tracking_uncertainty_px=max(0.0, tracking_uncertainty))
             current_positions[track_id] = (world, velocity, timestamp)
             causal_dispatches = ([event for event in self._input_history
                 if prior and timestamp - self.max_input_response_delay_s <=
@@ -1284,14 +1297,26 @@ class SpatialWorldModel:
             try:
                 role = str(entity.get("semantic_role", ""))
                 x, y = map(float, entity.get("centroid", ()))
+                if role in {"obstacle", "environment"}:
+                    box = entity.get("bbox", entity.get("bounds"))
+                    if isinstance(box, (tuple, list)) and len(box) == 4:
+                        left, top, right, bottom = map(float, box)
+                    else:
+                        radius = max(0.0, float(entity.get("radius", 0.0) or 0.0))
+                        left, top, right, bottom = x-radius, y-radius, x+radius, y+radius
+                    x0, x1 = sorted((left, right)); y0, y1 = sorted((top, bottom))
+                    for gx in range(max(0, int(x0 // cell_px)), min(cols - 1, int(x1 // cell_px)) + 1):
+                        for gy in range(max(0, int(y0 // cell_px)), min(rows - 1, int(y1 // cell_px)) + 1):
+                            occupancy[(gx, gy)] = "obstacle"
+                    continue
                 cell = (min(cols - 1, max(0, int(x // cell_px))),
                         min(rows - 1, max(0, int(y // cell_px))))
-                if role in {"obstacle", "environment"}:
-                    occupancy[cell] = "obstacle"
-                elif role in {"target", "threat", "player"}:
-                    occupancy[cell] = role
+                if role in {"target", "threat", "player"}:
+                    if occupancy.get(cell) != "obstacle":
+                        occupancy[cell] = role
                 elif role == "resource":
-                    occupancy[cell] = "resource"
+                    if occupancy.get(cell) != "obstacle":
+                        occupancy[cell] = "resource"
                     costs[cell] = float(entity.get("movement_cost", 0.0))
                 raw_use = entity.get("resource_use")
                 if isinstance(raw_use, Mapping):
@@ -1305,15 +1330,37 @@ class SpatialWorldModel:
         snapshot = self._latest_snapshot
         player = snapshot.entities.get(snapshot.player_track_id) if snapshot and snapshot.player_track_id else None
         if player is not None:
-            self._visited_cells.add((int(player.viewport_position[0] // cell_px),
-                                     int(player.viewport_position[1] // cell_px)))
-        traversable = set(self._visited_cells)
+            px, py = player.viewport_position
+            cell_x, cell_y = int(px // cell_px), int(py // cell_px)
+            offset_x, offset_y = self._camera_offset
+            region = (cell_x * cell_px - offset_x, cell_y * cell_px - offset_y,
+                      (cell_x + 1) * cell_px - offset_x,
+                      (cell_y + 1) * cell_px - offset_y)
+            if not self._visited_world_regions or region != self._visited_world_regions[-1]:
+                self._visited_world_regions.append(region)
+                del self._visited_world_regions[:-8192]
+        camera_offset = self._camera_offset
+        if self._last_frontier_world_target is not None:
+            target_cell = (int((self._last_frontier_world_target[0] + camera_offset[0]) // cell_px),
+                           int((self._last_frontier_world_target[1] + camera_offset[1]) // cell_px))
+            if occupancy.get(target_cell) == "obstacle":
+                self.record_frontier_outcome(target_cell, success=False)
+                self._last_frontier_world_target = None
+        traversable: set[tuple[int, int]] = set()
+        for left, top, right, bottom in self._visited_world_regions:
+            x0 = int((left + camera_offset[0]) // cell_px)
+            x1 = int((right + camera_offset[0] - 1e-6) // cell_px)
+            y0 = int((top + camera_offset[1]) // cell_px)
+            y1 = int((bottom + camera_offset[1] - 1e-6) // cell_px)
+            traversable.update((x, y) for x in range(max(0, x0), min(cols - 1, x1) + 1)
+                               for y in range(max(0, y0), min(rows - 1, y1) + 1))
+        self._visited_cells = set(traversable)
         cell_status = {}
         for x in range(cols):
             for y in range(rows):
                 cell = (x, y)
-                cell_status[cell] = ("traversable" if cell in traversable else
-                    "occupied" if occupancy.get(cell) == "obstacle" else "unknown")
+                cell_status[cell] = ("occupied" if occupancy.get(cell) == "obstacle" else
+                    "traversable" if cell in traversable else "unknown")
         self.last_grid = {"width": cols, "height": rows, "cell_size_px": cell_px,
                           "occupancy": occupancy, "resource_costs": costs,
                           "resource_use": resource_use,
@@ -1340,6 +1387,12 @@ class SpatialWorldModel:
             prior + (cost - prior) / min(8, count + 1))
         self.movement_cost_samples[action_key] = count + 1
 
+    def record_frontier_outcome(self, cell: tuple[int, int], *, success: bool) -> None:
+        """Record an observed frontier arrival or confirmed failed exploration."""
+        key = tuple(map(int, cell))
+        outcome = self.frontier_outcomes.setdefault(key, {"successes": 0, "failures": 0})
+        outcome["successes" if success else "failures"] += 1
+
     def strategic_context(self, *, max_entities: int = 12) -> dict[str, Any]:
         snapshot = self._latest_snapshot
         if snapshot is None:
@@ -1361,9 +1414,12 @@ class SpatialWorldModel:
                 "estimated_speed_px_s": row.estimated_speed_px_s,
                 "estimated_acceleration_px_s2": row.estimated_acceleration_px_s2,
                 "estimated_inertia_s": row.estimated_inertia_s,
+                "tracking_uncertainty_px": row.tracking_uncertainty_px,
                 "source_observation_id": row.source_observation_id} for row in entities],
             "navigation_grid": self.last_grid, "movement_costs": dict(self.movement_costs),
             "movement_cost_samples": dict(self.movement_cost_samples),
+            "frontier_outcomes": {str(key): dict(value)
+                for key, value in self.frontier_outcomes.items()},
             "provenance": "agent_visible_screenshot_and_confirmed_inputs"}
 
     def navigation_suggestion(self, *, target_roles: tuple[str, ...] = ("objective", "resource", "target"),
@@ -1378,27 +1434,53 @@ class SpatialWorldModel:
                 not grid.get("width") or not target_roles):
             return None
         targets = [row for row in snapshot.entities.values()
-                   if row.semantic_role in target_roles and row.track_id != player.track_id]
-        if not targets:
-            return self._frontier_navigation_suggestion(snapshot, player, grid)
+                   if row.semantic_role in target_roles and row.track_id != player.track_id and
+                   row.freshness_s <= .6 and row.confidence >= .5 and
+                   row.source_timestamp_s <= snapshot.timestamp_s and
+                   row.source_observation_id == snapshot.observation_id]
+        if targets:
+            self._last_frontier_world_target = None
         role_priority = {role: index for index, role in enumerate(target_roles)}
-        target = min(targets, key=lambda row: (role_priority.get(row.semantic_role, len(role_priority)),
-            math.dist(player.viewport_position, row.viewport_position)))
         cell_size = int(cell_size_px or grid.get("cell_size_px", 32))
         start = (int(player.viewport_position[0] // cell_size), int(player.viewport_position[1] // cell_size))
-        goal = (int(target.viewport_position[0] // cell_size), int(target.viewport_position[1] // cell_size))
-        path = find_grid_path(start, goal, width=int(grid["width"]), height=int(grid["height"]),
-            occupancy=grid.get("occupancy"), resource_costs=grid.get("resource_costs"),
-            direction_costs=self.movement_costs, resource_budgets=resource_budgets,
-            resource_use=grid.get("resource_use"))
-        if len(path) < 2:
-            return None
+        reachable = []
+        for target in targets:
+            goal = (int(target.viewport_position[0] // cell_size),
+                    int(target.viewport_position[1] // cell_size))
+            path = find_grid_path(start, goal, width=int(grid["width"]), height=int(grid["height"]),
+                occupancy=grid.get("occupancy"), resource_costs=grid.get("resource_costs"),
+                direction_costs=self.movement_costs, resource_budgets=resource_budgets,
+                resource_use=grid.get("resource_use"), cell_size_px=cell_size)
+            if len(path) < 2:
+                continue
+            cost = self._route_cost(path, grid, self.movement_costs)
+            rank = (role_priority.get(target.semantic_role, len(role_priority)),
+                    cost + (1.0 - target.confidence) * cell_size)
+            reachable.append((rank, target, path, cost))
+        if not reachable:
+            return self._frontier_navigation_suggestion(snapshot, player, grid)
+        _, target, path, route_cost = min(reachable, key=lambda row: row[0])
         dx, dy = path[1][0] - path[0][0], path[1][1] - path[0][1]
         direction = {(1, 0): "right", (-1, 0): "left", (0, 1): "down", (0, -1): "up"}.get((dx, dy))
         return {"direction": direction, "path": path, "target_track_id": target.track_id,
                 "target_role": target.semantic_role, "source_observation_id": snapshot.observation_id,
+                "route_cost": route_cost,
                 "confidence": min(player.confidence, target.confidence,
-                    snapshot.camera_confidence or 1.0)}
+                    max(0.0, min(1.0, snapshot.camera_confidence)))}
+
+    @staticmethod
+    def _route_cost(path: list[tuple[int, int]], grid: Mapping[str, Any],
+                    direction_costs: Mapping[str, float]) -> float:
+        cell_scale = max(1.0, float(grid.get("cell_size_px", 32))) / 32.0
+        resource_costs = grid.get("resource_costs", {}) or {}
+        directions = {(1, 0): "right", (-1, 0): "left",
+                      (0, 1): "down", (0, -1): "up"}
+        total = 0.0
+        for first, second in zip(path, path[1:]):
+            delta = (second[0] - first[0], second[1] - first[1])
+            total += float(direction_costs.get(directions.get(delta, ""), 1.0)) * cell_scale
+            total += float(resource_costs.get(second, 0.0))
+        return total
 
     def _frontier_navigation_suggestion(self, snapshot: SpatialSnapshot,
                                         player: SpatialEntity,
@@ -1416,13 +1498,19 @@ class SpatialWorldModel:
         if (width <= 0 or height <= 0 or cell_size <= 0 or
                 geometry_confidence < .35 or not traversable):
             return None
+        if self._last_frontier_world_target is not None:
+            if math.dist(player.world_position, self._last_frontier_world_target) <= cell_size * .5:
+                reached = (int((self._last_frontier_world_target[0] + self._camera_offset[0]) // cell_size),
+                           int((self._last_frontier_world_target[1] + self._camera_offset[1]) // cell_size))
+                self.record_frontier_outcome(reached, success=True)
+                self._last_frontier_world_target = None
         start = (int(player.viewport_position[0] // cell_size),
                  int(player.viewport_position[1] // cell_size))
         if start not in traversable:
             return None
         start_path = {start: [start]}
         queue = deque([start])
-        frontiers: list[tuple[int, tuple[int, int], list[tuple[int, int]]]] = []
+        frontiers: list[tuple[float, tuple[int, int], list[tuple[int, int]]]] = []
         directions = ((1, 0), (-1, 0), (0, 1), (0, -1))
         while queue:
             current = queue.popleft()
@@ -1439,10 +1527,17 @@ class SpatialWorldModel:
                         start_path[neighbor] = [*path, neighbor]
                         queue.append(neighbor)
                     continue
-                frontiers.append((len(path), neighbor, [*path, neighbor]))
+                candidate_path = [*path, neighbor]
+                route_cost = self._route_cost(candidate_path, grid, self.movement_costs)
+                outcome = self.frontier_outcomes.get(neighbor, {})
+                # Confirmed prior successes are useful exploration signals;
+                # confirmed failures increase the route's cost for reconsideration.
+                route_cost += max(0, int(outcome.get("failures", 0))) * cell_size
+                route_cost -= min(3, max(0, int(outcome.get("successes", 0)))) * cell_size * .1
+                frontiers.append((route_cost, neighbor, candidate_path))
         if not frontiers:
             return None
-        _, _, path = min(frontiers, key=lambda item: (item[0], item[1][1], item[1][0]))
+        _, target_cell, path = min(frontiers, key=lambda item: (item[0], item[1][1], item[1][0]))
         if len(path) < 2:
             return None
         dx, dy = path[1][0] - path[0][0], path[1][1] - path[0][1]
@@ -1450,8 +1545,12 @@ class SpatialWorldModel:
                      (0, 1): "down", (0, -1): "up"}.get((dx, dy))
         if direction is None:
             return None
+        if self._last_frontier_world_target is None:
+            self._last_frontier_world_target = (target_cell[0] * cell_size + cell_size * .5 - self._camera_offset[0],
+                target_cell[1] * cell_size + cell_size * .5 - self._camera_offset[1])
         return {"direction": direction, "path": path, "target_track_id": None,
                 "target_role": "frontier", "exploration_step": True,
+                "route_cost": self._route_cost(path, grid, self.movement_costs),
                 "source_observation_id": snapshot.observation_id,
                 "confidence": min(player.confidence, snapshot.player_identity_confidence,
                     geometry_confidence)}
@@ -1681,13 +1780,17 @@ def find_grid_path(start: tuple[int, int], goal: tuple[int, int], *, width: int,
                    movement_cost: float = 1.0,
                    direction_costs: Mapping[str, float] | None = None,
                    resource_budgets: Mapping[str, float] | None = None,
-                   resource_use: Mapping[tuple[int, int], Mapping[str, float]] | None = None
+                   resource_use: Mapping[tuple[int, int], Mapping[str, float]] | None = None,
+                   cell_size_px: float = 32.0
                    ) -> list[tuple[int, int]]:
     """Four-neighbor A* over observed free cells with nonnegative terrain costs."""
     blocked = {cell for cell, kind in (occupancy or {}).items() if kind == "obstacle"}
     costs = resource_costs or {}
     directional = direction_costs or {}
-    minimum_step = min([movement_cost, *(float(value) for value in directional.values())])
+    if not math.isfinite(float(cell_size_px)) or cell_size_px <= 0:
+        raise ValueError("cell_size_px must be finite and positive")
+    cell_scale = float(cell_size_px) / 32.0
+    minimum_step = min([movement_cost, *(float(value) for value in directional.values())]) * cell_scale
     minimum_step = max(0.0, minimum_step)
     if width <= 0 or height <= 0 or start in blocked or goal in blocked:
         return []
@@ -1731,7 +1834,7 @@ def find_grid_path(start: tuple[int, int], goal: tuple[int, int], *, width: int,
             dx, dy = nxt[0] - x, nxt[1] - y
             direction = {(1, 0): "right", (-1, 0): "left",
                          (0, 1): "down", (0, -1): "up"}[(dx, dy)]
-            step_cost = max(0.0, float(directional.get(direction, movement_cost)) +
+            step_cost = max(0.0, float(directional.get(direction, movement_cost)) * cell_scale +
                             float(costs.get(nxt, 0.0)))
             candidate = current_cost + step_cost
             if candidate >= cost_to.get(next_state, math.inf):

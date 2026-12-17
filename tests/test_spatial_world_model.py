@@ -186,6 +186,172 @@ def test_grid_pathfinding_uses_obstacles_and_resource_costs():
     assert weighted[1] == (0, 2)
 
 
+def test_visited_cells_follow_world_position_across_camera_motion(monkeypatch):
+    import harnesses.cpu.spatial as spatial
+    from harnesses.cpu.spatial import CameraEstimate, SpatialWorldModel
+    monkeypatch.setattr(spatial, "estimate_camera_motion",
+        lambda *_args, **_kwargs: CameraEstimate((20.0, 0.0), .9, "test"))
+    model = SpatialWorldModel()
+    screen = Image.new("RGB", (160, 96), "black")
+    first = model.update_frame(screen, observation_id="o1", episode_id="ep", scene_id="s",
+        timestamp_s=1.0, entities=[{"track_id":"p", "semantic_role":"player",
+            "centroid":(30.0, 30.0), "confidence":.95}])
+    second = model.update_frame(screen, observation_id="o2", episode_id="ep", scene_id="s",
+        timestamp_s=1.2, entities=[{"track_id":"p", "semantic_role":"player",
+            "centroid":(50.0, 30.0), "confidence":.95}])
+
+    assert first.entities["p"].world_position == pytest.approx((30.0, 30.0))
+    assert second.entities["p"].world_position == pytest.approx((30.0, 30.0))
+    assert (1, 0) in model.last_grid["traversable_cells"]
+
+
+def test_visited_world_cells_reproject_when_grid_geometry_changes(monkeypatch):
+    import harnesses.cpu.spatial as spatial
+    from harnesses.cpu.spatial import SpatialWorldModel
+    sizes = iter(((20, .9), (40, .9)))
+    monkeypatch.setattr(spatial, "infer_visual_grid_cell_size", lambda _image: next(sizes))
+    model = SpatialWorldModel(reconstruct_visual_grid=True)
+    screen = Image.new("RGB", (160, 96), "black")
+    model.update_frame(screen, observation_id="o1", episode_id="ep", scene_id="s",
+        timestamp_s=1.0, entities=[{"track_id":"p", "semantic_role":"player",
+            "centroid":(50.0, 30.0), "confidence":.95}])
+    model.update_frame(screen, observation_id="o2", episode_id="ep", scene_id="s",
+        timestamp_s=1.2, entities=[{"track_id":"p", "semantic_role":"player",
+            "centroid":(50.0, 30.0), "confidence":.95}])
+
+    assert model.last_grid["cell_size_px"] == 40
+    assert (1, 0) in model.last_grid["traversable_cells"]
+    assert (2, 1) not in model.last_grid["traversable_cells"]
+
+
+def test_obstacle_extent_occupies_all_intersecting_grid_cells_and_overrides_visited():
+    from harnesses.cpu.spatial import SpatialWorldModel
+    model = SpatialWorldModel()
+    screen = Image.new("RGB", (96, 96), "black")
+    model.update_frame(screen, observation_id="o1", episode_id="ep", scene_id="s",
+        timestamp_s=1.0, entities=[{"track_id":"p", "semantic_role":"player",
+            "centroid":(40.0, 40.0), "confidence":.95}])
+    model._visited_world_regions.extend(((0.0, 0.0, 32.0, 32.0),
+        (32.0, 32.0, 64.0, 64.0)))
+    model._last_frontier_world_target = (48.0, 48.0)
+    model._update_grid([{"track_id":"wall", "semantic_role":"obstacle",
+        "centroid":(40.0, 40.0), "bbox":(10.0, 10.0, 70.0, 70.0)}], screen)
+
+    assert model.last_grid["occupancy"] == {
+        (0, 0):"obstacle", (0, 1):"obstacle", (0, 2):"obstacle",
+        (1, 0):"obstacle", (1, 1):"obstacle", (1, 2):"obstacle",
+        (2, 0):"obstacle", (2, 1):"obstacle", (2, 2):"obstacle"}
+    assert model.last_grid["cell_status"][(1, 1)] == "occupied"
+    assert model.frontier_outcomes[(1, 1)]["failures"] == 1
+
+
+def test_grid_route_movement_cost_scales_with_active_cell_size():
+    from harnesses.cpu.spatial import find_grid_path
+    arguments = dict(start=(0, 0), goal=(2, 0), width=3, height=2,
+        resource_costs={(1, 0):2.5})
+    small = find_grid_path(**arguments, cell_size_px=32)
+    large = find_grid_path(**arguments, cell_size_px=64)
+    assert small[1] == (0, 1)
+    assert large[1] == (1, 0)
+
+
+def test_navigation_confidence_preserves_unknown_camera_uncertainty():
+    from harnesses.cpu.spatial import SpatialWorldModel
+    model = SpatialWorldModel()
+    screen = Image.new("RGB", (128, 64), "black")
+    for index, x in enumerate((16, 20), start=1):
+        model.update_frame(screen, observation_id=f"o{index}", episode_id="ep", scene_id="s",
+            timestamp_s=1.0 + .2 * (index - 1), entities=[
+                {"track_id":"p", "semantic_role":"player", "centroid":(x, 16), "confidence":.9},
+                {"track_id":"t", "semantic_role":"resource", "centroid":(112, 16), "confidence":.9}],
+            input_events=([{"input_dispatch_monotonic_s":1.05,
+                "action":{"keys":["ArrowRight"]}}] if index == 2 else []))
+
+    suggestion = model.navigation_suggestion()
+
+    assert suggestion is not None
+    assert suggestion["confidence"] == 0.0
+
+
+def test_navigation_selects_reachable_objective_when_nearest_is_blocked():
+    from harnesses.cpu.spatial import SpatialWorldModel
+    model = SpatialWorldModel()
+    screen = Image.new("RGB", (160, 96), "black")
+    model.update_frame(screen, observation_id="o1", episode_id="ep", scene_id="s",
+        timestamp_s=1.0, entities=[
+            {"track_id":"p", "semantic_role":"player", "centroid":(16, 16), "confidence":.95},
+            {"track_id":"near", "semantic_role":"target", "centroid":(80, 16), "confidence":.95},
+            {"track_id":"reachable", "semantic_role":"target", "centroid":(16, 80), "confidence":.95}])
+    model.last_grid = {"width":5, "height":3, "cell_size_px":32,
+        "occupancy":{(2, 0):"obstacle"}, "resource_costs":{}, "resource_use":{},
+        "traversable_cells":[], "geometry_confidence":.8}
+
+    suggestion = model.navigation_suggestion(target_roles=("target",))
+
+    assert suggestion is not None
+    assert suggestion["target_track_id"] == "reachable"
+    assert suggestion["direction"] == "down"
+
+
+def test_navigation_rejects_stale_or_nonvisible_targets_before_routing():
+    from harnesses.cpu.spatial import SpatialWorldModel
+    model = SpatialWorldModel()
+    screen = Image.new("RGB", (128, 64), "black")
+    model.update_frame(screen, observation_id="o1", episode_id="ep", scene_id="s",
+        timestamp_s=2.0, entities=[
+            {"track_id":"p", "semantic_role":"player", "centroid":(16, 16), "confidence":.95},
+            {"track_id":"stale", "semantic_role":"objective", "centroid":(112, 16),
+             "confidence":.95, "captured_at_monotonic_s":1.0, "source_observation_id":"old"}])
+
+    suggestion = model.navigation_suggestion()
+
+    assert suggestion is None
+
+
+def test_unreachable_objective_falls_back_to_grounded_frontier():
+    from harnesses.cpu.spatial import SpatialWorldModel
+    model = SpatialWorldModel()
+    screen = Image.new("RGB", (160, 96), "black")
+    model.update_frame(screen, observation_id="o1", episode_id="ep", scene_id="s",
+        timestamp_s=1.0, entities=[
+            {"track_id":"p", "semantic_role":"player", "centroid":(16, 16), "confidence":.95},
+            {"track_id":"goal", "semantic_role":"objective", "centroid":(112, 16), "confidence":.95}])
+    model.last_grid = {"width":5, "height":3, "cell_size_px":32,
+        "occupancy":{(1, 0):"obstacle", (1, 1):"obstacle", (1, 2):"obstacle"},
+        "resource_costs":{}, "resource_use":{}, "traversable_cells":[(0, 0)],
+        "geometry_confidence":.8}
+
+    suggestion = model.navigation_suggestion()
+
+    assert suggestion is not None
+    assert suggestion["target_role"] == "frontier"
+    assert suggestion["path"] == [(0, 0), (0, 1)]
+
+
+def test_frontier_ranking_uses_movement_effectiveness_and_prior_outcomes():
+    from harnesses.cpu.spatial import SpatialWorldModel
+    model = SpatialWorldModel()
+    screen = Image.new("RGB", (128, 96), "black")
+    model.update_frame(screen, observation_id="o1", episode_id="ep", scene_id="s",
+        timestamp_s=1.0, entities=[{"track_id":"p", "semantic_role":"player",
+            "centroid":(16, 16), "confidence":.95}])
+    model.last_grid = {"width":4, "height":3, "cell_size_px":32,
+        "occupancy":{}, "resource_costs":{}, "resource_use":{},
+        "traversable_cells":[(0, 0)], "geometry_confidence":.8}
+    model.movement_costs.update({"right":8.0, "down":1.0})
+
+    suggestion = model._frontier_navigation_suggestion(model._latest_snapshot,
+        model._latest_snapshot.entities["p"], model.last_grid)
+
+    assert suggestion is not None
+    assert suggestion["direction"] == "down"
+    model.record_frontier_outcome((0, 1), success=False)
+    model.record_frontier_outcome((1, 0), success=True)
+    reconsidered = model._frontier_navigation_suggestion(model._latest_snapshot,
+        model._latest_snapshot.entities["p"], model.last_grid)
+    assert reconsidered["direction"] == "right"
+
+
 def test_scene_transition_resets_spatial_relationships():
     model = SpatialWorldModel()
     model.update_frame(shifted_scene(0), observation_id="o1", episode_id="e", scene_id="s1",

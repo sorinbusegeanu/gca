@@ -1449,26 +1449,38 @@ class GGAAgentAdapter:
             image_width, image_height = _frame_image(bytes(frame["image_bytes"]))
             width, height = int(info.get("width") or image_width), int(
                 info.get("height") or image_height)
-            from agents.gamescaling import encode_gamescaling_execution_action
-            encoded = encode_gamescaling_execution_action(
+            from agents.gamescaling import encode_gamescaling_execution_windows
+            encoded_windows = encode_gamescaling_execution_windows(
                 [dict(action) for action in actions if isinstance(action, Mapping)],
                 held_state=held, accepted=accepted, continued=continued,
                 viewport=(width, height))
         except (ValueError, TypeError, OSError) as exc:
             self._report_runtime_failure("gamescaling_history_encoding", exc,
                 fallback="retain execution evidence without injecting a fabricated action")
-            encoded = None
+            encoded_windows = []
             encoding_error = {"type": type(exc).__name__, "message": str(exc)[:300]}
         confirmed = accepted or continued or bool(held.get("keys") or held.get("buttons"))
         if not confirmed:
-            encoded = "<|action_start|>0 0 0 ; ; ; ; ; ;<|action_end|>"
-        self._gamescaling_execution_history.append({
-            "observation_index": int(frame["observation_index"]),
-            "image_bytes": bytes(frame["image_bytes"]),
-            "executed_action": encoded,
-            "confirmed": confirmed,
-        })
+            encoded_windows = ["<|action_start|>0 0 0 ; ; ; ; ; ;<|action_end|>"]
+        for encoded in encoded_windows:
+            if encoded is None:
+                encoding_error = encoding_error or {
+                    "type": "UnsupportedInput", "message":
+                    "this execution window contained no GameScaling-representable input"}
+                continue
+            self._gamescaling_execution_history.append({
+                "observation_index": int(frame["observation_index"]),
+                "image_bytes": bytes(frame["image_bytes"]),
+                "executed_action": encoded,
+                "confirmed": confirmed,
+            })
         if encoding_error is not None:
+            if not self._gamescaling_execution_history or self._gamescaling_execution_history[-1].get(
+                    "observation_index") != int(frame["observation_index"]):
+                self._gamescaling_execution_history.append({
+                    "observation_index": int(frame["observation_index"]),
+                    "image_bytes": bytes(frame["image_bytes"]), "executed_action": None,
+                    "confirmed": confirmed})
             self._gamescaling_execution_history[-1]["encoding_error"] = encoding_error
             self._gamescaling_execution_history[-1]["confirmed_execution"] = {
                 "accepted": accepted, "continued": continued,
@@ -1476,7 +1488,7 @@ class GGAAgentAdapter:
                 "held_state": {key: value for key, value in held.items()
                                if key in {"keys", "buttons", "pointer"}},
             }
-        self._gamescaling_execution_history[:] = self._gamescaling_execution_history[-8:]
+        self._gamescaling_execution_history[:] = self._gamescaling_execution_history[-64:]
 
     def _retain_gamescaling_history_frame(self, observation: Any,
                                           observation_index: int) -> None:
