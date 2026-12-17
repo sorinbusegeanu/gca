@@ -445,7 +445,7 @@ for line in sys.stdin:
         width, height = image.size
     backend = codex_app_server.CodexAppServerBackend()
     captured = []
-    backend.debug_writer = SimpleNamespace(submit=lambda prompt, answer:
+    backend.debug_writer = SimpleNamespace(submit=lambda prompt, answer, **kwargs:
         captured.append((prompt, answer)))
     try:
         backend.start_episode(system_prompt="game instructions")
@@ -576,7 +576,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert observed["backend"] == ("codex_app_server" if expected_model == "gpt-6-luna"
                                     else "gamescaling")
     assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
-    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.2.2")
+    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.3.0")
     assert observed["duration_s"] == expected_duration
     output = capsys.readouterr()
     assert output.out.splitlines()[-1] == "model_response_time_p99=5.000000s"
@@ -633,8 +633,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V1.2.2"
-    assert BENCHMARK_VERSION == "V1.2.2-GCA-Starter"
+    assert VERSION == "V1.3.0"
+    assert BENCHMARK_VERSION == "V1.3.0-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
     assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
@@ -646,7 +646,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     assert _VERSION_EXECUTION_PROFILES["V1.1.6-GCA-Starter"]["starter_version"] == "V1.1.6"
     assert _VERSION_EXECUTION_PROFILES["V1.2.0-GCA-Starter"]["starter_version"] == "V1.2.0"
     assert _VERSION_EXECUTION_PROFILES["V1.2.1-GCA-Starter"]["starter_version"] == "V1.2.1"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.2.2"
+    assert _VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"]["starter_version"] == "V1.2.2"
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.3.0"
 
 
 def _jpeg() -> bytes:

@@ -318,8 +318,12 @@ class AdaptiveStrategyController:
         self._next_score_at = captured_at + self.SCORE_INTERVAL_S
         self._emit("gcastarter.score_observation", {"state": "started",
             "observation_id": getattr(observation, "observation_id", None)}, captured_at)
-        task = asyncio.create_task(self.score_reader.read(image_bytes, captured_at,
-            getattr(observation, "observation_id", None), getattr(observation, "episode_id", None)))
+        try:
+            score_read = self.score_reader.read(image_bytes, captured_at,
+                getattr(observation, "observation_id", None), getattr(observation, "episode_id", None))
+        except TypeError:
+            score_read = self.score_reader.read(image_bytes, captured_at)
+        task = asyncio.create_task(score_read)
         self._score_tasks[task] = captured_at
         self._score_schedule.append(captured_at)
 

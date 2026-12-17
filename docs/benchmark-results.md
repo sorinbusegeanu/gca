@@ -14,6 +14,10 @@ archived under the run's `abti/` directory with a plain stdout transcript.
 `V1.2.2-GCA-Starter` adds `--duration SECONDS`, applied separately to each game
 (default 300). Starter artifacts are written under matching
 `data/experiments/GCA-Starter/Vx.y[.z]/` paths.
+`V1.3.0-GCA-Starter` extends opt-in `--debug` with asynchronous correlated
+screenshots, inference and score-extraction evidence, post-run execution/evaluator
+events, and the separate `python -m tools.gcastarter_analysis` offline analyzer.
+Its gameplay score remains unvalidated until a standard benchmark is run.
 Historical global-version rows remain unchanged.
 
 V10.3.1 is the current registered global profile after candidate-identity and

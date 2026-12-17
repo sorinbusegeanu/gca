@@ -456,7 +456,16 @@ class GcaStarterPolicy:
         return {**dict(self.client.last_trace or {}), **self._last_trace}
 
     async def activate(self, context) -> None:
-        self._invalidate_episode_requests()
+        pending = self._invalidate_episode_requests()
+        if pending is not None:
+            await asyncio.gather(pending, return_exceptions=True)
+        if getattr(self, "adaptive_strategy", None) is not None:
+            close_adaptive = getattr(self.adaptive_strategy, "close", None)
+            if close_adaptive is not None:
+                await close_adaptive()
+        if getattr(self, "debug_dump_writer", None) is not None:
+            self.debug_dump_writer.close()
+            self.debug_dump_writer = None
         if getattr(self, "adaptive_strategy", None) is not None:
             self.adaptive_strategy.reset(0.0)
         self.reasoning_memory.clear()
@@ -466,8 +475,6 @@ class GcaStarterPolicy:
         self._context = context
         if getattr(self, "debug_dump_enabled", False):
             from agents._gcastarter.debug_dump import AsyncDebugDumpWriter
-            if self.debug_dump_writer is not None:
-                self.debug_dump_writer.close()
             root = Path(os.environ.get("GCA_GGA_TRACE_ROOT", "."))
             run_id = os.environ.get("GCA_GGA_RUN_ID", "episode")
             game = getattr(context, "game", None)
@@ -491,27 +498,34 @@ class GcaStarterPolicy:
         self._adaptive_pending_action = None
 
     async def finish_episode(self) -> None:
-        self._invalidate_episode_requests()
+        pending = self._invalidate_episode_requests()
+        if pending is not None:
+            await asyncio.gather(pending, return_exceptions=True)
         self._proposal = None
         if getattr(self, "adaptive_strategy", None) is not None:
-            await self.adaptive_strategy.close()
+            close_adaptive = getattr(self.adaptive_strategy, "close", None)
+            if close_adaptive is not None:
+                await close_adaptive()
+        if getattr(self, "debug_dump_writer", None) is not None:
+            writer, self.debug_dump_writer = self.debug_dump_writer, None
+            writer.close()
+            self.client.debug_writer = None
+            if getattr(self, "adaptive_strategy", None) is not None:
+                self.adaptive_strategy.score_reader.debug_writer = None
+            if self.backend == "codex_app_server":
+                self.client.backend.debug_writer = None
 
-    def _invalidate_episode_requests(self) -> None:
+    def _invalidate_episode_requests(self) -> asyncio.Task | None:
         self._request_generation += 1
         self.client.invalidate_pending()
         task, self._task = self._task, None
         if task is not None and not task.done():
             task.cancel()
+        return task
 
     async def close(self) -> None:
-        if self._task and not self._task.done():
-            self._task.cancel()
-        if getattr(self, "adaptive_strategy", None) is not None:
-            await self.adaptive_strategy.close()
+        await self.finish_episode()
         await self.client.close()
-        if self.debug_dump_writer is not None:
-            self.debug_dump_writer.close()
-            self.debug_dump_writer = None
 
     def _ground_model_action(self, action: Mapping[str, Any]) -> bool:
         if getattr(self, "backend", "gamescaling") == "codex_app_server":
@@ -591,8 +605,9 @@ class GcaStarterPolicy:
         return await self._decide_standard(observation)
 
     async def _decide_standard(self, observation):
-        if self.debug_dump_writer is not None:
-            self.debug_dump_writer.capture_observation(observation)
+        debug_writer = getattr(self, "debug_dump_writer", None)
+        if debug_writer is not None:
+            debug_writer.capture_observation(observation)
         info = dict(observation.public_info or {})
         self._viewport = (int(info.get("width", 1280)), int(info.get("height", 720)))
         image = observation.image_bytes
@@ -642,8 +657,8 @@ class GcaStarterPolicy:
         action_id = self._debug_selected_action(observation, chosen, source,
             "fresh_model_proposal" if source in {"gamescaling", "codex_app_server"}
             else "notebook_cpu_explorer")
-        if self.debug_dump_writer is not None:
-            self.debug_dump_writer.submit_event("action.arbitration", {
+        if debug_writer is not None:
+            debug_writer.submit_event("action.arbitration", {
                 "selected_source": source, "selected_action_id": action_id,
                 "selected_action": chosen, "cpu_proposal": cpu_action,
                 "model_rejection_reason": model_rejection,
@@ -656,7 +671,7 @@ class GcaStarterPolicy:
                 provider_metadata={"gcastarter_debug_action_id": action_id} if action_id else {}))
 
     def _debug_selected_action(self, observation, action, source: str, reason: str) -> str | None:
-        writer = self.debug_dump_writer
+        writer = getattr(self, "debug_dump_writer", None)
         if writer is None:
             return None
         action_id = __import__("uuid").uuid4().hex if action is not None else None
@@ -692,8 +707,9 @@ class GcaStarterPolicy:
 
     async def _decide_adaptive(self, observation):
         controller = self.adaptive_strategy
-        if self.debug_dump_writer is not None:
-            self.debug_dump_writer.capture_observation(observation)
+        debug_writer = getattr(self, "debug_dump_writer", None)
+        if debug_writer is not None:
+            debug_writer.capture_observation(observation)
         info = dict(observation.public_info or {})
         self._viewport = (int(info.get("width", 1280)), int(info.get("height", 720)))
         image = observation.image_bytes
@@ -758,8 +774,8 @@ class GcaStarterPolicy:
                 correlations={"observation_id": observation.observation_id}, critical=False)
         action_id = self._debug_selected_action(observation, chosen, source,
             f"agent57:{strategy}")
-        if self.debug_dump_writer is not None:
-            self.debug_dump_writer.submit_event("action.arbitration", {
+        if debug_writer is not None:
+            debug_writer.submit_event("action.arbitration", {
                 "strategy": strategy, "selected_source": source,
                 "selected_action_id": action_id, "selected_action": chosen,
                 "cpu_proposal": cpu_action,

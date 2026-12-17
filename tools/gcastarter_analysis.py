@@ -138,21 +138,27 @@ def analyze_events(events: Iterable[Mapping[str, Any]], root: Path) -> dict[str,
             quality = "failed" if request and response else "empty"
         elif status in {"completed_empty", "empty"} or payload.get("proposal_empty") is True:
             quality = "empty"
-        elif parsed is False or payload.get("validation") is False or payload.get("proposal_valid") is False:
+        elif (parsed is False or payload.get("validation") is False or
+              payload.get("proposal_valid") is False or any(
+                  _payload(event).get("model_rejection_reason") in
+                  {"input_validation_failed", "multiple_actions"} for event in related_arbitrations)):
             quality = "invalid"
         else:
             quality = "valid"
         arb = related_arbitrations
         execution = [event for event in events if event.get("event_type") in
             {"action.execution", "action.execution_feedback"} and
-            str(_ids(event).get("request_id") or _payload(event).get("request_id") or "") == request_id]
-        proposal_executed = any(_payload(row).get("state") in {"completed", "completed_empty"}
-            and _payload(row).get("selected_execution_mode") in {"vlm", "gamescaling", "codex_app_server"}
-            for row in execution) or any(_payload(row).get("selected") is True and
+            (_ids(event).get("pre_action_observation_id") or
+             _payload(event).get("pre_action_observation_id") or
+             _payload(event).get("observation_id")) == obs_id and
+            _payload(event).get("controller_id") in {"gamescaling", "codex_app_server"} and
+            _payload(event).get("state") == "completed"]
+        proposal_selected = any(_payload(row).get("selected") is True and
                 _payload(row).get("candidate_source") in {"gamescaling", "codex_app_server"}
                 for row in arb)
         response_rows.append({"request_id": request_id, "observation_id": obs_id,
-            "quality": quality, "proposal_executed": proposal_executed,
+            "quality": quality, "proposal_selected": proposal_selected,
+            "proposal_executed": bool(execution),
             "prompt_ref": _payload(request).get("prompt_ref") if request else None,
             "response_ref": answer_ref,
             "screenshot_refs": _payload(request).get("screenshot_refs", []) if request else []})
@@ -216,9 +222,17 @@ def analyze_events(events: Iterable[Mapping[str, Any]], root: Path) -> dict[str,
                     _payload(action).get("pre_action_observation_id") or
                     _payload(action).get("observation_id")), {}).get("strategy") == strategy)})
 
+    screenshot_compared = [row for row in score_rows if row["screenshot_text_match"] is not None]
+    evaluator_compared = [row["evaluator_absolute_error"] for row in score_rows
+                          if row["evaluator_absolute_error"] is not None]
     return {"score_extraction_quality": {"readings": score_rows,
-            "comparable_to_screenshot_ocr": sum(row["screenshot_text_match"] is not None for row in score_rows),
-            "comparable_to_evaluator": sum(row["evaluator_absolute_error"] is not None for row in score_rows)},
+            "comparable_to_screenshot_ocr": len(screenshot_compared),
+            "screenshot_text_match_rate": (sum(row["screenshot_text_match"] is True
+                for row in screenshot_compared) / len(screenshot_compared)
+                if screenshot_compared else None),
+            "comparable_to_evaluator": len(evaluator_compared),
+            "evaluator_mean_absolute_error": (sum(evaluator_compared) / len(evaluator_compared)
+                if evaluator_compared else None)},
         "vlm_response_quality": {"responses": response_rows,
             "counts": {key: sum(row["quality"] == key for row in response_rows)
                        for key in ("valid", "invalid", "empty", "stale", "failed")}},
@@ -243,7 +257,9 @@ def _render(report: Mapping[str, Any]) -> str:
         "## Score extraction quality", "",
         f"Readings: {len(report['score_extraction_quality']['readings'])}; "
         f"screenshot OCR comparisons: {report['score_extraction_quality']['comparable_to_screenshot_ocr']}; "
-        f"evaluator comparisons: {report['score_extraction_quality']['comparable_to_evaluator']}.", "",
+        f"screenshot text match rate: {report['score_extraction_quality']['screenshot_text_match_rate']}; "
+        f"evaluator comparisons: {report['score_extraction_quality']['comparable_to_evaluator']}; "
+        f"evaluator MAE: {report['score_extraction_quality']['evaluator_mean_absolute_error']}.", "",
         "## VLM response quality", "",
         "Counts: " + ", ".join(f"{key}={value}" for key, value in
             report["vlm_response_quality"]["counts"].items()), "",

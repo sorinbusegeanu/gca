@@ -339,7 +339,7 @@ def test_gamescaling_client_sends_vllm_contract_and_translates_reply():
     trace = Trace()
     client.trace_writer = trace
     captured = []
-    client.debug_writer = SimpleNamespace(submit=lambda prompt, answer:
+    client.debug_writer = SimpleNamespace(submit=lambda prompt, answer, **kwargs:
         captured.append((prompt, answer)))
     client.system_prompt = "native GameScaling prompt"
     observation = SimpleNamespace(image_bytes=buffer.getvalue(), public_info={

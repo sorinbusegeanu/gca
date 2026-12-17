@@ -45,9 +45,11 @@ class AsyncDebugDumpWriter:
         with self._lock:
             if self._closed:
                 return
-            self._sequence += 1
+            self._sequence += 2
+            request_sequence, response_sequence = self._sequence - 1, self._sequence
             self._dump_sequence += 1
-            self._queue.put_nowait(("inference", self._dump_sequence, prompt, answer,
+            self._queue.put_nowait(("inference", self._dump_sequence, request_sequence,
+                                    response_sequence, prompt, answer,
                                     dict(metadata or {})))
 
     def submit_event(self, event_type: str, payload: Mapping[str, Any], *,
@@ -133,7 +135,8 @@ class AsyncDebugDumpWriter:
                         target.parent.mkdir(parents=True, exist_ok=True)
                         target.write_bytes(raw)
                 screenshot_refs.append(rel)
-                return {"type": "image_ref", "asset": rel, "sha256": digest}
+                return {"type": "image_ref", "observation_id": observation_id,
+                        "asset": rel, "sha256": digest}
         return value
 
     def _write_event(self, event: dict[str, Any]) -> None:
@@ -150,14 +153,17 @@ class AsyncDebugDumpWriter:
                 self._screenshot_by_observation[str(observation_id)] = str(event["screenshot_ref"])
                 index = event.get("payload", {}).get("observation_index")
                 if isinstance(index, int):
-                    self._screenshot_by_index[(str(event.get("episode_id")), index)] = str(event["screenshot_ref"])
+                    episode_id = str(event.get("episode_id"))
+                    self._screenshot_by_index[(episode_id, index)] = str(event["screenshot_ref"])
+                    self._screenshot_by_observation[f"{episode_id}:{index}"] = str(event["screenshot_ref"])
         path = self.directory / "events.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(event, ensure_ascii=False, separators=(",", ":"),
                                    default=str) + "\n")
 
-    def _write_inference(self, sequence: int, prompt: Any, answer: Any,
+    def _write_inference(self, dump_sequence: int, request_sequence: int,
+                         response_sequence: int, prompt: Any, answer: Any,
                          metadata: dict[str, Any]) -> None:
         refs: list[str] = []
         observation_ids = list(metadata.get("screenshot_observation_ids") or ())
@@ -166,8 +172,8 @@ class AsyncDebugDumpWriter:
         image_index = [0]
         prompt = self._normalize_images(prompt, refs, observation_ids, image_index)
         answer = self._normalize_images(answer, refs, observation_ids, image_index)
-        prompt_path = f"prompt_{sequence:06d}.json"
-        answer_path = None if answer is None else f"answer_{sequence:06d}.json"
+        prompt_path = f"prompt_{dump_sequence:06d}.json"
+        answer_path = None if answer is None else f"answer_{dump_sequence:06d}.json"
         self._write_json(self.directory / prompt_path, prompt)
         if answer_path:
             self._write_json(self.directory / answer_path, answer)
@@ -181,14 +187,14 @@ class AsyncDebugDumpWriter:
             "error": metadata.get("error")}
         ids = {key: metadata.get(key) for key in
                ("episode_id", "observation_id", "request_id", "action_id")}
-        self._write_event({"schema_version": 1, "sequence": sequence * 2 - 1,
+        self._write_event({"schema_version": 1, "sequence": request_sequence,
             "event_id": uuid.uuid4().hex, "event_type": "vlm.request",
             "episode_id": str(ids["episode_id"] or self.episode_id),
             "elapsed_s": metadata.get("elapsed_s"), "timestamp_monotonic":
                 common["request_started_monotonic"], **{k: v for k, v in ids.items() if v},
             "payload": common})
         if answer is not None or common["status"]:
-            self._write_event({"schema_version": 1, "sequence": sequence * 2,
+            self._write_event({"schema_version": 1, "sequence": response_sequence,
                 "event_id": uuid.uuid4().hex, "event_type": "vlm.response",
                 "episode_id": str(ids["episode_id"] or self.episode_id),
                 "elapsed_s": metadata.get("response_elapsed_s", metadata.get("elapsed_s")),
@@ -204,8 +210,9 @@ class AsyncDebugDumpWriter:
                 if item[0] == "event":
                     self._write_event(item[1])
                 else:
-                    _, sequence, prompt, answer, metadata = item
-                    self._write_inference(sequence, prompt, answer, metadata)
+                    _, dump_sequence, request_sequence, response_sequence, prompt, answer, metadata = item
+                    self._write_inference(dump_sequence, request_sequence, response_sequence,
+                                          prompt, answer, metadata)
             except BaseException as exc:
                 self._errors.append(exc)
             finally:

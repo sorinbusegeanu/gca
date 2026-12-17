@@ -101,6 +101,9 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
     """Copy authoritative post-run execution and evaluator events into each debug episode."""
     wanted = {"action.execution", "action.execution_feedback", "evaluator.score",
         "gamescaling.arbitration", "gcastarter.adaptive_strategy", "agent.decision"}
+    episode_dirs: dict[str, Path] = {}
+    known_ids: dict[Path, set[str]] = {}
+    proposal_ids: dict[Path, dict[str, str]] = {}
     for trace_path in sorted((output / "episodes").rglob("trace.jsonl")):
         for line in trace_path.read_text(encoding="utf-8").splitlines():
             try:
@@ -111,9 +114,12 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
             if event_type not in wanted:
                 continue
             game_id = str(source.get("game_id") or "game")
-            episode_dir = next(iter(sorted(dump_root.glob(f"*_{game_id}"))), None)
+            episode_dir = episode_dirs.get(game_id)
+            if episode_dir is None:
+                episode_dir = next(iter(sorted(dump_root.glob(f"*_{game_id}"))), None)
             if episode_dir is None:
                 continue
+            episode_dirs[game_id] = episode_dir
             episode_dir.mkdir(parents=True, exist_ok=True)
             payload = source.get("payload") if isinstance(source.get("payload"), dict) else {}
             correlations = source.get("correlations") if isinstance(source.get("correlations"), dict) else {}
@@ -126,6 +132,24 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
                 payload.setdefault("action_id", action_id)
             if observation_id:
                 payload.setdefault("observation_id", observation_id)
+            if event_type in {"action.execution", "action.execution_feedback"} and observation_id:
+                if episode_dir not in proposal_ids:
+                    correlated: dict[str, str] = {}
+                    proposal_path = episode_dir / "events.jsonl"
+                    if proposal_path.exists():
+                        for previous_line in proposal_path.read_text(encoding="utf-8").splitlines():
+                            try:
+                                previous = json.loads(previous_line)
+                            except json.JSONDecodeError:
+                                continue
+                            if previous.get("event_type") == "action.proposed":
+                                obs = previous.get("observation_id")
+                                aid = previous.get("action_id")
+                                if obs and aid:
+                                    correlated[str(obs)] = str(aid)
+                    proposal_ids[episode_dir] = correlated
+                if observation_id in proposal_ids[episode_dir]:
+                    payload["proposed_action_id"] = proposal_ids[episode_dir][str(observation_id)]
             payload["source_trace_event_id"] = source.get("event_id")
             event = {"schema_version": 1, "event_id": source.get("event_id") or
                 __import__("uuid").uuid4().hex, "event_type": event_type,
@@ -135,16 +159,21 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
                 "observation_id": observation_id, "action_id": action_id,
                 "request_id": correlations.get("request_id"), "payload": payload}
             events_path = episode_dir / "events.jsonl"
-            try:
-                existing_ids = {json.loads(item).get("event_id") for item in
-                    events_path.read_text(encoding="utf-8").splitlines()} if events_path.exists() else set()
-            except (json.JSONDecodeError, OSError):
+            if events_path not in known_ids:
                 existing_ids = set()
-            if event["event_id"] in existing_ids:
+                if events_path.exists():
+                    for item in events_path.read_text(encoding="utf-8").splitlines():
+                        try:
+                            existing_ids.add(json.loads(item).get("event_id"))
+                        except json.JSONDecodeError:
+                            continue
+                known_ids[events_path] = existing_ids
+            if event["event_id"] in known_ids[events_path]:
                 continue
             with events_path.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(event, ensure_ascii=False, separators=(",", ":"),
                                         default=str) + "\n")
+            known_ids[events_path].add(event["event_id"])
 
 
 def main(argv: list[str] | None = None) -> int:

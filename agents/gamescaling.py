@@ -439,10 +439,10 @@ class GameScalingProposalClient:
                 "response_elapsed_s": float(getattr(observation, "t", 0.0)) + elapsed,
                 "request_type": "gameplay", "model": self.model,
                 "screenshot_observation_ids": screenshot_observation_ids,
-                "status": "valid" if parsed.parsed and native is not None else
-                    "empty" if parsed.parsed else "invalid",
+                "status": "valid" if native is not None else
+                    "empty" if parsed.parsed and parsed.is_noop else "invalid",
                 "raw_text": text, "parsed": parsed.parsed,
-                "validation": bool(parsed.parsed and (native is not None or parsed.is_noop)),
+                "validation": bool(native is not None or (parsed.parsed and parsed.is_noop)),
                 "action_id": request_id})
         self.metrics["inference_calls"] = int(self.metrics.get("inference_calls", 0)) + 1
         response_state = "completed" if native else "completed_empty"
