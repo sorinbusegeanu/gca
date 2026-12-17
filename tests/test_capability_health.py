@@ -34,6 +34,7 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
         "gamescaling_async_proposals",
         "gamescaling_execution_history",
         "gcastarter_codex_inference", "gcastarter_codex_arbitration",
+        "gcastarter_debug_evidence",
     } <= ids
     assert "generated_controller_replay_validation" not in ids
     assert "controller_effectiveness_monitoring" not in ids
@@ -719,6 +720,21 @@ def test_gcastarter_agent57_health_requires_selected_strategy_trace_evidence():
     disabled = {row["capability_id"]: row for row in build_capability_health(
         {"episode": events}, {**config, "use_agent57": False})["aggregate"]}
     assert disabled["gcastarter_agent57_strategy_selection"]["status"] == "DISABLED"
+
+
+def test_gcastarter_debug_health_requires_flushed_screenshot_evidence():
+    config = {"agent": "gcastarter", "gcastarter_debug": True, "games": ["blarglike"]}
+    trace = {"episode": [
+        _event("gcastarter.debug_evidence", "blarglike", {"state": "started"}, 1),
+        _event("gcastarter.debug_evidence", "blarglike", {"state": "completed",
+            "event_count": 20, "inference_calls": 2, "screenshot_count": 4}, 2),
+    ]}
+    rows = {row["capability_id"]: row for row in
+        build_capability_health(trace, config)["aggregate"]}
+    assert rows["gcastarter_debug_evidence"]["enabled"] is True
+    assert rows["gcastarter_debug_evidence"]["activation_opportunities"] == 1
+    assert rows["gcastarter_debug_evidence"]["successful_outputs"] == 1
+    assert rows["gcastarter_debug_evidence"]["status"] == "PASS"
 
 
 def test_retained_gcastarter_gamescaling_trace_does_not_claim_codex_capabilities():

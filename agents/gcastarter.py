@@ -483,6 +483,10 @@ class GcaStarterPolicy:
             episode_id = str(getattr(context, "episode_id", None) or f"{run_id}:{game_id}")
             self.debug_dump_writer = AsyncDebugDumpWriter(
                 root / "gcastarter_debug" / f"{run_id}_{game_id}", episode_id=episode_id)
+            trace_writer = getattr(self, "_trace_writer", None)
+            if trace_writer is not None:
+                trace_writer.emit("gcastarter.debug_evidence", {"state": "started",
+                    "episode_id": episode_id}, critical=False)
             self.client.debug_writer = self.debug_dump_writer
             if getattr(self, "adaptive_strategy", None) is not None:
                 self.adaptive_strategy.score_reader.debug_writer = self.debug_dump_writer
@@ -508,7 +512,18 @@ class GcaStarterPolicy:
                 await close_adaptive()
         if getattr(self, "debug_dump_writer", None) is not None:
             writer, self.debug_dump_writer = self.debug_dump_writer, None
-            writer.close()
+            trace_writer = getattr(self, "_trace_writer", None)
+            try:
+                writer.close()
+            except Exception as exc:
+                if trace_writer is not None:
+                    trace_writer.emit("gcastarter.debug_evidence", {
+                        "state": "failed", "error": f"{type(exc).__name__}: {exc}"[:240]},
+                        critical=True)
+                raise
+            if trace_writer is not None:
+                trace_writer.emit("gcastarter.debug_evidence", {
+                    "state": "completed", **writer.summary}, critical=False)
             self.client.debug_writer = None
             if getattr(self, "adaptive_strategy", None) is not None:
                 self.adaptive_strategy.score_reader.debug_writer = None

@@ -31,6 +31,9 @@ class AsyncDebugDumpWriter:
         self._closed = False
         self._sequence = 0
         self._dump_sequence = 0
+        self._submitted_events = 0
+        self._inference_calls = 0
+        self._screenshot_count = 0
         self._lock = threading.Lock()
         self._seen_observations: set[str] = set()
         self._screenshot_by_hash: dict[str, str] = {}
@@ -46,6 +49,8 @@ class AsyncDebugDumpWriter:
             if self._closed:
                 return
             self._sequence += 2
+            self._submitted_events += 2
+            self._inference_calls += 1
             request_sequence, response_sequence = self._sequence - 1, self._sequence
             self._dump_sequence += 1
             self._queue.put_nowait(("inference", self._dump_sequence, request_sequence,
@@ -61,6 +66,7 @@ class AsyncDebugDumpWriter:
             if self._closed:
                 return
             self._sequence += 1
+            self._submitted_events += 1
             envelope = {"schema_version": 1, "sequence": self._sequence,
                 "event_id": uuid.uuid4().hex, "event_type": str(event_type),
                 "episode_id": str(episode_id or self.episode_id),
@@ -73,6 +79,7 @@ class AsyncDebugDumpWriter:
                 safe_observation_id = re.sub(r"[^A-Za-z0-9_.-]", "_", observation_id)
                 if observation_id not in self._seen_observations:
                     self._seen_observations.add(observation_id)
+                    self._screenshot_count += 1
                     envelope["_screenshot"] = (bytes(screenshot_bytes),
                                                 str(screenshot_extension or "jpg"))
                 envelope["screenshot_ref"] = f"screenshots/{safe_observation_id}.{screenshot_extension}"
@@ -235,3 +242,9 @@ class AsyncDebugDumpWriter:
         self._thread.join()
         if self._errors:
             raise RuntimeError(f"GCA Starter debug dump failed: {self._errors[0]}") from self._errors[0]
+
+    @property
+    def summary(self) -> dict[str, int]:
+        return {"event_count": self._submitted_events,
+            "inference_calls": self._inference_calls,
+            "screenshot_count": self._screenshot_count}

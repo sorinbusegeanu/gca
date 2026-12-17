@@ -170,6 +170,15 @@ def analyze_events(events: Iterable[Mapping[str, Any]], root: Path) -> dict[str,
     arbitration_by_observation = {str(_payload(event).get("observation_id") or
         event.get("observation_id")): _payload(event) for event in events
         if event.get("event_type") == "action.arbitration"}
+    confirmed_execution_observations = {str(_payload(event).get("pre_action_observation_id") or
+        _payload(event).get("observation_id") or _ids(event).get("observation_id"))
+        for event in action_rows}
+    executed_request_ids = {str(arbitration.get("model_request_id"))
+        for observation_id, arbitration in arbitration_by_observation.items()
+        if observation_id in confirmed_execution_observations and arbitration.get("model_request_id")
+        and arbitration.get("selected_source") in {"gamescaling", "codex_app_server"}}
+    for response in response_rows:
+        response["proposal_executed"] = response["request_id"] in executed_request_ids
     score_curve = []
     for event in evaluator:
         payload = _payload(event)
