@@ -12,7 +12,6 @@ import math
 from pathlib import Path
 import sys
 import shutil
-import zipfile
 
 from gca.benchmark import parser as benchmark_parser
 from gca.gga import OFFICIAL_GAME_ORDER, aggregate_gga_scores
@@ -68,7 +67,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--use-agent57", action="store_true",
         help="enable the optional score-driven adaptive strategy controller")
     parser.add_argument("--debug", action="store_true",
-        help="asynchronously collect correlated gameplay evidence and archive it after the run")
+        help="asynchronously collect correlated gameplay evidence and copy it to abti after the run")
     parser.add_argument("--duration", type=_positive_seconds, default=300.0, metavar="SECONDS",
         help="gameplay duration for each game, in seconds (default: 300)")
     return parser
@@ -76,12 +75,7 @@ def _argument_parser() -> argparse.ArgumentParser:
 
 def _publish_debug_artifacts(output: Path, run_id: str, stdout_lines: list[str]) -> None:
     dump_root = output / "gcastarter_debug"
-    archive = output / "gcastarter_debug.zip"
     _import_debug_trace_events(output, dump_root)
-    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zipped:
-        for path in sorted(dump_root.rglob("*")) if dump_root.is_dir() else ():
-            if path.is_file():
-                zipped.write(path, path.relative_to(dump_root))
     sysout = "\n".join(stdout_lines) + ("\n" if stdout_lines else "")
     sysout_path = output / "sysout.md"
     sysout_path.write_text(sysout, encoding="utf-8")
@@ -93,7 +87,11 @@ def _publish_debug_artifacts(output: Path, run_id: str, stdout_lines: list[str])
         target = abti_root / f"{run_id}--{BENCHMARK_VERSION}-{suffix}"
         suffix += 1
     target.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(archive, target / archive.name)
+    target_debug = target / "gcastarter_debug"
+    if dump_root.is_dir():
+        shutil.copytree(dump_root, target_debug, dirs_exist_ok=True)
+    else:
+        target_debug.mkdir(parents=True, exist_ok=True)
     shutil.copy2(sysout_path, target / sysout_path.name)
 
 
@@ -189,7 +187,7 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     cli = _argument_parser().parse_args(argv)
-    run_id = datetime.now(timezone.utc).strftime("gcastarter-%Y%m%dT%H%M%SZ")
+    run_id = datetime.now(timezone.utc).strftime("gcastarter-%Y%m%d_%H%M%S")
     output = ROOT / "data" / "experiments" / "GCA-Starter" / VERSION / run_id
     args = benchmark_parser().parse_args([
         "--suite", "gga-practice", "--runtime", "official", "--agent", "gcastarter",

@@ -456,10 +456,11 @@ class GcaStarterPolicy:
         return {**dict(self.client.last_trace or {}), **self._last_trace}
 
     async def activate(self, context) -> None:
+        debugging = getattr(self, "debug_dump_writer", None) is not None
         pending = self._invalidate_episode_requests()
-        if pending is not None:
+        if pending is not None and debugging:
             await asyncio.gather(pending, return_exceptions=True)
-        if getattr(self, "adaptive_strategy", None) is not None:
+        if debugging and getattr(self, "adaptive_strategy", None) is not None:
             close_adaptive = getattr(self.adaptive_strategy, "close", None)
             if close_adaptive is not None:
                 await close_adaptive()
@@ -502,8 +503,9 @@ class GcaStarterPolicy:
         self._adaptive_pending_action = None
 
     async def finish_episode(self) -> None:
+        debugging = getattr(self, "debug_dump_writer", None) is not None
         pending = self._invalidate_episode_requests()
-        if pending is not None:
+        if pending is not None and debugging:
             await asyncio.gather(pending, return_exceptions=True)
         self._proposal = None
         if getattr(self, "adaptive_strategy", None) is not None:
@@ -686,7 +688,7 @@ class GcaStarterPolicy:
                 observation_id=observation.observation_id, action_id=action_id)
         return SimpleNamespace(controller_id=source,
             decision=Decision(plan=ActionPlan(actions=[chosen] if chosen is not None else []), note=source,
-                provider_metadata={"gcastarter_debug_action_id": action_id} if action_id else {}))
+                provider_metadata={"gcastarter_debug_action_id": action_id} if action_id else None))
 
     def _debug_selected_action(self, observation, action, source: str, reason: str) -> str | None:
         writer = getattr(self, "debug_dump_writer", None)
@@ -817,7 +819,7 @@ class GcaStarterPolicy:
                 observation_id=observation.observation_id, action_id=action_id)
         return SimpleNamespace(controller_id=source,
             decision=Decision(plan=ActionPlan(actions=[chosen] if chosen is not None else []), note=source,
-                provider_metadata={"gcastarter_debug_action_id": action_id} if action_id else {}))
+                provider_metadata={"gcastarter_debug_action_id": action_id} if action_id else None))
 
 
 def make_gcastarter_policy(config: dict[str, Any]):
