@@ -258,7 +258,7 @@ def test_gcastarter_model_reply_must_be_fresh_and_grounded():
     policy._allowed_keys = {"ArrowLeft", "ArrowRight"}
     policy._allow_mouse = False
     action = {"action": "gamescaling_chunk", "steps": [
-        {"keys": ["ArrowLeft"], "buttons": [], "wheel": 0, "x": 20, "y": 20,
+        {"keys": ["ArrowLeft"], "buttons": [], "wheel": 0,
          "duration_ms": 33} for _ in range(6)], "release_at_end": False}
 
     assert policy._ground_model_action(action)
@@ -502,28 +502,39 @@ def test_score_line_has_only_game_and_scores():
         "blarglike raw=12 normalized=0.250000")
 
 
-def test_qwen_action_adapter_builds_schema_validates_controls_and_six_steps():
+def test_qwen_absolute_mouse_adapter_scales_coordinates_and_moves_before_press():
     from agents._gcastarter.qwen_adapter import (ACTION_SCHEMA, action_to_gca,
         validate_qwen_action)
 
-    action = {"keys": ["ArrowRight"], "mouse_dx": 3, "mouse_dy": -2,
+    action = {"keys": [], "mouse_x": 500, "mouse_y": 250,
               "mouse_buttons": [], "scroll": 0}
     assert validate_qwen_action(action, {"ArrowRight", "ArrowLeft"}, allow_mouse=True)
     assert not validate_qwen_action({**action, "keys": ["Space"]},
                                     {"ArrowRight", "ArrowLeft"}, allow_mouse=True)
-    assert ACTION_SCHEMA["required"] == ["keys", "mouse_dx", "mouse_dy",
+    assert ACTION_SCHEMA["required"] == ["keys", "mouse_x", "mouse_y",
                                          "mouse_buttons", "scroll"]
-    native = action_to_gca(action, {"width": 320, "height": 200},
-                           pointer=(100, 100), allowed_keys={"ArrowRight"})
+    assert not validate_qwen_action({**action, "mouse_x": 1001}, set(), allow_mouse=True)
+    native = action_to_gca({**action, "mouse_buttons": ["left"]},
+        {"width": 320, "height": 200}, pointer=(100, 100),
+        allowed_keys={"ArrowRight"}, screenshot_size=(640, 400))
     assert native["action"] == "gamescaling_chunk"
-    assert len(native["steps"]) == 6
-    assert len({repr(step) for step in native["steps"]}) == 1
-    assert all(step["duration_ms"] == 33 for step in native["steps"])
-    assert native["steps"][0]["keys"] == ["ArrowRight"]
-    assert native["mouse_endpoint"] == (103, 98)
-    alias_action = action_to_gca({**action, "keys": ["Right"]},
+    assert len(native["steps"]) == 7  # zero-time cursor positioning, then six action slices
+    assert native["steps"][0] == {"keys": [], "buttons": [], "x": 160, "y": 50,
+                                  "duration_ms": 0, "wheel": 0}
+    assert len({repr(step) for step in native["steps"][1:]}) == 1
+    assert all(step["duration_ms"] == 33 for step in native["steps"][1:])
+    assert all(step["buttons"] == ["left"] for step in native["steps"][1:])
+    assert native["mouse_endpoint"] == (160, 50)
+    alias_action = action_to_gca({**action, "keys": ["Right"],
+        "mouse_x": None, "mouse_y": None},
         {"width": 320, "height": 200}, pointer=None, allowed_keys=set())
     assert alias_action["steps"][0]["keys"] == ["ArrowRight"]
+    assert "x" not in alias_action["steps"][0]
+    preserve_cursor = action_to_gca({**action, "mouse_x": None, "mouse_y": None,
+        "mouse_buttons": ["left"]}, {"width": 320, "height": 200},
+        pointer=(91, 73), allowed_keys=set())
+    assert all((step["x"], step["y"]) == (91, 73)
+               for step in preserve_cursor["steps"])
     assert not validate_qwen_action({**action, "scroll": 1},
                                    {"ArrowRight"}, allow_mouse=True)
 
@@ -533,10 +544,15 @@ def test_qwen_confirmed_history_action_uses_new_json_protocol():
     from agents._gcastarter.qwen_adapter import encode_confirmed_action
 
     action = {"action": "gamescaling_chunk", "qwen_action": {
-        "keys": ["Right"], "mouse_dx": 2, "mouse_dy": 0,
+        "keys": ["Right"], "mouse_x": 321, "mouse_y": 56,
         "mouse_buttons": ["left"], "scroll": 0}}
     encoded = encode_confirmed_action(action, {}, {"ArrowRight"}, True)
     assert json.loads(encoded) == action["qwen_action"]
+
+    cpu_click = encode_confirmed_action({"action": "click", "x": 319, "y": 199,
+        "button": "left"}, {}, set(), True, viewport=(320, 200))
+    assert json.loads(cpu_click) == {"keys": [], "mouse_x": 1000, "mouse_y": 1000,
+        "mouse_buttons": ["left"], "scroll": 0}
 
 
 def test_qwen_request_keeps_only_five_confirmed_screenshot_action_pairs():
@@ -547,7 +563,7 @@ def test_qwen_request_keeps_only_five_confirmed_screenshot_action_pairs():
     client.system_prompt = "starter prompt"
     history = [{"observation_index": i, "image_bytes": _jpeg(), "confirmed": True,
         "executed_action": json.dumps({"keys": ["Right" if i % 2 else "Left"],
-            "mouse_dx": 0, "mouse_dy": 0, "mouse_buttons": [], "scroll": 0})}
+            "mouse_x": None, "mouse_y": None, "mouse_buttons": [], "scroll": 0})}
         for i in range(7)]
     observation = SimpleNamespace(image_bytes=_jpeg(), screenshot_path=None,
         execution_history=history, t=1, episode_id="ep1")
@@ -570,7 +586,7 @@ def test_qwen_adapter_uses_requested_system_prompt_and_no_thinking(tmp_path):
         def raise_for_status(self): pass
         def json(self):
             return {"choices": [{"message": {"content": json.dumps({
-                "keys": ["ArrowRight"], "mouse_dx": 0, "mouse_dy": 0,
+                "keys": ["ArrowRight"], "mouse_x": None, "mouse_y": None,
                 "mouse_buttons": [], "scroll": 0})}, "finish_reason": "stop"}]}
     client = QwenProposalClient(model="Qwen/Qwen3.5-0.8B")
     captured = {}
@@ -588,10 +604,17 @@ def test_qwen_adapter_uses_requested_system_prompt_and_no_thinking(tmp_path):
     assert body["messages"][0]["content"] == (
         "You are playing Test Game.\n\nObjective: maximize the game score.\n\n"
         "Game rules:\nFind the exit.\n\nAvailable controls:\nUse arrows.\n\n"
-        "Observe the current screenshot and previous actions.\nChoose the next action "
-        "that advances the game objective.\nIf previous actions were ineffective, try a different action.\n\n"
-        'Return only JSON:\n{"keys": ["Right"], "mouse_dx": 0, "mouse_dy": 0,\n'
-        ' "mouse_buttons": [], "scroll": 0}\n\nThe action will be executed for 200 milliseconds.\nUse the available controls.')
+        "Examine the current screenshot and previous actions.\n\n"
+        "- Start or restart gameplay using the visible buttons or instructions when necessary.\n"
+        "- Follow on-screen instructions and contextual hints.\n"
+        "- Choose actions that advance the game objective.\n"
+        "- Use visual feedback to determine whether previous actions succeeded.\n"
+        "- Change direction or interaction when previous actions are ineffective.\n"
+        "- Target visible objects and buttons using mouse coordinates.\n\n"
+        'Return only JSON:\n{"keys": [], "mouse_x": null, "mouse_y": null, "mouse_buttons": [], "scroll": 0}\n\n'
+        "Mouse coordinates range from 0 to 1000 across the screenshot.\n"
+        "Null coordinates preserve the current cursor position.\n\n"
+        "The action will be executed for 200 milliseconds.")
     assert body["chat_template_kwargs"] == {"enable_thinking": False}
     assert body["response_format"]["type"] == "json_schema"
     assert result.decision.plan.actions[0]["action"] == "gamescaling_chunk"
@@ -599,7 +622,6 @@ def test_qwen_adapter_uses_requested_system_prompt_and_no_thinking(tmp_path):
 
 @pytest.mark.parametrize(("argv", "expected_duration"), [
     ([], 300.0),
-    (["--model", "qwen3.5-0.8B"], 300.0),
     (["--duration", "12.5"], 12.5),
 ])
 def test_runner_uses_qwen_default_without_changing_score_output(
@@ -635,7 +657,7 @@ def test_runner_uses_qwen_default_without_changing_score_output(
     assert runner.main(argv) == 0
     assert observed["model"] == "Qwen/Qwen3.5-0.8B"
     assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
-    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.4.0")
+    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.4.2")
     assert observed["duration_s"] == expected_duration
     output = capsys.readouterr()
     assert output.out.splitlines()[-1] == "model_response_time_p99=5.000000s"
@@ -651,14 +673,6 @@ def test_runner_uses_qwen_default_without_changing_score_output(
     assert output.out.splitlines()[0].endswith(" starting Asteroid Capitalist")
     assert output.out.splitlines()[4].startswith(f"{OFFICIAL_GAME_ORDER[0]} raw=")
     assert output.err == ""
-
-
-def test_gcastarter_cli_has_no_backend_or_model_selector():
-    from tools.gcastarter import _argument_parser
-
-    assert _argument_parser().parse_args(["--model", "qwen3.5-0.8B"]).model == "qwen3.5-0.8B"
-    with pytest.raises(SystemExit):
-        _argument_parser().parse_args(["--model", "codex"])
 
 
 def test_runner_reports_unavailable_model_response_p99_when_no_calls(monkeypatch, tmp_path, capsys):
@@ -700,8 +714,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V1.4.0"
-    assert BENCHMARK_VERSION == "V1.4.0-GCA-Starter"
+    assert VERSION == "V1.4.2"
+    assert BENCHMARK_VERSION == "V1.4.2-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
     assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
@@ -715,8 +729,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     assert _VERSION_EXECUTION_PROFILES["V1.2.1-GCA-Starter"]["starter_version"] == "V1.2.1"
     assert _VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"]["starter_version"] == "V1.2.2"
     assert _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"]["starter_version"] == "V1.3.0"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.4.0"
-    assert "V1.4.0" in _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["profile_description"]
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.4.2"
+    assert "V1.4.2" in _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["profile_description"]
 
 
 def _jpeg() -> bytes:

@@ -880,7 +880,7 @@ def test_gcastarter_history_records_confirmed_action_in_qwen_json_format():
 
     stream = io.BytesIO()
     Image.new("RGB", (32, 24), "black").save(stream, format="JPEG")
-    expected = {"keys": ["Right"], "mouse_dx": 3, "mouse_dy": -1,
+    expected = {"keys": ["Right"], "mouse_x": 406, "mouse_y": 1000,
         "mouse_buttons": [], "scroll": 0}
     adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
     adapter.config = {"agent_kind": "gcastarter"}
@@ -900,6 +900,21 @@ def test_gcastarter_history_records_confirmed_action_in_qwen_json_format():
     row = adapter._gamescaling_execution_history[-1]
     assert row["confirmed"] is True
     assert json.loads(row["executed_action"]) == expected
+
+
+def test_qwen_mouse_button_executor_positions_cursor_before_press_slices():
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    action = canonical_actions_to_gga([{"action": "gamescaling_chunk", "steps": [
+        {"keys": [], "buttons": [], "x": 80, "y": 40, "wheel": 0,
+         "duration_ms": 0}, *[
+        {"keys": [], "buttons": ["left"], "x": 80, "y": 40, "wheel": 0,
+         "duration_ms": 33} for _ in range(6)]]}],
+        runtime=runtime, width=320, height=160)
+    assert action.tool == "sequence"
+    assert action.params["steps"][0] == {
+        "keys": [], "buttons": [], "duration_ms": 0, "x": 80, "y": 40}
+    assert all(step["buttons"] == ["left"] and step["duration_ms"] == 33
+               for step in action.params["steps"][1:])
 
 
 def test_simultaneous_behavior_keys_use_official_sequence_tool():

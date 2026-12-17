@@ -79,7 +79,53 @@ def test_agent57_visible_score_reader_parses_only_confident_numeric_json(monkeyp
     assert reader._parse_response('{"score": 42, "confidence": 0.99, '
         '"visible_text":"Score: 24"}') is None
     assert reader._parse_response('{"score": null, "confidence": 0.99, '
-        '"visible_text":""}') is None
+        '"visible_text":""}') == (None, 0.99, "")
+
+
+def test_visible_score_reader_uses_game_context_and_structured_json(monkeypatch):
+    import io
+    import json
+    from PIL import Image
+    from types import SimpleNamespace
+    import agents._gcastarter.adaptive_strategy as adaptive
+
+    stream = io.BytesIO()
+    Image.new("RGB", (20, 12), "black").save(stream, format="JPEG")
+    reader = adaptive.VisibleScoreReader(endpoint="http://localhost:8000/v1",
+        model="Qwen/Qwen3.5-0.8B")
+    reader.set_game_context(SimpleNamespace(game=SimpleNamespace(game_name="Asteroids",
+        description="Score points by destroying asteroids.")))
+    captured = {}
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"choices": [{"message": {"content": json.dumps({
+                "score": None, "confidence": 0.2, "visible_text": ""})}}]}
+
+    monkeypatch.setattr(adaptive.requests, "post", lambda _url, **kwargs:
+        (captured.update(kwargs) or Response()))
+    reading = reader._read(stream.getvalue(), 2.0, "obs-2", "ep-1")
+    body = captured["json"]
+    assert body["model"] == "Qwen/Qwen3.5-0.8B"
+    assert body["temperature"] == 0
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    assert body["response_format"]["type"] == "json_schema"
+    assert body["response_format"]["json_schema"]["schema"] == adaptive.SCORE_SCHEMA
+    assert body["messages"][0]["content"] == adaptive.SCORE_SYSTEM_PROMPT
+    assert body["messages"][1]["content"][0]["text"] == (
+        "Game: Asteroids\n\nGame rules:\nScore points by destroying asteroids.\n\n"
+        "Identify and read the current game score from this screenshot.\n\n"
+        'Return JSON:\n{"score": number|null, "confidence": number, "visible_text": string}')
+    assert reading.score is None
+    assert reading.confidence == 0.2
+    assert reading.visible_text == ""
+    controller = adaptive.AdaptiveStrategyController(score_reader=None)
+    controller.record_score(reading.captured_at, reading.score, reading.confidence)
+    assert controller.previous_score is None
+    assert not any(controller.reward_history.values())
 
 
 def test_agent57_score_reads_are_scheduled_asynchronously_and_processed_by_capture_time():
@@ -230,6 +276,8 @@ def test_gcastarter_episode_activation_resets_agent57_learning():
     class Adaptive:
         def __init__(self):
             self.reset_at = None
+            self.score_reader = SimpleNamespace(set_game_context=lambda context:
+                setattr(self, "received_context", context))
 
         def reset(self, start_t):
             self.reset_at = start_t
@@ -243,12 +291,14 @@ def test_gcastarter_episode_activation_resets_agent57_learning():
     policy._proposal = None
     policy._mute_until = 10.0
     policy.explorer = SimpleNamespace(reset_game=lambda _info: None)
-    context = SimpleNamespace(game=SimpleNamespace(
+    context = SimpleNamespace(game=SimpleNamespace(game_name="Asteroids",
+        description="Destroy asteroids to score.",
         player=SimpleNamespace(controls=SimpleNamespace(allowed_keys=[], allow_clicks=True))))
 
     asyncio.run(policy.activate(context))
 
     assert policy.adaptive_strategy.reset_at == 0.0
+    assert policy.adaptive_strategy.received_context is context
     assert policy._mute_until == -1.0
 
 

@@ -20,8 +20,12 @@ events, and the separate `python -m tools.gcastarter_analysis` offline analyzer.
 `V1.3.1-GCA-Starter` copies those raw debug directories and `sysout.md` directly
 to the ABTI run directory without creating a ZIP. `V1.4.0-GCA-Starter` uses only
 Qwen3.5-0.8B through the OpenAI-compatible endpoint, with structured JSON output,
-disabled thinking, validated controls and confirmed JSON action history. V1.4.0's
-gameplay score remains unvalidated until a standard benchmark is run.
+disabled thinking, validated controls and confirmed JSON action history.
+`V1.4.1-GCA-Starter` improves optional Agent57 score extraction with game-specific
+rules, structured JSON output and valid null-score abstention. `V1.4.2-GCA-Starter`
+uses normalized absolute Qwen mouse coordinates and positions the cursor before
+mouse-button actions. V1.4.2 gameplay score remains unvalidated until a standard
+benchmark is run.
 Historical global-version rows remain unchanged.
 
 V10.3.1 is the current registered global profile after candidate-identity and

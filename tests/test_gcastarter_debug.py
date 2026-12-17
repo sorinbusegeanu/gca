@@ -170,7 +170,7 @@ def test_debug_cli_enables_policy_capture_and_writes_sysout(tmp_path, monkeypatc
     import json
     monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
     assert runner.main(["--debug"]) == 0
-    run_dir = next((tmp_path / "data/experiments/GCA-Starter/V1.4.0").iterdir())
+    run_dir = next((tmp_path / "data/experiments/GCA-Starter/V1.4.2").iterdir())
     sysout = (run_dir / "sysout.md").read_text()
     assert "starting " in sysout
     assert f"overall normalized score=0.000000" in sysout

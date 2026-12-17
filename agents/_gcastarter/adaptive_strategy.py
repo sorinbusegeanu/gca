@@ -25,6 +25,39 @@ from agents._gcastarter.qwen_adapter import image_url as _image_url, normalize_e
 
 STRATEGIES = ("cpu", "vlm", "hybrid", "repetition")
 
+SCORE_SYSTEM_PROMPT = """You are a game score reader.
+
+Identify the game's actual score using the screenshot,
+game rules and scoring objective.
+
+A score measures progress toward the game's scoring objective.
+Distinguish the score from health, energy, ammunition,
+inventory, timers and other game statistics.
+
+Read the exact displayed score and its associated label.
+Return null when the actual score cannot be identified."""
+
+SCORE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "score": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "visible_text": {"type": "string"},
+    },
+    "required": ["score", "confidence", "visible_text"],
+    "additionalProperties": False,
+}
+
+SCORE_USER_PROMPT = """Game: {game_name}
+
+Game rules:
+{game_rules}
+
+Identify and read the current game score from this screenshot.
+
+Return JSON:
+{{"score": number|null, "confidence": number, "visible_text": string}}"""
+
 
 @dataclass(frozen=True)
 class ScoreReading:
@@ -46,22 +79,33 @@ class VisibleScoreReader:
         self.api_key = api_key
         self.timeout_s = float(timeout_s)
         self.debug_writer = None
+        self.game_name = "the game"
+        self.game_rules = ""
+
+    def set_game_context(self, context: Any) -> None:
+        game = getattr(context, "game", None)
+        self.game_name = str(getattr(game, "game_name", None) or
+            getattr(game, "game_id", None) or "the game")
+        self.game_rules = str(getattr(game, "description", "") or "")
 
     @staticmethod
     def _parse_response(text: str) -> tuple[float, float, str] | None:
         text = str(text or "").strip()
-        match = re.search(r"\{.*\}", text, flags=re.DOTALL)
-        if match is None:
-            return None
         try:
-            value = json.loads(match.group(0))
-            score, confidence = value.get("score"), float(value.get("confidence", 0))
-            visible_text = str(value.get("visible_text") or "").strip()
-        except (json.JSONDecodeError, AttributeError, TypeError, ValueError):
+            value = json.loads(text)
+            score = value["score"]
+            confidence = float(value["confidence"])
+            visible_text = value["visible_text"]
+        except (json.JSONDecodeError, AttributeError, KeyError, TypeError, ValueError):
             return None
+        if (not isinstance(visible_text, str) or not math.isfinite(confidence) or
+                not 0.0 <= confidence <= 1.0):
+            return None
+        visible_text = visible_text.strip()
+        if score is None:
+            return None, confidence, visible_text
         if (not isinstance(score, (int, float)) or isinstance(score, bool) or
-                not math.isfinite(float(score)) or not math.isfinite(confidence) or
-                not 0.0 <= confidence <= 1.0 or confidence < 0.7 or not visible_text):
+                not math.isfinite(float(score)) or confidence < 0.7 or not visible_text):
             return None
         visible_values = re.findall(r"-?\d[\d,]*(?:\.\d+)?", visible_text)
         if not any(float(number.replace(",", "")) == float(score)
@@ -72,19 +116,15 @@ class VisibleScoreReader:
     def _read(self, image_bytes: bytes, captured_at: float, observation_id: str | None = None,
               episode_id: str | None = None) -> ScoreReading:
         request_id = uuid.uuid4().hex
-        prompt = ("Read the game's score only if a numeric score is clearly visible in this "
-            "screenshot. Do not infer score from gameplay, objects, or prior frames. Return "
-            'JSON only: {"score": number|null, "confidence": number, '
-            '"visible_text": string}. Copy the exact visible text containing the score '
-            "number into visible_text. Use null, an empty visible_text, and confidence 0 "
-            "when the score is absent, ambiguous, or unreadable.")
+        prompt = SCORE_USER_PROMPT.format(game_name=self.game_name,
+            game_rules=self.game_rules)
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         request_body = {
             "model": self.model,
             "messages": [
-                {"role": "system", "content": "You read visible game UI and return exact JSON."},
+                {"role": "system", "content": SCORE_SYSTEM_PROMPT},
                 {"role": "user", "content": [
                     {"type": "text", "text": prompt},
                     {"type": "image_url", "image_url": {"url": _image_url(image_bytes)}},
@@ -93,6 +133,8 @@ class VisibleScoreReader:
             "temperature": 0,
             "max_tokens": 80,
             "chat_template_kwargs": {"enable_thinking": False},
+            "response_format": {"type": "json_schema", "json_schema": {
+                "name": "visible_game_score", "strict": True, "schema": SCORE_SCHEMA}},
         }
         request_started = time.monotonic()
         try:
@@ -124,13 +166,14 @@ class VisibleScoreReader:
                 "response_arrived_monotonic": time.monotonic(),
                 "response_elapsed_s": captured_at + elapsed,
                 "request_type": "score_extraction", "model": self.model,
-                "status": "valid" if parsed is not None else "invalid",
+                "status": ("valid" if parsed is not None and parsed[0] is not None else
+                    "abstained" if parsed is not None else "invalid"),
                 "raw_text": text, "parsed": parsed is not None,
                 "validation": parsed is not None})
             self.debug_writer.submit_event("score.extracted", {
                 "score": reading.score, "confidence": reading.confidence,
                 "visible_text": reading.visible_text, "captured_at": reading.captured_at,
-                "status": "valid" if parsed is not None else "missing"},
+                "status": "valid" if reading.score is not None else "missing"},
                 elapsed_s=captured_at, episode_id=episode_id,
                 observation_id=observation_id, request_id=request_id)
         return reading

@@ -28,26 +28,34 @@ Game rules:
 Available controls:
 {controls}
 
-Observe the current screenshot and previous actions.
-Choose the next action that advances the game objective.
-If previous actions were ineffective, try a different action.
+Examine the current screenshot and previous actions.
+
+- Start or restart gameplay using the visible buttons or instructions when necessary.
+- Follow on-screen instructions and contextual hints.
+- Choose actions that advance the game objective.
+- Use visual feedback to determine whether previous actions succeeded.
+- Change direction or interaction when previous actions are ineffective.
+- Target visible objects and buttons using mouse coordinates.
 
 Return only JSON:
-{{"keys": ["Right"], "mouse_dx": 0, "mouse_dy": 0,
- "mouse_buttons": [], "scroll": 0}}
+{{"keys": [], "mouse_x": null, "mouse_y": null, "mouse_buttons": [], "scroll": 0}}
 
-The action will be executed for 200 milliseconds.
-Use the available controls."""
+Mouse coordinates range from 0 to 1000 across the screenshot.
+Null coordinates preserve the current cursor position.
+
+The action will be executed for 200 milliseconds."""
 
 ACTION_SCHEMA: dict[str, Any] = {
     "type": "object", "properties": {
         "keys": {"type": "array", "items": {"type": "string"}},
-        "mouse_dx": {"type": "integer", "minimum": -10000, "maximum": 10000},
-        "mouse_dy": {"type": "integer", "minimum": -10000, "maximum": 10000},
+        "mouse_x": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 1000},
+                               {"type": "null"}]},
+        "mouse_y": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 1000},
+                               {"type": "null"}]},
         "mouse_buttons": {"type": "array", "items": {"type": "string",
             "enum": ["left", "right", "middle"]}},
         "scroll": {"type": "integer", "minimum": -10000, "maximum": 10000},
-    }, "required": ["keys", "mouse_dx", "mouse_dy", "mouse_buttons", "scroll"],
+    }, "required": ["keys", "mouse_x", "mouse_y", "mouse_buttons", "scroll"],
     "additionalProperties": False,
 }
 
@@ -78,13 +86,19 @@ def validate_qwen_action(action: Any, allowed_keys: set[str], *, allow_mouse: bo
     if (not isinstance(buttons, list) or len(buttons) != len(set(buttons)) or
             any(b not in {"left", "right", "middle"} for b in buttons)):
         return False
-    if not allow_mouse and (buttons or action.get("mouse_dx") or action.get("mouse_dy") or action.get("scroll")):
+    if not allow_mouse and (buttons or action.get("mouse_x") is not None or
+            action.get("mouse_y") is not None or action.get("scroll")):
         return False
-    for name in ("mouse_dx", "mouse_dy", "scroll"):
+    for name in ("mouse_x", "mouse_y"):
         value = action.get(name)
-        if not isinstance(value, int) or isinstance(value, bool) or abs(value) > 10000:
+        if value is not None and (not isinstance(value, int) or isinstance(value, bool) or
+                                  not 0 <= value <= 1000):
             return False
-    if action["scroll"] and (keys or buttons or action["mouse_dx"] or action["mouse_dy"]):
+    value = action.get("scroll")
+    if not isinstance(value, int) or isinstance(value, bool) or abs(value) > 10000:
+        return False
+    if action["scroll"] and (keys or buttons or action["mouse_x"] is not None or
+                             action["mouse_y"] is not None):
         return False
     return True
 
@@ -101,35 +115,63 @@ def _canonical_key(key: str, allowed_keys: set[str]) -> str:
     return reverse.get(key, key)
 
 
+def _viewport_position(value: int, screenshot_extent: int, viewport_extent: int) -> int:
+    screenshot_pixel = float(value) * max(0, screenshot_extent - 1) / 1000.0
+    if screenshot_extent <= 1:
+        return 0
+    return max(0, min(viewport_extent - 1, int(round(
+        screenshot_pixel * max(0, viewport_extent - 1) / (screenshot_extent - 1)))))
+
+
+def image_size(image_bytes: bytes) -> tuple[int, int]:
+    with Image.open(io.BytesIO(image_bytes)) as image:
+        return image.size
+
+
 def action_to_gca(action: Mapping[str, Any], public_info: Mapping[str, Any], *,
                    pointer: tuple[float, float] | None, allowed_keys: set[str],
-                   allow_mouse: bool = True) -> dict[str, Any] | None:
+                   allow_mouse: bool = True,
+                   screenshot_size: tuple[int, int] | None = None) -> dict[str, Any] | None:
     if not validate_qwen_action(action, allowed_keys, allow_mouse=allow_mouse):
         return None
     keys = [_canonical_key(key, allowed_keys) for key in action["keys"]]
     buttons = list(action["mouse_buttons"])
-    dx, dy, scroll = action["mouse_dx"], action["mouse_dy"], action["scroll"]
-    if not keys and not buttons and dx == 0 and dy == 0 and scroll == 0:
+    mouse_x, mouse_y, scroll = action["mouse_x"], action["mouse_y"], action["scroll"]
+    if not keys and not buttons and mouse_x is None and mouse_y is None and scroll == 0:
         return None
     width, height = int(public_info.get("width") or 1280), int(public_info.get("height") or 720)
-    px, py = pointer or (width / 2, height / 2)
-    x = max(0, min(width - 1, int(round(px + dx))))
-    y = max(0, min(height - 1, int(round(py + dy))))
-    steps = [{"keys": keys.copy(), "buttons": buttons.copy(), "x": x, "y": y,
-              "duration_ms": 33, "wheel": scroll} for _ in range(6)]
+    shot_width, shot_height = screenshot_size or (width, height)
+    try:
+        px, py = ((float(pointer[0]), float(pointer[1])) if pointer is not None
+                  else (None, None))
+    except (TypeError, ValueError, IndexError):
+        px, py = None, None
+    x = (_viewport_position(mouse_x, shot_width, width) if mouse_x is not None else px)
+    y = (_viewport_position(mouse_y, shot_height, height) if mouse_y is not None else py)
+    if (mouse_x is None) != (mouse_y is None) and pointer is None:
+        return None
+    coordinates = {"x": int(round(x)), "y": int(round(y))} if x is not None and y is not None else {}
+    steps = []
+    if buttons and (mouse_x is not None or mouse_y is not None) and coordinates:
+        steps.append({"keys": [], "buttons": [], **coordinates,
+            "duration_ms": 0, "wheel": 0})
+    steps.extend({"keys": keys.copy(), "buttons": buttons.copy(), **coordinates,
+                  "duration_ms": 33, "wheel": scroll} for _ in range(6))
     return {"action": "gamescaling_chunk", "steps": steps,
-        "mouse_endpoint": (x, y), "release_at_end": False, "gamescaling_native": True,
+        **({"mouse_endpoint": (coordinates["x"], coordinates["y"])} if coordinates else {}),
+        "release_at_end": False, "gamescaling_native": True,
         "qwen_action": dict(action)}
 
 
 def encode_confirmed_action(action: Mapping[str, Any] | None, held_state: Mapping[str, Any],
-                            allowed_keys: set[str], allow_mouse: bool) -> str:
+                            allowed_keys: set[str], allow_mouse: bool,
+                            viewport: tuple[int, int] = (1280, 720)) -> str:
     """Encode confirmed physical inputs as the Qwen action JSON used in history."""
     keys = list(held_state.get("keys", ()) or ())
     raw_buttons = {str(button).casefold() for button in (held_state.get("buttons", ()) or ())}
     buttons = [button for button in ("left", "right", "middle") if button in raw_buttons]
-    pointer = held_state.get("pointer")
-    dx = dy = scroll = 0
+    mouse_x = mouse_y = None
+    scroll = 0
     if action:
         if isinstance(action.get("qwen_action"), Mapping):
             return json.dumps(dict(action["qwen_action"]), separators=(",", ":"))
@@ -139,23 +181,36 @@ def encode_confirmed_action(action: Mapping[str, Any] | None, held_state: Mappin
             step = steps[-1]
             keys = list(step.get("keys", ()) or keys)
             buttons = list(step.get("buttons", ()) or buttons)
-            pointer = (step.get("x", 0), step.get("y", 0))
+            if "x" in step and "y" in step:
+                mouse_x, mouse_y = _normalized_pointer(step["x"], step["y"], viewport)
             scroll = int(sum(int(part.get("wheel", 0)) for part in steps))
         elif kind in {"press_key", "press_keys", "key_chunk", "set_keys"}:
             keys = [action["key"]] if kind == "press_key" else list(action.get("keys", ()) or ())
         elif kind in {"click", "click_hold", "drag"}:
             buttons = [str(action.get("button") or "left")]
-            pointer = (action.get("x2", action.get("x")), action.get("y2", action.get("y")))
+            ax, ay = action.get("x2", action.get("x")), action.get("y2", action.get("y"))
+            if ax is not None and ay is not None:
+                mouse_x, mouse_y = _normalized_pointer(ax, ay, viewport)
         elif kind == "scroll":
             scroll = int(action.get("delta_y", 0))
         elif kind == "mouse_move":
-            pointer = (action.get("x"), action.get("y"))
+            ax, ay = action.get("x"), action.get("y")
+            if ax is not None and ay is not None:
+                mouse_x, mouse_y = _normalized_pointer(ax, ay, viewport)
     keys = [str(key) for key in keys if not allowed_keys or str(key) in allowed_keys]
     buttons = [str(button).casefold() for button in buttons if str(button).casefold() in
         {"left", "right", "middle"}] if allow_mouse else []
-    encoded = {"keys": keys, "mouse_dx": dx, "mouse_dy": dy,
+    encoded = {"keys": keys, "mouse_x": mouse_x, "mouse_y": mouse_y,
         "mouse_buttons": buttons, "scroll": scroll}
     return json.dumps(encoded, separators=(",", ":"))
+
+
+def _normalized_pointer(x: int | float, y: int | float,
+                        viewport: tuple[int, int]) -> tuple[int, int]:
+    width, height = viewport
+    nx = int(round(max(0, min(width - 1, float(x))) * 1000 / max(1, width - 1)))
+    ny = int(round(max(0, min(height - 1, float(y))) * 1000 / max(1, height - 1)))
+    return nx, ny
 
 
 class QwenProposalClient:
@@ -257,8 +312,13 @@ class QwenProposalClient:
             held = getattr(observation, "held_state", {}) or {}
             pointer = held.get("pointer") if isinstance(held, Mapping) else None
             valid = validate_qwen_action(decoded, self.allowed_keys, allow_mouse=self.allow_mouse)
+            image_bytes = getattr(observation, "image_bytes", None)
+            if image_bytes is None and getattr(observation, "screenshot_path", None):
+                from pathlib import Path
+                image_bytes = Path(observation.screenshot_path).read_bytes()
             native = action_to_gca(decoded, public, pointer=pointer,
-                allowed_keys=self.allowed_keys, allow_mouse=self.allow_mouse) if valid else None
+                allowed_keys=self.allowed_keys, allow_mouse=self.allow_mouse,
+                screenshot_size=image_size(bytes(image_bytes))) if valid else None
             elapsed = max(0.0, time.monotonic() - started)
             self.metrics.setdefault("model_response_latency_s", []).append(elapsed)
             usage = payload.get("usage", {}) or {}

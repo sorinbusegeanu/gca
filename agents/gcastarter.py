@@ -473,6 +473,11 @@ class GcaStarterPolicy:
             if getattr(self, "adaptive_strategy", None) is not None:
                 self.adaptive_strategy.score_reader.debug_writer = self.debug_dump_writer
         await self.client.activate(context)
+        if getattr(self, "adaptive_strategy", None) is not None:
+            score_reader = getattr(self.adaptive_strategy, "score_reader", None)
+            set_game_context = getattr(score_reader, "set_game_context", None)
+            if callable(set_game_context):
+                set_game_context(context)
         self.explorer.reset_game(None)
         player = getattr(getattr(context.game, "player", None), "controls", None)
         self._allowed_keys = {str(key) for key in (getattr(player, "allowed_keys", ()) or ())}
@@ -525,7 +530,20 @@ class GcaStarterPolicy:
         if action.get("action") != "gamescaling_chunk":
             return False
         steps = action.get("steps")
-        if not isinstance(steps, list) or len(steps) != 6:
+        if not isinstance(steps, list) or len(steps) not in {6, 7}:
+            return False
+        execution_steps = steps
+        if len(steps) == 7:
+            position = steps[0]
+            if (not isinstance(position, Mapping) or position.get("duration_ms") != 0 or
+                    position.get("keys") or position.get("buttons") or position.get("wheel") or
+                    "x" not in position or "y" not in position):
+                return False
+            execution_steps = steps[1:]
+        if len({repr(step) for step in execution_steps}) != 1:
+            return False
+        if any(step.get("duration_ms") != 33 for step in execution_steps
+               if isinstance(step, Mapping)):
             return False
         for step in steps:
             if not isinstance(step, Mapping):
@@ -533,7 +551,8 @@ class GcaStarterPolicy:
             keys = {str(key) for key in step.get("keys", ()) or ()}
             if self._allowed_keys and not keys <= self._allowed_keys:
                 return False
-            if step.get("buttons") and not self._allow_mouse:
+            if ((step.get("buttons") or "x" in step or "y" in step) and
+                    not self._allow_mouse):
                 return False
             if step.get("wheel") and not self._allow_mouse:
                 return False

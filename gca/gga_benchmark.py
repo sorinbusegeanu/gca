@@ -1274,6 +1274,16 @@ _VERSION_EXECUTION_PROFILES["V1.4.0-GCA-Starter"] = {
     "starter_version": "V1.4.0",
     "profile_description": "GCA Starter V1.4.0 uses Qwen3.5-0.8B through the OpenAI-compatible endpoint with structured JSON actions, no thinking, validated controls, six 33 ms slices, and five confirmed screenshot/action pairs",
 }
+_VERSION_EXECUTION_PROFILES["V1.4.1-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.4.0-GCA-Starter"],
+    "starter_version": "V1.4.1",
+    "profile_description": "GCA Starter V1.4.1 adds per-game context and vLLM JSON-schema constrained score extraction while preserving null-score abstention and Agent57 reward behavior",
+}
+_VERSION_EXECUTION_PROFILES["V1.4.2-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.4.1-GCA-Starter"],
+    "starter_version": "V1.4.2",
+    "profile_description": "GCA Starter V1.4.2 uses normalized absolute Qwen mouse coordinates, preserves null cursor axes, and positions the cursor before mouse-button action slices",
+}
 _VERSION_EXECUTION_PROFILES["V10.2.116-gamescaling-spatial-deadline-corrections"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.114-ordered-collision-path"],
     "profile_description": "Preserve semantic and tracking evidence in GameScaling spatial state; correlate route learning to confirmed selected actions; expire stale spatial and inference state at its gameplay deadline",
@@ -5532,7 +5542,7 @@ async def run_gga_benchmark(args) -> int:
             "max_tokens": getattr(args, "gcastarter_max_tokens", 128),
             "timeout_s": getattr(args, "gamescaling_timeout_s", 30.0),
             "history_len": 5, "thinking": False,
-            "action_schema": "keys, mouse_dx, mouse_dy, mouse_buttons, scroll",
+            "action_schema": "keys, mouse_x, mouse_y, mouse_buttons, scroll",
         } if agent_kind == "gcastarter" else None),
         "gamescaling": ({
             "model": getattr(args, "gamescaling_model", "gamescaling"),
