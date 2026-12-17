@@ -131,6 +131,7 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | V10.2.115-gcastarter-model-select | notebook generic explorer + Qwen/Qwen3.5-0.8B | 360.000 / 0.062500 | 2.000 / 0.001110 | 235.000 / 0.391667 | 94.000 / 0.120359 | 0.143909 | 0.143909 | 4/4 | 56.543 / 78.600 | 0.017 / 0.029 | 0.074 / 0.105 | 1.4350 | 1717 | N/A | 0 errors / 2 timeouts |
 | V10.2.118-gcastarter-codex-app-server | notebook generic explorer + Qwen/Qwen3.5-0.8B | 100.000 / 0.017361 | 2.000 / 0.001110 | 243.000 / 0.405000 | 77.000 / 0.098592 | 0.130516 | 0.130516 | 4/4 | 60.637 / 85.200 | 0.020 / 0.035 | 0.081 / 0.117 | 1.4483 | 1018 | N/A | 0 errors / 3 timeouts |
 | V10.2.118-gcastarter-codex-app-server (run gcastarter-20261217T165643Z) | notebook generic explorer + gpt-6-luna | 460.000 / 0.079861 | 0.000 / 0.000000 | 236.000 / 0.393333 | 55.000 / 0.070423 | 0.135904 | 0.135904 | 4/4 | 59.124 / 88.700 | 0.019 / 0.031 | 0.078 / 0.118 | 1.0983 | 73 | N/A | 0 errors / 3 timeouts |
+| V1.1.1-GCA-Starter | notebook generic explorer + Qwen/Qwen3.5-0.8B | 210.000 / 0.036458 | 2.000 / 0.001110 | 254.000 / 0.423333 | 53.000 / 0.067862 | 0.132191 | 0.132191 | 4/4 | 56.329 / 78.000 | 0.017 / 0.029 | 0.073 / 0.104 | 1.4317 | 1638 | N/A | 0 errors / 1 timeouts |
 
 ### V8.8.8 tactical ablation runs
 
