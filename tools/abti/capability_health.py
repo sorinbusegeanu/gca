@@ -137,13 +137,14 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
             "local_evaluator_scoring", "standalone_lumine_inference",
             "lumine_dynamic_prompt_composition", "lumine_action_execution",
             "lumine_cpu_visual_monitoring", "lumine_cpu_action_arbitration",
-            "lumine_cpu_verified_recovery"}
+            "lumine_cpu_verified_recovery", "productive_persistence"}
     if agent in {"gamescaling", "gcastarter"}:
         return definition.capability_id in {
             "runtime_initialization", "visual_capture_processing",
             "lifecycle_recognition_recovery", "cpu_exploration_action_execution",
             "local_evaluator_scoring", "gamescaling_async_proposals",
             "gamescaling_execution_history", "gamescaling_cpu_arbitration",
+            "productive_persistence",
             "player_identification_input_movement", "camera_movement_estimation_compensation",
             "entity_velocity_trajectory_prediction", "spatial_world_model_resource_navigation",
             "spatial_frontier_exploration", "autonomous_cpu_object_discovery",
@@ -284,7 +285,9 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
         return (kind == "strategy.state_modified" and payload.get("component") == "reusable_behavior" or
                 kind.startswith("behavior.") and state in {"activated", "completed", "success"})
     if capability_id == "productive_persistence":
-        return kind == "learning.action_trial" and state in {"completed", "continued", "repeated", "productive"}
+        return ((kind == "learning.action_trial" and state in {
+                    "completed", "continued", "repeated", "productive"}) or
+                kind == "learning.persistent_memory" and state in {"saved", "revalidated"})
     if capability_id == "mechanics_discovery_experimentation":
         return kind == "learning.mechanics_experiment" and (
             bool(payload.get("terminal")) or state in {"confirmed", "rejected", "complete", "completed", "uncertain", "inconclusive"})
@@ -325,7 +328,9 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "spatial_world_model_resource_navigation":
         return kind == "spatial.world_state" and (
             bool(payload.get("navigation_suggestion_available")) or
-            _integer(payload.get("movement_cost_sample_count")) > 0)
+            _integer(payload.get("movement_cost_sample_count")) > 0 or
+            _integer(payload.get("resource_reading_count")) > 0 and
+            bool(payload.get("resource_budget_source_observation_id")))
     if capability_id == "spatial_frontier_exploration":
         return (kind in {"lumine_cpu.navigation_arbitration", "gamescaling.navigation_arbitration"} and
             payload.get("navigation_target_role") == "frontier" and
@@ -419,7 +424,9 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
         return (kind == "strategy.state_modified" and payload.get("component") == "reusable_behavior" or
                 kind.startswith("behavior."))
     if capability_id == "productive_persistence":
-        return kind == "learning.action_trial" and state in {"started", "action_trial_started", "continued", "repeated"}
+        return (kind == "learning.persistent_memory" or
+                kind == "learning.action_trial" and state in {
+                    "started", "action_trial_started", "continued", "repeated"})
     if capability_id == "mechanics_discovery_experimentation":
         return kind == "learning.mechanics_experiment"
     if capability_id == "tactical_inference":
@@ -485,7 +492,8 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
                 kind == "learning.action_trial")
     if capability_id in {"strategic_llm_scheduling_guidance",
                           "objective_understanding", "semantic_learning", "productive_persistence"}:
-        return kind == "agent.decision" or (capability_id == "productive_persistence" and kind == "learning.action_trial")
+        return (kind == "agent.decision" or capability_id == "productive_persistence" and
+            kind in {"learning.action_trial", "learning.persistent_memory"})
     if capability_id == "visual_capture_processing":
         return kind == "observation.available"
     if capability_id == "lifecycle_recognition_recovery":
@@ -601,7 +609,8 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "reusable_behaviors":
         return kind in {"behavior.error", "behavior.execution_failed"}
     if capability_id == "productive_persistence":
-        return kind in {"execution.persistence_error", "learning.persistence_error"}
+        return (kind in {"execution.persistence_error", "learning.persistence_error"} or
+                kind == "learning.persistent_memory" and state in {"failed", "error"})
     if capability_id == "tactical_inference":
         return (kind in {"tactical.error", "tactical.request_failed"} or
                 kind == "tactical.response" and state == "failed")

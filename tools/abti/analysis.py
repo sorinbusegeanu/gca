@@ -960,7 +960,8 @@ def _summarize_trace(events_by_episode: dict[str, list[dict[str, Any]]], malform
             if event.get("event_type") in {"model.request", "model.request.created"}:
                 request_id = p.get("request_id") or (event.get("correlations") or {}).get("request_id")
                 identity = str(request_id) if request_id is not None else str(event.get("event_id"))
-                request_rows.setdefault(identity, event)
+                if identity not in request_rows or event.get("event_type") == "model.request":
+                    request_rows[identity] = event
             elif event.get("event_type") == "model.response":
                 request_id = p.get("request_id") or (event.get("correlations") or {}).get("request_id")
                 identity = str(request_id) if request_id is not None else str(event.get("event_id"))

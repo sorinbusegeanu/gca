@@ -999,6 +999,17 @@ def test_token_aggregation_keeps_unreported_usage_unavailable():
     assert row.endswith("| 2 | N/A | 0 errors / 0 timeouts |")
 
 
+def test_gcastarter_result_row_identifies_notebook_generic_agent():
+    from gca.benchmark_results import format_gga_result_row
+
+    row = format_gga_result_row("V10.2.109-gcastarter-gamescaling", {
+        "config": {"agent": "gcastarter", "model": "gamescaling", "games": []},
+        "aggregate_score": 0.0, "runs": [{"games": []}],
+    })
+
+    assert "notebook generic explorer + gamescaling" in row
+
+
 def test_standard_results_table_appends_once_without_rewriting_history(tmp_path: Path) -> None:
     table = tmp_path / "benchmark-results.md"
     table.write_text(

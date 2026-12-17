@@ -561,7 +561,7 @@ def _compact_trace_event(row):
             'state', 'request_started_monotonic_s', 'source_observation_index'},
         'model.response': {'request_id', 'observation_id', 'state', 'latency_s', 'error',
             'request_type', 'model_id', 'usage', 'provider_usage', 'proposal_valid',
-            'proposal_empty', 'validation', 'response_arrived_monotonic_s'},
+            'proposal_empty', 'proposal_disposition', 'validation', 'response_arrived_monotonic_s'},
     }.get(kind)
     if fields is None:
         fields = {'request_id', 'proposal_id', 'observation_id', 'state', 'kind', 'reason',

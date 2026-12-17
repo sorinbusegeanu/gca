@@ -106,6 +106,8 @@ def format_gga_result_row(version: str, results: dict[str, Any]) -> str:
     model = (
         "CPU-only adaptive explorer"
         if config.get("agent") == "cpu-explorer"
+        else f"notebook generic explorer + {config.get('model', 'N/A')}"
+        if config.get("agent") == "gcastarter"
         else f"hybrid CPU explorer + {config.get('model', 'N/A')} / "
              f"{config.get('reasoning_effort') or config.get('model_thinking') or 'profile default'}"
         if config.get("agent") == "hybrid"

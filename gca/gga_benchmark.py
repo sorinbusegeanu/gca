@@ -1167,6 +1167,14 @@ _VERSION_EXECUTION_PROFILES["V10.2.109-gcastarter-gamescaling"] = {
     "repeat_same_seed": True, "artifact_profile": "lean",
     "profile_description": "Notebook-derived generic visual explorer with asynchronous GameScaling vLLM action proposals",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.110-gamescaling-inference-accounting"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.108-gamescaling-shared-spatial-feedback"],
+    "profile_description": "Canonical per-request GameScaling accounting with correlated proposal arbitration and confirmed execution evidence",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.111-closed-loop-resource-memory-foundation"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.110-gamescaling-inference-accounting"],
+    "profile_description": "Consume fresh screenshot-grounded resource budgets in spatial routing and persist confirmed adaptive-explorer action effects for context-matched revalidation",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],

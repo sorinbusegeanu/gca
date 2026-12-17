@@ -22,7 +22,7 @@ from agents._gamescaling.keymaps import MOUSE_BUTTONS, TO_PLAYWRIGHT, PLAYWRIGHT
 from agents._gamescaling.prompt import USER_TURN_TEXT, build_system_prompt, translate_controls
 from harnesses.actions import ActionPlan
 from harnesses.base import Decision
-from harnesses.cpu.spatial import SpatialUpdateWorker, SpatialWorldModel
+from harnesses.cpu.spatial import ResourceLedger, SpatialUpdateWorker, SpatialWorldModel
 from harnesses.cpu.tracking import AutonomousObjectTracker
 
 
@@ -200,7 +200,6 @@ class GameScalingProposalClient:
 
     def _infer(self, observation, request_timeout_s: float | None = None,
                *, request_id: str | None = None):
-        started = time.perf_counter()
         request_id = str(request_id or uuid.uuid4().hex)
         observation_id = getattr(observation, "observation_id", None)
         request_generation = self._request_generation
@@ -233,6 +232,7 @@ class GameScalingProposalClient:
         self.metrics["http_requests"] = int(self.metrics.get("http_requests", 0)) + 1
         self.metrics["model_calls"] = int(self.metrics.get("model_calls", 0)) + 1
         request_started = time.monotonic()
+        request_started_perf = time.perf_counter()
         self._emit_model_event("model.request.created", {
             "request_id": request_id, "observation_id": observation_id,
             "request_type": "gamescaling", "model_id": self.model,
@@ -247,13 +247,14 @@ class GameScalingProposalClient:
             payload = response.json()
         except Exception as exc:
             self.metrics["inference_failures"] = int(self.metrics.get("inference_failures", 0)) + 1
-            elapsed = time.perf_counter() - started
+            elapsed = time.perf_counter() - request_started_perf
             state = "timeout" if isinstance(exc, (requests.Timeout, TimeoutError)) else "failed"
             self._emit_model_event("model.response", {
                 "request_id": request_id, "observation_id": observation_id,
                 "request_type": "gamescaling", "state": state,
                 "latency_s": elapsed, "inference_latency_s": elapsed,
                 "error": f"{type(exc).__name__}: {exc}"[:300], "usage": {},
+                "proposal_disposition": "invalidated" if request_generation != self._request_generation else "unavailable",
                 "response_arrived_monotonic_s": time.monotonic(),
             }, request_id=request_id, observation_id=observation_id)
             if request_generation == self._request_generation:
@@ -274,20 +275,21 @@ class GameScalingProposalClient:
             native = gamescaling_action_to_gca(parsed, observation) if parsed.parsed else None
         except Exception as exc:
             self.metrics["inference_failures"] = int(self.metrics.get("inference_failures", 0)) + 1
-            elapsed = time.perf_counter() - started
+            elapsed = time.perf_counter() - request_started_perf
             self._emit_model_event("model.response", {
                 "request_id": request_id, "observation_id": observation_id,
                 "request_type": "gamescaling", "state": "failed",
                 "latency_s": elapsed, "inference_latency_s": elapsed,
                 "error": f"response_parse_or_translation:{type(exc).__name__}: {exc}"[:300],
                 "usage": self._canonical_usage(payload.get("usage")),
+                "proposal_disposition": "invalidated" if request_generation != self._request_generation else "invalid",
                 "response_arrived_monotonic_s": time.monotonic(),
             }, request_id=request_id, observation_id=observation_id)
             self._emit_attempt("failed", observation, request_id=request_id,
                 error=f"response_parse_or_translation:{type(exc).__name__}: {exc}"[:300],
                 latency_s=elapsed)
             raise
-        elapsed = time.perf_counter() - started
+        elapsed = time.perf_counter() - request_started_perf
         usage_raw = payload.get("usage") or {}
         usage = self._canonical_usage(usage_raw)
         self.metrics["tokens"] = int(self.metrics.get("tokens", 0) or 0) + usage.get("total_tokens", 0)
@@ -305,7 +307,6 @@ class GameScalingProposalClient:
                 "gamescaling_empty_or_unsupported": native is None},
             inference_latency_s=elapsed)
         self.metrics["inference_calls"] = int(self.metrics.get("inference_calls", 0)) + 1
-        elapsed = time.perf_counter() - started
         response_state = "completed" if native else "completed_empty"
         self._emit_model_event("model.response", {
             "request_id": request_id, "observation_id": observation_id,
@@ -315,6 +316,7 @@ class GameScalingProposalClient:
             "provider_usage": {key: value for key, value in usage_raw.items()
                 if isinstance(value, (str, int, float))},
             "proposal_valid": native is not None, "proposal_empty": native is None,
+            "proposal_disposition": "available" if request_generation == self._request_generation else "invalidated",
             "response_arrived_monotonic_s": time.monotonic(),
         }, request_id=request_id, observation_id=observation_id)
         if request_generation == self._request_generation:
@@ -595,9 +597,11 @@ class GameScalingCPUAdapter:
             minimum_identity_observations=3, camera_static_masking=True,
             reconstruct_visual_grid=True, smooth_motion=True))
         self.visual_tracker = visual_tracker or AutonomousObjectTracker(max_objects=24)
+        self.resource_ledger = ResourceLedger()
         self._spatial_input_history: list[dict[str, Any]] = []
         self._spatial_result = None
         self._spatial_generation = 0
+        self.resource_ledger.reset()
         self._metrics: dict[str, Any] = {"cpu_visual_assessments": 0,
             "owner_transitions": [], "gamescaling_proposals": 0}
         self._trace_writer = None
@@ -622,6 +626,19 @@ class GameScalingCPUAdapter:
         """Detach pending work and invalidate proposals from an old context."""
         self._inference_enabled = False
         self._request_generation += 1
+        for _proposal, meta in self._cached_proposals:
+            self._emit("gamescaling.arbitration", {
+                "request_id": meta.get("request_id"),
+                "proposal_id": meta.get("proposal_id"),
+                "proposal_observation_id": meta.get("observation_id"),
+                "reason": "invalidated_episode", "selected": False},
+                self._latest_observation)
+        if self._task_meta is not None:
+            self._emit("gamescaling.arbitration", {
+                "request_id": self._task_meta.get("request_id"),
+                "proposal_observation_id": self._task_meta.get("observation_id"),
+                "reason": "inference_invalidated_episode", "selected": False},
+                self._latest_observation)
         invalidate = getattr(self.client, "invalidate_pending", None)
         if callable(invalidate):
             invalidate()
@@ -634,6 +651,13 @@ class GameScalingCPUAdapter:
     def _invalidate_lifecycle_proposals(self) -> None:
         """Invalidate action candidates without cancelling their HTTP request."""
         self._proposal_generation += 1
+        for _proposal, meta in self._cached_proposals:
+            self._emit("gamescaling.arbitration", {
+                "request_id": meta.get("request_id"),
+                "proposal_id": meta.get("proposal_id"),
+                "proposal_observation_id": meta.get("observation_id"),
+                "reason": "invalidated_lifecycle", "selected": False},
+                self._latest_observation)
         self._cached_proposals.clear()
 
     @property
@@ -672,6 +696,7 @@ class GameScalingCPUAdapter:
         self.spatial_worker.reset(episode_id=None)
         self._spatial_input_history.clear()
         self._spatial_result = None
+        self.resource_ledger.reset()
         self._spatial_generation = 0
         self.lifecycle.reset()
         game = getattr(context, "game", None)
@@ -696,6 +721,7 @@ class GameScalingCPUAdapter:
         await asyncio.to_thread(self.spatial_worker.reset, episode_id=None)
         self._spatial_input_history.clear()
         self._spatial_result = None
+        self.resource_ledger.reset()
         self.lifecycle.reset()
 
     async def close(self) -> None:
@@ -748,6 +774,13 @@ class GameScalingCPUAdapter:
             "episode_id": str(episode_id),
             "scene_id": scene_id} for row in tracks]
         outcome = getattr(observation, "action_outcome", None)
+        confirmed_action_id = None
+        confirmed_action_time_s = None
+        for event in reversed(getattr(outcome, "input_events", ()) or ()):
+            if isinstance(event, Mapping) and event.get("input_dispatch_monotonic_s") is not None:
+                confirmed_action_id = str(event.get("execution_id") or event.get("event_id") or "") or None
+                confirmed_action_time_s = event.get("input_dispatch_monotonic_s")
+                break
         for event in getattr(outcome, "input_events", ()) or ():
             if not isinstance(event, Mapping) or event.get("input_dispatch_monotonic_s") is None:
                 continue
@@ -758,13 +791,19 @@ class GameScalingCPUAdapter:
                     for row in self._spatial_input_history):
                 self._spatial_input_history.append(dict(event))
         del self._spatial_input_history[:-64]
+        resource_result = self.resource_ledger.observe_visual_results(
+            getattr(observation, "visual_results", None), observation_id=str(observation_id),
+            timestamp_s=timestamp, confirmed_action_id=confirmed_action_id,
+            confirmed_action_time_s=confirmed_action_time_s)
+        resource_budgets = self.resource_ledger.available_budgets(timestamp)
         result, generation = self.spatial_worker.submit(image,
             observation_id=str(observation_id), episode_id=str(episode_id),
             scene_id=str(scene_id) if scene_id is not None else None,
             timestamp_s=timestamp, entities=entities,
             input_events=self._spatial_input_history,
             held_state=getattr(observation, "held_state", None) or {},
-            elapsed_gameplay_s=float(getattr(observation, "t", 0.0)))
+            elapsed_gameplay_s=float(getattr(observation, "t", 0.0)),
+            resource_budgets=resource_budgets)
         if result is None or generation == self._spatial_generation:
             return
         snapshot = result.snapshot
@@ -832,6 +871,12 @@ class GameScalingCPUAdapter:
             "navigation_exploration_step": isinstance(navigation, Mapping)
                 and navigation.get("target_role") == "frontier",
             "movement_cost_sample_count": sum(result.movement_cost_samples.values()),
+            "resource_reading_count": resource_result["accepted"],
+            "resource_rejected_count": resource_result["rejected"],
+            "resource_change_count": len(resource_result["changes"]),
+            "resource_budgets": resource_budgets,
+            "resource_budget_source_observation_id": (str(observation_id)
+                if resource_budgets else None),
             "provisional_entity_count": len(entities),
             "evaluator_data_used": False}, observation)
 
@@ -1043,6 +1088,10 @@ class GameScalingCPUAdapter:
         self._latest_observation = observation
         self._update_shared_spatial_state(observation)
         await self.explorer.decide(observation, select_action=False)
+        drain_learning = getattr(self.explorer, "drain_learning_events", None)
+        if callable(drain_learning):
+            for event in drain_learning():
+                self._emit("learning.persistent_memory", event, observation)
         features = getattr(getattr(self.explorer, "assessor", None), "last_features", None)
         lifecycle = self.lifecycle.observe(observation, features=features,
             public_instructions=self._public_instructions,

@@ -16,6 +16,51 @@ from harnesses.cpu.spatial import (
 )
 
 
+def test_resource_ledger_tracks_fresh_inventory_costs_and_visible_replenishment():
+    from harnesses.cpu.spatial import ResourceLedger
+    ledger = ResourceLedger(reserve_fraction=.1)
+    def reading(observation_id, value, *, replenishment=False, captured=None):
+        return {"resource_id":"energy", "value":value, "capacity":10,
+            "confidence":.9, "observation_id":observation_id,
+            "captured_at_monotonic_s":captured if captured is not None else float(observation_id[1:]),
+            "visual_provenance":"screenshot_indicator_read", "visible":True,
+            "replenishment_visible":replenishment}
+
+    first = ledger.observe([reading("o1", 8)], observation_id="o1", timestamp_s=1.0)
+    assert first["accepted"] == 1
+    assert ledger.available_budgets(1.0) == {"energy":7.0}
+    spent = ledger.observe([reading("o2", 6)], observation_id="o2", timestamp_s=2.0,
+        confirmed_action_id="execution-1", confirmed_action_time_s=1.5)
+    assert spent["changes"] == [{"resource_id":"energy", "delta":-2.0,
+        "action_id":"execution-1", "replenished":False, "observation_id":"o2"}]
+    assert ledger.action_cost("execution-1", "energy") == {"mean":2.0,"samples":1.0}
+    replenished = ledger.observe([reading("o3", 8, replenishment=True)],
+        observation_id="o3", timestamp_s=3.0)
+    assert replenished["changes"][0]["replenished"] is True
+    assert ledger.available_budgets(4.1) == {}
+
+
+def test_resource_ledger_accepts_typed_current_visual_readings():
+    from harnesses.cpu.spatial import ResourceLedger, ResourceObservation
+    ledger = ResourceLedger()
+    result = ledger.observe([ResourceObservation("fuel", 3, 5, .8,
+        "obs-1", 10.0, "screenshot_indicator_read")],
+        observation_id="obs-1", timestamp_s=10.0)
+    assert result["accepted"] == 1
+    assert ledger.available_budgets(10.0) == {"fuel":2.5}
+
+
+def test_resource_ledger_keeps_unknown_or_stale_readings_out_of_route_budgets():
+    from harnesses.cpu.spatial import ResourceLedger
+    ledger = ResourceLedger()
+    invalid = {"resource_id":"fuel", "value":0, "capacity":10, "confidence":.9,
+        "observation_id":"old", "captured_at_monotonic_s":1.0,
+        "visual_provenance":"screen", "visible":True}
+    result = ledger.observe([invalid], observation_id="now", timestamp_s=2.0)
+    assert result["accepted"] == 0 and result["rejected"] == 1
+    assert ledger.available_budgets(2.0) == {}
+
+
 def shifted_scene(dx: int, dy: int = 0) -> Image.Image:
     image = Image.new("L", (96, 64), 0)
     draw = ImageDraw.Draw(image)

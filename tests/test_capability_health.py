@@ -229,6 +229,37 @@ def test_gamescaling_frontier_arbitration_is_included_in_health_evidence():
     assert row["successful_outputs"] == 1
 
 
+def test_resource_navigation_requires_fresh_visual_budget_provenance():
+    trace = {"episode": [
+        _event("spatial.world_state", "blarglike", {
+            "resource_reading_count":1, "resource_budgets":{"energy":4.0},
+            "resource_budget_source_observation_id":"obs-current",
+        }, 1)]}
+    row = next(row for row in build_capability_health(trace,
+        {"agent":"gamescaling", "games":["blarglike"]})["aggregate"]
+        if row["capability_id"] == "spatial_world_model_resource_navigation")
+    assert row["successful_outputs"] == 1
+
+
+def test_persistent_action_memory_reports_save_and_revalidation():
+    trace = {"episode": [
+        _event("learning.persistent_memory", "blarglike", {
+            "state":"saved", "knowledge_id":"memory-1",
+            "semantic_action_id":"action:right", "evaluator_data_used":False,
+        }, 1),
+        _event("learning.persistent_memory", "blarglike", {
+            "state":"revalidated", "knowledge_id":"memory-1",
+            "semantic_action_id":"action:right", "observation_id":"current",
+            "evaluator_data_used":False,
+        }, 2)]}
+    row = next(row for row in build_capability_health(trace,
+        {"agent":"gamescaling", "games":["blarglike"]})["aggregate"]
+        if row["capability_id"] == "productive_persistence")
+    assert row["enabled"] is True
+    assert row["activation_opportunities"] == 2
+    assert row["successful_outputs"] == 2
+
+
 def test_spatial_runtime_evidence_reports_only_measured_outputs():
     stationary = SpatialEntity("s", "target", (10, 10), (10, 10), (0, 0), (0, 0),
         (0, 0), ((10, 10),), .9, 0, "obs-1", 1.0)

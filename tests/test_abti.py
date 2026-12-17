@@ -33,6 +33,25 @@ def standard_results(config=None):
         "runs":[{"run_id":config["run_id"]+"_r01","aggregate_score":aggregate,"games":rows}]}
 
 
+def test_abti_upgrades_legacy_gamescaling_attempts_to_correlated_model_events(tmp_path):
+    episode = tmp_path / "episode"
+    episode.mkdir()
+    rows = [
+        {"event_type": "gamescaling.inference_attempt", "event_id": "a1",
+         "elapsed_gameplay_s": 1, "payload": {"state": "pending", "observation_id": "o1"}},
+        {"event_type": "gamescaling.inference_attempt", "event_id": "a2",
+         "elapsed_gameplay_s": 1.4, "payload": {"state": "completed_empty",
+         "observation_id": "o1", "http_latency_s": .4}},
+    ]
+    (episode / "trace.jsonl").write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+    events, _ = analysis._load_episode(episode)
+    request = next(row for row in events if row["event_type"] == "model.request.created")
+    response = next(row for row in events if row["event_type"] == "model.response")
+    assert request["payload"]["request_type"] == "gamescaling"
+    assert request["payload"]["request_id"] == response["payload"]["request_id"]
+    assert response["payload"]["state"] == "completed_empty"
+
+
 def events(*rows):
     return {"episode": [{"schema_version":1,"sequence":i,"event_id":f"e{i}","event_type":kind,
         "episode_id":"episode","game_id":"off_line","timestamp_monotonic":float(i),"payload":payload}

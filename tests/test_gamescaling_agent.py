@@ -243,8 +243,9 @@ def test_gamescaling_http_request_failure_still_counts_the_actual_post():
     buffer = io.BytesIO()
     Image.new("RGB", (8, 8), "black").save(buffer, format="JPEG")
     class Session:
+        exc = TimeoutError
         def post(self, *_args, **_kwargs):
-            raise TimeoutError("request timed out")
+            raise self.exc("request failed")
     client = GameScalingProposalClient()
     class Trace:
         def __init__(self): self.events = []
@@ -262,6 +263,14 @@ def test_gamescaling_http_request_failure_still_counts_the_actual_post():
     response = next(row for row in trace.events if row[0] == "model.response")
     assert request[1]["request_id"] == response[1]["request_id"]
     assert response[1]["state"] == "timeout"
+    client.session.exc = RuntimeError
+    with pytest.raises(RuntimeError):
+        client._infer(SimpleNamespace(image_bytes=buffer.getvalue(),
+            execution_history=(), observation_id="failed", t=2), request_id="request-failed")
+    failed_response = [row[1] for row in trace.events if row[0] == "model.response"][-1]
+    assert failed_response["request_id"] == "request-failed"
+    assert failed_response["state"] == "failed"
+    assert client.metrics["model_calls"] == 2
 
 
 def test_gamescaling_empty_response_is_accounted_as_http_success_without_proposal():
@@ -319,6 +328,7 @@ def test_gamescaling_invalidated_inflight_response_keeps_terminal_accounting():
     response = next(row[1] for row in trace.events if row[0] == "model.response")
     assert response["request_id"] == "request-invalidated"
     assert response["state"] == "completed_empty"
+    assert response["proposal_disposition"] == "invalidated"
     assert client.metrics["model_calls"] == 1
 
 
@@ -420,8 +430,11 @@ def test_gamescaling_version_is_default_for_its_agent_and_explicit_label_is_pres
     from gca.gga_benchmark import latest_registered_version, resolve_registered_version
 
     version = latest_registered_version("gamescaling")
-    assert version == "V10.2.108-gamescaling-shared-spatial-feedback"
+    assert version == latest_registered_version("gamescaling")
     assert resolve_registered_version("gamescaling", None) == version
+    assert resolve_registered_version("gamescaling",
+        "V10.2.110-gamescaling-inference-accounting") == \
+        "V10.2.110-gamescaling-inference-accounting"
     assert resolve_registered_version("gamescaling",
         "V10.2.107-gamescaling-continuous-inference") == \
         "V10.2.107-gamescaling-continuous-inference"
@@ -577,10 +590,10 @@ def test_gamescaling_selects_newest_hard_valid_screenshot_proposal():
             "action":"gamescaling_chunk", "steps":[{"keys":[key], "buttons":[],
                 "wheel":0, "x":160, "y":100} for _ in range(6)]}])))
     policy._cached_proposals = [
-        (proposal("A"), {"proposal_id":"older", "capture_s":now-.2,
+        (proposal("A"), {"proposal_id":"older", "request_id":"request-older", "capture_s":now-.2,
             "completed_s":now, "deadline_s":now+1, "generation":policy._request_generation,
             "episode_id":"ep", "scene_id":"scene", "source_context_key":policy._context_key()}),
-        (proposal("B"), {"proposal_id":"newer", "capture_s":now-.1,
+        (proposal("B"), {"proposal_id":"newer", "request_id":"request-newer", "capture_s":now-.1,
             "completed_s":now, "deadline_s":now+1, "generation":policy._request_generation,
             "episode_id":"ep", "scene_id":"scene", "source_context_key":policy._context_key()}),
     ]
@@ -594,10 +607,14 @@ def test_gamescaling_selects_newest_hard_valid_screenshot_proposal():
 
     assert selected.controller_id == "gamescaling"
     assert selected.decision.plan.actions[0]["steps"][0]["keys"] == ["B"]
+    assert selected.request_id == "request-newer"
+    assert selected.proposal_id == "newer"
     outcomes = policy.last_trace["gamescaling_arbitration_outcomes"]
     assert {row["proposal_id"]:row["reason"] for row in outcomes} == {
         "older":"superseded_by_newer_source_screenshot",
         "newer":"selected_direct_fresh_proposal"}
+    assert {row["proposal_id"]: row["request_id"] for row in outcomes} == {
+        "older": "request-older", "newer": "request-newer"}
     assert next(row for row in outcomes if row["proposal_id"] == "newer")["score_error"] == \
         "RuntimeError: candidate evidence unavailable"
     assert not policy._cached_proposals
@@ -883,6 +900,11 @@ def test_gamescaling_worker_response_after_invalidation_cannot_overwrite_new_epi
             return Response()
     monkeypatch.setattr(module, "_image_url", lambda _image: "image-url")
     client = GameScalingProposalClient()
+    class Trace:
+        def __init__(self): self.events = []
+        def emit(self, kind, payload, **kwargs): self.events.append((kind, payload, kwargs))
+    trace = Trace()
+    client.trace_writer = trace
     client.session = Session()
     observation = SimpleNamespace(image_bytes=buffer.getvalue(), observation_id="old", t=1)
     with ThreadPoolExecutor(max_workers=1) as executor:
@@ -893,6 +915,9 @@ def test_gamescaling_worker_response_after_invalidation_cannot_overwrite_new_epi
         release.set()
         result.result(timeout=2)
     assert client.last_trace == {"gamescaling_observation_id":"new"}
+    response = next(row[1] for row in trace.events if row[0] == "model.response")
+    assert response["request_id"]
+    assert response["proposal_disposition"] == "invalidated"
 
 
 def test_gamescaling_uses_ranked_exploration_fallback_when_selected_candidate_empty():

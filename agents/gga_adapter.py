@@ -1804,6 +1804,8 @@ class GGAAgentAdapter:
                             "continued_program": True,
                             "controller_id": self._active_program.get("controller_id"),
                             "candidate_id": self._active_program.get("candidate_id"),
+                            "request_id": self._active_program.get("request_id"),
+                            "proposal_id": self._active_program.get("proposal_id"),
                             "candidate_trial_id": self._active_program.get("candidate_trial_id"),
                             "observation_id": self._active_program.get("source_observation_id"),
                             "scene_id": observation.scene_id,

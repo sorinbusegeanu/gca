@@ -769,7 +769,7 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
             model_calls = len(request_ids)
         elif game_scaling_episode:
             model_calls = max(len(gs_legacy_ids), reported_calls)
-        elif agent_kind and "cpu" in agent_kind:
+        elif agent_kind in {"cpu", "cpu-only", "cpu_only", "gca_cpu"}:
             model_calls = 0
         elif reported_calls > 0:
             model_calls = reported_calls

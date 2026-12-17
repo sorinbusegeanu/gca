@@ -113,6 +113,29 @@ def test_score_change_alone_does_not_claim_a_decision_was_effective():
     assert decision["reason"] == "no attributable action-effect or objective-progress evidence"
 
 
+def test_gamescaling_request_is_linked_to_arbitration_and_confirmed_execution():
+    events = [
+        _event(1, "model.request.created", {"request_id": "gs-1", "request_type": "gamescaling",
+            "observation_id": "o1", "state": "submitted"}, t=1, obs="o1", request="gs-1"),
+        _event(2, "model.response", {"request_id": "gs-1", "request_type": "gamescaling",
+            "observation_id": "o1", "state": "completed", "latency_s": .4},
+            t=1.4, obs="o1", request="gs-1"),
+        _event(3, "gamescaling.arbitration", {"request_id": "gs-1", "proposal_id": "p1",
+            "selected": True, "reason": "selected_direct_fresh_proposal"},
+            t=1.5, obs="o1", request="gs-1", proposal_id="p1"),
+        _event(4, "action.execution_feedback", {"request_id": "gs-1", "proposal_id": "p1",
+            "execution_id": "x1", "candidate_id": "c1", "controller_id": "gamescaling",
+            "state": "completed", "actual_input": True},
+            t=1.8, obs="o1", request="gs-1", proposal_id="p1", execution_id="x1"),
+    ]
+    report = analyze_component_effectiveness({"episode-1": events})
+    invocation = report["per_game"]["test_game"]["components"]["strategic_llm"]["decision_records"][0]
+    assert invocation["request_id"] == "gs-1"
+    assert invocation["response_state"] == "completed"
+    assert invocation["accepted"] is True
+    assert invocation["confirmed_execution_ids"] == ["x1"]
+
+
 def test_timeline_keeps_exact_30_second_boundaries_and_event_references():
     trace = [
         _event(1, "agent.decision", {"selected_execution_mode": "cpu", "candidate_id": "a"},

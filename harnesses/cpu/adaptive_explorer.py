@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import copy
 import hashlib
@@ -10,6 +11,8 @@ import math
 import re
 import time
 import uuid
+import logging
+import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
@@ -17,6 +20,7 @@ from typing import Any, Callable
 from harnesses.actions import ActionContract, ActionPlan, normalize_key
 from harnesses.base import Decision, HarnessContext, HarnessObservation
 from harnesses.runtime import AssessmentSignal, ControllerProposal, StrategicGuidance
+from harnesses.learning import GameKnowledgeStore
 
 from .visual import VisualPerformanceAssessor
 from .tracking import SEMANTIC_ROLES, SurvivalAssessor, VisualTrack
@@ -24,6 +28,7 @@ from .tracking import SEMANTIC_ROLES, SurvivalAssessor, VisualTrack
 
 DYNAMIC_CANDIDATE_PREFIXES = (
     "click:", "approach:", "avoid:", "navigate:", "spatial-plan:")
+LOGGER = logging.getLogger(__name__)
 
 
 _OBJECTIVES = {
@@ -77,8 +82,19 @@ class AdaptiveExplorer:
 
     controller_id = "cpu-adaptive-explorer-v2"
 
-    def __init__(self, config: ExplorerConfig | None = None):
+    def __init__(self, config: ExplorerConfig | None = None, *,
+                 knowledge_store: GameKnowledgeStore | None = None):
         self.config = config or ExplorerConfig()
+        self.knowledge_store = knowledge_store or GameKnowledgeStore()
+        self._knowledge_game_id: str | None = None
+        self._provisional_action_memory: list[dict[str, Any]] = []
+        self._memory_revalidation_tasks: dict[asyncio.Task, dict[str, Any]] = {}
+        self._memory_write_tasks: set[asyncio.Task] = set()
+        self._memory_revalidating_ids: set[str] = set()
+        self._memory_applied_ids: set[str] = set()
+        self._memory_rejected_ids: set[str] = set()
+        self._last_memory_write_s: dict[str, float] = {}
+        self._memory_write_lock = threading.Lock()
         self.assessor = VisualPerformanceAssessor(stagnation_window=self.config.stagnation_window)
         self.action_contract = ActionContract(max_actions=1, duration_policy="optional")
         self.rng = __import__("random").Random(self.config.seed)
@@ -126,6 +142,7 @@ class AdaptiveExplorer:
         self._last_outcome_label = "unknown"
         self._last_outcome_at_s = 0.0
         self._knowledge_events: list[dict[str, Any]] = []
+        self._pending_learning_events: list[dict[str, Any]] = []
         self._scene_candidate_hash: str | None = None
         self._scene_candidate_count = 0
         self._allowed_keys: set[str] = set()
@@ -262,6 +279,11 @@ class AdaptiveExplorer:
         return actions[:max(1, max_actions)]
 
     async def activate(self, context: HarnessContext) -> None:
+        await self._flush_memory_tasks()
+        self._memory_revalidation_tasks.clear()
+        self._memory_revalidating_ids.clear()
+        self._memory_applied_ids.clear()
+        self._memory_rejected_ids.clear()
         self.stats.clear()
         self.exploration_reward_sums.clear()
         self.controllability_reward_sums.clear()
@@ -311,6 +333,7 @@ class AdaptiveExplorer:
         self._last_selected_at_s = 0.0
         self._avoid_candidate_once = None
         self._knowledge_events.clear()
+        self._pending_learning_events.clear()
         self._scene_candidate_hash = None
         self._scene_candidate_count = 0
         self._guidance = None
@@ -347,6 +370,14 @@ class AdaptiveExplorer:
         notes = definition.player.context.control_notes
         self.public_brief = " ".join((brief, notes))
         self._episode_id = str(context.game_id)
+        self._knowledge_game_id = str(context.game_id)
+        try:
+            self._provisional_action_memory = await asyncio.to_thread(
+                self.knowledge_store.load_candidates, self._knowledge_game_id)
+        except (OSError, ValueError) as exc:
+            self._provisional_action_memory = []
+            LOGGER.warning("Ignoring unavailable or invalid gameplay memory for %s: %s",
+                self._knowledge_game_id, exc)
         self.viewport = (int(getattr(definition, "width", 1280)),
                          int(getattr(definition, "height", 720)))
         self.objective_categories = self.parse_objectives(self.public_brief)
@@ -363,6 +394,151 @@ class AdaptiveExplorer:
         self.candidates = list(self._base_candidates)
         self._tactical_candidates.clear()
         self.assessor.reset()
+
+    async def _flush_memory_tasks(self) -> None:
+        tasks = [*self._memory_write_tasks, *self._memory_revalidation_tasks]
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _persist_confirmed_action_effect(self, update: dict[str, Any], observation) -> None:
+        if (not update.get("execution_verified") or not self._knowledge_game_id or
+                not getattr(observation, "observation_id", None)):
+            return
+        candidate_id = str(update.get("candidate_id") or "")
+        semantic_id = str(self._candidate_semantic_ids.get(candidate_id) or candidate_id)
+        context = str(update.get("context_key") or "")
+        if not semantic_id or not context:
+            return
+        memory_key = f"{semantic_id}|{context}"
+        now = time.monotonic()
+        if now - self._last_memory_write_s.get(memory_key, float("-inf")) < 5.0:
+            return
+        self._last_memory_write_s[memory_key] = now
+        reward = max(-1.0, min(1.0, float(update.get("reward", 0.0))))
+        content = {"semantic_action_id": semantic_id, "context_key": context,
+            "mean_reward": reward, "sample_count": 1,
+            "controls": sorted(self._allowed_keys)}
+        game_id = self._knowledge_game_id
+        observation_id = str(observation.observation_id)
+        evidence = [f"confirmed physical action {candidate_id} followed by observed visual change at {observation_id}"]
+
+        def write():
+            with self._memory_write_lock:
+                return self.knowledge_store.remember(game_id, "action_effectiveness",
+                    content, confidence=.7,
+                    provenance={"source":"confirmed_cpu_action_effect",
+                        "observation_id":observation_id,
+                        "confidence_method":"confirmed_dispatch_and_visual_outcome"},
+                    evidence=evidence)
+
+        task = asyncio.create_task(asyncio.to_thread(write))
+        self._memory_write_tasks.add(task)
+        task.add_done_callback(self._memory_write_completed)
+
+    def _memory_write_completed(self, task: asyncio.Task) -> None:
+        self._memory_write_tasks.discard(task)
+        try:
+            row = task.result()
+        except Exception as exc:
+            LOGGER.warning("Could not persist confirmed gameplay memory: %s", exc)
+            event = {"event_id":uuid.uuid4().hex, "kind":"persistent_action_effect_save_failed",
+                "state":"failed", "error_type":type(exc).__name__,
+                "evaluator_data_used":False}
+            self._knowledge_events.append(event)
+            self._pending_learning_events.append(event)
+            del self._knowledge_events[:-128]
+            del self._pending_learning_events[:-128]
+            return
+        event = {"event_id":uuid.uuid4().hex, "kind":"persistent_action_effect_saved",
+            "state":"saved", "knowledge_id":row.get("knowledge_id"),
+            "game_id":self._knowledge_game_id,
+            "semantic_action_id":row.get("content", {}).get("semantic_action_id"),
+            "context_key":row.get("content", {}).get("context_key"),
+            "source_observation_id":row.get("provenance", {}).get("observation_id"),
+            "confidence":row.get("confidence"), "evaluator_data_used":False}
+        self._knowledge_events.append(event)
+        self._pending_learning_events.append(event)
+        del self._knowledge_events[:-128]
+        del self._pending_learning_events[:-128]
+
+    def drain_learning_events(self) -> list[dict[str, Any]]:
+        events = self._pending_learning_events
+        self._pending_learning_events = []
+        return [dict(event) for event in events]
+
+    def _refresh_persistent_action_memory(self, observation, context: str) -> None:
+        """Revalidate matching action priors asynchronously against current play."""
+        game_id = self._knowledge_game_id
+        observation_id = getattr(observation, "observation_id", None)
+        has_visual = any(getattr(observation, field, None) is not None
+            for field in ("visual_frame", "image_bytes", "screenshot_path"))
+        if not game_id or not observation_id or not has_visual:
+            return
+        current_controls = sorted(self._allowed_keys)
+        current_contexts = set(self._context_chain(context))
+        current_semantics = set()
+        for action in self.candidates:
+            if isinstance(action, dict):
+                try:
+                    current_semantics.add(self._semantic_action_id(action))
+                except (TypeError, ValueError):
+                    continue
+        # Harvest disk validation completed during prior decisions. Apply only
+        # while the same action semantics, controls and context remain current.
+        for task, meta in tuple(self._memory_revalidation_tasks.items()):
+            if not task.done():
+                continue
+            self._memory_revalidation_tasks.pop(task, None)
+            self._memory_revalidating_ids.discard(str(meta.get("knowledge_id") or ""))
+            try:
+                validated = task.result()
+            except (OSError, ValueError, KeyError) as exc:
+                LOGGER.warning("Could not revalidate gameplay memory: %s", exc)
+                self._memory_rejected_ids.add(str(meta.get("knowledge_id") or ""))
+                continue
+            content = validated.get("content", {})
+            semantic_id = str(content.get("semantic_action_id") or "")
+            source_context = str(content.get("context_key") or "")
+            if (semantic_id not in current_semantics or source_context not in current_contexts or
+                    list(content.get("controls", ())) != current_controls):
+                self._memory_rejected_ids.add(str(validated.get("knowledge_id") or ""))
+                continue
+            try:
+                mean = max(-1.0, min(1.0, float(content["mean_reward"])))
+                count = max(1.0, min(32.0, float(content.get("sample_count", 1))))
+            except (KeyError, TypeError, ValueError):
+                continue
+            self.stats[(source_context, semantic_id)] = [mean * count, count]
+            self._memory_applied_ids.add(str(validated.get("knowledge_id")))
+            event = {"event_id":uuid.uuid4().hex,
+                "kind":"persistent_action_effect_revalidated", "state":"revalidated",
+                "knowledge_id":validated.get("knowledge_id"),
+                "semantic_action_id":semantic_id, "context_key":source_context,
+                "observation_id":observation_id, "evaluator_data_used":False}
+            self._knowledge_events.append(event)
+            self._pending_learning_events.append(event)
+            del self._knowledge_events[:-128]
+            del self._pending_learning_events[:-128]
+        pending_ids = (set(self._memory_revalidating_ids) | self._memory_applied_ids |
+            self._memory_rejected_ids)
+        for row in sorted(self._provisional_action_memory,
+                          key=lambda item: float(item.get("created_at", 0.0)), reverse=True):
+            knowledge_id = str(row.get("knowledge_id") or "")
+            content = row.get("content", {})
+            semantic_id = str(content.get("semantic_action_id") or "")
+            source_context = str(content.get("context_key") or "")
+            if (row.get("category") != "action_effectiveness" or not knowledge_id or
+                    knowledge_id in pending_ids or semantic_id not in current_semantics or
+                    source_context not in current_contexts or
+                    list(content.get("controls", ())) != current_controls):
+                continue
+            self._memory_revalidating_ids.add(knowledge_id)
+            pending_ids.add(knowledge_id)
+            task = asyncio.create_task(asyncio.to_thread(
+                self.knowledge_store.revalidate, game_id, knowledge_id,
+                {"observation_id":str(observation_id),
+                 "evidence":["current screenshot, supported controls and action semantics match the stored context"]}))
+            self._memory_revalidation_tasks[task] = {"knowledge_id":knowledge_id}
 
     def behavior_prerequisite_gaps(self, entities: list[dict[str, Any]]) -> list[str]:
         """Describe perception/spatial prerequisites missing from current tracks."""
@@ -1227,6 +1403,7 @@ class AdaptiveExplorer:
                     "execution_verified": bool((dispatched or held) and matching),
                     "reward_scope": "internal visual novelty and controllability; not evaluator score",
                 })
+                self._persist_confirmed_action_effect(self.last_reward_updates[-1], observation)
                 self._update_duration_level(action_id, reward, bool(signal.stagnated), context_key)
                 if deferred_id is not None:
                     self._deferred_pending.pop(deferred_id, None)
@@ -1277,6 +1454,7 @@ class AdaptiveExplorer:
             stage_started = time.monotonic()
             before_action_selection(signal, self.scene_id)
             stages["candidate_refresh"] = time.monotonic() - stage_started
+        self._refresh_persistent_action_memory(observation, context_key)
         stage_started = time.monotonic()
         proposal = self._select_from_assessment(
             observation, signal, features, context_key, recovering, started,
@@ -2649,6 +2827,7 @@ class AdaptiveExplorer:
     async def close(self) -> None:
         self._pending = None
         self.assessor.close()
+        await self._flush_memory_tasks()
 
 
 __all__ = ["AdaptiveExplorer", "ExplorerConfig"]

@@ -18,7 +18,7 @@ from harnesses.base import Decision
 from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
 from harnesses.cpu.tracking import AutonomousObjectTracker
 from harnesses.lifecycle import VisualLifecycleManager
-from harnesses.cpu.spatial import (SpatialUpdateWorker, SpatialWorldModel,
+from harnesses.cpu.spatial import (ResourceLedger, SpatialUpdateWorker, SpatialWorldModel,
                                    capability_evidence as spatial_capability_evidence)
 from harnesses.actions import normalize_key
 
@@ -87,6 +87,7 @@ class Lumine2CPUPolicy:
             minimum_identity_observations=3, camera_static_masking=True,
             reconstruct_visual_grid=True, smooth_motion=True)
         self.spatial_worker = SpatialUpdateWorker(self.spatial_world_model)
+        self.resource_ledger = ResourceLedger()
         self._spatial_input_history: list[dict[str, Any]] = []
         self._spatial_generation = 0
         self._spatial_result = None
@@ -170,6 +171,7 @@ class Lumine2CPUPolicy:
         self._visual_target_tracker.reset(episode_id=None)
         self._visual_tracker_episode_id = None
         self.spatial_worker.reset(episode_id=None)
+        self.resource_ledger.reset()
         self._spatial_input_history.clear()
         self._spatial_generation = 0
         self._spatial_result = None
@@ -207,6 +209,7 @@ class Lumine2CPUPolicy:
             await finish()
         self.lifecycle.reset()
         self.spatial_worker.reset(episode_id=None)
+        self.resource_ledger.reset()
         self._spatial_input_history.clear()
         self._spatial_generation = 0
         self._spatial_result = None
@@ -1240,13 +1243,26 @@ class Lumine2CPUPolicy:
         captured = getattr(observation, "captured_at_monotonic_s", None)
         timestamp = float(captured) if isinstance(captured, (int, float)) else time.monotonic()
         scene_id = getattr(observation, "scene_id", None)
+        confirmed_action_id = next((str(event.get("execution_id") or event.get("event_id"))
+            for event in reversed(input_events) if event.get("execution_id") or
+            event.get("event_id")), None)
+        confirmed_action_time_s = next((event.get("input_dispatch_monotonic_s")
+            for event in reversed(input_events)
+            if event.get("execution_id") or event.get("event_id")), None)
+        resource_result = self.resource_ledger.observe_visual_results(
+            getattr(observation, "visual_results", None),
+            observation_id=str(observation_id), timestamp_s=timestamp,
+            confirmed_action_id=confirmed_action_id,
+            confirmed_action_time_s=confirmed_action_time_s)
+        resource_budgets = self.resource_ledger.available_budgets(timestamp)
         result, generation = self.spatial_worker.submit(image,
             observation_id=str(observation_id), episode_id=str(episode_id),
             scene_id=str(scene_id) if scene_id is not None else None,
             timestamp_s=timestamp, entities=entities,
             input_events=self._spatial_input_history,
             held_state=getattr(observation, "held_state", None) or {},
-            elapsed_gameplay_s=float(getattr(observation, "t", 0.0)))
+            elapsed_gameplay_s=float(getattr(observation, "t", 0.0)),
+            resource_budgets=resource_budgets)
         if result is None or generation == self._spatial_generation:
             return
         snapshot = result.snapshot
@@ -1279,6 +1295,12 @@ class Lumine2CPUPolicy:
                 "navigation_grid": result.grid,
                 "movement_costs": dict(self.spatial_world_model.movement_costs),
                 "movement_effect": effect,
+                "resource_reading_count": resource_result["accepted"],
+                "resource_rejected_count": resource_result["rejected"],
+                "resource_change_count": len(resource_result["changes"]),
+                "resource_budgets": resource_budgets,
+                "resource_budget_source_observation_id": (str(observation_id)
+                    if resource_budgets else None),
                 "processing_ms": snapshot.processing_ms,
                 "source_observation_id": snapshot.observation_id,
                 "source_capture_monotonic_s": snapshot.timestamp_s,
@@ -1396,6 +1418,10 @@ class Lumine2CPUPolicy:
             if spatial_image is None:
                 spatial_image = self._spatial_image(observation)
             await self.explorer.decide(observation, select_action=False)
+            drain_learning = getattr(self.explorer, "drain_learning_events", None)
+            if callable(drain_learning):
+                for event in drain_learning():
+                    self._emit("learning.persistent_memory", event, observation)
             diagnostics = getattr(self.explorer, "last_visual_candidate_diagnostics", None)
             if isinstance(diagnostics, dict):
                 diagnostics["source_observation_id"] = observation_id

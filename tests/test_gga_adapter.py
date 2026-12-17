@@ -395,6 +395,9 @@ def test_adapter_trace_metrics_include_final_harness_and_tactical_counters(tmp_p
     adapter.episode_id = "ep"
     adapter.current_game_id = "game"
     adapter._open_trace("game")
+    adapter._trace_observation(SimpleNamespace(observation_id="ep:1", frame_number=1,
+        t=1.0, screenshot_path="missing.jpg", capture_timestamp_uncertain=True,
+        action_outcome=None), None)
     adapter._close_trace()
     metrics_path = tmp_path / "traces" / "episodes" / "metrics-test_game" / "trace_metrics.json"
     saved = json.loads(metrics_path.read_text())
@@ -446,6 +449,9 @@ def test_gamescaling_metric_snapshot_includes_request_and_token_counters(tmp_pat
     adapter.episode_id = "ep"
     adapter.current_game_id = "game"
     adapter._open_trace("game")
+    adapter._trace_observation(SimpleNamespace(observation_id="ep:1", frame_number=1,
+        t=1.0, screenshot_path="missing.jpg", capture_timestamp_uncertain=True,
+        action_outcome=None), None)
     snapshot = json.loads((tmp_path / "traces" / "episodes" /
         "gamescaling-metrics_game" / "trace_metrics.json").read_text())
     assert snapshot["agent_metrics"]["agent_kind"] == "gamescaling"

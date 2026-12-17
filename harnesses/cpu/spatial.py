@@ -52,6 +52,155 @@ class SpatialRelation:
     source_observation_id: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class ResourceObservation:
+    """One current screenshot-grounded resource reading; missing values stay unknown."""
+    resource_id: str
+    value: float
+    capacity: float | None
+    confidence: float
+    observation_id: str
+    captured_at_monotonic_s: float
+    visual_provenance: str
+    visible: bool = True
+    replenishment_visible: bool = False
+
+
+class ResourceLedger:
+    """Bounded, evidence-gated inventory and action-cost estimates for route planning."""
+
+    def __init__(self, *, max_age_s: float = 1.0, reserve_fraction: float = .1,
+                 minimum_confidence: float = .6, max_resources: int = 32):
+        if (not math.isfinite(max_age_s) or max_age_s <= 0 or
+                not math.isfinite(reserve_fraction) or not 0 <= reserve_fraction < 1 or
+                not math.isfinite(minimum_confidence) or not 0 <= minimum_confidence <= 1 or
+                max_resources < 1):
+            raise ValueError("resource ledger limits are invalid")
+        self.max_age_s = float(max_age_s)
+        self.reserve_fraction = float(reserve_fraction)
+        self.minimum_confidence = float(minimum_confidence)
+        self.max_resources = int(max_resources)
+        self._current: dict[str, dict[str, Any]] = {}
+        self._action_costs: dict[tuple[str, str], list[float]] = {}
+
+    def reset(self) -> None:
+        self._current.clear()
+        self._action_costs.clear()
+
+    def observe_visual_results(self, visual_results: Any, *, observation_id: str,
+                               timestamp_s: float,
+                               confirmed_action_id: str | None = None,
+                               confirmed_action_time_s: float | None = None) -> dict[str, Any]:
+        if not isinstance(visual_results, Mapping):
+            return self.observe((), observation_id=observation_id,
+                timestamp_s=timestamp_s, confirmed_action_id=confirmed_action_id,
+                confirmed_action_time_s=confirmed_action_time_s)
+        rows = visual_results.get("resource_indicators", visual_results.get("resources", ()))
+        if not isinstance(rows, (list, tuple)):
+            rows = ()
+        return self.observe(rows, observation_id=observation_id,
+            timestamp_s=timestamp_s, confirmed_action_id=confirmed_action_id,
+            confirmed_action_time_s=confirmed_action_time_s)
+
+    def observe(self, rows: Iterable[Mapping[str, Any] | ResourceObservation], *, observation_id: str,
+                timestamp_s: float, confirmed_action_id: str | None = None,
+                confirmed_action_time_s: float | None = None
+                ) -> dict[str, Any]:
+        if not observation_id or not math.isfinite(float(timestamp_s)):
+            return {"accepted": 0, "rejected": 0, "changes": []}
+        accepted = rejected = 0
+        changes = []
+        for row in rows:
+            if isinstance(row, ResourceObservation):
+                row = {"resource_id":row.resource_id, "value":row.value,
+                    "capacity":row.capacity, "confidence":row.confidence,
+                    "observation_id":row.observation_id,
+                    "captured_at_monotonic_s":row.captured_at_monotonic_s,
+                    "visual_provenance":row.visual_provenance,
+                    "visible":row.visible,
+                    "replenishment_visible":row.replenishment_visible}
+            if not isinstance(row, Mapping):
+                rejected += 1
+                continue
+            try:
+                name = str(row.get("resource_id") or row.get("name") or "").strip()[:64]
+                value = float(row["value"])
+                capacity = (None if row.get("capacity") is None else float(row["capacity"]))
+                confidence = float(row.get("confidence", 0.0))
+                captured = float(row.get("captured_at_monotonic_s", timestamp_s))
+                source = str(row.get("observation_id") or "")
+                provenance = str(row.get("visual_provenance") or "")
+            except (KeyError, TypeError, ValueError, OverflowError):
+                rejected += 1
+                continue
+            age = float(timestamp_s) - captured
+            if (not name or not all(math.isfinite(value_) for value_ in
+                    (value, confidence, captured, age)) or
+                    capacity is not None and (not math.isfinite(capacity) or capacity <= 0) or
+                    value < 0 or capacity is not None and value > capacity or
+                    confidence < self.minimum_confidence or confidence > 1 or
+                    source != observation_id or not provenance or not bool(row.get("visible", False)) or
+                    age < -.01 or age > self.max_age_s):
+                rejected += 1
+                continue
+            previous = self._current.get(name)
+            if previous and previous.get("observation_id") != source:
+                delta = value - float(previous["value"])
+                action_time_valid = False
+                if confirmed_action_time_s is not None:
+                    try:
+                        action_time = float(confirmed_action_time_s)
+                        action_time_valid = (math.isfinite(action_time) and
+                            float(previous["captured_at_monotonic_s"]) <= action_time <= captured)
+                    except (TypeError, ValueError, OverflowError):
+                        action_time_valid = False
+                attributed = bool(confirmed_action_id and previous.get("observation_id") and
+                    action_time_valid)
+                replenished = delta > 0 and bool(row.get("replenishment_visible", False))
+                consumed = delta < 0 and attributed
+                if replenished or consumed:
+                    changes.append({"resource_id":name, "delta":delta,
+                        "action_id":confirmed_action_id if consumed else None,
+                        "replenished":replenished, "observation_id":source})
+                    if consumed:
+                        key = (str(confirmed_action_id), name)
+                        values = self._action_costs.setdefault(key, [])
+                        values.append(-delta)
+                        del values[:-32]
+            self._current[name] = {"value":value, "capacity":capacity,
+                "confidence":confidence, "observation_id":source,
+                "captured_at_monotonic_s":captured,
+                "visual_provenance":provenance}
+            accepted += 1
+        for name in list(self._current):
+            state = self._current[name]
+            if float(timestamp_s) - state["captured_at_monotonic_s"] > self.max_age_s:
+                self._current.pop(name, None)
+        while len(self._current) > self.max_resources:
+            oldest = min(self._current, key=lambda key:
+                self._current[key]["captured_at_monotonic_s"])
+            self._current.pop(oldest, None)
+        return {"accepted":accepted, "rejected":rejected, "changes":changes}
+
+    def available_budgets(self, timestamp_s: float) -> dict[str, float]:
+        budgets = {}
+        for name, row in self._current.items():
+            age = float(timestamp_s) - float(row["captured_at_monotonic_s"])
+            if (not math.isfinite(age) or age < -.01 or age > self.max_age_s or
+                    float(row["confidence"]) < self.minimum_confidence):
+                continue
+            reserve = (float(row["capacity"]) * self.reserve_fraction
+                if row["capacity"] is not None else 0.0)
+            budgets[name] = max(0.0, float(row["value"]) - reserve)
+        return budgets
+
+    def action_cost(self, action_id: str, resource_id: str) -> dict[str, float] | None:
+        values = self._action_costs.get((str(action_id), str(resource_id)), ())
+        if not values:
+            return None
+        return {"mean":sum(values) / len(values), "samples":float(len(values))}
+
+
 def spatial_relation(source: Mapping[str, Any], target: Mapping[str, Any], *,
                      horizontal_tolerance_px: float = 8.0,
                      vertical_tolerance_px: float = 8.0) -> SpatialRelation:
