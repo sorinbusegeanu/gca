@@ -1,0 +1,191 @@
+{
+  "benchmark": "20261217_1543",
+  "issues": [
+    {
+      "issue_id": "SPATIAL-PROVENANCE-20261217",
+      "title": "Spatial identity and observation provenance remain unresolved",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "asteroid_capitalist, blarglike, cavebots, off_line",
+      "evidence": "Spatial updates ran 5,957 times, but S-01 failed because source observations were incomplete. The functional diagnostics report unresolved player identity in all four games. S-02 also records 47 motion-confirmed identity observations across Asteroid Capitalist and Blarglike, so the evidence does not establish a uniform localization failure. Exact S-01 event IDs include 9adfa3274a8e45ee8abf50aca7cd8198, ccb5a1cbc8fb4bc5b8cb5645a2ce699a, and 64abba0d71414634aa25df9c263c6c47; S-02 includes 001d703424604c61a5527a4ab2a357b1 and cc31f821c18e4105bef199de2147adc9.",
+      "source": "Trace files: `episodes/20261217_1543_r01_01_asteroid_capitalist_asteroid_capitalist/trace.jsonl` lines 13, 20, 32, and 5173; `episodes/20261217_1543_r01_02_blarglike_blarglike/trace.jsonl` lines 375 and 421, plus nearby observation and semantic events at lines 2–35 and 374–426. Source functions: `agents/lumine2_cpu.py:Lumine2CPU._confirmed_input_events`, `Lumine2CPU._update_spatial_state`, `Lumine2CPU._refresh_exploration_candidates`, and `_apply_spatial_effect`; `harnesses/cpu/spatial.py:SpatialWorldModel.update_frame` and `SpatialUpdateWorker.submit`; `tools/abti/checks.py` S-01 provenance completeness logic. Screenshot paths in the supplied evidence index were not opened: the inspected trace fields resolve the provenance and freshness question, and do not provide exact paired visual evidence for judging the semantic identity decisions.",
+      "root_cause": "The evidence identifies two connected but distinguishable constraints. First, the world model requires visual entity tracks that are current enough to attach a position; confirmed input-motion correlation can identify a track while the corresponding player position remains absent. Second, delayed semantic claims are source-bound and revalidated against matching track, episode, scene, observation and timestamp before use. In the inspected Asteroid Capitalist sample, the semantic response completed for observation `:4` while the spatial update was processing `:16`, and the model correctly did not treat that stale claim as current identity. The evidence does not establish that `_confirmed_input_events` drops complete provenance; it explicitly passes retained confirmed inputs to the worker. Nor does this event sample prove which source-observation completeness predicate caused S-01 to fail across all 5,957 updates. The supported finding is incomplete/lagging visual entity provenance at the world-model input boundary, with downstream position-dependent candidate use gated on current tracks. Causal effect on score is unresolved.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "High: spatial grounding is enabled across all four games, but root cause and gameplay effect are not established.",
+      "investigation_question": "Which stage loses or fails to consume complete public-observation provenance, and do corrected identity inputs change candidate selection or score?",
+      "functions": [
+        "F2",
+        "F3",
+        "F4"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Spatial updates ran 5,957 times, but S-01 failed because source observations were incomplete. The functional diagnostics report unresolved player identity in all four games. S-02 also records 47 motion-confirmed identity observations across Asteroid Capitalist and Blarglike, so the evidence does not establish a uniform localization failure. Exact S-01 event IDs include 9adfa3274a8e45ee8abf50aca7cd8198, ccb5a1cbc8fb4bc5b8cb5645a2ce699a, and 64abba0d71414634aa25df9c263c6c47; S-02 includes 001d703424604c61a5527a4ab2a357b1 and cc31f821c18e4105bef199de2147adc9.",
+      "classification_source": "Supplied ABTI S-01/S-02 evidence and functional_diagnostics G2; source file and function/line references were not supplied.",
+      "classification_root_cause": "The evidence shows incomplete spatial source provenance and inconsistent identity grounding, but does not identify whether the cause is observation intake, tracking, or downstream use of identity.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "Read-only evidence from `/home/zodrak/gca/data/experiments/V10.2.114-ordered-collision-path/20261217_1543`. Asteroid Capitalist spatial events `9adfa3274a8e45ee8abf50aca7cd8198` (observation `gga-1:asteroid_capitalist:8`), `ccb5a1cbc8fb4bc5b8cb5645a2ce699a` (`:12`), and `64abba0d71414634aa25df9c263c6c47` (`:16`) all have no player track, position, or fresh identity. Their position source IDs lag one observation (`:4`, `:8`, `:12`); at `:16` a delayed semantic event still cites source observation `:4`. In contrast, Asteroid Capitalist event `001d703424604c61a5527a4ab2a357b1` at observation `:2624` records confirmed input-motion identity confidence 0.771, while position is unavailable. Blarglike event `0783ac2f4ad74ad5a1c7a391d4f7d535` at `:112` has confirmed identity but no position; `cc31f821c18e4105bef199de2147adc9` at `:116` has confirmed identity confidence 0.690 and position `[908.24, 668.53]`, sourced from `:112`. Thus identity confirmation is possible, but often lacks a current usable position. The spatial event’s own `source_observation_id` is emitted by `Lumine2CPU._update_spatial_state`; input history is filtered by `Lumine2CPU._confirmed_input_events`; identity/position construction is in `SpatialWorldModel.update_frame` (see `harnesses/cpu/spatial.py`); spatial candidate rebuilding and selection is in `Lumine2CPU._refresh_exploration_candidates`.",
+      "confidence": "High that source freshness/current position availability constrain downstream player grounding in the cited samples; medium on this as the explanation for aggregate S-01 because complete per-event failure breakdown was not retrieved. No causal score claim is supported.",
+      "correction": "At the observation-to-spatial boundary, carry an explicit provenance record per entity and player claim: source observation ID, capture timestamp, episode/scene, and whether its geometry belongs to the current frame or is retained prediction. Reject stale semantic claims as today, but preserve them as historical evidence rather than silently presenting them as current; attach current visual tracks to the exact image observation processed by the worker. Ensure worker replacement/coalescing cannot emit a result as current without exposing its actual source observation. Downstream candidate refresh should use player position only when it is current or explicitly allowed as a bounded prediction, and report which case it consumed. Do not weaken identity confidence or freshness checks to increase identity counts.",
+      "test": "Add deterministic regressions for (1) delayed semantic response from an older observation while the current frame has no matching entity, asserting no current player position is emitted; (2) valid input-motion identity with absent/stale entity position, asserting confirmed identity remains distinct from position availability and spatial candidate refresh does not consume a position; (3) worker frame coalescing, asserting each result’s source observation and timestamp match the image/entities actually processed; and (4) fresh matched semantic plus entity evidence, asserting the exact source observation is retained through world-state emission and candidate refresh. Synthetic trace cases should separately test S-01 completeness for current, stale, and missing provenance.",
+      "acceptance": "On these regressions, every spatial entity/player position carries a nonempty source observation ID and capture time; a current-position claim must match the image/entity observation actually processed, and any stale/predicted position must be explicitly marked with age and source. S-01 must fail on missing or mismatched provenance and pass only when all emitted updates meet its declared provenance condition and measured processing P95 is within its 200 ms limit. On a paired, fixed-seed benchmark comparison after a correction, report player identity/position availability and candidate selection differences with exact traces; make no score-causality claim unless controlled repeated runs support it. Score effect remains unestablished in this investigation.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F3",
+          "F4"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The evidence supports an observation-freshness and position-availability investigation under the authoritative V10 spatial understanding and world modelling milestone, but does not isolate a confirmed implementation defect or demonstrate gameplay/score causality. A proposal does not alter the register."
+      },
+      "uncertainties": "The supplied evidence does not identify the aggregate S-01 failure event set or whether it comes from missing `source_observation_id`, evaluator exclusion flags, or processing-latency availability. Motion-confirmed identity does not establish visually correct player identity without exact paired image and trace evidence. Candidate selections and score response to corrected provenance were not established; no decision-quality assessment is warranted from the examined events.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "V81-05",
+      "title": "Lifecycle remains uncertain during gameplay",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "asteroid_capitalist, blarglike, cavebots, off_line",
+      "evidence": "E-01 reports uncertain/unknown lifecycle state for 299.6 of 299.6 observed seconds in each game. The per-game diagnostics also report 100% unknown lifecycle state and missing runtime gate diagnostics. E-01 evidence has no event IDs, timestamps, or episode IDs, so this run does not localize the cause. Earlier issue-register evidence records lifecycle confirmation and recovery exhaustion as unresolved under V81-05.",
+      "source": "`agents/gamescaling.py`: `GameScalingAgent.decide` (around line 1342) calls `VisualLifecycleManager.observe`, routes non-active lifecycle results to `gamescaling-cpu-lifecycle`, and places only the state and owner in `_last_trace` (around lines 1362–1377). `harnesses/lifecycle.py`: `VisualLifecycleManager.observe` (around line 1394) computes `confirmation_gates` and `gate_failures` (around lines 2273–2335). `agents/gga_adapter.py`: `_hybrid_decision_trace` (around line 84) and `_emit_agent_decision_event` (around line 1568) serialize lifecycle data; the inspected decision record contains no gate map.",
+      "root_cause": "The supplied evidence supports missing or unrecorded lifecycle gate diagnostics on the GameScaling trace path; it does not demonstrate that fresh visual lifecycle evidence is ignored. At the inspected observation, title/Play evidence was recognized and used for a click, while active gameplay was not confirmed. Whether each of the other three games similarly recognized lifecycle evidence cannot be established from the inspected bounded sample.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "Unresolved",
+      "investigation_priority": "High: uncertainty spans every episode, but the evidence does not establish a runtime defect mechanism.",
+      "investigation_question": "Do retained trace events show fresh visual lifecycle evidence being ignored, or are lifecycle gate diagnostics absent from this GameScaling path?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.1"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "E-01 reports uncertain/unknown lifecycle state for 299.6 of 299.6 observed seconds in each game. The per-game diagnostics also report 100% unknown lifecycle state and missing runtime gate diagnostics. E-01 evidence has no event IDs, timestamps, or episode IDs, so this run does not localize the cause. Earlier issue-register evidence records lifecycle confirmation and recovery exhaustion as unresolved under V81-05.",
+      "classification_source": "Supplied ABTI E-01 and per_game lifecycle_state_percent evidence; prior issue-register entry V81-05. No source file/function/line references supplied.",
+      "classification_root_cause": "Lifecycle state was not confirmed in the supplied assessment, but the run lacks event-level evidence to distinguish failed recognition from missing or unrecorded lifecycle diagnostics.",
+      "registered_issue_evidence": "## V81-05 · Lifecycle confirmation and exhaustion\n\nRun 2155 recorded zero confirmed active gameplay time. Off Line spent 97.46%\nof sampled time in recovery exhaustion despite learned title signatures.\nAsteroid Capitalist learned no signatures. Eight active findings across Asteroid\nCapitalist and Cavebots used an active-gameplay alias and omitted the action.\nThe parser now accepts these patterns. Acceptance requires positive\nactive evidence to yield active state, visible applicable recovery instructions\nto yield bounded recovery, and uncertainty to allow ordinary CPU decisions.\n\n\nImplementation and regression coverage were added in `harnesses/hybrid.py` and\n`harnesses/lifecycle.py`; focused tests cover saved Off Line startup/restart\nscreenshots, the Asteroid Capitalist active response, canonical lifecycle labels,\nrecovery arbitration and post-dispatch verification. The complete suite passed\n(439 passed, 1 existing Starlette deprecation warning). The authorized V8.1b run\n`20261203_0704` is not valid acceptance evidence: each episode stopped after\n0.631–1.932 seconds with an execution error and zero active-gameplay seconds.\nThe common `TypeError` was reproduced from saved decision inputs, traced to the\nnew rejection-attribution dictionary being initialized as a list, corrected,\nand replayed offline successfully. No gameplay rerun was made. ABTI's artifact\nanalysis was limited (about 284 seconds of investigation); exact usage is\nrecorded in the run's staged-investigation artifacts. This issue remains open\nuntil a successful benchmark demonstrates positive active evidence, bounded\nrecovery, and CPU fallback under uncertainty.",
+      "confirmed_evidence": "In the V10.2.114 run, the Asteroid Capitalist trace records event 59e1bb8d-f0f2-43da-9f8f-a5a53ccc4549 at line 5416, observation gga-1:asteroid_capitalist:2748. Its decision note contains OCR evidence from observation 2708, identifies a title screen and a Play control, and says the click was grounded in the detected text region. The decision state remains `unknown`; the subsequent input.dispatched event 214e55f3-0043-4eda-9139-f77b584bae records the click at (636,453). Screenshot `episodes/20261217_1543_r01_01_asteroid_capitalist_asteroid_capitalist/screenshots/frame-000002748.jpg` visibly shows the title screen and Play button. This is evidence being used to select a lifecycle action, while active-state confirmation remains unestablished. The trace does not include structured lifecycle gate diagnostics. The GameScaling decision trace stores `gamescaling_lifecycle_state` and owner, but not the manager's confirmation gates or gate failures.",
+      "confidence": "high for missing structured diagnostics and the Asteroid Capitalist example; medium for attribution across all four games.",
+      "correction": "Extend the existing GameScaling lifecycle trace boundary to emit a bounded structured lifecycle assessment for each decision: normalized state, transition, evidence identifiers/currentness, confirmation gate outcomes, and gate-failure reasons. Keep it observation-correlated and exclude screenshot/OCR bulk payloads. This allows ABTI to distinguish conservative confirmation from absent or stale evidence without changing lifecycle arbitration.",
+      "test": "Add focused tests for the GameScaling trace serialization: (1) a title screenshot with fresh OCR Play evidence emits the title/uncertain state, the recognized evidence reference and failed active-confirmation gates; (2) fresh post-dispatch active evidence emits successful gate outcomes and active state; (3) stale or out-of-order OCR is explicitly marked stale and cannot confirm active; (4) a GameScaling decision without lifecycle diagnostics fails the trace contract. Use synthetic observations and trace assertions; no gameplay run is implied.",
+      "acceptance": "For every GameScaling CPU lifecycle decision, the authoritative trace includes an observation-correlated structured assessment with state, evidence freshness and gate outcomes. On the title/Play fixture, Play evidence is present, active confirmation is false, and the blocking gate reasons are recorded. On a fresh post-dispatch active fixture, active confirmation and its supporting gates are recorded. ABTI reports missing gate diagnostics as zero for covered GameScaling decisions; report lifecycle confidence separately from configuration presence. Validate with focused tests and a retained artifact replay, then validate runtime coverage in a benchmark before claiming gameplay acceptance.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "medium",
+        "functions": [
+          "F2",
+          "F7"
+        ],
+        "roadmap_milestone": "V8.1",
+        "target_version": "V10.2.114-ordered-collision-path",
+        "blocks_progression": false,
+        "justification": "The GameScaling trace path omits structured lifecycle gate diagnostics even though the lifecycle manager computes them. This is a traceability defect that prevents resolution of the high-uncertainty finding; the evidence does not establish that lifecycle recognition itself fails or that gameplay progression is blocked."
+      },
+      "uncertainties": "Previously established: Only one decision and its screenshot were retrieved for direct semantic review. The supplied index's other listed trace samples do not include lifecycle decision IDs or screenshots, so this evidence does not establish whether the same evidence handling occurs in Blarglike, Cavebots, or Off Line. No causal gameplay outcome is established. Correction is proposed only; no files were modified and no gameplay was run.\n\nValidation gap: Completion validation: completed investigation lacks an exact trace event or observation reference",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V81-02",
+      "title": "Long gaps between physical dispatches have unresolved causes",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "asteroid_capitalist, blarglike, off_line",
+      "evidence": "The supplied diagnostics report 40 inter-dispatch gaps over 1 second in Asteroid Capitalist, 13 in Blarglike, and 15 in Off Line; maxima are reported as 10.0, 10.0, and 1.6 seconds respectively. The finding recommends checking whether a held action spans the gaps. The evidence does not provide the gap event IDs or paired input/decision records needed to determine whether action suppression, waiting, or held input explains them. Existing issue V81-02 concerns missed decision boundaries, so a shared cause is not established.",
+      "source": "Trace source: episodes/20261217_1543_r01_01_asteroid_capitalist_asteroid_capitalist/trace.jsonl and episodes/20261217_1543_r01_02_blarglike_blarglike/trace.jsonl, at the event IDs listed above. Dispatch event construction/emission: agents/gga_adapter.py functions around input-event construction (lines 446, 505–545) and dispatch emission (around 1184). No source function is established as the gap cause. The supplied evidence index does not name Off Line gap events or screenshots that resolve continuity.",
+      "root_cause": "Unresolved. A held control at a sampled dispatch does not show whether it remained held until the next dispatch, and the supplied sample set lacks exact gap boundaries and intervening decision/dispatch lifecycle records for every reported gap. Consequently, neither held-action continuity nor a decision/dispatch stage withholding an executable action is demonstrated.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "Unresolved",
+      "investigation_priority": "Medium: the gaps recur across three games, but physical input continuity and score impact are unknown.",
+      "investigation_question": "For each reported gap, was a confirmed input held, and if not, which decision or dispatch stage withheld an otherwise executable action?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.1"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The supplied diagnostics report 40 inter-dispatch gaps over 1 second in Asteroid Capitalist, 13 in Blarglike, and 15 in Off Line; maxima are reported as 10.0, 10.0, and 1.6 seconds respectively. The finding recommends checking whether a held action spans the gaps. The evidence does not provide the gap event IDs or paired input/decision records needed to determine whether action suppression, waiting, or held input explains them. Existing issue V81-02 concerns missed decision boundaries, so a shared cause is not established.",
+      "classification_source": "Supplied functional_diagnostics G4 and prior issue-register entry V81-02; no exact gap event IDs or source references supplied.",
+      "classification_root_cause": "Unknown: aggregate gap counts do not distinguish intended held actions from missing dispatches or decision-path waits.",
+      "registered_issue_evidence": "## V81-02 · Decision boundary overruns\n\nThe Cavebots event `22ce91f4f6b24054804ac1df53825c72` records five missed\nboundaries after the initial 1.099712 s capture. Cavebots missed 64 boundaries\nand Asteroid Capitalist missed one. V81-04 is an alias for the startup evidence.\nAcceptance requires a timing record or an explicit unresolved attribution for\neach skipped boundary and a demonstrated reduction before claiming a speedup.",
+      "confirmed_evidence": "The supplied sample dispatches confirm input was held at the dispatch instant: Asteroid Capitalist event 21aeb3e297a84bf4aac93e896a993153 (observation gga-1:asteroid_capitalist:2612) records ArrowDown; later sampled click dispatches 214e55f300434eda9139f9d77b584bae (observation :2748), c707d3e5aca6498281ee60d531f5f4a4 (observation :3116), and 6b4e4bf9723147eca1148c18e9d212ca (observation :3316) record held left mouse button. In Blarglike, cc11d3ac354745d3822dec0834258e10 (observation gga-1:blarglike:3480) records key r held; 341dddebac29411e911bbd2ecffb2e45 (observation :2256) records ArrowUp and r; 84d77440c07346d3b732d9c5375f17df (observation :3680) records ArrowLeft. These are endpoint snapshots; they do not establish uninterrupted hold through a gap or explain intervening waits. The supplied compact index includes no Off Line gap event IDs. The full deterministic-evidence file is referenced, but its G4 gap rows were not resolved to exact event IDs here, so the remaining reported gaps cannot be individually attributed.",
+      "confidence": "High that the provided sample events contain the stated held-control snapshots; low for any attribution of the long gaps.",
+      "correction": "For each detected >1-second physical-dispatch gap, persist a compact correlated interval record with prior and next physical_dispatch_id, observation_id, held-control state transitions, action execution lifecycle state, decision/request/proposal terminal state, and timestamps. Attribute a gap to held input only when hold continuity is explicitly confirmed for the full interval; otherwise identify a waiting/suppression stage only when its trace records show an executable action was withheld. Preserve unknown attribution when transitions or lifecycle evidence are missing.",
+      "test": "Add a deterministic trace-fixture regression test covering: a control held continuously across a gap; an explicit release followed by no dispatch; a decision returning wait; an executable decision suppressed before dispatch; and missing transition evidence. Assert that only the first is attributed to held input, each other case is assigned to its evidenced stage, and incomplete records remain unresolved. Include an Off Line fixture and one fixture per reported game.",
+      "acceptance": "For all 40 Asteroid Capitalist, 13 Blarglike, and 15 Off Line reported gaps, produce an exact pair of boundary event IDs and trace-linked held-state/lifecycle evidence. Every gap must be classified as confirmed held input, an evidenced decision/dispatch wait or suppression stage, or explicitly unresolved due to missing evidence. The regression fixtures must pass, and the trace must not label a gap as held without continuous state evidence. This investigation provides no score-causality claim; any later performance claim requires a benchmark under the fixed standard protocol.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F7"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "Current samples confirm held controls at several dispatch instants, but do not resolve continuity or stage attribution across each reported gap. Evidence is insufficient to classify a defect or assign a roadmap milestone."
+      },
+      "uncertainties": "Exact event IDs for the complete gap set, including Off Line, were not available in the supplied compact index. Screenshot evidence does not establish physical input continuity or dispatch-stage causality; no semantic decision assessment is supported.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V81-03",
+      "title": "Score regressions against historical runs are not causally attributable",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "asteroid_capitalist, blarglike, cavebots, off_line",
+      "evidence": "The current aggregate is 0.046281. Reported historical deltas are negative, including against V10.2.112 (aggregate 0.072440), but both references are explicitly marked incompatible historical context. The run therefore establishes scores, not a comparable regression or its cause. The prior issue register has V81-03 for score regressions; this run does not supply matched trace comparisons to resolve causal attribution.",
+      "source": "Current artifact: /home/zodrak/gca/data/experiments/V10.2.114-ordered-collision-path/20261217_1543/config.json and the supplied compact index excerpts for episodes/20261217_1543_r01_01_asteroid_capitalist_asteroid_capitalist/trace.jsonl. Reference configurations: /home/zodrak/gca/data/experiments/V10.2.112-gcastarter-notebook-parity/gcastarter-20261217T141216Z/config.json and /home/zodrak/gca/data/experiments/V10.2/20261207_v102_submission_routing_300/config.json. No implicated source function identified.",
+      "root_cause": "Unresolved. Configuration evidence confirms that the historical runs are not capability-compatible with the current benchmark. The available evidence cannot isolate behavior associated with per-game score differences or attribute the differences causally. No source function is implicated by this investigation.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "Unresolved",
+      "investigation_priority": "Low: low current scores are clear, but these comparisons cannot establish a regression cause or a corrective change.",
+      "investigation_question": "What matched, capability-compatible benchmark and trace comparison can isolate behavior associated with the per-game score differences?",
+      "functions": [
+        "F5",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The current aggregate is 0.046281. Reported historical deltas are negative, including against V10.2.112 (aggregate 0.072440), but both references are explicitly marked incompatible historical context. The run therefore establishes scores, not a comparable regression or its cause. The prior issue register has V81-03 for score regressions; this run does not supply matched trace comparisons to resolve causal attribution.",
+      "classification_source": "Supplied run metrics, references, regressions, and prior issue-register entry V81-03; no source file/function/line references supplied.",
+      "classification_root_cause": "Unresolved; the available reference runs differ in capability configuration and are explicitly incompatible for comparison.",
+      "registered_issue_evidence": "## V81-03 · Score regressions\n\nAgainst V8.0-corrected, Asteroid Capitalist fell from 640 to 300 and Cavebots\nfrom 223 to 165. Acceptance requires matched trace intervals that explain the\nbehavioral differences and a regression test for any confirmed defect.",
+      "confirmed_evidence": "The current run (V10.2.114-ordered-collision-path) and the V10.2.112 reference share seed 67, 300 seconds per game, one run, model gamescaling, and source revision af2652049960aac435404abef72ddfeac9236071. They differ in agent and enabled capabilities: current uses gamescaling with spatial world model, autonomous object discovery and robust spatial correlation; the reference uses gcastarter with entity tracking, dynamic CPU candidates, semantic learning, reusable behaviors, productive persistence, mechanics experiments, continuous capture and slow LLM. The V10.2 reference uses a different source revision, hybrid agent, gpt-6-luna, tactical VLM, and additional enabled capabilities. These configurations do not provide matched comparisons. Current trace evidence includes asteroid_capitalist event IDs ee31c3dc828442f281989e020a75fff1, 984ff8d06ea64b619ffcf1d5af87c5c8 and 0bcc408e01c04dbd9297e75749a93964, associated with observations gga-1:asteroid_capitalist:4, :44 and :48. Retained screenshots include frame-000000004.jpg, frame-000000044.jpg and frame-000000048.jpg. The supplied excerpts show wait and click decisions; they do not establish score impact or explain differences across runs.",
+      "confidence": "high that the cited runs are incompatible; low that any behavioral or causal explanation can be drawn from this evidence.",
+      "correction": "For an attributable comparison, run the same four games under a fixed harness/source revision, agent and model configuration, enabled capability set, game duration, seed, and scoring protocol. Compare each game's trace in matched observation/action intervals, using exact retained pre/post screenshots and aligned trace events to identify candidate behavior differences. Repeat the matched comparison across seeds before attributing consistent differences to a behavior. Preserve the historical runs as incompatible context; do not infer a correction from their aggregate score deltas.",
+      "test": "Regression test proposal: a comparison validator rejects or labels as incompatible any pair of runs whose source revision, agent/model configuration, capability flags, per-game duration, seed, or scoring protocol differ. For a compatible pair, verify that each reported behavioral comparison cites aligned trace event IDs and observation IDs, and exact pre/post screenshot paths. This investigation did not run tests or gameplay.",
+      "acceptance": "A future comparison is eligible for behavioral attribution only when all listed benchmark configuration fields match and its per-game trace intervals are aligned by observation/action evidence. Any claimed decision-quality difference must cite exact pre/post screenshots and trace IDs. A causal defect claim additionally requires a controlled repeat showing the behavior difference persists across seeds; score changes alone do not meet acceptance.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F5",
+          "F8"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The evidence resolves why the reported historical deltas cannot establish a comparable regression: the runs use materially different agents, capabilities, and—in one reference—model and source revision. It does not identify a specific behavioral cause or support a corrective patch or roadmap association."
+      },
+      "uncertainties": "Previously established: No exact matched current/reference trace interval or cross-run screenshot pair was available to explain per-game behavior differences. The supplied current-run screenshots do not support comparison against the references. No source function or confirmed defect can be identified from this evidence.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    }
+  ]
+}

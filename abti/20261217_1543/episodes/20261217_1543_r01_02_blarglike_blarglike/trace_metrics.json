@@ -1,0 +1,232 @@
+{
+  "events": 23916,
+  "written": 23916,
+  "dropped": 0,
+  "dropped_essential": 0,
+  "saturation": 0,
+  "write_errors": 0,
+  "queue_capacity": 4096,
+  "instrumentation_overhead_s": 1.5782252845237963,
+  "producer_overhead_s": 0.0,
+  "total_instrumentation_overhead_s": 1.5782252845237963,
+  "serialization_s": 0.5531212584755849,
+  "writer_busy_s": 2.0301185318967327,
+  "queue_occupancy": 0,
+  "queue_peak": 74,
+  "bytes_written": 42800414,
+  "trace_bytes": 42800414,
+  "writer_terminated": true,
+  "flush_complete": true,
+  "flush_duration_s": 0.0007434740255121142,
+  "trace_writer": {
+    "events": 23916,
+    "written": 23916,
+    "dropped": 0,
+    "dropped_essential": 0,
+    "saturation": 0,
+    "write_errors": 0,
+    "queue_capacity": 4096,
+    "instrumentation_overhead_s": 1.5782252845237963,
+    "producer_overhead_s": 0.0,
+    "total_instrumentation_overhead_s": 1.5782252845237963,
+    "serialization_s": 0.5531212584755849,
+    "writer_busy_s": 2.0301185318967327,
+    "queue_occupancy": 0,
+    "queue_peak": 74,
+    "bytes_written": 42800414,
+    "trace_bytes": 42800414,
+    "writer_terminated": true,
+    "flush_complete": true,
+    "flush_duration_s": 0.0007434740255121142
+  },
+  "agent_metrics": {
+    "cpu_visual_assessments": 0,
+    "owner_transitions": [
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:24"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:520"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:548"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:904"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:1008"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:1456"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:1484"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:1832"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:1940"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:2256"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:2412"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:2728"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:2756"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:3052"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:3160"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:3480"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:3676"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:4036"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:4064"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:4372"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:4476"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:4792"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:4820"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:5168"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:5276"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:5636"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:5744"
+      }
+    ],
+    "gamescaling_proposals": 501,
+    "inference_attempts": 858,
+    "gamescaling_inference_attempts": 858,
+    "inference_failures": 0,
+    "gamescaling_inference_failures": 0,
+    "inference_calls": 857,
+    "gamescaling_inference_calls": 857,
+    "http_requests": 858,
+    "gamescaling_http_requests": 858,
+    "tokens": 8916868,
+    "gamescaling_tokens": 8839120,
+    "prompt_tokens": 8870229,
+    "gamescaling_prompt_tokens": 8802589,
+    "completion_tokens": 46639,
+    "gamescaling_completion_tokens": 36531,
+    "gamescaling_semantic_http_requests": 38,
+    "gamescaling_semantic_prompt_tokens": 67640,
+    "gamescaling_semantic_completion_tokens": 10108,
+    "gamescaling_semantic_total_tokens": 77748,
+    "model_calls": 896,
+    "agent_kind": "gamescaling"
+  },
+  "persistence_status": "complete",
+  "finalized": true
+}
