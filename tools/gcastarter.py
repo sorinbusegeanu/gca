@@ -68,7 +68,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--use-agent57", action="store_true",
         help="enable the optional score-driven adaptive strategy controller")
     parser.add_argument("--debug", action="store_true",
-        help="asynchronously dump raw LLM prompts and answers and archive them after the run")
+        help="asynchronously collect correlated gameplay evidence and archive it after the run")
     parser.add_argument("--duration", type=_positive_seconds, default=300.0, metavar="SECONDS",
         help="gameplay duration for each game, in seconds (default: 300)")
     return parser

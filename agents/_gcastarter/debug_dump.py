@@ -125,8 +125,15 @@ class AsyncDebugDumpWriter:
                     if image_index[0] < len(observation_ids) else None)
                 image_index[0] += 1
                 if observation_id is not None:
-                    rel = self._screenshot_by_observation.get(str(observation_id),
-                        f"screenshots/{re.sub(r'[^A-Za-z0-9_.-]', '_', str(observation_id))}.{ext}")
+                    known_rel = self._screenshot_by_observation.get(str(observation_id))
+                    rel = known_rel or f"screenshots/{re.sub(r'[^A-Za-z0-9_.-]', '_', str(observation_id))}.{ext}"
+                    if raw and known_rel is None:
+                        target = self.directory / rel
+                        if not target.exists():
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            target.write_bytes(raw)
+                        self._screenshot_by_observation[str(observation_id)] = rel
+                        self._screenshot_by_hash[digest] = rel
                 elif rel is None:
                     rel = f"screenshots/assets/{digest}.{ext}"
                 if raw and digest not in self._screenshot_by_hash and observation_id is None:

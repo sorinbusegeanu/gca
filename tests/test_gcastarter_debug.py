@@ -83,6 +83,41 @@ def test_offline_analyzer_classifies_responses_and_separates_ambiguous_rewards(t
     assert len(report["gameplay_contribution"]["ambiguous_attribution"]) == 1
 
 
+def test_debug_publisher_imports_confirmed_actions_and_evaluator_events(tmp_path):
+    import tools.gcastarter as runner
+
+    output = tmp_path / "run"
+    debug_game = output / "gcastarter_debug" / "run_game"
+    debug_game.mkdir(parents=True)
+    (debug_game / "events.jsonl").write_text(json.dumps({
+        "event_type": "action.proposed", "event_id": "proposal", "action_id": "proposal-1",
+        "observation_id": "episode:7"}) + "\n")
+    episode = output / "episodes" / "episode"
+    episode.mkdir(parents=True)
+    events = [
+        {"event_id": "exec", "event_type": "action.execution_feedback",
+         "game_id": "game", "episode_id": "episode", "elapsed_gameplay_s": 2.0,
+         "timestamp_monotonic": 10.0,
+         "correlations": {"execution_id": "exec-1"},
+         "payload": {"execution_id": "exec-1", "pre_action_observation_id": "episode:7",
+             "controller_id": "gamescaling", "state": "completed"}},
+        {"event_id": "score", "event_type": "evaluator.score", "game_id": "game",
+         "episode_id": "episode", "elapsed_gameplay_s": 3.0,
+         "timestamp_monotonic": 11.0, "payload": {"current_score": 50}},
+    ]
+    (episode / "trace.jsonl").write_text("".join(json.dumps(row) + "\n" for row in events))
+
+    runner._import_debug_trace_events(output, output / "gcastarter_debug")
+    imported = [json.loads(line) for line in
+        (debug_game / "events.jsonl").read_text().splitlines()]
+    execution = next(row for row in imported if row["event_type"] == "action.execution_feedback")
+    score = next(row for row in imported if row["event_type"] == "evaluator.score")
+    assert execution["action_id"] == "exec-1"
+    assert execution["payload"]["proposed_action_id"] == "proposal-1"
+    assert score["elapsed_s"] == 3.0
+    assert score["payload"]["current_score"] == 50
+
+
 def test_gcastarter_cli_debug_is_opt_in():
     from tools.gcastarter import _argument_parser
 

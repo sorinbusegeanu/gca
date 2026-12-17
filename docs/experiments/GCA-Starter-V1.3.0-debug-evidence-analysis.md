@@ -17,6 +17,12 @@ comparison is reported only when local `pytesseract` and Tesseract are available
 otherwise screenshot text comparison remains unavailable. Reward attribution is
 post-run and explicitly separates ambiguous intervals.
 
+Analyze a published run with:
+
+```bash
+.venv/bin/python -m tools.gcastarter_analysis abti/<run-id>--V1.3.0-GCA-Starter/gcastarter_debug.zip
+```
+
 Gameplay-time capture is debug-only and queued to the existing writer thread. The
 offline importer and analyzer run after the episode/run. No gameplay benchmark was
 run, so performance and score impact remain unvalidated.

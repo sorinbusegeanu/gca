@@ -692,15 +692,25 @@ class GcaStarterPolicy:
     def _fresh_model_action(self, observation) -> tuple[dict[str, Any] | None, str | None]:
         meta = self._proposal
         if meta is None:
+            self._last_model_rejection_reason = "no_model_proposal"
             return None, None
         if not self._proposal_fresh(meta, observation):
+            self._last_model_rejection_reason = "stale_or_wrong_episode"
             self._proposal = None
             return None, None
         proposal = meta[0]
         plan = getattr(getattr(proposal, "decision", None), "plan", None)
         candidates = list(getattr(plan, "actions", ()) or ())
-        if len(candidates) != 1 or not self._ground_model_action(candidates[0]):
+        if not candidates:
+            self._last_model_rejection_reason = "response_without_executable_action"
             return None, None
+        if len(candidates) != 1:
+            self._last_model_rejection_reason = "multiple_actions"
+            return None, None
+        if not self._ground_model_action(candidates[0]):
+            self._last_model_rejection_reason = "input_validation_failed"
+            return None, None
+        self._last_model_rejection_reason = None
         backend = getattr(self, "backend", "gamescaling")
         return dict(candidates[0]), ("codex_app_server" if backend == "codex_app_server"
                                      else "gamescaling")
@@ -779,8 +789,7 @@ class GcaStarterPolicy:
                 "strategy": strategy, "selected_source": source,
                 "selected_action_id": action_id, "selected_action": chosen,
                 "cpu_proposal": cpu_action,
-                "model_rejection_reason": None if model_action is not None else
-                    "model_proposal_unavailable_or_unusable",
+                "model_rejection_reason": self._last_model_rejection_reason,
                 "model_request_id": model_request_id,
                 "proposal_executed": source in {"gamescaling", "codex_app_server"}},
                 elapsed_s=observation.t, episode_id=observation.episode_id,
