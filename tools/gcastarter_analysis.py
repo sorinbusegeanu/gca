@@ -81,18 +81,27 @@ def analyze_events(events: Iterable[Mapping[str, Any]], root: Path) -> dict[str,
             screenshots[str(event["observation_id"])] = event
 
     score_rows = []
+    captured_score_request_ids = {str(_ids(event).get("request_id")) for event in events
+        if event.get("event_type") == "score.extracted" and _ids(event).get("request_id")}
     evaluator = sorted((event for event in events if event.get("event_type") == "evaluator.score"),
                        key=lambda event: _time(event) or 0.0)
     for event in events:
         if event.get("event_type") not in {"gcastarter.score_observation", "score.extracted"}:
             continue
         payload = _payload(event)
+        request_id = _ids(event).get("request_id") or payload.get("request_id")
+        if (event.get("event_type") == "gcastarter.score_observation" and request_id and
+                str(request_id) in captured_score_request_ids):
+            continue
         score = payload.get("score")
         visible_text = payload.get("visible_text")
         observation_id = str(_ids(event).get("observation_id") or payload.get("observation_id") or "")
         image_event = screenshots.get(observation_id)
         image_ref = image_event.get("screenshot_ref") if image_event else None
-        ocr_text = _ocr(root / image_ref) if image_ref else None
+        image_path = root / image_ref if image_ref else None
+        if image_path is not None and not image_path.is_file():
+            image_path = next(iter(root.rglob(Path(str(image_ref)).name)), image_path)
+        ocr_text = _ocr(image_path) if image_path and image_path.is_file() else None
         evaluator_match = min(evaluator, key=lambda row: abs((_time(row) or 0.0) - (_time(event) or 0.0)),
                               default=None)
         evaluator_score = _payload(evaluator_match).get("current_score",
@@ -128,14 +137,16 @@ def analyze_events(events: Iterable[Mapping[str, Any]], root: Path) -> dict[str,
                         (_time(response) - _time(request)) > 4.0)
         stale_by_arbitration = any(_payload(event).get("model_rejection_reason") ==
             "stale_or_wrong_episode" for event in related_arbitrations)
+        trace_response = related.get("model.response")
+        trace_disposition = _payload(trace_response).get("proposal_disposition") if trace_response else None
         if status in {"failed", "timeout", "error"}:
             quality = "failed"
         elif (status in {"invalidated", "stale"} or
               payload.get("proposal_disposition") == "invalidated" or stale_by_age or
-              stale_by_arbitration):
+              stale_by_arbitration or trace_disposition == "invalidated"):
             quality = "stale"
         elif not answer_ref and not payload.get("response") and not payload.get("raw_text"):
-            quality = "failed" if request and response else "empty"
+            quality = "failed" if request and related.get("vlm.response", related.get("model.response")) else "empty"
         elif status in {"completed_empty", "empty"} or payload.get("proposal_empty") is True:
             quality = "empty"
         elif (parsed is False or payload.get("validation") is False or
@@ -146,19 +157,16 @@ def analyze_events(events: Iterable[Mapping[str, Any]], root: Path) -> dict[str,
         else:
             quality = "valid"
         arb = related_arbitrations
-        execution = [event for event in events if event.get("event_type") in
-            {"action.execution", "action.execution_feedback"} and
-            (_ids(event).get("pre_action_observation_id") or
-             _payload(event).get("pre_action_observation_id") or
-             _payload(event).get("observation_id")) == obs_id and
-            _payload(event).get("controller_id") in {"gamescaling", "codex_app_server"} and
-            _payload(event).get("state") == "completed"]
-        proposal_selected = any(_payload(row).get("selected") is True and
-                _payload(row).get("candidate_source") in {"gamescaling", "codex_app_server"}
-                for row in arb)
+        proposal_selected = any(
+            (_payload(row).get("model_request_id") == request_id and
+             _payload(row).get("selected_source") in {"gamescaling", "codex_app_server"}) or
+            (_payload(row).get("selected") is True and
+             _payload(row).get("candidate_source") in {"gamescaling", "codex_app_server"})
+            for row in arb)
         response_rows.append({"request_id": request_id, "observation_id": obs_id,
+            "request_type": _payload(request).get("request_type") if request else None,
             "quality": quality, "proposal_selected": proposal_selected,
-            "proposal_executed": bool(execution),
+            "proposal_executed": False,
             "prompt_ref": _payload(request).get("prompt_ref") if request else None,
             "response_ref": answer_ref,
             "screenshot_refs": _payload(request).get("screenshot_refs", []) if request else []})

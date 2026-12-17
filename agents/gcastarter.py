@@ -637,6 +637,7 @@ class GcaStarterPolicy:
         chosen = cpu_action
         source = "gcastarter_cpu"
         model_rejection = "no_model_proposal"
+        model_proposal = None
         meta = self._proposal
         model_request_id = (getattr(meta[0], "request_id", None) if meta is not None else None)
         if meta is not None:
@@ -644,6 +645,7 @@ class GcaStarterPolicy:
             if self._proposal_fresh(meta, observation):
                 plan = getattr(getattr(proposal, "decision", None), "plan", None)
                 candidates = list(getattr(plan, "actions", ()) or ())
+                model_proposal = candidates[0] if len(candidates) == 1 else candidates
                 if len(candidates) == 1 and self._ground_model_action(candidates[0]):
                     chosen = dict(candidates[0])
                     source = "codex_app_server" if getattr(self, "backend", "gamescaling") == "codex_app_server" else "gamescaling"
@@ -676,6 +678,7 @@ class GcaStarterPolicy:
             debug_writer.submit_event("action.arbitration", {
                 "selected_source": source, "selected_action_id": action_id,
                 "selected_action": chosen, "cpu_proposal": cpu_action,
+                "model_proposal": model_proposal,
                 "model_rejection_reason": model_rejection,
                 "model_request_id": model_request_id,
                 "cpu_suppressed": chosen is None and cpu_action is not None},
@@ -749,6 +752,9 @@ class GcaStarterPolicy:
         self._submit(observation)
         controller.maybe_request_score(observation, bytes(image))
         strategy = controller.select_strategy(float(observation.t))
+        pending_proposal = self._proposal[0] if self._proposal is not None else None
+        pending_plan = getattr(getattr(pending_proposal, "decision", None), "plan", None)
+        model_proposal = list(getattr(pending_plan, "actions", ()) or ())
         model_request_id = (getattr(self._proposal[0], "request_id", None)
                             if self._proposal is not None else None)
         model_action, model_source = self._fresh_model_action(observation)
@@ -803,7 +809,7 @@ class GcaStarterPolicy:
             debug_writer.submit_event("action.arbitration", {
                 "strategy": strategy, "selected_source": source,
                 "selected_action_id": action_id, "selected_action": chosen,
-                "cpu_proposal": cpu_action,
+                "cpu_proposal": cpu_action, "model_proposal": model_proposal,
                 "model_rejection_reason": self._last_model_rejection_reason,
                 "model_request_id": model_request_id,
                 "proposal_executed": source in {"gamescaling", "codex_app_server"}},

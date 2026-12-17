@@ -53,6 +53,7 @@ def test_debug_writer_records_correlated_event_and_stores_observation_image_once
     prompt = json.loads((tmp_path / "prompt_000001.json").read_text())
     assert prompt["messages"][0]["content"]["asset"] == "screenshots/obs-1.jpg"
     assert (tmp_path / "screenshots/obs-1.jpg").read_bytes() == image
+    assert json.loads((tmp_path / "manifest.json").read_text())["screenshot_count"] == 1
     assert not (tmp_path / "screenshots/assets" /
         f"{hashlib.sha256(image).hexdigest()}.jpg").exists()
 

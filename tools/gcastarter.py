@@ -100,7 +100,8 @@ def _publish_debug_artifacts(output: Path, run_id: str, stdout_lines: list[str])
 def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
     """Copy authoritative post-run execution and evaluator events into each debug episode."""
     wanted = {"action.execution", "action.execution_feedback", "evaluator.score",
-        "gamescaling.arbitration", "gcastarter.adaptive_strategy", "agent.decision"}
+        "gamescaling.arbitration", "gcastarter.adaptive_strategy", "agent.decision",
+        "gcastarter.score_observation", "model.request.created", "model.response"}
     episode_dirs: dict[str, Path] = {}
     known_ids: dict[Path, set[str]] = {}
     proposal_ids: dict[Path, dict[str, str]] = {}
@@ -174,6 +175,16 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
                 stream.write(json.dumps(event, ensure_ascii=False, separators=(",", ":"),
                                         default=str) + "\n")
             known_ids[events_path].add(event["event_id"])
+    for manifest_path in dump_root.rglob("manifest.json"):
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            events_path = manifest_path.parent / "events.jsonl"
+            if events_path.exists():
+                manifest["event_count"] = sum(1 for _ in events_path.open(encoding="utf-8"))
+            manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+                                     encoding="utf-8")
+        except (OSError, json.JSONDecodeError):
+            continue
 
 
 def main(argv: list[str] | None = None) -> int:

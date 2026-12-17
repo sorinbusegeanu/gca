@@ -48,6 +48,8 @@ class AsyncDebugDumpWriter:
         with self._lock:
             if self._closed:
                 return
+            if (metadata or {}).get("episode_id"):
+                self.episode_id = str((metadata or {})["episode_id"])
             self._sequence += 2
             self._submitted_events += 2
             self._inference_calls += 1
@@ -65,6 +67,8 @@ class AsyncDebugDumpWriter:
         with self._lock:
             if self._closed:
                 return
+            if episode_id:
+                self.episode_id = str(episode_id)
             self._sequence += 1
             self._submitted_events += 1
             envelope = {"schema_version": 1, "sequence": self._sequence,
@@ -220,6 +224,9 @@ class AsyncDebugDumpWriter:
             item = self._queue.get()
             try:
                 if item is self._STOP:
+                    self._write_json(self.directory / "manifest.json", {
+                        "schema_version": 1, "episode_id": self.episode_id,
+                        **self.summary})
                     return
                 if item[0] == "event":
                     self._write_event(item[1])
