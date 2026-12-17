@@ -1,0 +1,71 @@
+{
+  "events": 2117,
+  "written": 2117,
+  "dropped": 0,
+  "dropped_essential": 0,
+  "saturation": 0,
+  "write_errors": 0,
+  "queue_capacity": 4096,
+  "instrumentation_overhead_s": 0.11811296205269173,
+  "producer_overhead_s": 0.0,
+  "total_instrumentation_overhead_s": 0.11811296205269173,
+  "serialization_s": 0.04584585136035457,
+  "writer_busy_s": 0.17487968792556785,
+  "queue_occupancy": 0,
+  "queue_peak": 74,
+  "bytes_written": 3970401,
+  "trace_bytes": 3970401,
+  "writer_terminated": true,
+  "flush_complete": true,
+  "flush_duration_s": 9.91369888652116e-05,
+  "trace_writer": {
+    "events": 2117,
+    "written": 2117,
+    "dropped": 0,
+    "dropped_essential": 0,
+    "saturation": 0,
+    "write_errors": 0,
+    "queue_capacity": 4096,
+    "instrumentation_overhead_s": 0.11811296205269173,
+    "producer_overhead_s": 0.0,
+    "total_instrumentation_overhead_s": 0.11811296205269173,
+    "serialization_s": 0.04584585136035457,
+    "writer_busy_s": 0.17487968792556785,
+    "queue_occupancy": 0,
+    "queue_peak": 74,
+    "bytes_written": 3970401,
+    "trace_bytes": 3970401,
+    "writer_terminated": true,
+    "flush_complete": true,
+    "flush_duration_s": 9.91369888652116e-05
+  },
+  "agent_metrics": {
+    "cpu_visual_assessments": 0,
+    "owner_transitions": [
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:24"
+      },
+      {
+        "from": "cpu-selection",
+        "to": "cpu-lifecycle",
+        "reason": "lifecycle_success",
+        "observation_id": "gga-1:blarglike:376"
+      },
+      {
+        "from": "cpu-lifecycle",
+        "to": "cpu-selection",
+        "reason": "continuous_cpu_gameplay",
+        "observation_id": "gga-1:blarglike:404"
+      }
+    ],
+    "inference_attempts": 68,
+    "inference_failures": 0,
+    "inference_calls": 68,
+    "model_calls": 68
+  },
+  "persistence_status": "complete",
+  "finalized": true
+}

@@ -1154,6 +1154,19 @@ _VERSION_EXECUTION_PROFILES["V10.2.96-gamescaling-direct-fresh-proposals"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.95-gamescaling-history-grounding-corrections"],
     "profile_description": "Execute the newest fresh grounded GameScaling proposal at the next CPU arbitration boundary while preserving lifecycle, control and visual-target validation",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.107-gamescaling-continuous-inference"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.96-gamescaling-direct-fresh-proposals"],
+    "profile_description": "Run serialized asynchronous GameScaling inference across uncertain and non-active lifecycle states, and report actual HTTP request calls",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.108-gamescaling-shared-spatial-feedback"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.107-gamescaling-continuous-inference"],
+    "profile_description": "Feed screenshot-tracked, input-correlated spatial state and navigation suggestions into the shared CPU and model candidate pool for GameScaling",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.109-gcastarter-gamescaling"] = {
+    "agent": "gcastarter", "duration_s_per_game": 300.0, "runs": 1,
+    "repeat_same_seed": True, "artifact_profile": "lean",
+    "profile_description": "Notebook-derived generic visual explorer with asynchronous GameScaling vLLM action proposals",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],
@@ -1296,7 +1309,7 @@ def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
         _capability_mapping(args)
         return getattr(args, "hybrid_config", None)
     actual_agent = getattr(args, "agent", None) or "hybrid"
-    if profile.get("agent") in {"lumine2", "lumine2-cpu", "gamescaling"}:
+    if profile.get("agent") in {"lumine2", "lumine2-cpu", "gamescaling", "gcastarter"}:
         if actual_agent != profile["agent"]:
             raise SystemExit(f"{version} requires agent={profile['agent']}; got {actual_agent!r}")
         args.agent = actual_agent
@@ -5121,7 +5134,7 @@ async def run_gga_benchmark(args) -> int:
         getattr(args, "model_endpoint", None) or os.environ.get("GAMESCALING_API_URL") or
         os.environ.get("MODEL_API_URL") or os.environ.get("MODEL_BASE_URL") or
         "http://127.0.0.1:8000/v1")
-        if agent_kind == "gamescaling" else
+        if agent_kind in {"gamescaling", "gcastarter"} else
         getattr(args, "model_endpoint", None) or os.environ.get(
             f"GCA_{args.model.upper().replace('-', '_')}_ENDPOINT") or
         os.environ.get("GCA_MODEL_ENDPOINT"))
@@ -5170,7 +5183,7 @@ async def run_gga_benchmark(args) -> int:
             "model": (getattr(args, "lumine2_model", "Lumine2")
                       if agent_kind in {"lumine2", "lumine2-cpu"} else
                       getattr(args, "gamescaling_model", "gamescaling")
-                      if agent_kind == "gamescaling" else args.model),
+                      if agent_kind in {"gamescaling", "gcastarter"} else args.model),
             "reasoning_effort": args.reasoning_effort,
             "model_thinking": (getattr(args, "model_thinking", None) or
                                ("medium" if agent_kind == "hybrid" and args.model.startswith("gpt-")
@@ -5328,12 +5341,12 @@ async def run_gga_benchmark(args) -> int:
                    getattr(args, "lumine2_model", "Lumine2") if agent_kind in
                    {"lumine2", "lumine2-cpu"} else
                    getattr(args, "gamescaling_model", "gamescaling")
-                   if agent_kind == "gamescaling" else None),
+                   if agent_kind in {"gamescaling", "gcastarter"} else None),
         "backend": (resolved_profile.backend if resolved_profile else
                     "authenticated Codex CLI" if agent_kind == "vlm" else
                     "official Lumine 2 HTTP API" if agent_kind in
                     {"lumine2", "lumine2-cpu"} else
-                    "OpenAI-compatible vLLM GameScaling API" if agent_kind == "gamescaling"
+                    "OpenAI-compatible vLLM GameScaling API" if agent_kind in {"gamescaling", "gcastarter"}
                     else "CPU-only"),
         "model_server_engine": (resolved_profile.serve.engine
                                  if resolved_profile and resolved_profile.serve else None),
@@ -5341,11 +5354,11 @@ async def run_gga_benchmark(args) -> int:
         "model_profile_path": str(model_profile_path) if agent_kind == "hybrid" else None,
         "model_endpoint": (
             (resolved_profile.endpoint or resolved_profile.base_url)
-            if resolved_profile and agent_kind not in {"lumine2", "lumine2-cpu", "gamescaling"}
+            if resolved_profile and agent_kind not in {"lumine2", "lumine2-cpu", "gamescaling", "gcastarter"}
             else ((getattr(args, "gamescaling_api_url", None) or
                    getattr(args, "model_endpoint", None) or
                    os.environ.get("GAMESCALING_API_URL") or
-                   os.environ.get("MODEL_API_URL")) if agent_kind == "gamescaling"
+                   os.environ.get("MODEL_API_URL")) if agent_kind in {"gamescaling", "gcastarter"}
                   else getattr(args, "model_endpoint", None))),
         "lumine2": ({
             "model": getattr(args, "lumine2_model", "Lumine2"),
@@ -5370,7 +5383,7 @@ async def run_gga_benchmark(args) -> int:
             "timeout_s": getattr(args, "gamescaling_timeout_s", 30.0),
             "history_len": getattr(args, "gamescaling_history_len", 5),
             "context_source": "confirmed GGA execution history",
-        } if agent_kind == "gamescaling" else None),
+        } if agent_kind in {"gamescaling", "gcastarter"} else None),
         "tactical_vlm": tactical_config_record,
         "model_max_tokens": resolved_profile.max_tokens if resolved_profile else None,
         "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,

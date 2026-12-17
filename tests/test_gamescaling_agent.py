@@ -46,6 +46,52 @@ def test_gamescaling_execution_history_encodes_confirmed_native_action():
         "<|action_start|>156 0 0 ; Right ; Right ; Right ; LB ; LB ; LB<|action_end|>")
 
 
+def test_gamescaling_feeds_confirmed_spatial_state_to_shared_explorer():
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingCPUAdapter
+
+    class Explorer:
+        def update_visual_candidates(self, entities, **kwargs):
+            self.entities, self.spatial_kwargs = entities, kwargs
+    class Tracker:
+        def update(self, *_args, **_kwargs):
+            return [SimpleNamespace(track_id="p", centroid=(40.0, 50.0),
+                velocity=(4.0, 0.0), confidence=.9, bbox=(35, 45, 45, 55),
+                last_observation_id="o1", last_timestamp_s=10.0)]
+    player = SimpleNamespace(track_id="p", viewport_position=(40.0, 50.0),
+        velocity=(4.0, 0.0), confidence=.9, source_observation_id="o1",
+        source_timestamp_s=10.0)
+    snapshot = SimpleNamespace(episode_id="ep", scene_id="scene", timestamp_s=10.0,
+        observation_id="o1", entities={"p":player}, player_track_id="p",
+        player_identity_confidence=.9, player_identity_provenance="confirmed_input_motion_correlation",
+        camera_motion=(0.0, 0.0), camera_confidence=.5, camera_following=False)
+    result = SimpleNamespace(snapshot=snapshot, navigation={"direction":"right",
+        "target_role":"frontier", "path":[(1, 1), (2, 1)]},
+        movement_cost_samples={"right":2}, grid={"width":4,"height":4,
+            "cell_size_px":20,"geometry_confidence":.8})
+    class Worker:
+        def submit(self, *_args, **_kwargs): return result, 1
+    class Frame:
+        def rgb_image(self):
+            from PIL import Image
+            return Image.new("RGB", (80, 80))
+    explorer = Explorer()
+    policy = GameScalingCPUAdapter(client=SimpleNamespace(metrics={}, last_trace={}),
+        explorer=explorer, lifecycle=SimpleNamespace(), spatial_worker=Worker(),
+        visual_tracker=Tracker())
+    policy._spatial_generation = 0
+    observation = SimpleNamespace(visual_frame=Frame(), episode_id="ep", scene_id="scene",
+        observation_id="o1", captured_at_monotonic_s=10.0, t=1.0, action_outcome=None,
+        held_state={}, public_info={})
+
+    policy._update_shared_spatial_state(observation)
+
+    assert explorer.spatial_kwargs["spatial_control"] is True
+    assert explorer.spatial_kwargs["player_position"] == (40.0, 50.0)
+    assert explorer.spatial_kwargs["navigation_direction"] == "right"
+    assert explorer.entities[0]["semantic_role"] == "player"
+
+
 def test_gamescaling_history_right_click_and_partial_unknown_input():
     from agents.gamescaling import encode_gamescaling_execution_action
     right = encode_gamescaling_execution_action([{"action":"right_click", "duration_ms":66}],
@@ -155,6 +201,12 @@ def test_gamescaling_client_sends_vllm_contract_and_translates_reply():
     client = GameScalingProposalClient(base_url="http://vllm.local/v1",
         model="served-checkpoint", max_tokens=64)
     client.session = Session()
+    class Trace:
+        def __init__(self): self.events = []
+        def emit(self, kind, payload, **kwargs):
+            self.events.append((kind, payload, kwargs))
+    trace = Trace()
+    client.trace_writer = trace
     client.system_prompt = "native GameScaling prompt"
     observation = SimpleNamespace(image_bytes=buffer.getvalue(), public_info={
         "width":320,"height":200}, held_state={}, observation_id="ep:1", t=1.0)
@@ -170,6 +222,104 @@ def test_gamescaling_client_sends_vllm_contract_and_translates_reply():
     assert proposal.controller_id == "gamescaling"
     assert proposal.decision.plan.actions[0]["steps"][0]["keys"] == ["a"]
     assert client.last_trace["gamescaling_inference_state"] == "completed"
+    assert client.metrics["http_requests"] == 1
+    assert client.metrics["model_calls"] == 1
+    request = next(row for row in trace.events if row[0] == "model.request.created")
+    response = next(row for row in trace.events if row[0] == "model.response")
+    assert request[1]["request_id"] == response[1]["request_id"] == proposal.request_id
+    assert request[1]["observation_id"] == response[1]["observation_id"] == "ep:1"
+    assert response[1]["request_type"] == "gamescaling"
+    assert response[1]["state"] == "completed"
+    assert response[1]["usage"] == {"completion_tokens": 12}
+    assert response[1]["latency_s"] >= 0
+
+
+def test_gamescaling_http_request_failure_still_counts_the_actual_post():
+    import io
+    import pytest
+    from PIL import Image
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingProposalClient
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), "black").save(buffer, format="JPEG")
+    class Session:
+        def post(self, *_args, **_kwargs):
+            raise TimeoutError("request timed out")
+    client = GameScalingProposalClient()
+    class Trace:
+        def __init__(self): self.events = []
+        def emit(self, kind, payload, **kwargs): self.events.append((kind, payload, kwargs))
+    trace = Trace()
+    client.trace_writer = trace
+    client.session = Session()
+    with pytest.raises(TimeoutError):
+        client._infer(SimpleNamespace(image_bytes=buffer.getvalue(),
+            execution_history=(), observation_id="timeout", t=1))
+    assert client.metrics["http_requests"] == 1
+    assert client.metrics["model_calls"] == 1
+    assert client.metrics["inference_failures"] == 1
+    request = next(row for row in trace.events if row[0] == "model.request.created")
+    response = next(row for row in trace.events if row[0] == "model.response")
+    assert request[1]["request_id"] == response[1]["request_id"]
+    assert response[1]["state"] == "timeout"
+
+
+def test_gamescaling_empty_response_is_accounted_as_http_success_without_proposal():
+    import asyncio, io
+    from PIL import Image
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingProposalClient
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), "black").save(buffer, format="JPEG")
+    class Response:
+        def raise_for_status(self): pass
+        def json(self): return {"choices": [{"message": {"content": "no action"}}],
+                               "usage": {"prompt_tokens": 7, "completion_tokens": 3}}
+    class Session:
+        def post(self, *_args, **_kwargs): return Response()
+    class Trace:
+        def __init__(self): self.events = []
+        def emit(self, kind, payload, **kwargs): self.events.append((kind, payload, kwargs))
+    client = GameScalingProposalClient()
+    trace = Trace()
+    client.session, client.trace_writer = Session(), trace
+    proposal = asyncio.run(client.decide(SimpleNamespace(image_bytes=buffer.getvalue(),
+        execution_history=(), observation_id="empty", t=1)))
+    response = next(row[1] for row in trace.events if row[0] == "model.response")
+    assert proposal.decision.plan.actions == []
+    assert response["state"] == "completed_empty"
+    assert response["usage"] == {"prompt_tokens": 7, "completion_tokens": 3,
+                                  "total_tokens": 10}
+    assert client.metrics["model_calls"] == 1
+
+
+def test_gamescaling_invalidated_inflight_response_keeps_terminal_accounting():
+    import io
+    from PIL import Image
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingProposalClient
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), "black").save(buffer, format="JPEG")
+    class Response:
+        def raise_for_status(self): pass
+        def json(self): return {"choices": [{"message": {"content": "no action"}}]}
+    class Session:
+        def __init__(self, client): self.client = client
+        def post(self, *_args, **_kwargs):
+            self.client.invalidate_pending()
+            return Response()
+    class Trace:
+        def __init__(self): self.events = []
+        def emit(self, kind, payload, **kwargs): self.events.append((kind, payload, kwargs))
+    client = GameScalingProposalClient()
+    trace = Trace()
+    client.trace_writer, client.session = trace, Session(client)
+    client._infer(SimpleNamespace(image_bytes=buffer.getvalue(), execution_history=(),
+        observation_id="invalidated", t=1), request_id="request-invalidated")
+    response = next(row[1] for row in trace.events if row[0] == "model.response")
+    assert response["request_id"] == "request-invalidated"
+    assert response["state"] == "completed_empty"
+    assert client.metrics["model_calls"] == 1
 
 
 def test_gamescaling_agent_factory_uses_cpu_proposal_policy():
@@ -270,7 +420,11 @@ def test_gamescaling_version_is_default_for_its_agent_and_explicit_label_is_pres
     from gca.gga_benchmark import latest_registered_version, resolve_registered_version
 
     version = latest_registered_version("gamescaling")
-    assert version == "V10.2.96-gamescaling-direct-fresh-proposals"
+    assert version == "V10.2.108-gamescaling-shared-spatial-feedback"
+    assert resolve_registered_version("gamescaling", None) == version
+    assert resolve_registered_version("gamescaling",
+        "V10.2.107-gamescaling-continuous-inference") == \
+        "V10.2.107-gamescaling-continuous-inference"
     assert resolve_registered_version("gamescaling", "V10.2.94-gamescaling-independent-cpu-adapter") == \
         "V10.2.94-gamescaling-independent-cpu-adapter"
 
@@ -364,10 +518,15 @@ def test_gamescaling_proposal_is_arbitrated_asynchronously_with_cpu_candidate():
         visual_frame=object())
     async def run():
         first = await policy.decide(observation)
-        await asyncio.sleep(0)
+        for _ in range(20):
+            if policy._cached_proposals:
+                break
+            await asyncio.sleep(0)
         current = SimpleNamespace(**{**vars(observation), "observation_id":"ep:2",
             "captured_at_monotonic_s":time.monotonic()})
-        return first, await policy.decide(current)
+        selected = await policy.decide(current)
+        await policy.finish_episode()
+        return first, selected
     first, selected = asyncio.run(run())
     assert first.controller_id == "gamescaling-cpu-arbitration"
     assert selected.controller_id == "gamescaling"
@@ -384,6 +543,7 @@ def test_gamescaling_selects_newest_hard_valid_screenshot_proposal():
         metrics = {}
         trace_writer = None
         last_trace = {}
+        async def decide(self, _observation): return SimpleNamespace()
         async def activate(self, _context): pass
         async def finish_episode(self): pass
         async def close(self): pass
@@ -426,7 +586,11 @@ def test_gamescaling_selects_newest_hard_valid_screenshot_proposal():
     ]
     policy._gamescaling_action_grounded = lambda *_args: True
 
-    selected = asyncio.run(policy.decide(observation, submit_gamescaling=False))
+    async def run():
+        selected = await policy.decide(observation, submit_gamescaling=False)
+        await policy.finish_episode()
+        return selected
+    selected = asyncio.run(run())
 
     assert selected.controller_id == "gamescaling"
     assert selected.decision.plan.actions[0]["steps"][0]["keys"] == ["B"]
@@ -500,11 +664,12 @@ def test_gamescaling_metrics_mirror_client_inference_counters():
     from types import SimpleNamespace
     from agents.gamescaling import GameScalingCPUAdapter
     client = SimpleNamespace(metrics={"inference_calls":3,"inference_attempts":4,
-        "inference_failures":1}, last_trace={})
+        "inference_failures":1,"http_requests":4,"model_calls":4}, last_trace={})
     policy = GameScalingCPUAdapter(client=client, explorer=SimpleNamespace(), lifecycle=SimpleNamespace())
     policy._sync_client_metrics()
     assert policy.metrics["inference_calls"] == 3
     assert policy.metrics["gamescaling_inference_failures"] == 1
+    assert policy.metrics["model_calls"] == 4
 
 
 def test_gamescaling_request_trace_records_only_pairs_in_actual_request(monkeypatch):
@@ -541,6 +706,7 @@ def test_gamescaling_deadline_uses_remaining_episode_time():
     from agents.gamescaling import GameScalingCPUAdapter
     class Client:
         metrics={}; last_trace={}
+        invalidated = False
         async def decide(self, _observation): await asyncio.Event().wait()
         def invalidate_pending(self): pass
     class Lifecycle:
@@ -591,12 +757,13 @@ def test_gamescaling_cpu_and_model_candidates_require_the_same_explicit_finite_e
     assert not GameScalingCPUAdapter._candidate_is_eligible({"eligible":True,"final_score":float("nan")})
 
 
-def test_gamescaling_lifecycle_invalidation_updates_owner_trace_and_discards_task():
+def test_gamescaling_lifecycle_uncertainty_keeps_pending_request_and_continues_inference():
     import asyncio
     from types import SimpleNamespace
     from agents.gamescaling import GameScalingCPUAdapter
     class Client:
         metrics={}; last_trace={}
+        invalidated = False
         async def decide(self, _observation): await asyncio.Event().wait()
         def invalidate_pending(self): self.invalidated = True
     class Explorer:
@@ -604,19 +771,92 @@ def test_gamescaling_lifecycle_invalidation_updates_owner_trace_and_discards_tas
         async def decide(self, *_args, **_kwargs): pass
     class Lifecycle:
         transition = None
+        state = "unknown"
         def observe(self, *_args, **_kwargs):
-            return SimpleNamespace(state="menu", action={"action":"wait"}, evidence=(), transition=None)
+            return SimpleNamespace(state=self.state, action={"action":"wait"}, evidence=(), transition=None)
         def reset(self): pass
     async def run():
         client = Client()
         policy = GameScalingCPUAdapter(client=client, explorer=Explorer(), lifecycle=Lifecycle())
-        policy._task = asyncio.create_task(client.decide(None))
         observation = SimpleNamespace(observation_id="o", episode_id="e", scene_id="s",
             public_info={}, t=1)
-        result = await policy.decide(observation)
+        result = await policy.decide(observation, submit_gamescaling=False)
         assert result.controller_id == "gamescaling-cpu-lifecycle"
-        assert policy._task is None and client.invalidated
+        assert policy._task is not None and not client.invalidated
+        assert policy._task_meta["observation_id"] == "o"
         assert policy.last_trace["execution_lifecycle_owner"] == "cpu-lifecycle"
+        pending_task = policy._task
+        policy.lifecycle.state = "menu"
+        next_observation = SimpleNamespace(observation_id="o2", episode_id="e", scene_id="s",
+            public_info={}, t=1.2)
+        await policy.decide(next_observation, submit_gamescaling=False)
+        assert policy._task is pending_task
+        assert policy._task_meta["observation_id"] == "o"
+        await policy.finish_episode()
+    asyncio.run(run())
+
+
+def test_gamescaling_retries_after_failed_and_empty_requests_with_latest_observation_history():
+    import asyncio
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingCPUAdapter
+
+    class Client:
+        metrics = {}
+        last_trace = {}
+        timeout_s = 3.0
+        def __init__(self):
+            self.observations = []
+            self.releases = [asyncio.Event() for _ in range(4)]
+        async def decide(self, observation):
+            index = len(self.observations)
+            self.observations.append(observation)
+            await self.releases[index].wait()
+            if index == 0:
+                raise TimeoutError("first request timed out")
+            return SimpleNamespace(decision=SimpleNamespace(
+                plan=SimpleNamespace(actions=[])))
+    class Explorer:
+        assessor = SimpleNamespace(last_features=None)
+        async def decide(self, *_args, **_kwargs): pass
+    class Lifecycle:
+        def observe(self, *_args, **_kwargs):
+            return SimpleNamespace(state="unknown", action={"action":"wait"},
+                evidence=(), transition=None)
+        def reset(self): pass
+
+    async def run():
+        client = Client()
+        policy = GameScalingCPUAdapter(client=client, explorer=Explorer(), lifecycle=Lifecycle())
+        policy._spatial_image = lambda _observation: None
+        first = SimpleNamespace(observation_id="o1", episode_id="e", scene_id="s",
+            captured_at_monotonic_s=10.0, image_bytes=b"frame-1", execution_history=(),
+            public_info={}, t=1)
+        latest_history = ({"observation_index": 7, "image_bytes": b"history-7",
+            "executed_action":"confirmed-action-7", "confirmed":True},)
+        latest = SimpleNamespace(observation_id="o2", episode_id="e", scene_id="s",
+            captured_at_monotonic_s=10.2, image_bytes=b"frame-2",
+            execution_history=latest_history, public_info={}, t=1.2)
+        await policy.decide(first, submit_gamescaling=False)
+        await asyncio.sleep(0)
+        await policy.decide(latest, submit_gamescaling=False)
+        client.releases[0].set()
+        async def wait_for_count(count):
+            for _ in range(100):
+                if len(client.observations) >= count:
+                    return
+                await asyncio.sleep(0)
+            raise AssertionError(f"expected {count} inference requests")
+        await wait_for_count(2)
+        assert [item.observation_id for item in client.observations[:2]] == ["o1", "o2"]
+        assert client.observations[1].image_bytes == b"frame-2"
+        assert client.observations[1].execution_history == latest_history
+        assert policy._task_meta["observation_id"] == "o2"
+        client.releases[1].set()
+        await wait_for_count(3)
+        assert client.observations[2].observation_id == "o2"
+        assert client.observations[2].execution_history == latest_history
+        await policy.finish_episode()
     asyncio.run(run())
 
 

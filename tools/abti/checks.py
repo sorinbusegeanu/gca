@@ -135,7 +135,7 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
         registered = _version_execution_profile(version)
         if registered.get("agent") in {"lumine2", "lumine2-cpu"}:
             lumine_execution_profile = registered
-        elif registered.get("agent") == "gamescaling":
+        elif registered.get("agent") in {"gamescaling", "gcastarter"}:
             gamescaling_execution_profile = registered
     v82_modes = {"V8.2": "coach", "V8.2a": "observe", "V8.2b": "learn", "V8.2c": "coach"}
     v82_base = next((key for key in v82_modes if version == key or version.startswith(key + "-seed")), None)
@@ -159,7 +159,7 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
         profile = gamescaling_execution_profile
         gamescaling_config = config.get("gamescaling") if isinstance(
             config.get("gamescaling"), dict) else {}
-        expected.update({"agent": "gamescaling",
+        expected.update({"agent": registered.get("agent", "gamescaling"),
             "backend": "OpenAI-compatible vLLM GameScaling API",
             "runtime": "official-kaggle-gga", "runs": 1,
             "duration_s_per_game": profile.get("duration_s_per_game", 60.0),

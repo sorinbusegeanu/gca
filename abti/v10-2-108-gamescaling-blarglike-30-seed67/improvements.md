@@ -1,0 +1,14 @@
+# Improvements
+
+No actionable proposals were recorded. See `trace-analysis.md`.
+
+## Reusable behavior evidence
+
+Counts distinguish candidate availability, CPU selection, final arbitration, confirmed dispatch, and recorded progress. A CPU selection does not imply it won final arbitration or executed.
+
+| Game | Candidates | CPU selected | Final arbitration | Dispatched | Progress / completion | Visual judgments / opportunities | Exact paired frames | Pool-count discrepancies |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| blarglike | 0 | 0 | 0 | 0 | 0 | 0 / 0 | 0 | 0 |
+
+### blarglike evidence details
+

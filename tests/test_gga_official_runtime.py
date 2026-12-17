@@ -204,3 +204,41 @@ def test_official_result_uses_persisted_agent_metrics_when_model_trace_events_ar
         "prompt_tokens": None, "completion_tokens": None, "total_tokens": None,
     }
     assert row["effective_actions"] == 1
+
+
+def test_official_result_deduplicates_gamescaling_requests_and_responses(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from gca.gga_official_benchmark import _read_official_run
+    output = tmp_path / "artifacts"
+    runner_output = output / "official_runtime" / "run-job"
+    source = runner_output / "blarglike"
+    source.mkdir(parents=True)
+    (source / "episode.json").write_text(json.dumps({
+        "status": "ok", "elapsed_s": 30, "steps": 1, "raw_best": 0, "score": 0,
+    }))
+    (source / "steps.jsonl").write_text("")
+    metrics_dir = output / "episodes" / "run_blarglike"
+    metrics_dir.mkdir(parents=True)
+    request = {"event_type": "model.request.created", "correlations": {"request_id": "g-1"},
+        "payload": {"request_id": "g-1", "request_type": "gamescaling"}}
+    response = {"event_type": "model.response", "correlations": {"request_id": "g-1"},
+        "payload": {"request_id": "g-1", "request_type": "gamescaling", "state": "completed",
+                    "latency_s": .5, "usage": {"prompt_tokens": 4, "completion_tokens": 2,
+                    "total_tokens": 6}}}
+    (metrics_dir / "trace.jsonl").write_text("\n".join(json.dumps(row) for row in
+        (request, request, response, response)) + "\n")
+    (metrics_dir / "trace_metrics.json").write_text(json.dumps({"agent_metrics": {
+        "agent_kind": "gamescaling", "model_calls": 7,
+        "tokens": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6}}}))
+    class Runtime:
+        @staticmethod
+        def import_module(_name):
+            return SimpleNamespace(summarize_run=lambda _path: ([{"game": "blarglike",
+                "score": 0.0}], []))
+    result = _read_official_run(runtime=Runtime(), runner_output=runner_output,
+        output=output, run_id="run", seed=67, game_ids=("blarglike",))
+    row = result["games"][0]
+    assert row["model_calls"] == 1
+    assert row["inference_latency_samples_s"] == [.5]
+    assert row["tokens"] == {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6}

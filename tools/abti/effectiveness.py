@@ -448,10 +448,37 @@ def _episode_analysis(episode_id: str, events: list[dict[str, Any]]) -> dict[str
         response = strategic_responses.get(request_id)
         failures = validation_failures.get(request_id, [])
         guidance = [event for event in guidance_events if _id(event, "request_id") == request_id]
+        request_type = str(_payload(request).get("request_type") or "")
+        gamescaling = request_type.casefold() == "gamescaling"
+        gs_arbitration = [event for event in events
+            if event.get("event_type") == "gamescaling.arbitration" and
+            _id(event, "request_id") == request_id]
+        gs_execution = [event for event in events
+            if event.get("event_type") in {"action.execution_feedback", "action.execution"} and
+            _id(event, "request_id") == request_id]
+        confirmed_gs_execution = [event for event in gs_execution
+            if str(_payload(event).get("state") or "").casefold() == "completed"]
         latency = _payload(response).get("latency_s") if response else None
         state = str(_payload(response).get("state") or "missing") if response else "missing"
         influence = None
-        if failures or state in {"failed", "error", "invalid"}:
+        if gamescaling and confirmed_gs_execution:
+            execution = confirmed_gs_execution[-1]
+            candidate_id = str(_payload(execution).get("candidate_id") or "") or None
+            classification, reason, evidence = linked_outcome(candidate_id, None, _time(execution))
+            if classification == "inconclusive":
+                reason = "GameScaling proposal was selected and physically completed; no attributed effect outcome is available"
+            evidence = [_ref(response)] if response else [_ref(request)]
+            evidence.extend(_ref(row) for row in gs_arbitration[-1:])
+            evidence.extend(_ref(row) for row in confirmed_gs_execution[-1:])
+        elif gamescaling and gs_arbitration:
+            selected_rows = [row for row in gs_arbitration if _payload(row).get("selected") is True]
+            if selected_rows:
+                classification, reason = "inconclusive", "GameScaling proposal selected; physical completion evidence is absent"
+            else:
+                classification, reason = "inconclusive", "GameScaling proposal was not selected for execution"
+            evidence = [_ref(response)] if response else [_ref(request)]
+            evidence.extend(_ref(row) for row in gs_arbitration)
+        elif failures or state in {"failed", "error", "invalid"}:
             classification, reason = "erroneous", "strategic response failed parsing or validation"
             evidence = [_ref(event) for event in failures] or ([_ref(response)] if response else [_ref(request)])
         else:
@@ -484,6 +511,9 @@ def _episode_analysis(episode_id: str, events: list[dict[str, Any]]) -> dict[str
                     evidence = [_ref(row) for row in rejected] or ([_ref(response)] if response else [_ref(request)])
         selected_candidate = (str(_payload(influence).get("selected_action_id") or "")
                               if influence else None)
+        if gamescaling and not selected_candidate:
+            selected_candidate = next((str(_payload(row).get("candidate_id"))
+                for row in reversed(confirmed_gs_execution) if _payload(row).get("candidate_id")), None)
         strategic_records.append({"component": "strategic_llm", "classification": classification,
             "reason": reason, "request_id": request_id,
             "decision_event": _ref(influence if influence else response or request),
@@ -491,13 +521,20 @@ def _episode_analysis(episode_id: str, events: list[dict[str, Any]]) -> dict[str
             "request_type": _payload(request).get("request_type"), "response_state": state,
             "candidate_id": selected_candidate or None,
             "latency_s": latency if isinstance(latency, (int, float)) else None,
-            "accepted": any(bool(_payload(row).get("accepted")) for row in guidance),
+            "accepted": any(bool(_payload(row).get("accepted")) for row in guidance) or
+                any(bool(_payload(row).get("selected")) for row in gs_arbitration),
             "applicable": any(bool(_payload(row).get("applicable")) for row in guidance),
-            "influenced": any(bool(_payload(row).get("candidate_scores_modified") or
+            "influenced": any(bool(_payload(row).get("selected")) for row in gs_arbitration) or
+                any(bool(_payload(row).get("candidate_scores_modified") or
                 _payload(row).get("action_selection_changed") or
                 _payload(row).get("trial_duration_changed")) for row in guidance),
             "arbitration_reasons": list(dict.fromkeys(str(_payload(row).get("arbitration_reason"))
                 for row in guidance if _payload(row).get("arbitration_reason"))),
+            "proposal_arbitration": [{"reason": _payload(row).get("reason"),
+                "selected": _payload(row).get("selected"),
+                "proposal_id": _payload(row).get("proposal_id")} for row in gs_arbitration],
+            "confirmed_execution_ids": [str(_payload(row).get("execution_id"))
+                for row in confirmed_gs_execution if _payload(row).get("execution_id")],
             "decision_changed": any(bool(_payload(row).get("action_selection_changed")) for row in guidance),
             "recommendation_assessed_independently": bool(guidance and not any(
                 bool(_payload(row).get("accepted")) or bool(_payload(row).get("applicable"))

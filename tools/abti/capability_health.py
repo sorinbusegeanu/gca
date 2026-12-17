@@ -138,18 +138,22 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
             "lumine_dynamic_prompt_composition", "lumine_action_execution",
             "lumine_cpu_visual_monitoring", "lumine_cpu_action_arbitration",
             "lumine_cpu_verified_recovery"}
-    if agent == "gamescaling":
+    if agent in {"gamescaling", "gcastarter"}:
         return definition.capability_id in {
             "runtime_initialization", "visual_capture_processing",
             "lifecycle_recognition_recovery", "cpu_exploration_action_execution",
             "local_evaluator_scoring", "gamescaling_async_proposals",
-            "gamescaling_execution_history", "gamescaling_cpu_arbitration"}
+            "gamescaling_execution_history", "gamescaling_cpu_arbitration",
+            "player_identification_input_movement", "camera_movement_estimation_compensation",
+            "entity_velocity_trajectory_prediction", "spatial_world_model_resource_navigation",
+            "spatial_frontier_exploration", "autonomous_cpu_object_discovery",
+            "adaptive_spatial_motion_model", "visual_navigation_reconstruction"}
     if key == "lumine2":
         return agent in {"lumine2", "lumine2-cpu"}
     if key == "lumine2-cpu":
         return agent == "lumine2-cpu"
     if key == "gamescaling":
-        return agent == "gamescaling"
+        return agent in {"gamescaling", "gcastarter"}
     if definition.always_enabled:
         return True
     if key == "objective_understanding":
@@ -323,7 +327,7 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
             bool(payload.get("navigation_suggestion_available")) or
             _integer(payload.get("movement_cost_sample_count")) > 0)
     if capability_id == "spatial_frontier_exploration":
-        return (kind == "lumine_cpu.navigation_arbitration" and
+        return (kind in {"lumine_cpu.navigation_arbitration", "gamescaling.navigation_arbitration"} and
             payload.get("navigation_target_role") == "frontier" and
             bool(payload.get("route_action_selected")) and
             _integer(payload.get("navigation_path_cells")) >= 2)
@@ -434,7 +438,7 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "spatial_world_model_resource_navigation":
         return kind == "spatial.world_state"
     if capability_id == "spatial_frontier_exploration":
-        return (kind == "lumine_cpu.navigation_arbitration" and
+        return (kind in {"lumine_cpu.navigation_arbitration", "gamescaling.navigation_arbitration"} and
             payload.get("navigation_target_role") == "frontier")
     if capability_id == "multi_frame_strategic_visual_context":
         return kind == "model.request"
@@ -552,7 +556,7 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "lumine_cpu_action_arbitration":
         return kind == "lumine_cpu.arbitration" and state in {"error", "failed", "failure"}
     if capability_id == "spatial_frontier_exploration":
-        return (kind == "lumine_cpu.navigation_arbitration" and
+        return (kind in {"lumine_cpu.navigation_arbitration", "gamescaling.navigation_arbitration"} and
             payload.get("navigation_target_role") == "frontier" and
             payload.get("route_action_selected") is False)
     explicit_error = bool(payload.get("error") or payload.get("exception")) or state in {"error", "failed", "failure"}

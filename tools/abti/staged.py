@@ -557,8 +557,11 @@ def _compact_trace_event(row):
             'input_dispatch_monotonic_s', 'coordinate_space'},
         'model.request': {'request_id', 'observation_id', 'request_started_monotonic_s',
             'response_deadline_monotonic_s', 'lifecycle_state'},
+        'model.request.created': {'request_id', 'observation_id', 'request_type', 'model_id',
+            'state', 'request_started_monotonic_s', 'source_observation_index'},
         'model.response': {'request_id', 'observation_id', 'state', 'latency_s', 'error',
-            'validation', 'response_arrived_monotonic_s'},
+            'request_type', 'model_id', 'usage', 'provider_usage', 'proposal_valid',
+            'proposal_empty', 'validation', 'response_arrived_monotonic_s'},
     }.get(kind)
     if fields is None:
         fields = {'request_id', 'proposal_id', 'observation_id', 'state', 'kind', 'reason',

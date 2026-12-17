@@ -698,16 +698,40 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
                 value = payload.get("persistence_latency_s")
                 if isinstance(value, (int, float)) and value >= 0:
                     timing["screenshot_persistence_s"].append(float(value))
-        request_ids = {str((event.get("correlations") or {}).get("request_id"))
-                       for event in trace_events
-                       if event.get("event_type") in {"model.request.created", "model.request"}
-                       and (event.get("correlations") or {}).get("request_id") is not None}
+        request_ids = set()
+        for event in trace_events:
+            if event.get("event_type") not in {"model.request.created", "model.request"}:
+                continue
+            payload = event.get("payload") or {}
+            request_id = payload.get("request_id") or (event.get("correlations") or {}).get("request_id")
+            if request_id is not None:
+                request_ids.add(str(request_id))
+        # Older GameScaling traces predate the canonical contract. Their
+        # pending attempt is the closest evidence of an actual POST.
+        gs_legacy_ids = set()
+        for event in trace_events:
+            if event.get("event_type") != "gamescaling.inference_attempt":
+                continue
+            payload = event.get("payload") or {}
+            if payload.get("state") != "pending":
+                continue
+            request_id = payload.get("request_id") or payload.get("observation_id")
+            if request_id is not None:
+                gs_legacy_ids.add(str(request_id))
         inference_latencies = []
-        model_response_count = 0
+        response_by_id = {}
+        response_without_id = []
         for event in trace_events:
             if event.get("event_type") != "model.response":
                 continue
-            model_response_count += 1
+            payload = event.get("payload") or {}
+            response_id = payload.get("request_id") or (event.get("correlations") or {}).get("request_id")
+            if response_id is None:
+                response_without_id.append(event)
+            else:
+                response_by_id[str(response_id)] = event
+        unique_responses = list(response_by_id.values()) + response_without_id
+        for event in unique_responses:
             payload = event.get("payload") or {}
             model_usage = payload.get("usage")
             if isinstance(model_usage, Mapping):
@@ -737,11 +761,22 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
             reported_calls = max(0, int(reported_calls))
         else:
             reported_calls = 0
-        model_calls = (len(request_ids) if request_ids else
-                       reported_calls if reported_calls > 0 else
-                       max(model_response_count, sum(1 for event in inference_events
-                           if event.get("stage") in {"response_parsing", "action_translation"} or
-                              event.get("http_request_latency_s") is not None)))
+        agent_kind = str(agent_metrics.get("agent_kind") or "").casefold()
+        game_scaling_episode = (agent_kind == "gamescaling" or bool(gs_legacy_ids) or
+            any((event.get("payload") or {}).get("request_type") == "gamescaling"
+                for event in trace_events if event.get("event_type") == "model.request.created"))
+        if request_ids:
+            model_calls = len(request_ids)
+        elif game_scaling_episode:
+            model_calls = max(len(gs_legacy_ids), reported_calls)
+        elif agent_kind and "cpu" in agent_kind:
+            model_calls = 0
+        elif reported_calls > 0:
+            model_calls = reported_calls
+        else:
+            model_calls = max(len(unique_responses), sum(1 for event in inference_events
+                if event.get("stage") in {"response_parsing", "action_translation"} or
+                   event.get("http_request_latency_s") is not None))
         if not inference_latencies:
             for event in inference_events:
                 if not isinstance(event, Mapping):
@@ -759,7 +794,7 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
                         and not isinstance(value, bool)):
                     usage_totals[field] = int(value)
                     usage_counts[field] = model_calls
-        if model_calls == 0 and model_response_count == 0 and not inference_events:
+        if model_calls == 0 and not unique_responses and not inference_events:
             # CPU-only episodes have known zero model/token usage.
             usage = {key: 0 for key in usage_totals}
         else:

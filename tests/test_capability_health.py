@@ -208,6 +208,27 @@ def test_frontier_exploration_health_requires_a_grounded_route_output():
     assert row["runtime_errors"] == 1
 
 
+def test_gamescaling_frontier_arbitration_is_included_in_health_evidence():
+    trace = {"episode": [
+        _event("spatial.world_state", "blarglike", {
+            "player_position_available": True,
+            "navigation_semantic_target_count": 0,
+        }, 1),
+        _event("gamescaling.navigation_arbitration", "blarglike", {
+            "navigation_target_role": "frontier", "navigation_path_cells": 3,
+            "route_action_selected": True, "state": "selected",
+        }, 2)]}
+
+    row = next(row for row in build_capability_health(trace,
+        {"agent":"gamescaling", "games":["blarglike"]})["aggregate"]
+        if row["capability_id"] == "spatial_frontier_exploration")
+
+    assert row["enabled"] is True
+    assert row["activation_opportunities"] == 1
+    assert row["activations"] == 1
+    assert row["successful_outputs"] == 1
+
+
 def test_spatial_runtime_evidence_reports_only_measured_outputs():
     stationary = SpatialEntity("s", "target", (10, 10), (10, 10), (0, 0), (0, 0),
         (0, 0), ((10, 10),), .9, 0, "obs-1", 1.0)

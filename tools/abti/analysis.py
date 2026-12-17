@@ -727,6 +727,43 @@ def _load_episode(path: Path, *, errors: list[str] | None = None) -> tuple[list[
         events.append({"schema_version": 1, "event_id": "trace-metrics", "event_type": "runtime.trace_metrics",
             "sequence": len(events)+1, "episode_id": path.name,
             "game_id": episode_game_id, "payload": metrics})
+    gs_attempts = [event for event in events if event.get("event_type") ==
+        "gamescaling.inference_attempt" and isinstance(event.get("payload"), dict)]
+    canonical_gs_observations = {str((event.get("payload") or {}).get("observation_id"))
+        for event in events if event.get("event_type") in {"model.request.created", "model.response"}
+        and (event.get("payload") or {}).get("request_type") == "gamescaling"}
+    for index, event in enumerate(gs_attempts):
+        payload = event["payload"]
+        obs_id = payload.get("observation_id")
+        if obs_id is not None and str(obs_id) in canonical_gs_observations:
+            continue
+        state = str(payload.get("state") or "")
+        request_id = str(payload.get("request_id") or f"legacy-gamescaling:{obs_id or index}")
+        common = {"request_id": request_id, "observation_id": obs_id,
+            "request_type": "gamescaling", "model_id": payload.get("model")}
+        if state in {"pending", "submitted", "started"}:
+            events.append({**{key: event.get(key) for key in
+                ("schema_version", "episode_id", "game_id", "elapsed_gameplay_s")},
+                "event_id": f"legacy-gamescaling-request-{request_id}",
+                "event_type": "model.request.created", "sequence": len(events) + 1,
+                "correlations": {"request_id": request_id,
+                    **({"observation_id": obs_id} if obs_id else {})},
+                "payload": {**common, "state": "submitted"}})
+        elif state:
+            normalized_state = ("completed_empty" if state == "completed_empty" else
+                "completed" if state == "completed" else "timeout" if state in {"timeout", "timed_out"}
+                else "failed" if state in {"failed", "error"} else state)
+            latency = payload.get("latency_s", payload.get("http_latency_s"))
+            events.append({**{key: event.get(key) for key in
+                ("schema_version", "episode_id", "game_id", "elapsed_gameplay_s")},
+                "event_id": f"legacy-gamescaling-response-{request_id}",
+                "event_type": "model.response", "sequence": len(events) + 1,
+                "correlations": {"request_id": request_id,
+                    **({"observation_id": obs_id} if obs_id else {})},
+                "payload": {**common, "state": normalized_state, "latency_s": latency,
+                    "error": payload.get("error"),
+                    "usage": {"completion_tokens": payload.get("completion_tokens")}
+                        if payload.get("completion_tokens") is not None else {}}})
     return events, malformed
 
 
@@ -916,18 +953,30 @@ def _summarize_trace(events_by_episode: dict[str, list[dict[str, Any]]], malform
                 inference.append({"state":p.get("state"),"latency_s":p.get("latency_s")})
         request_types = {}
         request_outcomes = {}
+        request_rows = {}
+        response_rows = {}
         for event in events:
             p = event.get("payload") if isinstance(event.get("payload"), dict) else {}
-            if event.get("event_type") == "model.request":
-                key = str(p.get("request_type") or "unknown")
-                request_types[key] = request_types.get(key, 0) + 1
+            if event.get("event_type") in {"model.request", "model.request.created"}:
+                request_id = p.get("request_id") or (event.get("correlations") or {}).get("request_id")
+                identity = str(request_id) if request_id is not None else str(event.get("event_id"))
+                request_rows.setdefault(identity, event)
             elif event.get("event_type") == "model.response":
-                key = str(p.get("request_type") or "unknown")
-                state = str(p.get("state") or "unknown")
-                request_outcomes.setdefault(key, {})[state] = request_outcomes.setdefault(key, {}).get(state, 0) + 1
+                request_id = p.get("request_id") or (event.get("correlations") or {}).get("request_id")
+                identity = str(request_id) if request_id is not None else str(event.get("event_id"))
+                response_rows[identity] = event
+        for event in request_rows.values():
+            p = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+            key = str(p.get("request_type") or "unknown")
+            request_types[key] = request_types.get(key, 0) + 1
+        for event in response_rows.values():
+            p = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+            key = str(p.get("request_type") or "unknown")
+            state = str(p.get("state") or "unknown")
+            request_outcomes.setdefault(key, {})[state] = request_outcomes.setdefault(key, {}).get(state, 0) + 1
         runtime = episode_runtime(events)
         runtime.pop("starvation_intervals")
-        requests = [event.get("payload") or {} for event in events if event.get("event_type") == "model.request"]
+        requests = [event.get("payload") or {} for event in request_rows.values()]
         payload_sizes = [len(json.dumps(row["request_payload"], ensure_ascii=False).encode("utf-8"))
                          for row in requests if row.get("request_payload") is not None]
         runtime["request_payload_bytes_median"] = statistics.median(payload_sizes) if payload_sizes else None

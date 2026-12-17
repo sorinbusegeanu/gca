@@ -489,6 +489,7 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
     if execution.get("program_owner"):
         execution_events.append({
             "execution_id": execution_id,
+            "request_id": execution.get("request_id"), "proposal_id": execution.get("proposal_id"),
             "controller_id": execution.get("controller_id"),
             "state": program_state,
             "started_at_monotonic_s": execution.get("submitted_at_monotonic_s"),
@@ -508,6 +509,7 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
     if accepted and dispatch and not execution.get("program_owner"):
         execution_event = {
             "execution_id": execution_id, "parent_execution_id": execution.get("parent_execution_id"),
+            "request_id": execution.get("request_id"), "proposal_id": execution.get("proposal_id"),
             "controller_id": execution.get("controller_id"), "candidate_id": execution.get("candidate_id"),
             "candidate_trial_id": execution.get("candidate_trial_id"),
             "pre_action_observation_id": execution.get("observation_id"),
@@ -531,6 +533,7 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
         # validate the exact decision whose physical input state is empty.
         execution_events.append({
             "execution_id": execution_id,
+            "request_id": execution.get("request_id"), "proposal_id": execution.get("proposal_id"),
             "controller_id": execution.get("controller_id"),
             "pre_action_observation_id": execution.get("observation_id"),
             "candidate_id": execution.get("candidate_id"),
@@ -541,6 +544,8 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
     for event in dispatch:
         event["held_keys"] = list((held_state or {}).get("keys", ()))
         event["held_buttons"] = list((held_state or {}).get("buttons", ()))
+        event["request_id"] = execution.get("request_id")
+        event["proposal_id"] = execution.get("proposal_id")
     return ActionOutcome(
         actions=actions,
         completed=accepted,
@@ -573,9 +578,13 @@ def _agent_metric_snapshot(harness: Any) -> dict[str, Any]:
     prefixes = ("lifecycle", "cpu_", "owner_transitions", "objective_reward", "spatial", "tactical", "entity_",
         "inference_", "action_effect", "controller", "macro", "response_",
         "capability_request", "visual_signatures", "rejection", "effective_actions",
-        "model_calls", "tokens", "decision_", "context_")
+        "model_calls", "tokens", "decision_", "context_", "gamescaling_", "http_requests",
+        "prompt_tokens", "completion_tokens")
     selected = {key: value for key, value in raw.items()
                 if key == "tactical" or key.startswith(prefixes)}
+    agent_kind = getattr(harness, "controller_id", None)
+    if agent_kind is not None:
+        selected["agent_kind"] = agent_kind
     worker = getattr(harness, "tactical_worker", None)
     if worker is not None:
         selected["tactical_worker"] = getattr(worker, "metrics", {})
@@ -884,6 +893,9 @@ def _default_harness_factory(config: Mapping[str, Any]) -> Any:
     if kind == "gamescaling":
         from agents.gamescaling import make_gamescaling_policy
         return make_gamescaling_policy(dict(config))
+    if kind == "gcastarter":
+        from agents.gcastarter import make_gcastarter_policy
+        return make_gcastarter_policy(dict(config))
     if kind == "cpu-explorer":
         return AdaptiveExplorer(ExplorerConfig(seed=seed))
     if kind == "vlm":
@@ -1172,13 +1184,13 @@ class GGAAgentAdapter:
                 writer.emit("input.dispatched", input_event,
                     elapsed_s=observation.t,
                     correlations={key: input_event[key] for key in
-                        ("execution_id", "physical_dispatch_id", "source_observation_id")
+                        ("execution_id", "physical_dispatch_id", "source_observation_id", "request_id", "proposal_id")
                         if input_event.get(key)}, critical=True)
             for execution_event in outcome.execution_events:
                 writer.emit("action.execution_feedback", execution_event,
                     elapsed_s=observation.t,
                     correlations={key: execution_event[key] for key in
-                        ("execution_id", "candidate_id") if execution_event.get(key)},
+                        ("execution_id", "candidate_id", "request_id", "proposal_id") if execution_event.get(key)},
                     critical=True)
         observation_event = {
             "observation_id": observation.observation_id,
@@ -1592,6 +1604,8 @@ class GGAAgentAdapter:
                 if key in {"keys", "buttons", "pointer"}},
             "held_state_confirmed": held_state_confirmed,
             "candidate_id": execution.get("candidate_id"),
+            "request_id": execution.get("request_id"),
+            "proposal_id": execution.get("proposal_id"),
             "source_frame_id": getattr(observation, "frame_number",
                 getattr(observation, "frame", None)),
             "screenshot_ref": screenshot_ref,
@@ -1602,11 +1616,12 @@ class GGAAgentAdapter:
                 ("decision pending CPU fallback" if execution.get("pending_fallback") else ""))[:300],
             "hybrid": hybrid_trace,
         }, elapsed_s=elapsed,
-            correlations={"observation_id": observation_id,
-                "execution_id": execution.get("execution_id")}
-                if observation_id else {
-                    "execution_id": execution.get("execution_id")}
-                if execution.get("execution_id") else {})
+            correlations={key: value for key, value in {
+                "observation_id": observation_id,
+                "execution_id": execution.get("execution_id"),
+                "request_id": execution.get("request_id"),
+                "proposal_id": execution.get("proposal_id"),
+            }.items() if value})
 
     def _pending_cpu_fallback(self, obs: Any, tools: Any) -> Any | None:
         """Repeat the last single CPU action while a slow decision is finishing."""
@@ -1687,7 +1702,8 @@ class GGAAgentAdapter:
     def _is_gamescaling_controller(self) -> bool:
         return (getattr(getattr(self, "harness", None), "controller_id", None) ==
                 "gamescaling" or str(getattr(self, "config", {}).get("agent_kind", "")) ==
-                "gamescaling")
+                "gamescaling" or str(getattr(self, "config", {}).get("agent_kind", "")) ==
+                "gcastarter")
 
     def _is_lumine2_cpu_controller(self) -> bool:
         harness = getattr(self, "harness", None)
@@ -1801,6 +1817,12 @@ class GGAAgentAdapter:
             actions = [{"action": "wait", "duration": 0.2, "release_inputs": True}]
         meta = {"source": "gca", "owner": mode,
                 "observation_id": observation.observation_id}
+        request_id = getattr(proposal, "request_id", None)
+        proposal_id = getattr(proposal, "proposal_id", None)
+        if request_id:
+            meta["request_id"] = str(request_id)
+        if proposal_id:
+            meta["proposal_id"] = str(proposal_id)
         if isinstance(getattr(decision, "usage", None), Mapping):
             meta["model_usage"] = dict(decision.usage)
         inference_latency = getattr(decision, "inference_latency_s", None)
@@ -1865,6 +1887,8 @@ class GGAAgentAdapter:
                 "candidate_id": getattr(proposal, "candidate_id", None),
                 "candidate_trial_id": getattr(proposal, "candidate_trial_id", None),
                 "candidate_context_key": getattr(proposal, "candidate_context_key", None),
+                "request_id": request_id,
+                "proposal_id": proposal_id,
                 "mode": mode,
                 "confirmed_action_indexes": set(),
             }
@@ -1874,6 +1898,7 @@ class GGAAgentAdapter:
                 self._trace.emit("action.execution", {**trace_program, "state": "started",
                     "action_count": len(actions), "actions": actions},
                     correlations={"execution_id": execution_id,
+                                  **({"request_id": request_id} if request_id else {}),
                                   **({"proposal_id": self._active_program["proposal_id"]}
                                      if self._active_program["proposal_id"] else {})}, critical=True)
         candidate_id = getattr(proposal, "candidate_id", None)
@@ -1890,6 +1915,8 @@ class GGAAgentAdapter:
                   "candidate_id": candidate_id,
                   "candidate_trial_id": candidate_trial_id,
                   "candidate_context_key": getattr(proposal, "candidate_context_key", None),
+                  "request_id": request_id,
+                  "proposal_id": proposal_id,
                   "observation_id": observation.observation_id,
                   "submitted_at_monotonic_s": time.monotonic(),
                   "program_owner": program_owner,

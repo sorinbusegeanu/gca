@@ -432,6 +432,29 @@ def test_adapter_periodically_persists_in_progress_trace_metrics(tmp_path, monke
     adapter.close()
 
 
+def test_gamescaling_metric_snapshot_includes_request_and_token_counters(tmp_path, monkeypatch):
+    import json
+    from agents.gga_adapter import GGAAgentAdapter
+    monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
+    monkeypatch.setenv("GCA_GGA_RUN_ID", "gamescaling-metrics")
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    harness = SimpleNamespace(controller_id="gamescaling", metrics={
+        "model_calls": 4, "http_requests": 4, "gamescaling_inference_calls": 3,
+        "gamescaling_inference_failures": 1, "gamescaling_tokens": 123,
+        "gamescaling_prompt_tokens": 100, "gamescaling_completion_tokens": 23})
+    adapter = GGAAgentAdapter(runtime=runtime, harness=harness)
+    adapter.episode_id = "ep"
+    adapter.current_game_id = "game"
+    adapter._open_trace("game")
+    snapshot = json.loads((tmp_path / "traces" / "episodes" /
+        "gamescaling-metrics_game" / "trace_metrics.json").read_text())
+    assert snapshot["agent_metrics"]["agent_kind"] == "gamescaling"
+    assert snapshot["agent_metrics"]["model_calls"] == 4
+    assert snapshot["agent_metrics"]["gamescaling_inference_failures"] == 1
+    assert snapshot["agent_metrics"]["gamescaling_tokens"] == 123
+    adapter.close()
+
+
 def test_sampled_action_retains_exact_post_action_screenshot(tmp_path, monkeypatch):
     from agents.gga_adapter import GGAAgentAdapter
     from harnesses.base import ActionOutcome

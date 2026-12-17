@@ -482,7 +482,7 @@ def parser() -> argparse.ArgumentParser:
     harness = baseline.get("harness", {})
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--suite", choices=("v0", "gga-practice", "browser-dataset", "cpu-smoke"), default="v0", help="benchmark suite; V0 remains the default")
-    result.add_argument("--agent", choices=("vlm", "cpu-explorer", "hybrid", "lumine2", "lumine2-cpu", "gamescaling"), default=None,
+    result.add_argument("--agent", choices=("vlm", "cpu-explorer", "hybrid", "lumine2", "lumine2-cpu", "gamescaling", "gcastarter"), default=None,
                         help="GGA agent implementation (only applies to --suite gga-practice)")
     result.add_argument("--runtime", choices=("official", "legacy"), default="official",
                         help="GGA execution runtime; official Kaggle runtime is the default")

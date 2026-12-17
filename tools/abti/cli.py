@@ -103,7 +103,7 @@ def _parser() -> argparse.ArgumentParser:
                            help="add chronological G1-G6 diagnostics and retain targeted transition screenshots")
     benchmark.add_argument("--runtime", choices=("official", "legacy"), default="official",
                            help="game execution runtime (official Kaggle runtime is the default)")
-    benchmark.add_argument("--agent", choices=("hybrid", "lumine2", "lumine2-cpu", "gamescaling"), default="hybrid",
+    benchmark.add_argument("--agent", choices=("hybrid", "lumine2", "lumine2-cpu", "gamescaling", "gcastarter"), default="hybrid",
                            help="gameplay agent used for the benchmark (default: hybrid)")
     benchmark.add_argument("--lumine2-model", default="Lumine2",
                            help="Lumine 2 model name")
@@ -318,9 +318,9 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("--games cannot be combined with --extended")
         if args.runs <= 0:
             raise ValueError("--runs must be positive")
-        if args.agent in {"lumine2", "lumine2-cpu", "gamescaling"} and args.extended:
+        if args.agent in {"lumine2", "lumine2-cpu", "gamescaling", "gcastarter"} and args.extended:
             raise SystemExit(f"--agent {args.agent} supports only the official GGA practice games")
-        if args.agent in {"lumine2", "lumine2-cpu", "gamescaling"} and args.runtime != "official":
+        if args.agent in {"lumine2", "lumine2-cpu", "gamescaling", "gcastarter"} and args.runtime != "official":
             raise SystemExit(f"--agent {args.agent} requires the official GGA runtime")
         if args.lumine2_max_tokens <= 0 or args.lumine2_timeout_s <= 0:
             raise SystemExit("--lumine2-max-tokens and --lumine2-timeout-s must be positive")
@@ -344,7 +344,7 @@ def main(argv: list[str] | None = None) -> int:
                 command.extend(["--lumine2-instruction", args.lumine2_instruction])
             if args.lumine2_api_url:
                 command.extend(["--model-endpoint", args.lumine2_api_url])
-        if args.agent == "gamescaling":
+        if args.agent in {"gamescaling", "gcastarter"}:
             command.extend(["--gamescaling-model", args.gamescaling_model,
                 "--gamescaling-max-tokens", str(args.gamescaling_max_tokens),
                 "--gamescaling-timeout-s", str(args.gamescaling_timeout_s),
