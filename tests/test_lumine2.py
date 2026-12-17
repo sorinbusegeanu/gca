@@ -578,6 +578,27 @@ def test_lumine_client_includes_native_execution_history_payload(monkeypatch):
     assert client.last_request_metrics["server_confirmed_execution_indices"] == [3]
 
 
+def test_lumine_client_applies_effective_request_timeout_and_trace_id(monkeypatch):
+    posts=[]
+    class Response:
+        status_code=200
+        def raise_for_status(self): pass
+        def json(self): return {"choices":[{"message":{"content":"reply"}}]}
+    class Session:
+        def get(self,*_args,**_kwargs): return Response()
+        def post(self,url,**kwargs):
+            posts.append((url,kwargs))
+            return Response()
+        def close(self): pass
+    monkeypatch.setattr("agents.lumine2.requests.Session",Session)
+    client=Lumine2Client("http://localhost:8000","Lumine2",timeout=60)
+    client.server_reasoning=False
+    client.complete([{"role":"user","content":[]}],timeout_s=.25,
+        request_id="lumine-attempt-1")
+    assert posts[0][1]["timeout"] == .25
+    assert posts[0][1]["headers"]["X-Evaluation-Request-Id"] == "lumine-attempt-1"
+
+
 def test_execution_history_action_uses_six_confirmed_native_slices():
     from agents.lumine2 import encode_lumine_execution_action, parse_lumine_output
 

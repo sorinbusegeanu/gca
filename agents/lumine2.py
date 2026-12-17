@@ -357,7 +357,9 @@ class Lumine2Client:
         self.last_request_metrics = {}
 
     def complete(self, messages: list[dict], *, observation_index: int | None = None,
-                 execution_history: list[dict] | None = None) -> str:
+                 execution_history: list[dict] | None = None,
+                 timeout_s: float | None = None,
+                 request_id: str | None = None) -> str:
         started = time.perf_counter()
         payload = {"model": self.model, "messages": messages, "max_tokens": self.max_tokens,
                    "stream": False}
@@ -382,8 +384,13 @@ class Lumine2Client:
                 if type(observation_index) is int else []),
         }
         with self._request_lock:
+            headers = self._headers()
+            if request_id:
+                headers["X-Evaluation-Request-Id"] = str(request_id)
             response = self.session.post(self.api_url, data=encoded_payload,
-                                         headers=self._headers(), timeout=self.timeout)
+                                         headers=headers,
+                                         timeout=(self.timeout if timeout_s is None else
+                                             max(.001, float(timeout_s))))
         self.last_request_metrics = {
             "http_request_latency_s": time.perf_counter() - started,
             "status_code": getattr(response, "status_code", None),
@@ -544,7 +551,8 @@ class Lumine2Policy:
                 "lumine_server_acknowledged_execution_indices": sorted(
                     self._server_confirmed_execution_indices)}
 
-    async def decide(self, observation):
+    async def decide(self, observation, *, request_timeout_s: float | None = None,
+                     request_id: str | None = None):
         public = observation.public_info or {}
         if self._episode_prompt is None:
             self._build_episode_prompt(observation, public)
@@ -552,6 +560,8 @@ class Lumine2Policy:
         attempt = {"observation_id": observation.observation_id, "state": "started",
                    "stage": "screenshot_preparation", "raw_output": None,
                    "elapsed_gameplay_s": getattr(observation, "t", None)}
+        if request_id:
+            attempt["request_id"] = str(request_id)
         supplied_index = getattr(observation, "observation_index", None)
         observation_index = (int(supplied_index) if isinstance(supplied_index, int)
                              else self._observation_index)
@@ -600,8 +610,13 @@ class Lumine2Policy:
                 history.append(entry)
             attempt["execution_history_indices"] = [item["observation_index"] for item in history]
             self.metrics["model_calls"] += 1
-            raw = await asyncio.to_thread(self.client.complete, messages,
-                observation_index=observation_index, execution_history=history)
+            if request_timeout_s is None:
+                raw = await asyncio.to_thread(self.client.complete, messages,
+                    observation_index=observation_index, execution_history=history)
+            else:
+                raw = await asyncio.to_thread(self.client.complete, messages,
+                    observation_index=observation_index, execution_history=history,
+                    timeout_s=max(.001, float(request_timeout_s)), request_id=request_id)
             receipt = self._record_server_history_receipt(observation_index,
                 fallback_execution_indices=attempt["execution_history_indices"],
                 successful_response=True)
@@ -673,6 +688,12 @@ class Lumine2Policy:
             self.last_trace = {"lumine_mode": self.client.mode, "lumine_total_latency_s": attempt["latency_s"]}
             self.last_trace.update(receipt)
             raise
+
+    async def decide_with_deadline(self, observation, *, timeout_s: float,
+                                   request_id: str | None = None):
+        """Run one native Lumine request with its source proposal deadline."""
+        return await self.decide(observation, request_timeout_s=timeout_s,
+            request_id=request_id)
 
 
 def make_lumine2_policy(config: dict) -> Lumine2Policy:

@@ -26,6 +26,7 @@ from harnesses.cpu.spatial import (ResourceLedger, RouteProgressTracker,
     SpatialUpdateWorker, SpatialWorldModel, merge_current_semantic_entities)
 from harnesses.cpu.semantic_observer import AsyncVisualSemanticObserver
 from harnesses.cpu.tracking import AutonomousObjectTracker
+from harnesses.cpu.spatial_controller import SpatialController
 
 
 def _normalize_endpoint(value: str) -> str:
@@ -43,9 +44,12 @@ def _image_url(image_bytes: bytes) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
-def _user_turn(image_url: str) -> dict[str, Any]:
+def _user_turn(image_url: str, reasoning_memory: str | None = None) -> dict[str, Any]:
+    current_screen = USER_TURN_TEXT
+    if reasoning_memory:
+        current_screen = f"{reasoning_memory}\n\n{USER_TURN_TEXT}"
     return {"role": "user", "content": [
-        {"type": "text", "text": USER_TURN_TEXT},
+        {"type": "text", "text": current_screen},
         {"type": "image_url", "image_url": {"url": image_url}},
     ]}
 
@@ -87,6 +91,7 @@ class GameScalingProposalClient:
         self.session = requests.Session()
         self._semantic_session = requests.Session()
         self.system_prompt = ""
+        self.reasoning_memory = ""
         self.metrics: dict[str, Any] = {}
         self.last_trace: dict[str, Any] = {}
         self.trace_writer = None
@@ -210,8 +215,9 @@ class GameScalingProposalClient:
             return Path(path).read_bytes()
         raise ValueError("GameScaling requires the current screenshot")
 
-    def _request_messages(self, observation) -> list[dict[str, Any]]:
+    def _request_messages(self, observation, *, reasoning_memory: str | None = None) -> list[dict[str, Any]]:
         current_image = _image_url(self._observation_image(observation))
+        memory = self.reasoning_memory if reasoning_memory is None else reasoning_memory
         messages: list[dict[str, Any]] = []
         if self.system_prompt:
             messages.append({"role": "system", "content": self.system_prompt})
@@ -226,17 +232,23 @@ class GameScalingProposalClient:
         for item in history:
             messages.append(_user_turn(_image_url(bytes(item["image_bytes"]))))
             messages.append({"role": "assistant", "content": item["executed_action"]})
-        messages.append(_user_turn(current_image))
+        messages.append(_user_turn(current_image, memory))
         return messages
 
-    async def decide(self, observation, *, request_id: str | None = None):
-        return await asyncio.to_thread(self._infer, observation, request_id=request_id)
+    async def decide(self, observation, *, request_id: str | None = None,
+                     reasoning_memory: str | None = None):
+        memory = self.reasoning_memory if reasoning_memory is None else reasoning_memory
+        return await asyncio.to_thread(self._infer, observation, request_id=request_id,
+            reasoning_memory=memory)
 
     async def decide_with_deadline(self, observation, *, timeout_s: float,
-                                   request_id: str | None = None):
+                                   request_id: str | None = None,
+                                   reasoning_memory: str | None = None):
         """Run inference with a request timeout; proposal freshness is checked separately."""
+        memory = self.reasoning_memory if reasoning_memory is None else reasoning_memory
         return await asyncio.to_thread(self._infer, observation,
-            min(self.timeout_s, max(0.01, float(timeout_s))), request_id=request_id)
+            min(self.timeout_s, max(0.01, float(timeout_s))), request_id=request_id,
+            reasoning_memory=memory)
 
     def _emit_model_event(self, kind: str, payload: dict[str, Any], *,
                           request_id: str, observation_id: str | None) -> None:
@@ -246,6 +258,10 @@ class GameScalingProposalClient:
         if observation_id:
             correlations["observation_id"] = observation_id
         self.trace_writer.emit(kind, payload, correlations=correlations, critical=True)
+
+    def _record_response_latency(self, elapsed_s: float) -> None:
+        self.metrics.setdefault("model_response_latency_s", []).append(
+            round(max(0.0, float(elapsed_s)), 6))
 
     @staticmethod
     def _canonical_usage(raw: Any) -> dict[str, int]:
@@ -262,11 +278,11 @@ class GameScalingProposalClient:
         return result
 
     def _infer(self, observation, request_timeout_s: float | None = None,
-               *, request_id: str | None = None):
+               *, request_id: str | None = None, reasoning_memory: str | None = None):
         request_id = str(request_id or uuid.uuid4().hex)
         observation_id = getattr(observation, "observation_id", None)
         request_generation = self._request_generation
-        messages = self._request_messages(observation)
+        messages = self._request_messages(observation, reasoning_memory=reasoning_memory)
         body = {"model": self.model, "messages": messages,
             "temperature": 1.0, "max_tokens": self.max_tokens,
             "skip_special_tokens": False,
@@ -311,6 +327,7 @@ class GameScalingProposalClient:
         except Exception as exc:
             self.metrics["inference_failures"] = int(self.metrics.get("inference_failures", 0)) + 1
             elapsed = time.perf_counter() - request_started_perf
+            self._record_response_latency(elapsed)
             state = "timeout" if isinstance(exc, (requests.Timeout, TimeoutError)) else "failed"
             self._emit_model_event("model.response", {
                 "request_id": request_id, "observation_id": observation_id,
@@ -339,6 +356,7 @@ class GameScalingProposalClient:
         except Exception as exc:
             self.metrics["inference_failures"] = int(self.metrics.get("inference_failures", 0)) + 1
             elapsed = time.perf_counter() - request_started_perf
+            self._record_response_latency(elapsed)
             self._emit_model_event("model.response", {
                 "request_id": request_id, "observation_id": observation_id,
                 "request_type": "gamescaling", "state": "failed",
@@ -353,6 +371,7 @@ class GameScalingProposalClient:
                 latency_s=elapsed)
             raise
         elapsed = time.perf_counter() - request_started_perf
+        self._record_response_latency(elapsed)
         usage_raw = payload.get("usage") or {}
         usage = self._canonical_usage(usage_raw)
         self.metrics["tokens"] = int(self.metrics.get("tokens", 0) or 0) + usage.get("total_tokens", 0)
@@ -665,6 +684,8 @@ class GameScalingCPUAdapter:
         self.semantic_observer = AsyncVisualSemanticObserver(interval_s=8.0,
             max_label_age_s=4.0)
         self._spatial_input_history: list[dict[str, Any]] = []
+        self.spatial_controller = SpatialController(self.explorer, self.route_progress)
+        self.spatial_controller.input_history = self._spatial_input_history
         self._spatial_result = None
         self._spatial_generation = 0
         self._spatial_context_key: tuple[str | None, str | None] | None = None
@@ -763,7 +784,7 @@ class GameScalingCPUAdapter:
             self.client.last_trace = {}
         await self.explorer.activate(context)
         self.spatial_worker.reset(episode_id=None)
-        self._spatial_input_history.clear()
+        self.spatial_controller.reset()
         self._spatial_result = None
         self._spatial_context_key = None
         self.resource_ledger.reset()
@@ -791,7 +812,7 @@ class GameScalingCPUAdapter:
         if callable(finish):
             await finish()
         await asyncio.to_thread(self.spatial_worker.reset, episode_id=None)
-        self._spatial_input_history.clear()
+        self.spatial_controller.reset()
         self._spatial_result = None
         self._spatial_context_key = None
         self.resource_ledger.reset()
@@ -829,6 +850,8 @@ class GameScalingCPUAdapter:
 
     def _invalidate_spatial_result(self, reason: str, observation=None) -> None:
         result = self._spatial_result
+        self.spatial_controller.reset()
+        self.route_progress.reset()
         if result is None:
             return
         snapshot = getattr(result, "snapshot", None)
@@ -839,7 +862,6 @@ class GameScalingCPUAdapter:
             "source_scene_id": getattr(snapshot, "scene_id", None)},
             observation or self._latest_observation)
         self._spatial_result = None
-        self.route_progress.reset()
 
     def _spatial_result_is_fresh(self, observation) -> bool:
         result = self._spatial_result
@@ -989,13 +1011,10 @@ class GameScalingCPUAdapter:
         self._spatial_result, self._spatial_generation = result, generation
         player_id = getattr(snapshot, "player_track_id", None)
         player = (snapshot.entities.get(player_id) if player_id else None)
-        outcome = self.route_progress.observe(snapshot, timestamp_s=timestamp,
-            input_events=getattr(getattr(observation, "action_outcome", None),
-                "input_events", ()) or ())
+        outcome, movement_effect = self.spatial_controller.observe(snapshot,
+            timestamp_s=timestamp, input_events=getattr(getattr(observation, "action_outcome", None),
+                "input_events", ()) or (), observation=observation)
         if outcome is not None:
-            learn_route = getattr(self.explorer, "record_verified_route_progress", None)
-            if callable(learn_route):
-                learn_route(outcome, observation)
             self._emit("spatial.route_progress", outcome, observation)
         player_position = player_velocity = None
         spatial_control = bool(player is not None and
@@ -1066,6 +1085,7 @@ class GameScalingCPUAdapter:
             "navigation_exploration_step": isinstance(navigation, Mapping)
                 and navigation.get("target_role") == "frontier",
             "movement_cost_sample_count": sum(result.movement_cost_samples.values()),
+            "movement_effect": movement_effect,
             "resource_reading_count": resource_result["accepted"],
             "resource_rejected_count": resource_result["rejected"],
             "resource_change_count": len(resource_result["changes"]),
@@ -1100,9 +1120,6 @@ class GameScalingCPUAdapter:
         navigation = getattr(result, "navigation", None)
         if not isinstance(navigation, Mapping):
             return
-        direction_keys = {"left": {"ArrowLeft", "a", "A"},
-            "right": {"ArrowRight", "d", "D"}, "up": {"ArrowUp", "w", "W"},
-            "down": {"ArrowDown", "s", "S"}}
         keys: set[str] = set()
         if isinstance(action, Mapping):
             if isinstance(action.get("key"), str):
@@ -1112,24 +1129,20 @@ class GameScalingCPUAdapter:
                 if isinstance(step, Mapping):
                     keys.update(str(key) for key in step.get("keys", ()) or ())
         direction = navigation.get("direction")
-        route_action_selected = (direction in direction_keys and
-            bool(keys.intersection(direction_keys[direction])))
+        route_vectors = {"left": (-1, 0), "right": (1, 0),
+            "up": (0, -1), "down": (0, 1)}
+        route_action_selected = (direction in route_vectors and
+            self.spatial_controller.direction(action) == route_vectors[direction])
         route_started = False
         snapshot = getattr(result, "snapshot", None)
         player_id = getattr(snapshot, "player_track_id", None)
         player = getattr(snapshot, "entities", {}).get(player_id) if player_id else None
         if route_action_selected and player is not None:
-            observation_id = getattr(observation, "observation_id", None)
-            capture = getattr(observation, "captured_at_monotonic_s", None)
-            route_started = self.route_progress.start(navigation, action,
-                observation_id=str(observation_id or ""),
-                episode_id=str(getattr(snapshot, "episode_id", "")),
-                scene_id=getattr(snapshot, "scene_id", None),
-                player_position=tuple(player.viewport_position),
-                timestamp_s=float(capture if isinstance(capture, (int, float)) else time.monotonic()),
-                cell_size_px=float(getattr(result, "grid", {}).get("cell_size_px", 32)),
-                candidate_id=candidate_id or action.get("candidate_id"),
-                require_execution_correlation=True)
+            route_started = self.spatial_controller.start_route_action(navigation,
+                snapshot, observation, action,
+                candidate_id=candidate_id or (action.get("candidate_id")
+                    if isinstance(action, Mapping) else None),
+                cell_size_px=float(getattr(result, "grid", {}).get("cell_size_px", 32)))
         self._emit("gamescaling.navigation_arbitration", {
             "navigation_target_role": navigation.get("target_role"),
             "navigation_path_cells": len(navigation.get("path", ()) or ()),

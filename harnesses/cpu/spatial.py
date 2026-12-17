@@ -245,6 +245,10 @@ class ResourceLedger:
     def _cardinal_action_direction(action: Mapping[str, Any] | None) -> str | None:
         if not isinstance(action, Mapping):
             return None
+        kind = str(action.get("action") or "").casefold()
+        if kind and kind not in {"press_key", "press_keys", "set_keys", "key_down",
+                "move", "mouse_move", "drag", "lumine_chunk", "gamescaling_chunk"}:
+            return None
         aliases = {"arrowleft":"left", "left":"left", "a":"left",
             "arrowright":"right", "right":"right", "d":"right",
             "arrowup":"up", "up":"up", "w":"up",
@@ -265,6 +269,19 @@ class ResourceLedger:
                 continue
             directions.update(aliases[str(key).casefold()] for key in keys
                 if str(key).casefold() in aliases)
+            vector_action = str(source.get("action") or kind).casefold()
+            if (vector_action in {"move", "mouse_move", "drag"} or
+                    kind in {"lumine_chunk", "gamescaling_chunk"} and
+                    any(name in source for name in ("dx", "dy"))):
+                try:
+                    dx, dy = float(source.get("dx", 0) or 0), float(source.get("dy", 0) or 0)
+                except (TypeError, ValueError, OverflowError):
+                    dx = dy = 0.0
+                if math.isfinite(dx) and math.isfinite(dy) and (dx or dy):
+                    if dx and dy:
+                        return None
+                    directions.add("right" if dx > 0 else "left" if dx < 0 else
+                        "down" if dy > 0 else "up")
         return next(iter(directions)) if len(directions) == 1 else None
 
 

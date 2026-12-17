@@ -43,7 +43,7 @@ def test_agent_factory_selects_cpu_assisted_lumine_policy():
     assert "prolonged inactivity" in recovery["profile_description"]
     from gca.gga_benchmark import latest_registered_version
     assert latest_registered_version("lumine2") == "V10.2.89-lumine2-proposal-corrections"
-    assert latest_registered_version("lumine2-cpu") == "V10.2.106-lumine2-cpu-direct-fresh-proposals"
+    assert latest_registered_version("lumine2-cpu") == "V10.2.119-lumine2-cpu-shared-spatial-controller"
     spatial = _version_execution_profile("V10.2.88-lumine2-cpu-spatial-feedback")
     assert spatial["capabilities"]["spatial_world_model"] is True
     assert spatial["capabilities"]["robust_spatial_correlation"] is True
@@ -477,20 +477,22 @@ def test_cpu_lifecycle_action_preempts_lumine_without_resetting_session():
         lifecycle=FakeLifecycle())
     async def run():
         await policy.activate(_fake_context())
-        return await policy.decide(SimpleNamespace(
+        result = await policy.decide(SimpleNamespace(
             observation_id="episode:1", episode_id="episode", t=0.2,
             public_info={"game_id": "demo", "width": 320, "height": 200,
                 "fps": 20, "controls": "Press Enter to begin"}))
+        await policy._lumine_task
+        return result
     result = asyncio.run(run())
 
     assert result.controller_id == "lumine2-cpu-lifecycle"
     assert result.decision.plan.actions == [{"action": "press_key", "key": "Enter"}]
     assert result.release_inputs is True
-    assert lumine.calls == 0
+    assert lumine.calls == 1
     assert lumine.resets == 0
 
 
-def test_uncertain_lifecycle_retains_cpu_and_does_not_call_lumine():
+def test_uncertain_lifecycle_retains_cpu_while_inference_runs_asynchronously():
     from agents.lumine2_cpu import Lumine2CPUPolicy
     class Lumine:
         metrics={};trace_writer=None;calls=0
@@ -508,10 +510,14 @@ def test_uncertain_lifecycle_retains_cpu_and_does_not_call_lumine():
     policy=Lumine2CPUPolicy(lumine=lumine,explorer=Explorer(),lifecycle=Lifecycle())
     obs=SimpleNamespace(observation_id="ep:0",episode_id="ep",t=.2,
         public_info={"controls":"Use arrow keys to move"},visual_frame=object())
-    proposal=asyncio.run(policy.decide(obs))
+    async def run():
+        proposal=await policy.decide(obs)
+        await policy._lumine_task
+        return proposal
+    proposal=asyncio.run(run())
     assert proposal.controller_id == "lumine2-cpu-lifecycle"
     assert policy.cpu_owner_active
-    assert lumine.calls == 0
+    assert lumine.calls == 1
 
 
 def test_nonactive_transition_restores_cpu_ownership_and_releases_inputs():
@@ -658,12 +664,14 @@ def test_fresh_async_lumine_proposal_can_win_later_arbitration():
             return SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(actions=[{"action":"press_key","key":"A"}])))
         def score_external_candidate(self, candidate, _context):
             return {"candidate_id": "action:semantic:lumine-test", "final_score": -100.0,
-                "eligible": False, "rejection_penalty": 1.0}
+                "eligible": False, "rejection_penalty": 1.0,
+                "predicted_collision_penalty":0.0}
     class FakeLifecycle:
         def observe(self,*_args,**_kwargs): return SimpleNamespace(state="active",action=None,
             control_required=False,evidence=(),source_recognition=None,transition=None)
+    capture_base=time.monotonic()
     obs=SimpleNamespace(observation_id="ep:2",episode_id="ep",scene_id="scene",t=1,
-        captured_at_monotonic_s=1.0,
+        captured_at_monotonic_s=capture_base,
         public_info={"game_id":"demo","width":320,"height":200,"controls":"Press A to move"},
         visual_frame=object())
     policy=Lumine2CPUPolicy(lumine=FakeLumine(),explorer=FakeExplorer(),lifecycle=FakeLifecycle())
@@ -671,7 +679,7 @@ def test_fresh_async_lumine_proposal_can_win_later_arbitration():
         first = await policy.decide(obs)
         await asyncio.sleep(0)
         later = SimpleNamespace(**{**vars(obs), "observation_id":"ep:3", "t":1.2,
-            "captured_at_monotonic_s":1.2})
+            "captured_at_monotonic_s":capture_base+.2})
         return first, await policy.decide(later)
     first, result = asyncio.run(run())
     assert first.controller_id == "lumine2-cpu-arbitration"
@@ -690,7 +698,8 @@ def test_lumine_selects_newest_hard_valid_screenshot_proposal_directly():
         _last_features = None
         def score_external_candidate(self, candidate, _context):
             return {"candidate_id":candidate.get("label", "candidate"),
-                "final_score":-100.0, "eligible":False, "rejection_penalty":1.0}
+                "final_score":-100.0, "eligible":False, "rejection_penalty":1.0,
+                "predicted_collision_penalty":0.0}
         def register_external_selection(self, *_args): pass
         def discard_pending_outcome(self): pass
 
@@ -714,19 +723,18 @@ def test_lumine_selects_newest_hard_valid_screenshot_proposal_directly():
     policy._candidate_grounded = lambda *_args: True
     policy._cpu_candidate_evidence = lambda _candidate: 100.0
     policy._lumine_proposal_grounded = lambda *_args: True
-    def scoring_failure(*_args):
-        raise RuntimeError("candidate evidence unavailable")
-    policy._lumine_score_candidate = scoring_failure
     policy._record_cpu_candidate_outcomes = lambda *_args, **_kwargs: None
     policy._decision_lifecycle = {"state":"active"}
     policy._gameplay_attempt_id = "attempt"
     policy._cached_lumine_proposals = [
-        (proposal("older"), {"proposal_id":"older", "observation_id":"ep:old",
+        (proposal("older"), {"request_id":"req-older", "proposal_id":"older", "observation_id":"ep:old",
             "episode_id":"ep", "scene_id":"scene", "gameplay_attempt_id":"attempt",
-            "source_screenshot_capture_monotonic_s":now-.2, "started_monotonic_s":now-.2}),
-        (proposal("newer"), {"proposal_id":"newer", "observation_id":"ep:new",
+            "source_screenshot_capture_monotonic_s":now-.2, "started_monotonic_s":now-.2,
+            "proposal_deadline_monotonic_s":now+2, "inference_completed_monotonic_s":now-.1}),
+        (proposal("newer"), {"request_id":"req-newer", "proposal_id":"newer", "observation_id":"ep:new",
             "episode_id":"ep", "scene_id":"scene", "gameplay_attempt_id":"attempt",
-            "source_screenshot_capture_monotonic_s":now-.1, "started_monotonic_s":now-.1}),
+            "source_screenshot_capture_monotonic_s":now-.1, "started_monotonic_s":now-.1,
+            "proposal_deadline_monotonic_s":now+2, "inference_completed_monotonic_s":now-.1}),
     ]
 
     selected = asyncio.run(policy.decide(observation, submit_lumine=False))
@@ -737,8 +745,6 @@ def test_lumine_selects_newest_hard_valid_screenshot_proposal_directly():
     assert {row["proposal_id"]:row["reason"] for row in outcomes} == {
         "older":"superseded_by_newer_source_screenshot",
         "newer":"selected_direct_fresh_proposal"}
-    assert next(row for row in outcomes if row["proposal_id"] == "newer")["score_error"] == \
-        "RuntimeError: candidate evidence unavailable"
     assert not policy._cached_lumine_proposals
 
 
@@ -751,6 +757,7 @@ def test_fresh_grounded_lumine_proposal_executes_at_first_boundary():
                 plan=SimpleNamespace(actions=[{"action":"lumine_chunk", "steps":[
                     {"keys":["A"], "buttons":[], "wheel":0, "x":160, "y":100}
                     for _ in range(6)]}])))
+        async def finish_episode(self): pass
     class Explorer:
         controller_id="cpu-adaptive-explorer-v2"
         _last_signal=SimpleNamespace(new_evidence=True, stagnated=False)
@@ -765,13 +772,15 @@ def test_fresh_grounded_lumine_proposal_executes_at_first_boundary():
         def score_external_candidate(self, _candidate, _context):
             self.calls += 1
             return {"candidate_id":"lum", "final_score":.2 if self.calls == 1 else 1.0,
-                "eligible":True, "rejection_penalty":0.0}
+                "eligible":True, "rejection_penalty":0.0,
+                "predicted_collision_penalty":0.0}
         def _context_key(self, _features): return "context"
         def register_external_selection(self, *_args): pass
         def discard_pending_outcome(self): pass
     class Lifecycle:
         def observe(self, *_a, **_k): return SimpleNamespace(state="active", action=None,
             control_required=False, evidence=(), source_recognition=None, transition=None)
+        def reset(self): pass
     observation=SimpleNamespace(observation_id="ep:1",episode_id="ep",scene_id="scene",t=.2,
         captured_at_monotonic_s=time.monotonic(),
         public_info={"controls":"Press A to move", "width":320, "height":200},
@@ -786,6 +795,7 @@ def test_fresh_grounded_lumine_proposal_executes_at_first_boundary():
             "observation_id":"ep:2", "t":.4}))
         third=await policy.decide(SimpleNamespace(**{**vars(observation),
             "observation_id":"ep:3", "t":.6}))
+        await policy.finish_episode()
         return first,second,third
     first,second,third=asyncio.run(run())
     assert first.controller_id == "lumine2-cpu-arbitration"
@@ -881,7 +891,8 @@ def test_cpu_keeps_selecting_actions_while_lumine_inference_is_pending():
                     {"action":"press_key", "key":"A"}])))
         def score_external_candidate(self, candidate, _context):
             return {"candidate_id": "action:semantic:lumine-test", "final_score": 1.0,
-                "eligible": True, "rejection_penalty": 0.0}
+                "eligible": True, "rejection_penalty": 0.0,
+                "predicted_collision_penalty":0.0}
 
     class Lifecycle:
         def observe(self, *_args, **_kwargs): return SimpleNamespace(state="active", action=None,
@@ -890,9 +901,12 @@ def test_cpu_keeps_selecting_actions_while_lumine_inference_is_pending():
     lumine = Lumine()
     policy = Lumine2CPUPolicy(lumine=lumine, explorer=Explorer(), lifecycle=Lifecycle())
     policy._allowed_keys = {"A"}
+    # Keep synthetic screenshot captures in the monotonic past: the request
+    # scheduler correctly rejects observations timestamped in the future.
+    capture_base = time.monotonic() - 1.0
     def observation(index):
         return SimpleNamespace(observation_id=f"ep:{index}", episode_id="ep", scene_id="scene",
-            t=index * .2, captured_at_monotonic_s=index * .2,
+            t=index * .2, captured_at_monotonic_s=capture_base + index * .2,
             public_info={"controls":"Press A to move"}, visual_frame=object())
 
     async def run():
@@ -965,22 +979,29 @@ def test_valid_empty_lumine_response_does_not_replace_productive_cpu_candidate()
         def observe(self, *_args, **_kwargs): return SimpleNamespace(state="active", action=None,
             control_required=False, evidence=(), source_recognition=None, transition=None)
 
+    capture = time.monotonic() - 1.0
     observation = SimpleNamespace(observation_id="ep:11", episode_id="ep", scene_id="scene",
-        t=2.2, public_info={"controls":"Press A to move"}, visual_frame=object())
+        t=2.2, captured_at_monotonic_s=capture,
+        public_info={"controls":"Press A to move"}, visual_frame=object())
     policy = Lumine2CPUPolicy(lumine=Lumine(), explorer=Explorer(), lifecycle=Lifecycle())
     policy._allowed_keys = {"A"}
 
     async def run():
         await policy.decide(observation)
         await policy._lumine_task
-        next_observation = SimpleNamespace(**{**vars(observation), "observation_id":"ep:12", "t":2.4})
+        next_observation = SimpleNamespace(**{**vars(observation), "observation_id":"ep:12",
+            "captured_at_monotonic_s":capture + .2, "t":2.4})
         return await policy.decide(next_observation)
 
     proposal = asyncio.run(run())
     assert proposal.controller_id == "lumine2-cpu-arbitration"
     assert proposal.decision.plan.actions == [{"action":"press_key", "key":"A"}]
-    assert [item["reason"] for item in policy.last_trace["arbitration_outcomes"]] == [
-        "empty_action", "selected"]
+    reasons = [item["reason"] for item in policy.last_trace["arbitration_outcomes"]]
+    assert "selected" in reasons
+    # Continuous inference can complete the successor request before this
+    # assertion; each completed empty response is retained once.
+    assert reasons.count("empty_action") >= 1
+    assert reasons.count("selected") == 1
 
 
 def test_delayed_lumine_actions_are_revalidated_against_current_controls_and_targets():
@@ -1006,7 +1027,8 @@ def test_delayed_lumine_actions_are_revalidated_against_current_controls_and_tar
     obs.scene_id = "scene"
     obs.captured_at_monotonic_s = 5.0
     policy._spatial_result = SimpleNamespace(snapshot=SimpleNamespace(timestamp_s=5.0,
-        episode_id="ep", scene_id="scene", entities={"target-1":spatial_entity}))
+        observation_id="ep:9", episode_id="ep", scene_id="scene",
+        entities={"target-1":spatial_entity}))
     assert not policy._lumine_proposal_grounded(proposal(click), obs)
     spatial_entity.viewport_position = (42, 52)
     assert policy._lumine_proposal_grounded(proposal(click), obs)
@@ -1713,7 +1735,8 @@ def test_lumine_proposal_age_uses_source_screenshot_capture_not_response_time():
     policy._cached_lumine_proposals = [(proposal, {
         "proposal_id":"p1", "observation_id":"ep:10", "episode_id":"ep",
         "scene_id":"scene", "source_screenshot_capture_monotonic_s":10.0,
-        "gameplay_attempt_id":"ep:1", "completed_monotonic_s":time.monotonic()})]
+        "gameplay_attempt_id":"ep:1", "inference_completed_monotonic_s":time.monotonic(),
+        "proposal_deadline_monotonic_s":time.monotonic() + 100})]
     policy._gameplay_attempt_id = "ep:1"
     observation = SimpleNamespace(observation_id="ep:20", episode_id="ep",
         scene_id="scene", t=12.1, captured_at_monotonic_s=12.1,
@@ -1856,13 +1879,17 @@ def test_fresh_grounded_lumine_proposal_bypasses_learned_eligibility(
     policy._lumine_proposal_grounded = lambda _proposal, _observation: True
     policy._lumine_score_candidate = lambda _proposal, _observation: {
         "candidate_id":"lumine-id", "final_score":100.0, "eligible":lumine_eligible,
-        "rejection_penalty":lumine_penalty}
+        "rejection_penalty":lumine_penalty, "predicted_collision_penalty":0.0}
+    capture = time.monotonic()
     policy._cached_lumine_proposals = [(proposal, {"proposal_id":"l1",
+        "request_id":"r1",
         "observation_id":"ep:1", "episode_id":"ep", "scene_id":"scene",
-        "gameplay_attempt_id":"ep:1", "source_screenshot_capture_monotonic_s":1.0})]
+        "gameplay_attempt_id":"ep:1", "source_screenshot_capture_monotonic_s":capture,
+        "proposal_deadline_monotonic_s":capture+2,
+        "inference_completed_monotonic_s":capture+.1})]
     policy._gameplay_attempt_id = "ep:1"
     observation = SimpleNamespace(observation_id="ep:1", episode_id="ep", scene_id="scene",
-        captured_at_monotonic_s=1.0, public_info={}, visual_frame=object())
+        captured_at_monotonic_s=capture+.1, public_info={}, visual_frame=object())
 
     selected = asyncio.run(policy.decide(observation, submit_lumine=False))
 
@@ -1913,7 +1940,7 @@ def test_future_screenshot_timestamp_cannot_make_lumine_proposal_fresh():
     policy._candidate_grounded = lambda *_args: True
     policy._lumine_proposal_grounded = lambda *_args: True
     policy._lumine_score_candidate = lambda *_args: {"candidate_id":"l","final_score":2.0,
-        "eligible":True,"rejection_penalty":0.0}
+        "eligible":True,"rejection_penalty":0.0,"predicted_collision_penalty":0.0}
     policy._cached_lumine_proposals = [(proposal, {"proposal_id":"future",
         "observation_id":"ep:1", "episode_id":"ep", "scene_id":"s",
         "gameplay_attempt_id":"ep:1", "source_screenshot_capture_monotonic_s":3.0})]
@@ -1936,7 +1963,7 @@ def test_inflight_result_from_prior_attempt_is_drained_but_never_arbitrated():
         explorer=SimpleNamespace(candidates=[], last_selection_scores=[]), lifecycle=None)
     policy._decision_lifecycle = {"state":"active"}
     policy._gameplay_attempt_id = "ep:2"
-    policy._lumine_task_meta = {"proposal_id":"old", "observation_id":"ep:1",
+    policy._lumine_task_meta = {"request_id":"old-request", "proposal_id":"old", "observation_id":"ep:1",
         "episode_id":"ep", "scene_id":"s", "gameplay_attempt_id":"ep:1",
         "source_screenshot_capture_monotonic_s":1.0, "invalidated":True,
         "invalidation_reason":"lifecycle_transition"}
@@ -1954,7 +1981,7 @@ def test_inflight_result_from_prior_attempt_is_drained_but_never_arbitrated():
 
     assert selected.controller_id == "lumine2-cpu-idle"
     assert policy._cached_lumine_proposals == []
-    assert any(row.get("proposal_id") == "ep:1" and
+    assert any(row.get("proposal_id") == "old" and
         row.get("reason") == "lifecycle_transition" and row.get("selected_source") == "idle"
         for row in policy.last_trace["arbitration_outcomes"])
 
@@ -1971,10 +1998,12 @@ def test_hard_grounding_failure_cannot_enter_recoverable_penalty_fallback():
     policy._candidate_for_observation = lambda _obs: None
     policy._lumine_proposal_grounded = lambda *_args: False
     policy._lumine_score_candidate = lambda *_args: {"candidate_id":"bad", "final_score":1e9,
-        "eligible":False, "rejection_penalty":0.0}
-    policy._cached_lumine_proposals = [(proposal, {"proposal_id":"bad", "observation_id":"ep:1",
+        "eligible":False, "rejection_penalty":0.0,"predicted_collision_penalty":0.0}
+    policy._cached_lumine_proposals = [(proposal, {"request_id":"bad-request", "proposal_id":"bad", "observation_id":"ep:1",
         "episode_id":"ep", "scene_id":"s", "gameplay_attempt_id":"ep:1",
-        "source_screenshot_capture_monotonic_s":1.0})]
+        "source_screenshot_capture_monotonic_s":1.0,
+        "proposal_deadline_monotonic_s":time.monotonic()+2,
+        "inference_completed_monotonic_s":time.monotonic()})]
     observation = SimpleNamespace(observation_id="ep:2", episode_id="ep", scene_id="s", t=1.1,
         captured_at_monotonic_s=1.1, public_info={}, visual_frame=object())
 
@@ -2031,10 +2060,13 @@ def test_lumine_arbitration_reports_actual_winner_for_all_proposals():
     policy._candidate_grounded = lambda *_args: True
     policy._lumine_proposal_grounded = lambda *_args: True
     policy._lumine_score_candidate = lambda proposal, _obs: {"candidate_id":proposal.decision.plan.actions[0]["label"],
-        "final_score":2.0 if proposal is first else 1.0, "eligible":True,"rejection_penalty":0.0}
-    def meta(proposal_id): return {"proposal_id":proposal_id, "observation_id":"ep:1",
+        "final_score":2.0 if proposal is first else 1.0, "eligible":True,"rejection_penalty":0.0,
+        "predicted_collision_penalty":0.0}
+    def meta(proposal_id): return {"request_id":f"request-{proposal_id}", "proposal_id":proposal_id, "observation_id":"ep:1",
         "episode_id":"ep", "scene_id":"s", "gameplay_attempt_id":"ep:1",
-        "source_screenshot_capture_monotonic_s":1.0}
+        "source_screenshot_capture_monotonic_s":1.0,
+        "proposal_deadline_monotonic_s":time.monotonic()+2,
+        "inference_completed_monotonic_s":time.monotonic()}
     policy._cached_lumine_proposals = [(first, meta("p1")), (second, meta("p2"))]
     policy._gameplay_attempt_id = "ep:1"
     observation = SimpleNamespace(observation_id="ep:2", episode_id="ep", scene_id="s", t=1.1,
@@ -2048,4 +2080,287 @@ def test_lumine_arbitration_reports_actual_winner_for_all_proposals():
     assert sum(bool(row.get("selected")) for row in outcomes) == 1
     assert {row.get("selected_source") for row in outcomes} == {"lumine2"}
     assert all(row.get("winner_action") is not None for row in outcomes)
+
+
+def test_lumine_spatial_cache_is_invalidated_for_stale_or_changed_context():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    policy = Lumine2CPUPolicy(lumine=SimpleNamespace(metrics={}, trace_writer=None),
+        explorer=SimpleNamespace(), lifecycle=None)
+    result = SimpleNamespace(snapshot=SimpleNamespace(episode_id="ep", scene_id="s",
+        observation_id="o1", timestamp_s=10.0))
+    policy._spatial_result = result
+    assert not policy._spatial_result_is_fresh(SimpleNamespace(episode_id="ep", scene_id="s",
+        observation_id="o2", captured_at_monotonic_s=10.7))
+    assert policy._spatial_result is None
+    policy._spatial_result = result
+    assert not policy._spatial_result_is_fresh(SimpleNamespace(episode_id="ep", scene_id="other",
+        observation_id="o3", captured_at_monotonic_s=10.1))
+    assert policy._spatial_result is None
+
+
+def test_lumine_spatial_handoff_preserves_actual_track_quality_and_gates_player_identity():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    player = SimpleNamespace(track_id="p", semantic_role="player", viewport_position=(20, 20),
+        velocity=(1, 0), confidence=.8, tracking_confidence=.7,
+        tracking_freshness_s=.2, missed_observations=2,
+        source_observation_id="o1", source_timestamp_s=10.0)
+    snapshot = SimpleNamespace(episode_id="ep", scene_id="s", observation_id="o1",
+        timestamp_s=10.0, entities={"p":player}, player_track_id="p",
+        player_identity_confidence=.5)
+    captured = {}
+    class Explorer:
+        candidates=[]
+        def update_visual_candidates(self, rows, **kwargs):
+            captured["rows"], captured["kwargs"] = rows, kwargs
+    policy = Lumine2CPUPolicy(lumine=SimpleNamespace(metrics={}, trace_writer=None),
+        explorer=Explorer(), lifecycle=None)
+    policy._spatial_result = SimpleNamespace(snapshot=snapshot, navigation={})
+    policy._visual_tracker_episode_id = "ep"
+    policy._visual_track_quality["p"] = {"tracking_confidence":.7,
+        "tracking_freshness_s":.2, "missed_observations":2,
+        "episode_id":"ep", "scene_id":"s"}
+    policy._visual_target_tracker = SimpleNamespace(update=lambda *_a, **_k: [])
+    policy._spatial_image = lambda _obs: object()
+    observation = SimpleNamespace(episode_id="ep", scene_id="s", observation_id="o2",
+        captured_at_monotonic_s=10.2, public_info={}, screenshot_path=None, visual_frame=None)
+    policy._refresh_exploration_candidates(observation, select_after_refresh=False)
+    row = captured["rows"][0]
+    assert row["missed_observations"] == 2
+    assert row["tracking_confidence"] == .7
+    assert row["tracking_freshness_s"] == .2
+    assert captured["kwargs"]["spatial_control"] is False
+
+
+def test_lumine_submission_obeys_capture_and_remaining_gameplay_deadline():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    now = time.monotonic()
+    class Lumine:
+        metrics={}; trace_writer=None; timeout=60.0
+        def __init__(self): self.calls=[]
+        async def decide_with_deadline(self, observation, *, timeout_s, request_id):
+            self.calls.append((observation.observation_id, timeout_s))
+    lumine = Lumine()
+    policy = Lumine2CPUPolicy(lumine=lumine, explorer=SimpleNamespace(), lifecycle=None)
+    policy._decision_lifecycle = {"state":"active"}
+    policy._gameplay_attempt_id = "ep:1"
+    expired = SimpleNamespace(observation_id="expired", episode_id="ep", scene_id="s",
+        captured_at_monotonic_s=now, public_info={"remaining_time_s":0})
+    async def run():
+        policy._submit_lumine_if_due(expired, submit_lumine=True, now=now)
+        assert not lumine.calls
+        live = SimpleNamespace(observation_id="live", episode_id="ep", scene_id="s",
+            captured_at_monotonic_s=now, public_info={"remaining_time_s":.1})
+        policy._submit_lumine_if_due(live, submit_lumine=True, now=now)
+        await policy._lumine_task
+        assert lumine.calls[0][1] <= .1
+    asyncio.run(run())
+
+
+def test_lumine_successful_proposals_have_unique_attempt_and_proposal_ids():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    class Lumine:
+        metrics={}; trace_writer=None; timeout=2.0
+        async def decide_with_deadline(self, _observation, *, timeout_s, request_id):
+            return SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(actions=[
+                {"action":"lumine_chunk", "steps":[{}]*6}])))
+    policy = Lumine2CPUPolicy(lumine=SimpleNamespace(metrics={}, trace_writer=None),
+        explorer=SimpleNamespace(), lifecycle=None)
+    policy.lumine = Lumine()
+    policy._decision_lifecycle = {"state":"active"}
+    policy._gameplay_attempt_id = "ep:1"
+    now = time.monotonic()
+    async def run():
+        ids=[]
+        for index in range(2):
+            captured=time.monotonic()
+            observation=SimpleNamespace(observation_id=f"o{index+1}",episode_id="ep",scene_id="s",
+                captured_at_monotonic_s=captured,public_info={"remaining_time_s":2})
+            policy._submit_lumine_if_due(observation,submit_lumine=True,now=captured)
+            request_id=policy._lumine_task_meta["request_id"]
+            await policy._lumine_task
+            await asyncio.sleep(0)
+            policy._harvest_lumine_request(observation,now=time.monotonic())
+            proposal,meta=policy._cached_lumine_proposals[-1]
+            ids.append((request_id,meta["proposal_id"],meta["observation_id"]))
+        return ids
+    ids=asyncio.run(run())
+    assert ids[0][0] != ids[1][0]
+    assert ids[0][1] != ids[1][1]
+    assert ids[0][0] != ids[0][2] and ids[1][0] != ids[1][2]
+
+
+def test_lumine_cached_proposal_eviction_emits_request_and_proposal_ids():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    class Trace:
+        def __init__(self): self.events=[]
+        def emit(self, kind, payload, **_kwargs): self.events.append((kind,payload))
+    trace=Trace()
+    policy=Lumine2CPUPolicy(lumine=SimpleNamespace(metrics={}, trace_writer=None),
+        explorer=SimpleNamespace(), lifecycle=None)
+    policy.trace_writer=trace
+    policy._cached_lumine_proposals=[(object(), {"request_id":f"req-{i}", "proposal_id":f"p-{i}"})
+        for i in range(8)]
+    policy._cache_lumine_proposal(object(), {"request_id":"req-new", "proposal_id":"p-new"},
+        SimpleNamespace(observation_id="o", t=1))
+    eviction=next(payload for kind,payload in trace.events
+        if kind == "lumine_cpu.arbitration" and payload.get("reason") == "proposal_cache_eviction")
+    assert eviction["request_id"] == "req-0" and eviction["proposal_id"] == "p-0"
+
+
+def test_lumine_scoring_failure_cannot_make_proposal_execution_eligible():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    proposal=SimpleNamespace(controller_id="lumine2", decision=SimpleNamespace(
+        plan=SimpleNamespace(actions=[{"action":"lumine_chunk", "steps":[{}]*6}])))
+    policy=Lumine2CPUPolicy(lumine=SimpleNamespace(metrics={}, trace_writer=None),
+        explorer=SimpleNamespace(candidates=[], last_selection_scores=[]), lifecycle=None)
+    policy._lumine_score_candidate=lambda *_args: (_ for _ in ()).throw(RuntimeError("score failed"))
+    row=policy._score_lumine_for_execution(proposal, SimpleNamespace())
+    assert row["execution_eligible"] is False
+    assert row["score_error"] == "RuntimeError: score failed"
+
+
+def test_lumine_risk_must_be_explicitly_validated_before_execution():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    proposal=SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(actions=[
+        {"action":"lumine_chunk", "steps":[{}]*6}])))
+    policy=Lumine2CPUPolicy(lumine=SimpleNamespace(metrics={}, trace_writer=None),
+        explorer=SimpleNamespace(), lifecycle=None)
+    policy._lumine_score_candidate=lambda *_args: {"candidate_id":"candidate",
+        "final_score":1.0, "eligible":True}
+    row=policy._score_lumine_for_execution(proposal, SimpleNamespace())
+    assert not row["execution_eligible"]
+    assert row["execution_ineligibility_reason"] == "collision_risk_unavailable"
+
+
+def test_lumine_route_progress_begins_only_for_the_final_cpu_winner_and_requires_dispatch_correlation():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    action={"action":"press_key", "key":"ArrowRight", "duration":.2}
+    player=SimpleNamespace(track_id="p", viewport_position=(32.0,32.0),
+        source_observation_id="o1", source_timestamp_s=10.0)
+    snapshot=SimpleNamespace(observation_id="o1", episode_id="ep", scene_id="s",
+        timestamp_s=10.0, player_track_id="p", player_identity_confidence=.9,
+        entities={"p":player})
+    navigation={"source_observation_id":"o1", "direction":"right",
+        "path":[(1,1),(2,1)], "target_role":"objective"}
+    policy=Lumine2CPUPolicy(lumine=SimpleNamespace(metrics={},trace_writer=None),
+        explorer=SimpleNamespace(),lifecycle=None)
+    policy._spatial_result=SimpleNamespace(snapshot=snapshot,navigation=navigation,
+        grid={"cell_size_px":32})
+    obs=SimpleNamespace(observation_id="o1",episode_id="ep",scene_id="s",
+        captured_at_monotonic_s=10.0)
+    assert policy._start_route_progress_for_winner(obs,action,"route-candidate")
+    pending=policy.route_progress.pending
+    assert pending["candidate_id"] == "route-candidate"
+    assert pending["require_execution_correlation"] is True
+    wrong=[{"action":action,"source_observation_id":"o0","execution_id":"wrong",
+        "candidate_id":"route-candidate","input_dispatch_monotonic_s":10.05}]
+    later=SimpleNamespace(observation_id="o2",episode_id="ep",scene_id="s",
+        timestamp_s=10.3,player_track_id="p",player_identity_confidence=.9,
+        entities={"p":SimpleNamespace(viewport_position=(64,32),
+            source_observation_id="o2",source_timestamp_s=10.3)})
+    assert policy.route_progress.observe(later,timestamp_s=10.3,input_events=wrong) is None
+    correct=[{"action":action,"source_observation_id":"o1","execution_id":"exec",
+        "candidate_id":"route-candidate","input_dispatch_monotonic_s":10.05}]
+    outcome=policy.route_progress.observe(later,timestamp_s=10.3,input_events=correct)
+    assert outcome["state"] == "reached" and outcome["execution_id"] == "exec"
+
+
+def test_lumine_completed_request_is_harvested_before_lifecycle_early_return():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    proposal=SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(actions=[
+        {"action":"lumine_chunk","steps":[{}]*6}])))
+    policy=Lumine2CPUPolicy(lumine=SimpleNamespace(metrics={},trace_writer=None),
+        explorer=SimpleNamespace(),lifecycle=None)
+    policy._monitor=lambda _obs: _async_lifecycle_proposal(policy)
+    now=time.monotonic()
+    policy._lumine_task_meta={"request_id":"request-1","observation_id":"o1",
+        "episode_id":"ep","scene_id":"s","gameplay_attempt_id":"ep:1",
+        "source_screenshot_capture_monotonic_s":now,
+        "proposal_deadline_monotonic_s":now+2}
+    policy._gameplay_attempt_id="ep:1"
+    policy._decision_lifecycle={"state":"menu","gameplay_attempt_id":"ep:1"}
+    async def run():
+        future=asyncio.get_running_loop().create_future(); future.set_result(proposal)
+        policy._lumine_task=future
+        obs=SimpleNamespace(observation_id="o2",episode_id="ep",scene_id="s",
+            captured_at_monotonic_s=now+.1,public_info={})
+        result=await policy.decide(obs,submit_lumine=False)
+        assert result.controller_id == "lumine2-cpu-lifecycle"
+        assert policy._lumine_task is None
+    asyncio.run(run())
+    assert any(row.get("request_id")=="request-1" and
+        row.get("reason")=="lifecycle_inactive"
+        for row in policy.last_trace["arbitration_outcomes"])
+
+
+def test_lumine_successor_request_starts_from_latest_observation_without_cpu_selection():
+    from agents.lumine2_cpu import Lumine2CPUPolicy
+    proposal=SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(actions=[
+        {"action":"lumine_chunk","steps":[{}]*6}])))
+    class Lumine:
+        metrics={}; trace_writer=None; timeout=5.0
+        def __init__(self):
+            self.calls=[]; self.release=asyncio.Event(); self.second_release=asyncio.Event()
+            self.second_started=asyncio.Event(); self.active=0
+        async def decide(self, observation):
+            self.active+=1
+            assert self.active == 1, "Lumine requests must remain sequential"
+            self.calls.append(observation.observation_id)
+            try:
+                if len(self.calls)==1: await self.release.wait()
+                else:
+                    self.second_started.set()
+                    await self.second_release.wait()
+                return proposal
+            finally:
+                self.active-=1
+        async def finish_episode(self): pass
+    lumine=Lumine()
+    lifecycle=SimpleNamespace(reset=lambda: None)
+    policy=Lumine2CPUPolicy(lumine=lumine,explorer=SimpleNamespace(),lifecycle=lifecycle)
+    policy._decision_lifecycle={"state":"unknown"}
+    policy._gameplay_attempt_id="ep:1"
+    now=time.monotonic()
+    first=SimpleNamespace(observation_id="o1",episode_id="ep",scene_id="s",
+        captured_at_monotonic_s=now-.1,public_info={"remaining_time_s":10})
+    latest=SimpleNamespace(observation_id="o2",episode_id="ep",scene_id="s",
+        captured_at_monotonic_s=now,public_info={"remaining_time_s":10})
+    async def run():
+        policy._latest_observation=first
+        policy._submit_lumine_if_due(first,submit_lumine=True,now=now)
+        await asyncio.sleep(0)
+        policy._latest_observation=latest
+        lumine.release.set()
+        await asyncio.wait_for(lumine.second_started.wait(),timeout=1)
+        assert lumine.calls[:2] == ["o1","o2"]
+        assert policy._lumine_task_meta["observation_id"] == "o2"
+        lumine.second_release.set()
+        await policy.finish_episode()
+    asyncio.run(run())
+
+
+async def _async_lifecycle_proposal(policy):
+    policy._decision_lifecycle={"state":"menu","gameplay_attempt_id":"ep:1"}
+    return SimpleNamespace(controller_id="lumine2-cpu-lifecycle",
+        decision=SimpleNamespace(plan=SimpleNamespace(actions=[{"action":"wait"}])))
+
+
+def test_lumine_lifecycle_proposal_preserves_source_and_arbitration_timestamps():
+    from agents.gga_adapter import _dispatch_provenance
+    event={"keys":["A"]}
+    execution={"execution_id":"exec", "observation_id":"arbitration-o2",
+        "request_id":"req", "proposal_id":"proposal", "candidate_id":"candidate",
+        "proposal_source_observation_id":"source-o1",
+        "proposal_source_capture_monotonic_s":10.0,
+        "inference_started_monotonic_s":10.1,
+        "inference_completed_monotonic_s":10.4,
+        "arbitration_observation_id":"arbitration-o2",
+        "arbitration_monotonic_s":10.5}
+    row=_dispatch_provenance(event,{"action":"press_key","key":"A"},execution,
+        0,0,10.6,1.0,"browser")
+    assert row["source_observation_id"] == "arbitration-o2"
+    assert row["proposal_source_observation_id"] == "source-o1"
+    assert row["proposal_source_capture_monotonic_s"] == 10.0
+    assert row["request_id"] == "req" and row["proposal_id"] == "proposal"
+    assert row["arbitration_observation_id"] == "arbitration-o2"
 

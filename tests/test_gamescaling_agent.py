@@ -160,6 +160,7 @@ def test_gamescaling_spatial_update_without_explorer_updater_keeps_navigation_in
         captured_at_monotonic_s=5.0, t=1.0, action_outcome=None,
         held_state={}, public_info={}, visual_results={}))
     assert policy._spatial_result is result
+    assert policy.spatial_controller.last_snapshot is result.snapshot
 
 
 def test_gamescaling_starts_route_feedback_only_for_matching_selected_step():
@@ -172,7 +173,7 @@ def test_gamescaling_starts_route_feedback_only_for_matching_selected_step():
         def emit(self, kind, payload, **_kwargs): self.rows.append((kind, payload))
     player = SimpleNamespace(viewport_position=(10.0, 10.0), source_observation_id="o1")
     snapshot = SimpleNamespace(player_track_id="p", entities={"p":player},
-        episode_id="ep", scene_id="scene", timestamp_s=10.0)
+        episode_id="ep", scene_id="scene", observation_id="o1", timestamp_s=10.0)
     result = SimpleNamespace(snapshot=snapshot, grid={"cell_size_px":32},
         navigation={"direction":"right", "path":[(0, 0), (1, 0)],
             "source_observation_id":"o1", "target_role":"frontier"})
@@ -192,6 +193,10 @@ def test_gamescaling_starts_route_feedback_only_for_matching_selected_step():
     assert event["route_action_selected"] is True
     assert event["route_step_tracking_started"] is True
 
+    policy.route_progress.reset()
+    policy._emit_navigation_arbitration(observation,
+        {"action":"mouse_move", "dx": 20, "dy": 0}, candidate_id="mouse-route")
+    assert policy.route_progress.pending["candidate_id"] == "mouse-route"
     policy.route_progress.reset()
     policy._emit_navigation_arbitration(observation,
         {"action":"press_key", "key":"ArrowUp"})
@@ -278,10 +283,30 @@ def test_gamescaling_client_uses_actual_history_and_current_screenshot(monkeypat
     assert messages[0] == {"role": "system", "content": client.system_prompt}
     assert len(messages) == 4
     assert messages[2] == {"role": "assistant", "content": "SECOND ACTUAL INPUT"}
+
+
+def test_gamescaling_reasoning_memory_precedes_current_game_screen():
+    import base64
+    import io
+    from PIL import Image
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingProposalClient
+
+    image = io.BytesIO()
+    Image.new("RGB", (8, 8), "green").save(image, format="JPEG")
+    client = GameScalingProposalClient()
+    client.system_prompt = "keep the original system prompt"
+    memory = "Previous reasoning:\n[1.25s] move toward the visible objective"
+    messages = client._request_messages(SimpleNamespace(image_bytes=image.getvalue(),
+        execution_history=()), reasoning_memory=memory)
+
+    current_text = messages[-1]["content"][0]["text"]
+    assert current_text == memory + "\n\ncurrent game screen"
+    assert messages[0] == {"role": "system", "content": client.system_prompt}
     current = messages[-1]["content"][1]["image_url"]["url"]
     assert current.startswith("data:image/jpeg;base64,")
     decoded = base64.b64decode(current.split(",", 1)[1])
-    assert Image.open(io.BytesIO(decoded)).getpixel((0, 0))[2] > 100
+    assert Image.open(io.BytesIO(decoded)).getpixel((0, 0))[1] > 100
 
 
 def test_gamescaling_client_sends_vllm_contract_and_translates_reply():
@@ -338,6 +363,8 @@ def test_gamescaling_client_sends_vllm_contract_and_translates_reply():
     assert response[1]["state"] == "completed"
     assert response[1]["usage"] == {"completion_tokens": 12}
     assert response[1]["latency_s"] >= 0
+    assert len(client.metrics["model_response_latency_s"]) == 1
+    assert client.metrics["model_response_latency_s"][0] >= 0
 
 
 def test_gamescaling_http_request_failure_still_counts_the_actual_post():
@@ -377,6 +404,8 @@ def test_gamescaling_http_request_failure_still_counts_the_actual_post():
     assert failed_response["request_id"] == "request-failed"
     assert failed_response["state"] == "failed"
     assert client.metrics["model_calls"] == 2
+    assert len(client.metrics["model_response_latency_s"]) == 2
+    assert all(value >= 0 for value in client.metrics["model_response_latency_s"])
 
 
 def test_gamescaling_empty_response_is_accounted_as_http_success_without_proposal():
@@ -536,7 +565,7 @@ def test_gamescaling_version_is_default_for_its_agent_and_explicit_label_is_pres
     from gca.gga_benchmark import latest_registered_version, resolve_registered_version
 
     version = latest_registered_version("gamescaling")
-    assert version == "V10.2.116-gamescaling-spatial-deadline-corrections"
+    assert version == "V10.2.119-gamescaling-shared-spatial-controller"
     assert resolve_registered_version("gamescaling", None) == version
     assert resolve_registered_version("gamescaling",
         "V10.2.110-gamescaling-inference-accounting") == \

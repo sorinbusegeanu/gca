@@ -252,15 +252,65 @@ class NotebookExplorer:
         row[1] = row[1] * 0.92 + 1.0
 
 
-class GcaStarterPolicy:
-    """Notebook-style CPU actions with fresh asynchronous GameScaling overrides."""
+class StarterReasoningMemory:
+    """Bounded, episode-local reasoning context shared with later model requests."""
 
-    controller_id = "gamescaling"
+    MAX_ENTRIES = 5
+    MAX_TOKENS = 512
+    _HEADER = "Previous reasoning:\n"
+
+    def __init__(self):
+        self.entries: list[tuple[float, str]] = []
+
+    def clear(self) -> None:
+        self.entries.clear()
+
+    @classmethod
+    def _render_entries(cls, entries: list[tuple[float, str]]) -> str:
+        if not entries:
+            return ""
+        rows = [f"[{elapsed:.2f}s] {text}" for elapsed, text in entries]
+        return cls._HEADER + "\n".join(rows)
+
+    def render(self) -> str:
+        return self._render_entries(self.entries)
+
+    def add(self, elapsed_s: float, reasoning: str | None) -> bool:
+        text = str(reasoning or "").strip()
+        if not text or (self.entries and self.entries[-1][1] == text):
+            return False
+        self.entries.append((float(elapsed_s), text))
+        while len(self.entries) > self.MAX_ENTRIES:
+            self.entries.pop(0)
+        while self.entries and len(self.render().encode("utf-8")) > self.MAX_TOKENS:
+            if len(self.entries) > 1:
+                self.entries.pop(0)
+                continue
+            elapsed, text = self.entries[0]
+            empty_size = len(self._render_entries([(elapsed, "")]).encode("utf-8"))
+            available = max(0, self.MAX_TOKENS - empty_size)
+            clipped = text.encode("utf-8")[:available].decode("utf-8", errors="ignore").rstrip()
+            if clipped:
+                self.entries[0] = (elapsed, clipped)
+            else:
+                self.entries.clear()
+        return bool(self.entries)
+
+
+class GcaStarterPolicy:
+    """Notebook-style CPU actions with fresh asynchronous model overrides."""
+
     cpu_lifecycle_enabled = False
 
     def __init__(self, config: Mapping[str, Any] | None = None):
         config = dict(config or {})
-        self.client = GameScalingProposalClient(
+        self.backend = str(config.get("gcastarter_backend", "gamescaling"))
+        if self.backend == "codex_app_server":
+            from agents.codex_app_server import CodexAppServerClient
+            self.client = CodexAppServerClient(model="gpt-6-luna", effort="medium",
+                timeout_s=float(config.get("gcastarter_codex_timeout_s", 120.0)))
+        else:
+            self.client = GameScalingProposalClient(
             base_url=str(config.get("gamescaling_api_url") or config.get("model_endpoint") or
                 __import__("os").environ.get("GAMESCALING_API_URL") or
                 __import__("os").environ.get("MODEL_API_URL") or
@@ -273,6 +323,7 @@ class GcaStarterPolicy:
             timeout_s=float(config.get("gamescaling_timeout_s", 30.0)),
             history_len=int(config.get("gamescaling_history_len", 5)),
             reasoning=bool(config.get("gamescaling_reasoning", True)))
+        self.controller_id = self.backend
         self.explorer = NotebookExplorer(seed=int(config.get("gcastarter_explorer_seed", 7)))
         self._task: asyncio.Task | None = None
         self._proposal: tuple[Any, float, str | None] | None = None
@@ -281,9 +332,11 @@ class GcaStarterPolicy:
         self._context = None
         self._allowed_keys: set[str] = set()
         self._allow_mouse = True
+        self._viewport = (1280, 720)
         self._last_trace: dict[str, Any] = {}
         self._metrics: dict[str, Any] = {}
         self._trace_writer = None
+        self.reasoning_memory = StarterReasoningMemory()
 
     @property
     def trace_writer(self):
@@ -306,6 +359,9 @@ class GcaStarterPolicy:
 
     async def activate(self, context) -> None:
         self._invalidate_episode_requests()
+        self.reasoning_memory.clear()
+        if hasattr(self.client, "reasoning_memory"):
+            self.client.reasoning_memory = ""
         self._context = context
         await self.client.activate(context)
         self.explorer.reset_game(None)
@@ -332,6 +388,14 @@ class GcaStarterPolicy:
         await self.client.close()
 
     def _ground_model_action(self, action: Mapping[str, Any]) -> bool:
+        if getattr(self, "backend", "gamescaling") == "codex_app_server":
+            from harnesses.actions import ActionContractError, validate_competition_actions
+            try:
+                validate_competition_actions([action], allowed_keys=self._allowed_keys,
+                    allow_clicks=self._allow_mouse, viewport=self._viewport, max_actions=1)
+                return True
+            except (ActionContractError, TypeError, ValueError):
+                return False
         if action.get("action") != "gamescaling_chunk":
             return False
         steps = action.get("steps")
@@ -355,6 +419,15 @@ class GcaStarterPolicy:
         self._task = None
         try:
             result = task.result()
+            decision = getattr(result, "decision", result)
+            plan = getattr(decision, "plan", None)
+            candidates = list(getattr(plan, "actions", ()) or ())
+            provider = getattr(decision, "provider_metadata", None)
+            response_valid = (len(candidates) == 1 and self._ground_model_action(candidates[0])
+                and (not isinstance(provider, Mapping) or
+                     provider.get("gamescaling_parsed", True) is True))
+            if response_valid and isinstance(self.reasoning_memory, StarterReasoningMemory):
+                self.reasoning_memory.add(observation.t, getattr(decision, "thinking", None))
             self._proposal = (result, float(observation.t), observation.episode_id)
         except asyncio.CancelledError:
             pass
@@ -366,7 +439,9 @@ class GcaStarterPolicy:
     def _submit(self, observation) -> None:
         if self._task is None:
             generation = self._request_generation
-            self._task = asyncio.create_task(self.client.decide(observation))
+            memory = self.reasoning_memory.render()
+            self._task = asyncio.create_task(self.client.decide(
+                observation, reasoning_memory=memory))
             self._task.add_done_callback(lambda task: self._request_finished(
                 task, observation, generation))
 
@@ -381,10 +456,11 @@ class GcaStarterPolicy:
         return dict(action)
 
     async def decide(self, observation, **_kwargs):
+        info = dict(observation.public_info or {})
+        self._viewport = (int(info.get("width", 1280)), int(info.get("height", 720)))
         image = observation.image_bytes
         if image is None and observation.screenshot_path:
             image = observation.screenshot_path.read_bytes()
-        info = dict(observation.public_info or {})
         cpu_observation = SimpleNamespace(image=bytes(image), elapsed_s=float(observation.t),
             info=info, last_action=observation.previous_result or {})
         cpu_action = self._cpu_action(self.explorer.step(cpu_observation))
@@ -400,17 +476,19 @@ class GcaStarterPolicy:
                 plan = getattr(getattr(proposal, "decision", None), "plan", None)
                 candidates = list(getattr(plan, "actions", ()) or ())
                 if len(candidates) == 1 and self._ground_model_action(candidates[0]):
-                    chosen, source = dict(candidates[0]), "gamescaling"
+                    chosen = dict(candidates[0])
+                    source = "codex_app_server" if getattr(self, "backend", "gamescaling") == "codex_app_server" else "gamescaling"
                     self._mute_until = float(observation.t) + 1.2
             self._proposal = None
-        if (source != "gamescaling" and float(observation.t) < self._mute_until and
+        model_sources = {"gamescaling", "codex_app_server"}
+        if (source not in model_sources and float(observation.t) < self._mute_until and
                 self.explorer.last_kind != "opener"):
             chosen = None
         self._last_trace = {"gcastarter_selected_source": source}
         if self._trace_writer is not None:
             self._trace_writer.emit("gamescaling.arbitration", {
-                "selected": source == "gamescaling", "candidate_source": source,
-                "reason": "fresh_model_proposal" if source == "gamescaling" else "notebook_cpu_explorer",
+                "selected": source in model_sources, "candidate_source": source,
+                "reason": "fresh_model_proposal" if source in model_sources else "notebook_cpu_explorer",
                 "observation_id": observation.observation_id}, elapsed_s=observation.t,
                 correlations={"observation_id": observation.observation_id}, critical=False)
         return SimpleNamespace(controller_id=source,

@@ -1071,6 +1071,20 @@ def test_adapter_does_not_route_legacy_generated_owner_to_executable_mode():
     assert macro is None
 
 
+def test_adapter_treats_codex_app_server_as_a_model_controller():
+    from harnesses.actions import ActionPlan
+    from harnesses.base import Decision
+
+    adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
+    proposal = SimpleNamespace(controller_id="codex_app_server",
+        decision=Decision(plan=ActionPlan([{"action": "press_key", "key": "ArrowRight"}])),
+        macro_proposal=None)
+    actions, mode, macro = adapter._program_for(proposal, observation=None)
+    assert actions == [{"action": "press_key", "key": "ArrowRight"}]
+    assert mode == "codex_app_server"
+    assert macro is None
+
+
 def test_lumine_scroll_dispatch_does_not_claim_unexecuted_keyboard_or_mouse_input():
     chunk = {"action": "lumine_chunk", "steps": [
         {"keys": ["Space"], "buttons": ["left"], "x": 120, "y": 80,

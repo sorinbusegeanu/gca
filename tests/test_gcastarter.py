@@ -195,17 +195,20 @@ def test_accepted_model_action_mutes_cpu_but_never_suppresses_an_opener():
 
 def test_late_request_from_previous_episode_cannot_publish_a_proposal():
     from agents.gcastarter import GcaStarterPolicy
+    from agents.gcastarter import StarterReasoningMemory
 
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
     task = SimpleNamespace(result=lambda: "old result")
     policy._task = task
     policy._request_generation = 2
     policy._proposal = None
+    policy.reasoning_memory = StarterReasoningMemory()
 
     policy._request_finished(task, SimpleNamespace(t=20.0, episode_id="new-episode"), 1)
 
     assert policy._task is task
     assert policy._proposal is None
+    assert policy.reasoning_memory.entries == []
 
 
 def test_notebook_held_chunk_preserves_six_slices_and_stationary_keyboard_input():
@@ -257,6 +260,216 @@ def test_gcastarter_rejects_a_completed_reply_from_an_old_screenshot():
     assert not GcaStarterPolicy._proposal_fresh(proposal, observation)
 
 
+def test_reasoning_memory_keeps_five_recent_entries_and_caps_rendered_tokens():
+    from agents.gcastarter import StarterReasoningMemory
+
+    memory = StarterReasoningMemory()
+    for index in range(1, 7):
+        memory.add(float(index), f"reasoning {index}")
+    memory.add(7.0, "reasoning 6")
+
+    rendered = memory.render()
+    assert len(memory.entries) == 5
+    assert "[1.00s]" not in rendered
+    assert "[2.00s] reasoning 2" in rendered
+    assert "[6.00s] reasoning 6" in rendered
+    assert rendered.count("reasoning 6") == 1
+    assert len(rendered.encode("utf-8")) <= 512
+
+    memory.clear()
+    memory.add(8.0, "x" * 1000)
+    assert len(memory.render().encode("utf-8")) <= 512
+
+
+def test_reasoning_memory_only_captures_valid_current_generation_responses():
+    from agents.gcastarter import GcaStarterPolicy, StarterReasoningMemory
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.backend = "gamescaling"
+    policy._allowed_keys = {"ArrowLeft"}
+    policy._allow_mouse = False
+    policy._viewport = (320, 200)
+    policy.reasoning_memory = StarterReasoningMemory()
+    action = {"action": "gamescaling_chunk", "steps": [
+        {"keys": ["ArrowLeft"], "buttons": [], "wheel": 0,
+         "duration_ms": 33} for _ in range(6)]}
+    result = SimpleNamespace(decision=SimpleNamespace(
+        thinking="move left", plan=SimpleNamespace(actions=[action])))
+    task = SimpleNamespace(result=lambda: result)
+    policy._task = task
+    policy._request_generation = 3
+
+    policy._request_finished(task, SimpleNamespace(t=12.5, episode_id="ep1"), 3)
+
+    assert policy.reasoning_memory.entries == [(12.5, "move left")]
+    invalid_task = SimpleNamespace(result=lambda: SimpleNamespace(decision=SimpleNamespace(
+        thinking="not grounded", plan=SimpleNamespace(actions=[{
+            "action": "gamescaling_chunk", "steps": [{"keys": ["Space"]}] * 6}]))))
+    policy._task = invalid_task
+    policy._request_finished(invalid_task, SimpleNamespace(t=12.7, episode_id="ep1"), 3)
+    assert policy.reasoning_memory.entries == [(12.5, "move left")]
+
+
+def test_reasoning_memory_clears_on_episode_activation():
+    import asyncio
+    from agents.gcastarter import GcaStarterPolicy, StarterReasoningMemory
+
+    class Client:
+        reasoning_memory = "stale episode memory"
+
+        def invalidate_pending(self):
+            pass
+
+        async def activate(self, _context):
+            pass
+
+    memory = StarterReasoningMemory()
+    memory.add(9.0, "old episode thought")
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.client = Client()
+    policy.reasoning_memory = memory
+    policy._request_generation = 0
+    policy._task = None
+    policy._proposal = None
+    policy.explorer = SimpleNamespace(reset_game=lambda _info: None)
+    context = SimpleNamespace(game=SimpleNamespace(
+        player=SimpleNamespace(controls=SimpleNamespace(allowed_keys=["ArrowLeft"],
+            allow_clicks=False))))
+
+    asyncio.run(policy.activate(context))
+
+    assert memory.entries == []
+    assert policy.client.reasoning_memory == ""
+
+
+def test_gcastarter_codex_actions_use_competition_grounding():
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.backend = "codex_app_server"
+    policy._allowed_keys = {"ArrowLeft"}
+    policy._allow_mouse = False
+    policy._viewport = (320, 200)
+
+    assert policy._ground_model_action({"action": "press_key", "key": "ArrowLeft"})
+    assert not policy._ground_model_action({"action": "press_key", "key": "Space"})
+    assert not policy._ground_model_action({"action": "click", "x": 5, "y": 5})
+
+
+def test_codex_app_server_keeps_one_process_and_returns_structured_action(tmp_path, monkeypatch):
+    import json
+    import sys
+    from agents import codex_app_server
+    from agents.types import Observation
+    from harnesses.actions import ActionContract
+
+    command = tmp_path / "fake_codex.py"
+    command.write_text("#!" + sys.executable + "\n" + '''
+import json, sys
+thread_id = "episode-1"
+for line in sys.stdin:
+    request = json.loads(line)
+    method, request_id = request.get("method"), request.get("id")
+    if method == "initialize":
+        result = {}
+    elif method == "thread/start":
+        result = {"thread": {"id": thread_id}}
+    elif method == "turn/start":
+        result = {"turn": {"id": "turn-1"}}
+    else:
+        continue
+    if request_id is not None:
+        print(json.dumps({"jsonrpc":"2.0", "id":request_id, "result":result}), flush=True)
+    if method == "turn/start":
+        action = {"action":"press_key", "key":"ArrowLeft"}
+        print(json.dumps({"jsonrpc":"2.0", "method":"item/completed", "params":{
+            "threadId":thread_id, "turnId":"turn-1", "item":{"type":"agentMessage",
+            "text":json.dumps(action)}}}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0", "method":"turn/completed", "params":{
+            "threadId":thread_id, "turn":{"id":"turn-1", "status":"completed"}}}), flush=True)
+''', encoding="utf-8")
+    command.chmod(0o755)
+    monkeypatch.setattr(codex_app_server, "_codex", lambda: str(command))
+    image_path = tmp_path / "screen.png"
+    image_path.write_bytes(_jpeg())
+    from PIL import Image
+    with Image.open(image_path) as image:
+        width, height = image.size
+    backend = codex_app_server.CodexAppServerBackend()
+    try:
+        backend.start_episode(system_prompt="game instructions")
+        turn = backend.run(Observation(image_path, width, height, "", ""),
+            prompt="choose", contract=ActionContract(max_actions=1, duration_policy="optional"))
+        assert turn.actions == [{"action": "press_key", "key": "ArrowLeft"}]
+        assert backend.metrics["codex_app_server_calls"] == 1
+    finally:
+        backend.close()
+
+
+def test_codex_app_server_request_includes_reasoning_memory_before_current_screen(tmp_path):
+    import asyncio
+    from agents.codex_app_server import CodexAppServerClient
+    from agents.types import ModelTurn
+
+    image_path = tmp_path / "current.jpg"
+    image_path.write_bytes(_jpeg())
+    prompts = []
+
+    class Backend:
+        model = "gpt-6-luna"
+        effort = "medium"
+
+        def run(self, _observation, *, prompt, contract):
+            prompts.append(prompt)
+            return ModelTurn(actions=[{"action": "wait"}])
+
+    client = CodexAppServerClient.__new__(CodexAppServerClient)
+    client.backend = Backend()
+    client.metrics = {"model_response_latency_s": []}
+    client.reasoning_memory = "Previous reasoning:\n[3.00s] continue toward the exit"
+    client.trace_writer = None
+    observation = SimpleNamespace(screenshot_path=image_path, public_info={"width": 320,
+        "height": 200}, t=4.0, remaining_s=10.0, last_action={}, previous_result={},
+        observation_id="ep1:4")
+
+    asyncio.run(client.decide(observation))
+
+    assert prompts[0].startswith(client.reasoning_memory + "\n\ncurrent game screen\n")
+    assert len(client.metrics["model_response_latency_s"]) == 1
+    assert client.metrics["model_response_latency_s"][0] >= 0
+
+
+def test_codex_app_server_client_records_failed_model_call_latency(tmp_path):
+    import asyncio
+    import pytest
+    from agents.codex_app_server import CodexAppServerClient
+
+    image_path = tmp_path / "current.jpg"
+    image_path.write_bytes(_jpeg())
+
+    class Backend:
+        model = "gpt-6-luna"
+        effort = "medium"
+
+        def run(self, *_args, **_kwargs):
+            raise TimeoutError("model request timed out")
+
+    client = CodexAppServerClient.__new__(CodexAppServerClient)
+    client.backend = Backend()
+    client.metrics = {"model_response_latency_s": []}
+    client.reasoning_memory = ""
+    client.trace_writer = None
+    observation = SimpleNamespace(screenshot_path=image_path, public_info={"width": 320,
+        "height": 200}, t=4.0, remaining_s=10.0, last_action={}, previous_result={},
+        observation_id="ep1:4")
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(client.decide(observation))
+
+    assert len(client.metrics["model_response_latency_s"]) == 1
+    assert client.metrics["model_response_latency_s"][0] >= 0
+
+
 def test_score_line_has_only_game_and_scores():
     from tools.gcastarter import score_line
 
@@ -269,6 +482,7 @@ def test_score_line_has_only_game_and_scores():
     ([], "gamescaling"),
     (["--model", "gamescaling"], "gamescaling"),
     (["--model", "qwen3.5-0.8B"], "Qwen/Qwen3.5-0.8B"),
+    (["--model", "codex"], "gpt-6-luna"),
 ])
 def test_runner_model_option_selects_served_model_without_changing_score_output(
         argv, expected_model, monkeypatch, tmp_path, capsys):
@@ -282,11 +496,15 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
 
     async def fake_benchmark(args):
         observed["model"] = args.gamescaling_model
+        observed["backend"] = args.gcastarter_backend
+        observed["benchmark_version"] = args.benchmark_version
+        observed["output"] = Path(args.output)
         output = Path(args.output)
         output.mkdir(parents=True, exist_ok=True)
         (output / "results.json").write_text(json.dumps({"runs": [{"games": [
             {"game_id": game, "raw_score": i, "normalized_score": i / 10,
-             "status": "complete"} for i, game in enumerate(OFFICIAL_GAME_ORDER)
+             "status": "complete", "model_response_latency_s": [i + 1.0, i + 2.0]}
+            for i, game in enumerate(OFFICIAL_GAME_ORDER)
         ]}]}), encoding="utf-8")
         return 0
 
@@ -294,16 +512,51 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
 
     assert runner.main(argv) == 0
     assert observed["model"] == expected_model
+    assert observed["backend"] == ("codex_app_server" if expected_model == "gpt-6-luna"
+                                    else "gamescaling")
+    assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
+    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.1.1")
     output = capsys.readouterr()
-    assert len(output.out.splitlines()) == 4
+    assert output.out.splitlines()[-1] == "model_response_time_p99=5.000000s"
+    assert len(output.out.splitlines()) == 5
     assert output.err == ""
+
+
+def test_runner_reports_unavailable_model_response_p99_when_no_calls(monkeypatch, tmp_path, capsys):
+    import json
+    from pathlib import Path
+    import tools.gcastarter as runner
+    from gca.gga import OFFICIAL_GAME_ORDER
+
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+
+    async def fake_benchmark(args):
+        output = Path(args.output)
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "results.json").write_text(json.dumps({"runs": [{"games": [
+            {"game_id": game, "raw_score": 0, "normalized_score": 0.0,
+             "status": "complete", "model_response_latency_s": []}
+            for game in OFFICIAL_GAME_ORDER
+        ]}]}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
+    assert runner.main([]) == 0
+    output = capsys.readouterr()
+    assert output.out.splitlines()[-1] == "model_response_time_p99=N/A"
 
 
 def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import latest_registered_version
-    from tools.gcastarter import VERSION
+    from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
+    from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert latest_registered_version("gcastarter") == VERSION
+    assert VERSION == "V1.1.1"
+    assert BENCHMARK_VERSION == "V1.1.1-GCA-Starter"
+    assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
+    assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
+    assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.1.1"
 
 
 def _jpeg() -> bytes:

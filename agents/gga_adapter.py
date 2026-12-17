@@ -445,10 +445,18 @@ def _dispatch_provenance(event: dict[str, Any], action: Mapping[str, Any],
     physical_id = f"{execution_id}:{action_index}:{input_index}"
     return {**event, "event_id": physical_id, "physical_dispatch_id": physical_id,
         "execution_id": execution_id, "parent_execution_id": execution.get("parent_execution_id"),
+        "request_id":execution.get("request_id"), "proposal_id":execution.get("proposal_id"),
         "controller_id": execution.get("controller_id"), "candidate_id": execution.get("candidate_id"),
         "candidate_trial_id": execution.get("candidate_trial_id"), "trial_id": execution.get("candidate_trial_id"),
         "context_key": execution.get("candidate_context_key"),
         "source_observation_id": execution.get("observation_id"),
+        "proposal_source_observation_id":execution.get("proposal_source_observation_id"),
+        "proposal_source_capture_monotonic_s":execution.get(
+            "proposal_source_capture_monotonic_s"),
+        "inference_started_monotonic_s":execution.get("inference_started_monotonic_s"),
+        "inference_completed_monotonic_s":execution.get("inference_completed_monotonic_s"),
+        "arbitration_observation_id":execution.get("arbitration_observation_id"),
+        "arbitration_monotonic_s":execution.get("arbitration_monotonic_s"),
         "pre_action_observation_id": execution.get("observation_id"),
         "source_scene_id": execution.get("scene_id"), "action_index": action_index,
         "intended_effect": execution.get("intended_effect"),
@@ -1606,6 +1614,16 @@ class GGAAgentAdapter:
             "candidate_id": execution.get("candidate_id"),
             "request_id": execution.get("request_id"),
             "proposal_id": execution.get("proposal_id"),
+            "proposal_source_observation_id":execution.get(
+                "proposal_source_observation_id"),
+            "proposal_source_capture_monotonic_s":execution.get(
+                "proposal_source_capture_monotonic_s"),
+            "inference_started_monotonic_s":execution.get(
+                "inference_started_monotonic_s"),
+            "inference_completed_monotonic_s":execution.get(
+                "inference_completed_monotonic_s"),
+            "arbitration_observation_id":execution.get("arbitration_observation_id"),
+            "arbitration_monotonic_s":execution.get("arbitration_monotonic_s"),
             "source_frame_id": getattr(observation, "frame_number",
                 getattr(observation, "frame", None)),
             "screenshot_ref": screenshot_ref,
@@ -1772,14 +1790,14 @@ class GGAAgentAdapter:
         if getattr(decision, "immediate_action", None):
             actions = [dict(decision.immediate_action)]
             mode = "immediate"
-        if getattr(proposal, "controller_id", None) in {"lumine2", "gamescaling"}:
+        if getattr(proposal, "controller_id", None) in {"lumine2", "gamescaling", "codex_app_server"}:
             mode = str(proposal.controller_id)
         return [dict(action) for action in actions], mode, None
 
     def _should_continue_program(self, proposal: Any, macro_proposal: Any | None) -> bool:
         if self._active_program is None:
             return False
-        if getattr(proposal, "controller_id", None) in {"lumine2", "gamescaling"}:
+        if getattr(proposal, "controller_id", None) in {"lumine2", "gamescaling", "codex_app_server"}:
             return False
         decision = getattr(proposal, "decision", proposal)
         urgent = bool(getattr(proposal, "release_inputs", False)) or "visual lifecycle" in str(
@@ -1842,9 +1860,9 @@ class GGAAgentAdapter:
             previous_execution = {}
         previous_owner = str(previous_execution.get("controller_id") or "")
         next_owner = str(getattr(proposal, "controller_id", None) or mode)
-        previous_family = "model" if previous_owner in {"lumine2", "gamescaling"} else (
+        previous_family = "model" if previous_owner in {"lumine2", "gamescaling", "codex_app_server"} else (
             "cpu" if previous_owner.startswith(("lumine2-cpu", "cpu")) else "")
-        next_family = "model" if next_owner in {"lumine2", "gamescaling"} else (
+        next_family = "model" if next_owner in {"lumine2", "gamescaling", "codex_app_server"} else (
             "cpu" if next_owner.startswith(("lumine2-cpu", "cpu")) else "")
         owner_transfer = bool(previous_family and next_family and previous_family != next_family)
         deferred_wheel_action = False
@@ -1890,6 +1908,17 @@ class GGAAgentAdapter:
                 "candidate_trial_id": getattr(proposal, "candidate_trial_id", None),
                 "candidate_context_key": getattr(proposal, "candidate_context_key", None),
                 "request_id": request_id,
+                "proposal_source_observation_id":getattr(proposal, "source_observation_id", None),
+                "proposal_source_capture_monotonic_s":getattr(proposal,
+                    "source_screenshot_capture_monotonic_s", None),
+                "inference_started_monotonic_s":getattr(proposal,
+                    "inference_started_monotonic_s", None),
+                "inference_completed_monotonic_s":getattr(proposal,
+                    "inference_completed_monotonic_s", None),
+                "arbitration_observation_id":getattr(proposal,
+                    "arbitration_observation_id", observation.observation_id),
+                "arbitration_monotonic_s":getattr(proposal,
+                    "arbitration_monotonic_s", None),
                 "proposal_id": proposal_id,
                 "mode": mode,
                 "confirmed_action_indexes": set(),
@@ -1919,6 +1948,17 @@ class GGAAgentAdapter:
                   "candidate_context_key": getattr(proposal, "candidate_context_key", None),
                   "request_id": request_id,
                   "proposal_id": proposal_id,
+                  "proposal_source_observation_id":getattr(proposal, "source_observation_id", None),
+                  "proposal_source_capture_monotonic_s":getattr(proposal,
+                      "source_screenshot_capture_monotonic_s", None),
+                  "inference_started_monotonic_s":getattr(proposal,
+                      "inference_started_monotonic_s", None),
+                  "inference_completed_monotonic_s":getattr(proposal,
+                      "inference_completed_monotonic_s", None),
+                  "arbitration_observation_id":getattr(proposal,
+                      "arbitration_observation_id", observation.observation_id),
+                  "arbitration_monotonic_s":getattr(proposal,
+                      "arbitration_monotonic_s", None),
                   "observation_id": observation.observation_id,
                   "submitted_at_monotonic_s": time.monotonic(),
                   "program_owner": program_owner,

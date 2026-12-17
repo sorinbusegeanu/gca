@@ -1,5 +1,11 @@
 # GCA standard benchmark results
 
+GCA Starter uses its own version namespace: `V1.0-GCA-Starter` is the pre-M01
+baseline, `V1.1-GCA-Starter` adds M01 reasoning memory, and `V1.1.1-GCA-Starter`
+adds model response latency reporting. Their artifacts are written under matching
+`data/experiments/GCA-Starter/Vx.y[.z]/` directories. Historical global-version
+rows below are preserved and are not relabeled as Starter versions.
+
 This table is the cumulative comparison record for the official four-game GGA
 practice suite. Scores are `raw / normalized`; normalized scores use the public GGA
 reference/floor and official unweighted mean. An unscored game contributes zero to
@@ -122,6 +128,9 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | V10.2.109-gcastarter-gamescaling | notebook generic explorer + gamescaling | 90.000 / 0.015625 | 2.000 / 0.001110 | 129.000 / 0.215000 | 42.000 / 0.053777 | 0.071378 | 0.071378 | 4/4 | 57.035 / 79.200 | 0.022 / 0.034 | 0.079 / 0.112 | 3.0692 | 3113 | N/A | 0 errors / 0 timeouts |
 | V10.2.112-gcastarter-notebook-parity | notebook generic explorer + gamescaling | 20.000 / 0.003472 | 2.000 / 0.001110 | 135.000 / 0.225000 | 47.000 / 0.060179 | 0.072440 | 0.072440 | 4/4 | 57.800 / 78.500 | 0.019 / 0.029 | 0.076 / 0.106 | 1.4900 | 3228 | 23136187 | 0 errors / 1 timeouts |
 | V10.2.114-ordered-collision-path | gamescaling / None | 0.000 / 0.000000 | 3.000 / 0.002220 | 89.000 / 0.148333 | 27.000 / 0.034571 | 0.046281 | 0.046281 | 4/4 | 57.539 / 82.000 | 0.060 / 0.099 | 0.118 / 0.178 | 3.8508 | 4888 | N/A | 0 errors / 0 timeouts |
+| V10.2.115-gcastarter-model-select | notebook generic explorer + Qwen/Qwen3.5-0.8B | 360.000 / 0.062500 | 2.000 / 0.001110 | 235.000 / 0.391667 | 94.000 / 0.120359 | 0.143909 | 0.143909 | 4/4 | 56.543 / 78.600 | 0.017 / 0.029 | 0.074 / 0.105 | 1.4350 | 1717 | N/A | 0 errors / 2 timeouts |
+| V10.2.118-gcastarter-codex-app-server | notebook generic explorer + Qwen/Qwen3.5-0.8B | 100.000 / 0.017361 | 2.000 / 0.001110 | 243.000 / 0.405000 | 77.000 / 0.098592 | 0.130516 | 0.130516 | 4/4 | 60.637 / 85.200 | 0.020 / 0.035 | 0.081 / 0.117 | 1.4483 | 1018 | N/A | 0 errors / 3 timeouts |
+| V10.2.118-gcastarter-codex-app-server (run gcastarter-20261217T165643Z) | notebook generic explorer + gpt-6-luna | 460.000 / 0.079861 | 0.000 / 0.000000 | 236.000 / 0.393333 | 55.000 / 0.070423 | 0.135904 | 0.135904 | 4/4 | 59.124 / 88.700 | 0.019 / 0.031 | 0.078 / 0.118 | 1.0983 | 73 | N/A | 0 errors / 3 timeouts |
 
 ### V8.8.8 tactical ablation runs
 

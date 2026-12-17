@@ -33,6 +33,7 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
         "lumine_cpu_verified_recovery",
         "gamescaling_async_proposals",
         "gamescaling_execution_history",
+        "gcastarter_codex_inference", "gcastarter_codex_arbitration",
     } <= ids
     assert "generated_controller_replay_validation" not in ids
     assert "controller_effectiveness_monitoring" not in ids
@@ -482,6 +483,24 @@ def test_v102_capability_health_does_not_pass_without_measured_outputs():
         assert rows[capability_id]["successful_outputs"] == 0
 
 
+def test_adaptive_motion_health_accepts_confirmed_action_effect_evidence():
+    config = {"games": ["blarglike"], "capabilities": {
+        "robust_spatial_correlation": True}}
+    effect = {"outcome": "displacement_confirmed", "direction": "right",
+        "displacement_px": 24.0, "source_observation_id": "obs-2"}
+    event = _event("spatial.world_state", "blarglike", {
+        "movement_effect": effect, "motion_profile_count": 0,
+        "camera_following": False}, 2)
+
+    health = build_capability_health({"episode": [event]}, config, {})
+    row = next(item for item in health["aggregate"]
+        if item["capability_id"] == "adaptive_spatial_motion_model")
+
+    assert row["activation_opportunities"] > 0
+    assert row["successful_outputs"] == 1
+    assert row["status"] == "PASS"
+
+
 def test_player_identity_health_requires_fresh_usable_position_for_any_validated_basis():
     config = {"games": ["blarglike"], "capabilities": {"spatial_world_model": True}}
     base = {"player_track_id": "avatar", "player_identity_confidence": .9,
@@ -655,6 +674,44 @@ def test_gcastarter_does_not_claim_the_gamescaling_lifecycle_arbitration_path():
     assert rows["gamescaling_cpu_arbitration"]["enabled"] is False
     assert rows["gamescaling_cpu_arbitration"]["status"] == "DISABLED"
     assert rows["gamescaling_async_proposals"]["enabled"] is True
+
+
+def test_gcastarter_codex_health_requires_inference_and_selected_action_evidence():
+    config = {"agent": "gcastarter", "backend": "codex_app_server", "games": ["blarglike"]}
+    trace = {"episode": [
+        _event("gcastarter.codex.inference", "blarglike", {"state": "started"}, 1),
+        _event("gcastarter.codex.inference", "blarglike", {
+            "state": "completed", "action_count": 1}, 2),
+        _event("gcastarter.codex.inference", "blarglike", {
+            "state": "failed", "error_type": "TimeoutError"}, 3),
+        _event("gamescaling.arbitration", "blarglike", {
+            "candidate_source": "codex_app_server", "selected": True}, 4),
+        _event("gamescaling.arbitration", "blarglike", {
+            "candidate_source": "codex_app_server", "selected": False}, 5),
+    ]}
+    rows = {row["capability_id"]: row for row in
+        build_capability_health(trace, config)["aggregate"]}
+    assert rows["gcastarter_codex_inference"]["activation_opportunities"] == 3
+    assert rows["gcastarter_codex_inference"]["successful_outputs"] == 1
+    assert rows["gcastarter_codex_inference"]["runtime_errors"] == 1
+    assert rows["gcastarter_codex_inference"]["status"] == "PASS"
+    assert rows["gcastarter_codex_arbitration"]["successful_outputs"] == 1
+    assert rows["gcastarter_codex_arbitration"]["status"] == "PASS"
+
+
+def test_retained_gcastarter_gamescaling_trace_does_not_claim_codex_capabilities():
+    import json
+    from pathlib import Path
+
+    artifact = next(Path("data/experiments/V10.2.109-gcastarter-gamescaling").glob(
+        "*/episodes/*/trace.jsonl"))
+    events = [json.loads(line) for line in artifact.read_text(encoding="utf-8").splitlines()
+              if line.strip()]
+    health = build_capability_health({"episode": events}, {
+        "agent": "gcastarter", "backend": "gamescaling", "games": ["asteroid_capitalist"]})
+    rows = {row["capability_id"]: row for row in health["aggregate"]}
+    assert rows["gcastarter_codex_inference"]["enabled"] is False
+    assert rows["gcastarter_codex_arbitration"]["enabled"] is False
 
 
 def test_direct_fresh_proposal_events_establish_both_arbitration_capabilities():

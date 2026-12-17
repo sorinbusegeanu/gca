@@ -45,7 +45,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("verified_route_step_feedback", "Verified route-step execution feedback", "spatial_world_model"),
     CapabilityDefinition("multi_frame_strategic_visual_context", "Multi-frame strategic visual context", "temporal_memory"),
     CapabilityDefinition("autonomous_cpu_object_discovery", "Autonomous CPU object discovery and tracking", "autonomous_object_discovery"),
-    CapabilityDefinition("adaptive_spatial_motion_model", "Adaptive motion, inertia and camera-follow estimation", "robust_spatial_correlation"),
+    CapabilityDefinition("adaptive_spatial_motion_model", "Adaptive motion estimation and confirmed movement-effect learning", "robust_spatial_correlation"),
     CapabilityDefinition("visual_navigation_reconstruction", "Screenshot-based navigation grid reconstruction", "visual_navigation_reconstruction"),
     CapabilityDefinition("short_horizon_spatial_control", "Short-horizon multi-threat spatial control", "spatial_control_primitives"),
     CapabilityDefinition("standalone_lumine_inference", "Standalone Lumine inference", "lumine2"),
@@ -57,6 +57,8 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("gamescaling_async_proposals", "Asynchronous GameScaling vLLM action proposals", "gamescaling"),
     CapabilityDefinition("gamescaling_execution_history", "Confirmed screenshot and executed-action history sent to GameScaling", "gamescaling"),
     CapabilityDefinition("gamescaling_cpu_arbitration", "Independent GameScaling CPU lifecycle with direct execution of fresh grounded proposals", "gamescaling"),
+    CapabilityDefinition("gcastarter_codex_inference", "GPT-6-Luna inference through persistent Codex app-server", "gcastarter_codex"),
+    CapabilityDefinition("gcastarter_codex_arbitration", "Fresh grounded Codex actions selected over the GCA Starter explorer", "gcastarter_codex"),
 )
 
 _CAPABILITY_BY_ID = {item.capability_id: item for item in CAPABILITY_CATALOGUE}
@@ -142,6 +144,9 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
             "verified_route_step_feedback",
             "lumine_cpu_verified_recovery", "productive_persistence"}
     if agent == "gcastarter":
+        if definition.capability_id in {"gcastarter_codex_inference", "gcastarter_codex_arbitration"}:
+            return (config.get("backend") == "codex_app_server" or
+                    config.get("gcastarter_backend") == "codex_app_server")
         return definition.capability_id in {
             "runtime_initialization", "visual_capture_processing",
             "cpu_exploration_action_execution", "local_evaluator_scoring",
@@ -210,6 +215,12 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
             and isinstance(indices, (list, tuple)) and bool(indices))
     if capability_id == "gamescaling_cpu_arbitration":
         return kind == "gamescaling.arbitration" and payload.get("selected") is True
+    if capability_id == "gcastarter_codex_inference":
+        return (kind == "gcastarter.codex.inference" and state == "completed" and
+                _integer(payload.get("action_count")) > 0)
+    if capability_id == "gcastarter_codex_arbitration":
+        return (kind == "gamescaling.arbitration" and payload.get("selected") is True and
+                payload.get("candidate_source") == "codex_app_server")
     if capability_id == "async_visual_semantic_observation":
         return (kind == "visual.semantic_observation" and state == "completed" and
             (_integer(payload.get("matched_track_count")) > 0 or
@@ -368,9 +379,18 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
                  _integer(payload.get("provisional_entity_count")) > 0) or
                 kind == "spatial.world_state" and _integer(payload.get("provisional_entity_count")) > 0)
     if capability_id == "adaptive_spatial_motion_model":
+        movement_effect = payload.get("movement_effect")
+        displacement = (movement_effect.get("displacement_px")
+            if isinstance(movement_effect, Mapping) else None)
+        measured_effect = (isinstance(movement_effect, Mapping) and
+            movement_effect.get("outcome") in {
+                "displacement_confirmed", "movement_blocked_or_unresponsive"} and
+            bool(movement_effect.get("source_observation_id")) and
+            isinstance(displacement, (int, float)) and not isinstance(displacement, bool) and
+            math.isfinite(float(displacement)))
         return (kind == "spatial.world_state" and
             (_integer(payload.get("motion_profile_count")) > 0 or
-             bool(payload.get("camera_following"))))
+             bool(payload.get("camera_following")) or measured_effect))
     if capability_id == "visual_navigation_reconstruction":
         grid = payload.get("navigation_grid")
         return (kind == "spatial.world_state" and isinstance(grid, Mapping) and
@@ -396,6 +416,10 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
         return kind == "gamescaling.inference_attempt"
     if capability_id == "gamescaling_cpu_arbitration":
         return kind == "gamescaling.arbitration"
+    if capability_id == "gcastarter_codex_inference":
+        return kind == "gcastarter.codex.inference"
+    if capability_id == "gcastarter_codex_arbitration":
+        return kind == "gamescaling.arbitration" and payload.get("candidate_source") == "codex_app_server"
     if capability_id == "lumine_dynamic_prompt_composition":
         return kind == "lumine.prompt_composition"
     if capability_id == "lumine_cpu_visual_monitoring":
@@ -493,6 +517,10 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
         return kind == "gamescaling.inference_attempt"
     if capability_id == "gamescaling_execution_history":
         return kind == "gamescaling.inference_attempt"
+    if capability_id == "gcastarter_codex_inference":
+        return kind == "gcastarter.codex.inference"
+    if capability_id == "gcastarter_codex_arbitration":
+        return kind == "gamescaling.arbitration" and payload.get("candidate_source") == "codex_app_server"
     if capability_id == "lumine_dynamic_prompt_composition":
         return kind == "lumine.prompt_composition"
     if capability_id == "lumine_cpu_visual_monitoring":
@@ -592,6 +620,12 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "gamescaling_execution_history":
         return kind == "gamescaling.inference_attempt" and state in {
             "failed", "timeout", "timed_out", "connection_failed", "parsing_failed", "translation_failed"}
+    if capability_id == "gcastarter_codex_inference":
+        return kind == "gcastarter.codex.inference" and state in {"failed", "timeout", "timed_out"}
+    if capability_id == "gcastarter_codex_arbitration":
+        return (kind == "gamescaling.arbitration" and
+                payload.get("candidate_source") == "codex_app_server" and
+                payload.get("selected") is not True)
     if capability_id == "lumine_dynamic_prompt_composition":
         return (kind == "lumine.prompt_composition" and
                 (state in {"failed", "error"} or bool(payload.get("error_type"))))

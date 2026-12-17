@@ -507,6 +507,8 @@ def parser() -> argparse.ArgumentParser:
                         help="override the per-game public objective in the Lumine 2 prompt")
     result.add_argument("--gamescaling-model", default="gamescaling",
                         help="vLLM served model name for --agent gamescaling")
+    result.add_argument("--gcastarter-backend", choices=("gamescaling", "codex_app_server"),
+                        default="gamescaling", help="inference backend used by GCA Starter")
     result.add_argument("--gamescaling-api-url", default=None,
                         help="OpenAI-compatible vLLM base URL for GameScaling")
     result.add_argument("--gamescaling-api-key", default=None,
