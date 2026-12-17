@@ -149,6 +149,7 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | V1.1.5-GCA-Starter | notebook generic explorer + Qwen/Qwen3.5-0.8B | 470.000 / 0.081597 | 2.000 / 0.001110 | 294.000 / 0.490000 | 46.000 / 0.058899 | 0.157901 | 0.157901 | 4/4 | 56.534 / 78.100 | 0.016 / 0.025 | 0.073 / 0.102 | 1.4758 | 1454 | N/A | 0 errors / 1 timeouts |
 | V1.2.0-GCA-Starter | notebook generic explorer + Qwen/Qwen3.5-0.8B | 110.000 / 0.019097 | 1.000 / 0.000000 | 248.000 / 0.413333 | 52.000 / 0.066581 | 0.124753 | 0.124753 | 4/4 | 57.016 / 78.300 | 0.017 / 0.025 | 0.074 / 0.102 | 1.4892 | 1423 | N/A | 0 errors / 3 timeouts |
 | V1.2.1-GCA-Starter | notebook generic explorer + Qwen/Qwen3.5-0.8B | 440.000 / 0.076389 | 2.000 / 0.001110 | 299.000 / 0.498333 | 38.000 / 0.048656 | 0.156122 | 0.156122 | 4/4 | 56.588 / 78.400 | 0.016 / 0.025 | 0.073 / 0.102 | 1.4617 | 1456 | 12357206 | 0 errors / 1 timeouts |
+| V1.2.2-GCA-Starter | notebook generic explorer + Qwen/Qwen3.5-0.8B | 480.000 / 0.083333 | 1.000 / 0.000000 | 299.000 / 0.498333 | 94.000 / 0.120359 | 0.175506 | 0.175506 | 4/4 | 56.457 / 77.400 | 0.016 / 0.024 | 0.073 / 0.101 | 1.3350 | 1477 | 12485541 | 0 errors / 1 timeouts |
 
 ### V8.8.8 tactical ablation runs
 

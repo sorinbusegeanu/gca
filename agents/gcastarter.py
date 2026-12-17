@@ -473,8 +473,9 @@ class GcaStarterPolicy:
             game = getattr(context, "game", None)
             game_id = str(getattr(game, "game_id", None) or
                           getattr(game, "game_name", None) or "game")
+            episode_id = str(getattr(context, "episode_id", None) or f"{run_id}:{game_id}")
             self.debug_dump_writer = AsyncDebugDumpWriter(
-                root / "gcastarter_debug" / f"{run_id}_{game_id}")
+                root / "gcastarter_debug" / f"{run_id}_{game_id}", episode_id=episode_id)
             self.client.debug_writer = self.debug_dump_writer
             if getattr(self, "adaptive_strategy", None) is not None:
                 self.adaptive_strategy.score_reader.debug_writer = self.debug_dump_writer
@@ -590,6 +591,8 @@ class GcaStarterPolicy:
         return await self._decide_standard(observation)
 
     async def _decide_standard(self, observation):
+        if self.debug_dump_writer is not None:
+            self.debug_dump_writer.capture_observation(observation)
         info = dict(observation.public_info or {})
         self._viewport = (int(info.get("width", 1280)), int(info.get("height", 720)))
         image = observation.image_bytes
@@ -603,7 +606,9 @@ class GcaStarterPolicy:
         self._submit(observation)
         chosen = cpu_action
         source = "gcastarter_cpu"
+        model_rejection = "no_model_proposal"
         meta = self._proposal
+        model_request_id = (getattr(meta[0], "request_id", None) if meta is not None else None)
         if meta is not None:
             proposal = meta[0]
             if self._proposal_fresh(meta, observation):
@@ -613,6 +618,15 @@ class GcaStarterPolicy:
                     chosen = dict(candidates[0])
                     source = "codex_app_server" if getattr(self, "backend", "gamescaling") == "codex_app_server" else "gamescaling"
                     self._mute_until = float(observation.t) + 1.2
+                    model_rejection = None
+                elif not candidates:
+                    model_rejection = "response_without_executable_action"
+                elif len(candidates) != 1:
+                    model_rejection = "multiple_actions"
+                else:
+                    model_rejection = "input_validation_failed"
+            else:
+                model_rejection = "stale_or_wrong_episode"
             self._proposal = None
         model_sources = {"gamescaling", "codex_app_server"}
         if (source not in model_sources and float(observation.t) < self._mute_until and
@@ -625,8 +639,32 @@ class GcaStarterPolicy:
                 "reason": "fresh_model_proposal" if source in model_sources else "notebook_cpu_explorer",
                 "observation_id": observation.observation_id}, elapsed_s=observation.t,
                 correlations={"observation_id": observation.observation_id}, critical=False)
+        action_id = self._debug_selected_action(observation, chosen, source,
+            "fresh_model_proposal" if source in {"gamescaling", "codex_app_server"}
+            else "notebook_cpu_explorer")
+        if self.debug_dump_writer is not None:
+            self.debug_dump_writer.submit_event("action.arbitration", {
+                "selected_source": source, "selected_action_id": action_id,
+                "selected_action": chosen, "cpu_proposal": cpu_action,
+                "model_rejection_reason": model_rejection,
+                "model_request_id": model_request_id,
+                "cpu_suppressed": chosen is None and cpu_action is not None},
+                elapsed_s=observation.t, episode_id=observation.episode_id,
+                observation_id=observation.observation_id, action_id=action_id)
         return SimpleNamespace(controller_id=source,
-            decision=Decision(plan=ActionPlan(actions=[chosen] if chosen is not None else []), note=source))
+            decision=Decision(plan=ActionPlan(actions=[chosen] if chosen is not None else []), note=source,
+                provider_metadata={"gcastarter_debug_action_id": action_id} if action_id else {}))
+
+    def _debug_selected_action(self, observation, action, source: str, reason: str) -> str | None:
+        writer = self.debug_dump_writer
+        if writer is None:
+            return None
+        action_id = __import__("uuid").uuid4().hex if action is not None else None
+        writer.submit_event("action.proposed", {"source": source, "action": action,
+            "accepted": action is not None, "rejection_reason": None if action is not None else reason,
+            "reason": reason}, elapsed_s=observation.t, episode_id=observation.episode_id,
+            observation_id=observation.observation_id, action_id=action_id)
+        return action_id
 
     def _adaptive_confirm_previous_action(self, observation) -> None:
         pending, self._adaptive_pending_action = self._adaptive_pending_action, None
@@ -654,6 +692,8 @@ class GcaStarterPolicy:
 
     async def _decide_adaptive(self, observation):
         controller = self.adaptive_strategy
+        if self.debug_dump_writer is not None:
+            self.debug_dump_writer.capture_observation(observation)
         info = dict(observation.public_info or {})
         self._viewport = (int(info.get("width", 1280)), int(info.get("height", 720)))
         image = observation.image_bytes
@@ -668,6 +708,8 @@ class GcaStarterPolicy:
         self._submit(observation)
         controller.maybe_request_score(observation, bytes(image))
         strategy = controller.select_strategy(float(observation.t))
+        model_request_id = (getattr(self._proposal[0], "request_id", None)
+                            if self._proposal is not None else None)
         model_action, model_source = self._fresh_model_action(observation)
         chosen: dict[str, Any] | None
         source: str
@@ -714,8 +756,22 @@ class GcaStarterPolicy:
                 "reason": "agent57_strategy_selection",
                 "observation_id": observation.observation_id}, elapsed_s=observation.t,
                 correlations={"observation_id": observation.observation_id}, critical=False)
+        action_id = self._debug_selected_action(observation, chosen, source,
+            f"agent57:{strategy}")
+        if self.debug_dump_writer is not None:
+            self.debug_dump_writer.submit_event("action.arbitration", {
+                "strategy": strategy, "selected_source": source,
+                "selected_action_id": action_id, "selected_action": chosen,
+                "cpu_proposal": cpu_action,
+                "model_rejection_reason": None if model_action is not None else
+                    "model_proposal_unavailable_or_unusable",
+                "model_request_id": model_request_id,
+                "proposal_executed": source in {"gamescaling", "codex_app_server"}},
+                elapsed_s=observation.t, episode_id=observation.episode_id,
+                observation_id=observation.observation_id, action_id=action_id)
         return SimpleNamespace(controller_id=source,
-            decision=Decision(plan=ActionPlan(actions=[chosen] if chosen is not None else []), note=source))
+            decision=Decision(plan=ActionPlan(actions=[chosen] if chosen is not None else []), note=source,
+                provider_metadata={"gcastarter_debug_action_id": action_id} if action_id else {}))
 
 
 def make_gcastarter_policy(config: dict[str, Any]):

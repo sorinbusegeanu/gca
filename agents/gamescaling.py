@@ -308,6 +308,11 @@ class GameScalingProposalClient:
             and item.get("confirmed", True) is True
             and isinstance(item.get("image_bytes"), (bytes, bytearray))]
         sent_history = sent_history[-self.history_len:] if self.history_len else []
+        screenshot_observation_ids = [
+            str(item.get("observation_id") or
+                f"{getattr(observation, 'episode_id', 'episode')}:{item.get('observation_index')}")
+            for item in sent_history]
+        screenshot_observation_ids.append(str(observation_id or ""))
         pending_trace = {"gamescaling_model": self.model,
             "gamescaling_history_observation_indices": [item.get("observation_index")
                 for item in sent_history],
@@ -337,13 +342,22 @@ class GameScalingProposalClient:
                                          headers=self._headers())
             response.raise_for_status()
             payload = response.json()
-            if self.debug_writer is not None:
-                self.debug_writer.submit(body, payload)
         except Exception as exc:
             self.metrics["inference_failures"] = int(self.metrics.get("inference_failures", 0)) + 1
             elapsed = time.perf_counter() - request_started_perf
             self._record_response_latency(elapsed)
             state = "timeout" if isinstance(exc, (requests.Timeout, TimeoutError)) else "failed"
+            if self.debug_writer is not None:
+                self.debug_writer.submit(body, None, metadata={
+                    "episode_id": getattr(observation, "episode_id", None),
+                    "observation_id": observation_id, "request_id": request_id,
+                    "elapsed_s": getattr(observation, "t", None),
+                    "request_started_monotonic": request_started,
+                    "response_arrived_monotonic": time.monotonic(),
+                    "response_elapsed_s": float(getattr(observation, "t", 0.0)) + elapsed,
+                    "request_type": "gameplay", "model": self.model,
+                    "screenshot_observation_ids": screenshot_observation_ids,
+                    "status": state, "error": f"{type(exc).__name__}: {exc}"[:300]})
             self._emit_model_event("model.response", {
                 "request_id": request_id, "observation_id": observation_id,
                 "request_type": "gamescaling", "state": state,
@@ -372,6 +386,18 @@ class GameScalingProposalClient:
             self.metrics["inference_failures"] = int(self.metrics.get("inference_failures", 0)) + 1
             elapsed = time.perf_counter() - request_started_perf
             self._record_response_latency(elapsed)
+            if self.debug_writer is not None:
+                self.debug_writer.submit(body, payload, metadata={
+                    "episode_id": getattr(observation, "episode_id", None),
+                    "observation_id": observation_id, "request_id": request_id,
+                    "elapsed_s": getattr(observation, "t", None),
+                    "request_started_monotonic": request_started,
+                    "response_arrived_monotonic": time.monotonic(),
+                    "response_elapsed_s": float(getattr(observation, "t", 0.0)) + elapsed,
+                    "request_type": "gameplay", "model": self.model,
+                    "screenshot_observation_ids": screenshot_observation_ids,
+                    "status": "invalid", "parsed": False,
+                    "validation": False, "error": f"{type(exc).__name__}: {exc}"[:300]})
             self._emit_model_event("model.response", {
                 "request_id": request_id, "observation_id": observation_id,
                 "request_type": "gamescaling", "state": "failed",
@@ -403,6 +429,21 @@ class GameScalingProposalClient:
                 "gamescaling_dropped_tokens": list(parsed.dropped),
                 "gamescaling_empty_or_unsupported": native is None},
             inference_latency_s=elapsed)
+        if self.debug_writer is not None:
+            self.debug_writer.submit(body, payload, metadata={
+                "episode_id": getattr(observation, "episode_id", None),
+                "observation_id": observation_id, "request_id": request_id,
+                "elapsed_s": getattr(observation, "t", None),
+                "request_started_monotonic": request_started,
+                "response_arrived_monotonic": time.monotonic(),
+                "response_elapsed_s": float(getattr(observation, "t", 0.0)) + elapsed,
+                "request_type": "gameplay", "model": self.model,
+                "screenshot_observation_ids": screenshot_observation_ids,
+                "status": "valid" if parsed.parsed and native is not None else
+                    "empty" if parsed.parsed else "invalid",
+                "raw_text": text, "parsed": parsed.parsed,
+                "validation": bool(parsed.parsed and (native is not None or parsed.is_noop)),
+                "action_id": request_id})
         self.metrics["inference_calls"] = int(self.metrics.get("inference_calls", 0)) + 1
         response_state = "completed" if native else "completed_empty"
         self._emit_model_event("model.response", {

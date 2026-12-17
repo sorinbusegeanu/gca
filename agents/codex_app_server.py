@@ -159,6 +159,7 @@ class CodexAppServerBackend:
                 {"type": "text", "text": prompt},
                 {"type": "localImage", "path": str(observation.screenshot_path), "detail": "auto"},
             ], "outputSchema": schema}
+        request_started_monotonic = time.monotonic()
         result = self._rpc("turn/start", request_params)
         turn_id = (result.get("turn") or {}).get("id")
         if not turn_id:
@@ -202,7 +203,17 @@ class CodexAppServerBackend:
         if self.debug_writer is not None:
             self.debug_writer.submit({"baseInstructions": self._system_prompt,
                 "turn/start": request_params}, {"turn/start": result,
-                    "events": debug_events})
+                    "events": debug_events}, metadata={
+                "episode_id": getattr(observation, "episode_id", None),
+                "observation_id": getattr(observation, "observation_id", None),
+                "request_id": turn_id, "elapsed_s": getattr(observation, "t", None),
+                "request_started_monotonic": request_started_monotonic,
+                "response_arrived_monotonic": time.monotonic(),
+                "response_elapsed_s": getattr(observation, "t", 0.0) +
+                    time.monotonic() - request_started_monotonic,
+                "request_type": "gameplay", "model": self.model,
+                "status": "valid" if actions else "empty", "raw_text": final_text,
+                "parsed": True, "validation": bool(actions), "action_id": turn_id})
         return ModelTurn(actions=actions, response=response,
             thinking="\n".join(str(item.get("text") or "") for item in items
                                  if item.get("type") == "reasoning"),

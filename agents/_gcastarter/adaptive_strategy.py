@@ -14,6 +14,8 @@ import json
 import math
 import random
 import re
+import time
+import uuid
 from typing import Any, Mapping
 
 import requests
@@ -30,6 +32,8 @@ class ScoreReading:
     score: float | None
     confidence: float
     visible_text: str | None = None
+    request_id: str | None = None
+    observation_id: str | None = None
 
 
 class VisibleScoreReader:
@@ -65,7 +69,9 @@ class VisibleScoreReader:
             return None
         return float(score), confidence, visible_text
 
-    def _read(self, image_bytes: bytes, captured_at: float) -> ScoreReading:
+    def _read(self, image_bytes: bytes, captured_at: float, observation_id: str | None = None,
+              episode_id: str | None = None) -> ScoreReading:
+        request_id = uuid.uuid4().hex
         prompt = ("Read the game's score only if a numeric score is clearly visible in this "
             "screenshot. Do not infer score from gameplay, objects, or prior frames. Return "
             'JSON only: {"score": number|null, "confidence": number, '
@@ -87,21 +93,55 @@ class VisibleScoreReader:
             "temperature": 0,
             "max_tokens": 80,
         }
-        response = requests.post(self.url, headers=headers, timeout=self.timeout_s,
-                                 json=request_body)
-        response.raise_for_status()
-        body = response.json()
-        if self.debug_writer is not None:
-            self.debug_writer.submit(request_body, body)
+        request_started = time.monotonic()
+        try:
+            response = requests.post(self.url, headers=headers, timeout=self.timeout_s,
+                                     json=request_body)
+            response.raise_for_status()
+            body = response.json()
+        except Exception as exc:
+            if self.debug_writer is not None:
+                self.debug_writer.submit(request_body, None, metadata={
+                    "episode_id": episode_id, "observation_id": observation_id,
+                    "request_id": request_id, "elapsed_s": captured_at,
+                    "request_started_monotonic": request_started,
+                    "response_arrived_monotonic": time.monotonic(),
+                    "response_elapsed_s": captured_at + time.monotonic() - request_started,
+                    "request_type": "score_extraction", "model": self.model,
+                    "status": "failed", "error": f"{type(exc).__name__}: {exc}"[:300]})
+            raise
         text = body["choices"][0]["message"]["content"]
         parsed = self._parse_response(text)
-        return ScoreReading(float(captured_at), *(parsed or (None, 0.0, None)))
+        reading = ScoreReading(float(captured_at), *(parsed or (None, 0.0, None)),
+            request_id=request_id, observation_id=observation_id)
+        if self.debug_writer is not None:
+            elapsed = time.monotonic() - request_started
+            self.debug_writer.submit(request_body, body, metadata={
+                "episode_id": episode_id, "observation_id": observation_id,
+                "request_id": request_id, "elapsed_s": captured_at,
+                "request_started_monotonic": request_started,
+                "response_arrived_monotonic": time.monotonic(),
+                "response_elapsed_s": captured_at + elapsed,
+                "request_type": "score_extraction", "model": self.model,
+                "status": "valid" if parsed is not None else "invalid",
+                "raw_text": text, "parsed": parsed is not None,
+                "validation": parsed is not None})
+            self.debug_writer.submit_event("score.extracted", {
+                "score": reading.score, "confidence": reading.confidence,
+                "visible_text": reading.visible_text, "captured_at": reading.captured_at,
+                "status": "valid" if parsed is not None else "missing"},
+                elapsed_s=captured_at, episode_id=episode_id,
+                observation_id=observation_id, request_id=request_id)
+        return reading
 
-    async def read(self, image_bytes: bytes, captured_at: float) -> ScoreReading:
+    async def read(self, image_bytes: bytes, captured_at: float,
+                   observation_id: str | None = None,
+                   episode_id: str | None = None) -> ScoreReading:
         if self.debug_writer is None:
-            return await asyncio.to_thread(self._read, bytes(image_bytes), float(captured_at))
+            return await asyncio.to_thread(self._read, bytes(image_bytes), float(captured_at),
+                observation_id, episode_id)
         pending = asyncio.create_task(asyncio.to_thread(
-            self._read, bytes(image_bytes), float(captured_at)))
+            self._read, bytes(image_bytes), float(captured_at), observation_id, episode_id))
         try:
             return await asyncio.shield(pending)
         except asyncio.CancelledError:
@@ -278,7 +318,8 @@ class AdaptiveStrategyController:
         self._next_score_at = captured_at + self.SCORE_INTERVAL_S
         self._emit("gcastarter.score_observation", {"state": "started",
             "observation_id": getattr(observation, "observation_id", None)}, captured_at)
-        task = asyncio.create_task(self.score_reader.read(image_bytes, captured_at))
+        task = asyncio.create_task(self.score_reader.read(image_bytes, captured_at,
+            getattr(observation, "observation_id", None), getattr(observation, "episode_id", None)))
         self._score_tasks[task] = captured_at
         self._score_schedule.append(captured_at)
 
@@ -300,6 +341,9 @@ class AdaptiveStrategyController:
                 "completed" if reading.score is not None else "missing"),
                 "score": reading.score, "confidence": reading.confidence,
                 "evidence_verified": reading.visible_text is not None,
+                "visible_text": reading.visible_text,
+                "request_id": reading.request_id,
+                "observation_id": reading.observation_id,
                 "capture_t": reading.captured_at}, task_capture_time)
             self._score_results[task_capture_time] = reading
             self._flush_score_readings()

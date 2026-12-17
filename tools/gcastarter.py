@@ -20,8 +20,8 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V1.2.2"
-BENCHMARK_VERSION = "V1.2.2-GCA-Starter"
+VERSION = "V1.3.0"
+BENCHMARK_VERSION = "V1.3.0-GCA-Starter"
 MODEL_NAMES = {
     "gamescaling": "gamescaling",
     "qwen3.5-0.8B": "Qwen/Qwen3.5-0.8B",
@@ -77,6 +77,7 @@ def _argument_parser() -> argparse.ArgumentParser:
 def _publish_debug_artifacts(output: Path, run_id: str, stdout_lines: list[str]) -> None:
     dump_root = output / "gcastarter_debug"
     archive = output / "gcastarter_debug.zip"
+    _import_debug_trace_events(output, dump_root)
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zipped:
         for path in sorted(dump_root.rglob("*")) if dump_root.is_dir() else ():
             if path.is_file():
@@ -94,6 +95,56 @@ def _publish_debug_artifacts(output: Path, run_id: str, stdout_lines: list[str])
     target.mkdir(parents=True, exist_ok=True)
     shutil.copy2(archive, target / archive.name)
     shutil.copy2(sysout_path, target / sysout_path.name)
+
+
+def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
+    """Copy authoritative post-run execution and evaluator events into each debug episode."""
+    wanted = {"action.execution", "action.execution_feedback", "evaluator.score",
+        "gamescaling.arbitration", "gcastarter.adaptive_strategy", "agent.decision"}
+    for trace_path in sorted((output / "episodes").rglob("trace.jsonl")):
+        for line in trace_path.read_text(encoding="utf-8").splitlines():
+            try:
+                source = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            event_type = source.get("event_type")
+            if event_type not in wanted:
+                continue
+            game_id = str(source.get("game_id") or "game")
+            episode_dir = next(iter(sorted(dump_root.glob(f"*_{game_id}"))), None)
+            if episode_dir is None:
+                continue
+            episode_dir.mkdir(parents=True, exist_ok=True)
+            payload = source.get("payload") if isinstance(source.get("payload"), dict) else {}
+            correlations = source.get("correlations") if isinstance(source.get("correlations"), dict) else {}
+            observation_id = (correlations.get("observation_id") or
+                correlations.get("pre_action_observation_id") or payload.get("observation_id") or
+                payload.get("pre_action_observation_id"))
+            action_id = payload.get("execution_id") or correlations.get("execution_id")
+            payload = dict(payload)
+            if action_id:
+                payload.setdefault("action_id", action_id)
+            if observation_id:
+                payload.setdefault("observation_id", observation_id)
+            payload["source_trace_event_id"] = source.get("event_id")
+            event = {"schema_version": 1, "event_id": source.get("event_id") or
+                __import__("uuid").uuid4().hex, "event_type": event_type,
+                "episode_id": source.get("episode_id"), "game_id": game_id,
+                "elapsed_s": source.get("elapsed_gameplay_s"),
+                "timestamp_monotonic": source.get("timestamp_monotonic"),
+                "observation_id": observation_id, "action_id": action_id,
+                "request_id": correlations.get("request_id"), "payload": payload}
+            events_path = episode_dir / "events.jsonl"
+            try:
+                existing_ids = {json.loads(item).get("event_id") for item in
+                    events_path.read_text(encoding="utf-8").splitlines()} if events_path.exists() else set()
+            except (json.JSONDecodeError, OSError):
+                existing_ids = set()
+            if event["event_id"] in existing_ids:
+                continue
+            with events_path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(event, ensure_ascii=False, separators=(",", ":"),
+                                        default=str) + "\n")
 
 
 def main(argv: list[str] | None = None) -> int:

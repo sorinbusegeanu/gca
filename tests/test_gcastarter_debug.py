@@ -27,6 +27,62 @@ def test_debug_writer_flushes_queued_calls_on_close(tmp_path):
     assert len(list(tmp_path.glob("answer_*.json"))) == 20
 
 
+def test_debug_writer_records_correlated_event_and_stores_observation_image_once(tmp_path):
+    from agents._gcastarter.debug_dump import AsyncDebugDumpWriter
+
+    image = b"fake-image-bytes"
+    import base64
+    import hashlib
+    data_url = "data:image/jpeg;base64," + base64.b64encode(image).decode()
+    writer = AsyncDebugDumpWriter(tmp_path, episode_id="episode-1")
+    writer.submit_event("observation.captured", {}, elapsed_s=1.25,
+        observation_id="obs-1", screenshot_bytes=image)
+    writer.submit({"messages": [{"content": data_url}]}, {"text": "ok"}, metadata={
+        "episode_id": "episode-1", "observation_id": "obs-1", "request_id": "req-1",
+        "elapsed_s": 1.25, "request_started_monotonic": 5.0,
+        "response_arrived_monotonic": 5.2, "request_type": "gameplay",
+        "status": "valid", "parsed": True})
+    writer.close()
+
+    events = [json.loads(line) for line in (tmp_path / "events.jsonl").read_text().splitlines()]
+    assert events[0]["episode_id"] == "episode-1"
+    assert events[0]["observation_id"] == "obs-1"
+    assert events[1]["request_id"] == "req-1"
+    assert events[1]["event_type"] == "vlm.request"
+    assert events[2]["event_type"] == "vlm.response"
+    prompt = json.loads((tmp_path / "prompt_000001.json").read_text())
+    assert prompt["messages"][0]["content"]["asset"] == "screenshots/obs-1.jpg"
+    assert (tmp_path / "screenshots/obs-1.jpg").read_bytes() == image
+    assert not (tmp_path / "screenshots/assets" /
+        f"{hashlib.sha256(image).hexdigest()}.jpg").exists()
+
+
+def test_offline_analyzer_classifies_responses_and_separates_ambiguous_rewards(tmp_path):
+    from tools.gcastarter_analysis import analyze_events
+
+    events = [
+        {"event_type": "vlm.request", "request_id": "r1", "observation_id": "o1",
+         "elapsed_s": 1, "payload": {"prompt_ref": "prompt_1.json"}},
+        {"event_type": "vlm.response", "request_id": "r1", "observation_id": "o1",
+         "elapsed_s": 2, "payload": {"response_ref": "answer_1.json", "status": "valid",
+             "parsed": True}},
+        {"event_type": "action.execution_feedback", "elapsed_gameplay_s": 3,
+         "correlations": {"execution_id": "a1"}, "payload": {"execution_id": "a1",
+             "controller_id": "gamescaling", "state": "completed"}},
+        {"event_type": "evaluator.score", "elapsed_gameplay_s": 1,
+         "payload": {"current_score": 0}},
+        {"event_type": "evaluator.score", "elapsed_gameplay_s": 4,
+         "payload": {"current_score": 10}},
+        {"event_type": "action.execution_feedback", "elapsed_gameplay_s": 3.5,
+         "payload": {"execution_id": "a2", "controller_id": "gcastarter_cpu",
+             "state": "completed"}},
+    ]
+    report = analyze_events(events, tmp_path)
+    assert report["vlm_response_quality"]["counts"]["valid"] == 1
+    assert report["gameplay_contribution"]["positive_reward_frequency"] == 1
+    assert len(report["gameplay_contribution"]["ambiguous_attribution"]) == 1
+
+
 def test_gcastarter_cli_debug_is_opt_in():
     from tools.gcastarter import _argument_parser
 
