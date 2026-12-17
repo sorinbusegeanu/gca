@@ -10,14 +10,18 @@ adds the overall normalized score line after per-game scores. `V1.1.6-GCA-Starte
 shortens game-start timestamps to `HH:MM:SS`. `V1.2.0-GCA-Starter` adds the optional
 `--use-agent57` score-driven strategy controller, disabled by default.
 `V1.2.1-GCA-Starter` adds opt-in `--debug` asynchronous raw prompt/answer dumps,
-archived under the run's `abti/` directory with a plain stdout transcript.
+copied under the run's `abti/` directory with a plain stdout transcript.
 `V1.2.2-GCA-Starter` adds `--duration SECONDS`, applied separately to each game
 (default 300). Starter artifacts are written under matching
 `data/experiments/GCA-Starter/Vx.y[.z]/` paths.
 `V1.3.0-GCA-Starter` extends opt-in `--debug` with asynchronous correlated
 screenshots, inference and score-extraction evidence, post-run execution/evaluator
 events, and the separate `python -m tools.gcastarter_analysis` offline analyzer.
-Its gameplay score remains unvalidated until a standard benchmark is run.
+`V1.3.1-GCA-Starter` copies those raw debug directories and `sysout.md` directly
+to the ABTI run directory without creating a ZIP. `V1.4.0-GCA-Starter` uses only
+Qwen3.5-0.8B through the OpenAI-compatible endpoint, with structured JSON output,
+disabled thinking, validated controls and confirmed JSON action history. V1.4.0's
+gameplay score remains unvalidated until a standard benchmark is run.
 Historical global-version rows remain unchanged.
 
 V10.3.1 is the current registered global profile after candidate-identity and

@@ -862,6 +862,46 @@ def test_gamescaling_native_six_slice_action_dispatches_without_lumine_action_ty
     runtime.protocol.validate(action.tool, action.params, 320, 200)
 
 
+def test_gcastarter_repeated_scroll_slice_is_collapsed_to_native_action_amount():
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    action = canonical_actions_to_gga([{"action": "gamescaling_chunk", "steps": [
+        {"keys": [], "buttons": [], "wheel": 2, "x": 160, "y": 100,
+         "duration_ms": 33} for _ in range(6)], "mouse_endpoint": (160, 100)}],
+        runtime=runtime, width=320, height=200)
+    assert action.tool == "scroll"
+    assert action.params["dy"] == -2
+
+
+def test_gcastarter_history_records_confirmed_action_in_qwen_json_format():
+    import io
+    import json
+    from PIL import Image
+    from types import SimpleNamespace
+
+    stream = io.BytesIO()
+    Image.new("RGB", (32, 24), "black").save(stream, format="JPEG")
+    expected = {"keys": ["Right"], "mouse_dx": 3, "mouse_dy": -1,
+        "mouse_buttons": [], "scroll": 0}
+    adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
+    adapter.config = {"agent_kind": "gcastarter"}
+    adapter.harness = SimpleNamespace(client=SimpleNamespace(
+        allowed_keys={"ArrowRight"}, allow_mouse=True))
+    adapter._gamescaling_history_frame = {"observation_index": 4,
+        "image_bytes": stream.getvalue()}
+    adapter._gamescaling_execution_history = []
+    adapter._report_runtime_failure = lambda *_args, **_kwargs: None
+    obs = SimpleNamespace(last_action={"ok": True}, held={"keys": ["ArrowRight"],
+        "buttons": [], "pointer": (13, 23)}, info={"width": 32, "height": 24})
+    execution = {"canonical_actions": [{"action": "gamescaling_chunk",
+        "qwen_action": expected}]}
+
+    adapter._finalize_gamescaling_history(obs, execution)
+
+    row = adapter._gamescaling_execution_history[-1]
+    assert row["confirmed"] is True
+    assert json.loads(row["executed_action"]) == expected
+
+
 def test_simultaneous_behavior_keys_use_official_sequence_tool():
     runtime = discover_official_gga_runtime(project_root=ROOT).activate()
 

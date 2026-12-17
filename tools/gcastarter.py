@@ -19,13 +19,9 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V1.3.0"
-BENCHMARK_VERSION = "V1.3.0-GCA-Starter"
-MODEL_NAMES = {
-    "gamescaling": "gamescaling",
-    "qwen3.5-0.8B": "Qwen/Qwen3.5-0.8B",
-    "codex": "gpt-6-luna",
-}
+VERSION = "V1.4.0"
+BENCHMARK_VERSION = "V1.4.0-GCA-Starter"
+DEFAULT_MODEL = "Qwen/Qwen3.5-0.8B"
 
 
 def score_line(row: dict) -> str:
@@ -62,8 +58,6 @@ def _positive_seconds(value: str) -> float:
 
 def _argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", choices=tuple(MODEL_NAMES), default="gamescaling",
-        help="inference backend/model: gamescaling, qwen3.5-0.8B, or codex (GPT-6-Luna medium)")
     parser.add_argument("--use-agent57", action="store_true",
         help="enable the optional score-driven adaptive strategy controller")
     parser.add_argument("--debug", action="store_true",
@@ -98,7 +92,8 @@ def _publish_debug_artifacts(output: Path, run_id: str, stdout_lines: list[str])
 def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
     """Copy authoritative post-run execution and evaluator events into each debug episode."""
     wanted = {"action.execution", "action.execution_feedback", "evaluator.score",
-        "gamescaling.arbitration", "gcastarter.adaptive_strategy", "agent.decision",
+        "gamescaling.arbitration", "gcastarter.qwen.inference",
+        "gcastarter.adaptive_strategy", "agent.decision",
         "gcastarter.score_observation", "model.request.created", "model.response"}
     episode_dirs: dict[str, Path] = {}
     known_ids: dict[Path, set[str]] = {}
@@ -193,11 +188,10 @@ def main(argv: list[str] | None = None) -> int:
         "--suite", "gga-practice", "--runtime", "official", "--agent", "gcastarter",
         "--games", ",".join(OFFICIAL_GAME_ORDER), "--duration-s", str(cli.duration), "--seed", "67",
         "--runs", "1", "--benchmark-version", BENCHMARK_VERSION, "--artifact-profile", "lean",
-        "--gamescaling-model", MODEL_NAMES[cli.model],
-        "--gcastarter-backend", "codex_app_server" if cli.model == "codex" else "gamescaling",
         "--run-id", run_id, "--output", str(output),
     ])
     args.use_agent57 = cli.use_agent57
+    args.gcastarter_model = DEFAULT_MODEL
     output_stream = sys.stdout
     args.gcastarter_debug = cli.debug
     stdout_lines: list[str] = []

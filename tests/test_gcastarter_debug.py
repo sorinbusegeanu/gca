@@ -137,12 +137,14 @@ def test_debug_artifacts_copy_raw_directory_and_stdout_to_abti_mirror(tmp_path, 
     (dump / "answer_000001.json").write_text('{"choices":[]}', encoding="utf-8")
     runner._publish_debug_artifacts(output, "run-id", ["score line", "aggregate"])
 
+    assert not (output / "gcastarter_debug.zip").exists()
     assert (output / "gcastarter_debug/game/prompt_000001.json").is_file()
     assert (output / "gcastarter_debug/game/answer_000001.json").is_file()
     assert (output / "sysout.md").read_text() == "score line\naggregate\n"
     mirror = tmp_path / "abti" / f"run-id--{runner.BENCHMARK_VERSION}"
     assert (mirror / "gcastarter_debug/game/prompt_000001.json").is_file()
     assert (mirror / "gcastarter_debug/game/answer_000001.json").is_file()
+    assert not (mirror / "gcastarter_debug.zip").exists()
     assert (mirror / "sysout.md").read_text() == "score line\naggregate\n"
 
 
@@ -168,7 +170,7 @@ def test_debug_cli_enables_policy_capture_and_writes_sysout(tmp_path, monkeypatc
     import json
     monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
     assert runner.main(["--debug"]) == 0
-    run_dir = next((tmp_path / "data/experiments/GCA-Starter/V1.3.0").iterdir())
+    run_dir = next((tmp_path / "data/experiments/GCA-Starter/V1.4.0").iterdir())
     sysout = (run_dir / "sysout.md").read_text()
     assert "starting " in sysout
     assert f"overall normalized score=0.000000" in sysout

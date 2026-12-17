@@ -296,7 +296,7 @@ def test_reasoning_memory_only_captures_valid_current_generation_responses():
     from agents.gcastarter import GcaStarterPolicy
 
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    policy.backend = "gamescaling"
+    policy.backend = "qwen"
     policy._allowed_keys = {"ArrowLeft"}
     policy._allow_mouse = False
     policy._viewport = (320, 200)
@@ -306,7 +306,7 @@ def test_reasoning_memory_only_captures_valid_current_generation_responses():
          "duration_ms": 33} for _ in range(6)]}
     result = SimpleNamespace(decision=SimpleNamespace(
         thinking="move left", plan=SimpleNamespace(actions=[action]),
-        provider_metadata={"gamescaling_parsed": True}))
+        provider_metadata={"qwen_parsed": True, "qwen_valid": True}))
     task = SimpleNamespace(result=lambda: result)
     policy._task = task
     policy._request_generation = 3
@@ -331,7 +331,7 @@ def test_reasoning_memory_captures_parsed_response_without_executable_action():
     result = SimpleNamespace(decision=SimpleNamespace(
         thinking="The screen is a title page; wait for the game to start.",
         plan=SimpleNamespace(actions=[]),
-        provider_metadata={"gamescaling_parsed": True}))
+        provider_metadata={"qwen_parsed": True, "qwen_valid": True}))
     task = SimpleNamespace(result=lambda: result)
     policy._task = task
     policy._request_generation = 4
@@ -341,27 +341,11 @@ def test_reasoning_memory_captures_parsed_response_without_executable_action():
     assert policy.reasoning_memory.entries == [
         (14.25, "The screen is a title page; wait for the game to start.")]
 
-    codex_policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    codex_policy.backend = "codex_app_server"
-    codex_policy.reasoning_memory = _reasoning_memory()
-    codex_result = SimpleNamespace(decision=SimpleNamespace(
-        thinking="The screen is a title page; wait for the game to start.",
-        plan=SimpleNamespace(actions=[])))
-    codex_task = SimpleNamespace(result=lambda: codex_result)
-    codex_policy._task = codex_task
-    codex_policy._request_generation = 9
-    codex_policy._request_finished(codex_task,
-        SimpleNamespace(t=14.5, episode_id="ep2"), 9)
-    assert codex_policy.reasoning_memory.entries == [
-        (14.5, "The screen is a title page; wait for the game to start.")]
-
-
 def test_reasoning_memory_clears_on_episode_activation():
     import asyncio
     from agents.gcastarter import GcaStarterPolicy
 
     class Client:
-        reasoning_memory = "stale episode memory"
 
         def invalidate_pending(self):
             pass
@@ -386,22 +370,7 @@ def test_reasoning_memory_clears_on_episode_activation():
     asyncio.run(policy.activate(context))
 
     assert memory.entries == []
-    assert policy.client.reasoning_memory == ""
     assert policy._mute_until == -1.0
-
-
-def test_gcastarter_codex_actions_use_competition_grounding():
-    from agents.gcastarter import GcaStarterPolicy
-
-    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    policy.backend = "codex_app_server"
-    policy._allowed_keys = {"ArrowLeft"}
-    policy._allow_mouse = False
-    policy._viewport = (320, 200)
-
-    assert policy._ground_model_action({"action": "press_key", "key": "ArrowLeft"})
-    assert not policy._ground_model_action({"action": "press_key", "key": "Space"})
-    assert not policy._ground_model_action({"action": "click", "x": 5, "y": 5})
 
 
 def test_codex_app_server_keeps_one_process_and_returns_structured_action(tmp_path, monkeypatch):
@@ -533,15 +502,108 @@ def test_score_line_has_only_game_and_scores():
         "blarglike raw=12 normalized=0.250000")
 
 
-@pytest.mark.parametrize(("argv", "expected_model", "expected_duration"), [
-    ([], "gamescaling", 300.0),
-    (["--model", "gamescaling"], "gamescaling", 300.0),
-    (["--model", "qwen3.5-0.8B"], "Qwen/Qwen3.5-0.8B", 300.0),
-    (["--model", "codex"], "gpt-6-luna", 300.0),
-    (["--duration", "12.5"], "gamescaling", 12.5),
+def test_qwen_action_adapter_builds_schema_validates_controls_and_six_steps():
+    from agents._gcastarter.qwen_adapter import (ACTION_SCHEMA, action_to_gca,
+        validate_qwen_action)
+
+    action = {"keys": ["ArrowRight"], "mouse_dx": 3, "mouse_dy": -2,
+              "mouse_buttons": [], "scroll": 0}
+    assert validate_qwen_action(action, {"ArrowRight", "ArrowLeft"}, allow_mouse=True)
+    assert not validate_qwen_action({**action, "keys": ["Space"]},
+                                    {"ArrowRight", "ArrowLeft"}, allow_mouse=True)
+    assert ACTION_SCHEMA["required"] == ["keys", "mouse_dx", "mouse_dy",
+                                         "mouse_buttons", "scroll"]
+    native = action_to_gca(action, {"width": 320, "height": 200},
+                           pointer=(100, 100), allowed_keys={"ArrowRight"})
+    assert native["action"] == "gamescaling_chunk"
+    assert len(native["steps"]) == 6
+    assert len({repr(step) for step in native["steps"]}) == 1
+    assert all(step["duration_ms"] == 33 for step in native["steps"])
+    assert native["steps"][0]["keys"] == ["ArrowRight"]
+    assert native["mouse_endpoint"] == (103, 98)
+    alias_action = action_to_gca({**action, "keys": ["Right"]},
+        {"width": 320, "height": 200}, pointer=None, allowed_keys=set())
+    assert alias_action["steps"][0]["keys"] == ["ArrowRight"]
+    assert not validate_qwen_action({**action, "scroll": 1},
+                                   {"ArrowRight"}, allow_mouse=True)
+
+
+def test_qwen_confirmed_history_action_uses_new_json_protocol():
+    import json
+    from agents._gcastarter.qwen_adapter import encode_confirmed_action
+
+    action = {"action": "gamescaling_chunk", "qwen_action": {
+        "keys": ["Right"], "mouse_dx": 2, "mouse_dy": 0,
+        "mouse_buttons": ["left"], "scroll": 0}}
+    encoded = encode_confirmed_action(action, {}, {"ArrowRight"}, True)
+    assert json.loads(encoded) == action["qwen_action"]
+
+
+def test_qwen_request_keeps_only_five_confirmed_screenshot_action_pairs():
+    import json
+    from agents._gcastarter.qwen_adapter import QwenProposalClient
+
+    client = QwenProposalClient()
+    client.system_prompt = "starter prompt"
+    history = [{"observation_index": i, "image_bytes": _jpeg(), "confirmed": True,
+        "executed_action": json.dumps({"keys": ["Right" if i % 2 else "Left"],
+            "mouse_dx": 0, "mouse_dy": 0, "mouse_buttons": [], "scroll": 0})}
+        for i in range(7)]
+    observation = SimpleNamespace(image_bytes=_jpeg(), screenshot_path=None,
+        execution_history=history, t=1, episode_id="ep1")
+    messages = client._request_messages(observation)
+    assert messages[0] == {"role": "system", "content": "starter prompt"}
+    assert len(messages) == 12  # system plus five user/assistant pairs and current user
+    assert [json.loads(messages[index]["content"]) for index in range(2, 11, 2)] == [
+        json.loads(row["executed_action"]) for row in history[-5:]]
+
+
+def test_qwen_adapter_uses_requested_system_prompt_and_no_thinking(tmp_path):
+    import asyncio
+    import json
+    from agents._gcastarter.qwen_adapter import QwenProposalClient
+    from agents.types import Observation
+
+    image_path = tmp_path / "screen.png"
+    image_path.write_bytes(_jpeg())
+    class Response:
+        def raise_for_status(self): pass
+        def json(self):
+            return {"choices": [{"message": {"content": json.dumps({
+                "keys": ["ArrowRight"], "mouse_dx": 0, "mouse_dy": 0,
+                "mouse_buttons": [], "scroll": 0})}, "finish_reason": "stop"}]}
+    client = QwenProposalClient(model="Qwen/Qwen3.5-0.8B")
+    captured = {}
+    client.session.post = lambda url, **kwargs: (captured.update(kwargs) or Response())
+    context = SimpleNamespace(episode_id="ep1", game=SimpleNamespace(game_id="g1",
+        game_name="Test Game", description="Find the exit.", player=SimpleNamespace(
+            context=SimpleNamespace(control_notes="Use arrows."), controls=SimpleNamespace(
+                allowed_keys=["ArrowRight"], allow_clicks=True))))
+    asyncio.run(client.activate(context))
+    observation = SimpleNamespace(image_bytes=_jpeg(), screenshot_path=None, t=0,
+        public_info={"width": 320, "height": 200}, execution_history=(),
+        observation_id="ep1:0", episode_id="ep1")
+    result = client._infer(observation)
+    body = captured["json"]
+    assert body["messages"][0]["content"] == (
+        "You are playing Test Game.\n\nObjective: maximize the game score.\n\n"
+        "Game rules:\nFind the exit.\n\nAvailable controls:\nUse arrows.\n\n"
+        "Observe the current screenshot and previous actions.\nChoose the next action "
+        "that advances the game objective.\nIf previous actions were ineffective, try a different action.\n\n"
+        'Return only JSON:\n{"keys": ["Right"], "mouse_dx": 0, "mouse_dy": 0,\n'
+        ' "mouse_buttons": [], "scroll": 0}\n\nThe action will be executed for 200 milliseconds.\nUse the available controls.')
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    assert body["response_format"]["type"] == "json_schema"
+    assert result.decision.plan.actions[0]["action"] == "gamescaling_chunk"
+
+
+@pytest.mark.parametrize(("argv", "expected_duration"), [
+    ([], 300.0),
+    (["--model", "qwen3.5-0.8B"], 300.0),
+    (["--duration", "12.5"], 12.5),
 ])
-def test_runner_model_option_selects_served_model_without_changing_score_output(
-        argv, expected_model, expected_duration, monkeypatch, tmp_path, capsys):
+def test_runner_uses_qwen_default_without_changing_score_output(
+        argv, expected_duration, monkeypatch, tmp_path, capsys):
     import json
     from pathlib import Path
     import tools.gcastarter as runner
@@ -551,8 +613,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     monkeypatch.setattr(runner, "ROOT", tmp_path)
 
     async def fake_benchmark(args):
-        observed["model"] = args.gamescaling_model
-        observed["backend"] = args.gcastarter_backend
+        observed["model"] = args.gcastarter_model
         observed["benchmark_version"] = args.benchmark_version
         observed["duration_s"] = args.duration_s
         observed["output"] = Path(args.output)
@@ -572,11 +633,9 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
 
     assert runner.main(argv) == 0
-    assert observed["model"] == expected_model
-    assert observed["backend"] == ("codex_app_server" if expected_model == "gpt-6-luna"
-                                    else "gamescaling")
+    assert observed["model"] == "Qwen/Qwen3.5-0.8B"
     assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
-    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.3.0")
+    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.4.0")
     assert observed["duration_s"] == expected_duration
     output = capsys.readouterr()
     assert output.out.splitlines()[-1] == "model_response_time_p99=5.000000s"
@@ -592,6 +651,14 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert output.out.splitlines()[0].endswith(" starting Asteroid Capitalist")
     assert output.out.splitlines()[4].startswith(f"{OFFICIAL_GAME_ORDER[0]} raw=")
     assert output.err == ""
+
+
+def test_gcastarter_cli_has_no_backend_or_model_selector():
+    from tools.gcastarter import _argument_parser
+
+    assert _argument_parser().parse_args(["--model", "qwen3.5-0.8B"]).model == "qwen3.5-0.8B"
+    with pytest.raises(SystemExit):
+        _argument_parser().parse_args(["--model", "codex"])
 
 
 def test_runner_reports_unavailable_model_response_p99_when_no_calls(monkeypatch, tmp_path, capsys):
@@ -633,8 +700,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V1.3.0"
-    assert BENCHMARK_VERSION == "V1.3.0-GCA-Starter"
+    assert VERSION == "V1.4.0"
+    assert BENCHMARK_VERSION == "V1.4.0-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
     assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
@@ -647,7 +714,9 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     assert _VERSION_EXECUTION_PROFILES["V1.2.0-GCA-Starter"]["starter_version"] == "V1.2.0"
     assert _VERSION_EXECUTION_PROFILES["V1.2.1-GCA-Starter"]["starter_version"] == "V1.2.1"
     assert _VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"]["starter_version"] == "V1.2.2"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.3.0"
+    assert _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"]["starter_version"] == "V1.3.0"
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.4.0"
+    assert "V1.4.0" in _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["profile_description"]
 
 
 def _jpeg() -> bytes:

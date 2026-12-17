@@ -10,7 +10,7 @@ score readings and visible text, proposals and arbitration, Agent57 strategy
 selections, plus confirmed action execution and evaluator score events imported
 from the authoritative benchmark trace after gameplay.
 
-Added `python -m tools.gcastarter_analysis <debug-directory>`, which writes
+Added `python -m tools.gcastarter_analysis <debug-directory-or-zip>`, which writes
 JSON and Markdown assessments for screenshot/evaluator score comparisons, model
 response quality and execution status, strategy intervals, and score gains. OCR
 comparison is reported only when local `pytesseract` and Tesseract are available;
@@ -20,7 +20,7 @@ post-run and explicitly separates ambiguous intervals.
 Analyze a published run with:
 
 ```bash
-.venv/bin/python -m tools.gcastarter_analysis abti/<run-id>--V1.3.0-GCA-Starter/gcastarter_debug
+.venv/bin/python -m tools.gcastarter_analysis abti/<run-id>--V1.3.0-GCA-Starter/gcastarter_debug.zip
 ```
 
 Gameplay-time capture is debug-only and queued to the existing writer thread. The
@@ -30,5 +30,5 @@ run, so performance and score impact remain unvalidated.
 ## Validation
 
 Targeted tests cover async flush, screenshot deduplication and prompt references,
-correlated events, response classification, ambiguous reward attribution, directory
+correlated events, response classification, ambiguous reward attribution, archive
 publishing, CLI configuration, and benchmark profile registration.

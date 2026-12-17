@@ -1,4 +1,4 @@
-"""Notebook-derived generic explorer with asynchronous GameScaling proposals."""
+"""Notebook-derived generic explorer with asynchronous Qwen proposals."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from PIL import Image
 
 from harnesses.actions import ActionPlan
 from harnesses.base import Decision
-from agents.gamescaling import GameScalingProposalClient, gamescaling_action_to_gca
+from agents._gcastarter.qwen_adapter import QwenProposalClient
 from agents._gcastarter.adaptive_strategy import (AdaptiveStrategyController,
     VisibleScoreReader)
 
@@ -263,7 +263,7 @@ class StarterReasoningMemory:
     MAX_TOKENS = 512
     _HEADER = "Previous reasoning:\n"
 
-    def __init__(self, *, tokenizer: Any | None = None, model: str = "gamescaling"):
+    def __init__(self, *, tokenizer: Any | None = None, model: str = "Qwen/Qwen3.5-0.8B"):
         self.entries: list[tuple[float, str]] = []
         self.tokenizer = tokenizer if tokenizer is not None else self._load_tokenizer(model)
         self._last_reasoning: str | None = None
@@ -280,12 +280,7 @@ class StarterReasoningMemory:
             from tokenizers import Tokenizer
             return Tokenizer.from_file(str(candidate))
 
-        if str(model).lower() in {"gpt-6-luna", "codex", "codex_app_server"}:
-            import tiktoken
-            return tiktoken.get_encoding("o200k_base")
-
-        model_id = ("Qwen/Qwen3.5-0.8B" if str(model).lower() == "gamescaling"
-                    else str(model))
+        model_id = str(model)
         direct = Path(model_id).expanduser()
         candidates = [direct / "tokenizer.json"] if direct.is_dir() else []
         cache_roots = []
@@ -377,26 +372,20 @@ class GcaStarterPolicy:
 
     def __init__(self, config: Mapping[str, Any] | None = None):
         config = dict(config or {})
-        self.backend = str(config.get("gcastarter_backend", "gamescaling"))
-        if self.backend == "codex_app_server":
-            from agents.codex_app_server import CodexAppServerClient
-            self.client = CodexAppServerClient(model="gpt-6-luna", effort="medium",
-                timeout_s=float(config.get("gcastarter_codex_timeout_s", 120.0)))
-        else:
-            self.client = GameScalingProposalClient(
+        self.backend = "qwen"
+        self.client = QwenProposalClient(
             base_url=str(config.get("gamescaling_api_url") or config.get("model_endpoint") or
                 __import__("os").environ.get("GAMESCALING_API_URL") or
                 __import__("os").environ.get("MODEL_API_URL") or
                 __import__("os").environ.get("MODEL_BASE_URL") or "http://127.0.0.1:8000/v1"),
-            model=str(config.get("gamescaling_model") or "gamescaling"),
+            model=str(config.get("gcastarter_model") or "Qwen/Qwen3.5-0.8B"),
             api_key=config.get("gamescaling_api_key") or
                 __import__("os").environ.get("GAMESCALING_API_KEY") or
                 __import__("os").environ.get("MODEL_API_KEY"),
-            max_tokens=int(config.get("gamescaling_max_tokens", 512)),
+            max_tokens=int(config.get("gcastarter_max_tokens", 128)),
             timeout_s=float(config.get("gamescaling_timeout_s", 30.0)),
-            history_len=int(config.get("gamescaling_history_len", 5)),
-            reasoning=bool(config.get("gamescaling_reasoning", True)))
-        self.controller_id = self.backend
+            history_len=5)
+        self.controller_id = "qwen"
         self.explorer = NotebookExplorer(seed=int(config.get("gcastarter_explorer_seed", 7)))
         self._task: asyncio.Task | None = None
         self._proposal: tuple[Any, float, str | None] | None = None
@@ -411,9 +400,7 @@ class GcaStarterPolicy:
         self._trace_writer = None
         self.debug_dump_enabled = bool(config.get("gcastarter_debug", False))
         self.debug_dump_writer = None
-        tokenizer_model = ("gpt-6-luna" if self.backend == "codex_app_server"
-                           else self.client.model)
-        self.reasoning_memory = StarterReasoningMemory(model=tokenizer_model)
+        self.reasoning_memory = StarterReasoningMemory(model=self.client.model)
         self.use_agent57 = bool(config.get("use_agent57", False))
         self.adaptive_strategy = None
         self._adaptive_pending_action = None
@@ -422,12 +409,8 @@ class GcaStarterPolicy:
                 config.get("model_endpoint") or os.environ.get("GAMESCALING_API_URL") or
                 os.environ.get("MODEL_API_URL") or os.environ.get("MODEL_BASE_URL") or
                 "http://127.0.0.1:8000/v1")
-            score_model = config.get("gcastarter_score_model")
-            if not score_model:
-                score_model = ("gamescaling" if self.backend == "codex_app_server" else
-                    config.get("gamescaling_model") or "gamescaling")
             score_reader = VisibleScoreReader(endpoint=score_endpoint,
-                model=str(score_model),
+                model=self.client.model,
                 api_key=config.get("gamescaling_api_key") or
                     os.environ.get("GAMESCALING_API_KEY") or os.environ.get("MODEL_API_KEY"),
                 timeout_s=float(config.get("gcastarter_score_timeout_s", 8.0)))
@@ -471,8 +454,6 @@ class GcaStarterPolicy:
             self.adaptive_strategy.reset(0.0)
         self.reasoning_memory.clear()
         self._mute_until = -1.0
-        if hasattr(self.client, "reasoning_memory"):
-            self.client.reasoning_memory = ""
         self._context = context
         if getattr(self, "debug_dump_enabled", False):
             from agents._gcastarter.debug_dump import AsyncDebugDumpWriter
@@ -491,8 +472,6 @@ class GcaStarterPolicy:
             self.client.debug_writer = self.debug_dump_writer
             if getattr(self, "adaptive_strategy", None) is not None:
                 self.adaptive_strategy.score_reader.debug_writer = self.debug_dump_writer
-            if self.backend == "codex_app_server":
-                self.client.backend.debug_writer = self.debug_dump_writer
         await self.client.activate(context)
         self.explorer.reset_game(None)
         player = getattr(getattr(context.game, "player", None), "controls", None)
@@ -529,8 +508,6 @@ class GcaStarterPolicy:
             self.client.debug_writer = None
             if getattr(self, "adaptive_strategy", None) is not None:
                 self.adaptive_strategy.score_reader.debug_writer = None
-            if self.backend == "codex_app_server":
-                self.client.backend.debug_writer = None
 
     def _invalidate_episode_requests(self) -> asyncio.Task | None:
         self._request_generation += 1
@@ -545,14 +522,6 @@ class GcaStarterPolicy:
         await self.client.close()
 
     def _ground_model_action(self, action: Mapping[str, Any]) -> bool:
-        if getattr(self, "backend", "gamescaling") == "codex_app_server":
-            from harnesses.actions import ActionContractError, validate_competition_actions
-            try:
-                validate_competition_actions([action], allowed_keys=self._allowed_keys,
-                    allow_clicks=self._allow_mouse, viewport=self._viewport, max_actions=1)
-                return True
-            except (ActionContractError, TypeError, ValueError):
-                return False
         if action.get("action") != "gamescaling_chunk":
             return False
         steps = action.get("steps")
@@ -580,13 +549,10 @@ class GcaStarterPolicy:
             plan = getattr(decision, "plan", None)
             candidates = list(getattr(plan, "actions", ()) or ())
             provider = getattr(decision, "provider_metadata", None)
-            if self.backend == "codex_app_server":
-                response_valid = (len(candidates) <= 1 and
-                    (not candidates or self._ground_model_action(candidates[0])))
-            else:
-                response_valid = (isinstance(provider, Mapping) and
-                    provider.get("gamescaling_parsed") is True and len(candidates) <= 1 and
-                    (not candidates or self._ground_model_action(candidates[0])))
+            response_valid = (isinstance(provider, Mapping) and
+                provider.get("qwen_parsed") is True and provider.get("qwen_valid") is True and
+                len(candidates) <= 1 and
+                (not candidates or self._ground_model_action(candidates[0])))
             if response_valid and isinstance(self.reasoning_memory, StarterReasoningMemory):
                 self.reasoning_memory.add(observation.t, getattr(decision, "thinking", None))
             self._proposal = (result, float(observation.t), observation.episode_id)
@@ -650,7 +616,7 @@ class GcaStarterPolicy:
                 model_proposal = candidates[0] if len(candidates) == 1 else candidates
                 if len(candidates) == 1 and self._ground_model_action(candidates[0]):
                     chosen = dict(candidates[0])
-                    source = "codex_app_server" if getattr(self, "backend", "gamescaling") == "codex_app_server" else "gamescaling"
+                    source = "qwen"
                     self._mute_until = float(observation.t) + 1.2
                     model_rejection = None
                 elif not candidates:
@@ -662,7 +628,7 @@ class GcaStarterPolicy:
             else:
                 model_rejection = "stale_or_wrong_episode"
             self._proposal = None
-        model_sources = {"gamescaling", "codex_app_server"}
+        model_sources = {"qwen"}
         if (source not in model_sources and float(observation.t) < self._mute_until and
                 self.explorer.last_kind != "opener"):
             chosen = None
@@ -674,7 +640,7 @@ class GcaStarterPolicy:
                 "observation_id": observation.observation_id}, elapsed_s=observation.t,
                 correlations={"observation_id": observation.observation_id}, critical=False)
         action_id = self._debug_selected_action(observation, chosen, source,
-            "fresh_model_proposal" if source in {"gamescaling", "codex_app_server"}
+            "fresh_model_proposal" if source == "qwen"
             else "notebook_cpu_explorer")
         if debug_writer is not None:
             debug_writer.submit_event("action.arbitration", {
@@ -731,9 +697,7 @@ class GcaStarterPolicy:
             self._last_model_rejection_reason = "input_validation_failed"
             return None, None
         self._last_model_rejection_reason = None
-        backend = getattr(self, "backend", "gamescaling")
-        return dict(candidates[0]), ("codex_app_server" if backend == "codex_app_server"
-                                     else "gamescaling")
+        return dict(candidates[0]), "qwen"
 
     async def _decide_adaptive(self, observation):
         controller = self.adaptive_strategy
@@ -768,7 +732,7 @@ class GcaStarterPolicy:
                 chosen = None
         elif strategy == "vlm":
             if model_action is not None:
-                chosen, source = model_action, model_source or "gamescaling"
+                chosen, source = model_action, model_source or "qwen"
                 self._mute_until = float(observation.t) + 1.2
                 self._proposal = None
             elif self.explorer.last_kind == "opener":
@@ -778,7 +742,7 @@ class GcaStarterPolicy:
         elif strategy == "hybrid":
             chosen, source = cpu_action, "gcastarter_cpu"
             if model_action is not None:
-                chosen, source = model_action, model_source or "gamescaling"
+                chosen, source = model_action, model_source or "qwen"
                 self._mute_until = float(observation.t) + 1.2
                 self._proposal = None
             elif (float(observation.t) < self._mute_until and
@@ -800,7 +764,7 @@ class GcaStarterPolicy:
             "gcastarter_adaptive_strategy": strategy}
         if self._trace_writer is not None:
             self._trace_writer.emit("gamescaling.arbitration", {
-                "selected": source in {"gamescaling", "codex_app_server"},
+                "selected": source == "qwen",
                 "candidate_source": source, "adaptive_strategy": strategy,
                 "reason": "agent57_strategy_selection",
                 "observation_id": observation.observation_id}, elapsed_s=observation.t,
@@ -814,7 +778,7 @@ class GcaStarterPolicy:
                 "cpu_proposal": cpu_action, "model_proposal": model_proposal,
                 "model_rejection_reason": self._last_model_rejection_reason,
                 "model_request_id": model_request_id,
-                "proposal_executed": source in {"gamescaling", "codex_app_server"}},
+                "proposal_executed": source == "qwen"},
                 elapsed_s=observation.t, episode_id=observation.episode_id,
                 observation_id=observation.observation_id, action_id=action_id)
         return SimpleNamespace(controller_id=source,

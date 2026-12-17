@@ -20,7 +20,7 @@ from typing import Any, Mapping
 
 import requests
 
-from agents.gamescaling import _image_url, _normalize_endpoint
+from agents._gcastarter.qwen_adapter import image_url as _image_url, normalize_endpoint as _normalize_endpoint
 
 
 STRATEGIES = ("cpu", "vlm", "hybrid", "repetition")
@@ -92,6 +92,7 @@ class VisibleScoreReader:
             ],
             "temperature": 0,
             "max_tokens": 80,
+            "chat_template_kwargs": {"enable_thinking": False},
         }
         request_started = time.monotonic()
         try:

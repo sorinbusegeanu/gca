@@ -159,9 +159,9 @@ def analyze_events(events: Iterable[Mapping[str, Any]], root: Path) -> dict[str,
         arb = related_arbitrations
         proposal_selected = any(
             (_payload(row).get("model_request_id") == request_id and
-             _payload(row).get("selected_source") in {"gamescaling", "codex_app_server"}) or
+             _payload(row).get("selected_source") in {"gamescaling", "codex_app_server", "qwen"}) or
             (_payload(row).get("selected") is True and
-             _payload(row).get("candidate_source") in {"gamescaling", "codex_app_server"})
+             _payload(row).get("candidate_source") in {"gamescaling", "codex_app_server", "qwen"})
             for row in arb)
         response_rows.append({"request_id": request_id, "observation_id": obs_id,
             "request_type": _payload(request).get("request_type") if request else None,
@@ -184,7 +184,7 @@ def analyze_events(events: Iterable[Mapping[str, Any]], root: Path) -> dict[str,
     executed_request_ids = {str(arbitration.get("model_request_id"))
         for observation_id, arbitration in arbitration_by_observation.items()
         if observation_id in confirmed_execution_observations and arbitration.get("model_request_id")
-        and arbitration.get("selected_source") in {"gamescaling", "codex_app_server"}}
+        and arbitration.get("selected_source") in {"gamescaling", "codex_app_server", "qwen"}}
     for response in response_rows:
         response["proposal_executed"] = response["request_id"] in executed_request_ids
     score_curve = []

@@ -810,7 +810,10 @@ def canonical_actions_to_gga(
         if wheel_steps:
             if any(step.get("keys") or step.get("buttons") for step in chunk_action.get("steps", ())):
                 raise ValueError("GGA protocol cannot combine wheel and keyboard input in one action")
-            total_wheel = sum(int(step.get("wheel", 0)) for step in wheel_steps)
+            wheel_values = [int(step.get("wheel", 0)) for step in wheel_steps]
+            all_steps = list(chunk_action.get("steps", ()))
+            total_wheel = (wheel_values[0] if len(wheel_values) == len(all_steps)
+                and len(set(wheel_values)) == 1 else sum(wheel_values))
             x, y = chunk_action.get("mouse_endpoint", (width // 2, height // 2))
             tool, params = "scroll", {"x": int(x), "y": int(y), "dy": -total_wheel}
             checked = protocol.validate(tool, params, width, height)
@@ -1469,11 +1472,20 @@ class GGAAgentAdapter:
             image_width, image_height = _frame_image(bytes(frame["image_bytes"]))
             width, height = int(info.get("width") or image_width), int(
                 info.get("height") or image_height)
-            from agents.gamescaling import encode_gamescaling_execution_windows
-            encoded_windows = encode_gamescaling_execution_windows(
-                [dict(action) for action in actions if isinstance(action, Mapping)],
-                held_state=held, accepted=accepted, continued=continued,
-                viewport=(width, height))
+            if str(getattr(self, "config", {}).get("agent_kind", "")) == "gcastarter":
+                from agents._gcastarter.qwen_adapter import encode_confirmed_action
+                encoded_windows = [encode_confirmed_action(
+                    next((dict(action) for action in reversed(actions)
+                          if isinstance(action, Mapping)), None) if accepted or continued else None,
+                    held,
+                    set(getattr(getattr(self.harness, "client", None), "allowed_keys", ()) or ()),
+                    bool(getattr(getattr(self.harness, "client", None), "allow_mouse", True)))]
+            else:
+                from agents.gamescaling import encode_gamescaling_execution_windows
+                encoded_windows = encode_gamescaling_execution_windows(
+                    [dict(action) for action in actions if isinstance(action, Mapping)],
+                    held_state=held, accepted=accepted, continued=continued,
+                    viewport=(width, height))
         except (ValueError, TypeError, OSError) as exc:
             self._report_runtime_failure("gamescaling_history_encoding", exc,
                 fallback="retain execution evidence without injecting a fabricated action")
@@ -1481,7 +1493,13 @@ class GGAAgentAdapter:
             encoding_error = {"type": type(exc).__name__, "message": str(exc)[:300]}
         confirmed = accepted or continued or bool(held.get("keys") or held.get("buttons"))
         if not confirmed:
-            encoded_windows = ["<|action_start|>0 0 0 ; ; ; ; ; ;<|action_end|>"]
+            if str(getattr(self, "config", {}).get("agent_kind", "")) == "gcastarter":
+                from agents._gcastarter.qwen_adapter import encode_confirmed_action
+                encoded_windows = [encode_confirmed_action(None, {},
+                    set(getattr(getattr(self.harness, "client", None), "allowed_keys", ()) or ()),
+                    bool(getattr(getattr(self.harness, "client", None), "allow_mouse", True)))]
+            else:
+                encoded_windows = ["<|action_start|>0 0 0 ; ; ; ; ; ;<|action_end>"]
         for encoded in encoded_windows:
             if encoded is None:
                 encoding_error = encoding_error or {
@@ -1790,14 +1808,14 @@ class GGAAgentAdapter:
         if getattr(decision, "immediate_action", None):
             actions = [dict(decision.immediate_action)]
             mode = "immediate"
-        if getattr(proposal, "controller_id", None) in {"lumine2", "gamescaling", "codex_app_server"}:
+        if getattr(proposal, "controller_id", None) in {"lumine2", "gamescaling", "codex_app_server", "qwen"}:
             mode = str(proposal.controller_id)
         return [dict(action) for action in actions], mode, None
 
     def _should_continue_program(self, proposal: Any, macro_proposal: Any | None) -> bool:
         if self._active_program is None:
             return False
-        if getattr(proposal, "controller_id", None) in {"lumine2", "gamescaling", "codex_app_server"}:
+        if getattr(proposal, "controller_id", None) in {"lumine2", "gamescaling", "codex_app_server", "qwen"}:
             return False
         decision = getattr(proposal, "decision", proposal)
         urgent = bool(getattr(proposal, "release_inputs", False)) or "visual lifecycle" in str(
@@ -1860,9 +1878,9 @@ class GGAAgentAdapter:
             previous_execution = {}
         previous_owner = str(previous_execution.get("controller_id") or "")
         next_owner = str(getattr(proposal, "controller_id", None) or mode)
-        previous_family = "model" if previous_owner in {"lumine2", "gamescaling", "codex_app_server"} else (
+        previous_family = "model" if previous_owner in {"lumine2", "gamescaling", "codex_app_server", "qwen"} else (
             "cpu" if previous_owner.startswith(("lumine2-cpu", "cpu")) else "")
-        next_family = "model" if next_owner in {"lumine2", "gamescaling", "codex_app_server"} else (
+        next_family = "model" if next_owner in {"lumine2", "gamescaling", "codex_app_server", "qwen"} else (
             "cpu" if next_owner.startswith(("lumine2-cpu", "cpu")) else "")
         owner_transfer = bool(previous_family and next_family and previous_family != next_family)
         deferred_wheel_action = False
