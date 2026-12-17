@@ -1284,6 +1284,11 @@ _VERSION_EXECUTION_PROFILES["V1.4.2-GCA-Starter"] = {
     "starter_version": "V1.4.2",
     "profile_description": "GCA Starter V1.4.2 uses normalized absolute Qwen mouse coordinates, preserves null cursor axes, and positions the cursor before mouse-button action slices",
 }
+_VERSION_EXECUTION_PROFILES["V1.4.3-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.4.2-GCA-Starter"],
+    "starter_version": "V1.4.3",
+    "profile_description": "GCA Starter V1.4.3 omits cursor coordinates for null/null Qwen actions so keyboard-only actions preserve the current cursor position",
+}
 _VERSION_EXECUTION_PROFILES["V10.2.116-gamescaling-spatial-deadline-corrections"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.114-ordered-collision-path"],
     "profile_description": "Preserve semantic and tracking evidence in GameScaling spatial state; correlate route learning to confirmed selected actions; expire stale spatial and inference state at its gameplay deadline",

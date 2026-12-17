@@ -150,7 +150,9 @@ def action_to_gca(action: Mapping[str, Any], public_info: Mapping[str, Any], *,
     y = (_viewport_position(mouse_y, shot_height, height) if mouse_y is not None else py)
     if (mouse_x is None) != (mouse_y is None) and pointer is None:
         return None
-    coordinates = {"x": int(round(x)), "y": int(round(y))} if x is not None and y is not None else {}
+    has_absolute_position = mouse_x is not None or mouse_y is not None
+    coordinates = ({"x": int(round(x)), "y": int(round(y))}
+                   if has_absolute_position and x is not None and y is not None else {})
     steps = []
     if buttons and (mouse_x is not None or mouse_y is not None) and coordinates:
         steps.append({"keys": [], "buttons": [], **coordinates,

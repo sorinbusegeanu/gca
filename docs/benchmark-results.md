@@ -24,8 +24,9 @@ disabled thinking, validated controls and confirmed JSON action history.
 `V1.4.1-GCA-Starter` improves optional Agent57 score extraction with game-specific
 rules, structured JSON output and valid null-score abstention. `V1.4.2-GCA-Starter`
 uses normalized absolute Qwen mouse coordinates and positions the cursor before
-mouse-button actions. V1.4.2 gameplay score remains unvalidated until a standard
-benchmark is run.
+mouse-button actions. `V1.4.3-GCA-Starter` omits mouse coordinates when both axes
+are null, preserving cursor position for keyboard-only actions. V1.4.3 gameplay
+score remains unvalidated until a standard benchmark is run.
 Historical global-version rows remain unchanged.
 
 V10.3.1 is the current registered global profile after candidate-identity and

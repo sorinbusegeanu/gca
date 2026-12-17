@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 6.1
+# GCA Development Roadmap — Revision 6.2
 
 **Revision date:** 2026-12-17
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,7 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 6.2 | 2026-12-17 | Registers GCA Starter V1.4.3. Qwen conversion omits execution coordinates when both normalized mouse axes are null, preserving cursor position and allowing keyboard-only actions to pass grounding for keyboard-controlled games. Absolute mouse positioning and mouse-control validation remain covered by regressions. No gameplay benchmark was run; score impact remains unvalidated. See `docs/experiments/GCA-Starter-V1.4.3-qwen-null-mouse.md`. |
 | 6.1 | 2026-12-17 | Registers GCA Starter V1.4.2. The Qwen gameplay schema now uses nullable normalized absolute `mouse_x`/`mouse_y` coordinates; the adapter maps screenshot coordinates into viewport pixels, preserves null axes, and inserts cursor positioning before mouse-button slices. Prompt, schema, grounding, executor and confirmed history tests cover the change. CPU exploration, Agent57, score extraction, async inference, history and arbitration remain intact. No gameplay benchmark was run; score impact remains unvalidated. See `docs/experiments/GCA-Starter-V1.4.2-qwen-absolute-mouse.md`. |
 | 6.0 | 2026-12-17 | Registers GCA Starter V1.4.1. Agent57 score extraction now supplies the current game name and public rules, constrains output with a vLLM JSON schema, and treats null scores as valid abstentions that do not update reward statistics. The Qwen model, thinking-off setting, temperature, asynchronous reads and 1.5-second schedule remain unchanged. Focused score-reader, adaptive-strategy and Starter tests pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.4.1-score-extraction-context.md`. |
 | 5.9 | 2026-12-17 | Registers GCA Starter V1.4.0 with Qwen3.5-0.8B as its sole inference backend. Adds a dedicated strict JSON adapter, disables model thinking, validates game controls, executes six identical 33 ms slices, and sends up to five confirmed screenshot/action pairs using the new JSON format. Removes Starter-specific GameScaling and Codex backend selection while keeping the standalone agents intact. Focused Qwen, Starter, debug, Agent57 and capability-health tests pass; no gameplay benchmark was run, so score impact is unvalidated. See `docs/experiments/GCA-Starter-V1.4.0-qwen-json-adapter.md`. |

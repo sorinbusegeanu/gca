@@ -533,10 +533,47 @@ def test_qwen_absolute_mouse_adapter_scales_coordinates_and_moves_before_press()
     preserve_cursor = action_to_gca({**action, "mouse_x": None, "mouse_y": None,
         "mouse_buttons": ["left"]}, {"width": 320, "height": 200},
         pointer=(91, 73), allowed_keys=set())
-    assert all((step["x"], step["y"]) == (91, 73)
+    assert all("x" not in step and "y" not in step
                for step in preserve_cursor["steps"])
+    assert len(preserve_cursor["steps"]) == 6
     assert not validate_qwen_action({**action, "scroll": 1},
                                    {"ArrowRight"}, allow_mouse=True)
+
+
+def test_qwen_keyboard_only_action_without_cursor_passes_grounding():
+    from agents.gcastarter import GcaStarterPolicy
+    from agents._gcastarter.qwen_adapter import action_to_gca
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._allowed_keys = {"ArrowLeft", "ArrowRight"}
+    policy._allow_mouse = False
+    native = action_to_gca({"keys": ["ArrowLeft"], "mouse_x": None,
+        "mouse_y": None, "mouse_buttons": [], "scroll": 0},
+        {"width": 320, "height": 200}, pointer=None,
+        allowed_keys=policy._allowed_keys, allow_mouse=False)
+
+    assert native is not None
+    assert all("x" not in step and "y" not in step for step in native["steps"])
+    assert policy._ground_model_action(native)
+
+
+def test_qwen_absolute_mouse_action_remains_grounded_for_mouse_game():
+    from agents.gcastarter import GcaStarterPolicy
+    from agents._gcastarter.qwen_adapter import action_to_gca
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._allowed_keys = {"ArrowLeft"}
+    policy._allow_mouse = True
+    native = action_to_gca({"keys": [], "mouse_x": 500, "mouse_y": 250,
+        "mouse_buttons": ["left"], "scroll": 0},
+        {"width": 320, "height": 200}, pointer=None,
+        allowed_keys=policy._allowed_keys, allow_mouse=True,
+        screenshot_size=(640, 400))
+
+    assert native["steps"][0]["duration_ms"] == 0
+    assert native["steps"][0]["x"] == 160
+    assert native["steps"][0]["y"] == 50
+    assert policy._ground_model_action(native)
 
 
 def test_qwen_confirmed_history_action_uses_new_json_protocol():
@@ -657,7 +694,7 @@ def test_runner_uses_qwen_default_without_changing_score_output(
     assert runner.main(argv) == 0
     assert observed["model"] == "Qwen/Qwen3.5-0.8B"
     assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
-    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.4.2")
+    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.4.3")
     assert observed["duration_s"] == expected_duration
     output = capsys.readouterr()
     assert output.out.splitlines()[-1] == "model_response_time_p99=5.000000s"
@@ -714,8 +751,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V1.4.2"
-    assert BENCHMARK_VERSION == "V1.4.2-GCA-Starter"
+    assert VERSION == "V1.4.3"
+    assert BENCHMARK_VERSION == "V1.4.3-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
     assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
@@ -729,8 +766,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     assert _VERSION_EXECUTION_PROFILES["V1.2.1-GCA-Starter"]["starter_version"] == "V1.2.1"
     assert _VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"]["starter_version"] == "V1.2.2"
     assert _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"]["starter_version"] == "V1.3.0"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.4.2"
-    assert "V1.4.2" in _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["profile_description"]
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.4.3"
+    assert "V1.4.3" in _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["profile_description"]
 
 
 def _jpeg() -> bytes:
