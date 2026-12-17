@@ -536,7 +536,7 @@ def test_gamescaling_version_is_default_for_its_agent_and_explicit_label_is_pres
     from gca.gga_benchmark import latest_registered_version, resolve_registered_version
 
     version = latest_registered_version("gamescaling")
-    assert version == "V10.2.114-ordered-collision-path"
+    assert version == "V10.2.116-gamescaling-spatial-deadline-corrections"
     assert resolve_registered_version("gamescaling", None) == version
     assert resolve_registered_version("gamescaling",
         "V10.2.110-gamescaling-inference-accounting") == \

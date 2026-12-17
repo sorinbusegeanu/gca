@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 4.1
+# GCA Development Roadmap — Revision 4.2
 
 **Revision date:** 2026-12-17
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,7 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 4.2 | 2026-12-17 | Registers V10.2.116 GameScaling spatial and inference deadline corrections. Preserves validated entity roles and live tracking quality in the CPU explorer, expires spatial navigation at stale/context boundaries, ties route learning to the selected candidate's confirmed physical execution, bounds inference by proposal/gameplay deadlines, rejects stale completion context and traces cached proposal eviction. Targeted GameScaling, spatial, GGA and ABTI regressions pass; no gameplay run was performed, so score impact is unvalidated. See `docs/experiments/V10.2.116-gamescaling-spatial-deadline-corrections.md`. |
 | 4.1 | 2026-12-17 | Registers V10.2.115 GCA Starter served-model selection. Adds `--model gamescaling` and `--model qwen3.5-0.8B`, mapping the latter to vLLM's standard `Qwen/Qwen3.5-0.8B` model ID while retaining the GameScaling prompt and six-slice parser. Runner regressions verify model selection and score-only stdout; no gameplay run was performed, so Qwen adherence and score impact remain unvalidated. See `docs/experiments/V10.2.115-gcastarter-model-select.md`. |
 | 4.0 | 2026-12-17 | Registers V10.2.114 ordered collision path. Collision prediction now simulates movement segments in execution order, so combined native action sequences cannot evade near-term risk scoring through vector cancellation. A targeted regression covers an intersecting right-then-down trajectory; the focused controller suite passes (212). Gameplay score and live collision-avoidance effect remain unvalidated. See `docs/experiments/V10.2.114-ordered-collision-path.md`. |
 | 3.9 | 2026-12-17 | Registers V10.2.113 closed-loop feedback. Directional resource costs and allowed-cell constraints now affect route search; verified route-step outcomes feed persistent strategy/correction and movement-mechanic memory; fresh moving-track collision risk adjusts the common candidate score and blocks unsafe direct dispatch across CPU, GameScaling and Lumine2; GameScaling also schedules bounded asynchronous vLLM visual annotations and attaches labels only to matching current tracks. ABTI records semantic outputs and risk-adjusted grounded selections. Focused spatial, memory, arbitration and health tests pass (211). Lumine2 semantic integration and end-to-end gameplay validation remain missing; score impact is unvalidated. See `docs/experiments/V10.2.113-closed-loop-feedback.md`. |
