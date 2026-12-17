@@ -4,6 +4,21 @@ from types import SimpleNamespace
 
 import pytest
 
+
+class _WordTokenizer:
+    """Small deterministic tokenizer double with encode/decode behavior."""
+
+    def encode(self, text, add_special_tokens=False):
+        return SimpleNamespace(ids=text.split())
+
+    def decode(self, token_ids, skip_special_tokens=True):
+        return " ".join(token_ids)
+
+
+def _reasoning_memory():
+    from agents.gcastarter import StarterReasoningMemory
+    return StarterReasoningMemory(tokenizer=_WordTokenizer())
+
 def test_notebook_explorer_returns_only_generic_cpu_actions():
     from agents.gcastarter import NotebookExplorer
 
@@ -202,7 +217,7 @@ def test_late_request_from_previous_episode_cannot_publish_a_proposal():
     policy._task = task
     policy._request_generation = 2
     policy._proposal = None
-    policy.reasoning_memory = StarterReasoningMemory()
+    policy.reasoning_memory = _reasoning_memory()
 
     policy._request_finished(task, SimpleNamespace(t=20.0, episode_id="new-episode"), 1)
 
@@ -260,10 +275,8 @@ def test_gcastarter_rejects_a_completed_reply_from_an_old_screenshot():
     assert not GcaStarterPolicy._proposal_fresh(proposal, observation)
 
 
-def test_reasoning_memory_keeps_five_recent_entries_and_caps_rendered_tokens():
-    from agents.gcastarter import StarterReasoningMemory
-
-    memory = StarterReasoningMemory()
+def test_reasoning_memory_uses_actual_tokenizer_budget_and_keeps_five_entries():
+    memory = _reasoning_memory()
     for index in range(1, 7):
         memory.add(float(index), f"reasoning {index}")
     memory.add(7.0, "reasoning 6")
@@ -274,27 +287,26 @@ def test_reasoning_memory_keeps_five_recent_entries_and_caps_rendered_tokens():
     assert "[2.00s] reasoning 2" in rendered
     assert "[6.00s] reasoning 6" in rendered
     assert rendered.count("reasoning 6") == 1
-    assert len(rendered.encode("utf-8")) <= 512
-
     memory.clear()
-    memory.add(8.0, "x" * 1000)
-    assert len(memory.render().encode("utf-8")) <= 512
+    memory.add(8.0, " ".join(f"token{index}" for index in range(600)))
+    assert len(_WordTokenizer().encode(memory.render()).ids) == 512
 
 
 def test_reasoning_memory_only_captures_valid_current_generation_responses():
-    from agents.gcastarter import GcaStarterPolicy, StarterReasoningMemory
+    from agents.gcastarter import GcaStarterPolicy
 
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
     policy.backend = "gamescaling"
     policy._allowed_keys = {"ArrowLeft"}
     policy._allow_mouse = False
     policy._viewport = (320, 200)
-    policy.reasoning_memory = StarterReasoningMemory()
+    policy.reasoning_memory = _reasoning_memory()
     action = {"action": "gamescaling_chunk", "steps": [
         {"keys": ["ArrowLeft"], "buttons": [], "wheel": 0,
          "duration_ms": 33} for _ in range(6)]}
     result = SimpleNamespace(decision=SimpleNamespace(
-        thinking="move left", plan=SimpleNamespace(actions=[action])))
+        thinking="move left", plan=SimpleNamespace(actions=[action]),
+        provider_metadata={"gamescaling_parsed": True}))
     task = SimpleNamespace(result=lambda: result)
     policy._task = task
     policy._request_generation = 3
@@ -310,9 +322,29 @@ def test_reasoning_memory_only_captures_valid_current_generation_responses():
     assert policy.reasoning_memory.entries == [(12.5, "move left")]
 
 
+def test_reasoning_memory_captures_parsed_response_without_executable_action():
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.backend = "gamescaling"
+    policy.reasoning_memory = _reasoning_memory()
+    result = SimpleNamespace(decision=SimpleNamespace(
+        thinking="The screen is a title page; wait for the game to start.",
+        plan=SimpleNamespace(actions=[]),
+        provider_metadata={"gamescaling_parsed": True}))
+    task = SimpleNamespace(result=lambda: result)
+    policy._task = task
+    policy._request_generation = 4
+
+    policy._request_finished(task, SimpleNamespace(t=14.25, episode_id="ep1"), 4)
+
+    assert policy.reasoning_memory.entries == [
+        (14.25, "The screen is a title page; wait for the game to start.")]
+
+
 def test_reasoning_memory_clears_on_episode_activation():
     import asyncio
-    from agents.gcastarter import GcaStarterPolicy, StarterReasoningMemory
+    from agents.gcastarter import GcaStarterPolicy
 
     class Client:
         reasoning_memory = "stale episode memory"
@@ -323,7 +355,7 @@ def test_reasoning_memory_clears_on_episode_activation():
         async def activate(self, _context):
             pass
 
-    memory = StarterReasoningMemory()
+    memory = _reasoning_memory()
     memory.add(9.0, "old episode thought")
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
     policy.client = Client()
@@ -331,6 +363,7 @@ def test_reasoning_memory_clears_on_episode_activation():
     policy._request_generation = 0
     policy._task = None
     policy._proposal = None
+    policy._mute_until = 27.0
     policy.explorer = SimpleNamespace(reset_game=lambda _info: None)
     context = SimpleNamespace(game=SimpleNamespace(
         player=SimpleNamespace(controls=SimpleNamespace(allowed_keys=["ArrowLeft"],
@@ -340,6 +373,7 @@ def test_reasoning_memory_clears_on_episode_activation():
 
     assert memory.entries == []
     assert policy.client.reasoning_memory == ""
+    assert policy._mute_until == -1.0
 
 
 def test_gcastarter_codex_actions_use_competition_grounding():
@@ -515,7 +549,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert observed["backend"] == ("codex_app_server" if expected_model == "gpt-6-luna"
                                     else "gamescaling")
     assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
-    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.1.1")
+    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.1.2")
     output = capsys.readouterr()
     assert output.out.splitlines()[-1] == "model_response_time_p99=5.000000s"
     assert len(output.out.splitlines()) == 5
@@ -551,12 +585,13 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V1.1.1"
-    assert BENCHMARK_VERSION == "V1.1.1-GCA-Starter"
+    assert VERSION == "V1.1.2"
+    assert BENCHMARK_VERSION == "V1.1.2-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
     assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.1.1"
+    assert _VERSION_EXECUTION_PROFILES["V1.1.1-GCA-Starter"]["starter_version"] == "V1.1.1"
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.1.2"
 
 
 def _jpeg() -> bytes:

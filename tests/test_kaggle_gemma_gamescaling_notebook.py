@@ -24,6 +24,7 @@ def test_gamescaling_notebook_is_separate_and_preserves_v25_inputs():
             if row["sourceType"] != "modelInstanceVersion"} == {165501, 20607874}
     text = "\n".join("".join(cell.get("source", [])) for cell in notebook["cells"])
     assert "THUSI-Lab/GameScaling-0.8B-S3" in text
+    assert "gca-v9-gemma4-v25-source-bundle" in text
     assert "QWEN_MODEL" not in text
     assert "QWEN_TACTICAL_ENDPOINT" not in text
 
@@ -74,5 +75,6 @@ def test_gamescaling_kernel_metadata_uses_offline_rtx_pro_model_inputs():
     assert metadata["id"] == "zodrak/gca-v9-gga-submission-gemma4-gamescaling"
     assert metadata["enable_internet"] == "false"
     assert metadata["machine_shape"] == "NvidiaRTXPro6000"
+    assert "zodrak/gca-v9-gemma4-v25-source-bundle" in metadata["dataset_sources"]
     assert "google/gemma-4/other/gemma-4-31b-it-qat-w4a16-ct/2" in metadata["model_sources"]
     assert "zodrak/gca-gamescaling-0-8b-s3/PyTorch/default/1" in metadata["model_sources"]

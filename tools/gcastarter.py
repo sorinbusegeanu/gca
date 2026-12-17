@@ -18,8 +18,8 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V1.1.1"
-BENCHMARK_VERSION = "V1.1.1-GCA-Starter"
+VERSION = "V1.1.2"
+BENCHMARK_VERSION = "V1.1.2-GCA-Starter"
 MODEL_NAMES = {
     "gamescaling": "gamescaling",
     "qwen3.5-0.8B": "Qwen/Qwen3.5-0.8B",

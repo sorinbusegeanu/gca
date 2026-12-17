@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 4.7
+# GCA Development Roadmap — Revision 4.8
 
 **Revision date:** 2026-12-17
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,7 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 4.8 | 2026-12-17 | Registers GCA Starter V1.1.2 corrections: tokenizer-based 512-token reasoning memory, capture of reasoning from successfully parsed no-action responses, and episode activation reset of CPU suppression. Targeted regressions cover all three defects. No gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.1.2.md`. |
 | 4.7 | 2026-12-17 | Registers GCA Starter V1.1.1 as a patch to M01. GameScaling and Codex record per-request round-trip times for successful and failed calls; the four-game runner prints the nearest-rank aggregate P99 after the score lines. Focused backend and runner regressions pass. No gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.1.1-response-latency.md`. |
 | 4.6 | 2026-12-17 | Registers V10.2.119 shared generalist spatial control profiles for Lumine2 CPU and GameScaling. Both now use the same confirmed movement-effect learner, native six-slice action interpretation, selected route-step validator and route outcome deduplication. Targeted shared spatial and GameScaling suites pass; focused Lumine movement/route tests pass. Gameplay impact remains unvalidated until matched 60-second Blarglike runs with ABTI and both standard four-game, 300-second, seed-67 benchmarks complete. See `docs/experiments/V10.2.119-shared-generalist-spatial-controller.md`. |
 | 4.5 | 2026-12-17 | Establishes independent GCA Starter versions V1.0 and V1.1-GCA-Starter. M01 adds bounded reasoning memory to all Starter inference backends, reusing only valid current-generation response reasoning; memory is episode-local and inserted before the current screen without extra inference requests. Targeted Starter and GameScaling regressions pass. No gameplay benchmark was run, so score impact is unvalidated. See `docs/experiments/GCA-Starter-V1.1-M01-reasoning-memory.md`. |

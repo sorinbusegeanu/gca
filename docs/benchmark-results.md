@@ -2,7 +2,9 @@
 
 GCA Starter uses its own version namespace: `V1.0-GCA-Starter` is the pre-M01
 baseline, `V1.1-GCA-Starter` adds M01 reasoning memory, and `V1.1.1-GCA-Starter`
-adds model response latency reporting. Their artifacts are written under matching
+adds model response latency reporting. `V1.1.2-GCA-Starter` fixes tokenizer-based
+memory accounting, parsed no-action reasoning retention, and episode CPU suppression
+reset. Their artifacts are written under matching
 `data/experiments/GCA-Starter/Vx.y[.z]/` directories. Historical global-version
 rows below are preserved and are not relabeled as Starter versions.
 

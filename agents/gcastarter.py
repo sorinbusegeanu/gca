@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import io
 import math
+import os
 import random
 import re
 import time
 from collections import deque
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Mapping
 
@@ -259,11 +261,71 @@ class StarterReasoningMemory:
     MAX_TOKENS = 512
     _HEADER = "Previous reasoning:\n"
 
-    def __init__(self):
+    def __init__(self, *, tokenizer: Any | None = None, model: str = "gamescaling"):
         self.entries: list[tuple[float, str]] = []
+        self.tokenizer = tokenizer if tokenizer is not None else self._load_tokenizer(model)
+        self._last_reasoning: str | None = None
+
+    @staticmethod
+    def _load_tokenizer(model: str):
+        override = os.environ.get("GCASTARTER_TOKENIZER")
+        if override:
+            candidate = Path(override).expanduser()
+            if candidate.is_dir():
+                candidate = candidate / "tokenizer.json"
+            if not candidate.is_file():
+                raise RuntimeError(f"GCASTARTER_TOKENIZER does not point to a tokenizer.json: {candidate}")
+            from tokenizers import Tokenizer
+            return Tokenizer.from_file(str(candidate))
+
+        if str(model).lower() in {"gpt-6-luna", "codex", "codex_app_server"}:
+            import tiktoken
+            return tiktoken.get_encoding("o200k_base")
+
+        model_id = ("Qwen/Qwen3.5-0.8B" if str(model).lower() == "gamescaling"
+                    else str(model))
+        direct = Path(model_id).expanduser()
+        candidates = [direct / "tokenizer.json"] if direct.is_dir() else []
+        cache_roots = []
+        for env_name in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+            if os.environ.get(env_name):
+                cache_roots.append(Path(os.environ[env_name]).expanduser())
+        cache_roots.append(Path.home() / ".cache" / "huggingface" / "hub")
+        repo_dirname = "models--" + model_id.replace("/", "--")
+        for cache_root in dict.fromkeys(cache_roots):
+            repo_dir = cache_root / repo_dirname
+            ref = repo_dir / "refs" / "main"
+            if ref.is_file():
+                candidates.append(repo_dir / "snapshots" / ref.read_text().strip() / "tokenizer.json")
+            candidates.extend(sorted((repo_dir / "snapshots").glob("*/tokenizer.json"), reverse=True))
+        path = next((candidate for candidate in candidates if candidate.is_file()), None)
+        if path is None:
+            raise RuntimeError(
+                f"No local tokenizer found for GCA Starter model {model_id!r}; "
+                "set GCASTARTER_TOKENIZER to its tokenizer.json path")
+        from tokenizers import Tokenizer
+        return Tokenizer.from_file(str(path))
+
+    def _encode(self, text: str) -> list[int]:
+        encode = self.tokenizer.encode
+        try:
+            encoded = encode(text, add_special_tokens=False)
+        except TypeError:
+            encoded = encode(text)
+        return list(encoded.ids if hasattr(encoded, "ids") else encoded)
+
+    def _decode(self, token_ids: list[int]) -> str:
+        try:
+            return self.tokenizer.decode(token_ids, skip_special_tokens=True)
+        except TypeError:
+            return self.tokenizer.decode(token_ids)
+
+    def _token_count(self, text: str) -> int:
+        return len(self._encode(text))
 
     def clear(self) -> None:
         self.entries.clear()
+        self._last_reasoning = None
 
     @classmethod
     def _render_entries(cls, entries: list[tuple[float, str]]) -> str:
@@ -277,20 +339,29 @@ class StarterReasoningMemory:
 
     def add(self, elapsed_s: float, reasoning: str | None) -> bool:
         text = str(reasoning or "").strip()
-        if not text or (self.entries and self.entries[-1][1] == text):
+        if not text or self._last_reasoning == text:
             return False
+        self._last_reasoning = text
         self.entries.append((float(elapsed_s), text))
         while len(self.entries) > self.MAX_ENTRIES:
             self.entries.pop(0)
-        while self.entries and len(self.render().encode("utf-8")) > self.MAX_TOKENS:
+        while self.entries and self._token_count(self.render()) > self.MAX_TOKENS:
             if len(self.entries) > 1:
                 self.entries.pop(0)
                 continue
             elapsed, text = self.entries[0]
-            empty_size = len(self._render_entries([(elapsed, "")]).encode("utf-8"))
-            available = max(0, self.MAX_TOKENS - empty_size)
-            clipped = text.encode("utf-8")[:available].decode("utf-8", errors="ignore").rstrip()
-            if clipped:
+            token_ids = self._encode(text)
+            low, high = 0, len(token_ids)
+            while low < high:
+                middle = (low + high + 1) // 2
+                clipped = self._decode(token_ids[:middle]).rstrip()
+                candidate = self._render_entries([(elapsed, clipped)])
+                if self._token_count(candidate) <= self.MAX_TOKENS:
+                    low = middle
+                else:
+                    high = middle - 1
+            clipped = self._decode(token_ids[:low]).rstrip()
+            if clipped and self._token_count(self._render_entries([(elapsed, clipped)])) <= self.MAX_TOKENS:
                 self.entries[0] = (elapsed, clipped)
             else:
                 self.entries.clear()
@@ -336,7 +407,9 @@ class GcaStarterPolicy:
         self._last_trace: dict[str, Any] = {}
         self._metrics: dict[str, Any] = {}
         self._trace_writer = None
-        self.reasoning_memory = StarterReasoningMemory()
+        tokenizer_model = ("gpt-6-luna" if self.backend == "codex_app_server"
+                           else self.client.model)
+        self.reasoning_memory = StarterReasoningMemory(model=tokenizer_model)
 
     @property
     def trace_writer(self):
@@ -360,6 +433,7 @@ class GcaStarterPolicy:
     async def activate(self, context) -> None:
         self._invalidate_episode_requests()
         self.reasoning_memory.clear()
+        self._mute_until = -1.0
         if hasattr(self.client, "reasoning_memory"):
             self.client.reasoning_memory = ""
         self._context = context
@@ -423,9 +497,13 @@ class GcaStarterPolicy:
             plan = getattr(decision, "plan", None)
             candidates = list(getattr(plan, "actions", ()) or ())
             provider = getattr(decision, "provider_metadata", None)
-            response_valid = (len(candidates) == 1 and self._ground_model_action(candidates[0])
-                and (not isinstance(provider, Mapping) or
-                     provider.get("gamescaling_parsed", True) is True))
+            if self.backend == "codex_app_server":
+                response_valid = (len(candidates) <= 1 and
+                    (not candidates or self._ground_model_action(candidates[0])))
+            else:
+                response_valid = (isinstance(provider, Mapping) and
+                    provider.get("gamescaling_parsed") is True and len(candidates) <= 1 and
+                    (not candidates or self._ground_model_action(candidates[0])))
             if response_valid and isinstance(self.reasoning_memory, StarterReasoningMemory):
                 self.reasoning_memory.add(observation.t, getattr(decision, "thinking", None))
             self._proposal = (result, float(observation.t), observation.episode_id)

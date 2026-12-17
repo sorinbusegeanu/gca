@@ -1219,6 +1219,11 @@ _VERSION_EXECUTION_PROFILES["V1.1.1-GCA-Starter"] = {
     "starter_version": "V1.1.1",
     "profile_description": "GCA Starter V1.1.1 records every model request round-trip, including failures, and reports aggregate P99 after the per-game scores",
 }
+_VERSION_EXECUTION_PROFILES["V1.1.2-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.1.1-GCA-Starter"],
+    "starter_version": "V1.1.2",
+    "profile_description": "GCA Starter V1.1.2 enforces reasoning memory with the model tokenizer, retains valid parsed reasoning without executable actions, and resets CPU suppression at episode activation",
+}
 _VERSION_EXECUTION_PROFILES["V10.2.116-gamescaling-spatial-deadline-corrections"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.114-ordered-collision-path"],
     "profile_description": "Preserve semantic and tracking evidence in GameScaling spatial state; correlate route learning to confirmed selected actions; expire stale spatial and inference state at its gameplay deadline",
