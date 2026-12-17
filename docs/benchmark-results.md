@@ -120,6 +120,7 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | V10.2.104-lumine2-cpu-smart-quote-restart-dispatch | Lumine2-EN / None | 540.000 / 0.093750 | 4.000 / 0.003330 | 89.000 / 0.148333 | 24.000 / 0.030730 | 0.069036 | 0.069036 | 4/4 | 53.930 / 72.000 | 0.057 / 0.111 | 0.111 / 0.171 | 4.2475 | 635 | N/A | 0 errors / 30 timeouts |
 | V10.2.96-gamescaling-direct-fresh-proposals | gamescaling / None | 0.000 / 0.000000 | 3.000 / 0.002220 | 89.000 / 0.148333 | 33.000 / 0.042254 | 0.048202 | 0.048202 | 4/4 | 57.198 / 80.700 | 0.016 / 0.025 | 0.074 / 0.103 | 3.4908 | 0 | 0 | 0 errors / 0 timeouts |
 | V10.2.109-gcastarter-gamescaling | notebook generic explorer + gamescaling | 90.000 / 0.015625 | 2.000 / 0.001110 | 129.000 / 0.215000 | 42.000 / 0.053777 | 0.071378 | 0.071378 | 4/4 | 57.035 / 79.200 | 0.022 / 0.034 | 0.079 / 0.112 | 3.0692 | 3113 | N/A | 0 errors / 0 timeouts |
+| V10.2.112-gcastarter-notebook-parity | notebook generic explorer + gamescaling | 20.000 / 0.003472 | 2.000 / 0.001110 | 135.000 / 0.225000 | 47.000 / 0.060179 | 0.072440 | 0.072440 | 4/4 | 57.800 / 78.500 | 0.019 / 0.029 | 0.076 / 0.106 | 1.4900 | 3228 | 23136187 | 0 errors / 1 timeouts |
 
 ### V8.8.8 tactical ablation runs
 
