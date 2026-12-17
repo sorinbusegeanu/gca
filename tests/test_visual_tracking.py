@@ -39,6 +39,51 @@ def test_autonomous_tracker_discovers_and_reacquires_unlabelled_objects():
                for row in reacquired)
 
 
+def test_autonomous_tracker_resolves_clear_nearest_matches_inside_ambiguous_graph():
+    tracker = AutonomousObjectTracker(min_area=8, max_objects=8,
+        max_match_distance_px=72)
+
+    def frame(left_x, right_x):
+        image = Image.new("RGB", (128, 64), (12, 18, 24))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((left_x, 20, left_x + 7, 27), fill=(245, 40, 25))
+        draw.rectangle((right_x, 20, right_x + 7, 27), fill=(245, 40, 25))
+        return image
+
+    first = tracker.update(frame(20, 60), observation_id="o1", episode_id="ep",
+        scene_id="scene", timestamp_s=1.0)
+    first_by_x = sorted(first, key=lambda row: row.centroid[0])
+    second = tracker.update(frame(25, 55), observation_id="o2", episode_id="ep",
+        scene_id="scene", timestamp_s=1.2)
+    second_by_x = sorted((row for row in second if row.missed_observations == 0),
+        key=lambda row: row.centroid[0])
+
+    assert [row.track_id for row in second_by_x] == [row.track_id for row in first_by_x]
+
+
+def test_autonomous_tracker_does_not_guess_between_equal_cost_matches():
+    tracker = AutonomousObjectTracker(min_area=8, max_objects=8,
+        max_match_distance_px=72)
+
+    def frame(positions):
+        image = Image.new("RGB", (128, 64), (12, 18, 24))
+        draw = ImageDraw.Draw(image)
+        for x in positions:
+            draw.rectangle((x, 20, x + 7, 27), fill=(245, 40, 25))
+        return image
+
+    first = tracker.update(frame([40]), observation_id="o1", episode_id="ep",
+        scene_id="scene", timestamp_s=1.0)
+    original_id = first[0].track_id
+    second = tracker.update(frame([35, 45]), observation_id="o2", episode_id="ep",
+        scene_id="scene", timestamp_s=1.2)
+
+    assert any(row.track_id == original_id and row.association_ambiguous
+        for row in second)
+    assert all(row.track_id != original_id for row in second
+        if row.missed_observations == 0)
+
+
 def test_autonomous_tracker_uses_bitwise_quantization_not_pillow_median_cut(monkeypatch):
     tracker = AutonomousObjectTracker(min_area=5, max_objects=12)
     image = Image.new("RGB", (96, 64), (12, 18, 24))
@@ -52,6 +97,33 @@ def test_autonomous_tracker_uses_bitwise_quantization_not_pillow_median_cut(monk
 
     assert detections
     assert max(detections, key=lambda row: row["area"])["area"] >= 50
+
+
+def test_autonomous_tracker_retains_small_hue_distinctive_objects():
+    if cv2 is None or np is None:
+        pytest.skip("salience proposals require OpenCV")
+    tracker = AutonomousObjectTracker(min_area=8, max_objects=24,
+        processing_size=(320, 200))
+    # Many larger blue/cyan regions compete with one small orange object. The
+    # latter is deliberately not among the dominant RGB palette colours.
+    image = Image.new("RGB", (320, 200), (24, 78, 116))
+    draw = ImageDraw.Draw(image)
+    for y in range(12, 190, 17):
+        for x in range(8, 315, 19):
+            draw.rectangle((x, y, x + 5, y + 5), fill=(28 + (x % 12), 96, 142))
+    # Texture fragments its RGB quantized bins while preserving a coherent
+    # hue/saturation component, as happens for small rendered sprites.
+    pixels = np.asarray(image).copy()
+    for oy in range(8):
+        for ox in range(8):
+            pixels[154 + oy, 196 + ox] = (220 + 4 * (ox % 8),
+                150 + 5 * (oy % 8), 38 + 3 * ((ox + oy) % 8))
+    image = Image.fromarray(pixels)
+
+    detections = tracker._detections(image, 1.0)
+
+    assert any(190 <= row["centroid"][0] <= 210 and
+               148 <= row["centroid"][1] <= 168 for row in detections)
 
 
 def test_official_visual_observations_are_submitted_to_async_entity_worker():

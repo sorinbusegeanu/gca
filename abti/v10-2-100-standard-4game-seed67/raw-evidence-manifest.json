@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "run_id": "v10-2-100-standard-4game-seed67",
+  "source_directory": "data/experiments/V10.2.100-lumine2-cpu-frontier-arbitration/v10-2-100-standard-4game-seed67",
+  "destination_directory": "abti/v10-2-100-standard-4game-seed67",
+  "benchmark_status": "complete",
+  "benchmark_completeness": "complete",
+  "episode_ids": [
+    "v10-2-100-standard-4game-seed67_r01_01_asteroid_capitalist_asteroid_capitalist",
+    "v10-2-100-standard-4game-seed67_r01_02_blarglike_blarglike",
+    "v10-2-100-standard-4game-seed67_r01_03_cavebots_cavebots",
+    "v10-2-100-standard-4game-seed67_r01_04_off_line_off_line"
+  ],
+  "file_limit_bytes": 104857600,
+  "lossless_gzip_threshold_bytes": 1048576,
+  "files": [
+    {
+      "source": "config.json",
+      "size_bytes": 12952,
+      "sha256": "c47e7c3b28b3b4106c004be6ec7df4af4118c93b7e1174f9938ffabee6965d69",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "config.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "results.json",
+      "size_bytes": 1439205,
+      "sha256": "ce1af8e427722b276b02803b2bb81290d78c6f67629abee765ed59fdc5bd1653",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "results.json.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v10-2-100-standard-4game-seed67_r01_01_asteroid_capitalist_asteroid_capitalist/trace.jsonl",
+      "size_bytes": 98227326,
+      "sha256": "c4dea52e0a66bdd90698580cfdc74dcfe913532f937ad053757db26eeea6cbd7",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v10-2-100-standard-4game-seed67_r01_01_asteroid_capitalist_asteroid_capitalist/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v10-2-100-standard-4game-seed67_r01_01_asteroid_capitalist_asteroid_capitalist/trace_metrics.json",
+      "size_bytes": 1524955,
+      "sha256": "345eee882e0f26e09a75dbcc319773ccc92d3d885d3420631a1dc7a0278b36a4",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v10-2-100-standard-4game-seed67_r01_01_asteroid_capitalist_asteroid_capitalist/trace_metrics.json.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v10-2-100-standard-4game-seed67_r01_02_blarglike_blarglike/trace.jsonl",
+      "size_bytes": 55970120,
+      "sha256": "c607bb537d4f58802cc93d049a608aef02ffb2421f1c32525d12f762f0e21d50",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v10-2-100-standard-4game-seed67_r01_02_blarglike_blarglike/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v10-2-100-standard-4game-seed67_r01_02_blarglike_blarglike/trace_metrics.json",
+      "size_bytes": 3245917,
+      "sha256": "3d75208a4fa3a04cd33583bad0e20816c1e88b8aca62bfa1a21ee0df968f0edf",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v10-2-100-standard-4game-seed67_r01_02_blarglike_blarglike/trace_metrics.json.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v10-2-100-standard-4game-seed67_r01_03_cavebots_cavebots/trace.jsonl",
+      "size_bytes": 120606308,
+      "sha256": "f0e338061736a2a6473e2f69bdab94917b272dc551f685b6e3ee771a81579d72",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v10-2-100-standard-4game-seed67_r01_03_cavebots_cavebots/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v10-2-100-standard-4game-seed67_r01_03_cavebots_cavebots/trace_metrics.json",
+      "size_bytes": 1859199,
+      "sha256": "16b5525759171a438b37dcae933d7b336bc6d47a6c288b9a7ccfe4df5b7d7d2c",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v10-2-100-standard-4game-seed67_r01_03_cavebots_cavebots/trace_metrics.json.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v10-2-100-standard-4game-seed67_r01_04_off_line_off_line/trace.jsonl",
+      "size_bytes": 52718325,
+      "sha256": "41cc1bb72393980c23eff97266d9be63598a07ed66c76f59140d978a713592be",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v10-2-100-standard-4game-seed67_r01_04_off_line_off_line/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v10-2-100-standard-4game-seed67_r01_04_off_line_off_line/trace_metrics.json",
+      "size_bytes": 4422426,
+      "sha256": "2ef7afd553c4223796a4b618df489474e57d8279e74caabc1e66e6ef47514c05",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v10-2-100-standard-4game-seed67_r01_04_off_line_off_line/trace_metrics.json.gz"
+      ],
+      "status": "published"
+    }
+  ],
+  "missing_evidence": [],
+  "status": "complete"
+}

@@ -1,0 +1,33 @@
+{
+  "benchmark": "v10-2-103-clear-visual-association-blarglike-60-seed67",
+  "issues": [
+    {
+      "issue_id": "blarglike:visual_quality_not_assessed",
+      "title": "Selected behavior outcomes lack retained visual evidence",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The run scored raw 1 / normalized 0.0, but this does not establish why. G3 reports 18 behavior transitions and 18 selected behaviors, with no reusable-behavior candidates or CPU-selected behaviors. None of the 18 transitions was sampled for assessment; there are zero assessment windows with pre/post screenshots. The supplied component_decision_windows and attached_visual_evidence are empty. Finding evidence references: f01788bdfe2e44708822058cac5afd46, c5b25ae60f804f9080cfb966ed8da877, ddfb552fec334db29f60e809c881cc3b, 6a5b5e9580964ebe8bb61cb0bdba8e80.",
+      "source": "docs/roadmap.md, Revision history entries 2.98 and 2.97; supplied ABTI finding blarglike:visual_quality_not_assessed. No source function or line reference establishing a behavior defect was supplied.",
+      "root_cause": "Unresolved: the supplied evidence does not show candidate availability, final arbitration, physical dispatch, or exact pre/post frames for the selected behaviors. Selection and evaluator score alone cannot establish behavior effectiveness or a defect.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "For representative selected behaviors, what candidates were available, which choice survived final arbitration, was it physically dispatched, and what changed between its exact pre-action and post-action screenshots?",
+      "functions": [
+        "F3"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The run scored raw 1 / normalized 0.0, but this does not establish why. G3 reports 18 behavior transitions and 18 selected behaviors, with no reusable-behavior candidates or CPU-selected behaviors. None of the 18 transitions was sampled for assessment; there are zero assessment windows with pre/post screenshots. The supplied component_decision_windows and attached_visual_evidence are empty. Finding evidence references: f01788bdfe2e44708822058cac5afd46, c5b25ae60f804f9080cfb966ed8da877, ddfb552fec334db29f60e809c881cc3b, 6a5b5e9580964ebe8bb61cb0bdba8e80.",
+      "classification_source": "docs/roadmap.md, Revision history entries 2.98 and 2.97; supplied ABTI finding blarglike:visual_quality_not_assessed. No source function or line reference establishing a behavior defect was supplied.",
+      "classification_root_cause": "Unresolved: the supplied evidence does not show candidate availability, final arbitration, physical dispatch, or exact pre/post frames for the selected behaviors. Selection and evaluator score alone cannot establish behavior effectiveness or a defect.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    }
+  ]
+}

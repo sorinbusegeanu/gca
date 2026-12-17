@@ -16,6 +16,7 @@ from .perception import VisualComponent, color_mask, connected_components, cv2, 
 
 SEMANTIC_ROLES = frozenset({"player", "target", "resource", "threat", "interactable",
                             "objective", "obstacle", "environment"})
+_TRACK_MATCH_COST_MARGIN = .12
 logger = logging.getLogger(__name__)
 
 
@@ -283,8 +284,55 @@ class AutonomousObjectTracker:
                                     for i, value in enumerate(bbox)),
                     "centroid": (centroid[0] * sx, centroid[1] * sy),
                     "area": int(area), "mean_rgb": mean_rgb,
-                    "static_fraction": static_fraction})
-        detections.sort(key=lambda item: item["area"], reverse=True)
+                    "static_fraction": static_fraction,
+                    "salience": .15 * math.sqrt(area)})
+        # Palette-frequency proposals miss small sprites whose antialiased
+        # pixels are split across many RGB bins. Add bounded HSV components
+        # ranked by hue rarity, saturation, compactness and area. This uses
+        # frame-relative evidence only: no game-specific colors or regions.
+        if cv2 is not None and rgb.size:
+            hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+            vivid = (hsv[..., 1] >= 40) & (hsv[..., 2] >= 100)
+            if np.any(vivid):
+                hue_bins = (hsv[..., 0][vivid].astype(np.int32) * 16 // 180).clip(0, 15)
+                hue_counts = np.bincount(hue_bins, minlength=16)
+                proposals = []
+                for hue in range(16):
+                    # Restrict each connected-component pass to one hue bin;
+                    # otherwise a saturated background can connect the whole
+                    # viewport and obscure a small foreground object.
+                    hue_mask = vivid & ((hsv[..., 0].astype(np.int32) * 16 // 180).clip(0, 15) == hue)
+                    count, component_labels, stats, centroids = cv2.connectedComponentsWithStats(
+                        hue_mask.astype(np.uint8), connectivity=8, ltype=cv2.CV_32S)
+                    rarity = 1.0 - float(hue_counts[hue]) / max(1, int(hue_counts.sum()))
+                    for index in range(1, count):
+                        area = int(stats[index, cv2.CC_STAT_AREA])
+                        if area < self.min_area or area > self.max_area_fraction * total:
+                            continue
+                        left, top = int(stats[index, cv2.CC_STAT_LEFT]), int(stats[index, cv2.CC_STAT_TOP])
+                        box_width, box_height = int(stats[index, cv2.CC_STAT_WIDTH]), int(stats[index, cv2.CC_STAT_HEIGHT])
+                        if max(box_width, box_height) > .45 * max(rgb.shape[:2]):
+                            continue
+                        component = component_labels == index
+                        saturation = float(hsv[..., 1][component].mean()) / 255.0
+                        compactness = area / max(1, box_width * box_height)
+                        salience = math.sqrt(area) * rarity * saturation * (.5 + .5 * compactness)
+                        pixels = rgb[component]
+                        bbox = (left, top, left + box_width, top + box_height)
+                        proposals.append({"bbox": tuple(round(value * (sx if i % 2 == 0 else sy))
+                                for i, value in enumerate(bbox)),
+                            "centroid": (float(centroids[index, 0]) * sx, float(centroids[index, 1]) * sy),
+                            "area": area, "mean_rgb": tuple(float(value) for value in pixels.mean(axis=0)),
+                            "static_fraction": float(np.mean((timestamp_s - last_changed[component]) >= self.static_after_s)),
+                            "salience": salience})
+                proposals.sort(key=lambda item: item["salience"], reverse=True)
+                for proposal in proposals[:self.max_objects * 2]:
+                    duplicate = any(math.dist(proposal["centroid"], row["centroid"]) <
+                        max(4.0, math.sqrt(min(proposal["area"], row["area"])) * .5)
+                        for row in detections)
+                    if not duplicate:
+                        detections.append(proposal)
+        detections.sort(key=lambda item: (item.get("salience", 0.0), item["area"]), reverse=True)
         return detections[:self.max_objects]
 
     def update(self, image: Image.Image, *, observation_id: str, episode_id: str,
@@ -308,15 +356,24 @@ class AutonomousObjectTracker:
                     cost = distance / self.max_match_distance_px + appearance / 120 + abs(math.log(size_ratio)) * .25
                     candidates.append((cost, track_id, index))
         candidates.sort()
-        track_degree, detection_degree = {}, {}
+        track_options, detection_options = {}, {}
         for cost, track_id, index in candidates:
-            track_degree[track_id] = track_degree.get(track_id, 0) + 1
-            detection_degree[index] = detection_degree.get(index, 0) + 1
+            track_options.setdefault(track_id, []).append((cost, index))
+            detection_options.setdefault(index, []).append((cost, track_id))
+
+        def is_clear_best(options, key, other):
+            ranked = sorted(options.get(key, ()))
+            return bool(ranked and ranked[0][1] == other and
+                (len(ranked) == 1 or
+                 ranked[1][0] - ranked[0][0] >= _TRACK_MATCH_COST_MARGIN))
+
         used_tracks, used_detections = set(), set()
         assignments = {}
         for cost, track_id, index in candidates:
-            ambiguous = track_degree[track_id] > 1 and detection_degree[index] > 1
-            if ambiguous or track_id in used_tracks or index in used_detections:
+            clear_track_match = is_clear_best(track_options, track_id, index)
+            clear_detection_match = is_clear_best(detection_options, index, track_id)
+            if (not clear_track_match or not clear_detection_match or
+                    track_id in used_tracks or index in used_detections):
                 continue
             assignments[index] = track_id
             used_tracks.add(track_id); used_detections.add(index)

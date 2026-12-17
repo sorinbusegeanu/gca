@@ -152,6 +152,7 @@ def observation_to_harness(
     scene_id: str = "episode:0",
     last_execution: Mapping[str, Any] | None = None,
     standalone_lumine: bool = False,
+    gamescaling_mode: bool = False,
     cpu_visual_monitoring: bool = False,
     observation_index: int | None = None,
     execution_history: tuple[dict[str, Any], ...] = (),
@@ -259,7 +260,7 @@ def observation_to_harness(
         scene_id=scene_id,
         screenshot_archive_path=frame_path,
         visual_frame=visual_frame,
-        image_bytes=image if standalone_lumine else None,
+        image_bytes=image if (standalone_lumine or gamescaling_mode) else None,
         runtime_timings={
             "adapter_observation_materialization_s": time.perf_counter() - conversion_started,
             **({"browser_capture_latency_s": float(browser_capture_latency_s)}
@@ -305,7 +306,7 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
         for index, action in enumerate(actions):
             if (_action_keys(action) or _action_buttons(action) or
                     action.get("action") in {"mouse_move", "move"} or
-                    action.get("action") == "lumine_chunk" and
+                    action.get("action") in {"lumine_chunk", "gamescaling_chunk"} and
                     any(int(step.get("wheel", 0)) for step in action.get("steps", ()))):
                 rows.append((index, "accepted_action", dict(action)))
                 if execution.get("tool") == "sequence":
@@ -327,7 +328,7 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
         # frame, so retain the frame-clock provenance for downstream causal
         # attribution instead of marking every accepted action uncertain.
         dispatch_time_uncertain = dispatch_game_time is None
-        if action.get("action") == "lumine_chunk" and source != "program_state":
+        if action.get("action") in {"lumine_chunk", "gamescaling_chunk"} and source != "program_state":
             steps = [step for step in action.get("steps", ()) if isinstance(step, Mapping)]
             if execution.get("tool") == "scroll":
                 wheel = sum(int(step.get("wheel", 0) or 0) for step in steps)
@@ -415,7 +416,7 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
 
 def _action_keys(action: Mapping[str, Any]) -> list[str]:
     kind = str(action.get("action") or "")
-    if kind == "lumine_chunk":
+    if kind in {"lumine_chunk", "gamescaling_chunk"}:
         return [str(key) for step in action.get("steps", ())
                 for key in (step.get("keys", ()) if isinstance(step, Mapping) else ())]
     if kind in {"press_key", "key_down"}:
@@ -428,7 +429,7 @@ def _action_keys(action: Mapping[str, Any]) -> list[str]:
 
 def _action_buttons(action: Mapping[str, Any]) -> list[str]:
     kind = str(action.get("action") or "")
-    if kind == "lumine_chunk":
+    if kind in {"lumine_chunk", "gamescaling_chunk"}:
         return [str(button) for step in action.get("steps", ())
                 for button in (step.get("buttons", ()) if isinstance(step, Mapping) else ())]
     if kind in {"click", "click_hold", "drag"}:
@@ -785,19 +786,21 @@ def canonical_actions_to_gga(
     actions = [dict(action) for action in actions]
     # GGA exposes scrolling as a first-class tool, not as a sequence-step field.
     # Preserve Lumine's positive-up wheel convention (GGA positive dy is down).
-    lumine = next((action for action in actions if action.get("action") == "lumine_chunk"), None)
-    if lumine is not None:
-        wheel_steps = [step for step in lumine.get("steps", ()) if int(step.get("wheel", 0))]
+    chunk_action = next((action for action in actions if action.get("action") in
+        {"lumine_chunk", "gamescaling_chunk"}), None)
+    if chunk_action is not None:
+        wheel_steps = [step for step in chunk_action.get("steps", ()) if int(step.get("wheel", 0))]
         if wheel_steps:
-            if any(step.get("keys") or step.get("buttons") for step in lumine.get("steps", ())):
-                raise ValueError("GGA protocol cannot combine Lumine wheel and keyboard input in one action")
+            if any(step.get("keys") or step.get("buttons") for step in chunk_action.get("steps", ())):
+                raise ValueError("GGA protocol cannot combine wheel and keyboard input in one action")
             total_wheel = sum(int(step.get("wheel", 0)) for step in wheel_steps)
-            x, y = lumine.get("mouse_endpoint", (width // 2, height // 2))
+            x, y = chunk_action.get("mouse_endpoint", (width // 2, height // 2))
             tool, params = "scroll", {"x": int(x), "y": int(y), "dy": -total_wheel}
             checked = protocol.validate(tool, params, width, height)
             return protocol.Action(tool, checked, dict(meta or {}))
     expanded: list[dict[str, Any]] = []
-    preserve_final_hold = any(action.get("action") == "lumine_chunk" for action in actions)
+    preserve_final_hold = any(action.get("action") in {"lumine_chunk", "gamescaling_chunk"}
+                              for action in actions)
     for action in actions:
         if action.get("action") == "type":
             text = action.get("text")
@@ -813,7 +816,7 @@ def canonical_actions_to_gga(
                                  "duration_ms": step.get("duration_ms"),
                                  "duration": step.get("duration", 0.2),
                                  **{key: step[key] for key in ("x", "y") if key in step}})
-        elif action.get("action") == "lumine_chunk":
+        elif action.get("action") in {"lumine_chunk", "gamescaling_chunk"}:
             for step in action.get("steps", ()):
                 expanded.append({"action": "lumine_slice", **dict(step)})
         else:
@@ -878,6 +881,9 @@ def _default_harness_factory(config: Mapping[str, Any]) -> Any:
     if kind == "lumine2-cpu":
         from agents.lumine2_cpu import make_lumine2_cpu_policy
         return make_lumine2_cpu_policy(dict(config))
+    if kind == "gamescaling":
+        from agents.gamescaling import make_gamescaling_policy
+        return make_gamescaling_policy(dict(config))
     if kind == "cpu-explorer":
         return AdaptiveExplorer(ExplorerConfig(seed=seed))
     if kind == "vlm":
@@ -946,6 +952,9 @@ class GGAAgentAdapter:
         self._lumine_observation_index = 0
         self._lumine_execution_history: list[dict[str, Any]] = []
         self._lumine_history_frame: dict[str, Any] | None = None
+        self._gamescaling_observation_index = 0
+        self._gamescaling_execution_history: list[dict[str, Any]] = []
+        self._gamescaling_history_frame: dict[str, Any] | None = None
         self._episode_counter = 0
         self.episode_id: str | None = None
         self.current_game_id: str | None = None
@@ -997,6 +1006,9 @@ class GGAAgentAdapter:
         self._lumine_observation_index = 0
         self._lumine_execution_history.clear()
         self._lumine_history_frame = None
+        self._gamescaling_observation_index = 0
+        self._gamescaling_execution_history.clear()
+        self._gamescaling_history_frame = None
         self._last_lumine_action = None
         self._pending_lumine_state = None
         context = _build_context(obs, episode_id=self.episode_id, runtime=self.runtime,
@@ -1415,6 +1427,65 @@ class GGAAgentAdapter:
         self._lumine_history_frame = {"observation_index": observation_index,
                                      "image": bytes(image)}
 
+    def _finalize_gamescaling_history(self, obs: Any,
+                                      execution: Mapping[str, Any] | None) -> None:
+        """Pair a prior source screenshot only with confirmed physical inputs."""
+        frame = self._gamescaling_history_frame
+        self._gamescaling_history_frame = None
+        if not isinstance(frame, Mapping):
+            return
+        last = dict(getattr(obs, "last_action", {}) or {})
+        held = dict(getattr(obs, "held", {}) or {})
+        execution = execution if isinstance(execution, Mapping) else {}
+        accepted = bool(last.get("ok")) and not last.get("notice") and not last.get("error")
+        continued = bool(execution.get("continued_program") or execution.get("program_owner"))
+        actions = (execution.get("dispatched_canonical_actions") or
+                   execution.get("canonical_actions") or ())
+        if not actions and execution.get("canonical_action"):
+            actions = [execution["canonical_action"]]
+        info = dict(getattr(obs, "info", {}) or {})
+        encoding_error = None
+        try:
+            image_width, image_height = _frame_image(bytes(frame["image_bytes"]))
+            width, height = int(info.get("width") or image_width), int(
+                info.get("height") or image_height)
+            from agents.gamescaling import encode_gamescaling_execution_action
+            encoded = encode_gamescaling_execution_action(
+                [dict(action) for action in actions if isinstance(action, Mapping)],
+                held_state=held, accepted=accepted, continued=continued,
+                viewport=(width, height))
+        except (ValueError, TypeError, OSError) as exc:
+            self._report_runtime_failure("gamescaling_history_encoding", exc,
+                fallback="retain execution evidence without injecting a fabricated action")
+            encoded = None
+            encoding_error = {"type": type(exc).__name__, "message": str(exc)[:300]}
+        confirmed = accepted or continued or bool(held.get("keys") or held.get("buttons"))
+        if not confirmed:
+            encoded = "<|action_start|>0 0 0 ; ; ; ; ; ;<|action_end|>"
+        self._gamescaling_execution_history.append({
+            "observation_index": int(frame["observation_index"]),
+            "image_bytes": bytes(frame["image_bytes"]),
+            "executed_action": encoded,
+            "confirmed": confirmed,
+        })
+        if encoding_error is not None:
+            self._gamescaling_execution_history[-1]["encoding_error"] = encoding_error
+            self._gamescaling_execution_history[-1]["confirmed_execution"] = {
+                "accepted": accepted, "continued": continued,
+                "actions": [dict(action) for action in actions if isinstance(action, Mapping)],
+                "held_state": {key: value for key, value in held.items()
+                               if key in {"keys", "buttons", "pointer"}},
+            }
+        self._gamescaling_execution_history[:] = self._gamescaling_execution_history[-8:]
+
+    def _retain_gamescaling_history_frame(self, observation: Any,
+                                          observation_index: int) -> None:
+        image = getattr(observation, "image_bytes", None)
+        if image is None:
+            image = bytes(getattr(observation, "image"))
+        self._gamescaling_history_frame = {
+            "observation_index": observation_index, "image_bytes": bytes(image)}
+
     def _emit_program_terminal(self, state: str, reason: str) -> None:
         if self._active_program is None:
             return
@@ -1601,6 +1672,11 @@ class GGAAgentAdapter:
                 str(getattr(self, "config", {}).get("agent_kind", "")) in
                 {"lumine2", "lumine2-cpu"})
 
+    def _is_gamescaling_controller(self) -> bool:
+        return (getattr(getattr(self, "harness", None), "controller_id", None) ==
+                "gamescaling" or str(getattr(self, "config", {}).get("agent_kind", "")) ==
+                "gamescaling")
+
     def _is_lumine2_cpu_controller(self) -> bool:
         harness = getattr(self, "harness", None)
         return (getattr(harness, "controller_id", None) ==
@@ -1668,14 +1744,14 @@ class GGAAgentAdapter:
         if getattr(decision, "immediate_action", None):
             actions = [dict(decision.immediate_action)]
             mode = "immediate"
-        if getattr(proposal, "controller_id", None) == "lumine2":
-            mode = "lumine2"
+        if getattr(proposal, "controller_id", None) in {"lumine2", "gamescaling"}:
+            mode = str(proposal.controller_id)
         return [dict(action) for action in actions], mode, None
 
     def _should_continue_program(self, proposal: Any, macro_proposal: Any | None) -> bool:
         if self._active_program is None:
             return False
-        if getattr(proposal, "controller_id", None) == "lumine2":
+        if getattr(proposal, "controller_id", None) in {"lumine2", "gamescaling"}:
             return False
         decision = getattr(proposal, "decision", proposal)
         urgent = bool(getattr(proposal, "release_inputs", False)) or "visual lifecycle" in str(
@@ -1730,17 +1806,17 @@ class GGAAgentAdapter:
             previous_execution = {}
         previous_owner = str(previous_execution.get("controller_id") or "")
         next_owner = str(getattr(proposal, "controller_id", None) or mode)
-        previous_family = "lumine2" if previous_owner == "lumine2" else (
-            "cpu" if previous_owner.startswith("lumine2-cpu") or previous_owner.startswith("cpu") else "")
-        next_family = "lumine2" if next_owner == "lumine2" else (
-            "cpu" if next_owner.startswith("lumine2-cpu") or next_owner.startswith("cpu") else "")
+        previous_family = "model" if previous_owner in {"lumine2", "gamescaling"} else (
+            "cpu" if previous_owner.startswith(("lumine2-cpu", "cpu")) else "")
+        next_family = "model" if next_owner in {"lumine2", "gamescaling"} else (
+            "cpu" if next_owner.startswith(("lumine2-cpu", "cpu")) else "")
         owner_transfer = bool(previous_family and next_family and previous_family != next_family)
         deferred_wheel_action = False
         dispatched_actions = list(actions)
         if owner_transfer and actions:
             deferred_wheel_action = any(
                 item.get("action") == "scroll" or
-                item.get("action") == "lumine_chunk" and any(
+                item.get("action") in {"lumine_chunk", "gamescaling_chunk"} and any(
                     int(step.get("wheel", 0)) for step in item.get("steps", ()))
                 for item in actions)
             if deferred_wheel_action:
@@ -1839,14 +1915,14 @@ class GGAAgentAdapter:
                             "action_selection_changed", False)),
                 }
             record["component_influence"] = influence
-        lumine_action = next((item for item in actions
-                              if item.get("action") == "lumine_chunk"), None)
-        if mode == "lumine2" and lumine_action is not None and not deferred_wheel_action:
+        model_chunk = next((item for item in actions
+            if item.get("action") in {"lumine_chunk", "gamescaling_chunk"}), None)
+        if mode == "lumine2" and model_chunk is not None and not deferred_wheel_action:
             # The canonical action has passed protocol validation; retain its
             # final absolute key/button state for a bounded late-decision gap.
             self._last_lumine_action = {
                 "action": "lumine_chunk",
-                "steps": [dict(step) for step in lumine_action.get("steps", ())],
+                "steps": [dict(step) for step in model_chunk.get("steps", ())],
                 "release_at_end": False,
             }
         return tool_action, record
@@ -1861,26 +1937,37 @@ class GGAAgentAdapter:
             self._new_episode(obs, game_id)
         last_execution = self._previous_execution
         lumine_mode = self._is_lumine2_controller()
+        gamescaling_mode = self._is_gamescaling_controller()
         if lumine_mode:
             self._prune_lumine_execution_history()
             self._finalize_lumine_history(obs, last_execution)
+        if gamescaling_mode:
+            self._finalize_gamescaling_history(obs, last_execution)
         self._confirm_previous(obs)
         self._previous_observation, self._previous_game_id = obs, game_id
-        observation_index = self._lumine_observation_index if lumine_mode else None
+        observation_index = (self._lumine_observation_index if lumine_mode else
+            self._gamescaling_observation_index if gamescaling_mode else None)
         if lumine_mode:
             self._lumine_observation_index += 1
-        execution_history = tuple(dict(item) for item in self._lumine_execution_history)
+        if gamescaling_mode:
+            self._gamescaling_observation_index += 1
+        execution_history = tuple(dict(item) for item in (
+            self._lumine_execution_history if lumine_mode else
+            self._gamescaling_execution_history if gamescaling_mode else ()))
         screenshot_root = self.screenshot_root / "observations"
         observation = observation_to_harness(obs, runtime=self.runtime,
             episode_id=str(self.episode_id), screenshot_root=screenshot_root,
             scene_id=f"{self.episode_id}:{self._scene_generation}",
             last_execution=last_execution,
             standalone_lumine=self._is_lumine2_controller(),
+            gamescaling_mode=gamescaling_mode,
             cpu_visual_monitoring=self._is_lumine2_cpu_controller(),
             observation_index=observation_index,
             execution_history=execution_history)
         if lumine_mode:
             self._retain_lumine_history_frame(obs, int(observation_index))
+        if gamescaling_mode:
+            self._retain_gamescaling_history_frame(obs, int(observation_index))
         self._scene_generation += bool((dict(getattr(obs, "last_action", {}) or {}).get("dropped") or ()))
         paired_post = bool(last_execution and last_execution.get("pre_action_screenshot_ref") and
             observation.action_outcome and observation.action_outcome.input_events)
@@ -1896,8 +1983,11 @@ class GGAAgentAdapter:
             if not self._pending_future.done():
                 if (self._pending_kind == "decision" and
                         self._is_lumine2_cpu_controller()):
-                    monitor_future = self.loop.submit(
-                        self.harness.decide_cpu_while_lumine_pending(observation))
+                    pending_cpu_decision = (getattr(self.harness, "decide_cpu_while_model_pending", None)
+                        or getattr(self.harness, "decide_cpu_while_lumine_pending", None))
+                    if pending_cpu_decision is None:
+                        raise RuntimeError("CPU lifecycle policy lacks pending-inference execution")
+                    monitor_future = self.loop.submit(pending_cpu_decision(observation))
                     try:
                         cpu_proposal = monitor_future.result(timeout=self.decision_timeout_s)
                     except FutureTimeout:

@@ -1,0 +1,87 @@
+{
+  "benchmark": "v10-2-101-persistent-frontier-blarglike-60-seed67",
+  "issues": [
+    {
+      "issue_id": "BLARGLIKE-IDENTITY-UNRESOLVED",
+      "title": "Player identity remains unresolved in spatial diagnostics",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The run finding reports 203 spatial updates with unresolved player identity and cites events b270964cfb3446949409e89efc98eb90, bbd2ac65aa9440e0a55949a8c2a9d7d7, ae457a6b40564da4931574bbdd23bb16, and f30d4f0f966144248bfe433c3707def3. However, S-02 separately reports 58 confirmed motion-identity observations from 58 observations. The supplied evidence does not reconcile these counts or establish a cause. Score was 0.0, but this run does not show identity failure caused that score.",
+      "source": "Trace references above; source function/line references were not included in the supplied evidence.",
+      "root_cause": "Unresolved; conflicting identity summaries prevent determining whether this is a capability defect, a diagnostic mismatch, or insufficient identity evidence.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Why does the functional diagnostic report unresolved identity across 203 spatial updates while S-02 reports 58 confirmed identity observations, and do unresolved snapshots prevent useful navigation?",
+      "functions": [
+        "F2",
+        "F3"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The run finding reports 203 spatial updates with unresolved player identity and cites events b270964cfb3446949409e89efc98eb90, bbd2ac65aa9440e0a55949a8c2a9d7d7, ae457a6b40564da4931574bbdd23bb16, and f30d4f0f966144248bfe433c3707def3. However, S-02 separately reports 58 confirmed motion-identity observations from 58 observations. The supplied evidence does not reconcile these counts or establish a cause. Score was 0.0, but this run does not show identity failure caused that score.",
+      "classification_source": "Trace references above; source function/line references were not included in the supplied evidence.",
+      "classification_root_cause": "Unresolved; conflicting identity summaries prevent determining whether this is a capability defect, a diagnostic mismatch, or insufficient identity evidence.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "BLARGLIKE-LONG-DISPATCH-GAPS",
+      "title": "Four long inter-dispatch gaps have unestablished action state",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The functional diagnostic reports four inter-dispatch gaps over one second and cites events 4c839f012159492c9e9f4b8a612713bd, 144ea9bc0d4941448af530f8c33c9005, 28052045436745abaf0427776a6a0fc2, 6b24e28c56d24d67b4e663513bfd32eb, e17991fd119245078b6cc7de990e8d85, b211295010bd4055b5e8767fa9f6b666, 4ec8256a1b9d4fbb9b94ddd7a5922f2a, and 1461bdb638904dd3b72b634db76bfbef. Supplied evidence does not establish whether a held action spanned the gaps or whether an executable action was suppressed. Four decision timeouts are separately recorded at b5f8bbe979e049a58e06c6772df375bd, 752f410d7fdc4fddad55564c801a3659, 2e0551fd2938448a9306db1b617231c6, and b75d31a0389e4ae0af483ce72b5fc9dd.",
+      "source": "Trace references above; source function/line references were not included in the supplied evidence.",
+      "root_cause": "Unresolved; physical input continuity and the decision path at each gap are not provided.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "For each cited gap, was a confirmed held input active, and if not, which decision or dispatch stage left the game without input?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The functional diagnostic reports four inter-dispatch gaps over one second and cites events 4c839f012159492c9e9f4b8a612713bd, 144ea9bc0d4941448af530f8c33c9005, 28052045436745abaf0427776a6a0fc2, 6b24e28c56d24d67b4e663513bfd32eb, e17991fd119245078b6cc7de990e8d85, b211295010bd4055b5e8767fa9f6b666, 4ec8256a1b9d4fbb9b94ddd7a5922f2a, and 1461bdb638904dd3b72b634db76bfbef. Supplied evidence does not establish whether a held action spanned the gaps or whether an executable action was suppressed. Four decision timeouts are separately recorded at b5f8bbe979e049a58e06c6772df375bd, 752f410d7fdc4fddad55564c801a3659, 2e0551fd2938448a9306db1b617231c6, and b75d31a0389e4ae0af483ce72b5fc9dd.",
+      "classification_source": "Trace references above; source function/line references were not included in the supplied evidence.",
+      "classification_root_cause": "Unresolved; physical input continuity and the decision path at each gap are not provided.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "BLARGLIKE-BEHAVIOR-VISUAL-EVIDENCE",
+      "title": "Selected behavior outcomes lack retained visual assessments",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The diagnostic records 34 behavior transitions but zero reusable-behavior candidate observations and zero sampled behavior windows with pre/post screenshots. The finding cites events 837eb1725a454b1f94caca9638c64d0a, 53372e0df85d459c83b24670c1399220, 7e69090afc4f4c2eb2654fd8e6b24157, and 7c9527fe09e5459cbb8022f2dffc79ab. The supplied component_decision_windows and attached_visual_evidence are empty, so candidate availability, CPU selection, arbitration, dispatch, and visual progress cannot be judged for representative behavior windows.",
+      "source": "Trace references above; source function/line references were not included in the supplied evidence.",
+      "root_cause": "Behavior effectiveness is not established because the relevant decisions were not sampled with retained action-linked screenshots and execution details.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which behavior decisions had a candidate, were selected by CPU, survived final arbitration, were physically dispatched, and showed progress in exact pre/post frames?",
+      "functions": [
+        "F3",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The diagnostic records 34 behavior transitions but zero reusable-behavior candidate observations and zero sampled behavior windows with pre/post screenshots. The finding cites events 837eb1725a454b1f94caca9638c64d0a, 53372e0df85d459c83b24670c1399220, 7e69090afc4f4c2eb2654fd8e6b24157, and 7c9527fe09e5459cbb8022f2dffc79ab. The supplied component_decision_windows and attached_visual_evidence are empty, so candidate availability, CPU selection, arbitration, dispatch, and visual progress cannot be judged for representative behavior windows.",
+      "classification_source": "Trace references above; source function/line references were not included in the supplied evidence.",
+      "classification_root_cause": "Behavior effectiveness is not established because the relevant decisions were not sampled with retained action-linked screenshots and execution details.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

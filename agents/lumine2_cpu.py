@@ -485,6 +485,14 @@ class Lumine2CPUPolicy:
             if has_key and any(re.search(rf"\b{verb}\w*\b", clause)
                                for verb in _GAMEPLAY_CONTROL_VERBS):
                 return True
+            # Many public instructions specify a control family ("use the
+            # arrow keys to move") instead of enumerating each direction.
+            # Each allowed arrow remains grounded by that family-level clause.
+            if (canonical in {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"} and
+                    re.search(r"\barrow\s+keys?\b", clause) and
+                    any(re.search(rf"\b{verb}\w*\b", clause)
+                        for verb in _GAMEPLAY_CONTROL_VERBS)):
+                return True
         return False
 
     def _has_current_visual_target(self, action: dict[str, Any], observation) -> bool:
@@ -591,6 +599,23 @@ class Lumine2CPUPolicy:
                 "plan", None), "actions", ()) or ())
             return selected if actions and all(self._candidate_grounded(a, observation)
                                                for a in actions) else None
+        # `select_from_assessment` applies primitive physical-coverage rotation
+        # and trial bookkeeping. Preserve its chosen candidate and metadata
+        # whenever that choice is eligible and grounded; re-sorting by score
+        # here would repeatedly choose the same lexical tie and erase the trial
+        # ID needed to confirm dispatch and learn its effect.
+        selected_id = str(getattr(selected, "candidate_id", "") or "")
+        selected_row = next((row for row in ranked if isinstance(row, dict) and
+                             str(row.get("candidate_id", "")) == selected_id), None)
+        selected_actions = list(getattr(getattr(getattr(selected, "decision", None),
+            "plan", None), "actions", ()) or ())
+        selected_action = next((item for index, item in enumerate(candidates)
+            if callable(getattr(self.explorer, "_action_id", None)) and
+            str(self.explorer._action_id(index, item)) == selected_id), None)
+        if (selected_row is not None and selected_row.get("eligible", True) and
+                isinstance(selected_action, dict) and selected_actions and
+                all(self._candidate_grounded(action, observation) for action in selected_actions)):
+            return selected
         grounded_rows = []
         for row in ranked:
             if not isinstance(row, dict):
@@ -643,11 +668,14 @@ class Lumine2CPUPolicy:
             )
         return None
 
-    def _refresh_exploration_candidates(self, observation):
+    def _refresh_exploration_candidates(self, observation, *,
+                                        select_after_refresh: bool = True,
+                                        refresh_pool: bool = True):
         """Rebuild and reassess candidates from the current spatial snapshot."""
         update = getattr(self.explorer, "update_visual_candidates", None)
         select = getattr(self.explorer, "select_from_assessment", None)
-        if not callable(update) or not callable(select):
+        if (refresh_pool and not callable(update)) or (
+                select_after_refresh and not callable(select)):
             return None
         result = self._spatial_result
         snapshot = getattr(result, "snapshot", None)
@@ -690,17 +718,28 @@ class Lumine2CPUPolicy:
                     spatial_control = True
         public = getattr(observation, "public_info", {}) or {}
         controls = self._control_clauses(public)
-        update(entities, player_position=player_position, player_velocity=player_velocity,
-            lifecycle_state="active", timestamp_s=captured, generate_candidates=True,
-            semantic_learning=True, gameplay_context={"controls": controls,
-                "scene_id": getattr(observation, "scene_id", None)},
-            scene_id=getattr(observation, "scene_id", None),
-            episode_id=getattr(observation, "episode_id", None),
-            screenshot_path=getattr(observation, "screenshot_path", None),
-            visual_frame=getattr(observation, "visual_frame", None),
-            navigation_direction=getattr(result, "navigation", {}).get("direction")
-                if isinstance(getattr(result, "navigation", None), dict) else None,
-            spatial_control=spatial_control)
+        if refresh_pool:
+            update(entities, player_position=player_position, player_velocity=player_velocity,
+                lifecycle_state="active", timestamp_s=captured, generate_candidates=True,
+                semantic_learning=True, gameplay_context={"controls": controls,
+                    "scene_id": getattr(observation, "scene_id", None)},
+                scene_id=getattr(observation, "scene_id", None),
+                episode_id=getattr(observation, "episode_id", None),
+                screenshot_path=getattr(observation, "screenshot_path", None),
+                visual_frame=getattr(observation, "visual_frame", None),
+                navigation_direction=getattr(result, "navigation", {}).get("direction")
+                    if isinstance(getattr(result, "navigation", None), dict) else None,
+                spatial_control=spatial_control)
+        if not select_after_refresh:
+            self._emit("lumine_cpu.exploration_pool_refresh", {
+                "observation_id": getattr(observation, "observation_id", None),
+                "entity_count": len(entities),
+                "candidate_count": len(getattr(self.explorer, "candidates", ()) or ()),
+                "selected_candidate_id": None,
+                "grounded": False,
+                "selection_deferred": True,
+            }, observation)
+            return None
         selected = select(observation)
         grounded = self._highest_ranked_grounded_candidate(observation, selected)
         self._emit("lumine_cpu.exploration_pool_refresh", {
@@ -1002,12 +1041,18 @@ class Lumine2CPUPolicy:
         direction = self._spatial_direction(action)
         if direction is None:
             return None
-        if distance >= 2.0:
+        game = getattr(self, "_active_game", None)
+        width = int(getattr(game, "width", 1280) or 1280)
+        height = int(getattr(game, "height", 720) or 720)
+        # Motion below one percent of the shorter viewport dimension is within
+        # sprite/track jitter for many games. Do not reward it as displacement.
+        minimum_displacement = max(3.0, min(width, height) * .01)
+        if distance >= minimum_displacement:
             alignment = (delta[0] * direction[0] + delta[1] * direction[1]) / distance
             if alignment < .5:
                 return None
             outcome, preference = "displacement_confirmed", .12
-        elif distance < 1.0:
+        elif distance < minimum_displacement:
             outcome, preference = "movement_blocked_or_unresponsive", -.12
         else:
             return None
@@ -1301,6 +1346,10 @@ class Lumine2CPUPolicy:
                 "; ".join(lifecycle.evidence) or f"lifecycle state: {lifecycle.state}",
                 release_inputs=changed or lifecycle.action is not None)
         elif lifecycle.state == "active":
+            # Refresh screenshot-grounded spatial candidates before selecting
+            # this observation's CPU action, so navigation affects the policy.
+            self._refresh_exploration_candidates(observation,
+                select_after_refresh=False)
             self._rank_visual_mouse_candidate(observation)
             visual_candidates = [candidate for candidate in getattr(self.explorer,
                 "candidates", ()) or () if str(candidate.get("_candidate_key", "")).startswith(
@@ -1355,7 +1404,8 @@ class Lumine2CPUPolicy:
             grounded_candidate = self._highest_ranked_grounded_candidate(
                 observation, cpu_candidate)
             if grounded_candidate is None:
-                grounded_candidate = self._refresh_exploration_candidates(observation)
+                grounded_candidate = self._refresh_exploration_candidates(observation,
+                    refresh_pool=False)
             cpu_candidate = grounded_candidate
             cpu_candidate = self._highest_ranked_grounded_candidate(observation, cpu_candidate)
             self._cached_candidate = cpu_candidate
@@ -1375,6 +1425,30 @@ class Lumine2CPUPolicy:
             candidate_actions = [dict(action) for action in getattr(getattr(
                 getattr(cpu_candidate, "decision", None), "plan", None), "actions", ())]
             candidate_grounded = bool(candidate_actions)
+            navigation = getattr(self._spatial_result, "navigation", None)
+            if (isinstance(navigation, dict) and
+                    navigation.get("target_role") == "frontier"):
+                selected_action = candidate_actions[0] if candidate_actions else {}
+                selected_keys = selected_action.get("keys", ())
+                if selected_action.get("key"):
+                    selected_keys = (*selected_keys, selected_action["key"])
+                aliases = {"arrowleft": "left", "a": "left",
+                    "arrowright": "right", "d": "right",
+                    "arrowup": "up", "w": "up",
+                    "arrowdown": "down", "s": "down"}
+                selected_directions = {aliases[str(key).casefold().rsplit(".", 1)[-1]]
+                    for key in selected_keys if str(key).casefold().rsplit(".", 1)[-1] in aliases}
+                route_direction = navigation.get("direction")
+                self._emit("lumine_cpu.navigation_arbitration", {
+                    "state": "selected" if route_direction in selected_directions else "unmatched",
+                    "source_observation_id": observation_id,
+                    "navigation_target_role": "frontier",
+                    "navigation_direction": route_direction,
+                    "navigation_path_cells": len(navigation.get("path", ())),
+                    "selected_candidate_id": getattr(cpu_candidate, "candidate_id", None),
+                    "selected_directions": sorted(selected_directions),
+                    "route_action_selected": route_direction in selected_directions,
+                }, observation)
             self._last_selected_source = "cpu"
             self._last_selected_action = candidate_actions[0] if candidate_actions else None
             self._last_selected_candidate_id = getattr(cpu_candidate, "candidate_id", None)

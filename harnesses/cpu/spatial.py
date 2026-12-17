@@ -304,6 +304,13 @@ def capability_evidence(snapshot: SpatialSnapshot, *,
             entity.estimated_inertia_s is not None for entity in entities),
         "navigation_suggestion_available": bool(navigation_suggestion),
         "navigation_target_track_id": (navigation_suggestion or {}).get("target_track_id"),
+        "navigation_target_role": (navigation_suggestion or {}).get("target_role"),
+        "navigation_exploration_step": bool((navigation_suggestion or {}).get("exploration_step")),
+        "navigation_direction": (navigation_suggestion or {}).get("direction"),
+        "navigation_path": [list(cell) for cell in
+            (navigation_suggestion or {}).get("path", ())[:32]],
+        "navigation_semantic_target_count": sum(entity.semantic_role in
+            {"objective", "resource", "target"} for entity in entities),
         "navigation_path_cells": len((navigation_suggestion or {}).get("path", ())),
         "movement_cost_sample_count": sum(max(0, int(count))
                                            for count in (movement_cost_samples or {}).values()),
@@ -1373,7 +1380,7 @@ class SpatialWorldModel:
         targets = [row for row in snapshot.entities.values()
                    if row.semantic_role in target_roles and row.track_id != player.track_id]
         if not targets:
-            return None
+            return self._frontier_navigation_suggestion(snapshot, player, grid)
         role_priority = {role: index for index, role in enumerate(target_roles)}
         target = min(targets, key=lambda row: (role_priority.get(row.semantic_role, len(role_priority)),
             math.dist(player.viewport_position, row.viewport_position)))
@@ -1392,6 +1399,62 @@ class SpatialWorldModel:
                 "target_role": target.semantic_role, "source_observation_id": snapshot.observation_id,
                 "confidence": min(player.confidence, target.confidence,
                     snapshot.camera_confidence or 1.0)}
+
+    def _frontier_navigation_suggestion(self, snapshot: SpatialSnapshot,
+                                        player: SpatialEntity,
+                                        grid: Mapping[str, Any]) -> dict[str, Any] | None:
+        """Suggest one unknown step after a route through confirmed traversable cells."""
+        try:
+            width, height = int(grid.get("width", 0)), int(grid.get("height", 0))
+            cell_size = int(grid.get("cell_size_px", 0))
+            geometry_confidence = float(grid.get("geometry_confidence", 0.0))
+            traversable = {tuple(map(int, cell)) for cell in grid.get("traversable_cells", ())}
+            blocked = {tuple(map(int, cell)) for cell, role in
+                       (grid.get("occupancy", {}) or {}).items() if role == "obstacle"}
+        except (TypeError, ValueError):
+            return None
+        if (width <= 0 or height <= 0 or cell_size <= 0 or
+                geometry_confidence < .35 or not traversable):
+            return None
+        start = (int(player.viewport_position[0] // cell_size),
+                 int(player.viewport_position[1] // cell_size))
+        if start not in traversable:
+            return None
+        start_path = {start: [start]}
+        queue = deque([start])
+        frontiers: list[tuple[int, tuple[int, int], list[tuple[int, int]]]] = []
+        directions = ((1, 0), (-1, 0), (0, 1), (0, -1))
+        while queue:
+            current = queue.popleft()
+            path = start_path[current]
+            x, y = current
+            for dx, dy in directions:
+                neighbor = (x + dx, y + dy)
+                if not (0 <= neighbor[0] < width and 0 <= neighbor[1] < height):
+                    continue
+                if neighbor in blocked:
+                    continue
+                if neighbor in traversable:
+                    if neighbor not in start_path:
+                        start_path[neighbor] = [*path, neighbor]
+                        queue.append(neighbor)
+                    continue
+                frontiers.append((len(path), neighbor, [*path, neighbor]))
+        if not frontiers:
+            return None
+        _, _, path = min(frontiers, key=lambda item: (item[0], item[1][1], item[1][0]))
+        if len(path) < 2:
+            return None
+        dx, dy = path[1][0] - path[0][0], path[1][1] - path[0][1]
+        direction = {(1, 0): "right", (-1, 0): "left",
+                     (0, 1): "down", (0, -1): "up"}.get((dx, dy))
+        if direction is None:
+            return None
+        return {"direction": direction, "path": path, "target_track_id": None,
+                "target_role": "frontier", "exploration_step": True,
+                "source_observation_id": snapshot.observation_id,
+                "confidence": min(player.confidence, snapshot.player_identity_confidence,
+                    geometry_confidence)}
 
     @staticmethod
     def select_temporal_context(frames: Iterable[Any], *, current_observation_id: str,

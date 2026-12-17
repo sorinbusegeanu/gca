@@ -1,0 +1,89 @@
+{
+  "benchmark": "v10-2-100-standard-4game-seed67",
+  "issues": [
+    {
+      "issue_id": "V10.2-BLARGLIKE-FRONTIER-UTILITY",
+      "title": "Frontier routes do not yet produce Blarglike score progress",
+      "category": "OPTIMIZATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "V10.2.100 diagnostic recorded six frontier routes, two selected actions matching route direction, and four selecting alternate directions; each route observation had same-observation physical input. The diagnostic scored raw 1 / normalized 0.0. The supplied standard run also scored normalized 0.0, but contains no per-route decision windows to establish route-level behavior in that run. Source: docs/experiments/V10.2.100-lumine2-cpu-frontier-arbitration.md, “Validation”; docs/roadmap.md, revision 2.95.",
+      "source": "docs/experiments/V10.2.100-lumine2-cpu-frontier-arbitration.md; docs/roadmap.md",
+      "root_cause": "The frontier capability is implemented and route candidates reach selection, but the diagnostic shows the selector frequently choosing a different direction. This supports an optimization opportunity; it does not establish that direction mismatch caused the zero score.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Across retained Blarglike windows, do route-matching actions reach physical dispatch and produce visible progress more often than alternate directions?",
+      "functions": [
+        "F2",
+        "F3",
+        "F4",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "V10.2.100 diagnostic recorded six frontier routes, two selected actions matching route direction, and four selecting alternate directions; each route observation had same-observation physical input. The diagnostic scored raw 1 / normalized 0.0. The supplied standard run also scored normalized 0.0, but contains no per-route decision windows to establish route-level behavior in that run. Source: docs/experiments/V10.2.100-lumine2-cpu-frontier-arbitration.md, “Validation”; docs/roadmap.md, revision 2.95.",
+      "classification_source": "docs/experiments/V10.2.100-lumine2-cpu-frontier-arbitration.md; docs/roadmap.md",
+      "classification_root_cause": "The frontier capability is implemented and route candidates reach selection, but the diagnostic shows the selector frequently choosing a different direction. This supports an optimization opportunity; it does not establish that direction mismatch caused the zero score.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "V10.2-100-LUMINE-DECISION-TIMEOUTS",
+      "title": "Asteroid Capitalist has repeated decision timeouts and failed requests",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "asteroid_capitalist",
+      "evidence": "The run reports 58 decision timeouts for Asteroid Capitalist; R-05 cites timeout events including 82ad43c0aa2f40e297c0df019a5a3687 at 81.6 s and 3607e9863a574446bf7630b3d766408f at 93.6 s. R-06 reports 49 failed requests among 873 submissions, 555 valid empty actions, and zero parse failures. The evidence does not establish whether timeouts and failed requests share a cause or whether they reduced score. Source: agents/lumine2.py, Lumine inference attempt/response accounting; agents/lumine2_cpu.py, `decide` empty-proposal arbitration (around line 1607); gca/gga_official_benchmark.py, decision-timeout aggregation (around line 799).",
+      "source": "R-05 event 82ad43c0aa2f40e297c0df019a5a3687; R-05 event 3607e9863a574446bf7630b3d766408f; R-06 event fa2fd4ec5e3f4f9aa0bdd0cafd6cc921; agents/lumine2.py: inference attempt recording; agents/lumine2_cpu.py: decide; gca/gga_official_benchmark.py:799-800",
+      "root_cause": "Unresolved from supplied evidence. Timeout totals, request failures and valid empty responses are reported separately, without an event-level causal reconciliation.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "For the cited timeout events, what request state and CPU/Lumine arbitration outcome followed, and did any timeout suppress a viable action?",
+      "functions": [
+        "F5",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The run reports 58 decision timeouts for Asteroid Capitalist; R-05 cites timeout events including 82ad43c0aa2f40e297c0df019a5a3687 at 81.6 s and 3607e9863a574446bf7630b3d766408f at 93.6 s. R-06 reports 49 failed requests among 873 submissions, 555 valid empty actions, and zero parse failures. The evidence does not establish whether timeouts and failed requests share a cause or whether they reduced score. Source: agents/lumine2.py, Lumine inference attempt/response accounting; agents/lumine2_cpu.py, `decide` empty-proposal arbitration (around line 1607); gca/gga_official_benchmark.py, decision-timeout aggregation (around line 799).",
+      "classification_source": "R-05 event 82ad43c0aa2f40e297c0df019a5a3687; R-05 event 3607e9863a574446bf7630b3d766408f; R-06 event fa2fd4ec5e3f4f9aa0bdd0cafd6cc921; agents/lumine2.py: inference attempt recording; agents/lumine2_cpu.py: decide; gca/gga_official_benchmark.py:799-800",
+      "classification_root_cause": "Unresolved from supplied evidence. Timeout totals, request failures and valid empty responses are reported separately, without an event-level causal reconciliation.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "V10.2-100-ACTION-ACCOUNTING",
+      "title": "ABTI action accounting reports inconsistent selection and completion counts",
+      "category": "INVESTIGATION",
+      "severity": "low",
+      "affected_games": "asteroid_capitalist; off_line",
+      "evidence": "R-12 reports Asteroid Capitalist with 1,293 completed actions versus 1,161 selected action decisions, including 132 completed execution IDs unmatched to selected decisions; Off Line has one unmatched completed ID. The supplied evidence does not establish whether this is an ABTI reconciliation defect, missing selection events, or an execution lifecycle mismatch. Source: gca/gga_official_benchmark.py, metric aggregation around lines 744-800; tools/abti/checks.py, R-12 accounting check.",
+      "source": "R-12 observed.accounting_faults; gca/gga_official_benchmark.py:744-800; tools/abti/checks.py: R-12 action accounting",
+      "root_cause": "Unresolved accounting reconciliation between selected-decision and completed-execution records; no corresponding event IDs for all mismatches are supplied.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Do the unmatched completion IDs have selected-decision events outside the sampled evidence, or does the accounting join omit a valid execution path?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "R-12 reports Asteroid Capitalist with 1,293 completed actions versus 1,161 selected action decisions, including 132 completed execution IDs unmatched to selected decisions; Off Line has one unmatched completed ID. The supplied evidence does not establish whether this is an ABTI reconciliation defect, missing selection events, or an execution lifecycle mismatch. Source: gca/gga_official_benchmark.py, metric aggregation around lines 744-800; tools/abti/checks.py, R-12 accounting check.",
+      "classification_source": "R-12 observed.accounting_faults; gca/gga_official_benchmark.py:744-800; tools/abti/checks.py: R-12 action accounting",
+      "classification_root_cause": "Unresolved accounting reconciliation between selected-decision and completed-execution records; no corresponding event IDs for all mismatches are supplied.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    }
+  ]
+}

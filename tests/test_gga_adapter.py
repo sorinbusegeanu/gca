@@ -822,6 +822,17 @@ def test_canonical_action_sequences_are_validated_by_official_runtime():
     protocol.validate(held.tool, held.params, 320, 200)
 
 
+def test_gamescaling_native_six_slice_action_dispatches_without_lumine_action_type():
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    action = canonical_actions_to_gga([{"action": "gamescaling_chunk", "steps": [
+        {"keys": ["ArrowRight"], "buttons": [], "wheel": 0,
+         "x": 160, "y": 100, "duration_ms": 200}
+        for _ in range(6)]}], runtime=runtime, width=320, height=200)
+    assert action.tool == "sequence"
+    assert action.params["steps"][0]["keys"] == ["ArrowRight"]
+    runtime.protocol.validate(action.tool, action.params, 320, 200)
+
+
 def test_simultaneous_behavior_keys_use_official_sequence_tool():
     runtime = discover_official_gga_runtime(project_root=ROOT).activate()
 

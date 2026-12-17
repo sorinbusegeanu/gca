@@ -775,7 +775,12 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
         completed_programs = len(completed_execution_ids)
         accepted_atomic_actions = sum(bool(step.get("ok")) and step.get("tool") not in
                                       {"skip", "sequence"} for step in steps)
-        effective_actions = completed_programs + accepted_atomic_actions
+        # The official runner's successful atomic steps realize a high-level
+        # execution; adding both populations double-counts the same command.
+        # Prefer authoritative GGA execution completions and retain the runner
+        # step count only for older episodes without execution trace records.
+        effective_actions = (completed_programs if completed_execution_ids
+                             else accepted_atomic_actions)
         raw_score = meta.get("raw_best")
         status = "complete" if meta.get("status") == "ok" else str(meta.get("status") or "missing")
         game_rows.append({

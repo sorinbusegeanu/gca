@@ -281,12 +281,14 @@ class Lumine2Client:
     """Small GCA-owned client implementing Lumine 2's official API contract."""
 
     def __init__(self, api_url: str, model: str = "Lumine2", *, api_key: str | None = None,
-                 max_tokens: int = 512, timeout: float = 60.0):
+                 max_tokens: int = 512, timeout: float = 60.0,
+                 reset_wait_timeout: float = 60.0):
         self.api_url = self._normalize(api_url)
         self.model = model
         self.api_key = api_key
         self.max_tokens = max_tokens
         self.timeout = timeout
+        self.reset_wait_timeout = max(0.0, float(reset_wait_timeout))
         self.session = requests.Session()
         self.server_reasoning: bool | None = None
         self.reasoning_history_rounds: int | None = None
@@ -335,8 +337,23 @@ class Lumine2Client:
 
     def reset(self) -> None:
         self.last_request_metrics = {}
-        response = self.session.post(self._route("/reset"), headers=self._headers(), timeout=10)
-        response.raise_for_status()
+        deadline = time.monotonic() + self.reset_wait_timeout
+        while True:
+            response = self.session.post(self._route("/reset"), headers=self._headers(), timeout=10)
+            if int(getattr(response, "status_code", 0) or 0) != 409:
+                response.raise_for_status()
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                detail = ""
+                try:
+                    detail = str(response.json().get("detail") or "")
+                except (AttributeError, ValueError, TypeError):
+                    pass
+                raise RuntimeError(
+                    "Lumine /reset remained busy for "
+                    f"{self.reset_wait_timeout:.1f}s" + (f": {detail}" if detail else ""))
+            time.sleep(min(0.1, remaining))
         self.last_request_metrics = {}
 
     def complete(self, messages: list[dict], *, observation_index: int | None = None,

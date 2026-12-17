@@ -1,0 +1,62 @@
+{
+  "benchmark": "v10-2-100-frontier-blarglike-60-seed67",
+  "issues": [
+    {
+      "issue_id": "blarglike:player_identity_unresolved",
+      "title": "Spatial model does not establish player identity",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The spatial model updated 257 times, but the diagnostic reports no player track, zero identity confidence, and insufficient input-motion evidence. The finding cites events d3ca000a362b4c3b96d63711acef3a91, b17a6a0620274181abe7a34c845d5203, aeb2fc7f2eb2449bafa56f05e2a85e98, and 4af04b9c7f8c498f9e53eb9cc2f4740b. The supplied evidence does not establish why identity remained unresolved or show whether it affected a selected action.",
+      "source": "data/experiments/V10.2.100-lumine2-cpu-frontier-arbitration/v10-2-100-frontier-blarglike-60-seed67/abti/staged-investigation/evidence-package.json (G2 finding and functional diagnostics); exact implementation function or line is not established by supplied evidence.",
+      "root_cause": "Unresolved: the evidence identifies missing player identity but does not distinguish visual detection, motion correlation, or downstream consumption as the cause.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Which stage prevents fresh player identity from being established, and do spatial candidates or selected actions depend on that identity in this run?",
+      "functions": [
+        "F2",
+        "F3"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The spatial model updated 257 times, but the diagnostic reports no player track, zero identity confidence, and insufficient input-motion evidence. The finding cites events d3ca000a362b4c3b96d63711acef3a91, b17a6a0620274181abe7a34c845d5203, aeb2fc7f2eb2449bafa56f05e2a85e98, and 4af04b9c7f8c498f9e53eb9cc2f4740b. The supplied evidence does not establish why identity remained unresolved or show whether it affected a selected action.",
+      "classification_source": "data/experiments/V10.2.100-lumine2-cpu-frontier-arbitration/v10-2-100-frontier-blarglike-60-seed67/abti/staged-investigation/evidence-package.json (G2 finding and functional diagnostics); exact implementation function or line is not established by supplied evidence.",
+      "classification_root_cause": "Unresolved: the evidence identifies missing player identity but does not distinguish visual detection, motion correlation, or downstream consumption as the cause.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "blarglike:visual_quality_not_assessed",
+      "title": "Behavior outcome evidence was not visually assessed",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The diagnostic reports 21 behavior transitions but zero reusable-behavior candidate observations, zero CPU-selected behavior observations, and zero sampled visual assessments. It cites transition events b2023e78249f4f5b9d356cd4c143d70b, b839e6f1d00c45369d3cc3f558f736d5, 4a93a837b62443e39cd1844975e0805b, and 4f7a6df8f7d841ffa1e7bdf3f6971946. No supplied decision windows or linked pre/post screenshots establish candidate availability, arbitration, dispatch, or progress, so behavior effectiveness cannot be judged.",
+      "source": "data/experiments/V10.2.100-lumine2-cpu-frontier-arbitration/v10-2-100-frontier-blarglike-60-seed67/abti/staged-investigation/evidence-package.json (G3 behavior and visual-assessment diagnostics); exact implementation function or line is not established by supplied evidence.",
+      "root_cause": "Unresolved: visual assessment coverage is absent, and the supplied evidence does not establish why the transitions were not sampled.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "For representative behavior windows, were behaviors available, selected by CPU, retained through arbitration, physically dispatched, and followed by visible progress?",
+      "functions": [
+        "F3",
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The diagnostic reports 21 behavior transitions but zero reusable-behavior candidate observations, zero CPU-selected behavior observations, and zero sampled visual assessments. It cites transition events b2023e78249f4f5b9d356cd4c143d70b, b839e6f1d00c45369d3cc3f558f736d5, 4a93a837b62443e39cd1844975e0805b, and 4f7a6df8f7d841ffa1e7bdf3f6971946. No supplied decision windows or linked pre/post screenshots establish candidate availability, arbitration, dispatch, or progress, so behavior effectiveness cannot be judged.",
+      "classification_source": "data/experiments/V10.2.100-lumine2-cpu-frontier-arbitration/v10-2-100-frontier-blarglike-60-seed67/abti/staged-investigation/evidence-package.json (G3 behavior and visual-assessment diagnostics); exact implementation function or line is not established by supplied evidence.",
+      "classification_root_cause": "Unresolved: visual assessment coverage is absent, and the supplied evidence does not establish why the transitions were not sampled.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    }
+  ]
+}

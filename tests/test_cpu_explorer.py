@@ -127,6 +127,42 @@ def test_spatial_navigation_suggestion_enters_cpu_candidate_pool() -> None:
     asyncio.run(run())
 
 
+def test_current_spatial_route_remains_selected_after_physical_trial():
+    explorer = AdaptiveExplorer(ExplorerConfig(seed=3, max_actions=8))
+    explorer._base_candidates = [
+        {"_candidate_key": "primitive:left", "action": "press_key", "key": "ArrowLeft"},
+        {"_candidate_key": "primitive:right", "action": "press_key", "key": "ArrowRight"},
+    ]
+    route = {"_candidate_key": "navigate:up", "_navigation_route": True,
+        "action": "press_key", "key": "ArrowUp"}
+    explorer.candidates = [*explorer._base_candidates, route]
+    route_id = explorer._action_id(2, route)
+    explorer._physically_dispatched_candidate_ids.add(route_id)
+
+    selected, rationale = explorer._select("ctx|objective=unknown", force_explore=True)
+
+    assert selected == 2
+    assert "current spatial route" in rationale
+
+
+def test_spatial_route_feedback_can_reject_current_route(monkeypatch):
+    explorer = AdaptiveExplorer(ExplorerConfig(seed=3, max_actions=8))
+    explorer._base_candidates = [
+        {"_candidate_key": "primitive:left", "action": "press_key", "key": "ArrowLeft"},
+        {"_candidate_key": "primitive:right", "action": "press_key", "key": "ArrowRight"},
+    ]
+    route = {"_candidate_key": "navigate:up", "_navigation_route": True,
+        "action": "press_key", "key": "ArrowUp"}
+    explorer.candidates = [*explorer._base_candidates, route]
+    route_id = explorer._action_id(2, route)
+    monkeypatch.setattr(explorer, "_candidate_rejection_penalty",
+        lambda candidate_id, _context: .9 if candidate_id == route_id else 0.0)
+
+    selected, _ = explorer._select("ctx|objective=unknown", force_explore=True)
+
+    assert selected in {0, 1}
+
+
 def test_action_space_reserves_mouse_trials_when_keyboard_combinations_are_large() -> None:
     controls = RoleControls(allowed_keys={"a", "b", "c", "d", "e", "f", "g", "h"})
     actions = AdaptiveExplorer.build_action_space(

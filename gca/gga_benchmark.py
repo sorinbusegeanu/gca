@@ -1069,6 +1069,75 @@ _VERSION_EXECUTION_PROFILES["V10.2.89-lumine2-cpu-proposal-corrections"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.88-lumine2-cpu-spatial-feedback"],
     "profile_description": "Continuous CPU selection and asynchronous Lumine inference use fresh grounded proposals, shared eligibility fallback, semantic action evidence, and per-candidate arbitration traces",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.90-lumine2-cpu-rare-hue-proposals"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.89-lumine2-cpu-proposal-corrections"],
+    "profile_description": "CPU spatial tracking supplements palette components with bounded frame-relative HSV rarity proposals so compact, antialiased entities remain available to shared movement-effect correlation",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.91-lumine2-cpu-closed-loop-feedback"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.90-lumine2-cpu-rare-hue-proposals"],
+    "profile_description": "Spatial tracking retains compact hue-distinctive entities; family-level arrow instructions ground all allowed directions, and viewport-scaled displacement filtering prevents pixel jitter from rewarding blocked movement timing",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.92-lumine2-cpu-preserved-action-coverage"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.91-lumine2-cpu-closed-loop-feedback"],
+    "profile_description": "The CPU candidate selected by assessment is preserved through grounding and physical dispatch, retaining primitive coverage order and trial identity for shared effect learning",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.93-lumine2-cpu-restartable-attempt-lifecycle"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.92-lumine2-cpu-preserved-action-coverage"],
+    "profile_description": "The shared CPU/Lumine controller preserves selector coverage and classifies explicit restart prompts as recoverable failed attempts so lifecycle control can restart play",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.94-lumine2-cpu-restartable-attempt-lifecycle"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.93-lumine2-cpu-restartable-attempt-lifecycle"],
+    "profile_description": "Explicit keyboard restart prompts outrank generic success text and invoke the existing permitted-key recovery path; selector coverage, physical trial identity, spatial state and movement feedback remain enabled",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.95-lumine2-cpu-quoted-restart-prompts"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.94-lumine2-cpu-restartable-attempt-lifecycle"],
+    "profile_description": "Restart OCR accepts nested straight and typographic quotes around permitted keys, retaining the recoverable-attempt lifecycle path",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.96-lumine2-cpu-canonical-action-metrics"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.95-lumine2-cpu-quoted-restart-prompts"],
+    "profile_description": "Official benchmark actions count completed high-level executions once, using successful runner steps only when execution trace records are unavailable",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.97-lumine2-cpu-busy-reset-recovery"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.96-lumine2-cpu-canonical-action-metrics"],
+    "profile_description": "Lumine reset waits and retries on SASH HTTP 409 while inference is busy; benchmark action metrics count canonical high-level completions once",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.98-lumine2-cpu-kaggle-smoke-startup"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.97-lumine2-cpu-busy-reset-recovery"],
+    "profile_description": "The Kaggle CPU lifecycle smoke scene exposes an explicit public W-to-start cue so the lifecycle owner can physically begin before active-game Lumine inference is scheduled",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.99-lumine2-cpu-frontier-navigation"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.98-lumine2-cpu-kaggle-smoke-startup"],
+    "profile_description": "When no validated semantic target is visible, the shared spatial model routes only through confirmed traversable cells and proposes one adjacent unknown frontier step",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.100-lumine2-cpu-frontier-arbitration"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.99-lumine2-cpu-frontier-navigation"],
+    "profile_description": "Refresh current visual and spatial candidates before CPU selection, and trace whether frontier route direction matches the selected action",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.101-lumine2-cpu-persistent-frontier-routing"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.100-lumine2-cpu-frontier-arbitration"],
+    "profile_description": "Keep fresh eligible frontier route first steps in control across physical trials while shared action-effect rejection can still disqualify unproductive directions",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.102-lumine2-cpu-success-banner-precedence"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.101-lumine2-cpu-persistent-frontier-routing"],
+    "profile_description": "Classify explicit success banners before restart instructions so recoverable success screens retain their correct lifecycle state",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.103-lumine2-cpu-clear-visual-association"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.102-lumine2-cpu-success-banner-precedence"],
+    "profile_description": "Keep mutually clear nearest visual tracks associated through locally ambiguous match graphs while withholding identity when costs remain tied",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.104-lumine2-cpu-smart-quote-restart-dispatch"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.103-lumine2-cpu-clear-visual-association"],
+    "profile_description": "Extract explicitly instructed lifecycle keys when OCR nests straight and typographic quotes around the key",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.93-gamescaling-cpu-proposals"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.92-lumine2-cpu-preserved-action-coverage"],
+    "agent": "gamescaling", "duration_s_per_game": 60.0,
+    "profile_description": "V8.1b continuous CPU execution and shared effectiveness scoring with asynchronous, history-grounded GameScaling vLLM proposals",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.94-gamescaling-independent-cpu-adapter"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.93-gamescaling-cpu-proposals"],
+    "profile_description": "GameScaling owns an independent CPU lifecycle and continuous candidate-selection loop, with asynchronous six-slice proposals ranked by the shared explorer",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],
@@ -1211,7 +1280,7 @@ def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
         _capability_mapping(args)
         return getattr(args, "hybrid_config", None)
     actual_agent = getattr(args, "agent", None) or "hybrid"
-    if profile.get("agent") in {"lumine2", "lumine2-cpu"}:
+    if profile.get("agent") in {"lumine2", "lumine2-cpu", "gamescaling"}:
         if actual_agent != profile["agent"]:
             raise SystemExit(f"{version} requires agent={profile['agent']}; got {actual_agent!r}")
         args.agent = actual_agent
@@ -5032,9 +5101,14 @@ async def run_gga_benchmark(args) -> int:
             args.hybrid_response_mode = "v7.1-coaching"
         if hybrid_config == "V8.1" and getattr(args, "hybrid_response_mode", None) in {None, "strategic"}:
             args.hybrid_response_mode = "v8.1-coaching"
-    dry_endpoint = getattr(args, "model_endpoint", None) or os.environ.get(
-        f"GCA_{args.model.upper().replace('-', '_')}_ENDPOINT"
-    ) or os.environ.get("GCA_MODEL_ENDPOINT")
+    dry_endpoint = ((getattr(args, "gamescaling_api_url", None) or
+        getattr(args, "model_endpoint", None) or os.environ.get("GAMESCALING_API_URL") or
+        os.environ.get("MODEL_API_URL") or os.environ.get("MODEL_BASE_URL") or
+        "http://127.0.0.1:8000/v1")
+        if agent_kind == "gamescaling" else
+        getattr(args, "model_endpoint", None) or os.environ.get(
+            f"GCA_{args.model.upper().replace('-', '_')}_ENDPOINT") or
+        os.environ.get("GCA_MODEL_ENDPOINT"))
     dry_profile = None
     if agent_kind == "hybrid" and not args.model.startswith("gpt-"):
         try:
@@ -5078,7 +5152,9 @@ async def run_gga_benchmark(args) -> int:
                 _version_execution_profile(benchmark_version).get("repeat_same_seed") else
                 "increment base seed per repetition"),
             "model": (getattr(args, "lumine2_model", "Lumine2")
-                      if agent_kind in {"lumine2", "lumine2-cpu"} else args.model),
+                      if agent_kind in {"lumine2", "lumine2-cpu"} else
+                      getattr(args, "gamescaling_model", "gamescaling")
+                      if agent_kind == "gamescaling" else args.model),
             "reasoning_effort": args.reasoning_effort,
             "model_thinking": (getattr(args, "model_thinking", None) or
                                ("medium" if agent_kind == "hybrid" and args.model.startswith("gpt-")
@@ -5234,18 +5310,27 @@ async def run_gga_benchmark(args) -> int:
         "agent": agent_kind,
         "model": (args.model if agent_kind in {"vlm", "hybrid"} else
                    getattr(args, "lumine2_model", "Lumine2") if agent_kind in
-                   {"lumine2", "lumine2-cpu"} else None),
+                   {"lumine2", "lumine2-cpu"} else
+                   getattr(args, "gamescaling_model", "gamescaling")
+                   if agent_kind == "gamescaling" else None),
         "backend": (resolved_profile.backend if resolved_profile else
                     "authenticated Codex CLI" if agent_kind == "vlm" else
                     "official Lumine 2 HTTP API" if agent_kind in
-                    {"lumine2", "lumine2-cpu"} else "CPU-only"),
+                    {"lumine2", "lumine2-cpu"} else
+                    "OpenAI-compatible vLLM GameScaling API" if agent_kind == "gamescaling"
+                    else "CPU-only"),
         "model_server_engine": (resolved_profile.serve.engine
                                  if resolved_profile and resolved_profile.serve else None),
         "hybrid_config": hybrid_config,
         "model_profile_path": str(model_profile_path) if agent_kind == "hybrid" else None,
-        "model_endpoint": ((resolved_profile.endpoint or resolved_profile.base_url)
-                           if resolved_profile and agent_kind not in {"lumine2", "lumine2-cpu"} else
-                           getattr(args, "model_endpoint", None)),
+        "model_endpoint": (
+            (resolved_profile.endpoint or resolved_profile.base_url)
+            if resolved_profile and agent_kind not in {"lumine2", "lumine2-cpu", "gamescaling"}
+            else ((getattr(args, "gamescaling_api_url", None) or
+                   getattr(args, "model_endpoint", None) or
+                   os.environ.get("GAMESCALING_API_URL") or
+                   os.environ.get("MODEL_API_URL")) if agent_kind == "gamescaling"
+                  else getattr(args, "model_endpoint", None))),
         "lumine2": ({
             "model": getattr(args, "lumine2_model", "Lumine2"),
             "endpoint": getattr(args, "model_endpoint", None) or
@@ -5260,6 +5345,16 @@ async def run_gga_benchmark(args) -> int:
             "server_health": getattr(args, "_lumine2_server_health", None),
             "mode": agent_kind,
         } if agent_kind in {"lumine2", "lumine2-cpu"} else None),
+        "gamescaling": ({
+            "model": getattr(args, "gamescaling_model", "gamescaling"),
+            "endpoint": getattr(args, "gamescaling_api_url", None) or
+                        getattr(args, "model_endpoint", None) or
+                        "GAMESCALING_API_URL/MODEL_API_URL (default http://127.0.0.1:8000/v1)",
+            "max_tokens": getattr(args, "gamescaling_max_tokens", 512),
+            "timeout_s": getattr(args, "gamescaling_timeout_s", 30.0),
+            "history_len": getattr(args, "gamescaling_history_len", 5),
+            "context_source": "confirmed GGA execution history",
+        } if agent_kind == "gamescaling" else None),
         "tactical_vlm": tactical_config_record,
         "model_max_tokens": resolved_profile.max_tokens if resolved_profile else None,
         "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,
@@ -5428,6 +5523,14 @@ async def run_gga_benchmark(args) -> int:
             "lumine2_max_tokens": getattr(args, "lumine2_max_tokens", 512),
             "lumine2_timeout_s": getattr(args, "lumine2_timeout_s", 60.0),
             "lumine2_instruction": getattr(args, "lumine2_instruction", None),
+            "gamescaling_model": getattr(args, "gamescaling_model", "gamescaling"),
+            "gamescaling_api_url": getattr(args, "gamescaling_api_url", None) or
+                getattr(args, "model_endpoint", None),
+            "gamescaling_api_key": getattr(args, "gamescaling_api_key", None),
+            "gamescaling_max_tokens": getattr(args, "gamescaling_max_tokens", 512),
+            "gamescaling_timeout_s": getattr(args, "gamescaling_timeout_s", 30.0),
+            "gamescaling_history_len": getattr(args, "gamescaling_history_len", 5),
+            "gamescaling_reasoning": getattr(args, "gamescaling_reasoning", True),
             "tactical_config": {
                 "enabled": tactical_enabled,
                 "model": tactical_profile.model,

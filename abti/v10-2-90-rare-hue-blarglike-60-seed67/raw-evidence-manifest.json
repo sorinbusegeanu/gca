@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "run_id": "v10-2-90-rare-hue-blarglike-60-seed67",
+  "source_directory": "data/experiments/V10.2.90-lumine2-cpu-rare-hue-proposals/v10-2-90-rare-hue-blarglike-60-seed67",
+  "destination_directory": "abti/v10-2-90-rare-hue-blarglike-60-seed67",
+  "benchmark_status": "complete",
+  "benchmark_completeness": "complete",
+  "episode_ids": [
+    "v10-2-90-rare-hue-blarglike-60-seed67_r01_01_blarglike_blarglike"
+  ],
+  "file_limit_bytes": 104857600,
+  "lossless_gzip_threshold_bytes": 1048576,
+  "files": [
+    {
+      "source": "config.json",
+      "size_bytes": 10568,
+      "sha256": "b623d99a1c598aa55c8e1513eef3fe978358871a1a689f6c76808b5ed154a994",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "config.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "results.json",
+      "size_bytes": 88030,
+      "sha256": "a25ec1aff77c6b7848ed4851e05978b0a270cd33a36d9e54504768902ab4e24e",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "results.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v10-2-90-rare-hue-blarglike-60-seed67_r01_01_blarglike_blarglike/trace.jsonl",
+      "size_bytes": 9313167,
+      "sha256": "58b7e32786cc69e9ad1168d7a62fa29c3154be17f3ca5234d679d7deec69e160",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v10-2-90-rare-hue-blarglike-60-seed67_r01_01_blarglike_blarglike/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v10-2-90-rare-hue-blarglike-60-seed67_r01_01_blarglike_blarglike/trace_metrics.json",
+      "size_bytes": 184083,
+      "sha256": "4c58014fcdb98a39101c25bcf7f102fc60dc9250f56c68db5ac04a7605f4d8db",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v10-2-90-rare-hue-blarglike-60-seed67_r01_01_blarglike_blarglike/trace_metrics.json"
+      ],
+      "status": "published"
+    }
+  ],
+  "missing_evidence": [],
+  "status": "complete"
+}

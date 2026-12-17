@@ -102,7 +102,7 @@ def _parser() -> argparse.ArgumentParser:
                            help="add chronological G1-G6 diagnostics and retain targeted transition screenshots")
     benchmark.add_argument("--runtime", choices=("official", "legacy"), default="official",
                            help="game execution runtime (official Kaggle runtime is the default)")
-    benchmark.add_argument("--agent", choices=("hybrid", "lumine2", "lumine2-cpu"), default="hybrid",
+    benchmark.add_argument("--agent", choices=("hybrid", "lumine2", "lumine2-cpu", "gamescaling"), default="hybrid",
                            help="gameplay agent used for the benchmark (default: hybrid)")
     benchmark.add_argument("--lumine2-model", default="Lumine2",
                            help="Lumine 2 model name")
@@ -114,6 +114,11 @@ def _parser() -> argparse.ArgumentParser:
                            help="Lumine 2 request timeout in seconds")
     benchmark.add_argument("--lumine2-instruction", default=None,
                            help="override the per-game public objective in the Lumine 2 prompt")
+    benchmark.add_argument("--gamescaling-model", default="gamescaling")
+    benchmark.add_argument("--gamescaling-api-url", help="OpenAI-compatible vLLM base URL")
+    benchmark.add_argument("--gamescaling-max-tokens", type=int, default=512)
+    benchmark.add_argument("--gamescaling-timeout-s", type=float, default=30.0)
+    benchmark.add_argument("--gamescaling-history-len", type=int, default=5)
     benchmark.add_argument("--run-id", help="artifact directory name; defaults to UTC YYYYMMDD_HHMM")
     benchmark.add_argument("--output", type=Path, help="explicit artifact directory")
     benchmark.add_argument("--hybrid-config", help="execution profile override, if supported by the runner")
@@ -299,12 +304,15 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("--games cannot be combined with --extended")
         if args.runs <= 0:
             raise ValueError("--runs must be positive")
-        if args.agent in {"lumine2", "lumine2-cpu"} and args.extended:
+        if args.agent in {"lumine2", "lumine2-cpu", "gamescaling"} and args.extended:
             raise SystemExit(f"--agent {args.agent} supports only the official GGA practice games")
-        if args.agent in {"lumine2", "lumine2-cpu"} and args.runtime != "official":
+        if args.agent in {"lumine2", "lumine2-cpu", "gamescaling"} and args.runtime != "official":
             raise SystemExit(f"--agent {args.agent} requires the official GGA runtime")
         if args.lumine2_max_tokens <= 0 or args.lumine2_timeout_s <= 0:
             raise SystemExit("--lumine2-max-tokens and --lumine2-timeout-s must be positive")
+        if (args.gamescaling_max_tokens <= 0 or args.gamescaling_timeout_s <= 0 or
+                args.gamescaling_history_len < 0):
+            raise SystemExit("GameScaling token/timeout values must be positive and history length nonnegative")
         run_id = args.run_id or _default_run_id()
         output = (args.output or ROOT / "data" / "experiments" / args.version / run_id).resolve()
         official_output = output
@@ -322,6 +330,13 @@ def main(argv: list[str] | None = None) -> int:
                 command.extend(["--lumine2-instruction", args.lumine2_instruction])
             if args.lumine2_api_url:
                 command.extend(["--model-endpoint", args.lumine2_api_url])
+        if args.agent == "gamescaling":
+            command.extend(["--gamescaling-model", args.gamescaling_model,
+                "--gamescaling-max-tokens", str(args.gamescaling_max_tokens),
+                "--gamescaling-timeout-s", str(args.gamescaling_timeout_s),
+                "--gamescaling-history-len", str(args.gamescaling_history_len)])
+            if args.gamescaling_api_url:
+                command.extend(["--gamescaling-api-url", args.gamescaling_api_url])
         if args.extended:
             selected_games = (*OFFICIAL_GAME_ORDER, *load_ds01_games().keys())
             command.extend(["--games", ",".join(selected_games)])

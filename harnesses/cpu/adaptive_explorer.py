@@ -720,6 +720,7 @@ class AdaptiveExplorer:
                 continuous = key in self._continuous_keys
                 action = {"_candidate_key": f"navigate:{navigation_direction}",
                     "_entity_semantic_role": "navigation",
+                    "_navigation_route": True,
                     "action": "set_keys" if continuous else "press_key"}
                 action["keys" if continuous else "key"] = [key] if continuous else key
                 prioritized.append((-1, 0.0, action))
@@ -1162,7 +1163,7 @@ class AdaptiveExplorer:
                         and (event.get("controller_id") in {self.controller_id,
                                 "hybrid-cpu-explorer-async-vlm-v3"} or
                             (action_id in self._external_candidate_ids and
-                                event.get("controller_id") == "lumine2"))
+                                event.get("controller_id") in {"lumine2", "gamescaling"}))
                         and event.get("state") in {"running", "completed"}
                         and not event.get("error")]
             execution_ids = {str(event.get("execution_id")) for event in matching}
@@ -1849,7 +1850,8 @@ class AdaptiveExplorer:
 
     def action_candidates(self) -> tuple[dict[str, Any], ...]:
         internal_keys = {"_candidate_key", "_tactical_entity_id", "_tactical_entity_mode",
-                         "_entity_track_id", "_entity_type", "_entity_semantic_role"}
+                         "_entity_track_id", "_entity_type", "_entity_semantic_role",
+                         "_navigation_route"}
         return tuple({"id": self._action_id(index, action), "action": {
                          key: value for key, value in action.items()
                          if key not in internal_keys}}
@@ -2140,6 +2142,22 @@ class AdaptiveExplorer:
                     row["rationale"] = "productive behavior: objective progress confirmed"
                     break
             return selected_index, "productive behavior: objective progress confirmed"
+        # A current route is a closed-loop controller output, not a one-time
+        # entity-discovery trial. Keep it in control while its grounded action
+        # remains eligible; observed rejection/effect penalties still remove it
+        # from `eligible` and return control to exploration.
+        navigation_routes = [index for index in eligible
+            if self.candidates[index].get("_navigation_route") is True]
+        if navigation_routes:
+            selected_index = max(navigation_routes, key=lambda index:
+                (score_by_id[self._action_id(index, self.candidates[index])]["final_score"], -index))
+            candidate_id = self._action_id(selected_index, self.candidates[selected_index])
+            self._candidate_contexts[candidate_id] = context
+            for row in self.last_selection_scores:
+                if row["candidate_id"] == candidate_id:
+                    row["rationale"] = "current spatial route: fresh first step remains eligible"
+                    break
+            return selected_index, "current spatial route: fresh first step remains eligible"
         # Grounded entity actions are a separate capability from primitive
         # coverage. Give each eligible entity-derived action one physical trial
         # before primitive coverage can consume the remainder of a short episode.
@@ -2337,7 +2355,7 @@ class AdaptiveExplorer:
         if key.startswith("behavior:"):
             return key.removeprefix("behavior:").replace("_", " ")
         action = candidate.get("action")
-        if action == "lumine_chunk":
+        if action in {"lumine_chunk", "gamescaling_chunk"}:
             steps = [step for step in candidate.get("steps", ()) if isinstance(step, dict)]
             keys = list(dict.fromkeys(str(key) for step in steps
                 for key in (step.get("keys", ()) or ())))
@@ -2484,7 +2502,7 @@ class AdaptiveExplorer:
         pointer = held.get("pointer") if isinstance(held, dict) else None
         pointer_xy = (tuple(float(value) for value in pointer[:2])
                       if isinstance(pointer, (list, tuple)) and len(pointer) >= 2 else None)
-        if kind == "lumine_chunk":
+        if kind in {"lumine_chunk", "gamescaling_chunk"}:
             for step in action.get("steps", ()) or ():
                 if not isinstance(step, dict):
                     continue

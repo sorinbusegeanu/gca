@@ -30,6 +30,7 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
         "lumine_cpu_visual_monitoring",
         "lumine_cpu_action_arbitration",
         "lumine_cpu_verified_recovery",
+        "gamescaling_async_proposals",
     } <= ids
     assert "generated_controller_replay_validation" not in ids
     assert "controller_effectiveness_monitoring" not in ids
@@ -159,6 +160,7 @@ def test_spatial_capability_success_requires_concrete_trace_outputs():
             "entity_count": 2, "kinematic_entity_count": 1,
             "predicted_entity_count": 1, "prediction_action_count": 2,
             "navigation_suggestion_available": True,
+            "navigation_target_role": "frontier", "navigation_path_cells": 3,
             "movement_cost_sample_count": 3,
         }, 2),
     ]}
@@ -167,6 +169,42 @@ def test_spatial_capability_success_requires_concrete_trace_outputs():
     assert rows["entity_velocity_trajectory_prediction"]["successful_outputs"] == 1
     assert rows["predictive_interception_collision_avoidance"]["successful_outputs"] == 1
     assert rows["spatial_world_model_resource_navigation"]["successful_outputs"] == 1
+
+
+def test_frontier_exploration_health_requires_a_grounded_route_output():
+    config = {"games": ["blarglike"], "capabilities": {"spatial_world_model": True}}
+    trace = {"episode": [
+        _event("spatial.world_state", "blarglike", {
+            "player_position_available": True,
+            "navigation_semantic_target_count": 0,
+            "navigation_suggestion_available": False,
+        }, 1),
+        _event("spatial.world_state", "blarglike", {
+            "player_position_available": True,
+            "navigation_semantic_target_count": 0,
+            "navigation_suggestion_available": True,
+            "navigation_target_role": "frontier",
+            "navigation_exploration_step": True,
+            "navigation_path_cells": 3,
+        }, 2),
+        _event("lumine_cpu.navigation_arbitration", "blarglike", {
+            "navigation_target_role": "frontier", "navigation_path_cells": 3,
+            "route_action_selected": False, "state": "unmatched",
+        }, 3),
+        _event("lumine_cpu.navigation_arbitration", "blarglike", {
+            "navigation_target_role": "frontier", "navigation_path_cells": 3,
+            "route_action_selected": True, "state": "selected",
+        }, 4),
+    ]}
+
+    row = next(row for row in build_capability_health(trace, config)["aggregate"]
+               if row["capability_id"] == "spatial_frontier_exploration")
+
+    assert row["enabled"] is True
+    assert row["activation_opportunities"] == 2
+    assert row["activations"] == 2
+    assert row["successful_outputs"] == 1
+    assert row["runtime_errors"] == 1
 
 
 def test_spatial_runtime_evidence_reports_only_measured_outputs():
@@ -453,3 +491,32 @@ def test_lumine_cpu_recovery_health_accepts_grounded_inactivity_takeover():
     assert recovery["activation_opportunities"] == 1
     assert recovery["successful_outputs"] == 1
     assert recovery["status"] == "PASS"
+
+
+def test_gamescaling_capability_requires_successful_inference_trace():
+    config = {"agent": "gamescaling", "games": ["blarglike"]}
+    trace = {"episode": [
+        _event("gamescaling.inference_attempt", "blarglike", {"state": "pending"}, 1),
+        _event("gamescaling.inference_attempt", "blarglike", {"state": "failed"}, 2),
+        _event("gamescaling.inference_attempt", "blarglike", {"state": "completed"}, 3),
+    ]}
+    rows = {row["capability_id"]: row for row in
+        build_capability_health(trace, config)["aggregate"]}
+    proposal = rows["gamescaling_async_proposals"]
+    assert proposal["enabled"] is True
+    assert proposal["activation_opportunities"] == 3
+    assert proposal["successful_outputs"] == 1
+    assert proposal["runtime_errors"] == 1
+    assert proposal["status"] == "PASS"
+
+
+def test_gamescaling_cpu_health_is_independent_of_lumine_recovery():
+    trace = {"episode": [
+        _event("gamescaling.arbitration", "blarglike", {
+            "selected": True, "reason": "selected"}, 1),
+    ]}
+    rows = {row["capability_id"]: row for row in build_capability_health(
+        trace, {"agent": "gamescaling", "games": ["blarglike"]})["aggregate"]}
+    assert rows["gamescaling_cpu_arbitration"]["status"] == "PASS"
+    assert rows["lumine_cpu_visual_monitoring"]["enabled"] is False
+    assert rows["lumine_cpu_action_arbitration"]["enabled"] is False

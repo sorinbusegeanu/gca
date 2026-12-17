@@ -163,7 +163,11 @@ def test_official_result_uses_persisted_agent_metrics_when_model_trace_events_ar
     (source / "episode.json").write_text(json.dumps({
         "status": "ok", "elapsed_s": 60, "steps": 2, "raw_best": 1, "score": 0,
     }))
-    (source / "steps.jsonl").write_text("")
+    # Official steps are the low-level realization of the completed GGA
+    # execution below; they must not be added as a second high-level action.
+    (source / "steps.jsonl").write_text(json.dumps({
+        "ok": True, "tool": "press_key", "execution_id": "lumine-seq-1",
+    }) + "\n")
     metrics_dir = output / "episodes" / "run_blarglike"
     metrics_dir.mkdir(parents=True)
     (metrics_dir / "trace.jsonl").write_text(json.dumps({

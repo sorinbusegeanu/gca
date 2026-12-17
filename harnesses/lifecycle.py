@@ -52,7 +52,11 @@ _REJECTION = re.compile(
     re.I,
 )
 _PRESS_KEY = re.compile(
-    r"\bpress\s+['\"`]?(space(?:bar)?|enter|return|escape|esc|[a-z])['\"`]?(?=\s|$)", re.I)
+    r"\bpress\s+['\"`‘’“”]*(space(?:bar)?|enter|return|escape|esc|[a-z])"
+    r"['\"`‘’“”]*(?=\s|$)", re.I)
+_RESTART_COMMAND = re.compile(
+    r"\bpress\s+['\"`‘’“”]*(?:space(?:bar)?|enter|return|escape|esc|[a-z])['\"`‘’“”]*"
+    r"\s+to\s+(?:restart|play\s+again|start\s+over|try\s+again)\b", re.I)
 _KEY_START = re.compile(
     r"\bpress\s+(any\s+key|space(?:bar)?|enter|return|escape|esc|[a-z])"
     r"\s+to\s+(?:start|begin|play)\b", re.I)
@@ -1100,7 +1104,11 @@ class VisualLifecycleManager:
 
     @staticmethod
     def classify_text(text: str) -> str | None:
+        # Successful game states can also offer a restart command (for example,
+        # Blarglike's "MISSION SUCCESS — Press R to restart"). Resolve the
+        # explicit outcome before interpreting the recovery instruction.
         if _SUCCESS.search(text): return "success"
+        if _RESTART_COMMAND.search(text): return "failure"
         if _FAIL.search(text): return "failure"
         if (_START.search(text) or _KEY_START.search(text) or _CLICK_START.search(text) or
                 (_PLAY_MENU.search(text) and (_MENU_CONTEXT.search(text) or

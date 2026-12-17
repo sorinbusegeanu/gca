@@ -482,7 +482,7 @@ def parser() -> argparse.ArgumentParser:
     harness = baseline.get("harness", {})
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--suite", choices=("v0", "gga-practice", "browser-dataset", "cpu-smoke"), default="v0", help="benchmark suite; V0 remains the default")
-    result.add_argument("--agent", choices=("vlm", "cpu-explorer", "hybrid", "lumine2", "lumine2-cpu"), default=None,
+    result.add_argument("--agent", choices=("vlm", "cpu-explorer", "hybrid", "lumine2", "lumine2-cpu", "gamescaling"), default=None,
                         help="GGA agent implementation (only applies to --suite gga-practice)")
     result.add_argument("--runtime", choices=("official", "legacy"), default="official",
                         help="GGA execution runtime; official Kaggle runtime is the default")
@@ -505,6 +505,16 @@ def parser() -> argparse.ArgumentParser:
                         help="Lumine 2 request timeout in seconds")
     result.add_argument("--lumine2-instruction", default=None,
                         help="override the per-game public objective in the Lumine 2 prompt")
+    result.add_argument("--gamescaling-model", default="gamescaling",
+                        help="vLLM served model name for --agent gamescaling")
+    result.add_argument("--gamescaling-api-url", default=None,
+                        help="OpenAI-compatible vLLM base URL for GameScaling")
+    result.add_argument("--gamescaling-api-key", default=None,
+                        help="optional vLLM API key; defaults to GAMESCALING_API_KEY")
+    result.add_argument("--gamescaling-max-tokens", type=int, default=512)
+    result.add_argument("--gamescaling-timeout-s", type=float, default=30.0)
+    result.add_argument("--gamescaling-history-len", type=int, default=5)
+    result.add_argument("--gamescaling-reasoning", action=argparse.BooleanOptionalAction, default=True)
     result.add_argument("--hybrid-guidance-max-age-s", type=float, default=30.0,
                         help="maximum source-observation age for strategic guidance")
     result.add_argument("--hybrid-immediate-max-age-s", type=float, default=1.0,

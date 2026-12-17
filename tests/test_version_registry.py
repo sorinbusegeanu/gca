@@ -45,7 +45,7 @@ def test_abti_and_benchmark_use_agent_compatible_registry_defaults():
     from gca.gga_benchmark import latest_registered_version, resolve_registered_version
     from tools.abti.cli import _parser as abti_parser
 
-    for agent in ("hybrid", "lumine2", "lumine2-cpu"):
+    for agent in ("hybrid", "lumine2", "lumine2-cpu", "gamescaling"):
         expected = latest_registered_version(agent)
         abti_args = abti_parser().parse_args(["benchmark", "--agent", agent])
         assert abti_args.version is None

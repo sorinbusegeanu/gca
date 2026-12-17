@@ -1,0 +1,196 @@
+{
+  "benchmark": "v10-2-97-standard-4game-seed67",
+  "issues": [
+    {
+      "issue_id": "V81-05",
+      "title": "Player identity and position remain unresolved in three games",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "Asteroid Capitalist, Blarglike, Cavebots",
+      "evidence": "The enabled spatial model ran 4,258, 4,192, and 4,288 events respectively, but diagnostics report no player track, confidence 0, or position. The corresponding findings cite trace events 8b9d29607e6841aa8c9bd812682fea3e, bfd8e027bc234cada69b49523786b880, a6fdc49aa6bc437a8171a68219b7da26, f00f026cbc2642358ee271c7adda5371 (Asteroid); 28197f947b3f4f4b9e60c450c5284562, 2459fb5dd5474dccba3e686e30776702, d17a997f412c4d28b515dbecb486d5a0, 9cfc1391f8fe43c687b58dd5d42fb436 (Blarglike); 23f1848bad0540dc915a68d1239aea50, 4e97a98e599e478aa3e4768433703b0c, 288ccb258f02479cb868a93771cc856f, cc064afd4b4c41228072722116f79a54 (Cavebots). Off Line did confirm input-motion correlation, but has no position event. The supplied evidence says accuracy requires annotated fixtures, so it does not establish whether tracking violates its contract or whether these scenes lack sufficient identity evidence.",
+      "source": "harnesses/cpu/tracking.py: AutonomousObjectTracker (visual object detection/tracking, not semantic player confirmation); harnesses/cpu/spatial.py: SpatialWorldModel.update_frame (identity confirmation and position publication), spatial_capability_evidence; agents/lumine2_cpu.py: _refresh_exploration_candidates; harnesses/cpu/adaptive_explorer.py: AdaptiveExplorer.update_visual_candidates (player-based spatial candidate gate). Relevant source behavior: identity accepts validated semantic claims or repeated input-motion evidence; spatial-control candidates require a player position.",
+      "root_cause": "Partly confirmed, with the three-game root cause unresolved. The tracker maintains visual object tracks, but these events show no semantic player claims and no input-motion correlations sufficient to validate a player identity. Candidate refresh passes the available snapshot entities to AdaptiveExplorer.update_visual_candidates, but only derives player_position from a confirmed player track. Player-based spatial-control generation is gated on both spatial_control and a non-null player position, so it cannot run for these observations. The Blarglike frame is visually suggestive of identifiable player evidence, but one screenshot cannot establish whether the identity mechanism's input-motion evidence was available and correctly evaluated. The Cavebots screenshot shows no active player, and Asteroid Capitalist has no indexed screenshot evidence here. Thus the evidence confirms an identity/position output gap and its effect on player-dependent candidate generation, but not a contract violation across all three games.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Do the cited observations contain visually identifiable player evidence that the tracker should have resolved, and does the resulting identity/position feed spatial candidate generation?",
+      "functions": [
+        "F2",
+        "F3"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The enabled spatial model ran 4,258, 4,192, and 4,288 events respectively, but diagnostics report no player track, confidence 0, or position. The corresponding findings cite trace events 8b9d29607e6841aa8c9bd812682fea3e, bfd8e027bc234cada69b49523786b880, a6fdc49aa6bc437a8171a68219b7da26, f00f026cbc2642358ee271c7adda5371 (Asteroid); 28197f947b3f4f4b9e60c450c5284562, 2459fb5dd5474dccba3e686e30776702, d17a997f412c4d28b515dbecb486d5a0, 9cfc1391f8fe43c687b58dd5d42fb436 (Blarglike); 23f1848bad0540dc915a68d1239aea50, 4e97a98e599e478aa3e4768433703b0c, 288ccb258f02479cb868a93771cc856f, cc064afd4b4c41228072722116f79a54 (Cavebots). Off Line did confirm input-motion correlation, but has no position event. The supplied evidence says accuracy requires annotated fixtures, so it does not establish whether tracking violates its contract or whether these scenes lack sufficient identity evidence.",
+      "classification_source": "harnesses/cpu/tracking.py (tracking implementation; exact function reference not present in supplied evidence); ABTI finding group G2",
+      "classification_root_cause": "Unresolved: current evidence shows missing identity/position output but does not establish whether the tracker failed on supported visual evidence or had insufficient evidence to identify the player.",
+      "registered_issue_evidence": "## V81-05 · Lifecycle confirmation and exhaustion\n\nRun 2155 recorded zero confirmed active gameplay time. Off Line spent 97.46%\nof sampled time in recovery exhaustion despite learned title signatures.\nAsteroid Capitalist learned no signatures. Eight active findings across Asteroid\nCapitalist and Cavebots used an active-gameplay alias and omitted the action.\nThe parser now accepts these patterns. Acceptance requires positive\nactive evidence to yield active state, visible applicable recovery instructions\nto yield bounded recovery, and uncertainty to allow ordinary CPU decisions.\n\n\nImplementation and regression coverage were added in `harnesses/hybrid.py` and\n`harnesses/lifecycle.py`; focused tests cover saved Off Line startup/restart\nscreenshots, the Asteroid Capitalist active response, canonical lifecycle labels,\nrecovery arbitration and post-dispatch verification. The complete suite passed\n(439 passed, 1 existing Starlette deprecation warning). The authorized V8.1b run\n`20261203_0704` is not valid acceptance evidence: each episode stopped after\n0.631–1.932 seconds with an execution error and zero active-gameplay seconds.\nThe common `TypeError` was reproduced from saved decision inputs, traced to the\nnew rejection-attribution dictionary being initialized as a list, corrected,\nand replayed offline successfully. No gameplay rerun was made. ABTI's artifact\nanalysis was limited (about 284 seconds of investigation); exact usage is\nrecorded in the run's staged-investigation artifacts. This issue remains open\nuntil a successful benchmark demonstrates positive active evidence, bounded\nrecovery, and CPU fallback under uncertainty.",
+      "confirmed_evidence": "All 12 cited spatial.world_state events report player_track_id=null, player_identity_confidence=0, no validated semantic claims, and player_position_available=false. Asteroid Capitalist observations gga-1:asteroid_capitalist:5900, :5908, :5916, and :5936 (event IDs 8b9d29607e6841aa8c9bd812682fea3e, bfd8e027bc234cada69b49523786b880, a6fdc49aa6bc437a8171a68219b7da26, f00f026cbc2642358ee271c7adda5371) each contain 24 provisional entities and no navigation suggestion. Blarglike observations gga-1:blarglike:5936, :5940, :5944, and :5948 (28197f947b3f4f4b9e60c450c5284562, 2459fb5dd5474dccba3e686e30776702, d17a997f412c4d28b515dbecb486d5a0, 9cfc1391f8fe43c687b58dd5d42fb436) likewise have 24 provisional entities and no player position; the referenced frame-000005940.jpg visibly contains a distinct yellow robot-like sprite among the scene objects. Cavebots observations gga-1:cavebots:5980, :5984, :5988, and :5992 (23f1848bad0540dc915a68d1239aea50, 4e97a98e599e478aa3e4768433703b0c, 288ccb258f02479cb868a93771cc856f, cc064afd4b4c41228072722116f79a54) also lack identity and position. Its referenced frame-000005984.jpg is a Defeat screen, so it does not show active gameplay identity evidence. Exact referenced screenshots: episodes/v10-2-97-standard-4game-seed67_r01_02_blarglike_blarglike/screenshots/frame-000005940.jpg and episodes/v10-2-97-standard-4game-seed67_r01_03_cavebots_cavebots/screenshots/frame-000005984.jpg. The supplied index contains no Asteroid Capitalist screenshot path.",
+      "confidence": "High that identity and player-position outputs are absent and player-based spatial candidate generation is consequently gated off in the cited observations. Medium that Blarglike supplies visually identifiable player evidence. Low for a common tracker defect across all three games.",
+      "correction": "Add a reproducible, screenshot-backed regression fixture for the active Blarglike scene and representative active scenes from Asteroid Capitalist and Cavebots. Establish player identity only from permitted visual evidence or repeated, temporally matched input-motion evidence; preserve the existing confidence and freshness requirements. Verify that the confirmed track and source observation propagate into player_position and that fresh player position enables spatial-control candidate generation. Keep scenes without sufficient evidence explicitly unresolved and ensure they do not receive an invented player position.",
+      "test": "Add offline tests using annotated screenshot fixtures and corresponding input/observation sequences. Assert that identifiable supported player evidence produces a fresh player_track_id and position with matching source_observation_id; that the resulting snapshot reaches AdaptiveExplorer.update_visual_candidates and enables player-dependent spatial candidates when spatial controls are supported; and that ambiguous, defeat, stale, or identity-conflicting scenes publish no player position and produce no player-dependent spatial candidates. No tests were run for this read-only investigation.",
+      "acceptance": "For each of the three games, on at least one annotated active-scene fixture with unambiguous player evidence, the tracker identifies the annotated player with confidence >=0.6, publishes a position no older than 0.6 seconds tied to the fixture observation, and the candidate refresh receives that position and can generate a spatial-control candidate when a target or threat and supported controls are present. On ambiguous or defeat-screen fixtures, player identity and position remain unavailable and no player-dependent spatial-control candidate is generated. Report per-game fixture results and retain the existing no-false-identity behavior.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F3"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The cited traces establish missing identity and position and a downstream gate, while the available visuals support only a partial judgment: Blarglike appears identifiable, Cavebots is a defeat screen, and no Asteroid Capitalist screenshot is indexed. The evidence does not prove a tracker contract violation across the affected games. This is an investigation proposal only and does not change the persistent register."
+      },
+      "uncertainties": "Previously established: No exact pre/post decision window is supplied, so no semantic decision-quality assessment is supported. The four Asteroid Capitalist observations have no screenshot references in the compact index. The Blarglike evidence is one referenced frame and does not establish which player-identification evidence was available over time. The Cavebots screenshot is a defeat screen and cannot determine whether player identity should have been available during the earlier active observations. No causal outcome or score claim is made.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V889-04",
+      "title": "Action execution accounting reports completions beyond selected decisions",
+      "category": "DEFECT",
+      "severity": "medium",
+      "affected_games": "Asteroid Capitalist; also a single unmatched completion in Off Line",
+      "evidence": "ABTI R-12 identifies 1,394 Asteroid completed actions versus 1,312 selected action decisions, including 82 completion IDs without a matching selected decision; Off Line has one unmatched completion ID. Effective action totals equal traced completed totals, while per-game physical dispatch counts are lower. The summarized evidence supplies representative unmatched IDs 007c914051e842fd89e7289c0fe79c29, 1123287aa6734a8085b7446270c42080, 131df69cb7ed4838ae5869f3b05f8a10, 1627d0fbd0e5401dabc57f2b45be0f4f, and Off Line 1602083e362349209ed799c511f5c35c; it does not supply the event IDs for the underlying records. The same check reports selected/completed accounting mismatches, so the finding concerns reconciliation and is not evidence that gameplay actions were physically duplicated.",
+      "source": "`tools/abti/runtime_evidence.py`: `episode_runtime` (decision and feedback event collection; selected ID aggregation and unmatched-ID comparison). `tools/abti/checks.py`: R-12 comparison of completion/effective counts against selected non-skip decisions. `agents/gga_adapter.py`: `_trace_observation` emits `action.execution_feedback`; `_emit_agent_decision_event` emits `agent.decision`.",
+      "root_cause": "Confirmed reconciliation gap: the selector recognizes `agent.decision`/`legacy.decisions` as selection records, but does not account for Lumine adapter records such as `lumine_cpu.assessment`. The evidence establishes this omission and shows at least one counted completion with `actual_input: false`. It does not establish which event type or source observation produced each of the 82 Asteroid IDs, or whether every unmatched ID has a corresponding Lumine assessment/selection record. Therefore the precise origin of those IDs remains unresolved; duplicated physical gameplay actions are not demonstrated.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V10.2.97-lumine2-cpu-busy-reset-recovery",
+      "investigation_priority": "medium",
+      "investigation_question": "Which trace event types and execution IDs produce the 82 Asteroid and one Off Line unmatched completions, and does reconciliation account for selection records emitted by the Lumine adapter?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI R-12 identifies 1,394 Asteroid completed actions versus 1,312 selected action decisions, including 82 completion IDs without a matching selected decision; Off Line has one unmatched completion ID. Effective action totals equal traced completed totals, while per-game physical dispatch counts are lower. The summarized evidence supplies representative unmatched IDs 007c914051e842fd89e7289c0fe79c29, 1123287aa6734a8085b7446270c42080, 131df69cb7ed4838ae5869f3b05f8a10, 1627d0fbd0e5401dabc57f2b45be0f4f, and Off Line 1602083e362349209ed799c511f5c35c; it does not supply the event IDs for the underlying records. The same check reports selected/completed accounting mismatches, so the finding concerns reconciliation and is not evidence that gameplay actions were physically duplicated.",
+      "classification_source": "tools/abti/checks.py: run_checks (R-12 action accounting; exact line reference unavailable in supplied evidence)",
+      "classification_root_cause": "The ABTI reconciliation treats action completions as if each must match a selected decision in the same episode trace, but the supplied evidence does not establish whether the unmatched records arise from identifier propagation or selector logic. The confirmed defect is that the check reports an accounting failure despite no supplied event-level causal reconciliation.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In the supplied artifact summary, R-12 reports 82 unmatched completed execution IDs for Asteroid Capitalist and one for Off Line. The Off Line record for execution 1602083e362349209ed799c511f5c35c is event `ecf2960904214d79ae10cbf35c46d8b3`, type `action.execution_feedback`, at sequence 4. It has controller `lumine2-cpu-lifecycle`, state `completed`, `actual_input: false`, and `pre_action_observation_id: gga-1:off_line:4`. The supplied trace sample also pairs an Asteroid `agent.decision` with its matching feedback for execution `fb72607e14334926ab2fbaf736ee2a8d`, observation `gga-1:asteroid_capitalist:1372`; that example does not establish the origin of the 82 unmatched IDs. In `tools/abti/runtime_evidence.py`, selected execution IDs are gathered from `agent.decision` and `legacy.decisions`; completed IDs are gathered from `action.execution`, `legacy.actions`, and `action.execution_feedback`. `lumine_cpu.assessment` is not included in the selected-ID set. The relevant trace episode is `episodes/v10-2-97-standard-4game-seed67_r01_01_asteroid_capitalist_asteroid_capitalist/trace.jsonl` and the Off Line episode is `episodes/v10-2-97-standard-4game-seed67_r01_04_off_line_off_line/trace.jsonl`, under the supplied artifact root. The only indexed screenshot is `episodes/v10-2-97-standard-4game-seed67_r01_01_asteroid_capitalist_asteroid_capitalist/screenshots/frame-000001372.jpg`; it is not evidence for the unmatched-ID cases.",
+      "confidence": "high that the selector omits Lumine assessment/selection records; low on the exact origin of the 82 Asteroid and one Off Line IDs.",
+      "correction": "Reconcile by execution identity across all authoritative selection records emitted by the Lumine adapter, including assessment/selection events where they represent selected executions. Keep `actual_input: false` completions distinguishable from physical dispatches, and avoid treating lifecycle waits or other non-action completions as completed gameplay actions. If an execution has no decision or adapter selection record, retain it as an explicit unexplained completion rather than silently matching it by time or observation proximity.",
+      "test": "Add focused synthetic tests for `episode_runtime`: (1) an `action.execution_feedback` completion matched to a Lumine selection/assessment record is not reported unmatched; (2) an unrelated completion remains unmatched; (3) `actual_input: false` remains separate from physical dispatch and does not inflate completed gameplay-action totals; (4) existing `agent.decision` matching remains valid. Do not use gameplay for these regression tests.",
+      "acceptance": "On the retained V10.2.97 artifact, each of the 82 Asteroid and one Off Line unmatched IDs is classified through an explicit execution-ID relationship to a recognized selection record or remains explicitly unexplained. R-12 no longer reports a mismatch solely because a Lumine selection record was omitted. Completions marked `actual_input: false` do not inflate the completed gameplay-action total. Synthetic tests cover matched adapter selection, unmatched completion, and no-input completion paths.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "medium",
+        "functions": [
+          "F7"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "V10.2.97-lumine2-cpu-busy-reset-recovery",
+        "blocks_progression": false,
+        "justification": "The trace-backed selector omission is an ABTI accounting defect. The supplied evidence does not support associating it with a specific authoritative roadmap milestone, so that field remains Unresolved."
+      },
+      "uncertainties": "The compact index provides only three representative Asteroid unmatched IDs and no event IDs for the unmatched records. Exact event types and selection relationships for the 82 Asteroid IDs cannot be confirmed without retrieving their referenced trace records. The provided source references identify `tools/abti/checks.py` but not selector implementation; `tools/abti/runtime_evidence.py` was inspected because R-12 calls its episode accounting. No screenshot directly supports a semantic gameplay-decision assessment, so none is made.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "V883-04",
+      "title": "Decision-timeout cause and interrupted gameplay remain unlocalized",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "Asteroid Capitalist",
+      "evidence": "The benchmark recorded 22 decision timeouts, all 15 Asteroid timeouts plus 7 Blarglike timeouts across the run; the R-05 evidence includes timeout/error events c59b8cce78c844d083cf05f17c23fa11, 0bc9702be7894cf4acde75e27a54a63a, 0ab8d012ad00415993221181e963544f, 95e84f9e086c42438320e4473a57ac85, 8133684ae1e74e43b4f624e2975ebe01, 7ad980189899495f899bac6b64a363c4, 533dfcd10d3a40cd8b4945d54e1b4045, eddc9669f26148c38161b43c7fcc7b6c, 8897f8254ba649f9997ba09d3fca0268, 35b12a8a1f214a5fa5e23754ebbb8f52, 9b83a58b8950479aa661f71dded54c86, and 76f3513ed5884200b0b048dde7493a0e. R-06 reports seven failed requests and one actual timeout, while the other six are late failed requests after the episode interval; it reports no parse failures. Asteroid diagnostics record four gameplay interruptions and a maximum inter-dispatch gap of 128.6 seconds. This evidence does not connect each gap to an unheld wait versus an outstanding physical action or identify the request-side cause.",
+      "source": "agents/lumine2_cpu.py and agents/lumine2.py (request/timeout paths; exact function reference unavailable in supplied evidence); ABTI checks R-05/R-06",
+      "root_cause": "Unresolved: timeout totals combine one actual timeout with failed requests, and the trace evidence supplied does not tie the long dispatch gap to a specific decision or held action.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "For each timeout and long Asteroid dispatch gap, was a physical action still held, was a decision request pending, or did the decision path suppress/omit an executable action?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The benchmark recorded 22 decision timeouts, all 15 Asteroid timeouts plus 7 Blarglike timeouts across the run; the R-05 evidence includes timeout/error events c59b8cce78c844d083cf05f17c23fa11, 0bc9702be7894cf4acde75e27a54a63a, 0ab8d012ad00415993221181e963544f, 95e84f9e086c42438320e4473a57ac85, 8133684ae1e74e43b4f624e2975ebe01, 7ad980189899495f899bac6b64a363c4, 533dfcd10d3a40cd8b4945d54e1b4045, eddc9669f26148c38161b43c7fcc7b6c, 8897f8254ba649f9997ba09d3fca0268, 35b12a8a1f214a5fa5e23754ebbb8f52, 9b83a58b8950479aa661f71dded54c86, and 76f3513ed5884200b0b048dde7493a0e. R-06 reports seven failed requests and one actual timeout, while the other six are late failed requests after the episode interval; it reports no parse failures. Asteroid diagnostics record four gameplay interruptions and a maximum inter-dispatch gap of 128.6 seconds. This evidence does not connect each gap to an unheld wait versus an outstanding physical action or identify the request-side cause.",
+      "classification_source": "agents/lumine2_cpu.py and agents/lumine2.py (request/timeout paths; exact function reference unavailable in supplied evidence); ABTI checks R-05/R-06",
+      "classification_root_cause": "Unresolved: timeout totals combine one actual timeout with failed requests, and the trace evidence supplied does not tie the long dispatch gap to a specific decision or held action.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "V10.2.97-BLARGLIKE-ZERO",
+      "title": "Blarglike made no normalized-score progress",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "Blarglike",
+      "evidence": "The episode completed with raw score 1 and normalized score 0.0. Its trace summary reports 1,236 physical inputs, 1,447 completed actions, and 21 lifecycle interruptions; Lumine produced 306 calls, with 483 valid empty actions across all games. However, the supplied evidence contains no exact sampled decision windows or screenshots for judging whether selected actions fit the game state. The V10.2.96 comparison is explicitly incomplete for Blarglike, so it cannot establish a matched score regression.",
+      "source": "`agents/lumine2_cpu.py`: `_build_lifecycle_decision` supplies lifecycle observations, instructions, and allowed keys; `decide` prioritizes the CPU lifecycle proposal before candidate arbitration. These functions identify relevant decision paths but do not, by themselves, explain the later zero score. Exact cause remains unsupported by supplied paired evidence.",
+      "root_cause": "Unresolved. The startup evidence establishes that the lifecycle path waited on an unchanged start screen before dispatching ArrowRight, and that the screen remained visually unchanged immediately afterward. It does not establish whether that short startup delay caused the zero score. Later dispatched keys lack paired screenshots here, so their appropriateness and progress cannot be assessed. Aggregate interruption/action counts and the fragmented frame do not demonstrate causality.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Which actual decisions and physically dispatched actions preceded the zero-score outcome, and what do their paired observations show about decision appropriateness and progress?",
+      "functions": [
+        "F5",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The episode completed with raw score 1 and normalized score 0.0. Its trace summary reports 1,236 physical inputs, 1,447 completed actions, and 21 lifecycle interruptions; Lumine produced 306 calls, with 483 valid empty actions across all games. However, the supplied evidence contains no exact sampled decision windows or screenshots for judging whether selected actions fit the game state. The V10.2.96 comparison is explicitly incomplete for Blarglike, so it cannot establish a matched score regression.",
+      "classification_source": "agents/lumine2.py and agents/lumine2_cpu.py (decision and arbitration paths; exact function reference unavailable in supplied evidence); episode trace summary",
+      "classification_root_cause": "Unresolved: the score and aggregate action counts do not identify whether the cause was model decisions, lifecycle transitions, empty model responses, or action execution.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In episode `gga-1:blarglike`, decision `acaf54b620f84caa89bbf82514639cd2` at observation `gga-1:blarglike:4` selected a 200 ms wait while the screen showed “Press Any Key to Begin!” (trace line 9; screenshot `episodes/v10-2-97-standard-4game-seed67_r01_02_blarglike_blarglike/screenshots/frame-000000004.jpg`). At observation `gga-1:blarglike:8`, decision `229de7b4944b4cd8bf72eb57cd23daa9` selected a 50 ms ArrowRight press; dispatch event `18bf78d14d7f4d2691e98b57495985a8` confirms it was physically sent (lines 16–17; screenshot `.../frame-000000008.jpg`). The next indexed decision, `aad1ebb2b8b346c29a8358cb51cb2ac9` at observation `gga-1:blarglike:12`, returned to a 200 ms wait (line 24; screenshot `.../frame-000000012.jpg`). These frames show the same start prompt. A later retained frame, `.../frame-000000024.jpg`, shows a changed, fragmented board while the start prompt remains visible. Three indexed dispatches show ArrowRight at observation `gga-1:blarglike:404` (event `4004cde216614596a01d5ae577a0fbd2`), and `r` at observations `gga-1:blarglike:268` and `:632` (events `517cad954ccb4e99ba09cc1cab2a7331` and `5429bc7803de4a99b8fa433434326b08`). The supplied screenshots do not pair with these later actions. The trace summary reports score 1 / normalized 0.0, 21 lifecycle interruptions, 1,236 physical inputs, 1,447 completed actions, and 12 completed programs.",
+      "confidence": "High for the three startup decisions, their visible context, and the confirmed ArrowRight dispatch; low for any explanation of the episode’s zero normalized score.",
+      "correction": "For investigation follow-up, inspect a small set of later lifecycle interruptions with exact decision, dispatch, subsequent observation, and screenshot associations. If paired evidence confirms repeated waits or resets while active play is visible, correct the lifecycle decision path to distinguish a start prompt from an in-progress scene and permit a grounded start action. Do not change behavior based on the unpaired later dispatches.",
+      "test": "Add a focused regression for lifecycle decisions on visually unchanged title frames: verify the policy can choose a supported start key after bounded title-frame verification, dispatches it once, and does not repeat wait indefinitely. Add a paired active-play case to verify the title-start action is not emitted after the scene changes. This is a proposed test; no tests were run.",
+      "acceptance": "On deterministic title-frame fixtures, emit a supported start action within the configured bounded verification window and confirm its physical dispatch is associated with the source observation; once active-play evidence is present, emit no title-start action. For a score claim, require a matched benchmark rerun and report Blarglike normalized score; this investigation provides no score-based causal claim.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F5",
+          "F7"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The indexed evidence confirms selected and physically dispatched startup actions but lacks screenshot/trace pairs for later actions and cannot identify the cause of the zero score. Reclassification as a defect or association with a roadmap milestone is unsupported."
+      },
+      "uncertainties": "Later interrupted decision windows and their post-action screenshots were not retrieved because the compact index supplied no exact references for them. The 0.0 normalized score does not establish decision quality or action causality. Memory lookup provided only prior Blarglike investigation context, not evidence for this episode.\n",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V10.2.97-BEHAVIOR-VISUAL-EVIDENCE",
+      "title": "Reusable-behavior effectiveness cannot be assessed from this run",
+      "category": "INVESTIGATION",
+      "severity": "low",
+      "affected_games": "Asteroid Capitalist, Blarglike, Cavebots, Off Line",
+      "evidence": "The run reports no reusable-behavior candidate records or CPU-selected behavior candidates in any game; behavior-window sample counts are 638, 125, 31, and 675, respectively, but zero were sampled for visual assessment. The supplied component_decision_windows and attached_visual_evidence arrays are empty. Selection/execution/progress and the required paired screenshots therefore cannot be independently distinguished or judged from supplied evidence.",
+      "source": "harnesses/cpu/adaptive_explorer.py: decide, select_from_assessment (behavior selection path; exact event-level references unavailable in supplied evidence); ABTI G3 diagnostics",
+      "root_cause": "The evidence package contains no sampled behavior windows or screenshots. This establishes an evidence gap for this assessment, not an ineffective behavior or a failed enabled reusable-behavior implementation; reusable_behaviors is disabled in the run configuration.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "For representative behavior windows in a run with reusable behaviors enabled, were candidates available, selected by CPU, retained by final arbitration, physically dispatched, and followed by visually supported progress?",
+      "functions": [
+        "F3",
+        "F4",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The run reports no reusable-behavior candidate records or CPU-selected behavior candidates in any game; behavior-window sample counts are 638, 125, 31, and 675, respectively, but zero were sampled for visual assessment. The supplied component_decision_windows and attached_visual_evidence arrays are empty. Selection/execution/progress and the required paired screenshots therefore cannot be independently distinguished or judged from supplied evidence.",
+      "classification_source": "harnesses/cpu/adaptive_explorer.py: decide, select_from_assessment (behavior selection path; exact event-level references unavailable in supplied evidence); ABTI G3 diagnostics",
+      "classification_root_cause": "The evidence package contains no sampled behavior windows or screenshots. This establishes an evidence gap for this assessment, not an ineffective behavior or a failed enabled reusable-behavior implementation; reusable_behaviors is disabled in the run configuration.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

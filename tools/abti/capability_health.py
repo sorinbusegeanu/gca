@@ -40,6 +40,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("entity_velocity_trajectory_prediction", "Entity velocity and trajectory prediction", "spatial_world_model"),
     CapabilityDefinition("predictive_interception_collision_avoidance", "Predictive interception and collision avoidance", "spatial_world_model"),
     CapabilityDefinition("spatial_world_model_resource_navigation", "Spatial world modelling and resource-aware navigation", "spatial_world_model"),
+    CapabilityDefinition("spatial_frontier_exploration", "Evidence-bounded frontier exploration", "spatial_world_model"),
     CapabilityDefinition("multi_frame_strategic_visual_context", "Multi-frame strategic visual context", "temporal_memory"),
     CapabilityDefinition("autonomous_cpu_object_discovery", "Autonomous CPU object discovery and tracking", "autonomous_object_discovery"),
     CapabilityDefinition("adaptive_spatial_motion_model", "Adaptive motion, inertia and camera-follow estimation", "robust_spatial_correlation"),
@@ -51,6 +52,8 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("lumine_cpu_visual_monitoring", "CPU visual monitoring alongside Lumine gameplay", "lumine2-cpu"),
     CapabilityDefinition("lumine_cpu_action_arbitration", "Continuous CPU proposals with asynchronous Lumine action arbitration", "lumine2-cpu"),
     CapabilityDefinition("lumine_cpu_verified_recovery", "Evidence-gated CPU recovery takeover", "lumine2-cpu"),
+    CapabilityDefinition("gamescaling_async_proposals", "Asynchronous GameScaling vLLM action proposals", "gamescaling"),
+    CapabilityDefinition("gamescaling_cpu_arbitration", "Independent GameScaling CPU lifecycle and candidate arbitration", "gamescaling"),
 )
 
 _CAPABILITY_BY_ID = {item.capability_id: item for item in CAPABILITY_CATALOGUE}
@@ -134,10 +137,18 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
             "lumine_dynamic_prompt_composition", "lumine_action_execution",
             "lumine_cpu_visual_monitoring", "lumine_cpu_action_arbitration",
             "lumine_cpu_verified_recovery"}
+    if agent == "gamescaling":
+        return definition.capability_id in {
+            "runtime_initialization", "visual_capture_processing",
+            "lifecycle_recognition_recovery", "cpu_exploration_action_execution",
+            "local_evaluator_scoring", "gamescaling_async_proposals",
+            "gamescaling_cpu_arbitration"}
     if key == "lumine2":
         return agent in {"lumine2", "lumine2-cpu"}
     if key == "lumine2-cpu":
         return agent == "lumine2-cpu"
+    if key == "gamescaling":
+        return agent == "gamescaling"
     if definition.always_enabled:
         return True
     if key == "objective_understanding":
@@ -176,6 +187,10 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     state = _state(event)
     if capability_id == "standalone_lumine_inference":
         return kind == "lumine.inference_attempt" and state in {"completed", "completed_empty"}
+    if capability_id == "gamescaling_async_proposals":
+        return kind == "gamescaling.inference_attempt" and state in {"completed", "completed_empty"}
+    if capability_id == "gamescaling_cpu_arbitration":
+        return kind == "gamescaling.arbitration" and payload.get("selected") is True
     if capability_id == "lumine_dynamic_prompt_composition":
         return (kind == "lumine.prompt_composition" and state == "completed" and
                 bool(payload.get("prompt_sha256")))
@@ -302,6 +317,11 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
         return kind == "spatial.world_state" and (
             bool(payload.get("navigation_suggestion_available")) or
             _integer(payload.get("movement_cost_sample_count")) > 0)
+    if capability_id == "spatial_frontier_exploration":
+        return (kind == "lumine_cpu.navigation_arbitration" and
+            payload.get("navigation_target_role") == "frontier" and
+            bool(payload.get("route_action_selected")) and
+            _integer(payload.get("navigation_path_cells")) >= 2)
     if capability_id == "multi_frame_strategic_visual_context":
         return kind == "model.request" and _integer(payload.get("strategic_image_count",
             len(payload.get("screenshot_frame_ids", ()) or ()))) > 1
@@ -330,6 +350,10 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
     state = str(payload.get("state") or payload.get("event") or "").casefold()
     if capability_id == "standalone_lumine_inference":
         return kind == "lumine.inference_attempt"
+    if capability_id == "gamescaling_async_proposals":
+        return kind == "gamescaling.inference_attempt"
+    if capability_id == "gamescaling_cpu_arbitration":
+        return kind == "gamescaling.arbitration"
     if capability_id == "lumine_dynamic_prompt_composition":
         return kind == "lumine.prompt_composition"
     if capability_id == "lumine_cpu_visual_monitoring":
@@ -402,6 +426,9 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
         return kind in {"cpu.dynamic_candidate_evaluation", "spatial.world_state"}
     if capability_id == "spatial_world_model_resource_navigation":
         return kind == "spatial.world_state"
+    if capability_id == "spatial_frontier_exploration":
+        return (kind == "lumine_cpu.navigation_arbitration" and
+            payload.get("navigation_target_role") == "frontier")
     if capability_id == "multi_frame_strategic_visual_context":
         return kind == "model.request"
     return _successful(event, capability_id)
@@ -412,6 +439,8 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
     payload = _payload(event)
     if capability_id == "standalone_lumine_inference":
         return kind == "lumine.inference_attempt"
+    if capability_id == "gamescaling_async_proposals":
+        return kind == "gamescaling.inference_attempt"
     if capability_id == "lumine_dynamic_prompt_composition":
         return kind == "lumine.prompt_composition"
     if capability_id == "lumine_cpu_visual_monitoring":
@@ -471,6 +500,10 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
     if capability_id in {"camera_movement_estimation_compensation", "entity_velocity_trajectory_prediction",
                           "spatial_world_model_resource_navigation"}:
         return kind == "observation.available"
+    if capability_id == "spatial_frontier_exploration":
+        return (kind == "spatial.world_state" and
+            bool(payload.get("player_position_available")) and
+            _integer(payload.get("navigation_semantic_target_count")) == 0)
     if capability_id == "predictive_interception_collision_avoidance":
         return kind in {"cpu.dynamic_candidate_evaluation", "spatial.world_state"}
     if capability_id == "multi_frame_strategic_visual_context":
@@ -491,6 +524,9 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "standalone_lumine_inference":
         return kind == "lumine.inference_attempt" and state in {
             "failed", "timeout", "timed_out", "connection_failed", "parsing_failed", "translation_failed"}
+    if capability_id == "gamescaling_async_proposals":
+        return kind == "gamescaling.inference_attempt" and state in {
+            "failed", "timeout", "timed_out", "connection_failed", "parsing_failed", "translation_failed"}
     if capability_id == "lumine_dynamic_prompt_composition":
         return (kind == "lumine.prompt_composition" and
                 (state in {"failed", "error"} or bool(payload.get("error_type"))))
@@ -503,6 +539,10 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
                  bool(payload.get("error") or payload.get("exception"))))
     if capability_id == "lumine_cpu_action_arbitration":
         return kind == "lumine_cpu.arbitration" and state in {"error", "failed", "failure"}
+    if capability_id == "spatial_frontier_exploration":
+        return (kind == "lumine_cpu.navigation_arbitration" and
+            payload.get("navigation_target_role") == "frontier" and
+            payload.get("route_action_selected") is False)
     explicit_error = bool(payload.get("error") or payload.get("exception")) or state in {"error", "failed", "failure"}
     target = str(payload.get("capability_id") or payload.get("capability") or "").casefold()
     identified_for_capability = (target == capability_id or

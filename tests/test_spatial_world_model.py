@@ -221,6 +221,62 @@ def test_navigation_suggestion_uses_learned_player_identity_and_resource_target(
     assert suggestion["target_track_id"] == "r"
 
 
+def test_navigation_suggestion_explores_one_unknown_cell_from_confirmed_frontier():
+    model = SpatialWorldModel()
+    scene = Image.new("RGB", (160, 96), "black")
+    for index, x in enumerate((16, 20, 24), start=1):
+        model.update_frame(scene, observation_id=f"o{index}", episode_id="e", scene_id="s",
+            timestamp_s=1.0 + .2 * (index - 1), entities=[
+                {"track_id": "p", "semantic_role": "unknown", "centroid": (x, 16), "confidence": .9},
+            ], input_events=([{"input_dispatch_monotonic_s": .85,
+                "action": {"keys": ["ArrowRight"]}}] if index == 2 else
+                ([{"input_dispatch_monotonic_s": 1.05,
+                    "action": {"keys": ["ArrowRight"]}}] if index == 3 else [])))
+    model.last_grid = {
+        "width": 5, "height": 3, "cell_size_px": 32,
+        "occupancy": {(0, 1): "obstacle", (1, 1): "obstacle"},
+        "resource_costs": {}, "resource_use": {},
+        "traversable_cells": [(0, 0), (1, 0)],
+        "unknown_cell_count": 13, "geometry_confidence": .8,
+        "geometry_provenance": "visual_periodicity",
+    }
+
+    suggestion = model.navigation_suggestion()
+
+    assert suggestion is not None
+    assert suggestion["direction"] == "right"
+    assert suggestion["target_role"] == "frontier"
+    assert suggestion["target_track_id"] is None
+    assert suggestion["path"] == [(0, 0), (1, 0), (2, 0)]
+    assert suggestion["exploration_step"] is True
+    assert suggestion["source_observation_id"] == "o3"
+
+
+def test_navigation_frontier_does_not_route_through_unvisited_cells():
+    model = SpatialWorldModel()
+    scene = Image.new("RGB", (160, 96), "black")
+    for index, x in enumerate((16, 20, 24), start=1):
+        events = [] if index == 1 else [{"input_dispatch_monotonic_s": .8 + .2 * (index - 2),
+            "action": {"keys": ["ArrowRight"]}}]
+        model.update_frame(scene, observation_id=f"o{index}", episode_id="e", scene_id="s",
+            timestamp_s=1.0 + .2 * (index - 1), entities=[
+                {"track_id": "p", "semantic_role": "unknown", "centroid": (x, 16), "confidence": .9},
+            ], input_events=events)
+    model.last_grid = {
+        "width": 5, "height": 3, "cell_size_px": 32,
+        "occupancy": {(0, 1): "obstacle", (1, 1): "obstacle", (2, 1): "obstacle"},
+        "resource_costs": {}, "resource_use": {},
+        "traversable_cells": [(0, 0), (1, 0), (2, 0)],
+        "unknown_cell_count": 13, "geometry_confidence": .8,
+        "geometry_provenance": "visual_periodicity",
+    }
+
+    suggestion = model.navigation_suggestion()
+    assert suggestion is not None
+    assert suggestion["path"] == [(0, 0), (1, 0), (2, 0), (3, 0)]
+    assert set(suggestion["path"][:-1]) <= {(0, 0), (1, 0), (2, 0)}
+
+
 def test_temporal_context_selects_distinct_recent_frames_with_provenance():
     frames = [SimpleNamespace(observation_id=f"o{index}",
         captured_at_monotonic_s=float(index), screenshot_path=f"frame-{index}.png",

@@ -51,6 +51,33 @@ def test_fresh_numeric_gameplay_hud_recovers_from_exhausted_lifecycle(tmp_path):
     assert any("gameplay HUD" in row for row in decision.evidence)
 
 
+def test_kaggle_cpu_smoke_start_instruction_produces_grounded_key_action():
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    observation = replace(_observation(1, 0.0), captured_at_monotonic_s=now)
+    decision = manager.observe(observation, features=_features("0123456789abcdef"),
+        public_instructions=("Minimal visual control check. Press W to start. "
+                             "The W key is a valid game control."),
+        allowed_keys={"w"}, lifecycle_keys={"w"}, scene_id="smoke")
+    assert decision.state == "title"
+    assert decision.action == {"action": "press_key", "key": "w", "duration": 0.05}
+
+
+def test_kaggle_cpu_smoke_prompt_matches_public_lifecycle_start_contract():
+    import json
+    from pathlib import Path
+
+    notebook = Path(__file__).resolve().parents[1] / "docs/gca-v9-kaggle-submission-lumine2.ipynb"
+    cells = json.loads(notebook.read_text(encoding="utf-8"))["cells"]
+    smoke_cell = next("".join(cell.get("source", ())) for cell in cells
+        if "GCA_GGA_AGENT_CONFIG" in "".join(cell.get("source", ())) and
+           "agent_probe" in "".join(cell.get("source", ())) and
+           "physical Lumine2 CPU action" in "".join(cell.get("source", ())))
+    assert "Press W to start." in smoke_cell
+    assert "Press W once to verify" not in smoke_cell
+    assert "Last lifecycle state:" in smoke_cell
+
+
 @pytest.mark.parametrize(("text", "visual_label", "expected"), [
     ("GAME OVER SCORE: 250", "failure", "failure"),
     ("PAUSED SCORE: 250", "overlay", "overlay"),
@@ -635,6 +662,8 @@ def test_saved_offline_and_asteroid_active_visuals_confirm_gameplay_without_retr
 
 def test_lifecycle_recognizes_terminal_and_overlay_text():
     assert VisualLifecycleManager.classify_text("GAME OVER - press R to restart") == "failure"
+    assert VisualLifecycleManager.classify_text(
+        "== MISSION SUCCESS == Press ‘'R' to restart! ==") == "success"
     assert VisualLifecycleManager.classify_text("Level complete! Continue") == "success"
     assert VisualLifecycleManager.classify_text("Paused - press Escape to resume") == "overlay"
     assert VisualLifecycleManager.classify_text("Press Space to start") == "title"
@@ -877,7 +906,9 @@ def test_ocr_recognizes_terminal_banner_outside_the_hud_strip(tmp_path, monkeypa
         # The lower-overlay scan is a wide, thresholded crop; other scans get
         # empty OCR so the lifecycle result can only come from that source.
         if 3.0 < image.width / image.height < 8.0 and image.height > 300:
-            output = b"== MISSION SUCCESS == Press 'R' to restart! =="
+            # Tesseract on the retained Blarglike trace emits an extra smart
+            # quote before the ASCII quote around R.
+            output = "== MISSION SUCCESS == Press ‘'R' to restart! ==".encode()
         else:
             output = b""
         return SimpleNamespace(returncode=0, stdout=output)
@@ -897,7 +928,7 @@ def test_ocr_recognizes_terminal_banner_outside_the_hud_strip(tmp_path, monkeypa
     observation = replace(_observation(1), captured_at_monotonic_s=now, scene_id="scene")
     decision = manager.observe(observation, features=_features("abcd"),
         public_instructions="Use arrow keys to move.", allowed_keys={"ArrowUp"},
-        lifecycle_keys=set(), scene_id="scene")
+        lifecycle_keys={"r"}, scene_id="scene")
 
     assert decision.state == "success"
     assert decision.action == {"action": "press_key", "key": "r", "duration": 0.05}

@@ -437,6 +437,66 @@ def test_lumine_client_uses_reset_health_and_official_request_fields(monkeypatch
     client.close()
 
 
+def test_lumine_reset_retries_when_server_inference_slot_is_busy(monkeypatch):
+    import requests
+
+    statuses = iter((409, 200))
+    calls = []
+
+    class Response:
+        def __init__(self, status_code):
+            self.status_code = status_code
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise requests.HTTPError(response=self)
+
+    class Session:
+        def post(self, url, **kwargs):
+            calls.append(url)
+            return Response(next(statuses))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("agents.lumine2.requests.Session", Session)
+    monkeypatch.setattr("agents.lumine2.time.sleep", lambda _seconds: None)
+    client = Lumine2Client("http://localhost:8000", "Lumine2")
+
+    client.reset()
+
+    assert calls == ["http://localhost:8000/reset"] * 2
+
+
+def test_lumine_reset_fails_actionably_when_server_stays_busy(monkeypatch):
+    import requests
+
+    calls = []
+
+    class Response:
+        status_code = 409
+
+        @staticmethod
+        def json():
+            return {"detail": "Model inference slot is busy"}
+
+    class Session:
+        def post(self, url, **kwargs):
+            calls.append(url)
+            return Response()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("agents.lumine2.requests.Session", Session)
+    client = Lumine2Client("http://localhost:8000", "Lumine2", reset_wait_timeout=0)
+
+    with pytest.raises(RuntimeError, match="/reset remained busy.*Model inference slot is busy"):
+        client.reset()
+
+    assert calls == ["http://localhost:8000/reset"]
+
+
 def test_lumine_inference_sends_current_screenshot_as_data_url(tmp_path):
     image = tmp_path / "frame.jpg"
     Image.new("RGB", (32, 24), "black").save(image)

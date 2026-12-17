@@ -129,11 +129,14 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
         expected["benchmark_scope"] = "extended_14_game"
     version = str(config.get("benchmark_version") or "")
     lumine_execution_profile = {}
+    gamescaling_execution_profile = {}
     if version.startswith("V10.2."):
         from gca.gga_benchmark import _version_execution_profile
         registered = _version_execution_profile(version)
         if registered.get("agent") in {"lumine2", "lumine2-cpu"}:
             lumine_execution_profile = registered
+        elif registered.get("agent") == "gamescaling":
+            gamescaling_execution_profile = registered
     v82_modes = {"V8.2": "coach", "V8.2a": "observe", "V8.2b": "learn", "V8.2c": "coach"}
     v82_base = next((key for key in v82_modes if version == key or version.startswith(key + "-seed")), None)
     v888_variants = {"V8.8.8", "V8.8.8-A", "V8.8.8-B", "V8.8.8-C"}
@@ -152,6 +155,15 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
             "runtime": "official-kaggle-gga",
             "runs": 1, "duration_s_per_game": profile.get("duration_s_per_game", 60.0),
             "model": lumine_config.get("model", config.get("model")), "seed": 67})
+    elif gamescaling_execution_profile:
+        profile = gamescaling_execution_profile
+        gamescaling_config = config.get("gamescaling") if isinstance(
+            config.get("gamescaling"), dict) else {}
+        expected.update({"agent": "gamescaling",
+            "backend": "OpenAI-compatible vLLM GameScaling API",
+            "runtime": "official-kaggle-gga", "runs": 1,
+            "duration_s_per_game": profile.get("duration_s_per_game", 60.0),
+            "model": gamescaling_config.get("model", config.get("model")), "seed": 67})
     elif version.startswith("V8.8.9-E"):
         from gca.gga_benchmark import _version_execution_profile
         experiment_profile = _version_execution_profile(version)
@@ -298,17 +310,21 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
                     "actual": tactical.get(name), "expected": expected_value})
     actual_duration = config.get("duration_s_per_game")
     lumine_profile_duration = None
+    gamescaling_profile_duration = None
     if lumine_execution_profile:
         lumine_profile_duration = lumine_execution_profile.get("duration_s_per_game")
+    if gamescaling_execution_profile:
+        gamescaling_profile_duration = gamescaling_execution_profile.get("duration_s_per_game")
     duration_valid = (isinstance(actual_duration, (int, float)) and
         not isinstance(actual_duration, bool) and math.isfinite(float(actual_duration)) and
         actual_duration > 0 and (actual_duration in {300, 600} or
             actual_duration == lumine_profile_duration or
+            actual_duration == gamescaling_profile_duration or
             config.get("duration_override_s") == actual_duration))
     if not duration_valid:
         mismatches.append({"field": "duration_s_per_game", "actual": actual_duration,
             "duration_override_s": config.get("duration_override_s"),
-            "expected": "positive 300/600-second protocol or matching explicit duration_override_s"})
+            "expected": "positive 300/600 seconds, registered agent profile duration, or matching explicit duration_override_s"})
     return mismatches
 
 
