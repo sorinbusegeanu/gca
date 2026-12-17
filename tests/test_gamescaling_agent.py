@@ -338,6 +338,9 @@ def test_gamescaling_client_sends_vllm_contract_and_translates_reply():
             self.events.append((kind, payload, kwargs))
     trace = Trace()
     client.trace_writer = trace
+    captured = []
+    client.debug_writer = SimpleNamespace(submit=lambda prompt, answer:
+        captured.append((prompt, answer)))
     client.system_prompt = "native GameScaling prompt"
     observation = SimpleNamespace(image_bytes=buffer.getvalue(), public_info={
         "width":320,"height":200}, held_state={}, observation_id="ep:1", t=1.0)
@@ -363,6 +366,7 @@ def test_gamescaling_client_sends_vllm_contract_and_translates_reply():
     assert response[1]["state"] == "completed"
     assert response[1]["usage"] == {"completion_tokens": 12}
     assert response[1]["latency_s"] >= 0
+    assert captured == [(body, Response().json())]
     assert len(client.metrics["model_response_latency_s"]) == 1
     assert client.metrics["model_response_latency_s"][0] >= 0
 

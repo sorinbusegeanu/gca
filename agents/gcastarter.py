@@ -20,6 +20,8 @@ from PIL import Image
 from harnesses.actions import ActionPlan
 from harnesses.base import Decision
 from agents.gamescaling import GameScalingProposalClient, gamescaling_action_to_gca
+from agents._gcastarter.adaptive_strategy import (AdaptiveStrategyController,
+    VisibleScoreReader)
 
 
 ARROWS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]
@@ -407,9 +409,30 @@ class GcaStarterPolicy:
         self._last_trace: dict[str, Any] = {}
         self._metrics: dict[str, Any] = {}
         self._trace_writer = None
+        self.debug_dump_enabled = bool(config.get("gcastarter_debug", False))
+        self.debug_dump_writer = None
         tokenizer_model = ("gpt-6-luna" if self.backend == "codex_app_server"
                            else self.client.model)
         self.reasoning_memory = StarterReasoningMemory(model=tokenizer_model)
+        self.use_agent57 = bool(config.get("use_agent57", False))
+        self.adaptive_strategy = None
+        self._adaptive_pending_action = None
+        if self.use_agent57:
+            score_endpoint = str(config.get("gamescaling_api_url") or
+                config.get("model_endpoint") or os.environ.get("GAMESCALING_API_URL") or
+                os.environ.get("MODEL_API_URL") or os.environ.get("MODEL_BASE_URL") or
+                "http://127.0.0.1:8000/v1")
+            score_model = config.get("gcastarter_score_model")
+            if not score_model:
+                score_model = ("gamescaling" if self.backend == "codex_app_server" else
+                    config.get("gamescaling_model") or "gamescaling")
+            score_reader = VisibleScoreReader(endpoint=score_endpoint,
+                model=str(score_model),
+                api_key=config.get("gamescaling_api_key") or
+                    os.environ.get("GAMESCALING_API_KEY") or os.environ.get("MODEL_API_KEY"),
+                timeout_s=float(config.get("gcastarter_score_timeout_s", 8.0)))
+            self.adaptive_strategy = AdaptiveStrategyController(score_reader=score_reader,
+                seed=int(config.get("gcastarter_explorer_seed", 7)))
 
     @property
     def trace_writer(self):
@@ -419,6 +442,8 @@ class GcaStarterPolicy:
     def trace_writer(self, writer):
         self._trace_writer = writer
         self.client.trace_writer = writer
+        if getattr(self, "adaptive_strategy", None) is not None:
+            self.adaptive_strategy.trace_writer = writer
 
     @property
     def metrics(self):
@@ -432,11 +457,29 @@ class GcaStarterPolicy:
 
     async def activate(self, context) -> None:
         self._invalidate_episode_requests()
+        if getattr(self, "adaptive_strategy", None) is not None:
+            self.adaptive_strategy.reset(0.0)
         self.reasoning_memory.clear()
         self._mute_until = -1.0
         if hasattr(self.client, "reasoning_memory"):
             self.client.reasoning_memory = ""
         self._context = context
+        if getattr(self, "debug_dump_enabled", False):
+            from agents._gcastarter.debug_dump import AsyncDebugDumpWriter
+            if self.debug_dump_writer is not None:
+                self.debug_dump_writer.close()
+            root = Path(os.environ.get("GCA_GGA_TRACE_ROOT", "."))
+            run_id = os.environ.get("GCA_GGA_RUN_ID", "episode")
+            game = getattr(context, "game", None)
+            game_id = str(getattr(game, "game_id", None) or
+                          getattr(game, "game_name", None) or "game")
+            self.debug_dump_writer = AsyncDebugDumpWriter(
+                root / "gcastarter_debug" / f"{run_id}_{game_id}")
+            self.client.debug_writer = self.debug_dump_writer
+            if getattr(self, "adaptive_strategy", None) is not None:
+                self.adaptive_strategy.score_reader.debug_writer = self.debug_dump_writer
+            if self.backend == "codex_app_server":
+                self.client.backend.debug_writer = self.debug_dump_writer
         await self.client.activate(context)
         self.explorer.reset_game(None)
         player = getattr(getattr(context.game, "player", None), "controls", None)
@@ -444,10 +487,13 @@ class GcaStarterPolicy:
         self._allow_mouse = bool(getattr(player, "allow_clicks", True))
         self._proposal = None
         self._task = None
+        self._adaptive_pending_action = None
 
     async def finish_episode(self) -> None:
         self._invalidate_episode_requests()
         self._proposal = None
+        if getattr(self, "adaptive_strategy", None) is not None:
+            await self.adaptive_strategy.close()
 
     def _invalidate_episode_requests(self) -> None:
         self._request_generation += 1
@@ -459,7 +505,12 @@ class GcaStarterPolicy:
     async def close(self) -> None:
         if self._task and not self._task.done():
             self._task.cancel()
+        if getattr(self, "adaptive_strategy", None) is not None:
+            await self.adaptive_strategy.close()
         await self.client.close()
+        if self.debug_dump_writer is not None:
+            self.debug_dump_writer.close()
+            self.debug_dump_writer = None
 
     def _ground_model_action(self, action: Mapping[str, Any]) -> bool:
         if getattr(self, "backend", "gamescaling") == "codex_app_server":
@@ -534,6 +585,11 @@ class GcaStarterPolicy:
         return dict(action)
 
     async def decide(self, observation, **_kwargs):
+        if getattr(self, "adaptive_strategy", None) is not None:
+            return await self._decide_adaptive(observation)
+        return await self._decide_standard(observation)
+
+    async def _decide_standard(self, observation):
         info = dict(observation.public_info or {})
         self._viewport = (int(info.get("width", 1280)), int(info.get("height", 720)))
         image = observation.image_bytes
@@ -567,6 +623,95 @@ class GcaStarterPolicy:
             self._trace_writer.emit("gamescaling.arbitration", {
                 "selected": source in model_sources, "candidate_source": source,
                 "reason": "fresh_model_proposal" if source in model_sources else "notebook_cpu_explorer",
+                "observation_id": observation.observation_id}, elapsed_s=observation.t,
+                correlations={"observation_id": observation.observation_id}, critical=False)
+        return SimpleNamespace(controller_id=source,
+            decision=Decision(plan=ActionPlan(actions=[chosen] if chosen is not None else []), note=source))
+
+    def _adaptive_confirm_previous_action(self, observation) -> None:
+        pending, self._adaptive_pending_action = self._adaptive_pending_action, None
+        result = observation.previous_result or {}
+        if (pending is not None and isinstance(result, Mapping) and
+                result.get("actions") and not result.get("errors")):
+            at, strategy, action = pending
+            self.adaptive_strategy.record_action(at, action, strategy)
+
+    def _fresh_model_action(self, observation) -> tuple[dict[str, Any] | None, str | None]:
+        meta = self._proposal
+        if meta is None:
+            return None, None
+        if not self._proposal_fresh(meta, observation):
+            self._proposal = None
+            return None, None
+        proposal = meta[0]
+        plan = getattr(getattr(proposal, "decision", None), "plan", None)
+        candidates = list(getattr(plan, "actions", ()) or ())
+        if len(candidates) != 1 or not self._ground_model_action(candidates[0]):
+            return None, None
+        backend = getattr(self, "backend", "gamescaling")
+        return dict(candidates[0]), ("codex_app_server" if backend == "codex_app_server"
+                                     else "gamescaling")
+
+    async def _decide_adaptive(self, observation):
+        controller = self.adaptive_strategy
+        info = dict(observation.public_info or {})
+        self._viewport = (int(info.get("width", 1280)), int(info.get("height", 720)))
+        image = observation.image_bytes
+        if image is None and observation.screenshot_path:
+            image = observation.screenshot_path.read_bytes()
+        self._adaptive_confirm_previous_action(observation)
+        cpu_observation = SimpleNamespace(image=bytes(image), elapsed_s=float(observation.t),
+            info=info, last_action=observation.previous_result or {})
+        cpu_action = self._cpu_action(self.explorer.step(cpu_observation))
+        if cpu_action.get("action") == "skip":
+            cpu_action = None
+        self._submit(observation)
+        controller.maybe_request_score(observation, bytes(image))
+        strategy = controller.select_strategy(float(observation.t))
+        model_action, model_source = self._fresh_model_action(observation)
+        chosen: dict[str, Any] | None
+        source: str
+        if strategy == "cpu":
+            chosen, source = cpu_action, "gcastarter_cpu"
+            if float(observation.t) < self._mute_until and self.explorer.last_kind != "opener":
+                chosen = None
+        elif strategy == "vlm":
+            if model_action is not None:
+                chosen, source = model_action, model_source or "gamescaling"
+                self._mute_until = float(observation.t) + 1.2
+                self._proposal = None
+            elif self.explorer.last_kind == "opener":
+                chosen, source = cpu_action, "gcastarter_opener"
+            else:
+                chosen, source = None, "gcastarter_vlm_wait"
+        elif strategy == "hybrid":
+            chosen, source = cpu_action, "gcastarter_cpu"
+            if model_action is not None:
+                chosen, source = model_action, model_source or "gamescaling"
+                self._mute_until = float(observation.t) + 1.2
+                self._proposal = None
+            elif (float(observation.t) < self._mute_until and
+                    self.explorer.last_kind != "opener"):
+                chosen = None
+        else:  # repetition
+            chosen = controller.replay_action()
+            source = "gcastarter_repetition" if chosen is not None else "gcastarter_repetition_cold"
+            if chosen is None:
+                chosen, source = cpu_action, "gcastarter_repetition_cpu_fallback"
+                if (float(observation.t) < self._mute_until and
+                        self.explorer.last_kind != "opener"):
+                    chosen = None
+        if chosen is not None:
+            self._adaptive_pending_action = (float(observation.t), strategy, chosen)
+        else:
+            self._adaptive_pending_action = None
+        self._last_trace = {"gcastarter_selected_source": source,
+            "gcastarter_adaptive_strategy": strategy}
+        if self._trace_writer is not None:
+            self._trace_writer.emit("gamescaling.arbitration", {
+                "selected": source in {"gamescaling", "codex_app_server"},
+                "candidate_source": source, "adaptive_strategy": strategy,
+                "reason": "agent57_strategy_selection",
                 "observation_id": observation.observation_id}, elapsed_s=observation.t,
                 correlations={"observation_id": observation.observation_id}, critical=False)
         return SimpleNamespace(controller_id=source,

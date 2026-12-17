@@ -45,6 +45,8 @@ def test_gamescaling_notebook_keeps_native_adapter_and_tactical_bridge():
     assert "deployment_agent_config(" in code
     assert "GCA_MODEL_ALIAS = 'gemma4'" in code
     assert "GCA_STRATEGIC = {" in code
+    assert "Expected one NVIDIA RTX PRO 6000 GPU" in code
+    assert "gamescaling_dtype" not in code
 
 
 def test_gamescaling_notebook_cells_compile_and_bundle_adapter_matches_repository():
@@ -74,7 +76,7 @@ def test_gamescaling_kernel_metadata_uses_offline_rtx_pro_model_inputs():
     metadata = json.loads(MODEL_META.read_text(encoding="utf-8"))
     assert metadata["id"] == "zodrak/gca-v9-gga-submission-gemma4-gamescaling"
     assert metadata["enable_internet"] == "false"
-    assert metadata["machine_shape"] == "NvidiaRTXPro6000"
+    assert metadata["machine_shape"] == "NvidiaRtxPro6000"
     assert "zodrak/gca-v9-gemma4-v25-source-bundle" in metadata["dataset_sources"]
     assert "google/gemma-4/other/gemma-4-31b-it-qat-w4a16-ct/2" in metadata["model_sources"]
     assert "zodrak/gca-gamescaling-0-8b-s3/PyTorch/default/1" in metadata["model_sources"]

@@ -390,6 +390,7 @@ def run_official_gga_benchmark(
             with worker_lock:
                 worker_number = worker_ids.setdefault(worker, len(worker_ids) + 1)
             global_index = index * len(selected_ids) + index_in_run + 1
+            _notify_gcastarter_game_started(args, config, titles.get(game_id, game_id))
             progress.started(global_index, worker_number, game_id)
             job_id = f"{current_run_id}_{index_in_run + 1:02d}_{game_id}"
             runner_output = official_root / job_id
@@ -666,6 +667,7 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
                 timing["action_dispatch_s"].append(float(spans["action"]))
         trace_path = evidence_dir / "trace.jsonl"
         trace_events = _read_jsonl(trace_path)
+        model_response_latencies = _model_response_latency_samples(trace_events)
         metrics_path = evidence_dir / "trace_metrics.json"
         try:
             trace_metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
@@ -829,6 +831,7 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
             "steps": int(meta.get("steps") or len(steps)),
             "effective_actions": int(effective_actions),
             "model_calls": model_calls,
+            "model_response_latency_s": model_response_latencies,
             "tokens": usage,
             "execution_errors": int(meta.get("action_errors") or 0),
             "decision_timeouts": sum(
@@ -957,6 +960,31 @@ def _summary(samples: list[float]) -> dict[str, Any]:
     index = max(0, min(len(ordered) - 1, int(len(ordered) * .95 + .999999) - 1))
     return {"count": len(ordered), "mean": sum(ordered) / len(ordered),
             "p95": ordered[index]}
+
+
+def _model_response_latency_samples(trace_events: list[Mapping[str, Any]]) -> list[float]:
+    """Return terminal GameScaling and Codex Starter request round-trip samples."""
+    samples = []
+    for event in trace_events:
+        payload = event.get("payload") or {}
+        if event.get("event_type") == "model.response":
+            if payload.get("request_type") != "gamescaling":
+                continue
+        elif event.get("event_type") == "gcastarter.codex.inference":
+            if payload.get("state") not in {"completed", "failed"}:
+                continue
+        else:
+            continue
+        latency = payload.get("latency_s")
+        if isinstance(latency, (int, float)) and not isinstance(latency, bool) and latency >= 0:
+            samples.append(float(latency))
+    return samples
+
+
+def _notify_gcastarter_game_started(args: Any, config: Mapping[str, Any], title: str) -> None:
+    callback = getattr(args, "gcastarter_game_started_callback", None)
+    if config.get("agent") == "gcastarter" and callable(callback):
+        callback(title)
 
 
 __all__ = ["run_official_gga_benchmark"]

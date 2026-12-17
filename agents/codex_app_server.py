@@ -39,6 +39,8 @@ class CodexAppServerBackend:
         self._next_id = 0
         self._backlog: list[dict[str, Any]] = []
         self._thread_id: str | None = None
+        self.debug_writer = None
+        self._system_prompt = ""
         self._active_turn_id: str | None = None
         self.metrics: dict[str, Any] = {"model_calls": 0, "codex_app_server_calls": 0,
             "model_response_latency_s": []}
@@ -128,6 +130,7 @@ class CodexAppServerBackend:
 
     def start_episode(self, *, system_prompt: str) -> None:
         with self._rpc_lock:
+            self._system_prompt = system_prompt
             self._start()
             result = self._rpc("thread/start", {"model": self.model, "cwd": str(self._cwd),
                 "approvalPolicy": "never", "sandbox": "read-only", "ephemeral": True,
@@ -151,11 +154,12 @@ class CodexAppServerBackend:
         from agents.codex_cli import strict_schema
         schema = strict_schema(schema)
         thread_id = self._thread_id
-        result = self._rpc("turn/start", {"threadId": thread_id,
+        request_params = {"threadId": thread_id,
             "effort": self.effort, "serviceTierForTurn": "default", "input": [
                 {"type": "text", "text": prompt},
                 {"type": "localImage", "path": str(observation.screenshot_path), "detail": "auto"},
-            ], "outputSchema": schema})
+            ], "outputSchema": schema}
+        result = self._rpc("turn/start", request_params)
         turn_id = (result.get("turn") or {}).get("id")
         if not turn_id:
             raise RuntimeError("Codex app-server did not return a turn id")
@@ -163,11 +167,15 @@ class CodexAppServerBackend:
         events, deadline = list(self._backlog), time.monotonic() + self.timeout_s
         self._backlog = []
         items: list[dict[str, Any]] = []
+        debug_events: list[dict[str, Any]] = []
         while True:
             message = events.pop(0) if events else self._next_message(deadline-time.monotonic())
             method, params = message.get("method"), message.get("params") or {}
             if params.get("threadId") not in (None, self._thread_id):
                 continue
+            message_turn_id = params.get("turnId") or (params.get("turn") or {}).get("id")
+            if message_turn_id == turn_id:
+                debug_events.append(message)
             if method == "item/completed" and params.get("turnId") == turn_id:
                 item = params.get("item")
                 if isinstance(item, dict):
@@ -191,6 +199,10 @@ class CodexAppServerBackend:
         self.metrics["codex_app_server_calls"] += 1
         self.metrics["model_calls"] += 1
         response = {"turn": turn, "items": items}
+        if self.debug_writer is not None:
+            self.debug_writer.submit({"baseInstructions": self._system_prompt,
+                "turn/start": request_params}, {"turn/start": result,
+                    "events": debug_events})
         return ModelTurn(actions=actions, response=response,
             thinking="\n".join(str(item.get("text") or "") for item in items
                                  if item.get("type") == "reasoning"),
@@ -237,6 +249,7 @@ class CodexAppServerClient:
         self.metrics = self.backend.metrics
         self.last_trace: dict[str, Any] = {}
         self.trace_writer = None
+        self.debug_writer = None
         self._context = None
         self.reasoning_memory = ""
 
@@ -286,9 +299,21 @@ class CodexAppServerClient:
             writer.emit("gcastarter.codex.inference", {**trace_base, "state": "started"},
                 elapsed_s=observation.t, correlations=correlations)
         try:
-            turn = await asyncio.to_thread(self.backend.run, model_observation,
+            inference = asyncio.to_thread(self.backend.run, model_observation,
                 prompt=context_text + f" Viewport: {public.get('width', width)}x{public.get('height', height)}.",
                 contract=contract)
+            if getattr(self, "debug_writer", None) is None:
+                turn = await inference
+            else:
+                inference_task = asyncio.create_task(inference)
+                try:
+                    turn = await asyncio.shield(inference_task)
+                except asyncio.CancelledError:
+                    try:
+                        await inference_task
+                    except Exception:
+                        pass
+                    raise
         except Exception as exc:
             elapsed = max(0.0, time.perf_counter() - request_started)
             self.metrics.setdefault("model_response_latency_s", []).append(round(elapsed, 6))

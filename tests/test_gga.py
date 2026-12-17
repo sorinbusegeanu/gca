@@ -344,7 +344,7 @@ def test_unversioned_standard_gga_dry_run_resolves_v10232_and_spatial_capabiliti
         "--output", str(tmp_path / "default-v102")])
     assert asyncio.run(run_gga_benchmark(args)) == 0
     config = json.loads(capsys.readouterr().out)
-    assert config["benchmark_version"] == "V10.2.60"
+    assert config["benchmark_version"] == "V10.3.1"
     assert config["artifact_profile"] == "lean"
     assert config["games"] == list(OFFICIAL_GAME_ORDER)
     assert config["duration_s_per_game"] == 300
@@ -1094,3 +1094,63 @@ def test_v9_dispatches_benchmark_to_official_runner_without_blocking_event_loop(
     assert asyncio.run(benchmark.run_gga_benchmark(args)) == 17
     assert captured["selected_ids"] == OFFICIAL_GAME_ORDER
     assert captured["duration_s"] == 300
+
+
+def test_official_gcastarter_latency_samples_include_gamescaling_and_codex_failures():
+    from gca.gga_official_benchmark import _model_response_latency_samples
+
+    events = [
+        {"event_type": "model.response", "payload": {"request_type": "gamescaling",
+         "state": "completed", "request_id": "gs-ok", "latency_s": 0.25}},
+        {"event_type": "model.response", "payload": {"request_type": "gamescaling",
+         "state": "timeout", "request_id": "gs-failed", "latency_s": 2.5}},
+        {"event_type": "gcastarter.codex.inference", "payload": {
+         "state": "completed", "latency_s": 0.75}},
+        {"event_type": "gcastarter.codex.inference", "payload": {
+         "state": "failed", "latency_s": 3.0}},
+        {"event_type": "gcastarter.codex.inference", "payload": {
+         "state": "started"}},
+    ]
+
+    assert _model_response_latency_samples(events) == [0.25, 2.5, 0.75, 3.0]
+
+
+def test_official_result_rows_expose_response_latency_samples(tmp_path):
+    import json
+    from gca.gga_official_benchmark import _read_official_run
+
+    game_id, run_id = "asteroid_capitalist", "gcastarter-test"
+    runner_output = tmp_path / "official" / game_id
+    runner_output.mkdir(parents=True)
+    (runner_output / "episode.json").write_text(json.dumps({
+        "status": "ok", "elapsed_s": 300, "raw_best": 1,
+    }), encoding="utf-8")
+    (runner_output / "steps.jsonl").write_text("", encoding="utf-8")
+    episode_dir = tmp_path / "episodes" / f"{run_id}_{game_id}"
+    episode_dir.mkdir(parents=True)
+    (episode_dir / "trace.jsonl").write_text(json.dumps({
+        "event_type": "model.response", "payload": {
+            "request_type": "gamescaling", "state": "completed", "latency_s": 0.4}},
+    ) + "\n", encoding="utf-8")
+
+    class Runtime:
+        @staticmethod
+        def import_module(_name):
+            return SimpleNamespace(summarize_run=lambda _path: ([{
+                "game": game_id, "score": 0.25}], []))
+
+    result = _read_official_run(runtime=Runtime(), runner_output=tmp_path / "official",
+        output=tmp_path, run_id=run_id, seed=67, game_ids=(game_id,))
+
+    assert result["games"][0]["model_response_latency_s"] == [0.4]
+
+
+def test_official_game_start_hook_only_emits_for_gcastarter():
+    from gca.gga_official_benchmark import _notify_gcastarter_game_started
+
+    started = []
+    args = SimpleNamespace(gcastarter_game_started_callback=started.append)
+    _notify_gcastarter_game_started(args, {"agent": "gcastarter"}, "Cavebots")
+    _notify_gcastarter_game_started(args, {"agent": "gamescaling"}, "Off Line")
+
+    assert started == ["Cavebots"]

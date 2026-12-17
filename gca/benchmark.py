@@ -509,6 +509,8 @@ def parser() -> argparse.ArgumentParser:
                         help="vLLM served model name for --agent gamescaling")
     result.add_argument("--gcastarter-backend", choices=("gamescaling", "codex_app_server"),
                         default="gamescaling", help="inference backend used by GCA Starter")
+    result.add_argument("--use-agent57", action="store_true", default=False,
+                        help="enable GCA Starter's optional score-driven adaptive strategy controller")
     result.add_argument("--gamescaling-api-url", default=None,
                         help="OpenAI-compatible vLLM base URL for GameScaling")
     result.add_argument("--gamescaling-api-key", default=None,

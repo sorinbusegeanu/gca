@@ -341,6 +341,20 @@ def test_reasoning_memory_captures_parsed_response_without_executable_action():
     assert policy.reasoning_memory.entries == [
         (14.25, "The screen is a title page; wait for the game to start.")]
 
+    codex_policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    codex_policy.backend = "codex_app_server"
+    codex_policy.reasoning_memory = _reasoning_memory()
+    codex_result = SimpleNamespace(decision=SimpleNamespace(
+        thinking="The screen is a title page; wait for the game to start.",
+        plan=SimpleNamespace(actions=[])))
+    codex_task = SimpleNamespace(result=lambda: codex_result)
+    codex_policy._task = codex_task
+    codex_policy._request_generation = 9
+    codex_policy._request_finished(codex_task,
+        SimpleNamespace(t=14.5, episode_id="ep2"), 9)
+    assert codex_policy.reasoning_memory.entries == [
+        (14.5, "The screen is a title page; wait for the game to start.")]
+
 
 def test_reasoning_memory_clears_on_episode_activation():
     import asyncio
@@ -430,12 +444,19 @@ for line in sys.stdin:
     with Image.open(image_path) as image:
         width, height = image.size
     backend = codex_app_server.CodexAppServerBackend()
+    captured = []
+    backend.debug_writer = SimpleNamespace(submit=lambda prompt, answer:
+        captured.append((prompt, answer)))
     try:
         backend.start_episode(system_prompt="game instructions")
         turn = backend.run(Observation(image_path, width, height, "", ""),
             prompt="choose", contract=ActionContract(max_actions=1, duration_policy="optional"))
         assert turn.actions == [{"action": "press_key", "key": "ArrowLeft"}]
         assert backend.metrics["codex_app_server_calls"] == 1
+        assert captured[0][0]["baseInstructions"] == "game instructions"
+        assert captured[0][0]["turn/start"]["input"][0] == {"type": "text", "text": "choose"}
+        assert len(captured[0][1]["events"]) == 2
+        assert captured[0][1]["events"][-1]["method"] == "turn/completed"
     finally:
         backend.close()
 
@@ -512,14 +533,15 @@ def test_score_line_has_only_game_and_scores():
         "blarglike raw=12 normalized=0.250000")
 
 
-@pytest.mark.parametrize(("argv", "expected_model"), [
-    ([], "gamescaling"),
-    (["--model", "gamescaling"], "gamescaling"),
-    (["--model", "qwen3.5-0.8B"], "Qwen/Qwen3.5-0.8B"),
-    (["--model", "codex"], "gpt-6-luna"),
+@pytest.mark.parametrize(("argv", "expected_model", "expected_duration"), [
+    ([], "gamescaling", 300.0),
+    (["--model", "gamescaling"], "gamescaling", 300.0),
+    (["--model", "qwen3.5-0.8B"], "Qwen/Qwen3.5-0.8B", 300.0),
+    (["--model", "codex"], "gpt-6-luna", 300.0),
+    (["--duration", "12.5"], "gamescaling", 12.5),
 ])
 def test_runner_model_option_selects_served_model_without_changing_score_output(
-        argv, expected_model, monkeypatch, tmp_path, capsys):
+        argv, expected_model, expected_duration, monkeypatch, tmp_path, capsys):
     import json
     from pathlib import Path
     import tools.gcastarter as runner
@@ -532,10 +554,15 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
         observed["model"] = args.gamescaling_model
         observed["backend"] = args.gcastarter_backend
         observed["benchmark_version"] = args.benchmark_version
+        observed["duration_s"] = args.duration_s
         observed["output"] = Path(args.output)
+        start_callback = args.gcastarter_game_started_callback
         output = Path(args.output)
         output.mkdir(parents=True, exist_ok=True)
-        (output / "results.json").write_text(json.dumps({"runs": [{"games": [
+        for game in OFFICIAL_GAME_ORDER:
+            start_callback(game.replace("_", " ").title())
+        (output / "results.json").write_text(json.dumps({"aggregate_score": 0.15,
+            "runs": [{"games": [
             {"game_id": game, "raw_score": i, "normalized_score": i / 10,
              "status": "complete", "model_response_latency_s": [i + 1.0, i + 2.0]}
             for i, game in enumerate(OFFICIAL_GAME_ORDER)
@@ -549,10 +576,21 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert observed["backend"] == ("codex_app_server" if expected_model == "gpt-6-luna"
                                     else "gamescaling")
     assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
-    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.1.2")
+    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.2.2")
+    assert observed["duration_s"] == expected_duration
     output = capsys.readouterr()
     assert output.out.splitlines()[-1] == "model_response_time_p99=5.000000s"
-    assert len(output.out.splitlines()) == 5
+    assert output.out.splitlines()[-2] == "overall normalized score=0.150000"
+    assert len(output.out.splitlines()) == 10
+    from datetime import datetime
+    start_lines = output.out.splitlines()[:4]
+    assert all(" starting " in line for line in start_lines)
+    assert all(datetime.strptime(line.split(" starting ", 1)[0], "%H:%M:%S")
+               for line in start_lines)
+    assert [line.split(" starting ", 1)[1] for line in start_lines] == [
+        game.replace("_", " ").title() for game in OFFICIAL_GAME_ORDER]
+    assert output.out.splitlines()[0].endswith(" starting Asteroid Capitalist")
+    assert output.out.splitlines()[4].startswith(f"{OFFICIAL_GAME_ORDER[0]} raw=")
     assert output.err == ""
 
 
@@ -567,7 +605,8 @@ def test_runner_reports_unavailable_model_response_p99_when_no_calls(monkeypatch
     async def fake_benchmark(args):
         output = Path(args.output)
         output.mkdir(parents=True, exist_ok=True)
-        (output / "results.json").write_text(json.dumps({"runs": [{"games": [
+        (output / "results.json").write_text(json.dumps({"aggregate_score": 0.0,
+            "runs": [{"games": [
             {"game_id": game, "raw_score": 0, "normalized_score": 0.0,
              "status": "complete", "model_response_latency_s": []}
             for game in OFFICIAL_GAME_ORDER
@@ -578,6 +617,15 @@ def test_runner_reports_unavailable_model_response_p99_when_no_calls(monkeypatch
     assert runner.main([]) == 0
     output = capsys.readouterr()
     assert output.out.splitlines()[-1] == "model_response_time_p99=N/A"
+    assert output.out.splitlines()[-2] == "overall normalized score=0.000000"
+
+
+@pytest.mark.parametrize("duration", ["0", "-1", "nan", "inf", "not-a-number"])
+def test_gcastarter_duration_rejects_non_positive_or_non_finite_values(duration):
+    from tools.gcastarter import _argument_parser
+
+    with pytest.raises(SystemExit):
+        _argument_parser().parse_args(["--duration", duration])
 
 
 def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
@@ -585,13 +633,20 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V1.1.2"
-    assert BENCHMARK_VERSION == "V1.1.2-GCA-Starter"
+    assert VERSION == "V1.2.2"
+    assert BENCHMARK_VERSION == "V1.2.2-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
     assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
     assert _VERSION_EXECUTION_PROFILES["V1.1.1-GCA-Starter"]["starter_version"] == "V1.1.1"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.1.2"
+    assert _VERSION_EXECUTION_PROFILES["V1.1.2-GCA-Starter"]["starter_version"] == "V1.1.2"
+    assert _VERSION_EXECUTION_PROFILES["V1.1.3-GCA-Starter"]["starter_version"] == "V1.1.3"
+    assert _VERSION_EXECUTION_PROFILES["V1.1.4-GCA-Starter"]["starter_version"] == "V1.1.4"
+    assert _VERSION_EXECUTION_PROFILES["V1.1.5-GCA-Starter"]["starter_version"] == "V1.1.5"
+    assert _VERSION_EXECUTION_PROFILES["V1.1.6-GCA-Starter"]["starter_version"] == "V1.1.6"
+    assert _VERSION_EXECUTION_PROFILES["V1.2.0-GCA-Starter"]["starter_version"] == "V1.2.0"
+    assert _VERSION_EXECUTION_PROFILES["V1.2.1-GCA-Starter"]["starter_version"] == "V1.2.1"
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.2.2"
 
 
 def _jpeg() -> bytes:

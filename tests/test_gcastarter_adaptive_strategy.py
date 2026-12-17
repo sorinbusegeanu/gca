@@ -1,0 +1,257 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+
+def test_agent57_ucb_explores_each_strategy_then_uses_rewards():
+    from agents._gcastarter.adaptive_strategy import AdaptiveStrategyController
+
+    controller = AdaptiveStrategyController(score_reader=None, seed=7)
+    controller.reset(0.0)
+    selected = [controller.select_strategy(0.0)]
+    for t in (5.0, 10.0, 15.0):
+        selected.append(controller.select_strategy(t))
+    assert set(selected) == {"cpu", "vlm", "hybrid", "repetition"}
+
+    controller.record_reward("vlm", 20.0, at=16.0)
+    controller.record_reward("cpu", -1.0, at=16.0)
+    assert controller.select_strategy(20.0) == "vlm"
+
+
+def test_agent57_score_delta_is_attributed_by_capture_time_and_archived_for_replay():
+    from agents._gcastarter.adaptive_strategy import AdaptiveStrategyController
+
+    controller = AdaptiveStrategyController(score_reader=None)
+    controller.reset(0.0)
+    strategy = controller.select_strategy(0.0)
+    controller.record_action(1.0, {"action": "press_key", "key": "a"})
+    controller.record_score(0.0, 10.0, 0.95)
+    controller.select_strategy(5.0)
+    controller.record_score(5.0, 15.0, 0.95)
+
+    assert sum(reward for _at, reward in controller.reward_history[strategy]) == 5.0
+    assert controller.replay_action() == {"action": "press_key", "key": "a"}
+
+
+def test_agent57_does_not_credit_score_change_without_confirmed_action_in_interval():
+    from agents._gcastarter.adaptive_strategy import AdaptiveStrategyController
+
+    controller = AdaptiveStrategyController(score_reader=None)
+    strategy = controller.select_strategy(0.0)
+    controller.record_score(0.0, 10.0, 0.95)
+    controller.record_score(1.0, 12.0, 0.95)
+    assert not controller.reward_history[strategy]
+    assert controller.replay_action() is None
+
+    controller.record_action(1.1, {"action": "press_key", "key": "d"}, strategy)
+    controller.record_score(2.0, 13.0, 0.95)
+    assert sum(reward for _at, reward in controller.reward_history[strategy]) == 1.0
+    assert controller.replay_action() == {"action": "press_key", "key": "d"}
+
+
+def test_agent57_ignores_unreliable_score_and_resets_episode_statistics():
+    from agents._gcastarter.adaptive_strategy import AdaptiveStrategyController
+
+    controller = AdaptiveStrategyController(score_reader=None)
+    controller.reset(0.0)
+    controller.select_strategy(0.0)
+    controller.record_score(0.0, 10.0, 0.99)
+    strategy = controller.current_strategy
+    controller.record_action(0.5, {"action": "press_key", "key": "w"}, strategy)
+    controller.record_score(1.5, 500.0, 0.2)
+    assert not any(controller.reward_history.values())
+    controller.record_score(3.0, 12.0, 0.99)
+    assert sum(sum(reward for _at, reward in history)
+               for history in controller.reward_history.values()) == 2.0
+    controller.reset(0.0)
+    assert not any(controller.reward_history.values())
+    assert controller.previous_score is None
+
+
+def test_agent57_visible_score_reader_parses_only_confident_numeric_json(monkeypatch):
+    from agents._gcastarter.adaptive_strategy import VisibleScoreReader
+
+    reader = VisibleScoreReader.__new__(VisibleScoreReader)
+    assert reader._parse_response('{"score": 42, "confidence": 0.9, '
+        '"visible_text":"Score: 42"}') == (42.0, 0.9, "Score: 42")
+    assert reader._parse_response('{"score": 42, "confidence": 0.2, '
+        '"visible_text":"Score: 42"}') is None
+    assert reader._parse_response('{"score": 42, "confidence": 0.99, '
+        '"visible_text":"Score: 24"}') is None
+    assert reader._parse_response('{"score": null, "confidence": 0.99, '
+        '"visible_text":""}') is None
+
+
+def test_agent57_score_reads_are_scheduled_asynchronously_and_processed_by_capture_time():
+    import asyncio
+    from agents._gcastarter.adaptive_strategy import (AdaptiveStrategyController,
+        ScoreReading)
+
+    class SlowReader:
+        def __init__(self):
+            self.calls = []
+
+        async def read(self, _image, captured_at):
+            self.calls.append(captured_at)
+            await asyncio.sleep(max(0.0, 0.045 - captured_at * 0.01))
+            return ScoreReading(captured_at, 10.0 + captured_at, 0.95)
+
+    async def run():
+        reader = SlowReader()
+        controller = AdaptiveStrategyController(score_reader=reader)
+        for captured_at in (0.0, 1.5, 3.0, 4.5):
+            controller.maybe_request_score(SimpleNamespace(t=captured_at), b"jpeg")
+        assert len(controller._score_tasks) == 4
+        await asyncio.sleep(0.06)
+        assert reader.calls == [0.0, 1.5, 3.0, 4.5]
+        assert controller.previous_score.captured_at == 4.5
+        assert not controller._score_tasks
+        await controller.close()
+
+    asyncio.run(run())
+
+
+def test_gcastarter_agent57_flag_is_optional_and_disabled_by_default():
+    from gca.benchmark import parser
+
+    args = parser().parse_args([])
+    assert args.use_agent57 is False
+    enabled = parser().parse_args(["--use-agent57"])
+    assert enabled.use_agent57 is True
+    from tools.gcastarter import _argument_parser
+    assert _argument_parser().parse_args([]).use_agent57 is False
+    assert _argument_parser().parse_args(["--use-agent57"]).use_agent57 is True
+
+
+def test_gcastarter_runner_passes_agent57_option_into_benchmark_config(
+        monkeypatch, tmp_path, capsys):
+    import asyncio
+    import json
+    from pathlib import Path
+    import tools.gcastarter as runner
+    from gca.gga import OFFICIAL_GAME_ORDER
+
+    observed = {}
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+
+    async def fake_benchmark(args):
+        observed["enabled"] = args.use_agent57
+        output = Path(args.output)
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "results.json").write_text(json.dumps({"aggregate_score": 0,
+            "runs": [{"games": [{"game_id": game, "raw_score": 0,
+                "normalized_score": 0, "status": "complete"}
+                for game in OFFICIAL_GAME_ORDER]}]}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
+    assert runner.main(["--use-agent57"]) == 0
+    assert observed["enabled"] is True
+    capsys.readouterr()
+
+
+def test_gcastarter_policy_keeps_standard_path_unmodified_when_agent57_disabled():
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.adaptive_strategy = None
+    assert not getattr(policy, "use_agent57", False)
+
+
+def test_gcastarter_policy_routes_enabled_controller_strategy_to_existing_cpu_explorer():
+    import asyncio
+    from agents.gcastarter import GcaStarterPolicy
+
+    class Adaptive:
+        def maybe_request_score(self, _observation, _image):
+            pass
+
+        def select_strategy(self, _now):
+            return "cpu"
+
+        def replay_action(self):
+            return None
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.adaptive_strategy = Adaptive()
+    policy._adaptive_pending_action = None
+    policy.explorer = SimpleNamespace(step=lambda _observation: {
+        "action": "press_key", "key": "a"}, last_kind="arm")
+    policy._cpu_action = lambda action: dict(action)
+    policy._submit = lambda _observation: None
+    policy._proposal = None
+    policy._mute_until = -1.0
+    policy._trace_writer = None
+    policy._last_trace = {}
+    observation = SimpleNamespace(t=0.0, image_bytes=b"jpeg", screenshot_path=None,
+        public_info={}, previous_result={}, observation_id="obs-1", episode_id="ep-1")
+
+    result = asyncio.run(policy.decide(observation))
+
+    assert result.controller_id == "gcastarter_cpu"
+    assert result.decision.plan.actions == [{"action": "press_key", "key": "a"}]
+    assert policy._adaptive_pending_action == (
+        0.0, "cpu", {"action": "press_key", "key": "a"})
+
+
+def test_gcastarter_replay_archive_receives_only_confirmed_dispatched_actions():
+    from agents.gcastarter import GcaStarterPolicy
+
+    recorded = []
+
+    class Adaptive:
+        def record_action(self, at, action, strategy):
+            recorded.append((at, dict(action), strategy))
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.adaptive_strategy = Adaptive()
+    action = {"action": "press_key", "key": "a"}
+    policy._adaptive_pending_action = (2.0, "hybrid", action)
+    policy._adaptive_confirm_previous_action(SimpleNamespace(previous_result={
+        "actions": [action], "errors": []}))
+
+    assert recorded == [(2.0, action, "hybrid")]
+    assert policy._adaptive_pending_action is None
+
+
+def test_gcastarter_episode_activation_resets_agent57_learning():
+    import asyncio
+    from agents.gcastarter import GcaStarterPolicy
+
+    class Client:
+        reasoning_memory = ""
+
+        def invalidate_pending(self):
+            pass
+
+        async def activate(self, _context):
+            pass
+
+    class Adaptive:
+        def __init__(self):
+            self.reset_at = None
+
+        def reset(self, start_t):
+            self.reset_at = start_t
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.client = Client()
+    policy.adaptive_strategy = Adaptive()
+    policy.reasoning_memory = SimpleNamespace(clear=lambda: None)
+    policy._request_generation = 0
+    policy._task = None
+    policy._proposal = None
+    policy._mute_until = 10.0
+    policy.explorer = SimpleNamespace(reset_game=lambda _info: None)
+    context = SimpleNamespace(game=SimpleNamespace(
+        player=SimpleNamespace(controls=SimpleNamespace(allowed_keys=[], allow_clicks=True))))
+
+    asyncio.run(policy.activate(context))
+
+    assert policy.adaptive_strategy.reset_at == 0.0
+    assert policy._mute_until == -1.0
+
+
+def test_observation_has_capture_time_for_score_timestamp():
+    observation = SimpleNamespace(t=4.5, image_bytes=b"jpeg")
+    assert observation.t == 4.5

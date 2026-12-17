@@ -4,9 +4,21 @@ GCA Starter uses its own version namespace: `V1.0-GCA-Starter` is the pre-M01
 baseline, `V1.1-GCA-Starter` adds M01 reasoning memory, and `V1.1.1-GCA-Starter`
 adds model response latency reporting. `V1.1.2-GCA-Starter` fixes tokenizer-based
 memory accounting, parsed no-action reasoning retention, and episode CPU suppression
-reset. Their artifacts are written under matching
-`data/experiments/GCA-Starter/Vx.y[.z]/` directories. Historical global-version
-rows below are preserved and are not relabeled as Starter versions.
+reset. `V1.1.3-GCA-Starter` adds timestamped game-start output. `V1.1.4-GCA-Starter`
+fixes official-runtime metric collection and start-message delivery. `V1.1.5-GCA-Starter`
+adds the overall normalized score line after per-game scores. `V1.1.6-GCA-Starter`
+shortens game-start timestamps to `HH:MM:SS`. `V1.2.0-GCA-Starter` adds the optional
+`--use-agent57` score-driven strategy controller, disabled by default.
+`V1.2.1-GCA-Starter` adds opt-in `--debug` asynchronous raw prompt/answer dumps,
+archived under the run's `abti/` directory with a plain stdout transcript.
+`V1.2.2-GCA-Starter` adds `--duration SECONDS`, applied separately to each game
+(default 300). Starter artifacts are written under matching
+`data/experiments/GCA-Starter/Vx.y[.z]/` paths.
+Historical global-version rows remain unchanged.
+
+V10.3.1 is the current registered global profile after candidate-identity and
+custom-profile corrections. Its gameplay score remains unvalidated until a standard
+four-game run is completed; no result row is recorded yet.
 
 This table is the cumulative comparison record for the official four-game GGA
 practice suite. Scores are `raw / normalized`; normalized scores use the public GGA
@@ -134,6 +146,9 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | V10.2.118-gcastarter-codex-app-server | notebook generic explorer + Qwen/Qwen3.5-0.8B | 100.000 / 0.017361 | 2.000 / 0.001110 | 243.000 / 0.405000 | 77.000 / 0.098592 | 0.130516 | 0.130516 | 4/4 | 60.637 / 85.200 | 0.020 / 0.035 | 0.081 / 0.117 | 1.4483 | 1018 | N/A | 0 errors / 3 timeouts |
 | V10.2.118-gcastarter-codex-app-server (run gcastarter-20261217T165643Z) | notebook generic explorer + gpt-6-luna | 460.000 / 0.079861 | 0.000 / 0.000000 | 236.000 / 0.393333 | 55.000 / 0.070423 | 0.135904 | 0.135904 | 4/4 | 59.124 / 88.700 | 0.019 / 0.031 | 0.078 / 0.118 | 1.0983 | 73 | N/A | 0 errors / 3 timeouts |
 | V1.1.1-GCA-Starter | notebook generic explorer + Qwen/Qwen3.5-0.8B | 210.000 / 0.036458 | 2.000 / 0.001110 | 254.000 / 0.423333 | 53.000 / 0.067862 | 0.132191 | 0.132191 | 4/4 | 56.329 / 78.000 | 0.017 / 0.029 | 0.073 / 0.104 | 1.4317 | 1638 | N/A | 0 errors / 1 timeouts |
+| V1.1.5-GCA-Starter | notebook generic explorer + Qwen/Qwen3.5-0.8B | 470.000 / 0.081597 | 2.000 / 0.001110 | 294.000 / 0.490000 | 46.000 / 0.058899 | 0.157901 | 0.157901 | 4/4 | 56.534 / 78.100 | 0.016 / 0.025 | 0.073 / 0.102 | 1.4758 | 1454 | N/A | 0 errors / 1 timeouts |
+| V1.2.0-GCA-Starter | notebook generic explorer + Qwen/Qwen3.5-0.8B | 110.000 / 0.019097 | 1.000 / 0.000000 | 248.000 / 0.413333 | 52.000 / 0.066581 | 0.124753 | 0.124753 | 4/4 | 57.016 / 78.300 | 0.017 / 0.025 | 0.074 / 0.102 | 1.4892 | 1423 | N/A | 0 errors / 3 timeouts |
+| V1.2.1-GCA-Starter | notebook generic explorer + Qwen/Qwen3.5-0.8B | 440.000 / 0.076389 | 2.000 / 0.001110 | 299.000 / 0.498333 | 38.000 / 0.048656 | 0.156122 | 0.156122 | 4/4 | 56.588 / 78.400 | 0.016 / 0.025 | 0.073 / 0.102 | 1.4617 | 1456 | 12357206 | 0 errors / 1 timeouts |
 
 ### V8.8.8 tactical ablation runs
 

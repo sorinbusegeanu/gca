@@ -699,6 +699,28 @@ def test_gcastarter_codex_health_requires_inference_and_selected_action_evidence
     assert rows["gcastarter_codex_arbitration"]["status"] == "PASS"
 
 
+def test_gcastarter_agent57_health_requires_selected_strategy_trace_evidence():
+    config = {"agent": "gcastarter", "use_agent57": True, "games": ["blarglike"]}
+    events = [_event("gcastarter.adaptive_strategy", "blarglike", {
+        "state": "selected", "strategy": "hybrid"}, 1),
+        _event("gcastarter.score_observation", "blarglike", {
+            "state": "started"}, 2),
+        _event("gcastarter.score_observation", "blarglike", {
+            "state": "completed", "score": 42, "confidence": 0.95,
+            "evidence_verified": True}, 3)]
+    rows = {row["capability_id"]: row for row in build_capability_health(
+        {"episode": events}, config)["aggregate"]}
+    assert rows["gcastarter_agent57_strategy_selection"]["enabled"] is True
+    assert rows["gcastarter_agent57_strategy_selection"]["successful_outputs"] == 1
+    assert rows["gcastarter_agent57_strategy_selection"]["status"] == "PASS"
+    assert rows["gcastarter_visible_score_feedback"]["successful_outputs"] == 1
+    assert rows["gcastarter_visible_score_feedback"]["status"] == "PASS"
+
+    disabled = {row["capability_id"]: row for row in build_capability_health(
+        {"episode": events}, {**config, "use_agent57": False})["aggregate"]}
+    assert disabled["gcastarter_agent57_strategy_selection"]["status"] == "DISABLED"
+
+
 def test_retained_gcastarter_gamescaling_trace_does_not_claim_codex_capabilities():
     import json
     from pathlib import Path

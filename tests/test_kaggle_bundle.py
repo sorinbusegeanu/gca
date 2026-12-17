@@ -354,7 +354,8 @@ def test_lumine2_notebook_uses_official_gga_agent_and_offline_sash_inputs():
     assert "the original starter solvers" in sources
     assert "lumine2-cpu" in sources
     assert "five specialist step exceptions" in sources
-    assert "agents.lumine2_prompt" in sources or "build_lumine_prompt" in sources
+    assert "AGENT_SOURCE_MANIFEST" in sources and "source_archive" in sources
+    assert "EXPECTED_GCA_SOURCE_SHA256" in sources
     assert "force-thinking-steps" in sources or "FORCE_THINKING_STEPS" in sources
     assert "python_runtime_sha256" in sources
     assert "python313" in sources

@@ -59,6 +59,8 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("gamescaling_cpu_arbitration", "Independent GameScaling CPU lifecycle with direct execution of fresh grounded proposals", "gamescaling"),
     CapabilityDefinition("gcastarter_codex_inference", "GPT-6-Luna inference through persistent Codex app-server", "gcastarter_codex"),
     CapabilityDefinition("gcastarter_codex_arbitration", "Fresh grounded Codex actions selected over the GCA Starter explorer", "gcastarter_codex"),
+    CapabilityDefinition("gcastarter_agent57_strategy_selection", "Opt-in score-driven GCA Starter strategy selection", "use_agent57"),
+    CapabilityDefinition("gcastarter_visible_score_feedback", "Asynchronous visible-score extraction and strategy reward feedback", "use_agent57"),
 )
 
 _CAPABILITY_BY_ID = {item.capability_id: item for item in CAPABILITY_CATALOGUE}
@@ -144,6 +146,9 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
             "verified_route_step_feedback",
             "lumine_cpu_verified_recovery", "productive_persistence"}
     if agent == "gcastarter":
+        if definition.capability_id in {"gcastarter_agent57_strategy_selection",
+                "gcastarter_visible_score_feedback"}:
+            return bool(config.get("use_agent57", False))
         if definition.capability_id in {"gcastarter_codex_inference", "gcastarter_codex_arbitration"}:
             return (config.get("backend") == "codex_app_server" or
                     config.get("gcastarter_backend") == "codex_app_server")
@@ -221,6 +226,14 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "gcastarter_codex_arbitration":
         return (kind == "gamescaling.arbitration" and payload.get("selected") is True and
                 payload.get("candidate_source") == "codex_app_server")
+    if capability_id == "gcastarter_agent57_strategy_selection":
+        return (kind == "gcastarter.adaptive_strategy" and state == "selected" and
+                payload.get("strategy") in {"cpu", "vlm", "hybrid", "repetition"})
+    if capability_id == "gcastarter_visible_score_feedback":
+        return (kind == "gcastarter.score_observation" and state == "completed" and
+                isinstance(payload.get("score"), (int, float)) and
+                _finite_number(payload.get("confidence")) >= 0.7 and
+                payload.get("evidence_verified") is True)
     if capability_id == "async_visual_semantic_observation":
         return (kind == "visual.semantic_observation" and state == "completed" and
             (_integer(payload.get("matched_track_count")) > 0 or
@@ -420,6 +433,10 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
         return kind == "gcastarter.codex.inference"
     if capability_id == "gcastarter_codex_arbitration":
         return kind == "gamescaling.arbitration" and payload.get("candidate_source") == "codex_app_server"
+    if capability_id == "gcastarter_agent57_strategy_selection":
+        return kind == "gcastarter.adaptive_strategy"
+    if capability_id == "gcastarter_visible_score_feedback":
+        return kind == "gcastarter.score_observation" and state == "started"
     if capability_id == "lumine_dynamic_prompt_composition":
         return kind == "lumine.prompt_composition"
     if capability_id == "lumine_cpu_visual_monitoring":
@@ -521,6 +538,10 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
         return kind == "gcastarter.codex.inference"
     if capability_id == "gcastarter_codex_arbitration":
         return kind == "gamescaling.arbitration" and payload.get("candidate_source") == "codex_app_server"
+    if capability_id == "gcastarter_agent57_strategy_selection":
+        return kind == "gcastarter.adaptive_strategy"
+    if capability_id == "gcastarter_visible_score_feedback":
+        return kind == "gcastarter.score_observation"
     if capability_id == "lumine_dynamic_prompt_composition":
         return kind == "lumine.prompt_composition"
     if capability_id == "lumine_cpu_visual_monitoring":
@@ -626,6 +647,10 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
         return (kind == "gamescaling.arbitration" and
                 payload.get("candidate_source") == "codex_app_server" and
                 payload.get("selected") is not True)
+    if capability_id == "gcastarter_agent57_strategy_selection":
+        return kind == "gcastarter.adaptive_strategy" and state in {"failed", "error"}
+    if capability_id == "gcastarter_visible_score_feedback":
+        return kind == "gcastarter.score_observation" and state == "failed"
     if capability_id == "lumine_dynamic_prompt_composition":
         return (kind == "lumine.prompt_composition" and
                 (state in {"failed", "error"} or bool(payload.get("error_type"))))

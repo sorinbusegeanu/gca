@@ -63,7 +63,7 @@ def test_kaggle_cpu_smoke_start_instruction_produces_grounded_key_action():
     assert decision.action == {"action": "press_key", "key": "w", "duration": 0.05}
 
 
-def test_kaggle_cpu_smoke_prompt_matches_public_lifecycle_start_contract():
+def test_kaggle_lumine_smoke_checks_image_inference_and_episode_fallback():
     import json
     from pathlib import Path
 
@@ -71,11 +71,11 @@ def test_kaggle_cpu_smoke_prompt_matches_public_lifecycle_start_contract():
     cells = json.loads(notebook.read_text(encoding="utf-8"))["cells"]
     smoke_cell = next("".join(cell.get("source", ())) for cell in cells
         if "GCA_GGA_AGENT_CONFIG" in "".join(cell.get("source", ())) and
-           "agent_probe" in "".join(cell.get("source", ())) and
-           "physical Lumine2 CPU action" in "".join(cell.get("source", ())))
-    assert "Press W to start." in smoke_cell
-    assert "Press W once to verify" not in smoke_cell
-    assert "Last lifecycle state:" in smoke_cell
+           "unseen_lumine2_fallback_probe" in "".join(cell.get("source", ())))
+    assert "agent_probe = Agent()" in smoke_cell
+    assert "probe_jpeg" in smoke_cell
+    assert "fallback_action == 'cpu-fallback-probe'" in smoke_cell
+    assert "fallback_obs" in smoke_cell and "restarted_obs" in smoke_cell
 
 
 @pytest.mark.parametrize(("text", "visual_label", "expected"), [

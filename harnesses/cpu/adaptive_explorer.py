@@ -2943,6 +2943,12 @@ class AdaptiveExplorer:
 
     @staticmethod
     def _action_id(index: int, action: dict[str, Any]) -> str:
+        candidate_key = str(action.get("_candidate_key") or "")
+        if candidate_key.startswith("click:"):
+            return f"action:semantic:{candidate_key}"
+        if candidate_key.startswith(("approach:", "avoid:", "behavior:",
+                                     "spatial-plan:", "navigate:", "tactical:")):
+            return f"action:{candidate_key}"
         # Candidate identity describes the executable program, not just its
         # label. Keep native sequence order, per-slice duration, movement,
         # pointer, button and wheel parameters so physically different trials
@@ -3014,8 +3020,9 @@ class AdaptiveExplorer:
                 x, y = action.get("x"), action.get("y")
                 if isinstance(x, (int, float)) and isinstance(y, (int, float)):
                     if action.get("coordinate_space") == "normalized":
-                        width, height = getattr(observation, "public_info", {}).get("width", 1280), \
-                            getattr(observation, "public_info", {}).get("height", 720)
+                        public_info = getattr(observation, "public_info", None) or {}
+                        width, height = public_info.get("width", 1280), \
+                            public_info.get("height", 720)
                         x, y = float(x) * float(width), float(y) * float(height)
                     destination = (float(x), float(y))
                     if pointer_xy is not None:
@@ -3035,6 +3042,11 @@ class AdaptiveExplorer:
             "mouse_directions": mouse_directions,
             "absolute_destinations": absolute_destinations,
             "wheel_direction": (wheel > 0) - (wheel < 0)}
+        if (states == [((), ())] and not mouse_directions and
+                not absolute_destinations and wheel == 0):
+            # Unknown/native test actions have no extracted control effect;
+            # keep their distinct operation names from sharing one prior.
+            semantic["unmodeled_action"] = kind
         encoded = json.dumps(semantic, sort_keys=True, separators=(",", ":"),
                              ensure_ascii=True)
         return "effect:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]

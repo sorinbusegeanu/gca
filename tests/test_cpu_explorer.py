@@ -1015,6 +1015,17 @@ def test_visual_entity_candidates_have_stable_semantic_ids_and_hierarchical_cont
     assert "health-loss" in explorer._semantic_context
 
 
+def test_semantic_action_id_handles_missing_public_info():
+    explorer = AdaptiveExplorer(ExplorerConfig())
+    explorer._last_observation = _observation(Path("unused"), 0)
+    explorer._last_observation = replace(explorer._last_observation, public_info=None)
+
+    identity = explorer._semantic_action_id({"action": "mouse_move", "x": .5,
+        "y": .5, "coordinate_space": "normalized"})
+
+    assert identity.startswith("effect:")
+
+
 def test_tactical_entity_candidate_refreshes_coordinates_and_expires_when_track_stales():
     explorer = AdaptiveExplorer(ExplorerConfig(max_actions=8))
     explorer.viewport = (800, 600)

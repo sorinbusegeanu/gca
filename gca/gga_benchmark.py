@@ -62,7 +62,7 @@ from tools.trace.writer import redact_multimodal_request
 
 LOGGER = logging.getLogger(__name__)
 
-from .benchmark import _model_profile, _slug
+from .benchmark import DEFAULT_MODEL, _model_profile, _slug
 from .benchmark_results import aggregate_gga_metrics, append_gga_run_result_row
 from .gga import (
     GGA_DECISION_INTERVAL_S,
@@ -1224,6 +1224,41 @@ _VERSION_EXECUTION_PROFILES["V1.1.2-GCA-Starter"] = {
     "starter_version": "V1.1.2",
     "profile_description": "GCA Starter V1.1.2 enforces reasoning memory with the model tokenizer, retains valid parsed reasoning without executable actions, and resets CPU suppression at episode activation",
 }
+_VERSION_EXECUTION_PROFILES["V1.1.3-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.1.2-GCA-Starter"],
+    "starter_version": "V1.1.3",
+    "profile_description": "GCA Starter V1.1.3 prints a timestamped game-start line immediately before each episode",
+}
+_VERSION_EXECUTION_PROFILES["V1.1.4-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.1.3-GCA-Starter"],
+    "starter_version": "V1.1.4",
+    "profile_description": "GCA Starter V1.1.4 reports per-call P99 from official runtime response traces and prints game starts on the official execution path",
+}
+_VERSION_EXECUTION_PROFILES["V1.1.5-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.1.4-GCA-Starter"],
+    "starter_version": "V1.1.5",
+    "profile_description": "GCA Starter V1.1.5 prints the official unweighted overall normalized score after per-game scores",
+}
+_VERSION_EXECUTION_PROFILES["V1.1.6-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.1.5-GCA-Starter"],
+    "starter_version": "V1.1.6",
+    "profile_description": "GCA Starter V1.1.6 uses compact HH:MM:SS game-start timestamps",
+}
+_VERSION_EXECUTION_PROFILES["V1.2.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.1.6-GCA-Starter"],
+    "starter_version": "V1.2.0",
+    "profile_description": "GCA Starter V1.2.0 adds an opt-in Agent57-inspired score-driven strategy controller; disabled by default",
+}
+_VERSION_EXECUTION_PROFILES["V1.2.1-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.2.0-GCA-Starter"],
+    "starter_version": "V1.2.1",
+    "profile_description": "GCA Starter V1.2.1 adds opt-in asynchronous raw inference prompt and answer dumps",
+}
+_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.2.1-GCA-Starter"],
+    "starter_version": "V1.2.2",
+    "profile_description": "GCA Starter V1.2.2 adds a configurable per-game duration; default remains 300 seconds",
+}
 _VERSION_EXECUTION_PROFILES["V10.2.116-gamescaling-spatial-deadline-corrections"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.114-ordered-collision-path"],
     "profile_description": "Preserve semantic and tracking evidence in GameScaling spatial state; correlate route learning to confirmed selected actions; expire stale spatial and inference state at its gameplay deadline",
@@ -1245,6 +1280,10 @@ _VERSION_EXECUTION_PROFILES["V10.3"] = {
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],
         "visual_navigation_reconstruction": True},
     "profile_description": "Compatibility alias for the completed V10.2 spatial profile",
+}
+_VERSION_EXECUTION_PROFILES["V10.3.1"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.3"],
+    "profile_description": "V10.3.1 fixes stable adaptive candidate identity and preserves explicit unversioned hybrid settings",
 }
 
 # Cumulative ablation profiles share one execution path and change only the
@@ -5138,8 +5177,13 @@ async def run_gga_benchmark(args) -> int:
     if unknown:
         raise SystemExit(f"Unknown GGA practice games: {', '.join(sorted(unknown))}")
     agent_kind = getattr(args, "agent", None) or "hybrid"
-    benchmark_version = resolve_registered_version(
-        agent_kind, getattr(args, "benchmark_version", None))
+    requested_version = getattr(args, "benchmark_version", None)
+    explicit_custom_hybrid = (agent_kind == "hybrid" and requested_version is None and
+        (getattr(args, "hybrid_config", None) is not None or
+         getattr(args, "model", DEFAULT_MODEL) != DEFAULT_MODEL or
+         getattr(args, "hybrid_response_mode", None) is not None))
+    benchmark_version = (None if explicit_custom_hybrid else
+        resolve_registered_version(agent_kind, requested_version))
     args.benchmark_version = benchmark_version
     execution_profile = _version_execution_profile(benchmark_version)
     artifact_profile = getattr(args, "artifact_profile", None) or execution_profile.get(
@@ -5422,6 +5466,7 @@ async def run_gga_benchmark(args) -> int:
             _version_execution_profile(benchmark_version).get("repeat_same_seed") else
             "increment base seed per repetition"),
         "agent": agent_kind,
+        "use_agent57": bool(getattr(args, "use_agent57", False)) if agent_kind == "gcastarter" else False,
         "model": (getattr(args, "gamescaling_model", "gamescaling") if
                    agent_kind == "gcastarter" and
                    getattr(args, "gcastarter_backend", "gamescaling") == "codex_app_server" else
@@ -5650,6 +5695,8 @@ async def run_gga_benchmark(args) -> int:
             "lumine2_instruction": getattr(args, "lumine2_instruction", None),
             "gamescaling_model": getattr(args, "gamescaling_model", "gamescaling"),
             "gcastarter_backend": getattr(args, "gcastarter_backend", "gamescaling"),
+            "use_agent57": bool(getattr(args, "use_agent57", False)),
+            "gcastarter_debug": bool(getattr(args, "gcastarter_debug", False)),
             "gamescaling_api_url": getattr(args, "gamescaling_api_url", None) or
                 getattr(args, "model_endpoint", None),
             "gamescaling_api_key": getattr(args, "gamescaling_api_key", None),
@@ -5802,6 +5849,9 @@ async def run_gga_benchmark(args) -> int:
         for index, game_id in enumerate(selected_ids):
             game = games[game_id]
             seed = game_seed(current_seed, game_id)
+            game_started_callback = getattr(args, "gcastarter_game_started_callback", None)
+            if agent_kind == "gcastarter" and callable(game_started_callback):
+                game_started_callback(game.title or game_id)
             try:
                 result = await _run_game(
                     game=game,

@@ -95,6 +95,7 @@ class GameScalingProposalClient:
         self.metrics: dict[str, Any] = {}
         self.last_trace: dict[str, Any] = {}
         self.trace_writer = None
+        self.debug_writer = None
         self._request_generation = 0
 
     def invalidate_pending(self) -> None:
@@ -238,8 +239,20 @@ class GameScalingProposalClient:
     async def decide(self, observation, *, request_id: str | None = None,
                      reasoning_memory: str | None = None):
         memory = self.reasoning_memory if reasoning_memory is None else reasoning_memory
-        return await asyncio.to_thread(self._infer, observation, request_id=request_id,
-            reasoning_memory=memory)
+        if self.debug_writer is None:
+            return await asyncio.to_thread(self._infer, observation, request_id=request_id,
+                reasoning_memory=memory)
+        inference = asyncio.create_task(asyncio.to_thread(self._infer, observation,
+            request_id=request_id, reasoning_memory=memory))
+        try:
+            return await asyncio.shield(inference)
+        except asyncio.CancelledError:
+            if self.debug_writer is not None:
+                try:
+                    await inference
+                except Exception:
+                    pass
+            raise
 
     async def decide_with_deadline(self, observation, *, timeout_s: float,
                                    request_id: str | None = None,
@@ -324,6 +337,8 @@ class GameScalingProposalClient:
                                          headers=self._headers())
             response.raise_for_status()
             payload = response.json()
+            if self.debug_writer is not None:
+                self.debug_writer.submit(body, payload)
         except Exception as exc:
             self.metrics["inference_failures"] = int(self.metrics.get("inference_failures", 0)) + 1
             elapsed = time.perf_counter() - request_started_perf
