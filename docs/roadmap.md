@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 6.6
+# GCA Development Roadmap — Revision 6.7
 
 **Revision date:** 2026-12-17
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,7 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 6.7 | 2026-12-18 | Registers GCA Starter V1.4.8. Restores signed relative Qwen mouse deltas, converts each delta once to a clamped viewport endpoint for its six 33 ms slices, and records relative values in confirmed action history. Game rules, lifecycle controls and keyboard-only restrictions remain covered. Targeted Starter tests pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.4.8-relative-mouse.md`. |
 | 6.6 | 2026-12-18 | Registers GCA Starter V1.4.7. Qwen and visible-score prompts now use the game's authoritative `game_rules`; gameplay and lifecycle keys are normalized and admitted consistently through structured output, validation, grounding and official execution. Blarglike R and Off Line Space regressions pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.4.7-game-rules-lifecycle-controls.md`. |
 | 6.5 | 2026-12-18 | Registers GCA Starter V1.4.6. The optional `--debug` event stream now exposes Agent57 selected/confirmed actions, score-delta reward attribution and skipped reasons, successful replay-sequence storage/selection/fallback, and per-strategy UCB statistics. Events use the async debug writer and carry episode/gameplay time and available observation/request/action IDs. Targeted controller, policy and JSONL writer tests pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.4.6-agent57-debug-loop.md`. |
 | 6.4 | 2026-12-18 | Registers GCA Starter V1.4.5. The official benchmark latency extractor now includes Qwen `gcastarter_qwen` response events, so request samples reach result rows and the runner's P99 summary. Targeted extraction/result-row and runner tests pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.4.5-qwen-response-p99.md`. |

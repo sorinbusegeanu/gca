@@ -158,23 +158,9 @@ def _canonical_key(key: str, allowed_keys: set[str]) -> str:
     return candidate
 
 
-def _viewport_position(value: int, screenshot_extent: int, viewport_extent: int) -> int:
-    screenshot_pixel = float(value) * max(0, screenshot_extent - 1) / 1000.0
-    if screenshot_extent <= 1:
-        return 0
-    return max(0, min(viewport_extent - 1, int(round(
-        screenshot_pixel * max(0, viewport_extent - 1) / (screenshot_extent - 1)))))
-
-
-def image_size(image_bytes: bytes) -> tuple[int, int]:
-    with Image.open(io.BytesIO(image_bytes)) as image:
-        return image.size
-
-
 def action_to_gca(action: Mapping[str, Any], public_info: Mapping[str, Any], *,
                    pointer: tuple[float, float] | None, allowed_keys: set[str],
-                   allow_mouse: bool = True,
-                   screenshot_size: tuple[int, int] | None = None) -> dict[str, Any] | None:
+                   allow_mouse: bool = True) -> dict[str, Any] | None:
     if not validate_qwen_action(action, allowed_keys, allow_mouse=allow_mouse):
         return None
     keys = [_canonical_key(key, allowed_keys) for key in action["keys"]]
@@ -357,13 +343,8 @@ class QwenProposalClient:
             held = getattr(observation, "held_state", {}) or {}
             pointer = held.get("pointer") if isinstance(held, Mapping) else None
             valid = validate_qwen_action(decoded, self.allowed_keys, allow_mouse=self.allow_mouse)
-            image_bytes = getattr(observation, "image_bytes", None)
-            if image_bytes is None and getattr(observation, "screenshot_path", None):
-                from pathlib import Path
-                image_bytes = Path(observation.screenshot_path).read_bytes()
             native = action_to_gca(decoded, public, pointer=pointer,
-                allowed_keys=self.allowed_keys, allow_mouse=self.allow_mouse,
-                screenshot_size=image_size(bytes(image_bytes))) if valid else None
+                allowed_keys=self.allowed_keys, allow_mouse=self.allow_mouse) if valid else None
             elapsed = max(0.0, time.monotonic() - started)
             self.metrics.setdefault("model_response_latency_s", []).append(elapsed)
             usage = payload.get("usage", {}) or {}

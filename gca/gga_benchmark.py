@@ -1309,6 +1309,11 @@ _VERSION_EXECUTION_PROFILES["V1.4.7-GCA-Starter"] = {
     "starter_version": "V1.4.7",
     "profile_description": "GCA Starter V1.4.7 uses game.game_rules for Qwen and score-reader prompts and includes normalized lifecycle keys in Qwen schemas, validation, grounding and execution",
 }
+_VERSION_EXECUTION_PROFILES["V1.4.8-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.4.7-GCA-Starter"],
+    "starter_version": "V1.4.8",
+    "profile_description": "GCA Starter V1.4.8 uses signed relative Qwen mouse deltas, applied once per action window, while retaining game rules and lifecycle controls",
+}
 _VERSION_EXECUTION_PROFILES["V10.2.116-gamescaling-spatial-deadline-corrections"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.114-ordered-collision-path"],
     "profile_description": "Preserve semantic and tracking evidence in GameScaling spatial state; correlate route learning to confirmed selected actions; expire stale spatial and inference state at its gameplay deadline",
@@ -5567,7 +5572,7 @@ async def run_gga_benchmark(args) -> int:
             "max_tokens": getattr(args, "gcastarter_max_tokens", 128),
             "timeout_s": getattr(args, "gamescaling_timeout_s", 30.0),
             "history_len": 5, "thinking": False,
-            "action_schema": "keys, mouse_x, mouse_y, mouse_buttons, scroll",
+            "action_schema": "keys, mouse_dx, mouse_dy, mouse_buttons, scroll",
         } if agent_kind == "gcastarter" else None),
         "gamescaling": ({
             "model": getattr(args, "gamescaling_model", "gamescaling"),

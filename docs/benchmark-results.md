@@ -37,6 +37,9 @@ benchmarking.
 `V1.4.7-GCA-Starter` uses authoritative game rules in gameplay and score prompts,
 and includes normalized lifecycle controls throughout the Qwen action path.
 V1.4.7 gameplay score remains unvalidated until benchmarking.
+`V1.4.8-GCA-Starter` restores signed relative Qwen mouse movement, applying the
+converted movement once per action window and serializing confirmed actions with
+relative deltas. V1.4.8 gameplay score remains unvalidated until benchmarking.
 Historical global-version rows remain unchanged.
 
 V10.3.1 is the current registered global profile after candidate-identity and
