@@ -31,6 +31,8 @@ constrains Qwen's action schema to available controls and emits scroll only once
 per action. V1.4.4 gameplay score remains unvalidated until benchmarked.
 `V1.4.5-GCA-Starter` includes Qwen response latency samples from official runtime
 traces for the P99 summary. V1.4.5 gameplay score remains unvalidated until
+benchmarking. `V1.4.6-GCA-Starter` expands opt-in debug events to cover the full
+Agent57 learning loop. V1.4.6 gameplay score remains unvalidated until
 benchmarking.
 Historical global-version rows remain unchanged.
 
@@ -170,6 +172,7 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | V1.2.2-GCA-Starter | notebook generic explorer + Qwen/Qwen3.5-0.8B | 480.000 / 0.083333 | 1.000 / 0.000000 | 299.000 / 0.498333 | 94.000 / 0.120359 | 0.175506 | 0.175506 | 4/4 | 56.457 / 77.400 | 0.016 / 0.024 | 0.073 / 0.101 | 1.3350 | 1477 | 12485541 | 0 errors / 1 timeouts |
 | V1.4.3-GCA-Starter | notebook generic explorer + Qwen/Qwen3.5-0.8B | 360.000 / 0.062500 | 2.000 / 0.001110 | 170.000 / 0.283333 | 47.000 / 0.060179 | 0.101781 | 0.101781 | 4/4 | 56.066 / 77.700 | 0.016 / 0.026 | 0.072 / 0.102 | 1.3250 | 3760 | N/A | 0 errors / 1 timeouts |
 | V1.4.4-GCA-Starter | notebook generic explorer + Qwen/Qwen3.5-0.8B | 360.000 / 0.062500 | 2.000 / 0.001110 | 290.000 / 0.483333 | 60.000 / 0.076825 | 0.155942 | 0.155942 | 4/4 | 56.212 / 77.100 | 0.017 / 0.026 | 0.073 / 0.102 | 1.3500 | 3492 | N/A | 0 errors / 1 timeouts |
+| V1.4.4-GCA-Starter (run gcastarter-20261218_062301) | notebook generic explorer + Qwen/Qwen3.5-0.8B | 0.000 / 0.000000 | 1.000 / 0.000000 | 107.000 / 0.178333 | 47.000 / 0.060179 | 0.059628 | 0.059628 | 4/4 | 56.281 / 76.900 | 0.019 / 0.030 | 0.075 / 0.106 | 0.5792 | 4715 | N/A | 0 errors / 1 timeouts |
 
 ### V8.8.8 tactical ablation runs
 

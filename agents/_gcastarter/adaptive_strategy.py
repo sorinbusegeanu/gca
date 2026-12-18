@@ -211,12 +211,38 @@ class AdaptiveStrategyController:
         self.seed = int(seed)
         self.rng = random.Random(self.seed)
         self.trace_writer = None
+        self.debug_writer = None
+        self._debug_episode_id: str | None = None
+        self._debug_observation_id: str | None = None
+        self._debug_request_id: str | None = None
+        self._debug_elapsed_s = 0.0
+        self._last_replay_context: dict[str, Any] = {}
         self.reset(0.0)
 
     def _emit(self, event_type: str, payload: Mapping[str, Any], elapsed_s: float) -> None:
         writer = self.trace_writer
         if writer is not None:
             writer.emit(event_type, dict(payload), elapsed_s=elapsed_s, critical=False)
+
+    def set_debug_context(self, *, episode_id: str | None = None,
+                          observation_id: str | None = None,
+                          request_id: str | None = None,
+                          elapsed_s: float | None = None) -> None:
+        self._debug_episode_id = episode_id
+        self._debug_observation_id = observation_id
+        self._debug_request_id = request_id
+        if elapsed_s is not None:
+            self._debug_elapsed_s = float(elapsed_s)
+
+    def _emit_debug(self, event_type: str, payload: Mapping[str, Any], elapsed_s: float, *,
+                    episode_id: str | None = None, observation_id: str | None = None,
+                    request_id: str | None = None, action_id: str | None = None) -> None:
+        writer = self.debug_writer
+        if writer is not None:
+            writer.submit_event(event_type, dict(payload), elapsed_s=elapsed_s,
+                episode_id=episode_id or self._debug_episode_id,
+                observation_id=observation_id or self._debug_observation_id,
+                request_id=request_id or self._debug_request_id, action_id=action_id)
 
     def reset(self, start_t: float = 0.0) -> None:
         for task in getattr(self, "_score_tasks", {}):
@@ -240,6 +266,7 @@ class AdaptiveStrategyController:
             maxlen=self.MAX_REPLAY_SEQUENCES)
         self._replay_sequence_index = 0
         self._replay_action_index = 0
+        self._last_replay_context = {}
 
     def _prune(self, now: float) -> None:
         cutoff = float(now) - self.REWARD_WINDOW_S
@@ -267,8 +294,16 @@ class AdaptiveStrategyController:
         if self._active_interval is not None:
             self._active_interval["end"] = now
             self.intervals.append(self._active_interval)
-        strategy = max(STRATEGIES, key=lambda name: (
-            self._ucb(name, now), self.rng.random()))
+        previous_strategy = self.current_strategy
+        ucb_values = {name: self._ucb(name, now) for name in STRATEGIES}
+        accumulated = {name: sum(reward for _at, reward in self.reward_history[name])
+                       for name in STRATEGIES}
+        counts_before = {name: len(self.selection_history[name]) for name in STRATEGIES}
+        means = {name: accumulated[name] / counts_before[name] if counts_before[name]
+                 else 0.0 for name in STRATEGIES}
+        bonuses = {name: (None if math.isinf(ucb_values[name]) else
+                    ucb_values[name] - means[name]) for name in STRATEGIES}
+        strategy = max(STRATEGIES, key=lambda name: (ucb_values[name], self.rng.random()))
         self.current_strategy = strategy
         self._next_choice_at = now + self.window_s
         self.selection_history[strategy].append(now)
@@ -276,14 +311,25 @@ class AdaptiveStrategyController:
             "end": None, "actions": []}
         self._emit("gcastarter.adaptive_strategy", {"state": "selected",
             "strategy": strategy, "window_s": self.window_s}, now)
+        self._emit_debug("agent57.strategy_selected", {
+            "previous_strategy": previous_strategy, "new_strategy": strategy,
+            "selection_count_per_strategy": {name: len(self.selection_history[name])
+                                              for name in STRATEGIES},
+            "accumulated_reward_per_strategy": accumulated,
+            "mean_reward_per_strategy": means,
+            "ucb_exploration_bonus_per_strategy": bonuses,
+            "ucb_value_per_strategy": {name: ("infinity" if math.isinf(value) else value)
+                                       for name, value in ucb_values.items()},
+            "window_s": self.window_s}, now)
         return strategy
 
     def record_action(self, now: float, action: Mapping[str, Any] | None,
-                      strategy: str | None = None) -> None:
+                      strategy: str | None = None, *,
+                      action_id: str | None = None) -> bool:
         if action is None:
-            return
+            return False
         if str(action.get("action", "")) in {"skip", "wait"}:
-            return
+            return False
         intervals = list(self.intervals)
         if self._active_interval is not None:
             intervals.append(self._active_interval)
@@ -292,30 +338,88 @@ class AdaptiveStrategyController:
                     (interval.get("end") is None or float(now) < float(interval["end"])) and
                     (strategy is None or interval["strategy"] == strategy)):
                 interval["actions"].append((float(now), deepcopy(dict(action))))
-                return
+                if self.debug_writer is not None:
+                    interval.setdefault("action_refs", []).append({"action_id": action_id,
+                        "at": float(now)})
+                return True
+        return False
 
-    def record_reward(self, strategy: str, reward: float, *, at: float) -> None:
-        if strategy not in self.reward_history or not math.isfinite(float(reward)):
+    def record_reward(self, strategy: str, reward: float, *, at: float,
+                      attribution: Mapping[str, Any] | None = None) -> None:
+        attribution = dict(attribution or {})
+        current_reading = attribution.get("current_score_reading")
+        current_reading = current_reading if isinstance(current_reading, Mapping) else {}
+        overlap_rows = attribution.get("overlapping_strategy_intervals") or ()
+        first_action_id = next((action_id for row in overlap_rows
+            if isinstance(row, Mapping) for action_id in row.get("action_ids", ())
+            if action_id), None)
+        valid = strategy in self.reward_history and math.isfinite(float(reward))
+        if not valid:
+            self._emit_debug("agent57.reward_recorded", {
+                "strategy": strategy, "reward": reward, "recorded": False,
+                "skipped_reason": "unknown_strategy_or_nonfinite_reward",
+                "attribution": attribution}, float(at),
+                observation_id=current_reading.get("observation_id"),
+                request_id=current_reading.get("request_id"), action_id=first_action_id)
             return
         self.reward_history[strategy].append((float(at), float(reward)))
+        self._emit_debug("agent57.reward_recorded", {
+            "strategy": strategy, "reward": float(reward), "recorded": True,
+            "attribution": attribution}, float(at),
+            observation_id=current_reading.get("observation_id"),
+            request_id=current_reading.get("request_id"), action_id=first_action_id)
+
+    @staticmethod
+    def _score_debug_value(reading: ScoreReading | None) -> dict[str, Any] | None:
+        if reading is None:
+            return None
+        return {"score": reading.score, "confidence": reading.confidence,
+            "captured_at": reading.captured_at, "visible_text": reading.visible_text,
+            "request_id": reading.request_id, "observation_id": reading.observation_id}
 
     def record_score(self, captured_at: float, score: float | None,
-                     confidence: float) -> None:
+                     confidence: float, *, request_id: str | None = None,
+                     observation_id: str | None = None,
+                     visible_text: str | None = None) -> None:
         captured_at = float(captured_at)
         if (score is None or isinstance(score, bool) or
                 not math.isfinite(float(score)) or not math.isfinite(float(confidence)) or
                 not 0.7 <= float(confidence) <= 1.0):
+            self._emit_debug("agent57.reward_attribution", {
+                "previous_score_reading": self._score_debug_value(self.previous_score),
+                "current_score_reading": {"score": score, "confidence": confidence,
+                    "captured_at": captured_at, "request_id": request_id,
+                    "observation_id": observation_id, "visible_text": visible_text},
+                "score_delta": None, "overlapping_strategy_intervals": [],
+                "reward_by_strategy": {}, "skipped_reason": "score_missing_or_unreliable"},
+                captured_at, observation_id=observation_id, request_id=request_id)
             return
-        current = ScoreReading(captured_at, float(score), float(confidence))
+        current = ScoreReading(captured_at, float(score), float(confidence), visible_text,
+            request_id=request_id, observation_id=observation_id)
         previous = self.previous_score
         self.previous_score = current
-        if previous is None or captured_at <= previous.captured_at:
+        if previous is None:
+            self._emit_debug("agent57.reward_attribution", {
+                "previous_score_reading": None,
+                "current_score_reading": self._score_debug_value(current),
+                "score_delta": None, "overlapping_strategy_intervals": [],
+                "reward_by_strategy": {}, "skipped_reason": "no_previous_score_baseline"},
+                captured_at, observation_id=observation_id, request_id=request_id)
+            return
+        if captured_at <= previous.captured_at:
+            self._emit_debug("agent57.reward_attribution", {
+                "previous_score_reading": self._score_debug_value(previous),
+                "current_score_reading": self._score_debug_value(current),
+                "score_delta": None, "overlapping_strategy_intervals": [],
+                "reward_by_strategy": {}, "skipped_reason": "score_capture_not_newer"},
+                captured_at, observation_id=observation_id, request_id=request_id)
             return
         reward = current.score - previous.score  # type: ignore[operator]
         spans = list(self.intervals)
         if self._active_interval is not None:
             spans.append({**self._active_interval, "end": captured_at})
         overlaps: list[tuple[dict[str, Any], float, list[dict[str, Any]]]] = []
+        overlap_debug: list[dict[str, Any]] = []
         for interval in spans:
             start = max(previous.captured_at, float(interval["start"]))
             interval_end = interval.get("end")
@@ -323,29 +427,96 @@ class AdaptiveStrategyController:
             if end > start:
                 actions = [action for action_at, action in interval["actions"]
                            if previous.captured_at <= action_at <= current.captured_at]
+                action_ids = [ref.get("action_id") for ref in interval.get("action_refs", ())
+                    if previous.captured_at <= float(ref.get("at", -1)) <= current.captured_at]
+                overlap_debug.append({"strategy": interval["strategy"],
+                    "start": float(interval["start"]), "end": end,
+                    "overlap_duration_s": end - start, "actions": actions,
+                    "action_ids": action_ids})
                 if actions:
                     overlaps.append((interval, end - start, actions))
         total = sum(duration for _, duration, _ in overlaps)
         if total <= 0:
+            self._emit_debug("agent57.reward_attribution", {
+                "previous_score_reading": self._score_debug_value(previous),
+                "current_score_reading": self._score_debug_value(current),
+                "score_delta": reward, "overlapping_strategy_intervals": overlap_debug,
+                "reward_by_strategy": {},
+                "skipped_reason": "no_overlapping_confirmed_actions"},
+                captured_at, observation_id=observation_id, request_id=request_id)
             return
+        reward_by_strategy: dict[str, float] = {}
+        positive_sequences = []
         for interval, duration, actions in overlaps:
             attributed = reward * duration / total
-            self.record_reward(interval["strategy"], attributed, at=captured_at)
+            strategy_name = interval["strategy"]
+            reward_by_strategy[strategy_name] = reward_by_strategy.get(strategy_name, 0.0) + attributed
+            attribution = {"previous_score_reading": self._score_debug_value(previous),
+                "current_score_reading": self._score_debug_value(current),
+                "score_delta": reward, "overlapping_strategy_intervals": overlap_debug,
+                "reward_by_strategy": {strategy_name: attributed}, "skipped_reason": None}
+            self.record_reward(strategy_name, attributed, at=captured_at,
+                               attribution=attribution)
             if attributed > 0:
-                self.positive_sequences.append({"reward": attributed,
-                    "actions": actions, "at": captured_at})
+                sequence = {"reward": attributed, "actions": actions, "at": captured_at}
+                action_ids = [ref.get("action_id") for ref in interval.get("action_refs", ())
+                    if previous.captured_at <= float(ref.get("at", -1)) <= current.captured_at]
+                if self.debug_writer is not None:
+                    sequence.update(sequence_id=uuid.uuid4().hex, action_ids=action_ids,
+                                    strategy=strategy_name)
+                self.positive_sequences.append(sequence)
                 self._replay_sequence_index = len(self.positive_sequences) - 1
                 self._replay_action_index = 0
+                positive_sequences.append(sequence)
+        self._emit_debug("agent57.reward_attribution", {
+            "previous_score_reading": self._score_debug_value(previous),
+            "current_score_reading": self._score_debug_value(current),
+            "score_delta": reward, "overlapping_strategy_intervals": overlap_debug,
+            "reward_by_strategy": reward_by_strategy, "skipped_reason": None},
+            captured_at, observation_id=observation_id, request_id=request_id)
+        for sequence in positive_sequences:
+            action_ids = sequence.get("action_ids", [])
+            self._emit_debug("agent57.sequence_registered", {
+                "sequence_id": sequence.get("sequence_id"),
+                "strategy": sequence.get("strategy"),
+                "stored_action_sequence": sequence["actions"],
+                "action_ids": action_ids, "associated_reward": sequence["reward"],
+                "retained_sequence_count": len(self.positive_sequences)}, captured_at,
+                observation_id=observation_id, request_id=request_id,
+                action_id=action_ids[0] if action_ids else None)
 
     def replay_action(self) -> dict[str, Any] | None:
         if not self.positive_sequences:
+            self._last_replay_context = {"available": False,
+                "reason": "no_positive_reward_sequences"}
+            self._emit_debug("agent57.replay_action", {"available": False,
+                "reason": self._last_replay_context["reason"],
+                "retained_sequence_count": 0}, self._debug_elapsed_s)
             return None
         sequences = list(self.positive_sequences)
         self._replay_sequence_index %= len(sequences)
-        actions = sequences[self._replay_sequence_index]["actions"]
+        sequence_index = self._replay_sequence_index
+        sequence = sequences[sequence_index]
+        actions = sequence["actions"]
         if not actions:
+            self._last_replay_context = {"available": False,
+                "reason": "selected_sequence_empty"}
+            self._emit_debug("agent57.replay_action", {"available": False,
+                "reason": self._last_replay_context["reason"],
+                "retained_sequence_count": len(sequences)}, self._debug_elapsed_s)
             return None
-        action = deepcopy(actions[self._replay_action_index % len(actions)])
+        action_index = self._replay_action_index % len(actions)
+        action = deepcopy(actions[action_index])
+        action_ids = sequence.get("action_ids", ())
+        source_action_id = action_ids[action_index] if action_index < len(action_ids) else None
+        self._last_replay_context = {"available": True,
+            "sequence_id": sequence.get("sequence_id"), "source_action_id": source_action_id,
+            "strategy": sequence.get("strategy"), "sequence_index": sequence_index,
+            "action_index": action_index, "associated_reward": sequence["reward"]}
+        self._emit_debug("agent57.replay_action", {"available": True, "reason": None,
+            **self._last_replay_context, "retained_sequence_count": len(sequences),
+            "selected_action": action, "source_action_id": source_action_id},
+            self._debug_elapsed_s, action_id=source_action_id)
         self._replay_action_index += 1
         if self._replay_action_index >= len(actions):
             self._replay_action_index = 0
@@ -403,7 +574,9 @@ class AdaptiveStrategyController:
             captured_at = self._score_schedule.popleft()
             reading = self._score_results.pop(captured_at)
             if reading is not None:
-                self.record_score(reading.captured_at, reading.score, reading.confidence)
+                self.record_score(reading.captured_at, reading.score, reading.confidence,
+                    request_id=reading.request_id, observation_id=reading.observation_id,
+                    visible_text=reading.visible_text)
 
     async def close(self) -> None:
         tasks = list(self._score_tasks)

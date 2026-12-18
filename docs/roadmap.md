@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 6.4
+# GCA Development Roadmap — Revision 6.5
 
 **Revision date:** 2026-12-17
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,7 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 6.5 | 2026-12-18 | Registers GCA Starter V1.4.6. The optional `--debug` event stream now exposes Agent57 selected/confirmed actions, score-delta reward attribution and skipped reasons, successful replay-sequence storage/selection/fallback, and per-strategy UCB statistics. Events use the async debug writer and carry episode/gameplay time and available observation/request/action IDs. Targeted controller, policy and JSONL writer tests pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.4.6-agent57-debug-loop.md`. |
 | 6.4 | 2026-12-18 | Registers GCA Starter V1.4.5. The official benchmark latency extractor now includes Qwen `gcastarter_qwen` response events, so request samples reach result rows and the runner's P99 summary. Targeted extraction/result-row and runner tests pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.4.5-qwen-response-p99.md`. |
 | 6.3 | 2026-12-17 | Registers GCA Starter V1.4.4. Qwen's structured response schema is now grounded in game controls, excluding mouse actions for keyboard-only games. Scroll is emitted in only the first of six execution slices. Targeted regressions cover schema constraints and one-shot scroll; no gameplay benchmark was run, so score impact remains unvalidated. See `docs/experiments/GCA-Starter-V1.4.4-control-schema-scroll.md`. |
 | 6.2 | 2026-12-17 | Registers GCA Starter V1.4.3. Qwen conversion omits execution coordinates when both normalized mouse axes are null, preserving cursor position and allowing keyboard-only actions to pass grounding for keyboard-controlled games. Absolute mouse positioning and mouse-control validation remain covered by regressions. No gameplay benchmark was run; score impact remains unvalidated. See `docs/experiments/GCA-Starter-V1.4.3-qwen-null-mouse.md`. |

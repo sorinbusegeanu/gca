@@ -1299,6 +1299,11 @@ _VERSION_EXECUTION_PROFILES["V1.4.5-GCA-Starter"] = {
     "starter_version": "V1.4.5",
     "profile_description": "GCA Starter V1.4.5 includes Qwen inference response latencies in official benchmark results for the runner's P99 summary",
 }
+_VERSION_EXECUTION_PROFILES["V1.4.6-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.4.5-GCA-Starter"],
+    "starter_version": "V1.4.6",
+    "profile_description": "GCA Starter V1.4.6 exposes Agent57 action confirmation, score reward attribution, sequence replay and UCB selection through asynchronous debug events",
+}
 _VERSION_EXECUTION_PROFILES["V10.2.116-gamescaling-spatial-deadline-corrections"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.114-ordered-collision-path"],
     "profile_description": "Preserve semantic and tracking evidence in GameScaling spatial state; correlate route learning to confirmed selected actions; expire stale spatial and inference state at its gameplay deadline",

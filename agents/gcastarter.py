@@ -471,7 +471,15 @@ class GcaStarterPolicy:
                     "episode_id": episode_id}, critical=False)
             self.client.debug_writer = self.debug_dump_writer
             if getattr(self, "adaptive_strategy", None) is not None:
-                self.adaptive_strategy.score_reader.debug_writer = self.debug_dump_writer
+                self.adaptive_strategy.debug_writer = self.debug_dump_writer
+                score_reader = getattr(self.adaptive_strategy, "score_reader", None)
+                if score_reader is not None:
+                    score_reader.debug_writer = self.debug_dump_writer
+        elif getattr(self, "adaptive_strategy", None) is not None:
+            self.adaptive_strategy.debug_writer = None
+            score_reader = getattr(self.adaptive_strategy, "score_reader", None)
+            if score_reader is not None:
+                score_reader.debug_writer = None
         await self.client.activate(context)
         if getattr(self, "adaptive_strategy", None) is not None:
             score_reader = getattr(self.adaptive_strategy, "score_reader", None)
@@ -512,7 +520,10 @@ class GcaStarterPolicy:
                     "state": "completed", **writer.summary}, critical=False)
             self.client.debug_writer = None
             if getattr(self, "adaptive_strategy", None) is not None:
-                self.adaptive_strategy.score_reader.debug_writer = None
+                self.adaptive_strategy.debug_writer = None
+                score_reader = getattr(self.adaptive_strategy, "score_reader", None)
+                if score_reader is not None:
+                    score_reader.debug_writer = None
 
     def _invalidate_episode_requests(self) -> asyncio.Task | None:
         self._request_generation += 1
@@ -680,24 +691,61 @@ class GcaStarterPolicy:
             decision=Decision(plan=ActionPlan(actions=[chosen] if chosen is not None else []), note=source,
                 provider_metadata={"gcastarter_debug_action_id": action_id} if action_id else None))
 
-    def _debug_selected_action(self, observation, action, source: str, reason: str) -> str | None:
+    def _debug_selected_action(self, observation, action, source: str, reason: str, *,
+                               request_id: str | None = None,
+                               strategy: str | None = None) -> str | None:
         writer = getattr(self, "debug_dump_writer", None)
         if writer is None:
             return None
         action_id = __import__("uuid").uuid4().hex if action is not None else None
-        writer.submit_event("action.proposed", {"source": source, "action": action,
+        replay_context = (getattr(getattr(self, "adaptive_strategy", None),
+            "_last_replay_context", {}) or {}) if source == "gcastarter_repetition" else {}
+        writer.submit_event("action.proposed", {"source": source, "strategy": strategy,
+            "source_replay_action_id": replay_context.get("source_action_id"),
+            "source_replay_sequence_id": replay_context.get("sequence_id"), "action": action,
             "accepted": action is not None, "rejection_reason": None if action is not None else reason,
             "reason": reason}, elapsed_s=observation.t, episode_id=observation.episode_id,
-            observation_id=observation.observation_id, action_id=action_id)
+            observation_id=observation.observation_id, request_id=request_id,
+            action_id=action_id)
         return action_id
 
     def _adaptive_confirm_previous_action(self, observation) -> None:
         pending, self._adaptive_pending_action = self._adaptive_pending_action, None
-        result = observation.previous_result or {}
-        if (pending is not None and isinstance(result, Mapping) and
-                result.get("actions") and not result.get("errors")):
-            at, strategy, action = pending
-            self.adaptive_strategy.record_action(at, action, strategy)
+        result = getattr(observation, "previous_result", None)
+        if pending is None:
+            return
+        if isinstance(pending, Mapping):
+            at, strategy, action = (pending.get("at"), pending.get("strategy"),
+                                    pending.get("action"))
+            source, action_id, request_id = (pending.get("source"),
+                pending.get("action_id"), pending.get("request_id"))
+        else:
+            at, strategy, action = pending[:3]
+            source = action_id = request_id = None
+        confirmed = (isinstance(result, Mapping) and bool(result.get("actions")) and
+                     not result.get("errors"))
+        rejection_reason = (None if confirmed else
+            "execution_errors" if isinstance(result, Mapping) and result.get("errors") else
+            "no_actions_reported" if isinstance(result, Mapping) else
+            "missing_execution_result")
+        registered = False
+        if confirmed:
+            if action_id is None:
+                registered = bool(self.adaptive_strategy.record_action(at, action, strategy))
+            else:
+                registered = bool(self.adaptive_strategy.record_action(
+                    at, action, strategy, action_id=action_id))
+        writer = getattr(self, "debug_dump_writer", None)
+        if writer is not None:
+            writer.submit_event("agent57.action_confirmation", {
+                "selected_action": action, "source": source, "strategy": strategy,
+                "execution_result": result, "confirmed": confirmed,
+                "rejection_reason": rejection_reason,
+                "agent57_action_registered": registered},
+                elapsed_s=float(getattr(observation, "t", at or 0.0)),
+                episode_id=getattr(observation, "episode_id", None),
+                observation_id=getattr(observation, "observation_id", None),
+                request_id=request_id, action_id=action_id)
 
     def _fresh_model_action(self, observation) -> tuple[dict[str, Any] | None, str | None]:
         meta = self._proposal
@@ -734,6 +782,11 @@ class GcaStarterPolicy:
         if image is None and observation.screenshot_path:
             image = observation.screenshot_path.read_bytes()
         self._adaptive_confirm_previous_action(observation)
+        set_debug_context = getattr(controller, "set_debug_context", None)
+        if callable(set_debug_context):
+            set_debug_context(episode_id=observation.episode_id,
+                observation_id=observation.observation_id,
+                elapsed_s=float(observation.t))
         cpu_observation = SimpleNamespace(image=bytes(image), elapsed_s=float(observation.t),
             info=info, last_action=observation.previous_result or {})
         cpu_action = self._cpu_action(self.explorer.step(cpu_observation))
@@ -781,7 +834,9 @@ class GcaStarterPolicy:
                         self.explorer.last_kind != "opener"):
                     chosen = None
         if chosen is not None:
-            self._adaptive_pending_action = (float(observation.t), strategy, chosen)
+            self._adaptive_pending_action = {"at": float(observation.t),
+                "strategy": strategy, "action": chosen, "source": source,
+                "request_id": model_request_id if source == "qwen" else None}
         else:
             self._adaptive_pending_action = None
         self._last_trace = {"gcastarter_selected_source": source,
@@ -794,7 +849,20 @@ class GcaStarterPolicy:
                 "observation_id": observation.observation_id}, elapsed_s=observation.t,
                 correlations={"observation_id": observation.observation_id}, critical=False)
         action_id = self._debug_selected_action(observation, chosen, source,
-            f"agent57:{strategy}")
+            f"agent57:{strategy}", request_id=(model_request_id if source == "qwen" else None),
+            strategy=strategy)
+        if isinstance(self._adaptive_pending_action, dict):
+            self._adaptive_pending_action["action_id"] = action_id
+        if debug_writer is not None and source == "gcastarter_repetition_cpu_fallback":
+            replay_context = dict(getattr(controller, "_last_replay_context", {}) or {})
+            debug_writer.submit_event("agent57.replay_fallback", {
+                "strategy": strategy,
+                "reason": replay_context.get("reason", "replay_action_unavailable"),
+                "fallback_source": source, "fallback_action": chosen,
+                "replay_context": replay_context}, elapsed_s=observation.t,
+                episode_id=observation.episode_id,
+                observation_id=observation.observation_id,
+                action_id=action_id)
         if debug_writer is not None:
             debug_writer.submit_event("action.arbitration", {
                 "strategy": strategy, "selected_source": source,
