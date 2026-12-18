@@ -75,7 +75,7 @@ def test_offline_analyzer_classifies_responses_and_reward_attribution(tmp_path):
     assert len(report["gameplay_contribution"]["ambiguous_attribution"]) == 1
 
 
-def test_debug_publisher_imports_runtime_events_and_keeps_raw_files(tmp_path, monkeypatch):
+def test_debug_publisher_keeps_raw_files_local_and_publishes_only_markdown(tmp_path, monkeypatch):
     import tools.gcastarter as runner
 
     monkeypatch.setattr(runner, "ROOT", tmp_path)
@@ -95,8 +95,9 @@ def test_debug_publisher_imports_runtime_events_and_keeps_raw_files(tmp_path, mo
     events = (dump / "events.jsonl").read_text(encoding="utf-8")
     assert '"event_type":"evaluator.score"' in events
     mirror = tmp_path / "abti" / f"run-id--{runner.BENCHMARK_VERSION}"
-    assert (mirror / "gcastarter_debug/run_game/prompt_000001.json").is_file()
-    assert not (mirror / "gcastarter_debug.zip").exists()
+    assert (dump / "prompt_000001.json").is_file()
+    assert not (mirror / "gcastarter_debug").exists()
+    assert sorted(path.name for path in mirror.iterdir()) == ["sysout.md"]
 
 
 def test_gcastarter_cli_debug_is_opt_in():
@@ -106,7 +107,7 @@ def test_gcastarter_cli_debug_is_opt_in():
     assert _argument_parser().parse_args(["--debug"]).debug
 
 
-def test_debug_artifacts_include_raw_dumps_and_stdout_in_abti_mirror(tmp_path, monkeypatch):
+def test_debug_artifacts_include_raw_dumps_locally_and_only_summary_markdown_in_abti(tmp_path, monkeypatch):
     import tools.gcastarter as runner
 
     monkeypatch.setattr(runner, "ROOT", tmp_path)
@@ -115,16 +116,17 @@ def test_debug_artifacts_include_raw_dumps_and_stdout_in_abti_mirror(tmp_path, m
     dump.mkdir(parents=True)
     (dump / "prompt_000001.json").write_text('{"messages":[]}', encoding="utf-8")
     (dump / "answer_000001.json").write_text('{"choices":[]}', encoding="utf-8")
+    (output / "summary.md").write_text("# Run summary\n", encoding="utf-8")
     runner._publish_debug_artifacts(output, "run-id", ["score line", "aggregate"])
 
     assert (output / "gcastarter_debug/game/prompt_000001.json").is_file()
     assert (output / "gcastarter_debug/game/answer_000001.json").is_file()
     assert (output / "sysout.md").read_text() == "score line\naggregate\n"
     mirror = tmp_path / "abti" / f"run-id--{runner.BENCHMARK_VERSION}"
-    assert (mirror / "gcastarter_debug/game/prompt_000001.json").is_file()
-    assert (mirror / "gcastarter_debug/game/answer_000001.json").is_file()
-    assert not (mirror / "gcastarter_debug.zip").exists()
     assert (mirror / "sysout.md").read_text() == "score line\naggregate\n"
+    assert (mirror / "summary.md").read_text() == "# Run summary\n"
+    assert not (mirror / "gcastarter_debug").exists()
+    assert sorted(path.name for path in mirror.iterdir()) == ["summary.md", "sysout.md"]
 
 
 def test_debug_cli_enables_policy_capture_and_writes_sysout(tmp_path, monkeypatch):
@@ -148,7 +150,7 @@ def test_debug_cli_enables_policy_capture_and_writes_sysout(tmp_path, monkeypatc
     import json
     monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
     assert runner.main(["--debug"]) == 0
-    run_dir = next((tmp_path / "data/experiments/GCA-Starter/V1.2.3").iterdir())
+    run_dir = next((tmp_path / "data/experiments/GCA-Starter/V1.2.4").iterdir())
     sysout = (run_dir / "sysout.md").read_text()
     assert "starting " in sysout
     assert f"overall normalized score=0.000000" in sysout

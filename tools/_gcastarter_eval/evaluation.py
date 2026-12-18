@@ -132,6 +132,7 @@ def summarize_results(rows: list[dict[str, Any]]) -> dict[str, Any]:
         vision_means = [value for value in vision_means if value is not None]
         return {
             "count": count,
+            "failed_response_count": sum(row.get("status") == "failed" for row in items),
             "valid_response_rate": (
                 sum(row["schema_valid"] and row["control_valid"] for row in valid_rows) / len(valid_rows)
                 if valid_rows else None
@@ -144,6 +145,8 @@ def summarize_results(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "press_hold_release_mean": _judge_mean(judges, "press_hold_release"),
             "recovery_mean": _judge_mean(judges, "recovery"),
             "vision_quality_mean": statistics.fmean(vision_means) if vision_means else None,
+            "vision_judge_failure_count": sum(bool(row.get("vision_assessment_error")) for row in items),
+            "vision_judge_success_count": sum(isinstance(row.get("vision_assessment"), dict) for row in items),
             "repeat_ineffective_rate": _rate(items, "repeats_ineffective_action"),
             "latency_mean_s": statistics.fmean(latency) if latency else None,
             "latency_p95_s": _percentile(latency, .95),
@@ -195,6 +198,9 @@ def _select_winner(overall: dict[str, dict[str, Any]]) -> dict[str, Any]:
     if has_vision:
         basis = "Highest mean vision-judge quality across intention, spatial targeting, action sequencing and recovery; ties use deterministic intention alignment, fewer repeated ineffective actions, then P95 latency."
         recommendation = f"Validate {winner} in a full ABTI gameplay benchmark; offline scores do not establish a gameplay score improvement."
+    elif sum(row.get("vision_judge_failure_count", 0) for row in overall.values()):
+        basis = "Highest deterministic acceptable-action rate; judge scoring failed, so visual quality is unavailable."
+        recommendation = "Resolve the Codex app-server judge errors and rerun before selecting a gameplay prompt."
     else:
         basis = "Highest deterministic acceptable-action rate; ties use fewer repeated ineffective actions, then P95 latency. No vision judge was configured."
         recommendation = f"Run {winner} with the vision judge before full ABTI validation; targeting and action-sequence quality were not assessed visually."

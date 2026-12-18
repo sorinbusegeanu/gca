@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from jsonschema import Draft202012Validator
 
 from .client import request_completion, response_text
 from .prompts import _image_item
@@ -20,6 +21,11 @@ JUDGE_SCHEMA = {
     "required": ["intention_alignment", "spatial_accuracy", "press_hold_release", "recovery", "reason"],
     "additionalProperties": False,
 }
+
+
+def _validated_assessment(value: Any) -> dict[str, Any]:
+    Draft202012Validator(JUDGE_SCHEMA).validate(value)
+    return value
 
 
 def assess_with_vision_model(
@@ -63,11 +69,11 @@ def assess_with_vision_model(
         prompt = "\n".join(prompt_parts)
         client.start_episode(system_prompt=system_prompt)
         result, latency = client.run_structured(prompt=prompt, image_paths=image_paths, schema=JUDGE_SCHEMA)
-        return result["parsed"], latency, result
+        return _validated_assessment(result["parsed"]), latency, result
 
     response, latency = request_completion(
         endpoint=endpoint, model=model, messages=messages, schema=JUDGE_SCHEMA,
         temperature=0.0, max_tokens=256, reasoning="off", timeout_s=timeout_s,
     )
-    return json.loads(response_text(response)), latency, response
+    return _validated_assessment(json.loads(response_text(response))), latency, response
 

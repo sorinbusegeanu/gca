@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
 import sys
@@ -19,7 +20,7 @@ from tools._gcastarter_eval.prompts import build_messages, load_variant, schema_
 
 ROOT = Path(__file__).resolve().parents[1]
 DATASET_ROOT = ROOT / "data" / "gcastarter-llm-eval"
-TOOL_VERSION = "V0.1"
+TOOL_VERSION = "V0.2"
 
 
 def _csv_or_repeated(values: list[str] | None) -> list[str] | None:
@@ -57,7 +58,7 @@ def _write_markdown_summary(summary: dict[str, Any], config: dict[str, Any], pat
     lines = [
         "# Offline LLM Evaluation", "",
         "## Configuration",
-        f"- Model: {config['model']}",
+        f"- Model: {config['model']} (vision judge: {config['judge_model']}, {config['judge_backend']}, {config['judge_effort']})",
         f"- Dataset: {config['dataset_id']} ({len(config['scenario_ids'])} selected scenarios)",
         f"- Prompt variants: {', '.join(config['variants'])}", "",
         "## Results", "",
@@ -77,6 +78,9 @@ def _write_markdown_summary(summary: dict[str, Any], config: dict[str, Any], pat
     winner = summary["overall"].get(decision["winner"], {}) if decision["winner"] else {}
     improvements: list[str] = []
     if baseline and winner and decision["winner"] != "A":
+        before_vision, after_vision = baseline.get("vision_quality_mean"), winner.get("vision_quality_mean")
+        if before_vision is not None and after_vision is not None and after_vision > before_vision:
+            improvements.append(f"vision quality: {before_vision:.2f}/5 → {after_vision:.2f}/5")
         for label, key, lower_is_better in (
             ("appropriate actions", "intention_aligned_rate", False),
             ("ineffective repetitions", "repeat_ineffective_rate", True),
@@ -94,10 +98,16 @@ def _write_markdown_summary(summary: dict[str, Any], config: dict[str, Any], pat
     failures = []
     for variant in config["variants"]:
         row = summary["overall"].get(variant, {})
+        if row.get("failed_response_count", 0):
+            failures.append(f"{variant}: {row['failed_response_count']} gameplay inference requests failed.")
         valid_rate = row.get("valid_response_rate")
         if valid_rate is not None and valid_rate < 1.0:
             failures.append(f"{variant}: {100 - valid_rate * 100:.1f}% of responses failed schema/control validation.")
-    if not any(row.get("vision_quality_mean") is not None for row in summary["overall"].values()):
+        if row.get("vision_judge_failure_count", 0):
+            failures.append(f"{variant}: {row['vision_judge_failure_count']} vision-judge requests failed.")
+    judge_quality_available = any(row.get("vision_quality_mean") is not None for row in summary["overall"].values())
+    judge_failed = any(row.get("vision_judge_failure_count", 0) for row in summary["overall"].values())
+    if not judge_quality_available and not judge_failed:
         failures.append("Vision judge not run; spatial targeting and action-sequence quality are unscored.")
     if not failures:
         failures.append("No schema/control failures recorded.")
@@ -137,8 +147,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repetitions", type=int, default=1)
     parser.add_argument("--timeout-s", type=float, default=90.0)
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--judge-model", help="Enable qualitative vision assessment using this model")
-    parser.add_argument("--judge-endpoint", help="Vision-judge endpoint; defaults to the gameplay endpoint")
+    parser.add_argument("--judge-backend", choices=["codex_app_server", "openai_compatible"], default="codex_app_server")
+    parser.add_argument("--judge-model", default="gpt-6-luna", help="Vision judge model (default: GPT-6-Luna)")
+    parser.add_argument("--judge-effort", default="medium", help="Codex judge reasoning effort (default: medium)")
+    parser.add_argument("--judge-endpoint", help="OpenAI-compatible judge endpoint; only used with --judge-backend openai_compatible")
     parser.add_argument("--judge-prompt", type=Path, help="JSON file containing system_prompt for the vision judge")
     parser.add_argument("--list-scenarios", action="store_true", help="List dataset IDs without calling an endpoint")
     return parser
@@ -175,8 +187,10 @@ def main(argv: list[str] | None = None) -> int:
         "temperature_override": args.temperature,
         "max_tokens_override": args.max_tokens,
         "repetitions": args.repetitions,
+        "judge_backend": args.judge_backend,
         "judge_model": args.judge_model,
-        "judge_endpoint": args.judge_endpoint or (args.endpoint if args.judge_model else None),
+        "judge_effort": args.judge_effort,
+        "judge_endpoint": (args.judge_endpoint or args.endpoint) if args.judge_backend == "openai_compatible" else None,
         "prompt_template_override": str(args.prompt_template) if args.prompt_template else None,
         "schema_override": str(args.schema) if args.schema else None,
     }
@@ -184,6 +198,12 @@ def main(argv: list[str] | None = None) -> int:
     judge_cfg = json.loads(args.judge_prompt.read_text(encoding="utf-8")) if args.judge_prompt else json.loads(
         (Path(__file__).resolve().parent / "_gcastarter_eval/configs/vision_judge.json").read_text(encoding="utf-8")
     )
+    judge_client = None
+    if args.judge_backend == "codex_app_server":
+        from agents.codex_app_server import CodexAppServerBackend
+
+        judge_client = CodexAppServerBackend(model=args.judge_model, effort=args.judge_effort, timeout_s=args.timeout_s)
+        atexit.register(judge_client.close)
     rows: list[dict[str, Any]] = []
     request_path = out / "requests.jsonl"
     response_dir = out / "responses"
@@ -235,19 +255,19 @@ def main(argv: list[str] | None = None) -> int:
                             **checks, **action_checks, "raw_text": raw_text,
                             "raw_response": raw_response,
                         })
-                        if args.judge_model:
-                            try:
-                                judge_response, judge_latency, judge_raw_response = assess_with_vision_model(
-                                    scenario, checks["parsed_action"], args.dataset,
-                                    endpoint=args.judge_endpoint or args.endpoint,
-                                    model=args.judge_model, system_prompt=judge_cfg["system_prompt"],
-                                    timeout_s=args.timeout_s,
-                                )
-                                row["vision_assessment"] = judge_response
-                                row["vision_assessment_latency_s"] = judge_latency
-                                row["vision_assessment_raw_response"] = judge_raw_response
-                            except Exception as exc:  # retain the gameplay response even if independent judging fails
-                                row["vision_assessment_error"] = f"{type(exc).__name__}: {exc}"
+                        try:
+                            judge_response, judge_latency, judge_raw_response = assess_with_vision_model(
+                                scenario, checks["parsed_action"], args.dataset,
+                                endpoint=args.judge_endpoint or args.endpoint,
+                                model=args.judge_model, system_prompt=judge_cfg["system_prompt"],
+                                timeout_s=args.timeout_s, backend=args.judge_backend,
+                                effort=args.judge_effort, client=judge_client,
+                            )
+                            row["vision_assessment"] = judge_response
+                            row["vision_assessment_latency_s"] = judge_latency
+                            row["vision_assessment_raw_response"] = judge_raw_response
+                        except Exception as exc:  # retain the gameplay response even if independent judging fails
+                            row["vision_assessment_error"] = f"{type(exc).__name__}: {exc}"
                     except Exception as exc:
                         row.update({
                             "status": "failed", "latency_s": None, "schema_valid": False,
@@ -267,6 +287,8 @@ def main(argv: list[str] | None = None) -> int:
     summary = summarize_results(rows)
     (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     _write_markdown_summary(summary, run_config, out / "summary.md")
+    if judge_client is not None:
+        judge_client.close()
     print(f"gcastarter_llm_eval={TOOL_VERSION} results={out}")
     return 0
 

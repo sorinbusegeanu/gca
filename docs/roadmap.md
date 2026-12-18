@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 6.10
+# GCA Development Roadmap — Revision 6.12
 
 **Revision date:** 2026-12-18
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,8 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 6.12 | 2026-12-18 | Registers GCA Starter V1.2.4. Debug prompts, answers and screenshots remain in the local experiment output; ABTI publishing now copies only `sysout.md` and root-level summary Markdown files, never the debug image/evidence tree. Targeted publisher regressions pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.2.4-debug-summary-only-publishing.md`. |
+| 6.11 | 2026-12-18 | Advances offline LLM evaluator to V0.2. GPT-6-Luna medium through Codex app-server is now the default vision judge, with an isolated ephemeral thread per response; OpenAI-compatible judge endpoints remain configurable. Focused tests pass; no live Codex request or gameplay benchmark was run. See `docs/experiments/GCA-Starter-offline-LLM-eval-V0.2-codex-judge.md`. |
 | 6.10 | 2026-12-18 | Adds standalone offline LLM evaluator V0.1 with 40 visually reviewed, trace-backed scenarios and editable A/B/C prompt/action/inference profiles. It stores raw responses and deterministic checks, with optional independent vision scoring, outside gameplay runs. Its concise `summary.md` reports valid/appropriate action rates, repetition rate, P99 latency, winner and next experiment. Targeted evaluator tests pass; no endpoint inference or gameplay benchmark was run. See `docs/experiments/GCA-Starter-offline-LLM-eval-V0.1.md`. |
 | 6.9 | 2026-12-18 | Registers GCA Starter V1.2.3, retaining the V1.2.2 gameplay policy while restoring opt-in correlated debug evidence, post-run evaluator/execution event import, direct raw-directory ABTI publishing, terminal inference P99 coverage and Agent57 learning-loop events. Debug writes stay on the asynchronous worker and selection/reward diagnostics are gated behind `--debug`. Existing P99 output remains in place. Focused regressions pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.2.3-debug-and-agent57-evidence.md`. |
 | 6.8 | 2026-12-18 | Reactivates GCA Starter V1.2.2 as the current default after the requested rollback. Restores its GameScaling, Qwen-through-GameScaling-protocol and Codex backends, per-game `--duration`, Agent57 and raw-directory debug publishing without ZIP. Later V1.3/V1.4 records remain historical. Targeted Starter and adapter regressions pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.2.2-rollback.md`. |

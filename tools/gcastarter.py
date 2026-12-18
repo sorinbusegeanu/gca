@@ -19,8 +19,8 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V1.2.3"
-BENCHMARK_VERSION = "V1.2.3-GCA-Starter"
+VERSION = "V1.2.4"
+BENCHMARK_VERSION = "V1.2.4-GCA-Starter"
 MODEL_NAMES = {
     "gamescaling": "gamescaling",
     "qwen3.5-0.8B": "Qwen/Qwen3.5-0.8B",
@@ -67,7 +67,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--use-agent57", action="store_true",
         help="enable the optional score-driven adaptive strategy controller")
     parser.add_argument("--debug", action="store_true",
-        help="asynchronously dump raw LLM prompts and answers and copy them to abti after the run")
+        help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
     parser.add_argument("--duration", type=_positive_seconds, default=300.0, metavar="SECONDS",
         help="gameplay duration for each game, in seconds (default: 300)")
     return parser
@@ -87,11 +87,12 @@ def _publish_debug_artifacts(output: Path, run_id: str, stdout_lines: list[str])
         target = abti_root / f"{run_id}--{BENCHMARK_VERSION}-{suffix}"
         suffix += 1
     target.mkdir(parents=True, exist_ok=True)
-    if dump_root.is_dir():
-        shutil.copytree(dump_root, target / dump_root.name, dirs_exist_ok=True)
-    else:
-        (target / dump_root.name).mkdir(parents=True, exist_ok=True)
-    shutil.copy2(sysout_path, target / sysout_path.name)
+    summary_files = {
+        path for path in output.glob("*.md")
+        if path.name == "sysout.md" or "summary" in path.name.casefold()
+    }
+    for summary_path in sorted(summary_files):
+        shutil.copy2(summary_path, target / summary_path.name)
 
 
 def _import_debug_trace_events(output: Path, dump_root: Path) -> None:

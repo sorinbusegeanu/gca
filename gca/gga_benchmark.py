@@ -1264,6 +1264,11 @@ _VERSION_EXECUTION_PROFILES["V1.2.3-GCA-Starter"] = {
     "starter_version": "V1.2.3",
     "profile_description": "GCA Starter V1.2.3 restores opt-in asynchronous debug evidence, raw ABTI publishing, response P99 coverage, and Agent57 learning-loop traces while preserving V1.2.2 gameplay behavior",
 }
+_VERSION_EXECUTION_PROFILES["V1.2.4-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.2.3-GCA-Starter"],
+    "starter_version": "V1.2.4",
+    "profile_description": "GCA Starter V1.2.4 retains V1.2.3 gameplay behavior and publishes only summary Markdown to ABTI from debug runs",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1422,7 +1427,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V1.2.3"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V1.2.4"}
 
 
 def latest_registered_version(agent: str,

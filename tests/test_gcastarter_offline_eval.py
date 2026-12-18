@@ -13,6 +13,8 @@ from tools._gcastarter_eval.prompts import schema_for_scenario
 from tools._gcastarter_eval.evaluation import assess_action
 from tools._gcastarter_eval.client import request_completion
 from tools.gcastarter_llm_eval import main as run_eval
+from tools.gcastarter_llm_eval import build_parser
+from tools._gcastarter_eval.judge import assess_with_vision_model
 
 
 DATASET = Path("data/gcastarter-llm-eval")
@@ -167,6 +169,98 @@ def test_endpoint_client_sends_schema_reasoning_and_sampling_configuration(monke
     assert captured["payload"]["response_format"]["json_schema"]["schema"] == schema
 
 
+def test_codex_luna_medium_app_server_is_default_judge():
+    args = build_parser().parse_args([])
+
+    assert args.judge_backend == "codex_app_server"
+    assert args.judge_model == "gpt-6-luna"
+    assert args.judge_effort == "medium"
+
+
+def test_vision_judge_uses_codex_app_server_with_local_screenshots(tmp_path):
+    image_dir = tmp_path / "images"
+    image_dir.mkdir()
+    (image_dir / "prior.jpg").write_bytes(b"prior")
+    (image_dir / "current.jpg").write_bytes(b"current")
+    scenario = {
+        "game_name": "Test Game", "game_rules": "Move to the goal.", "controls": "ArrowRight",
+        "history": [{"screenshot": "images/prior.jpg", "action": {"keys": ["ArrowRight"]}, "elapsed_s": 1.0}],
+        "screenshot": "images/current.jpg", "expected_intention": "Move toward the goal.",
+        "acceptable_actions": {"keys_any_of": [["ArrowRight"]]},
+    }
+
+    class FakeCodexJudge:
+        effort = None
+        system_prompt = None
+        request = None
+
+        def start_episode(self, *, system_prompt):
+            self.system_prompt = system_prompt
+
+        def run_structured(self, *, prompt, image_paths, schema):
+            self.effort = "medium"
+            self.request = (prompt, image_paths, schema)
+            return {"parsed": {
+                "intention_alignment": 5, "spatial_accuracy": 4,
+                "press_hold_release": 4, "recovery": 4, "reason": "supported",
+            }, "text": '{"intention_alignment":5}'}, 0.23
+
+    client = FakeCodexJudge()
+    result, latency, raw = assess_with_vision_model(
+        scenario, {"keys": ["ArrowRight"]}, tmp_path, endpoint="unused", model="gpt-6-luna",
+        system_prompt="judge instructions", timeout_s=10, backend="codex_app_server", effort="medium", client=client,
+    )
+
+    assert result["intention_alignment"] == 5
+    assert latency == 0.23
+    assert raw["text"] == '{"intention_alignment":5}'
+    assert client.system_prompt == "judge instructions"
+    prompt, images, schema = client.request
+    assert "[Screenshot 1 attached]" in prompt
+    assert "[Screenshot 2 attached]" in prompt
+    assert [Path(path).name for path in images] == ["prior.jpg", "current.jpg"]
+    assert schema["required"] == ["intention_alignment", "spatial_accuracy", "press_hold_release", "recovery", "reason"]
+
+
+def test_codex_app_server_runs_a_structured_vision_turn(tmp_path):
+    from agents.codex_app_server import CodexAppServerBackend
+
+    backend = CodexAppServerBackend(model="gpt-6-luna", effort="medium", timeout_s=2)
+    backend._thread_id = "thread-1"
+    image = tmp_path / "screen.jpg"
+    image.write_bytes(b"screen")
+    captured = {}
+
+    def fake_rpc(method, params, timeout_s=None):
+        captured["method"] = method
+        captured["params"] = params
+        return {"turn": {"id": "turn-1"}}
+
+    backend._rpc = fake_rpc
+    backend._backlog = [
+        {"method": "item/completed", "params": {"threadId": "thread-1", "turnId": "turn-1", "item": {
+            "type": "agentMessage", "text": '{"score":4}',
+        }}},
+        {"method": "turn/completed", "params": {"threadId": "thread-1", "turn": {
+            "id": "turn-1", "status": "completed",
+        }}},
+    ]
+    try:
+        response, latency = backend.run_structured(
+            prompt="Assess this screen", image_paths=[image],
+            schema={"type": "object", "properties": {"score": {"type": "integer"}}, "required": ["score"]},
+        )
+    finally:
+        backend.close()
+
+    assert captured["method"] == "turn/start"
+    assert captured["params"]["input"][1]["type"] == "localImage"
+    assert captured["params"]["input"][1]["path"] == str(image.resolve())
+    assert captured["params"]["effort"] == "medium"
+    assert response["parsed"] == {"score": 4}
+    assert latency >= 0
+
+
 def test_cli_saves_raw_response_parsed_action_vision_result_and_comparison(tmp_path, monkeypatch):
     raw = {"id": "response-1", "choices": [{"message": {"content": json.dumps({
         "keys": ["Space"], "mouse_dx": 0, "mouse_dy": 0, "mouse_buttons": [], "scroll": 0,
@@ -175,7 +269,7 @@ def test_cli_saves_raw_response_parsed_action_vision_result_and_comparison(tmp_p
     judge_raw = {"id": "judge-1", "choices": []}
     monkeypatch.setattr(
         "tools.gcastarter_llm_eval.assess_with_vision_model",
-        lambda *_args, **_kwargs: ({"intention_alignment": 5, "spatial_accuracy": 4, "press_hold_release": 3, "recovery": 4}, 0.2, judge_raw),
+        lambda *_args, **_kwargs: ({"intention_alignment": 5, "spatial_accuracy": 4, "press_hold_release": 3, "recovery": 4, "reason": "looks good"}, 0.2, judge_raw),
     )
     output = tmp_path / "run"
 
@@ -203,6 +297,9 @@ def test_cli_saves_raw_response_parsed_action_vision_result_and_comparison(tmp_p
     run_config = json.loads((output / "run_config.json").read_text())
     assert run_config["model"] == "Qwen/Qwen3.5-0.8B"
     assert run_config["scenario_ids"] == ["off_line-01"]
+    assert run_config["judge_backend"] == "codex_app_server"
+    assert run_config["judge_model"] == "vision-model"
+    assert run_config["judge_effort"] == "medium"
 
 
 def test_prompt_builder_includes_recent_action_pairs_before_current_screen(tmp_path):
