@@ -19,8 +19,8 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V1.4.3"
-BENCHMARK_VERSION = "V1.4.3-GCA-Starter"
+VERSION = "V1.4.4"
+BENCHMARK_VERSION = "V1.4.4-GCA-Starter"
 DEFAULT_MODEL = "Qwen/Qwen3.5-0.8B"
 
 

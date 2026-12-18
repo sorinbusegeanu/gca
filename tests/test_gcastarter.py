@@ -576,6 +576,34 @@ def test_qwen_absolute_mouse_action_remains_grounded_for_mouse_game():
     assert policy._ground_model_action(native)
 
 
+def test_qwen_keyboard_only_schema_forbids_mouse_actions():
+    from agents._gcastarter.qwen_adapter import action_schema_for_controls
+
+    schema = action_schema_for_controls({"ArrowLeft", "ArrowRight"}, allow_mouse=False)
+    properties = schema["properties"]
+
+    assert properties["mouse_x"] == {"type": "null"}
+    assert properties["mouse_y"] == {"type": "null"}
+    assert properties["mouse_buttons"]["maxItems"] == 0
+    assert properties["scroll"]["enum"] == [0]
+
+
+def test_qwen_scroll_is_applied_once_across_six_execution_steps():
+    from agents.gcastarter import GcaStarterPolicy
+    from agents._gcastarter.qwen_adapter import action_to_gca
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._allowed_keys = {"ArrowLeft"}
+    policy._allow_mouse = True
+    native = action_to_gca({"keys": [], "mouse_x": None, "mouse_y": None,
+        "mouse_buttons": [], "scroll": 120},
+        {"width": 320, "height": 200}, pointer=None,
+        allowed_keys=policy._allowed_keys, allow_mouse=True)
+
+    assert [step["wheel"] for step in native["steps"]] == [120, 0, 0, 0, 0, 0]
+    assert policy._ground_model_action(native)
+
+
 def test_qwen_confirmed_history_action_uses_new_json_protocol():
     import json
     from agents._gcastarter.qwen_adapter import encode_confirmed_action
@@ -694,7 +722,7 @@ def test_runner_uses_qwen_default_without_changing_score_output(
     assert runner.main(argv) == 0
     assert observed["model"] == "Qwen/Qwen3.5-0.8B"
     assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
-    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.4.3")
+    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.4.4")
     assert observed["duration_s"] == expected_duration
     output = capsys.readouterr()
     assert output.out.splitlines()[-1] == "model_response_time_p99=5.000000s"
@@ -751,8 +779,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V1.4.3"
-    assert BENCHMARK_VERSION == "V1.4.3-GCA-Starter"
+    assert VERSION == "V1.4.4"
+    assert BENCHMARK_VERSION == "V1.4.4-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
     assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
@@ -766,8 +794,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     assert _VERSION_EXECUTION_PROFILES["V1.2.1-GCA-Starter"]["starter_version"] == "V1.2.1"
     assert _VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"]["starter_version"] == "V1.2.2"
     assert _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"]["starter_version"] == "V1.3.0"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.4.3"
-    assert "V1.4.3" in _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["profile_description"]
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.4.4"
+    assert "V1.4.4" in _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["profile_description"]
 
 
 def _jpeg() -> bytes:

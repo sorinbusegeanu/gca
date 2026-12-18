@@ -540,10 +540,15 @@ class GcaStarterPolicy:
                     "x" not in position or "y" not in position):
                 return False
             execution_steps = steps[1:]
-        if len({repr(step) for step in execution_steps}) != 1:
+        if any(not isinstance(step, Mapping) for step in execution_steps):
             return False
         if any(step.get("duration_ms") != 33 for step in execution_steps
                if isinstance(step, Mapping)):
+            return False
+        normalized_steps = [{**step, "wheel": 0} for step in execution_steps]
+        if len({repr(step) for step in normalized_steps}) != 1:
+            return False
+        if sum(bool(step.get("wheel")) for step in execution_steps) > 1:
             return False
         for step in steps:
             if not isinstance(step, Mapping):

@@ -60,6 +60,21 @@ ACTION_SCHEMA: dict[str, Any] = {
 }
 
 
+def action_schema_for_controls(allowed_keys: set[str], *, allow_mouse: bool) -> dict[str, Any]:
+    """Build a strict response schema grounded in the active game's controls."""
+    schema = {**ACTION_SCHEMA, "properties": {**ACTION_SCHEMA["properties"],
+        "keys": {"type": "array", "items": {"type": "string",
+            **({"enum": sorted(allowed_keys)} if allowed_keys else {})}}}}
+    if not allow_mouse:
+        schema["properties"].update({
+            "mouse_x": {"type": "null"},
+            "mouse_y": {"type": "null"},
+            "mouse_buttons": {"type": "array", "maxItems": 0},
+            "scroll": {"type": "integer", "enum": [0]},
+        })
+    return schema
+
+
 def normalize_endpoint(value: str) -> str:
     url = str(value).rstrip("/")
     if url.endswith("/chat/completions"):
@@ -158,7 +173,8 @@ def action_to_gca(action: Mapping[str, Any], public_info: Mapping[str, Any], *,
         steps.append({"keys": [], "buttons": [], **coordinates,
             "duration_ms": 0, "wheel": 0})
     steps.extend({"keys": keys.copy(), "buttons": buttons.copy(), **coordinates,
-                  "duration_ms": 33, "wheel": scroll} for _ in range(6))
+                  "duration_ms": 33, "wheel": scroll if index == 0 else 0}
+                 for index in range(6))
     return {"action": "gamescaling_chunk", "steps": steps,
         **({"mouse_endpoint": (coordinates["x"], coordinates["y"])} if coordinates else {}),
         "release_at_end": False, "gamescaling_native": True,
@@ -283,9 +299,7 @@ class QwenProposalClient:
         key_aliases = {"ArrowLeft": "Left", "ArrowRight": "Right", "ArrowUp": "Up", "ArrowDown": "Down"}
         model_keys = sorted(set(self.allowed_keys) | {key_aliases[key] for key in self.allowed_keys
             if key in key_aliases})
-        schema = {**ACTION_SCHEMA, "properties": {**ACTION_SCHEMA["properties"],
-            "keys": {"type": "array", "items": {"type": "string",
-                **({"enum": model_keys} if model_keys else {})}}}}
+        schema = action_schema_for_controls(set(model_keys), allow_mouse=self.allow_mouse)
         body = {"model": self.model, "messages": self._request_messages(observation,
                 reasoning_memory=reasoning_memory), "temperature": 0, "max_tokens": self.max_tokens,
             "chat_template_kwargs": {"enable_thinking": False},
@@ -380,5 +394,5 @@ class QwenProposalClient:
             reasoning_memory=reasoning_memory, request_id=request_id)
 
 
-__all__ = ["ACTION_SCHEMA", "QwenProposalClient", "SYSTEM_PROMPT", "action_to_gca",
+__all__ = ["ACTION_SCHEMA", "QwenProposalClient", "SYSTEM_PROMPT", "action_schema_for_controls", "action_to_gca",
            "encode_confirmed_action", "image_url", "normalize_endpoint", "validate_qwen_action"]
