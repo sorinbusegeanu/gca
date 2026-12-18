@@ -502,38 +502,37 @@ def test_score_line_has_only_game_and_scores():
         "blarglike raw=12 normalized=0.250000")
 
 
-def test_qwen_absolute_mouse_adapter_scales_coordinates_and_moves_before_press():
+def test_qwen_relative_mouse_adapter_applies_delta_once_and_moves_before_press():
     from agents._gcastarter.qwen_adapter import (ACTION_SCHEMA, action_to_gca,
         validate_qwen_action)
 
-    action = {"keys": [], "mouse_x": 500, "mouse_y": 250,
+    action = {"keys": [], "mouse_dx": 12, "mouse_dy": -8,
               "mouse_buttons": [], "scroll": 0}
     assert validate_qwen_action(action, {"ArrowRight", "ArrowLeft"}, allow_mouse=True)
     assert not validate_qwen_action({**action, "keys": ["Space"]},
                                     {"ArrowRight", "ArrowLeft"}, allow_mouse=True)
-    assert ACTION_SCHEMA["required"] == ["keys", "mouse_x", "mouse_y",
+    assert ACTION_SCHEMA["required"] == ["keys", "mouse_dx", "mouse_dy",
                                          "mouse_buttons", "scroll"]
-    assert not validate_qwen_action({**action, "mouse_x": 1001}, set(), allow_mouse=True)
+    assert not validate_qwen_action({**action, "mouse_dx": 10001}, set(), allow_mouse=True)
     native = action_to_gca({**action, "mouse_buttons": ["left"]},
         {"width": 320, "height": 200}, pointer=(100, 100),
-        allowed_keys={"ArrowRight"}, screenshot_size=(640, 400))
+        allowed_keys={"ArrowRight"})
     assert native["action"] == "gamescaling_chunk"
     assert len(native["steps"]) == 7  # zero-time cursor positioning, then six action slices
-    assert native["steps"][0] == {"keys": [], "buttons": [], "x": 160, "y": 50,
+    assert native["steps"][0] == {"keys": [], "buttons": [], "x": 112, "y": 92,
                                   "duration_ms": 0, "wheel": 0}
     assert len({repr(step) for step in native["steps"][1:]}) == 1
     assert all(step["duration_ms"] == 33 for step in native["steps"][1:])
     assert all(step["buttons"] == ["left"] for step in native["steps"][1:])
-    assert native["mouse_endpoint"] == (160, 50)
+    assert native["mouse_endpoint"] == (112, 92)
     alias_action = action_to_gca({**action, "keys": ["Right"],
-        "mouse_x": None, "mouse_y": None},
+        "mouse_dx": 0, "mouse_dy": 0},
         {"width": 320, "height": 200}, pointer=None, allowed_keys=set())
     assert alias_action["steps"][0]["keys"] == ["ArrowRight"]
-    assert "x" not in alias_action["steps"][0]
-    preserve_cursor = action_to_gca({**action, "mouse_x": None, "mouse_y": None,
+    preserve_cursor = action_to_gca({**action, "mouse_dx": 0, "mouse_dy": 0,
         "mouse_buttons": ["left"]}, {"width": 320, "height": 200},
         pointer=(91, 73), allowed_keys=set())
-    assert all("x" not in step and "y" not in step
+    assert all(step.get("x") == 91 and step.get("y") == 73
                for step in preserve_cursor["steps"])
     assert len(preserve_cursor["steps"]) == 6
     assert not validate_qwen_action({**action, "scroll": 1},
@@ -547,8 +546,8 @@ def test_qwen_keyboard_only_action_without_cursor_passes_grounding():
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
     policy._allowed_keys = {"ArrowLeft", "ArrowRight"}
     policy._allow_mouse = False
-    native = action_to_gca({"keys": ["ArrowLeft"], "mouse_x": None,
-        "mouse_y": None, "mouse_buttons": [], "scroll": 0},
+    native = action_to_gca({"keys": ["ArrowLeft"], "mouse_dx": 0,
+        "mouse_dy": 0, "mouse_buttons": [], "scroll": 0},
         {"width": 320, "height": 200}, pointer=None,
         allowed_keys=policy._allowed_keys, allow_mouse=False)
 
@@ -557,22 +556,21 @@ def test_qwen_keyboard_only_action_without_cursor_passes_grounding():
     assert policy._ground_model_action(native)
 
 
-def test_qwen_absolute_mouse_action_remains_grounded_for_mouse_game():
+def test_qwen_relative_mouse_action_remains_grounded_for_mouse_game():
     from agents.gcastarter import GcaStarterPolicy
     from agents._gcastarter.qwen_adapter import action_to_gca
 
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
     policy._allowed_keys = {"ArrowLeft"}
     policy._allow_mouse = True
-    native = action_to_gca({"keys": [], "mouse_x": 500, "mouse_y": 250,
+    native = action_to_gca({"keys": [], "mouse_dx": 50, "mouse_dy": -25,
         "mouse_buttons": ["left"], "scroll": 0},
-        {"width": 320, "height": 200}, pointer=None,
-        allowed_keys=policy._allowed_keys, allow_mouse=True,
-        screenshot_size=(640, 400))
+        {"width": 320, "height": 200}, pointer=(120, 80),
+        allowed_keys=policy._allowed_keys, allow_mouse=True)
 
     assert native["steps"][0]["duration_ms"] == 0
-    assert native["steps"][0]["x"] == 160
-    assert native["steps"][0]["y"] == 50
+    assert native["steps"][0]["x"] == 170
+    assert native["steps"][0]["y"] == 55
     assert policy._ground_model_action(native)
 
 
@@ -582,8 +580,8 @@ def test_qwen_keyboard_only_schema_forbids_mouse_actions():
     schema = action_schema_for_controls({"ArrowLeft", "ArrowRight"}, allow_mouse=False)
     properties = schema["properties"]
 
-    assert properties["mouse_x"] == {"type": "null"}
-    assert properties["mouse_y"] == {"type": "null"}
+    assert properties["mouse_dx"]["enum"] == [0]
+    assert properties["mouse_dy"]["enum"] == [0]
     assert properties["mouse_buttons"]["maxItems"] == 0
     assert properties["scroll"]["enum"] == [0]
 
@@ -595,7 +593,7 @@ def test_qwen_scroll_is_applied_once_across_six_execution_steps():
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
     policy._allowed_keys = {"ArrowLeft"}
     policy._allow_mouse = True
-    native = action_to_gca({"keys": [], "mouse_x": None, "mouse_y": None,
+    native = action_to_gca({"keys": [], "mouse_dx": 0, "mouse_dy": 0,
         "mouse_buttons": [], "scroll": 120},
         {"width": 320, "height": 200}, pointer=None,
         allowed_keys=policy._allowed_keys, allow_mouse=True)
@@ -609,14 +607,14 @@ def test_qwen_confirmed_history_action_uses_new_json_protocol():
     from agents._gcastarter.qwen_adapter import encode_confirmed_action
 
     action = {"action": "gamescaling_chunk", "qwen_action": {
-        "keys": ["Right"], "mouse_x": 321, "mouse_y": 56,
+        "keys": ["Right"], "mouse_dx": 21, "mouse_dy": -3,
         "mouse_buttons": ["left"], "scroll": 0}}
     encoded = encode_confirmed_action(action, {}, {"ArrowRight"}, True)
     assert json.loads(encoded) == action["qwen_action"]
 
     cpu_click = encode_confirmed_action({"action": "click", "x": 319, "y": 199,
         "button": "left"}, {}, set(), True, viewport=(320, 200))
-    assert json.loads(cpu_click) == {"keys": [], "mouse_x": 1000, "mouse_y": 1000,
+    assert json.loads(cpu_click) == {"keys": [], "mouse_dx": 159, "mouse_dy": 99,
         "mouse_buttons": ["left"], "scroll": 0}
 
 
@@ -628,7 +626,7 @@ def test_qwen_request_keeps_only_five_confirmed_screenshot_action_pairs():
     client.system_prompt = "starter prompt"
     history = [{"observation_index": i, "image_bytes": _jpeg(), "confirmed": True,
         "executed_action": json.dumps({"keys": ["Right" if i % 2 else "Left"],
-            "mouse_x": None, "mouse_y": None, "mouse_buttons": [], "scroll": 0})}
+            "mouse_dx": 0, "mouse_dy": 0, "mouse_buttons": [], "scroll": 0})}
         for i in range(7)]
     observation = SimpleNamespace(image_bytes=_jpeg(), screenshot_path=None,
         execution_history=history, t=1, episode_id="ep1")
@@ -651,7 +649,7 @@ def test_qwen_adapter_uses_requested_system_prompt_and_no_thinking(tmp_path):
         def raise_for_status(self): pass
         def json(self):
             return {"choices": [{"message": {"content": json.dumps({
-                "keys": ["ArrowRight"], "mouse_x": None, "mouse_y": None,
+                "keys": ["ArrowRight"], "mouse_dx": 0, "mouse_dy": 0,
                 "mouse_buttons": [], "scroll": 0})}, "finish_reason": "stop"}]}
     client = QwenProposalClient(model="Qwen/Qwen3.5-0.8B")
     captured = {}
@@ -676,10 +674,12 @@ def test_qwen_adapter_uses_requested_system_prompt_and_no_thinking(tmp_path):
         "- Choose actions that advance the game objective.\n"
         "- Use visual feedback to determine whether previous actions succeeded.\n"
         "- Change direction or interaction when previous actions are ineffective.\n"
-        "- Target visible objects and buttons using mouse coordinates.\n\n"
-        'Return only JSON:\n{"keys": [], "mouse_x": null, "mouse_y": null, "mouse_buttons": [], "scroll": 0}\n\n'
-        "Mouse coordinates range from 0 to 1000 across the screenshot.\n"
-        "Null coordinates preserve the current cursor position.\n\n"
+        "- Target visible objects and buttons using relative mouse movements.\n\n"
+        'Return only JSON:\n{"keys": [], "mouse_dx": 0, "mouse_dy": 0, "mouse_buttons": [], "scroll": 0}\n\n'
+        "Mouse movements are relative to the current cursor position. Positive mouse_dx moves right; "
+        "negative moves left. Positive mouse_dy moves down; negative moves up. Zero preserves the "
+        "current position. Move the cursor toward the intended target using the current screenshot "
+        "and visual feedback from previous actions.\n\n"
         "The action will be executed for 200 milliseconds.")
     assert body["chat_template_kwargs"] == {"enable_thinking": False}
     assert body["response_format"]["type"] == "json_schema"
@@ -724,7 +724,7 @@ def test_gcastarter_accepts_lifecycle_keys_in_schema_validation_grounding_and_ex
         if model_key == "R":
             assert "R" in key_schema["enum"]
         allowed = policy._allowed_keys
-        action = {"keys": [model_key], "mouse_x": None, "mouse_y": None,
+        action = {"keys": [model_key], "mouse_dx": 0, "mouse_dy": 0,
             "mouse_buttons": [], "scroll": 0}
         assert validate_qwen_action(action, allowed, allow_mouse=False)
         native = action_to_gca(action, {"width": 320, "height": 200}, pointer=None,

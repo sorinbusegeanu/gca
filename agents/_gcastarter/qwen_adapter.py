@@ -35,27 +35,24 @@ Examine the current screenshot and previous actions.
 - Choose actions that advance the game objective.
 - Use visual feedback to determine whether previous actions succeeded.
 - Change direction or interaction when previous actions are ineffective.
-- Target visible objects and buttons using mouse coordinates.
+- Target visible objects and buttons using relative mouse movements.
 
 Return only JSON:
-{{"keys": [], "mouse_x": null, "mouse_y": null, "mouse_buttons": [], "scroll": 0}}
+{{"keys": [], "mouse_dx": 0, "mouse_dy": 0, "mouse_buttons": [], "scroll": 0}}
 
-Mouse coordinates range from 0 to 1000 across the screenshot.
-Null coordinates preserve the current cursor position.
+Mouse movements are relative to the current cursor position. Positive mouse_dx moves right; negative moves left. Positive mouse_dy moves down; negative moves up. Zero preserves the current position. Move the cursor toward the intended target using the current screenshot and visual feedback from previous actions.
 
 The action will be executed for 200 milliseconds."""
 
 ACTION_SCHEMA: dict[str, Any] = {
     "type": "object", "properties": {
         "keys": {"type": "array", "items": {"type": "string"}},
-        "mouse_x": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 1000},
-                               {"type": "null"}]},
-        "mouse_y": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 1000},
-                               {"type": "null"}]},
+        "mouse_dx": {"type": "integer", "minimum": -10000, "maximum": 10000},
+        "mouse_dy": {"type": "integer", "minimum": -10000, "maximum": 10000},
         "mouse_buttons": {"type": "array", "items": {"type": "string",
             "enum": ["left", "right", "middle"]}},
         "scroll": {"type": "integer", "minimum": -10000, "maximum": 10000},
-    }, "required": ["keys", "mouse_x", "mouse_y", "mouse_buttons", "scroll"],
+    }, "required": ["keys", "mouse_dx", "mouse_dy", "mouse_buttons", "scroll"],
     "additionalProperties": False,
 }
 
@@ -105,8 +102,8 @@ def action_schema_for_controls(allowed_keys: set[str], *, allow_mouse: bool) -> 
             **({"enum": _schema_key_spellings(allowed_keys)} if allowed_keys else {})}}}}
     if not allow_mouse:
         schema["properties"].update({
-            "mouse_x": {"type": "null"},
-            "mouse_y": {"type": "null"},
+            "mouse_dx": {"type": "integer", "enum": [0]},
+            "mouse_dy": {"type": "integer", "enum": [0]},
             "mouse_buttons": {"type": "array", "maxItems": 0},
             "scroll": {"type": "integer", "enum": [0]},
         })
@@ -139,19 +136,17 @@ def validate_qwen_action(action: Any, allowed_keys: set[str], *, allow_mouse: bo
     if (not isinstance(buttons, list) or len(buttons) != len(set(buttons)) or
             any(b not in {"left", "right", "middle"} for b in buttons)):
         return False
-    if not allow_mouse and (buttons or action.get("mouse_x") is not None or
-            action.get("mouse_y") is not None or action.get("scroll")):
+    if not allow_mouse and (buttons or action.get("mouse_dx") or
+            action.get("mouse_dy") or action.get("scroll")):
         return False
-    for name in ("mouse_x", "mouse_y"):
+    for name in ("mouse_dx", "mouse_dy"):
         value = action.get(name)
-        if value is not None and (not isinstance(value, int) or isinstance(value, bool) or
-                                  not 0 <= value <= 1000):
+        if not isinstance(value, int) or isinstance(value, bool) or abs(value) > 10000:
             return False
     value = action.get("scroll")
     if not isinstance(value, int) or isinstance(value, bool) or abs(value) > 10000:
         return False
-    if action["scroll"] and (keys or buttons or action["mouse_x"] is not None or
-                             action["mouse_y"] is not None):
+    if action["scroll"] and (keys or buttons or action["mouse_dx"] or action["mouse_dy"]):
         return False
     return True
 
@@ -184,25 +179,21 @@ def action_to_gca(action: Mapping[str, Any], public_info: Mapping[str, Any], *,
         return None
     keys = [_canonical_key(key, allowed_keys) for key in action["keys"]]
     buttons = list(action["mouse_buttons"])
-    mouse_x, mouse_y, scroll = action["mouse_x"], action["mouse_y"], action["scroll"]
-    if not keys and not buttons and mouse_x is None and mouse_y is None and scroll == 0:
+    dx, dy, scroll = action["mouse_dx"], action["mouse_dy"], action["scroll"]
+    if not keys and not buttons and dx == 0 and dy == 0 and scroll == 0:
         return None
     width, height = int(public_info.get("width") or 1280), int(public_info.get("height") or 720)
-    shot_width, shot_height = screenshot_size or (width, height)
     try:
         px, py = ((float(pointer[0]), float(pointer[1])) if pointer is not None
-                  else (None, None))
+                  else (width / 2, height / 2))
     except (TypeError, ValueError, IndexError):
-        px, py = None, None
-    x = (_viewport_position(mouse_x, shot_width, width) if mouse_x is not None else px)
-    y = (_viewport_position(mouse_y, shot_height, height) if mouse_y is not None else py)
-    if (mouse_x is None) != (mouse_y is None) and pointer is None:
-        return None
-    has_absolute_position = mouse_x is not None or mouse_y is not None
-    coordinates = ({"x": int(round(x)), "y": int(round(y))}
-                   if has_absolute_position and x is not None and y is not None else {})
+        px, py = width / 2, height / 2
+    x = max(0, min(width - 1, int(round(px + dx))))
+    y = max(0, min(height - 1, int(round(py + dy))))
+    has_mouse_input = bool(dx or dy or buttons)
+    coordinates = ({"x": x, "y": y} if allow_mouse and has_mouse_input else {})
     steps = []
-    if buttons and (mouse_x is not None or mouse_y is not None) and coordinates:
+    if buttons and (dx or dy) and coordinates:
         steps.append({"keys": [], "buttons": [], **coordinates,
             "duration_ms": 0, "wheel": 0})
     steps.extend({"keys": keys.copy(), "buttons": buttons.copy(), **coordinates,
@@ -221,8 +212,14 @@ def encode_confirmed_action(action: Mapping[str, Any] | None, held_state: Mappin
     keys = list(held_state.get("keys", ()) or ())
     raw_buttons = {str(button).casefold() for button in (held_state.get("buttons", ()) or ())}
     buttons = [button for button in ("left", "right", "middle") if button in raw_buttons]
-    mouse_x = mouse_y = None
+    dx = dy = 0
     scroll = 0
+    pointer = held_state.get("pointer")
+    try:
+        pointer_x, pointer_y = ((float(pointer[0]), float(pointer[1]))
+            if pointer is not None else (viewport[0] / 2, viewport[1] / 2))
+    except (TypeError, ValueError, IndexError):
+        pointer_x, pointer_y = viewport[0] / 2, viewport[1] / 2
     if action:
         if isinstance(action.get("qwen_action"), Mapping):
             return json.dumps(dict(action["qwen_action"]), separators=(",", ":"))
@@ -233,7 +230,7 @@ def encode_confirmed_action(action: Mapping[str, Any] | None, held_state: Mappin
             keys = list(step.get("keys", ()) or keys)
             buttons = list(step.get("buttons", ()) or buttons)
             if "x" in step and "y" in step:
-                mouse_x, mouse_y = _normalized_pointer(step["x"], step["y"], viewport)
+                dx, dy = int(round(step["x"] - pointer_x)), int(round(step["y"] - pointer_y))
             scroll = int(sum(int(part.get("wheel", 0)) for part in steps))
         elif kind in {"press_key", "press_keys", "key_chunk", "set_keys"}:
             keys = [action["key"]] if kind == "press_key" else list(action.get("keys", ()) or ())
@@ -241,17 +238,19 @@ def encode_confirmed_action(action: Mapping[str, Any] | None, held_state: Mappin
             buttons = [str(action.get("button") or "left")]
             ax, ay = action.get("x2", action.get("x")), action.get("y2", action.get("y"))
             if ax is not None and ay is not None:
-                mouse_x, mouse_y = _normalized_pointer(ax, ay, viewport)
+                if ax is not None and ay is not None:
+                    dx, dy = int(round(ax - pointer_x)), int(round(ay - pointer_y))
         elif kind == "scroll":
             scroll = int(action.get("delta_y", 0))
         elif kind == "mouse_move":
             ax, ay = action.get("x"), action.get("y")
             if ax is not None and ay is not None:
-                mouse_x, mouse_y = _normalized_pointer(ax, ay, viewport)
+                if ax is not None and ay is not None:
+                    dx, dy = int(round(ax - pointer_x)), int(round(ay - pointer_y))
     keys = [str(key) for key in keys if not allowed_keys or str(key) in allowed_keys]
     buttons = [str(button).casefold() for button in buttons if str(button).casefold() in
         {"left", "right", "middle"}] if allow_mouse else []
-    encoded = {"keys": keys, "mouse_x": mouse_x, "mouse_y": mouse_y,
+    encoded = {"keys": keys, "mouse_dx": dx, "mouse_dy": dy,
         "mouse_buttons": buttons, "scroll": scroll}
     return json.dumps(encoded, separators=(",", ":"))
 
