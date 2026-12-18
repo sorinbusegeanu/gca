@@ -11,7 +11,13 @@ htmlcov/
 .env.*
 *.token
 .cache/
-data/
+/data/*
+!/data/gcastarter-llm-eval/
+/data/gcastarter-llm-eval/*
+!/data/gcastarter-llm-eval/README.md
+!/data/gcastarter-llm-eval/scenarios.json
+!/data/gcastarter-llm-eval/images/
+!/data/gcastarter-llm-eval/images/*.jpg
 results/
 build/
 dist/

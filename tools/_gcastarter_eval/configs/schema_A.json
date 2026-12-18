@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "properties": {
+    "keys": {"type": "array", "items": {"type": "string", "enum": []}},
+    "mouse_dx": {"type": "integer", "minimum": -10000, "maximum": 10000},
+    "mouse_dy": {"type": "integer", "minimum": -10000, "maximum": 10000},
+    "mouse_buttons": {"type": "array", "items": {"type": "string", "enum": ["left", "right", "middle"]}},
+    "scroll": {"type": "integer", "minimum": -10000, "maximum": 10000}
+  },
+  "required": ["keys", "mouse_dx", "mouse_dy", "mouse_buttons", "scroll"],
+  "additionalProperties": false
+}

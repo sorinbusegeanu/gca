@@ -1,0 +1,8 @@
+{
+  "description": "Variant B with model reasoning enabled",
+  "schema_file": "schema_B.json",
+  "reasoning": "on",
+  "temperature": 0.0,
+  "max_tokens": 512,
+  "prompt_template": "You are playing {game_name}.\n\nObjective: maximize the game score.\n\nGame rules:\n{game_rules}\n\nAvailable controls:\n{controls}\n\nExamine the current screenshot and previous actions. Reason carefully about the visible game state, the intended next move, and whether recent actions produced progress.\n\n- Start or restart gameplay using the visible buttons or instructions when necessary.\n- Follow on-screen instructions and contextual hints.\n- Choose actions that advance the game objective.\n- Use visual feedback to determine whether previous actions succeeded.\n- Change direction or interaction when previous actions are ineffective.\n- Target visible objects and buttons using relative mouse movements.\n\nReturn only JSON with exactly six independent action steps:\n{\"steps\":[{\"keys\":[],\"mouse_buttons\":[]},{\"keys\":[],\"mouse_buttons\":[]},{\"keys\":[],\"mouse_buttons\":[]},{\"keys\":[],\"mouse_buttons\":[]},{\"keys\":[],\"mouse_buttons\":[]},{\"keys\":[],\"mouse_buttons\":[]}],\"mouse_dx\":0,\"mouse_dy\":0,\"scroll\":0}\n\nEach step lasts 33 milliseconds. Choose each step independently so keys and buttons can be pressed, held or released at appropriate times. Mouse movements are relative to the current cursor position and are applied once for this complete six-step action. Positive mouse_dx moves right; negative moves left. Positive mouse_dy moves down; negative moves up. Zero preserves the current position. Scroll is applied once for the complete action. Move toward visible targets using the screenshot and visual feedback from previous actions."
+}
