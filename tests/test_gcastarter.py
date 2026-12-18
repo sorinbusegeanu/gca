@@ -657,7 +657,8 @@ def test_qwen_adapter_uses_requested_system_prompt_and_no_thinking(tmp_path):
     captured = {}
     client.session.post = lambda url, **kwargs: (captured.update(kwargs) or Response())
     context = SimpleNamespace(episode_id="ep1", game=SimpleNamespace(game_id="g1",
-        game_name="Test Game", description="Find the exit.", player=SimpleNamespace(
+        game_name="Test Game", game_rules="Find the exit from game_rules.",
+        description="Wrong description fallback.", player=SimpleNamespace(
             context=SimpleNamespace(control_notes="Use arrows."), controls=SimpleNamespace(
                 allowed_keys=["ArrowRight"], allow_clicks=True))))
     asyncio.run(client.activate(context))
@@ -668,7 +669,7 @@ def test_qwen_adapter_uses_requested_system_prompt_and_no_thinking(tmp_path):
     body = captured["json"]
     assert body["messages"][0]["content"] == (
         "You are playing Test Game.\n\nObjective: maximize the game score.\n\n"
-        "Game rules:\nFind the exit.\n\nAvailable controls:\nUse arrows.\n\n"
+        "Game rules:\nFind the exit from game_rules.\n\nAvailable controls:\nUse arrows.\n\n"
         "Examine the current screenshot and previous actions.\n\n"
         "- Start or restart gameplay using the visible buttons or instructions when necessary.\n"
         "- Follow on-screen instructions and contextual hints.\n"
@@ -683,6 +684,59 @@ def test_qwen_adapter_uses_requested_system_prompt_and_no_thinking(tmp_path):
     assert body["chat_template_kwargs"] == {"enable_thinking": False}
     assert body["response_format"]["type"] == "json_schema"
     assert result.decision.plan.actions[0]["action"] == "gamescaling_chunk"
+
+
+def test_gcastarter_accepts_lifecycle_keys_in_schema_validation_grounding_and_execution():
+    import asyncio
+    from agents.gcastarter import GcaStarterPolicy
+    from agents._gcastarter.qwen_adapter import (QwenProposalClient,
+        action_schema_for_controls, action_to_gca, validate_qwen_action)
+    from agents.gga_adapter import canonical_actions_to_gga
+    from tools.gga_runtime import discover_official_gga_runtime
+
+    client = QwenProposalClient()
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.client = client
+    policy.adaptive_strategy = None
+    policy.reasoning_memory = SimpleNamespace(clear=lambda: None)
+    policy.explorer = SimpleNamespace(reset_game=lambda _info: None)
+    policy._request_generation = 0
+    policy._task = None
+    policy._proposal = None
+    for game_id, game_name, controls_text, lifecycle_key, model_key, execution_key in (
+            ("blarglike", "Blarglike", "Press R to restart.", "r", "R", "r"),
+            ("off_line", "Off Line", "Press Space to start, and again after dying.",
+             "Space", "Space", "Space")):
+        context = SimpleNamespace(episode_id=f"ep-{game_id}", game=SimpleNamespace(
+            game_id=game_id, game_name=game_name, game_rules=f"{game_id} rules",
+            player=SimpleNamespace(context=SimpleNamespace(control_notes=controls_text),
+                controls=SimpleNamespace(allowed_keys={"ArrowLeft", "ArrowRight"},
+                    lifecycle_keys={lifecycle_key}, allow_clicks=False))))
+
+        asyncio.run(policy.activate(context))
+
+        assert f"Game rules:\n{game_id} rules" in client.system_prompt
+        assert policy._allowed_keys == {"ArrowLeft", "ArrowRight", lifecycle_key}
+        assert client.allowed_keys == policy._allowed_keys
+        schema = action_schema_for_controls(policy._allowed_keys, allow_mouse=False)
+        key_schema = schema["properties"]["keys"]["items"]
+        assert execution_key in key_schema["enum"]
+        if model_key == "R":
+            assert "R" in key_schema["enum"]
+        allowed = policy._allowed_keys
+        action = {"keys": [model_key], "mouse_x": None, "mouse_y": None,
+            "mouse_buttons": [], "scroll": 0}
+        assert validate_qwen_action(action, allowed, allow_mouse=False)
+        native = action_to_gca(action, {"width": 320, "height": 200}, pointer=None,
+            allowed_keys=allowed, allow_mouse=False)
+        policy._allowed_keys = allowed
+        assert policy._ground_model_action(native)
+        compiled = canonical_actions_to_gga([native],
+            runtime=discover_official_gga_runtime().activate(), width=320, height=200)
+        assert compiled.tool == "sequence"
+        assert compiled.params["steps"][0]["keys"] == [execution_key]
+
+    asyncio.run(client.close())
 
 
 @pytest.mark.parametrize(("argv", "expected_duration"), [
@@ -722,10 +776,10 @@ def test_runner_uses_qwen_default_without_changing_score_output(
     assert runner.main(argv) == 0
     assert observed["model"] == "Qwen/Qwen3.5-0.8B"
     assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
-    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.4.6")
+    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.4.7")
     assert observed["duration_s"] == expected_duration
     output = capsys.readouterr()
-    assert output.out.splitlines()[0] == "version=V1.4.6"
+    assert output.out.splitlines()[0] == "version=V1.4.7"
     assert output.out.splitlines()[-1] == "model_response_time_p99=5.000000s"
     assert output.out.splitlines()[-2] == "overall normalized score=0.150000"
     assert len(output.out.splitlines()) == 11
@@ -780,8 +834,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V1.4.6"
-    assert BENCHMARK_VERSION == "V1.4.6-GCA-Starter"
+    assert VERSION == "V1.4.7"
+    assert BENCHMARK_VERSION == "V1.4.7-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
     assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
@@ -795,8 +849,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     assert _VERSION_EXECUTION_PROFILES["V1.2.1-GCA-Starter"]["starter_version"] == "V1.2.1"
     assert _VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"]["starter_version"] == "V1.2.2"
     assert _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"]["starter_version"] == "V1.3.0"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.4.6"
-    assert "V1.4.6" in _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["profile_description"]
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.4.7"
+    assert "V1.4.7" in _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["profile_description"]
 
 
 def _jpeg() -> bytes:

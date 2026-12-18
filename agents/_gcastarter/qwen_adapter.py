@@ -14,7 +14,7 @@ from typing import Any
 import requests
 from PIL import Image
 
-from harnesses.actions import ActionPlan
+from harnesses.actions import ActionPlan, KEY_ALIASES, normalize_key
 from harnesses.base import Decision
 
 
@@ -60,11 +60,49 @@ ACTION_SCHEMA: dict[str, Any] = {
 }
 
 
+def game_rules_from_context(context: Any) -> str:
+    """Return the authoritative public rules carried by the game definition."""
+    game = getattr(context, "game", None)
+    return str(getattr(game, "game_rules", None) or getattr(game, "description", "") or "")
+
+
+def supported_control_keys(controls: Any) -> set[str]:
+    """Return canonical gameplay and lifecycle keys from the game control profile."""
+    result = set()
+    configured = list(getattr(controls, "allowed_keys", ()) or ())
+    configured.extend(getattr(controls, "lifecycle_keys", ()) or ())
+    for key in configured:
+        normalized = normalize_key(key)
+        if normalized:
+            result.add(normalized)
+    return result
+
+
+def _schema_key_spellings(allowed_keys: set[str]) -> list[str]:
+    spellings = set(allowed_keys)
+    # Accept common model spellings while keeping validation and execution on the
+    # shared canonical key vocabulary.
+    spellings.update(alias for alias, canonical in KEY_ALIASES.items()
+                     if canonical in allowed_keys)
+    for spelling, canonical in (("Left", "ArrowLeft"), ("Right", "ArrowRight"),
+            ("Up", "ArrowUp"), ("Down", "ArrowDown")):
+        if canonical in allowed_keys:
+            spellings.add(spelling)
+    spellings.update(key.upper() for key in allowed_keys if len(key) == 1)
+    if "Space" in allowed_keys:
+        spellings.add("Spacebar")
+    if "Enter" in allowed_keys:
+        spellings.add("Return")
+    if "Escape" in allowed_keys:
+        spellings.add("Esc")
+    return sorted(spellings)
+
+
 def action_schema_for_controls(allowed_keys: set[str], *, allow_mouse: bool) -> dict[str, Any]:
     """Build a strict response schema grounded in the active game's controls."""
     schema = {**ACTION_SCHEMA, "properties": {**ACTION_SCHEMA["properties"],
         "keys": {"type": "array", "items": {"type": "string",
-            **({"enum": sorted(allowed_keys)} if allowed_keys else {})}}}}
+            **({"enum": _schema_key_spellings(allowed_keys)} if allowed_keys else {})}}}}
     if not allow_mouse:
         schema["properties"].update({
             "mouse_x": {"type": "null"},
@@ -119,15 +157,10 @@ def validate_qwen_action(action: Any, allowed_keys: set[str], *, allow_mouse: bo
 
 
 def _canonical_key(key: str, allowed_keys: set[str]) -> str:
-    aliases = {"Left": "ArrowLeft", "Right": "ArrowRight", "Up": "ArrowUp",
-               "Down": "ArrowDown"}
-    if key in allowed_keys:
-        return key
-    candidate = aliases.get(key, key)
+    candidate = normalize_key(key) or key
     if candidate in allowed_keys or not allowed_keys:
         return candidate
-    reverse = {value: token for token, value in aliases.items()}
-    return reverse.get(key, key)
+    return candidate
 
 
 def _viewport_position(value: int, screenshot_extent: int, viewport_extent: int) -> int:
@@ -262,10 +295,10 @@ class QwenProposalClient:
         player = getattr(game, "player", None)
         game_context = getattr(player, "context", None)
         controls = getattr(player, "controls", None)
-        self.allowed_keys = {str(key) for key in (getattr(controls, "allowed_keys", ()) or ())}
+        self.allowed_keys = supported_control_keys(controls)
         self.allow_mouse = bool(getattr(controls, "allow_clicks", True))
         name = str(getattr(game, "game_name", None) or getattr(game, "game_id", None) or "the game")
-        rules = str(getattr(game, "description", "") or "")
+        rules = game_rules_from_context(context)
         control_text = str(getattr(game_context, "control_notes", "") or "")
         self.system_prompt = SYSTEM_PROMPT.format(game_name=name, game_rules=rules, controls=control_text)
 
@@ -296,10 +329,7 @@ class QwenProposalClient:
         request_id = request_id or uuid.uuid4().hex
         started = time.monotonic()
         generation = self._request_generation
-        key_aliases = {"ArrowLeft": "Left", "ArrowRight": "Right", "ArrowUp": "Up", "ArrowDown": "Down"}
-        model_keys = sorted(set(self.allowed_keys) | {key_aliases[key] for key in self.allowed_keys
-            if key in key_aliases})
-        schema = action_schema_for_controls(set(model_keys), allow_mouse=self.allow_mouse)
+        schema = action_schema_for_controls(self.allowed_keys, allow_mouse=self.allow_mouse)
         body = {"model": self.model, "messages": self._request_messages(observation,
                 reasoning_memory=reasoning_memory), "temperature": 0, "max_tokens": self.max_tokens,
             "chat_template_kwargs": {"enable_thinking": False},

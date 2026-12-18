@@ -183,7 +183,8 @@ def test_visible_score_reader_uses_game_context_and_structured_json(monkeypatch)
     reader = adaptive.VisibleScoreReader(endpoint="http://localhost:8000/v1",
         model="Qwen/Qwen3.5-0.8B")
     reader.set_game_context(SimpleNamespace(game=SimpleNamespace(game_name="Asteroids",
-        description="Score points by destroying asteroids.")))
+        game_rules="Authoritative rules from game.game_rules.",
+        description="Incorrect legacy description.")))
     captured = {}
 
     class Response:
@@ -205,7 +206,7 @@ def test_visible_score_reader_uses_game_context_and_structured_json(monkeypatch)
     assert body["response_format"]["json_schema"]["schema"] == adaptive.SCORE_SCHEMA
     assert body["messages"][0]["content"] == adaptive.SCORE_SYSTEM_PROMPT
     assert body["messages"][1]["content"][0]["text"] == (
-        "Game: Asteroids\n\nGame rules:\nScore points by destroying asteroids.\n\n"
+        "Game: Asteroids\n\nGame rules:\nAuthoritative rules from game.game_rules.\n\n"
         "Identify and read the current game score from this screenshot.\n\n"
         'Return JSON:\n{"score": number|null, "confidence": number, "visible_text": string}')
     assert reading.score is None

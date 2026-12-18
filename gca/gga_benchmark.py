@@ -1304,6 +1304,11 @@ _VERSION_EXECUTION_PROFILES["V1.4.6-GCA-Starter"] = {
     "starter_version": "V1.4.6",
     "profile_description": "GCA Starter V1.4.6 exposes Agent57 action confirmation, score reward attribution, sequence replay and UCB selection through asynchronous debug events",
 }
+_VERSION_EXECUTION_PROFILES["V1.4.7-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.4.6-GCA-Starter"],
+    "starter_version": "V1.4.7",
+    "profile_description": "GCA Starter V1.4.7 uses game.game_rules for Qwen and score-reader prompts and includes normalized lifecycle keys in Qwen schemas, validation, grounding and execution",
+}
 _VERSION_EXECUTION_PROFILES["V10.2.116-gamescaling-spatial-deadline-corrections"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.114-ordered-collision-path"],
     "profile_description": "Preserve semantic and tracking evidence in GameScaling spatial state; correlate route learning to confirmed selected actions; expire stale spatial and inference state at its gameplay deadline",

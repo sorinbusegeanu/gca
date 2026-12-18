@@ -19,7 +19,7 @@ from PIL import Image
 
 from harnesses.actions import ActionPlan
 from harnesses.base import Decision
-from agents._gcastarter.qwen_adapter import QwenProposalClient
+from agents._gcastarter.qwen_adapter import QwenProposalClient, supported_control_keys
 from agents._gcastarter.adaptive_strategy import (AdaptiveStrategyController,
     VisibleScoreReader)
 
@@ -488,7 +488,7 @@ class GcaStarterPolicy:
                 set_game_context(context)
         self.explorer.reset_game(None)
         player = getattr(getattr(context.game, "player", None), "controls", None)
-        self._allowed_keys = {str(key) for key in (getattr(player, "allowed_keys", ()) or ())}
+        self._allowed_keys = supported_control_keys(player)
         self._allow_mouse = bool(getattr(player, "allow_clicks", True))
         self._proposal = None
         self._task = None

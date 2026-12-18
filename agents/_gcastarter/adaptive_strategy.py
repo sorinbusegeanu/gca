@@ -20,7 +20,8 @@ from typing import Any, Mapping
 
 import requests
 
-from agents._gcastarter.qwen_adapter import image_url as _image_url, normalize_endpoint as _normalize_endpoint
+from agents._gcastarter.qwen_adapter import (game_rules_from_context,
+    image_url as _image_url, normalize_endpoint as _normalize_endpoint)
 
 
 STRATEGIES = ("cpu", "vlm", "hybrid", "repetition")
@@ -86,7 +87,7 @@ class VisibleScoreReader:
         game = getattr(context, "game", None)
         self.game_name = str(getattr(game, "game_name", None) or
             getattr(game, "game_id", None) or "the game")
-        self.game_rules = str(getattr(game, "description", "") or "")
+        self.game_rules = game_rules_from_context(context)
 
     @staticmethod
     def _parse_response(text: str) -> tuple[float, float, str] | None:

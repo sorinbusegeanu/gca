@@ -34,6 +34,9 @@ traces for the P99 summary. V1.4.5 gameplay score remains unvalidated until
 benchmarking. `V1.4.6-GCA-Starter` expands opt-in debug events to cover the full
 Agent57 learning loop. V1.4.6 gameplay score remains unvalidated until
 benchmarking.
+`V1.4.7-GCA-Starter` uses authoritative game rules in gameplay and score prompts,
+and includes normalized lifecycle controls throughout the Qwen action path.
+V1.4.7 gameplay score remains unvalidated until benchmarking.
 Historical global-version rows remain unchanged.
 
 V10.3.1 is the current registered global profile after candidate-identity and
