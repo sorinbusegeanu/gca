@@ -1096,7 +1096,7 @@ def test_v9_dispatches_benchmark_to_official_runner_without_blocking_event_loop(
     assert captured["duration_s"] == 300
 
 
-def test_official_gcastarter_latency_samples_include_gamescaling_and_codex_failures():
+def test_official_gcastarter_latency_samples_include_qwen_gamescaling_and_codex():
     from gca.gga_official_benchmark import _model_response_latency_samples
 
     events = [
@@ -1104,6 +1104,10 @@ def test_official_gcastarter_latency_samples_include_gamescaling_and_codex_failu
          "state": "completed", "request_id": "gs-ok", "latency_s": 0.25}},
         {"event_type": "model.response", "payload": {"request_type": "gamescaling",
          "state": "timeout", "request_id": "gs-failed", "latency_s": 2.5}},
+        {"event_type": "model.response", "payload": {"request_type": "gcastarter_qwen",
+         "state": "completed", "request_id": "qwen-ok", "latency_s": 0.42}},
+        {"event_type": "model.response", "payload": {"request_type": "gcastarter_qwen",
+         "state": "failed", "request_id": "qwen-failed", "latency_s": 1.2}},
         {"event_type": "gcastarter.codex.inference", "payload": {
          "state": "completed", "latency_s": 0.75}},
         {"event_type": "gcastarter.codex.inference", "payload": {
@@ -1112,7 +1116,7 @@ def test_official_gcastarter_latency_samples_include_gamescaling_and_codex_failu
          "state": "started"}},
     ]
 
-    assert _model_response_latency_samples(events) == [0.25, 2.5, 0.75, 3.0]
+    assert _model_response_latency_samples(events) == [0.25, 2.5, 0.42, 1.2, 0.75, 3.0]
 
 
 def test_official_result_rows_expose_response_latency_samples(tmp_path):
@@ -1130,7 +1134,7 @@ def test_official_result_rows_expose_response_latency_samples(tmp_path):
     episode_dir.mkdir(parents=True)
     (episode_dir / "trace.jsonl").write_text(json.dumps({
         "event_type": "model.response", "payload": {
-            "request_type": "gamescaling", "state": "completed", "latency_s": 0.4}},
+            "request_type": "gcastarter_qwen", "state": "completed", "latency_s": 0.4}},
     ) + "\n", encoding="utf-8")
 
     class Runtime:

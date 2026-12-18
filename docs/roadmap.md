@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 6.3
+# GCA Development Roadmap — Revision 6.4
 
 **Revision date:** 2026-12-17
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,7 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 6.4 | 2026-12-18 | Registers GCA Starter V1.4.5. The official benchmark latency extractor now includes Qwen `gcastarter_qwen` response events, so request samples reach result rows and the runner's P99 summary. Targeted extraction/result-row and runner tests pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.4.5-qwen-response-p99.md`. |
 | 6.3 | 2026-12-17 | Registers GCA Starter V1.4.4. Qwen's structured response schema is now grounded in game controls, excluding mouse actions for keyboard-only games. Scroll is emitted in only the first of six execution slices. Targeted regressions cover schema constraints and one-shot scroll; no gameplay benchmark was run, so score impact remains unvalidated. See `docs/experiments/GCA-Starter-V1.4.4-control-schema-scroll.md`. |
 | 6.2 | 2026-12-17 | Registers GCA Starter V1.4.3. Qwen conversion omits execution coordinates when both normalized mouse axes are null, preserving cursor position and allowing keyboard-only actions to pass grounding for keyboard-controlled games. Absolute mouse positioning and mouse-control validation remain covered by regressions. No gameplay benchmark was run; score impact remains unvalidated. See `docs/experiments/GCA-Starter-V1.4.3-qwen-null-mouse.md`. |
 | 6.1 | 2026-12-17 | Registers GCA Starter V1.4.2. The Qwen gameplay schema now uses nullable normalized absolute `mouse_x`/`mouse_y` coordinates; the adapter maps screenshot coordinates into viewport pixels, preserves null axes, and inserts cursor positioning before mouse-button slices. Prompt, schema, grounding, executor and confirmed history tests cover the change. CPU exploration, Agent57, score extraction, async inference, history and arbitration remain intact. No gameplay benchmark was run; score impact remains unvalidated. See `docs/experiments/GCA-Starter-V1.4.2-qwen-absolute-mouse.md`. |

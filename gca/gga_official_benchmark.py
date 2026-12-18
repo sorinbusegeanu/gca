@@ -963,12 +963,12 @@ def _summary(samples: list[float]) -> dict[str, Any]:
 
 
 def _model_response_latency_samples(trace_events: list[Mapping[str, Any]]) -> list[float]:
-    """Return terminal GameScaling and Codex Starter request round-trip samples."""
+    """Return terminal GameScaling, Qwen Starter and Codex request round-trip samples."""
     samples = []
     for event in trace_events:
         payload = event.get("payload") or {}
         if event.get("event_type") == "model.response":
-            if payload.get("request_type") != "gamescaling":
+            if payload.get("request_type") not in {"gamescaling", "gcastarter_qwen"}:
                 continue
         elif event.get("event_type") == "gcastarter.codex.inference":
             if payload.get("state") not in {"completed", "failed"}:
