@@ -103,10 +103,16 @@ def _write_markdown_summary(summary: dict[str, Any], config: dict[str, Any], pat
         failures.append("No schema/control failures recorded.")
 
     next_experiment = decision["recommendation"]
+    if decision["winner"] is None:
+        best_variant = "None (no variant passed schema/control validation)"
+    elif winner.get("vision_quality_mean") is not None:
+        best_variant = f"{decision['winner']} (vision quality {winner['vision_quality_mean']:.2f}/5)"
+    else:
+        best_variant = f"{decision['winner']} (appropriate actions {percent(winner.get('intention_aligned_rate'))})"
     lines += [
         "", "## Findings", f"- Main improvements: {'; '.join(improvements)}",
         f"- Main failures: {'; '.join(failures)}", "",
-        "## Conclusion", f"- Best variant: {decision['winner'] or 'None'} ({decision['basis']})",
+        "## Conclusion", f"- Best variant: {best_variant}",
         f"- Next experiment: {next_experiment}", "",
         "Valid means schema and supported controls both pass. P99 uses successful inference calls only.",
         "Detailed per-scenario results and raw responses: `results.jsonl` and `responses/`.",

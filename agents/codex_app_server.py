@@ -146,6 +146,58 @@ class CodexAppServerBackend:
         with self._rpc_lock:
             return self._run_locked(observation, prompt=prompt, contract=contract)
 
+    def run_structured(self, *, prompt: str, image_paths: list[str | Path],
+                       schema: dict[str, Any]) -> tuple[dict[str, Any], float]:
+        """Run a structured multimodal turn without gameplay action normalization."""
+        with self._rpc_lock:
+            if not self._thread_id:
+                raise RuntimeError("Codex app-server episode has not been started")
+            from agents.codex_cli import strict_schema
+
+            params = {
+                "threadId": self._thread_id,
+                "effort": self.effort,
+                "serviceTierForTurn": "default",
+                "input": [
+                    {"type": "text", "text": prompt},
+                    *[{
+                        "type": "localImage", "path": str(Path(path).resolve()), "detail": "auto",
+                    } for path in image_paths],
+                ],
+                "outputSchema": strict_schema(schema),
+            }
+            started = time.perf_counter()
+            result = self._rpc("turn/start", params)
+            turn_id = (result.get("turn") or {}).get("id")
+            if not turn_id:
+                raise RuntimeError("Codex app-server did not return a turn id")
+            events, deadline = list(self._backlog), time.monotonic() + self.timeout_s
+            self._backlog = []
+            items: list[dict[str, Any]] = []
+            while True:
+                message = events.pop(0) if events else self._next_message(deadline - time.monotonic())
+                method, message_params = message.get("method"), message.get("params") or {}
+                if message_params.get("threadId") not in (None, self._thread_id):
+                    continue
+                if method == "item/completed" and message_params.get("turnId") == turn_id:
+                    item = message_params.get("item")
+                    if isinstance(item, dict):
+                        items.append(item)
+                elif method == "turn/completed":
+                    turn = message_params.get("turn") or {}
+                    if turn.get("id") != turn_id:
+                        continue
+                    if turn.get("status") not in (None, "completed"):
+                        raise RuntimeError(f"Codex app-server judge turn ended: {turn['status']}")
+                    break
+            text = next((str(item.get("text") or "") for item in reversed(items)
+                         if item.get("type") == "agentMessage"), "")
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise RuntimeError("Codex app-server returned invalid judge JSON") from exc
+            return {"text": text, "parsed": parsed, "turn": turn, "items": items}, time.perf_counter() - started
+
     def _run_locked(self, observation: Observation, *, prompt: str,
                     contract: ActionContract) -> ModelTurn:
         if not self._thread_id:

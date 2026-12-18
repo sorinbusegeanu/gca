@@ -25,6 +25,7 @@ JUDGE_SCHEMA = {
 def assess_with_vision_model(
     scenario: dict[str, Any], action: dict[str, Any] | None, dataset_root: str | Path, *,
     endpoint: str, model: str, system_prompt: str, timeout_s: float,
+    backend: str = "openai_compatible", effort: str = "medium", client: Any = None,
 ) -> tuple[dict[str, Any], float, dict[str, Any]]:
     root = Path(dataset_root)
     content: list[dict[str, Any]] = [{"type": "text", "text": "Recent executed observations and actions:"}]
@@ -44,6 +45,26 @@ def assess_with_vision_model(
         _image_item(root / scenario["screenshot"]),
     ])
     messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": content}]
+    if backend == "codex_app_server":
+        if client is None:
+            from agents.codex_app_server import CodexAppServerBackend
+
+            client = CodexAppServerBackend(model=model, effort=effort, timeout_s=timeout_s)
+        image_paths = [root / pair["screenshot"] for pair in scenario.get("history", [])[-5:]]
+        image_paths.append(root / scenario["screenshot"])
+        prompt_parts = []
+        image_index = 0
+        for item in content:
+            if item["type"] == "text":
+                prompt_parts.append(item["text"])
+            else:
+                image_index += 1
+                prompt_parts.append(f"[Screenshot {image_index} attached]")
+        prompt = "\n".join(prompt_parts)
+        client.start_episode(system_prompt=system_prompt)
+        result, latency = client.run_structured(prompt=prompt, image_paths=image_paths, schema=JUDGE_SCHEMA)
+        return result["parsed"], latency, result
+
     response, latency = request_completion(
         endpoint=endpoint, model=model, messages=messages, schema=JUDGE_SCHEMA,
         temperature=0.0, max_tokens=256, reasoning="off", timeout_s=timeout_s,
