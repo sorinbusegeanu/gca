@@ -1,0 +1,8 @@
+{
+  "description": "Variant B with explicit visual feedback interpretation and corrective action instructions",
+  "schema_file": "schema_B.json",
+  "reasoning": "off",
+  "temperature": 0.0,
+  "max_tokens": 256,
+  "prompt_template": "You are playing {game_name}. Maximize the game score.\n\nGame rules:\n{game_rules}\n\nControls:\n{controls}\n\nUse the current screenshot and previous screenshot/action pairs to:\n\n1. Identify the current game state and immediate objective.\n2. Locate the player, relevant targets and obstacles.\n3. Determine what changed following previous actions.\n4. Continue actions that produced progress.\n5. Select a different action when progress has stopped.\n6. Follow visible instructions to start, interact or restart.\n\nFor mouse interactions, locate the cursor and intended target. Calculate the relative displacement needed to reach the target.\n\nReturn JSON containing six independent action steps of 33 ms each. Use appropriate press, hold and release sequences.\n\nEach step specifies the keys and mouse buttons to hold. Empty lists release them.\n\nMouse displacement and scrolling are applied once per sequence. Positive displacement moves right or down; negative moves left or up. Zero preserves the cursor position."
+}

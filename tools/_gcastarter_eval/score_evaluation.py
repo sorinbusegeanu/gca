@@ -1,0 +1,98 @@
+from __future__ import annotations
+
+import json
+import statistics
+from collections import defaultdict
+from typing import Any
+
+from jsonschema import Draft202012Validator
+
+
+SCORE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "score": {"type": ["number", "null"]},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "visible_text": {"type": "string"},
+    },
+    "required": ["score", "confidence", "visible_text"],
+    "additionalProperties": False,
+}
+
+
+def assess_score_response(raw_text: str, scenario: dict[str, Any]) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "schema_valid": False, "parsed_score": None, "score_correct": None,
+        "score_value_correct": None, "score_label_correct": None,
+        "correct_abstention": None, "validation_errors": [],
+    }
+    try:
+        parsed = json.loads(raw_text)
+    except (TypeError, json.JSONDecodeError) as exc:
+        result["validation_errors"].append(f"invalid_json: {exc}")
+        return result
+    errors = list(Draft202012Validator(SCORE_SCHEMA).iter_errors(parsed))
+    result["schema_valid"] = not errors
+    result["validation_errors"].extend(error.message for error in errors)
+    if not isinstance(parsed, dict):
+        return result
+    result["parsed_response"] = parsed
+    score = parsed.get("score")
+    result["parsed_score"] = score
+    expected = scenario.get("expected_visible_score")
+    if not result["schema_valid"]:
+        return result
+    if expected is None:
+        result["correct_abstention"] = score is None
+    else:
+        result["score_value_correct"] = (
+            isinstance(score, (int, float)) and not isinstance(score, bool) and score == expected
+        )
+        expected_label = scenario.get("expected_score_label")
+        visible_text = parsed["visible_text"].casefold()
+        result["score_label_correct"] = bool(expected_label) and str(expected_label).casefold() in visible_text
+        result["score_correct"] = result["score_value_correct"] and result["score_label_correct"]
+    return result
+
+
+def summarize_score_results(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    by_variant: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        by_variant[str(row.get("variant", "unknown"))].append(row)
+    overall: dict[str, dict[str, Any]] = {}
+    for variant, items in sorted(by_variant.items()):
+        latencies = [float(row["latency_s"]) for row in items if isinstance(row.get("latency_s"), (int, float))]
+        valid = [row["schema_valid"] for row in items if isinstance(row.get("schema_valid"), bool)]
+        score_checks = [row["score_correct"] for row in items if isinstance(row.get("score_correct"), bool)]
+        abstention_checks = [row["correct_abstention"] for row in items if isinstance(row.get("correct_abstention"), bool)]
+        overall[variant] = {
+            "count": len(items),
+            "failed_response_count": sum(row.get("status") == "failed" for row in items),
+            "valid_response_rate": sum(valid) / len(valid) if valid else None,
+            "score_correct_rate": sum(score_checks) / len(score_checks) if score_checks else None,
+            "correct_abstention_rate": sum(abstention_checks) / len(abstention_checks) if abstention_checks else None,
+            "latency_mean_s": statistics.fmean(latencies) if latencies else None,
+            "latency_p99_s": _percentile(latencies, .99),
+        }
+    candidates = {}
+    for variant, row in overall.items():
+        class_rates = [rate for rate in (row["score_correct_rate"], row["correct_abstention_rate"]) if rate is not None]
+        if row["count"] and class_rates:
+            candidates[variant] = (statistics.fmean(class_rates), row)
+    winner = max(candidates, key=lambda key: (candidates[key][0], candidates[key][1]["valid_response_rate"] or 0,
+                                               -(candidates[key][1]["latency_p99_s"] or float("inf")))) if candidates else None
+    return {
+        "overall": overall,
+        "decision": {
+            "winner": winner,
+            "basis": "Highest mean of exact-score accuracy and correct-abstention rate; ties use validity then P99 latency.",
+        },
+    }
+
+
+def _percentile(values: list[float], percentile: float) -> float | None:
+    if not values:
+        return None
+    values.sort()
+    index = max(0, min(len(values) - 1, int(__import__("math").ceil(percentile * len(values))) - 1))
+    return values[index]

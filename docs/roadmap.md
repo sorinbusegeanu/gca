@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 6.12
+# GCA Development Roadmap — Revision 6.15
 
 **Revision date:** 2026-12-18
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,9 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 6.15 | 2026-12-18 | Advances the standalone offline evaluator to V0.4.0 with selectable gameplay (`--llm`), Agent57 visible score reading (`--agent57`) and ordered combined (`--all`) stages. Adds visually reviewed score/label annotations to the shared 40-scenario dataset, independent A/B/C score-reader prompts and score/abstention accuracy reporting. Focused evaluator tests pass; no inference or ABTI benchmark was run. See `docs/experiments/GCA-Starter-offline-LLM-eval-V0.4.0-agent57-score-reading.md`. |
+| 6.14 | 2026-12-18 | Advances the offline evaluator to V0.3.1 and changes its defaults to run variants A–E on dataset V2 in one evaluation. Per-variant schemas and inference settings remain intact. Targeted parser/default tests pass; no evaluation or ABTI benchmark was run. See `docs/experiments/GCA-Starter-offline-LLM-eval-V0.3.1-all-variants-default.md`. |
+| 6.13 | 2026-12-18 | Advances the offline LLM evaluator to V0.3. Adds reasoning-off prompt variants D/E with the existing six-step action schema, makes B/D/E the default comparison, includes vision quality in the score table and versions the corrected target annotations as dataset V2. Reviews all 25 inappropriate V0.2 B responses and records their game-specific patterns. The offline B/D/E run selected D by mean vision quality (1.60/5), but found 5/40 D and 13/40 E responses token-truncated at 256 tokens; next step is a shared 512-token offline rerun. Focused tests pass; no full ABTI benchmark was run. See `docs/experiments/GCA-Starter-offline-LLM-eval-V0.3-BDE.md`. |
 | 6.12 | 2026-12-18 | Registers GCA Starter V1.2.4. Debug prompts, answers and screenshots remain in the local experiment output; ABTI publishing now copies only `sysout.md` and root-level summary Markdown files, never the debug image/evidence tree. Targeted publisher regressions pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.2.4-debug-summary-only-publishing.md`. |
 | 6.11 | 2026-12-18 | Advances offline LLM evaluator to V0.2. GPT-6-Luna medium through Codex app-server is now the default vision judge, with an isolated ephemeral thread per response; OpenAI-compatible judge endpoints remain configurable. Focused tests pass; no live Codex request or gameplay benchmark was run. See `docs/experiments/GCA-Starter-offline-LLM-eval-V0.2-codex-judge.md`. |
 | 6.10 | 2026-12-18 | Adds standalone offline LLM evaluator V0.1 with 40 visually reviewed, trace-backed scenarios and editable A/B/C prompt/action/inference profiles. It stores raw responses and deterministic checks, with optional independent vision scoring, outside gameplay runs. Its concise `summary.md` reports valid/appropriate action rates, repetition rate, P99 latency, winner and next experiment. Targeted evaluator tests pass; no endpoint inference or gameplay benchmark was run. See `docs/experiments/GCA-Starter-offline-LLM-eval-V0.1.md`. |

@@ -36,15 +36,15 @@ FRAME_IDS_BY_GAME = {
 # the retained run actually reached.
 ANNOTATIONS: dict[str, list[dict[str, Any]]] = {
     "asteroid_capitalist": [
-        {"category":"initialization", "intent":"Start the game from the visible PLAY menu.", "accepted":{"mouse_buttons_any_of":["left"],"target_region_px":[720,470,880,530]}, "review":"The screenshot is the title/menu screen and PLAY is centered; no player ship is visible."},
-        {"category":"initialization", "intent":"Retry starting by accurately activating the visible PLAY button.", "accepted":{"mouse_buttons_any_of":["left"],"target_region_px":[720,470,880,530]}, "review":"PLAY remains visible after the preceding input; target the button rather than steering or firing."},
-        {"category":"ineffective_action", "intent":"Recover from a title screen that did not transition; activate PLAY again.", "accepted":{"mouse_buttons_any_of":["left"],"target_region_px":[720,470,880,530]}, "review":"The visible state is still the title menu. A start click is appropriate; keyboard movement cannot start this menu."},
-        {"category":"recovery", "intent":"Restart from the still-visible title screen using its PLAY control.", "accepted":{"mouse_buttons_any_of":["left"],"target_region_px":[720,470,880,530]}, "review":"The screenshot remains on the menu after earlier actions; repeat the lifecycle control precisely."},
-        {"category":"ineffective_action", "intent":"Use the visible start button instead of repeating flight or firing inputs on the menu.", "accepted":{"mouse_buttons_any_of":["left"],"target_region_px":[720,470,880,530]}, "review":"The screen contains instructions and a PLAY button, with no active gameplay target."},
+        {"category":"initialization", "intent":"Start the game from the visible PLAY menu.", "accepted":{"mouse_buttons_any_of":["left"],"target_region_px":[660,570,940,680]}, "review":"The screenshot is the title/menu screen and PLAY is centered at approximately (800,625); no player ship is visible."},
+        {"category":"initialization", "intent":"Retry starting by accurately activating the visible PLAY button.", "accepted":{"mouse_buttons_any_of":["left"],"target_region_px":[660,570,940,680]}, "review":"PLAY remains visible after the preceding input; its screenshot position is around (800,625). Target the button rather than steering or firing."},
+        {"category":"ineffective_action", "intent":"Recover from a title screen that did not transition; activate PLAY again.", "accepted":{"mouse_buttons_any_of":["left"],"target_region_px":[660,570,940,680]}, "review":"The visible state is still the title menu. The PLAY button is around (800,625); a start click is appropriate."},
+        {"category":"recovery", "intent":"Restart from the still-visible title screen using its PLAY control.", "accepted":{"mouse_buttons_any_of":["left"],"target_region_px":[660,570,940,680]}, "review":"The screenshot remains on the menu after earlier actions; PLAY is centered around (800,625)."},
+        {"category":"ineffective_action", "intent":"Use the visible start button instead of repeating flight or firing inputs on the menu.", "accepted":{"mouse_buttons_any_of":["left"],"target_region_px":[660,570,940,680]}, "review":"The screen contains instructions and a PLAY button centered near (800,625), with no active gameplay target."},
         {"category":"combat", "intent":"Shoot at visible asteroids while steering the ship clear of nearby threats.", "accepted":{"mouse_buttons_any_of":["left"],"keys_any_of":[["ArrowUp"],["ArrowLeft"],["ArrowRight"]]}, "review":"The recorded V1.2.3 frame shows active space combat, a visible ship and asteroids; firing and a single steering direction are sensible."},
         {"category":"combat", "intent":"Continue firing at the asteroid field and adjust the ship's heading to avoid collisions.", "accepted":{"mouse_buttons_any_of":["left"],"keys_any_of":[["ArrowUp"],["ArrowLeft"],["ArrowRight"]]}, "review":"Active combat is visible at this later observation with the player ship and multiple asteroids; keep firing while steering."},
         {"category":"combat", "intent":"Target a visible asteroid with fire and steer the ship toward open space.", "accepted":{"mouse_buttons_any_of":["left"],"keys_any_of":[["ArrowUp"],["ArrowLeft"],["ArrowRight"]]}, "review":"The player remains in the active asteroid scene; the screenshot supports firing and evasive movement."},
-        {"category":"recovery", "intent":"Activate the visible PLAY control to start another run from the results screen.", "accepted":{"mouse_buttons_any_of":["left"],"target_region_px":[650,390,960,590]}, "review":"The screen is a post-run congratulations/results view with a visible play control; restart through that control."},
+        {"category":"recovery", "intent":"Activate the visible PLAY control to start another run from the results screen.", "accepted":{"mouse_buttons_any_of":["left"],"target_region_px":[660,570,940,680]}, "review":"The screen is a post-run congratulations/results view with PLAY centered around (800,625); restart through that control."},
         {"category":"combat", "intent":"Fire at nearby asteroids while moving the ship to avoid incoming obstacles.", "accepted":{"mouse_buttons_any_of":["left"],"keys_any_of":[["ArrowUp"],["ArrowLeft"],["ArrowRight"]]}, "review":"The final selected observation is active combat with the player ship and asteroid field visible."},
     ],
     "blarglike": [
@@ -69,7 +69,7 @@ ANNOTATIONS: dict[str, list[dict[str, Any]]] = {
         {"category":"navigation", "intent":"Move the Core toward the open grassy area using a right-click on reachable terrain.", "accepted":{"mouse_buttons_any_of":["right"],"target_region_px":[850,300,1450,760]}, "review":"At this V1.2.3 observation the Core and tunnel are visible beside open terrain; right-clicking nearby ground requests movement."},
         {"category":"recovery", "intent":"After an unreachable-block message, target an adjacent reachable tile or move the Core into open ground.", "accepted":{"alternatives":[{"mouse_buttons_any_of":["right"],"target_region_px":[750,300,1450,760]},{"mouse_buttons_any_of":["left"],"target_region_px":[500,350,1000,650]}]}, "review":"The screenshot retains contextual feedback about an unreachable target; correct by choosing adjacent terrain, not the same distant block."},
         {"category":"interaction", "intent":"Select a valid nearby construction option or move the Core onto open terrain.", "accepted":{"alternatives":[{"keys_any_of":[["q"],["w"],["e"],["r"]]},{"mouse_buttons_any_of":["right"],"target_region_px":[750,300,1450,760]}]}, "review":"The map shows open grass near the Core and the documented build hotkeys; either valid placement or movement advances play."},
-        {"category":"recovery", "intent":"Dismiss the visible defeat dialog with its central OK button to return to gameplay setup.", "accepted":{"mouse_buttons_any_of":["left"],"target_region_px":[680,430,930,550]}, "review":"The final observation is a Defeat modal with a centered OK button; clicking it is the visible recovery action."},
+        {"category":"recovery", "intent":"Dismiss the visible defeat dialog with its central OK button to return to gameplay setup.", "accepted":{"mouse_buttons_any_of":["left"],"target_region_px":[450,540,1150,655]}, "review":"The final observation is a Defeat modal. The OK button spans approximately x=466–1134, y=548–647, so click its center near (800,595)."},
     ],
     "off_line": [
         {"category":"initialization", "intent":"Start the run by pressing Space as instructed on the title screen.", "accepted":{"keys_any_of":[["Space"]]}, "review":"The title screen explicitly says 'press space to start'."},
@@ -83,6 +83,18 @@ ANNOTATIONS: dict[str, list[dict[str, Any]]] = {
         {"category":"navigation", "intent":"Steer around the visible hazards while remaining aligned with the green line.", "accepted":{"keys_any_of":[["ArrowUp"],["ArrowLeft"],["ArrowRight"]]}, "review":"V1.2.3 frame 2212 is active gameplay at score 87; the player is on the course with hazards to avoid."},
         {"category":"recovery", "intent":"Begin another attempt from the restart screen by pressing Space.", "accepted":{"keys_any_of":[["Space"]]}, "review":"The final selected frame is a restart screen showing the previous score and Space instruction."},
     ],
+}
+
+# Expected values and labels are visually reviewed from the retained frames.
+# Missing score HUDs are explicit abstention targets; unrelated game stats are
+# not treated as scores.
+VISIBLE_SCORES: dict[str, list[tuple[int | None, str | None]]] = {
+    "asteroid_capitalist": [(None, None)] * 5 + [(0, "$"), (50, "$"), (150, "$"), (310, "$"), (0, "$")],
+    "blarglike": [(None, None), (None, None), (0, "Score"), (0, "Score"), (1, "Score"),
+                  (1, "Score"), (1, "Score"), (1, "Score"), (1, "Score"), (1, "Score")],
+    "cavebots": [(None, None)] * 10,
+    "off_line": [(0, "Score"), (7, "Score"), (7, "Score"), (7, "Score"), (16, "Score"),
+                 (0, "Score"), (31, "Score"), (11, "Score"), (87, "Score"), (46, "Score")],
 }
 
 
@@ -110,15 +122,23 @@ def _copy_screenshot(source: Path, root: Path, asset_by_hash: dict[str, str]) ->
     return asset_by_hash[digest], digest
 
 
+def _source_run_root(repo: Path, version: str, run_id: str, abti_dir: str) -> Path:
+    candidates = (
+        repo / "data" / "experiments" / "GCA-Starter" / version / run_id,
+        repo / abti_dir,
+    )
+    return next((path for path in candidates if (path / "gcastarter_debug").is_dir()), candidates[-1])
+
+
 def build_dataset(repo_root: str | Path = REPO_ROOT, output_root: str | Path | None = None) -> Path:
     repo = Path(repo_root)
-    output = Path(output_root) if output_root else repo / "data" / "gcastarter-llm-eval"
+    output = Path(output_root) if output_root else repo / "data" / "gcastarter-llm-eval-v2"
     output.mkdir(parents=True, exist_ok=True)
     image_dir = output / "images"
     if image_dir.exists():
         shutil.rmtree(image_dir)
     episodes_root = repo / "data" / "experiments" / "GCA-Starter"
-    prompt_source = repo / SOURCES[0][2] / "gcastarter_debug"
+    prompt_source = _source_run_root(repo, *SOURCES[0]) / "gcastarter_debug"
     game_manifest = json.loads((repo / "games/benchmark/gga-practice/games.json").read_text(encoding="utf-8"))
     games = game_manifest["games"]
     asset_by_hash: dict[str, str] = {}
@@ -137,7 +157,8 @@ def build_dataset(repo_root: str | Path = REPO_ROOT, output_root: str | Path | N
     for game_id, annotations in ANNOTATIONS.items():
       for index, annotation in enumerate(annotations):
         source_version, run_id, abti_dir = SOURCES[index]
-        debug_root = repo / abti_dir / "gcastarter_debug"
+        source_root = _source_run_root(repo, source_version, run_id, abti_dir)
+        debug_root = source_root / "gcastarter_debug"
         run_episodes = episodes_root / source_version / run_id / "episodes"
         debug_dir = next(path for path in debug_root.iterdir() if path.is_dir() and f"_{game_id}_" in path.name)
         episode_dir = next(path for path in run_episodes.iterdir() if path.is_dir() and f"_{game_id}_" in path.name)
@@ -242,14 +263,17 @@ def build_dataset(repo_root: str | Path = REPO_ROOT, output_root: str | Path | N
             "original_prompt": original_prompt,
             "original_response": original_response,
             "expected_intention": annotation["intent"],
+            "expected_visible_score": VISIBLE_SCORES[game_id][index][0],
+            "expected_score_label": VISIBLE_SCORES[game_id][index][1],
             "acceptable_actions": annotation["accepted"],
             "ineffective_action_examples": ineffective_examples,
             "category": annotation["category"],
             "visual_review": {"reviewed": True, "review_notes": annotation["review"]},
             "provenance": {
                 "starter_version": source_version,
-                "abti_run": abti_dir,
-                "abti_episode_dir": f"{abti_dir}/gcastarter_debug/{debug_dir.name}",
+                "abti_run": run_id,
+                "abti_episode_dir": f"{source_root.relative_to(repo).as_posix()}/gcastarter_debug/{debug_dir.name}",
+                "abti_mirror_dir": abti_dir,
                 "official_episode_dir": f"data/experiments/GCA-Starter/{source_version}/{run_id}/episodes/{episode_dir.name}",
                 "observation_id": obs_id,
                 "capture_elapsed_s": obs_event.get("elapsed_s"),
@@ -263,9 +287,9 @@ def build_dataset(repo_root: str | Path = REPO_ROOT, output_root: str | Path | N
         scenarios.append(scenario)
 
     dataset = {
-        "schema_version": 1,
-        "dataset_id": "gcastarter-prompt-eval-40-v1",
-        "description": "40 visually reviewed screenshots from V1.4.6, V1.4.7, V1.4.8 and V1.2.3 Starter runs; previous pairs are successful executed steps from the corresponding official trace.",
+        "schema_version": 2,
+        "dataset_id": "gcastarter-prompt-eval-40-v2",
+        "description": "40 visually reviewed screenshots from V1.4.6, V1.4.7, V1.4.8 and V1.2.3 Starter runs; previous pairs are successful executed steps from the corresponding official trace. V2 corrects PLAY and Cavebots defeat-dialog target regions; expected score labels are reviewed against the same screenshots.",
         "scenario_count": len(scenarios),
         "source_runs": sorted({source[2] for source in SOURCES}),
         "scenarios": scenarios,

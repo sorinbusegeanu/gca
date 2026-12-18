@@ -17,13 +17,14 @@ from tools.gcastarter_llm_eval import build_parser
 from tools._gcastarter_eval.judge import assess_with_vision_model
 
 
-DATASET = Path("data/gcastarter-llm-eval")
+DATASET = Path("data/gcastarter-llm-eval-v2")
 
 
 def test_reusable_dataset_has_forty_visually_reviewed_scenarios_and_real_images():
     scenarios = load_dataset(DATASET)
 
     assert len(scenarios) == 40
+    assert json.loads((DATASET / "scenarios.json").read_text())["dataset_id"] == "gcastarter-prompt-eval-40-v2"
     assert {s["game_id"] for s in scenarios} == {
         "asteroid_capitalist", "blarglike", "cavebots", "off_line"
     }
@@ -37,7 +38,14 @@ def test_reusable_dataset_has_forty_visually_reviewed_scenarios_and_real_images(
     assert {s["provenance"]["starter_version"] for s in scenarios} == {"V1.4.6", "V1.4.7", "V1.4.8", "V1.2.3"}
     assert all(s["history"] or s["provenance"]["observation_id"].endswith(":4") for s in scenarios)
     assert all(s["provenance"]["executed_action"]["executed_ok"] for s in scenarios)
+    assert all("expected_visible_score" in s and "expected_score_label" in s for s in scenarios)
     assert all(pair["confirmed_by"] == "steps.jsonl ok=true" for s in scenarios for pair in s["history"])
+    by_id = {s["id"]: s for s in scenarios}
+    for scenario_id in [f"asteroid_capitalist-{i:02d}" for i in range(1, 6)] + ["asteroid_capitalist-09"]:
+        x1, y1, x2, y2 = by_id[scenario_id]["acceptable_actions"]["target_region_px"]
+        assert x1 <= 800 <= x2 and y1 <= 625 <= y2
+    x1, y1, x2, y2 = by_id["cavebots-10"]["acceptable_actions"]["target_region_px"]
+    assert x1 <= 800 <= x2 and y1 <= 595 <= y2
 
 
 def test_dataset_filter_accepts_game_and_scenario_ids():
@@ -69,12 +77,20 @@ def test_variant_profiles_keep_single_action_and_reasoning_switch_separate():
     variant_a = load_variant("A")
     variant_b = load_variant("B")
     variant_c = load_variant("C")
+    variant_d = load_variant("D")
+    variant_e = load_variant("E")
 
     assert '"keys": [], "mouse_dx": 0' in variant_a["prompt_template"]
     assert variant_a["schema"]["required"] == ["keys", "mouse_dx", "mouse_dy", "mouse_buttons", "scroll"]
     assert variant_b["reasoning"] == "off"
     assert variant_c["reasoning"] == "on"
     assert variant_b["schema"]["properties"]["steps"]["maxItems"] == 6
+    assert variant_d["reasoning"] == variant_e["reasoning"] == "off"
+    assert variant_d["schema"] == variant_e["schema"] == variant_b["schema"]
+    assert variant_d["max_tokens"] == variant_e["max_tokens"] == variant_b["max_tokens"]
+    assert len(variant_d["prompt_template"]) < len(variant_b["prompt_template"])
+    assert "Determine what changed following previous actions" in variant_e["prompt_template"]
+    assert "Calculate the relative displacement" in variant_e["prompt_template"]
 
 
 def test_keyboard_only_scenario_schema_forbids_mouse_actions():
@@ -172,9 +188,118 @@ def test_endpoint_client_sends_schema_reasoning_and_sampling_configuration(monke
 def test_codex_luna_medium_app_server_is_default_judge():
     args = build_parser().parse_args([])
 
+    assert args.variants == ["A", "B", "C", "D", "E"]
     assert args.judge_backend == "codex_app_server"
     assert args.judge_model == "gpt-6-luna"
     assert args.judge_effort == "medium"
+    assert args.stage == "llm"
+
+
+def test_cli_exposes_independent_gameplay_score_and_combined_stages():
+    parser = build_parser()
+    assert parser.parse_args(["--llm"]).stage == "llm"
+    assert parser.parse_args(["--agent57"]).stage == "agent57"
+    assert parser.parse_args(["--all"]).stage == "all"
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--llm", "--agent57"])
+
+
+def test_score_reader_configs_are_independently_editable_and_use_structured_schema():
+    from tools._gcastarter_eval.score_reader import load_score_variant
+
+    variants = [load_score_variant(name) for name in "ABC"]
+    assert all(item["schema_file"] == "schema_agent57.json" for item in variants)
+    assert all(item["schema"]["properties"]["score"]["type"] == ["number", "null"] for item in variants)
+    assert len({item["system_prompt"] for item in variants}) == 3
+
+
+def test_agent57_cli_runs_score_stage_and_writes_deterministic_metrics(tmp_path, monkeypatch):
+    from tools._gcastarter_eval.score_reader import build_score_messages, load_score_variant
+
+    calls = []
+    def fake_request(**kwargs):
+        calls.append(kwargs)
+        return ({"choices": [{"message": {"content": '{"score":0,"confidence":1,"visible_text":"Score: 0"}'}}]}, 0.125)
+    monkeypatch.setattr("tools.gcastarter_llm_eval.request_completion", fake_request)
+    out = tmp_path / "score-run"
+    assert run_eval(["--agent57", "--scenario", "off_line-01", "--output", str(out)]) == 0
+
+    rows = [json.loads(line) for line in (out / "results.jsonl").read_text().splitlines()]
+    assert len(rows) == 3 and {row["stage"] for row in rows} == {"agent57"}
+    assert all(row["score_correct"] and row["schema_valid"] for row in rows)
+    assert len(calls) == 3
+    prompt = calls[0]["messages"]
+    assert "Game: Off Line" in prompt[1]["content"][0]["text"]
+    assert "Stay on the green line" in prompt[1]["content"][0]["text"]
+    assert prompt[1]["content"][1]["type"] == "image_url"
+    summary = (out / "summary.md").read_text()
+    assert "## Agent57 score reading" in summary
+    assert "Correct scores (%)" in summary
+    assert "Best Agent57 score-reading configuration: **A**" in summary
+    assert "## Gameplay LLM" not in summary
+
+
+def test_all_stage_runs_gameplay_before_agent57_and_records_both_summaries(tmp_path, monkeypatch):
+    order = []
+    action = {"keys": ["Space"], "mouse_dx": 0, "mouse_dy": 0, "mouse_buttons": [], "scroll": 0}
+    def fake_request(**kwargs):
+        schema = kwargs["schema"]
+        if "steps" in schema.get("properties", {}) or "keys" in schema.get("properties", {}):
+            order.append("llm")
+            body = json.dumps(action)
+        else:
+            order.append("agent57")
+            body = '{"score":0,"confidence":1,"visible_text":"Score: 0"}'
+        return ({"choices": [{"message": {"content": body}}]}, 0.1)
+    monkeypatch.setattr("tools.gcastarter_llm_eval.request_completion", fake_request)
+    monkeypatch.setattr(
+        "tools.gcastarter_llm_eval.assess_with_vision_model",
+        lambda *_args, **_kwargs: ({"intention_alignment": 4, "spatial_accuracy": 4,
+                                    "press_hold_release": 4, "recovery": 4}, .2, {}),
+    )
+    out = tmp_path / "all-run"
+    assert run_eval(["--all", "--scenario", "off_line-01", "--variants", "A",
+                     "--agent57-variants", "A", "--output", str(out)]) == 0
+    assert order == ["llm", "agent57"]
+    summary = json.loads((out / "summary.json").read_text())
+    assert summary["gameplay"]["decision"]["winner"] == "A"
+    assert summary["agent57"]["decision"]["winner"] == "A"
+    markdown = (out / "summary.md").read_text()
+    assert "## Gameplay LLM" in markdown and "## Agent57 score reading" in markdown
+
+
+def test_score_response_validation_distinguishes_exact_scores_and_abstentions():
+    from tools._gcastarter_eval.score_evaluation import assess_score_response
+
+    scenario = {"expected_visible_score": 7, "expected_score_label": "Score"}
+    valid = assess_score_response('{"score":7,"confidence":0.9,"visible_text":"Score: 7"}', scenario)
+    wrong = assess_score_response('{"score":1,"confidence":0.9,"visible_text":"Score: 1"}', scenario)
+    missing_label = assess_score_response('{"score":7,"confidence":0.9,"visible_text":"7"}', scenario)
+    assert valid["schema_valid"] is True and valid["score_correct"] is True
+    assert wrong["schema_valid"] is True and wrong["score_correct"] is False
+    assert missing_label["score_value_correct"] is True and missing_label["score_correct"] is False
+
+    unavailable = {"expected_visible_score": None, "expected_score_label": None}
+    abstained = assess_score_response('{"score":null,"confidence":0.8,"visible_text":""}', unavailable)
+    guessed = assess_score_response('{"score":0,"confidence":0.8,"visible_text":"Score: 0"}', unavailable)
+    assert abstained["schema_valid"] is True and abstained["correct_abstention"] is True
+    assert guessed["correct_abstention"] is False
+
+
+def test_score_summary_has_independent_best_variant_and_abstention_rate():
+    from tools._gcastarter_eval.score_evaluation import summarize_score_results
+
+    summary = summarize_score_results([
+        {"variant": "A", "status": "completed", "schema_valid": True, "score_correct": True,
+         "correct_abstention": None, "latency_s": .1},
+        {"variant": "A", "status": "completed", "schema_valid": True, "score_correct": None,
+         "correct_abstention": True, "latency_s": .2},
+        {"variant": "B", "status": "completed", "schema_valid": True, "score_correct": False,
+         "correct_abstention": None, "latency_s": .05},
+    ])
+    assert summary["overall"]["A"]["score_correct_rate"] == 1
+    assert summary["overall"]["A"]["correct_abstention_rate"] == 1
+    assert summary["decision"]["winner"] == "A"
 
 
 def test_vision_judge_uses_codex_app_server_with_local_screenshots(tmp_path):
@@ -287,8 +412,7 @@ def test_cli_saves_raw_response_parsed_action_vision_result_and_comparison(tmp_p
     assert rows[0]["latency_s"] == 0.31
     assert (output / "summary.json").is_file()
     summary_md = (output / "summary.md").read_text()
-    assert "- Best variant: A" in summary_md
-    assert "- Next experiment:" in summary_md
+    assert "Best gameplay configuration: **A**" in summary_md
     assert "## Configuration" in summary_md
     assert "| Valid responses (%) |" in summary_md
     assert "| P99 latency (ms) |" in summary_md
@@ -363,6 +487,7 @@ def test_winner_requires_schema_and_control_validity_and_uses_vision_quality():
 
     summary = summarize_results(rows)
 
-    assert summary["decision"]["winner"] == "C"
+    assert summary["decision"]["winner"] == "B"
     assert "vision-judge quality" in summary["decision"]["basis"]
+    assert "validity remains a separate" in summary["decision"]["basis"]
 
