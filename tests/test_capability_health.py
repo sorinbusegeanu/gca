@@ -35,6 +35,8 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
         "gamescaling_execution_history",
         "gcastarter_qwen_inference", "gcastarter_qwen_arbitration",
         "gcastarter_qwen_execution_history",
+        "gcastarter_model_inference", "gcastarter_model_arbitration",
+        "gcastarter_model_execution_history",
         "gcastarter_debug_evidence",
     } <= ids
     assert "generated_controller_replay_validation" not in ids
@@ -676,11 +678,14 @@ def test_gcastarter_does_not_claim_the_gamescaling_lifecycle_arbitration_path():
     assert rows["gamescaling_cpu_arbitration"]["enabled"] is False
     assert rows["gamescaling_cpu_arbitration"]["status"] == "DISABLED"
     assert rows["gamescaling_async_proposals"]["enabled"] is False
-    assert rows["gcastarter_qwen_inference"]["enabled"] is True
+    assert rows["gcastarter_qwen_inference"]["enabled"] is False
+    assert rows["gcastarter_model_inference"]["enabled"] is True
+    assert rows["gcastarter_model_arbitration"]["enabled"] is True
 
 
 def test_gcastarter_qwen_health_requires_inference_history_and_selected_action_evidence():
-    config = {"agent": "gcastarter", "model": "Qwen/Qwen3.5-0.8B", "games": ["blarglike"]}
+    config = {"agent": "gcastarter", "model": "Qwen/Qwen3.5-0.8B",
+              "gcastarter_backend": "qwen", "games": ["blarglike"]}
     trace = {"episode": [
         _event("gcastarter.qwen.inference", "blarglike", {"state": "started"}, 1),
         _event("gcastarter.qwen.inference", "blarglike", {
@@ -753,8 +758,30 @@ def test_retained_gcastarter_gamescaling_trace_does_not_claim_qwen_capabilities(
     health = build_capability_health({"episode": events}, {
         "agent": "gcastarter", "games": ["asteroid_capitalist"]})
     rows = {row["capability_id"]: row for row in health["aggregate"]}
-    assert rows["gcastarter_qwen_inference"]["enabled"] is True
-    assert rows["gcastarter_qwen_inference"]["status"] == "NOT_EXERCISED"
+    assert rows["gcastarter_qwen_inference"]["enabled"] is False
+    assert rows["gcastarter_model_inference"]["enabled"] is True
+    assert rows["gcastarter_model_inference"]["status"] == "NOT_EXERCISED"
+
+
+def test_gcastarter_gamescaling_backend_capabilities_use_native_trace_events():
+    config = {"agent": "gcastarter", "gcastarter_backend": "gamescaling",
+              "games": ["blarglike"]}
+    trace = {"episode": [
+        _event("gamescaling.inference_attempt", "blarglike", {
+            "state": "completed", "action_count": 1,
+            "history_observation_indices": [0, 1]}, 1),
+        _event("gamescaling.arbitration", "blarglike", {
+            "candidate_source": "gamescaling", "selected": True}, 2),
+    ]}
+    rows = {row["capability_id"]: row for row in
+            build_capability_health(trace, config)["aggregate"]}
+    assert rows["gcastarter_model_inference"]["successful_outputs"] == 1
+    assert rows["gcastarter_model_execution_history"]["successful_outputs"] == 1
+    assert rows["gcastarter_model_arbitration"]["successful_outputs"] == 1
+    assert rows["gcastarter_model_inference"]["status"] == "PASS"
+    assert rows["gcastarter_model_execution_history"]["status"] == "PASS"
+    assert rows["gcastarter_model_arbitration"]["status"] == "PASS"
+    assert rows["gcastarter_qwen_inference"]["status"] == "DISABLED"
 
 
 def test_direct_fresh_proposal_events_establish_both_arbitration_capabilities():

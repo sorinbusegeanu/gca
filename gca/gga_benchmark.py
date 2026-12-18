@@ -1259,6 +1259,11 @@ _VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"] = {
     "starter_version": "V1.2.2",
     "profile_description": "GCA Starter V1.2.2 adds a configurable per-game duration; default remains 300 seconds",
 }
+_VERSION_EXECUTION_PROFILES["V1.2.3-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
+    "starter_version": "V1.2.3",
+    "profile_description": "GCA Starter V1.2.3 restores opt-in asynchronous debug evidence, raw ABTI publishing, response P99 coverage, and Agent57 learning-loop traces while preserving V1.2.2 gameplay behavior",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1417,10 +1422,21 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V1.2.3"}
+
+
 def latest_registered_version(agent: str,
                               registry: Mapping[str, Mapping[str, Any]] | None = None) -> str:
     """Return the numerically latest registered profile compatible with agent."""
     profiles = _VERSION_EXECUTION_PROFILES if registry is None else registry
+    declared_default = [
+        (label, index) for index, (label, profile) in enumerate(profiles.items())
+        if profile.get("agent", "hybrid") == agent and
+        profile.get("starter_version") == _ACTIVE_STARTER_VERSION.get(agent)
+    ]
+    if declared_default:
+        return max(declared_default,
+            key=lambda item: _version_sort_key(item[0], item[1]))[0]
     compatible = [
         (label, index) for index, (label, profile) in enumerate(profiles.items())
         if profile.get("agent", "hybrid") == agent and
@@ -5364,7 +5380,7 @@ async def run_gga_benchmark(args) -> int:
             "repeat_seed_policy": ("same base seed for every repetition" if
                 _version_execution_profile(benchmark_version).get("repeat_same_seed") else
                 "increment base seed per repetition"),
-            "model": (getattr(args, "gcastarter_model", "Qwen/Qwen3.5-0.8B")
+            "model": (getattr(args, "gamescaling_model", "gamescaling")
                       if agent_kind == "gcastarter" else
                       getattr(args, "lumine2_model", "Lumine2")
                       if agent_kind in {"lumine2", "lumine2-cpu"} else
@@ -5523,15 +5539,20 @@ async def run_gga_benchmark(args) -> int:
             _version_execution_profile(benchmark_version).get("repeat_same_seed") else
             "increment base seed per repetition"),
         "agent": agent_kind,
+        "gcastarter_backend": (getattr(args, "gcastarter_backend", "gamescaling")
+                              if agent_kind == "gcastarter" else None),
         "use_agent57": bool(getattr(args, "use_agent57", False)) if agent_kind == "gcastarter" else False,
-        "model": (getattr(args, "gcastarter_model", "Qwen/Qwen3.5-0.8B") if
-                   agent_kind == "gcastarter" else
+        "model": (getattr(args, "gamescaling_model", "gamescaling") if
+                   agent_kind == "gcastarter" and
+                   getattr(args, "gcastarter_backend", "gamescaling") == "codex_app_server" else
                    args.model if agent_kind in {"vlm", "hybrid"} else
                    getattr(args, "lumine2_model", "Lumine2") if agent_kind in
                    {"lumine2", "lumine2-cpu"} else
                    getattr(args, "gamescaling_model", "gamescaling")
-                   if agent_kind == "gamescaling" else None),
-        "backend": ("OpenAI-compatible vLLM Qwen JSON API" if agent_kind == "gcastarter" else
+                   if agent_kind in {"gamescaling", "gcastarter"} else None),
+        "backend": (("codex_app_server" if getattr(args, "gcastarter_backend", "gamescaling")
+                     == "codex_app_server" else "OpenAI-compatible vLLM GameScaling API")
+                    if agent_kind == "gcastarter" else
                     resolved_profile.backend if resolved_profile else
                     "authenticated Codex CLI" if agent_kind == "vlm" else
                     "official Lumine 2 HTTP API" if agent_kind in
@@ -5564,16 +5585,6 @@ async def run_gga_benchmark(args) -> int:
             "server_health": getattr(args, "_lumine2_server_health", None),
             "mode": agent_kind,
         } if agent_kind in {"lumine2", "lumine2-cpu"} else None),
-        "gcastarter_qwen": ({
-            "model": getattr(args, "gcastarter_model", "Qwen/Qwen3.5-0.8B"),
-            "endpoint": getattr(args, "gamescaling_api_url", None) or
-                        getattr(args, "model_endpoint", None) or
-                        "GAMESCALING_API_URL/MODEL_API_URL (default http://127.0.0.1:8000/v1)",
-            "max_tokens": getattr(args, "gcastarter_max_tokens", 128),
-            "timeout_s": getattr(args, "gamescaling_timeout_s", 30.0),
-            "history_len": 5, "thinking": False,
-            "action_schema": "keys, mouse_dx, mouse_dy, mouse_buttons, scroll",
-        } if agent_kind == "gcastarter" else None),
         "gamescaling": ({
             "model": getattr(args, "gamescaling_model", "gamescaling"),
             "endpoint": getattr(args, "gamescaling_api_url", None) or
@@ -5583,7 +5594,13 @@ async def run_gga_benchmark(args) -> int:
             "timeout_s": getattr(args, "gamescaling_timeout_s", 30.0),
             "history_len": getattr(args, "gamescaling_history_len", 5),
             "context_source": "confirmed GGA execution history",
-        } if agent_kind == "gamescaling" else None),
+        } if agent_kind in {"gamescaling", "gcastarter"} and not (
+            agent_kind == "gcastarter" and
+            getattr(args, "gcastarter_backend", "gamescaling") == "codex_app_server") else None),
+        "codex_app_server": ({"model": "gpt-6-luna", "effort": "medium",
+            "transport": "persistent codex app-server", "episode_isolation": "ephemeral thread"}
+            if agent_kind == "gcastarter" and
+            getattr(args, "gcastarter_backend", "gamescaling") == "codex_app_server" else None),
         "tactical_vlm": tactical_config_record,
         "model_max_tokens": resolved_profile.max_tokens if resolved_profile else None,
         "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,
@@ -5753,8 +5770,7 @@ async def run_gga_benchmark(args) -> int:
             "lumine2_timeout_s": getattr(args, "lumine2_timeout_s", 60.0),
             "lumine2_instruction": getattr(args, "lumine2_instruction", None),
             "gamescaling_model": getattr(args, "gamescaling_model", "gamescaling"),
-            "gcastarter_model": getattr(args, "gcastarter_model", "Qwen/Qwen3.5-0.8B"),
-            "gcastarter_max_tokens": getattr(args, "gcastarter_max_tokens", 128),
+            "gcastarter_backend": getattr(args, "gcastarter_backend", "gamescaling"),
             "use_agent57": bool(getattr(args, "use_agent57", False)),
             "gcastarter_debug": bool(getattr(args, "gcastarter_debug", False)),
             "gamescaling_api_url": getattr(args, "gamescaling_api_url", None) or

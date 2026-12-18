@@ -872,34 +872,36 @@ def test_gcastarter_repeated_scroll_slice_is_collapsed_to_native_action_amount()
     assert action.params["dy"] == -2
 
 
-def test_gcastarter_history_records_confirmed_action_in_qwen_json_format():
+def test_gcastarter_history_records_confirmed_action_in_gamescaling_format():
     import io
-    import json
     from PIL import Image
     from types import SimpleNamespace
+    from agents.gamescaling import encode_gamescaling_execution_windows
 
     stream = io.BytesIO()
     Image.new("RGB", (32, 24), "black").save(stream, format="JPEG")
-    expected = {"keys": ["Right"], "mouse_x": 406, "mouse_y": 1000,
-        "mouse_buttons": [], "scroll": 0}
+    action = {"action": "gamescaling_chunk", "steps": [
+        {"keys": ["ArrowRight"], "buttons": [], "duration_ms": 33, "wheel": 0}
+        for _ in range(6)]}
+    expected = encode_gamescaling_execution_windows([action], held_state={
+        "keys": ["ArrowRight"], "buttons": [], "pointer": (13, 23)},
+        accepted=True, continued=False, viewport=(32, 24))
     adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
     adapter.config = {"agent_kind": "gcastarter"}
-    adapter.harness = SimpleNamespace(client=SimpleNamespace(
-        allowed_keys={"ArrowRight"}, allow_mouse=True))
+    adapter.harness = SimpleNamespace(client=SimpleNamespace())
     adapter._gamescaling_history_frame = {"observation_index": 4,
         "image_bytes": stream.getvalue()}
     adapter._gamescaling_execution_history = []
     adapter._report_runtime_failure = lambda *_args, **_kwargs: None
     obs = SimpleNamespace(last_action={"ok": True}, held={"keys": ["ArrowRight"],
         "buttons": [], "pointer": (13, 23)}, info={"width": 32, "height": 24})
-    execution = {"canonical_actions": [{"action": "gamescaling_chunk",
-        "qwen_action": expected}]}
+    execution = {"canonical_actions": [action]}
 
     adapter._finalize_gamescaling_history(obs, execution)
 
     row = adapter._gamescaling_execution_history[-1]
     assert row["confirmed"] is True
-    assert json.loads(row["executed_action"]) == expected
+    assert row["executed_action"] == expected[-1]
 
 
 def test_qwen_mouse_button_executor_positions_cursor_before_press_slices():

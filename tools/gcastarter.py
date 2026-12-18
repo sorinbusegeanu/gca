@@ -19,9 +19,13 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V1.4.8"
-BENCHMARK_VERSION = "V1.4.8-GCA-Starter"
-DEFAULT_MODEL = "Qwen/Qwen3.5-0.8B"
+VERSION = "V1.2.3"
+BENCHMARK_VERSION = "V1.2.3-GCA-Starter"
+MODEL_NAMES = {
+    "gamescaling": "gamescaling",
+    "qwen3.5-0.8B": "Qwen/Qwen3.5-0.8B",
+    "codex": "gpt-6-luna",
+}
 
 
 def score_line(row: dict) -> str:
@@ -58,10 +62,12 @@ def _positive_seconds(value: str) -> float:
 
 def _argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", choices=tuple(MODEL_NAMES), default="gamescaling",
+        help="inference backend/model: gamescaling, qwen3.5-0.8B, or codex (GPT-6-Luna medium)")
     parser.add_argument("--use-agent57", action="store_true",
         help="enable the optional score-driven adaptive strategy controller")
     parser.add_argument("--debug", action="store_true",
-        help="asynchronously collect correlated gameplay evidence and copy it to abti after the run")
+        help="asynchronously dump raw LLM prompts and answers and copy them to abti after the run")
     parser.add_argument("--duration", type=_positive_seconds, default=300.0, metavar="SECONDS",
         help="gameplay duration for each game, in seconds (default: 300)")
     return parser
@@ -81,23 +87,20 @@ def _publish_debug_artifacts(output: Path, run_id: str, stdout_lines: list[str])
         target = abti_root / f"{run_id}--{BENCHMARK_VERSION}-{suffix}"
         suffix += 1
     target.mkdir(parents=True, exist_ok=True)
-    target_debug = target / "gcastarter_debug"
     if dump_root.is_dir():
-        shutil.copytree(dump_root, target_debug, dirs_exist_ok=True)
+        shutil.copytree(dump_root, target / dump_root.name, dirs_exist_ok=True)
     else:
-        target_debug.mkdir(parents=True, exist_ok=True)
+        (target / dump_root.name).mkdir(parents=True, exist_ok=True)
     shutil.copy2(sysout_path, target / sysout_path.name)
 
 
 def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
-    """Copy authoritative post-run execution and evaluator events into each debug episode."""
+    """Add authoritative execution and evaluator events to each debug timeline."""
     wanted = {"action.execution", "action.execution_feedback", "evaluator.score",
-        "gamescaling.arbitration", "gcastarter.qwen.inference",
-        "gcastarter.adaptive_strategy", "agent.decision",
+        "gamescaling.arbitration", "gcastarter.adaptive_strategy", "agent.decision",
         "gcastarter.score_observation", "model.request.created", "model.response"}
-    episode_dirs: dict[str, Path] = {}
+    event_dirs: dict[str, Path] = {}
     known_ids: dict[Path, set[str]] = {}
-    proposal_ids: dict[Path, dict[str, str]] = {}
     for trace_path in sorted((output / "episodes").rglob("trace.jsonl")):
         for line in trace_path.read_text(encoding="utf-8").splitlines():
             try:
@@ -108,12 +111,12 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
             if event_type not in wanted:
                 continue
             game_id = str(source.get("game_id") or "game")
-            episode_dir = episode_dirs.get(game_id)
+            episode_dir = event_dirs.get(game_id)
             if episode_dir is None:
                 episode_dir = next(iter(sorted(dump_root.glob(f"*_{game_id}"))), None)
             if episode_dir is None:
                 continue
-            episode_dirs[game_id] = episode_dir
+            event_dirs[game_id] = episode_dir
             episode_dir.mkdir(parents=True, exist_ok=True)
             payload = source.get("payload") if isinstance(source.get("payload"), dict) else {}
             correlations = source.get("correlations") if isinstance(source.get("correlations"), dict) else {}
@@ -126,58 +129,29 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
                 payload.setdefault("action_id", action_id)
             if observation_id:
                 payload.setdefault("observation_id", observation_id)
-            if event_type in {"action.execution", "action.execution_feedback"} and observation_id:
-                if episode_dir not in proposal_ids:
-                    correlated: dict[str, str] = {}
-                    proposal_path = episode_dir / "events.jsonl"
-                    if proposal_path.exists():
-                        for previous_line in proposal_path.read_text(encoding="utf-8").splitlines():
-                            try:
-                                previous = json.loads(previous_line)
-                            except json.JSONDecodeError:
-                                continue
-                            if previous.get("event_type") == "action.proposed":
-                                obs = previous.get("observation_id")
-                                aid = previous.get("action_id")
-                                if obs and aid:
-                                    correlated[str(obs)] = str(aid)
-                    proposal_ids[episode_dir] = correlated
-                if observation_id in proposal_ids[episode_dir]:
-                    payload["proposed_action_id"] = proposal_ids[episode_dir][str(observation_id)]
             payload["source_trace_event_id"] = source.get("event_id")
             event = {"schema_version": 1, "event_id": source.get("event_id") or
                 __import__("uuid").uuid4().hex, "event_type": event_type,
                 "episode_id": source.get("episode_id"), "game_id": game_id,
-                "elapsed_s": source.get("elapsed_gameplay_s"),
+                "elapsed_s": source.get("elapsed_gameplay_s", source.get("elapsed_s")),
                 "timestamp_monotonic": source.get("timestamp_monotonic"),
                 "observation_id": observation_id, "action_id": action_id,
                 "request_id": correlations.get("request_id"), "payload": payload}
             events_path = episode_dir / "events.jsonl"
             if events_path not in known_ids:
-                existing_ids = set()
+                known_ids[events_path] = set()
                 if events_path.exists():
-                    for item in events_path.read_text(encoding="utf-8").splitlines():
+                    for existing in events_path.read_text(encoding="utf-8").splitlines():
                         try:
-                            existing_ids.add(json.loads(item).get("event_id"))
+                            known_ids[events_path].add(json.loads(existing).get("event_id"))
                         except json.JSONDecodeError:
                             continue
-                known_ids[events_path] = existing_ids
             if event["event_id"] in known_ids[events_path]:
                 continue
             with events_path.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(event, ensure_ascii=False, separators=(",", ":"),
                                         default=str) + "\n")
             known_ids[events_path].add(event["event_id"])
-    for manifest_path in dump_root.rglob("manifest.json"):
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            events_path = manifest_path.parent / "events.jsonl"
-            if events_path.exists():
-                manifest["event_count"] = sum(1 for _ in events_path.open(encoding="utf-8"))
-            manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-                                     encoding="utf-8")
-        except (OSError, json.JSONDecodeError):
-            continue
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -188,10 +162,11 @@ def main(argv: list[str] | None = None) -> int:
         "--suite", "gga-practice", "--runtime", "official", "--agent", "gcastarter",
         "--games", ",".join(OFFICIAL_GAME_ORDER), "--duration-s", str(cli.duration), "--seed", "67",
         "--runs", "1", "--benchmark-version", BENCHMARK_VERSION, "--artifact-profile", "lean",
+        "--gamescaling-model", MODEL_NAMES[cli.model],
+        "--gcastarter-backend", "codex_app_server" if cli.model == "codex" else "gamescaling",
         "--run-id", run_id, "--output", str(output),
     ])
     args.use_agent57 = cli.use_agent57
-    args.gcastarter_model = DEFAULT_MODEL
     output_stream = sys.stdout
     args.gcastarter_debug = cli.debug
     stdout_lines: list[str] = []

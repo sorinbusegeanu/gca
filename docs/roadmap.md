@@ -1,6 +1,6 @@
-# GCA Development Roadmap — Revision 6.7
+# GCA Development Roadmap — Revision 6.9
 
-**Revision date:** 2026-12-17
+**Revision date:** 2026-12-18
 **Status:** Authoritative development roadmap  
 **Supersedes:** Revision 2.0 and revision 1.0; prior revisions are preserved in `roadmap-revision-1.0.md` and Git history.
 
@@ -8,6 +8,8 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 6.9 | 2026-12-18 | Registers GCA Starter V1.2.3, retaining the V1.2.2 gameplay policy while restoring opt-in correlated debug evidence, post-run evaluator/execution event import, direct raw-directory ABTI publishing, terminal inference P99 coverage and Agent57 learning-loop events. Debug writes stay on the asynchronous worker and selection/reward diagnostics are gated behind `--debug`. Existing P99 output remains in place. Focused regressions pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.2.3-debug-and-agent57-evidence.md`. |
+| 6.8 | 2026-12-18 | Reactivates GCA Starter V1.2.2 as the current default after the requested rollback. Restores its GameScaling, Qwen-through-GameScaling-protocol and Codex backends, per-game `--duration`, Agent57 and raw-directory debug publishing without ZIP. Later V1.3/V1.4 records remain historical. Targeted Starter and adapter regressions pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.2.2-rollback.md`. |
 | 6.7 | 2026-12-18 | Registers GCA Starter V1.4.8. Restores signed relative Qwen mouse deltas, converts each delta once to a clamped viewport endpoint for its six 33 ms slices, and records relative values in confirmed action history. Game rules, lifecycle controls and keyboard-only restrictions remain covered. Targeted Starter tests pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.4.8-relative-mouse.md`. |
 | 6.6 | 2026-12-18 | Registers GCA Starter V1.4.7. Qwen and visible-score prompts now use the game's authoritative `game_rules`; gameplay and lifecycle keys are normalized and admitted consistently through structured output, validation, grounding and official execution. Blarglike R and Off Line Space regressions pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.4.7-game-rules-lifecycle-controls.md`. |
 | 6.5 | 2026-12-18 | Registers GCA Starter V1.4.6. The optional `--debug` event stream now exposes Agent57 selected/confirmed actions, score-delta reward attribution and skipped reasons, successful replay-sequence storage/selection/fallback, and per-strategy UCB statistics. Events use the async debug writer and carry episode/gameplay time and available observation/request/action IDs. Targeted controller, policy and JSONL writer tests pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.4.6-agent57-debug-loop.md`. |

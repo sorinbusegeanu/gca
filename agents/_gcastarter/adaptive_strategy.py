@@ -20,44 +20,10 @@ from typing import Any, Mapping
 
 import requests
 
-from agents._gcastarter.qwen_adapter import (game_rules_from_context,
-    image_url as _image_url, normalize_endpoint as _normalize_endpoint)
+from agents.gamescaling import _image_url, _normalize_endpoint
 
 
 STRATEGIES = ("cpu", "vlm", "hybrid", "repetition")
-
-SCORE_SYSTEM_PROMPT = """You are a game score reader.
-
-Identify the game's actual score using the screenshot,
-game rules and scoring objective.
-
-A score measures progress toward the game's scoring objective.
-Distinguish the score from health, energy, ammunition,
-inventory, timers and other game statistics.
-
-Read the exact displayed score and its associated label.
-Return null when the actual score cannot be identified."""
-
-SCORE_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "score": {"anyOf": [{"type": "number"}, {"type": "null"}]},
-        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
-        "visible_text": {"type": "string"},
-    },
-    "required": ["score", "confidence", "visible_text"],
-    "additionalProperties": False,
-}
-
-SCORE_USER_PROMPT = """Game: {game_name}
-
-Game rules:
-{game_rules}
-
-Identify and read the current game score from this screenshot.
-
-Return JSON:
-{{"score": number|null, "confidence": number, "visible_text": string}}"""
 
 
 @dataclass(frozen=True)
@@ -80,33 +46,22 @@ class VisibleScoreReader:
         self.api_key = api_key
         self.timeout_s = float(timeout_s)
         self.debug_writer = None
-        self.game_name = "the game"
-        self.game_rules = ""
-
-    def set_game_context(self, context: Any) -> None:
-        game = getattr(context, "game", None)
-        self.game_name = str(getattr(game, "game_name", None) or
-            getattr(game, "game_id", None) or "the game")
-        self.game_rules = game_rules_from_context(context)
 
     @staticmethod
     def _parse_response(text: str) -> tuple[float, float, str] | None:
         text = str(text or "").strip()
+        match = re.search(r"\{.*\}", text, flags=re.DOTALL)
+        if match is None:
+            return None
         try:
-            value = json.loads(text)
-            score = value["score"]
-            confidence = float(value["confidence"])
-            visible_text = value["visible_text"]
-        except (json.JSONDecodeError, AttributeError, KeyError, TypeError, ValueError):
+            value = json.loads(match.group(0))
+            score, confidence = value.get("score"), float(value.get("confidence", 0))
+            visible_text = str(value.get("visible_text") or "").strip()
+        except (json.JSONDecodeError, AttributeError, TypeError, ValueError):
             return None
-        if (not isinstance(visible_text, str) or not math.isfinite(confidence) or
-                not 0.0 <= confidence <= 1.0):
-            return None
-        visible_text = visible_text.strip()
-        if score is None:
-            return None, confidence, visible_text
         if (not isinstance(score, (int, float)) or isinstance(score, bool) or
-                not math.isfinite(float(score)) or confidence < 0.7 or not visible_text):
+                not math.isfinite(float(score)) or not math.isfinite(confidence) or
+                not 0.0 <= confidence <= 1.0 or confidence < 0.7 or not visible_text):
             return None
         visible_values = re.findall(r"-?\d[\d,]*(?:\.\d+)?", visible_text)
         if not any(float(number.replace(",", "")) == float(score)
@@ -117,15 +72,19 @@ class VisibleScoreReader:
     def _read(self, image_bytes: bytes, captured_at: float, observation_id: str | None = None,
               episode_id: str | None = None) -> ScoreReading:
         request_id = uuid.uuid4().hex
-        prompt = SCORE_USER_PROMPT.format(game_name=self.game_name,
-            game_rules=self.game_rules)
+        prompt = ("Read the game's score only if a numeric score is clearly visible in this "
+            "screenshot. Do not infer score from gameplay, objects, or prior frames. Return "
+            'JSON only: {"score": number|null, "confidence": number, '
+            '"visible_text": string}. Copy the exact visible text containing the score '
+            "number into visible_text. Use null, an empty visible_text, and confidence 0 "
+            "when the score is absent, ambiguous, or unreadable.")
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         request_body = {
             "model": self.model,
             "messages": [
-                {"role": "system", "content": SCORE_SYSTEM_PROMPT},
+                {"role": "system", "content": "You read visible game UI and return exact JSON."},
                 {"role": "user", "content": [
                     {"type": "text", "text": prompt},
                     {"type": "image_url", "image_url": {"url": _image_url(image_bytes)}},
@@ -133,9 +92,6 @@ class VisibleScoreReader:
             ],
             "temperature": 0,
             "max_tokens": 80,
-            "chat_template_kwargs": {"enable_thinking": False},
-            "response_format": {"type": "json_schema", "json_schema": {
-                "name": "visible_game_score", "strict": True, "schema": SCORE_SCHEMA}},
         }
         request_started = time.monotonic()
         try:
@@ -167,14 +123,13 @@ class VisibleScoreReader:
                 "response_arrived_monotonic": time.monotonic(),
                 "response_elapsed_s": captured_at + elapsed,
                 "request_type": "score_extraction", "model": self.model,
-                "status": ("valid" if parsed is not None and parsed[0] is not None else
-                    "abstained" if parsed is not None else "invalid"),
+                "status": "valid" if parsed is not None else "invalid",
                 "raw_text": text, "parsed": parsed is not None,
                 "validation": parsed is not None})
             self.debug_writer.submit_event("score.extracted", {
                 "score": reading.score, "confidence": reading.confidence,
                 "visible_text": reading.visible_text, "captured_at": reading.captured_at,
-                "status": "valid" if reading.score is not None else "missing"},
+                "status": "valid" if parsed is not None else "missing"},
                 elapsed_s=captured_at, episode_id=episode_id,
                 observation_id=observation_id, request_id=request_id)
         return reading
@@ -238,9 +193,8 @@ class AdaptiveStrategyController:
     def _emit_debug(self, event_type: str, payload: Mapping[str, Any], elapsed_s: float, *,
                     episode_id: str | None = None, observation_id: str | None = None,
                     request_id: str | None = None, action_id: str | None = None) -> None:
-        writer = self.debug_writer
-        if writer is not None:
-            writer.submit_event(event_type, dict(payload), elapsed_s=elapsed_s,
+        if self.debug_writer is not None:
+            self.debug_writer.submit_event(event_type, dict(payload), elapsed_s=elapsed_s,
                 episode_id=episode_id or self._debug_episode_id,
                 observation_id=observation_id or self._debug_observation_id,
                 request_id=request_id or self._debug_request_id, action_id=action_id)
@@ -296,15 +250,20 @@ class AdaptiveStrategyController:
             self._active_interval["end"] = now
             self.intervals.append(self._active_interval)
         previous_strategy = self.current_strategy
-        ucb_values = {name: self._ucb(name, now) for name in STRATEGIES}
-        accumulated = {name: sum(reward for _at, reward in self.reward_history[name])
-                       for name in STRATEGIES}
-        counts_before = {name: len(self.selection_history[name]) for name in STRATEGIES}
-        means = {name: accumulated[name] / counts_before[name] if counts_before[name]
-                 else 0.0 for name in STRATEGIES}
-        bonuses = {name: (None if math.isinf(ucb_values[name]) else
-                    ucb_values[name] - means[name]) for name in STRATEGIES}
-        strategy = max(STRATEGIES, key=lambda name: (ucb_values[name], self.rng.random()))
+        if self.debug_writer is None:
+            strategy = max(STRATEGIES, key=lambda name: (
+                self._ucb(name, now), self.rng.random()))
+            ucb_values = accumulated = counts_before = means = bonuses = None
+        else:
+            ucb_values = {name: self._ucb(name, now) for name in STRATEGIES}
+            accumulated = {name: sum(reward for _at, reward in self.reward_history[name])
+                           for name in STRATEGIES}
+            counts_before = {name: len(self.selection_history[name]) for name in STRATEGIES}
+            means = {name: accumulated[name] / counts_before[name] if counts_before[name]
+                     else 0.0 for name in STRATEGIES}
+            bonuses = {name: (None if math.isinf(ucb_values[name]) else
+                        ucb_values[name] - means[name]) for name in STRATEGIES}
+            strategy = max(STRATEGIES, key=lambda name: (ucb_values[name], self.rng.random()))
         self.current_strategy = strategy
         self._next_choice_at = now + self.window_s
         self.selection_history[strategy].append(now)
@@ -312,16 +271,17 @@ class AdaptiveStrategyController:
             "end": None, "actions": []}
         self._emit("gcastarter.adaptive_strategy", {"state": "selected",
             "strategy": strategy, "window_s": self.window_s}, now)
-        self._emit_debug("agent57.strategy_selected", {
-            "previous_strategy": previous_strategy, "new_strategy": strategy,
-            "selection_count_per_strategy": {name: len(self.selection_history[name])
-                                              for name in STRATEGIES},
-            "accumulated_reward_per_strategy": accumulated,
-            "mean_reward_per_strategy": means,
-            "ucb_exploration_bonus_per_strategy": bonuses,
-            "ucb_value_per_strategy": {name: ("infinity" if math.isinf(value) else value)
-                                       for name, value in ucb_values.items()},
-            "window_s": self.window_s}, now)
+        if self.debug_writer is not None:
+            self._emit_debug("agent57.strategy_selected", {
+                "previous_strategy": previous_strategy, "new_strategy": strategy,
+                "selection_count_per_strategy": {name: len(self.selection_history[name])
+                                                  for name in STRATEGIES},
+                "accumulated_reward_per_strategy": accumulated,
+                "mean_reward_per_strategy": means,
+                "ucb_exploration_bonus_per_strategy": bonuses,
+                "ucb_value_per_strategy": {name: ("infinity" if math.isinf(value) else value)
+                                           for name, value in ucb_values.items()},
+                "window_s": self.window_s}, now)
         return strategy
 
     def record_action(self, now: float, action: Mapping[str, Any] | None,
@@ -347,28 +307,28 @@ class AdaptiveStrategyController:
 
     def record_reward(self, strategy: str, reward: float, *, at: float,
                       attribution: Mapping[str, Any] | None = None) -> None:
-        attribution = dict(attribution or {})
-        current_reading = attribution.get("current_score_reading")
-        current_reading = current_reading if isinstance(current_reading, Mapping) else {}
+        debug_enabled = self.debug_writer is not None
+        attribution = dict(attribution or {}) if debug_enabled else {}
+        current = attribution.get("current_score_reading") if debug_enabled else {}
+        current = current if isinstance(current, Mapping) else {}
         overlap_rows = attribution.get("overlapping_strategy_intervals") or ()
-        first_action_id = next((action_id for row in overlap_rows
-            if isinstance(row, Mapping) for action_id in row.get("action_ids", ())
-            if action_id), None)
-        valid = strategy in self.reward_history and math.isfinite(float(reward))
-        if not valid:
-            self._emit_debug("agent57.reward_recorded", {
-                "strategy": strategy, "reward": reward, "recorded": False,
-                "skipped_reason": "unknown_strategy_or_nonfinite_reward",
-                "attribution": attribution}, float(at),
-                observation_id=current_reading.get("observation_id"),
-                request_id=current_reading.get("request_id"), action_id=first_action_id)
+        action_id = next((item for row in overlap_rows if isinstance(row, Mapping)
+            for item in row.get("action_ids", ()) if item), None) if debug_enabled else None
+        if strategy not in self.reward_history or not math.isfinite(float(reward)):
+            if debug_enabled:
+                self._emit_debug("agent57.reward_recorded", {"strategy": strategy,
+                    "reward": reward, "recorded": False,
+                    "skipped_reason": "unknown_strategy_or_nonfinite_reward",
+                    "attribution": attribution}, float(at),
+                    observation_id=current.get("observation_id"),
+                    request_id=current.get("request_id"), action_id=action_id)
             return
         self.reward_history[strategy].append((float(at), float(reward)))
-        self._emit_debug("agent57.reward_recorded", {
-            "strategy": strategy, "reward": float(reward), "recorded": True,
-            "attribution": attribution}, float(at),
-            observation_id=current_reading.get("observation_id"),
-            request_id=current_reading.get("request_id"), action_id=first_action_id)
+        if debug_enabled:
+            self._emit_debug("agent57.reward_recorded", {"strategy": strategy,
+                "reward": float(reward), "recorded": True, "attribution": attribution},
+                float(at), observation_id=current.get("observation_id"),
+                request_id=current.get("request_id"), action_id=action_id)
 
     @staticmethod
     def _score_debug_value(reading: ScoreReading | None) -> dict[str, Any] | None:
@@ -383,37 +343,41 @@ class AdaptiveStrategyController:
                      observation_id: str | None = None,
                      visible_text: str | None = None) -> None:
         captured_at = float(captured_at)
+        debug_enabled = self.debug_writer is not None
         if (score is None or isinstance(score, bool) or
                 not math.isfinite(float(score)) or not math.isfinite(float(confidence)) or
                 not 0.7 <= float(confidence) <= 1.0):
-            self._emit_debug("agent57.reward_attribution", {
-                "previous_score_reading": self._score_debug_value(self.previous_score),
-                "current_score_reading": {"score": score, "confidence": confidence,
-                    "captured_at": captured_at, "request_id": request_id,
-                    "observation_id": observation_id, "visible_text": visible_text},
-                "score_delta": None, "overlapping_strategy_intervals": [],
-                "reward_by_strategy": {}, "skipped_reason": "score_missing_or_unreliable"},
-                captured_at, observation_id=observation_id, request_id=request_id)
+            if debug_enabled:
+                self._emit_debug("agent57.reward_attribution", {
+                    "previous_score_reading": self._score_debug_value(self.previous_score),
+                    "current_score_reading": {"score": score, "confidence": confidence,
+                        "captured_at": captured_at, "request_id": request_id,
+                        "observation_id": observation_id, "visible_text": visible_text},
+                    "score_delta": None, "overlapping_strategy_intervals": [],
+                    "reward_by_strategy": {}, "skipped_reason": "score_missing_or_unreliable"},
+                    captured_at, observation_id=observation_id, request_id=request_id)
             return
         current = ScoreReading(captured_at, float(score), float(confidence), visible_text,
             request_id=request_id, observation_id=observation_id)
         previous = self.previous_score
         self.previous_score = current
         if previous is None:
-            self._emit_debug("agent57.reward_attribution", {
-                "previous_score_reading": None,
-                "current_score_reading": self._score_debug_value(current),
-                "score_delta": None, "overlapping_strategy_intervals": [],
-                "reward_by_strategy": {}, "skipped_reason": "no_previous_score_baseline"},
-                captured_at, observation_id=observation_id, request_id=request_id)
+            if debug_enabled:
+                self._emit_debug("agent57.reward_attribution", {
+                    "previous_score_reading": None,
+                    "current_score_reading": self._score_debug_value(current),
+                    "score_delta": None, "overlapping_strategy_intervals": [],
+                    "reward_by_strategy": {}, "skipped_reason": "no_previous_score_baseline"},
+                    captured_at, observation_id=observation_id, request_id=request_id)
             return
         if captured_at <= previous.captured_at:
-            self._emit_debug("agent57.reward_attribution", {
-                "previous_score_reading": self._score_debug_value(previous),
-                "current_score_reading": self._score_debug_value(current),
-                "score_delta": None, "overlapping_strategy_intervals": [],
-                "reward_by_strategy": {}, "skipped_reason": "score_capture_not_newer"},
-                captured_at, observation_id=observation_id, request_id=request_id)
+            if debug_enabled:
+                self._emit_debug("agent57.reward_attribution", {
+                    "previous_score_reading": self._score_debug_value(previous),
+                    "current_score_reading": self._score_debug_value(current),
+                    "score_delta": None, "overlapping_strategy_intervals": [],
+                    "reward_by_strategy": {}, "skipped_reason": "score_capture_not_newer"},
+                    captured_at, observation_id=observation_id, request_id=request_id)
             return
         reward = current.score - previous.score  # type: ignore[operator]
         spans = list(self.intervals)
@@ -428,60 +392,64 @@ class AdaptiveStrategyController:
             if end > start:
                 actions = [action for action_at, action in interval["actions"]
                            if previous.captured_at <= action_at <= current.captured_at]
-                action_ids = [ref.get("action_id") for ref in interval.get("action_refs", ())
-                    if previous.captured_at <= float(ref.get("at", -1)) <= current.captured_at]
-                overlap_debug.append({"strategy": interval["strategy"],
-                    "start": float(interval["start"]), "end": end,
-                    "overlap_duration_s": end - start, "actions": actions,
-                    "action_ids": action_ids})
+                if debug_enabled:
+                    action_ids = [ref.get("action_id") for ref in interval.get("action_refs", ())
+                        if previous.captured_at <= float(ref.get("at", -1)) <= current.captured_at]
+                    overlap_debug.append({"strategy": interval["strategy"],
+                        "start": float(interval["start"]), "end": end,
+                        "overlap_duration_s": end - start, "actions": actions,
+                        "action_ids": action_ids})
                 if actions:
                     overlaps.append((interval, end - start, actions))
         total = sum(duration for _, duration, _ in overlaps)
         if total <= 0:
-            self._emit_debug("agent57.reward_attribution", {
-                "previous_score_reading": self._score_debug_value(previous),
-                "current_score_reading": self._score_debug_value(current),
-                "score_delta": reward, "overlapping_strategy_intervals": overlap_debug,
-                "reward_by_strategy": {},
-                "skipped_reason": "no_overlapping_confirmed_actions"},
-                captured_at, observation_id=observation_id, request_id=request_id)
+            if debug_enabled:
+                self._emit_debug("agent57.reward_attribution", {
+                    "previous_score_reading": self._score_debug_value(previous),
+                    "current_score_reading": self._score_debug_value(current),
+                    "score_delta": reward, "overlapping_strategy_intervals": overlap_debug,
+                    "reward_by_strategy": {}, "skipped_reason": "no_overlapping_confirmed_actions"},
+                    captured_at, observation_id=observation_id, request_id=request_id)
             return
         reward_by_strategy: dict[str, float] = {}
         positive_sequences = []
         for interval, duration, actions in overlaps:
             attributed = reward * duration / total
-            strategy_name = interval["strategy"]
-            reward_by_strategy[strategy_name] = reward_by_strategy.get(strategy_name, 0.0) + attributed
-            attribution = {"previous_score_reading": self._score_debug_value(previous),
-                "current_score_reading": self._score_debug_value(current),
-                "score_delta": reward, "overlapping_strategy_intervals": overlap_debug,
-                "reward_by_strategy": {strategy_name: attributed}, "skipped_reason": None}
-            self.record_reward(strategy_name, attributed, at=captured_at,
-                               attribution=attribution)
+            strategy = interval["strategy"]
+            if debug_enabled:
+                reward_by_strategy[strategy] = reward_by_strategy.get(strategy, 0.0) + attributed
+                attribution = {"previous_score_reading": self._score_debug_value(previous),
+                    "current_score_reading": self._score_debug_value(current),
+                    "score_delta": reward, "overlapping_strategy_intervals": overlap_debug,
+                    "reward_by_strategy": {strategy: attributed}, "skipped_reason": None}
+                self.record_reward(strategy, attributed, at=captured_at, attribution=attribution)
+            else:
+                self.record_reward(strategy, attributed, at=captured_at)
             if attributed > 0:
                 sequence = {"reward": attributed, "actions": actions, "at": captured_at}
                 action_ids = [ref.get("action_id") for ref in interval.get("action_refs", ())
                     if previous.captured_at <= float(ref.get("at", -1)) <= current.captured_at]
                 if self.debug_writer is not None:
                     sequence.update(sequence_id=uuid.uuid4().hex, action_ids=action_ids,
-                                    strategy=strategy_name)
+                                    strategy=strategy)
                 self.positive_sequences.append(sequence)
                 self._replay_sequence_index = len(self.positive_sequences) - 1
                 self._replay_action_index = 0
-                positive_sequences.append(sequence)
-        self._emit_debug("agent57.reward_attribution", {
-            "previous_score_reading": self._score_debug_value(previous),
-            "current_score_reading": self._score_debug_value(current),
-            "score_delta": reward, "overlapping_strategy_intervals": overlap_debug,
-            "reward_by_strategy": reward_by_strategy, "skipped_reason": None},
-            captured_at, observation_id=observation_id, request_id=request_id)
+                if debug_enabled:
+                    positive_sequences.append(sequence)
+        if debug_enabled:
+            self._emit_debug("agent57.reward_attribution", {
+                "previous_score_reading": self._score_debug_value(previous),
+                "current_score_reading": self._score_debug_value(current),
+                "score_delta": reward, "overlapping_strategy_intervals": overlap_debug,
+                "reward_by_strategy": reward_by_strategy, "skipped_reason": None},
+                captured_at, observation_id=observation_id, request_id=request_id)
         for sequence in positive_sequences:
             action_ids = sequence.get("action_ids", [])
             self._emit_debug("agent57.sequence_registered", {
-                "sequence_id": sequence.get("sequence_id"),
-                "strategy": sequence.get("strategy"),
-                "stored_action_sequence": sequence["actions"],
-                "action_ids": action_ids, "associated_reward": sequence["reward"],
+                "sequence_id": sequence.get("sequence_id"), "strategy": sequence.get("strategy"),
+                "stored_action_sequence": sequence["actions"], "action_ids": action_ids,
+                "associated_reward": sequence["reward"],
                 "retained_sequence_count": len(self.positive_sequences)}, captured_at,
                 observation_id=observation_id, request_id=request_id,
                 action_id=action_ids[0] if action_ids else None)
@@ -491,8 +459,8 @@ class AdaptiveStrategyController:
             self._last_replay_context = {"available": False,
                 "reason": "no_positive_reward_sequences"}
             self._emit_debug("agent57.replay_action", {"available": False,
-                "reason": self._last_replay_context["reason"],
-                "retained_sequence_count": 0}, self._debug_elapsed_s)
+                "reason": self._last_replay_context["reason"], "retained_sequence_count": 0},
+                self._debug_elapsed_s)
             return None
         sequences = list(self.positive_sequences)
         self._replay_sequence_index %= len(sequences)
@@ -500,8 +468,7 @@ class AdaptiveStrategyController:
         sequence = sequences[sequence_index]
         actions = sequence["actions"]
         if not actions:
-            self._last_replay_context = {"available": False,
-                "reason": "selected_sequence_empty"}
+            self._last_replay_context = {"available": False, "reason": "selected_sequence_empty"}
             self._emit_debug("agent57.replay_action", {"available": False,
                 "reason": self._last_replay_context["reason"],
                 "retained_sequence_count": len(sequences)}, self._debug_elapsed_s)
@@ -536,7 +503,8 @@ class AdaptiveStrategyController:
             "observation_id": getattr(observation, "observation_id", None)}, captured_at)
         try:
             score_read = self.score_reader.read(image_bytes, captured_at,
-                getattr(observation, "observation_id", None), getattr(observation, "episode_id", None))
+                getattr(observation, "observation_id", None),
+                getattr(observation, "episode_id", None))
         except TypeError:
             score_read = self.score_reader.read(image_bytes, captured_at)
         task = asyncio.create_task(score_read)

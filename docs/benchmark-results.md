@@ -42,6 +42,14 @@ converted movement once per action window and serializing confirmed actions with
 relative deltas. V1.4.8 gameplay score remains unvalidated until benchmarking.
 Historical global-version rows remain unchanged.
 
+The active GCA Starter default is now `V1.2.3-GCA-Starter`. It keeps the V1.2.2
+gameplay path, defaults to GameScaling, accepts `--model qwen3.5-0.8B` or
+`--model codex`, and retains the per-game `--duration` option. Opt-in debug
+captures correlated evidence and Agent57 events asynchronously, then mirrors
+the raw directory and `sysout.md` to ABTI without ZIP packaging. Model response
+P99 remains in the runner output. Existing V1.3/V1.4 benchmark rows below remain
+historical; V1.2.3 gameplay has not been benchmarked.
+
 V10.3.1 is the current registered global profile after candidate-identity and
 custom-profile corrections. Its gameplay score remains unvalidated until a standard
 four-game run is completed; no result row is recorded yet.
@@ -179,6 +187,7 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | V1.4.3-GCA-Starter | notebook generic explorer + Qwen/Qwen3.5-0.8B | 360.000 / 0.062500 | 2.000 / 0.001110 | 170.000 / 0.283333 | 47.000 / 0.060179 | 0.101781 | 0.101781 | 4/4 | 56.066 / 77.700 | 0.016 / 0.026 | 0.072 / 0.102 | 1.3250 | 3760 | N/A | 0 errors / 1 timeouts |
 | V1.4.4-GCA-Starter | notebook generic explorer + Qwen/Qwen3.5-0.8B | 360.000 / 0.062500 | 2.000 / 0.001110 | 290.000 / 0.483333 | 60.000 / 0.076825 | 0.155942 | 0.155942 | 4/4 | 56.212 / 77.100 | 0.017 / 0.026 | 0.073 / 0.102 | 1.3500 | 3492 | N/A | 0 errors / 1 timeouts |
 | V1.4.4-GCA-Starter (run gcastarter-20261218_062301) | notebook generic explorer + Qwen/Qwen3.5-0.8B | 0.000 / 0.000000 | 1.000 / 0.000000 | 107.000 / 0.178333 | 47.000 / 0.060179 | 0.059628 | 0.059628 | 4/4 | 56.281 / 76.900 | 0.019 / 0.030 | 0.075 / 0.106 | 0.5792 | 4715 | N/A | 0 errors / 1 timeouts |
+| V1.2.3-GCA-Starter | notebook generic explorer + gamescaling | 390.000 / 0.067708 | 1.000 / 0.000000 | 290.000 / 0.483333 | 55.000 / 0.070423 | 0.155366 | 0.155366 | 4/4 | 56.204 / 76.700 | 0.016 / 0.025 | 0.072 / 0.100 | 1.5183 | 5992 | N/A | 0 errors / 2 timeouts |
 
 ### V8.8.8 tactical ablation runs
 

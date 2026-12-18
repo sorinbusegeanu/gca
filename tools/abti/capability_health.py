@@ -60,6 +60,9 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("gcastarter_qwen_inference", "Structured JSON actions from the Qwen Starter inference endpoint", "gcastarter_qwen"),
     CapabilityDefinition("gcastarter_qwen_arbitration", "Fresh grounded Qwen actions selected over the GCA Starter explorer", "gcastarter_qwen"),
     CapabilityDefinition("gcastarter_qwen_execution_history", "Confirmed screenshot and executed-action history sent to Qwen", "gcastarter_qwen"),
+    CapabilityDefinition("gcastarter_model_inference", "Asynchronous proposals from the configured GCA Starter inference backend", "gcastarter"),
+    CapabilityDefinition("gcastarter_model_arbitration", "Fresh grounded GCA Starter model proposals selected over the CPU explorer", "gcastarter"),
+    CapabilityDefinition("gcastarter_model_execution_history", "Confirmed screenshot and action history sent to the GCA Starter model backend", "gcastarter"),
     CapabilityDefinition("gcastarter_agent57_strategy_selection", "Opt-in score-driven GCA Starter strategy selection", "use_agent57"),
     CapabilityDefinition("gcastarter_visible_score_feedback", "Asynchronous visible-score extraction and strategy reward feedback", "use_agent57"),
     CapabilityDefinition("gcastarter_debug_evidence", "Optional correlated GCA Starter debug evidence capture", "gcastarter_debug"),
@@ -153,14 +156,20 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
             return bool(config.get("use_agent57", False))
         if definition.capability_id in {"gcastarter_qwen_inference", "gcastarter_qwen_arbitration",
                 "gcastarter_qwen_execution_history"}:
+            return (config.get("backend") == "OpenAI-compatible vLLM Qwen JSON API" or
+                    config.get("gcastarter_backend") == "qwen")
+        if definition.capability_id in {"gcastarter_model_inference",
+                "gcastarter_model_arbitration"}:
             return True
+        if definition.capability_id == "gcastarter_model_execution_history":
+            return config.get("gcastarter_backend", "gamescaling") != "codex_app_server"
         if definition.capability_id == "gcastarter_debug_evidence":
             return bool(config.get("gcastarter_debug", False))
         return definition.capability_id in {
             "runtime_initialization", "visual_capture_processing",
             "cpu_exploration_action_execution", "local_evaluator_scoring",
-            "gcastarter_qwen_inference", "gcastarter_qwen_arbitration",
-            "gcastarter_qwen_execution_history"}
+            "gcastarter_model_inference", "gcastarter_model_arbitration",
+            "gcastarter_model_execution_history"}
     if agent == "gamescaling":
         return definition.capability_id in {
             "runtime_initialization", "visual_capture_processing",
@@ -234,6 +243,16 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "gcastarter_qwen_arbitration":
         return (kind == "gamescaling.arbitration" and payload.get("selected") is True and
                 payload.get("candidate_source") == "qwen")
+    if capability_id == "gcastarter_model_inference":
+        return ((kind == "gamescaling.inference_attempt" and state in {"completed", "completed_empty"}) or
+                (kind == "gcastarter.codex.inference" and state == "completed"))
+    if capability_id == "gcastarter_model_execution_history":
+        indices = payload.get("history_observation_indices")
+        return (kind == "gamescaling.inference_attempt" and state in {"completed", "completed_empty"}
+            and isinstance(indices, (list, tuple)) and bool(indices))
+    if capability_id == "gcastarter_model_arbitration":
+        return (kind == "gamescaling.arbitration" and payload.get("selected") is True and
+                payload.get("candidate_source") in {"gamescaling", "codex_app_server"})
     if capability_id == "gcastarter_agent57_strategy_selection":
         return (kind == "gcastarter.adaptive_strategy" and state == "selected" and
                 payload.get("strategy") in {"cpu", "vlm", "hybrid", "repetition"})
@@ -447,6 +466,12 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
         return kind == "gcastarter.qwen.inference"
     if capability_id == "gcastarter_qwen_arbitration":
         return kind == "gamescaling.arbitration" and payload.get("candidate_source") == "qwen"
+    if capability_id in {"gcastarter_model_inference", "gcastarter_model_execution_history"}:
+        return (kind == "gamescaling.inference_attempt" or
+                kind == "gcastarter.codex.inference")
+    if capability_id == "gcastarter_model_arbitration":
+        return (kind == "gamescaling.arbitration" and payload.get("candidate_source") in
+                {"gamescaling", "codex_app_server"})
     if capability_id == "gcastarter_agent57_strategy_selection":
         return kind == "gcastarter.adaptive_strategy"
     if capability_id == "gcastarter_visible_score_feedback":
@@ -556,6 +581,11 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
         return kind == "gcastarter.qwen.inference"
     if capability_id == "gcastarter_qwen_arbitration":
         return kind == "gamescaling.arbitration" and payload.get("candidate_source") == "qwen"
+    if capability_id in {"gcastarter_model_inference", "gcastarter_model_execution_history"}:
+        return (kind in {"gamescaling.inference_attempt", "gcastarter.codex.inference"})
+    if capability_id == "gcastarter_model_arbitration":
+        return kind == "gamescaling.arbitration" and payload.get("candidate_source") in {
+            "gamescaling", "codex_app_server"}
     if capability_id == "gcastarter_agent57_strategy_selection":
         return kind == "gcastarter.adaptive_strategy"
     if capability_id == "gcastarter_visible_score_feedback":
@@ -668,6 +698,17 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "gcastarter_qwen_arbitration":
         return (kind == "gamescaling.arbitration" and
                 payload.get("candidate_source") == "qwen" and
+                payload.get("selected") is not True)
+    if capability_id == "gcastarter_model_inference":
+        return ((kind == "gamescaling.inference_attempt" and state in {
+            "failed", "timeout", "timed_out", "connection_failed", "parsing_failed", "translation_failed"}) or
+            (kind == "gcastarter.codex.inference" and state in {"failed", "timeout", "timed_out"}))
+    if capability_id == "gcastarter_model_execution_history":
+        return (kind == "gamescaling.inference_attempt" and state in {
+            "failed", "timeout", "timed_out", "connection_failed", "parsing_failed", "translation_failed"})
+    if capability_id == "gcastarter_model_arbitration":
+        return (kind == "gamescaling.arbitration" and
+                payload.get("candidate_source") in {"gamescaling", "codex_app_server"} and
                 payload.get("selected") is not True)
     if capability_id == "gcastarter_agent57_strategy_selection":
         return kind == "gcastarter.adaptive_strategy" and state in {"failed", "error"}

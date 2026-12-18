@@ -1474,21 +1474,11 @@ class GGAAgentAdapter:
             viewport = (int(info.get("width") or image_width), int(
                 info.get("height") or image_height)
                 )
-            if str(getattr(self, "config", {}).get("agent_kind", "")) == "gcastarter":
-                from agents._gcastarter.qwen_adapter import encode_confirmed_action
-                encoded_windows = [encode_confirmed_action(
-                    next((dict(action) for action in reversed(actions)
-                          if isinstance(action, Mapping)), None) if accepted or continued else None,
-                    held,
-                    set(getattr(getattr(self.harness, "client", None), "allowed_keys", ()) or ()),
-                    bool(getattr(getattr(self.harness, "client", None), "allow_mouse", True)),
-                    viewport=viewport)]
-            else:
-                from agents.gamescaling import encode_gamescaling_execution_windows
-                encoded_windows = encode_gamescaling_execution_windows(
-                    [dict(action) for action in actions if isinstance(action, Mapping)],
-                    held_state=held, accepted=accepted, continued=continued,
-                    viewport=viewport)
+            from agents.gamescaling import encode_gamescaling_execution_windows
+            encoded_windows = encode_gamescaling_execution_windows(
+                [dict(action) for action in actions if isinstance(action, Mapping)],
+                held_state=held, accepted=accepted, continued=continued,
+                viewport=viewport)
         except (ValueError, TypeError, OSError) as exc:
             self._report_runtime_failure("gamescaling_history_encoding", exc,
                 fallback="retain execution evidence without injecting a fabricated action")
@@ -1496,14 +1486,7 @@ class GGAAgentAdapter:
             encoding_error = {"type": type(exc).__name__, "message": str(exc)[:300]}
         confirmed = accepted or continued or bool(held.get("keys") or held.get("buttons"))
         if not confirmed:
-            if str(getattr(self, "config", {}).get("agent_kind", "")) == "gcastarter":
-                from agents._gcastarter.qwen_adapter import encode_confirmed_action
-                encoded_windows = [encode_confirmed_action(None, {},
-                    set(getattr(getattr(self.harness, "client", None), "allowed_keys", ()) or ()),
-                    bool(getattr(getattr(self.harness, "client", None), "allow_mouse", True)),
-                    viewport=viewport)]
-            else:
-                encoded_windows = ["<|action_start|>0 0 0 ; ; ; ; ; ;<|action_end>"]
+            encoded_windows = ["<|action_start|>0 0 0 ; ; ; ; ; ;<|action_end>"]
         for encoded in encoded_windows:
             if encoded is None:
                 encoding_error = encoding_error or {
