@@ -22,8 +22,8 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V1.2.10"
-BENCHMARK_VERSION = "V1.2.10-GCA-Starter"
+VERSION = "V1.2.13"
+BENCHMARK_VERSION = "V1.2.13-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "gamescaling": "gamescaling",
@@ -102,16 +102,16 @@ def _argument_parser() -> argparse.ArgumentParser:
         help="inference backend/model: qwen3.5-0.8B (default), gamescaling, or codex (GPT-6-Luna medium)")
     parser.add_argument("--use-agent57", action="store_true",
         help="enable the optional score-driven adaptive strategy controller")
-    parser.add_argument("--gameplay-prompt-variant", choices=("D", "F", "G"), default="D",
-        help="JSON gameplay prompt profile used with Qwen (default: experiment D)")
+    parser.add_argument("--gameplay-prompt-variant", choices=tuple("ABCDEFG"), default="D",
+        help="JSON gameplay prompt profile used with Qwen (variants A-G; default: experiment D)")
     parser.add_argument("--agent57-prompt-variant", choices=("A", "B", "D", "E"), default="B",
         help="Agent57 score-reading prompt profile (default: experiment B)")
     parser.add_argument("--debug", action="store_true",
         help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
     parser.add_argument("--fasteval", action="store_true",
-        help="run Asteroid Capitalist and Off Line for 60 seconds each (unless --duration overrides)")
+        help="run Asteroid Capitalist and Off Line for 100 seconds each (unless --duration overrides)")
     parser.add_argument("--duration", type=_positive_seconds, default=None, metavar="SECONDS",
-        help="gameplay duration for each game, in seconds (default: 300; --fasteval: 60)")
+        help="gameplay duration for each game, in seconds (default: 300; --fasteval: 100)")
     return parser
 
 
@@ -156,7 +156,10 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
             game_id = str(source.get("game_id") or "game")
             episode_dir = event_dirs.get(game_id)
             if episode_dir is None:
-                episode_dir = next(iter(sorted(dump_root.glob(f"*_{game_id}"))), None)
+                candidates = sorted(dump_root.glob(f"*_{game_id}"))
+                if not candidates:
+                    candidates = sorted(dump_root.glob(f"*_{game_id}_*"))
+                episode_dir = next(iter(candidates), None)
             if episode_dir is None:
                 continue
             event_dirs[game_id] = episode_dir
@@ -207,7 +210,7 @@ def main(argv: list[str] | None = None) -> int:
     run_id = datetime.now(timezone.utc).strftime("gcastarter-%Y%m%d_%H%M%S")
     output = ROOT / "data" / "experiments" / "GCA-Starter" / VERSION / run_id
     game_order = FASTEVAL_GAME_ORDER if cli.fasteval else OFFICIAL_GAME_ORDER
-    duration_s = cli.duration if cli.duration is not None else (60.0 if cli.fasteval else 300.0)
+    duration_s = cli.duration if cli.duration is not None else (100.0 if cli.fasteval else 300.0)
     args = benchmark_parser().parse_args([
         "--suite", "gga-practice", "--runtime", "official", "--agent", "gcastarter",
         "--games", ",".join(game_order), "--duration-s", str(duration_s), "--seed", "67",

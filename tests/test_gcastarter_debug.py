@@ -100,6 +100,33 @@ def test_debug_publisher_keeps_raw_files_local_and_publishes_only_markdown(tmp_p
     assert sorted(path.name for path in mirror.iterdir()) == ["sysout.md"]
 
 
+def test_debug_event_import_matches_game_id_with_display_title_suffix(tmp_path):
+    import tools.gcastarter as runner
+
+    output = tmp_path / "run"
+    trace = output / "episodes" / "episode"
+    trace.mkdir(parents=True)
+    (trace / "trace.jsonl").write_text("\n".join(json.dumps(event) for event in [
+        {"event_type": "action.execution", "event_id": "exec-1",
+         "game_id": "asteroid_capitalist", "episode_id": "ep-1",
+         "elapsed_gameplay_s": 1.0, "payload": {"execution_id": "exec-1"}},
+        {"event_type": "action.execution_feedback", "event_id": "feedback-1",
+         "game_id": "asteroid_capitalist", "episode_id": "ep-1",
+         "elapsed_gameplay_s": 1.2, "payload": {"execution_id": "exec-1",
+         "actual_input": True}},
+    ]) + "\n", encoding="utf-8")
+    dump_root = output / "gcastarter_debug"
+    episode_dump = dump_root / "run_r01_asteroid_capitalist_Asteroid Capitalist"
+    episode_dump.mkdir(parents=True)
+
+    runner._import_debug_trace_events(output, dump_root)
+
+    imported = [json.loads(line) for line in
+        (episode_dump / "events.jsonl").read_text().splitlines()]
+    assert [event["event_type"] for event in imported] == [
+        "action.execution", "action.execution_feedback"]
+
+
 def test_gcastarter_cli_debug_is_opt_in():
     from tools.gcastarter import _argument_parser
 
@@ -150,7 +177,7 @@ def test_debug_cli_enables_policy_capture_and_writes_sysout(tmp_path, monkeypatc
     import json
     monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
     assert runner.main(["--debug"]) == 0
-    run_dir = next((tmp_path / "data/experiments/GCA-Starter/V1.2.4").iterdir())
+    run_dir = next((tmp_path / "data/experiments/GCA-Starter/V1.2.13").iterdir())
     sysout = (run_dir / "sysout.md").read_text()
     assert "starting " in sysout
     assert f"overall normalized score=0.000000" in sysout

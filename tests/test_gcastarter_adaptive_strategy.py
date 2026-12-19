@@ -122,6 +122,60 @@ def test_gcastarter_debug_records_action_confirmation_and_registration():
     assert correlations["action_id"] == "act-1"
 
 
+def test_gcastarter_confirms_native_sequence_tool_success_for_agent57():
+    from agents.gcastarter import GcaStarterPolicy
+
+    class Writer:
+        def __init__(self):
+            self.events = []
+
+        def submit_event(self, event_type, payload, **kwargs):
+            self.events.append((event_type, dict(payload), kwargs))
+
+    class Adaptive:
+        def __init__(self):
+            self.recorded = []
+
+        def record_action(self, at, action, strategy, *, action_id=None):
+            self.recorded.append((at, action, strategy, action_id))
+            return True
+
+    writer, adaptive = Writer(), Adaptive()
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.adaptive_strategy = adaptive
+    policy.debug_dump_writer = writer
+    action = {"action": "gamescaling_chunk", "steps": [{"keys": ["a"]}] * 6}
+    policy._adaptive_pending_action = {"at": 2.0, "strategy": "hybrid", "action": action,
+        "source": "gcastarter_cpu", "action_id": "act-sequence", "request_id": None}
+
+    policy._adaptive_confirm_previous_action(SimpleNamespace(previous_result={
+        "tool": "sequence", "ok": True, "error": None, "run_frame": 12},
+        episode_id="ep-1", observation_id="obs-2", t=2.2))
+
+    event_type, payload, _correlations = writer.events[-1]
+    assert event_type == "agent57.action_confirmation"
+    assert payload["confirmed"] is True
+    assert payload["agent57_action_registered"] is True
+    assert adaptive.recorded == [(2.0, action, "hybrid", "act-sequence")]
+
+
+def test_gcastarter_does_not_confirm_skipped_or_failed_executor_result():
+    from agents.gcastarter import GcaStarterPolicy
+
+    class Adaptive:
+        def record_action(self, *_args, **_kwargs):
+            raise AssertionError("failed execution must not be registered")
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.adaptive_strategy = Adaptive()
+    policy.debug_dump_writer = None
+    for result in ({"tool": "skip", "ok": True},
+                   {"tool": "sequence", "ok": False, "error": "dispatch failed"}):
+        policy._adaptive_pending_action = (1.0, "cpu", {"action": "press_key"})
+        policy._adaptive_confirm_previous_action(SimpleNamespace(previous_result=result))
+        assert policy._adaptive_pending_action is None
+
+
 def test_agent57_ignores_unreliable_score_and_resets_episode_statistics():
     from agents._gcastarter.adaptive_strategy import AdaptiveStrategyController
 
@@ -280,7 +334,7 @@ def test_gcastarter_policy_routes_enabled_controller_strategy_to_existing_cpu_ex
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
     policy.adaptive_strategy = Adaptive()
     policy._adaptive_pending_action = None
-    policy.explorer = SimpleNamespace(step=lambda _observation: {
+    policy.explorer = SimpleNamespace(step=lambda _observation, **_kwargs: {
         "action": "press_key", "key": "a"}, last_kind="arm")
     policy._cpu_action = lambda action: dict(action)
     policy._submit = lambda _observation: None
@@ -347,6 +401,7 @@ def test_gcastarter_episode_activation_resets_agent57_learning():
     policy._task = None
     policy._proposal = None
     policy._mute_until = 10.0
+    policy._last_action_source = "gamescaling"
     policy.explorer = SimpleNamespace(reset_game=lambda _info: None)
     context = SimpleNamespace(game=SimpleNamespace(
         player=SimpleNamespace(controls=SimpleNamespace(allowed_keys={"w"},
@@ -356,6 +411,7 @@ def test_gcastarter_episode_activation_resets_agent57_learning():
 
     assert policy.adaptive_strategy.reset_at == 0.0
     assert policy._mute_until == -1.0
+    assert policy._last_action_source is None
     assert policy._allowed_keys == {"w", "r"}
 
 

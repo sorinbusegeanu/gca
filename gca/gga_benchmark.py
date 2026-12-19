@@ -1299,6 +1299,21 @@ _VERSION_EXECUTION_PROFILES["V1.2.10-GCA-Starter"] = {
     "starter_version": "V1.2.10",
     "profile_description": "GCA Starter V1.2.10 exposes Agent57 score prompt A alongside B, D and E; default remains B",
 }
+_VERSION_EXECUTION_PROFILES["V1.2.11-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.2.10-GCA-Starter"],
+    "starter_version": "V1.2.11",
+    "profile_description": "GCA Starter V1.2.11 supports all configured offline gameplay prompt variants A-G at runtime, including the single-action A protocol and C reasoning settings",
+}
+_VERSION_EXECUTION_PROFILES["V1.2.12-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.2.11-GCA-Starter"],
+    "starter_version": "V1.2.12",
+    "profile_description": "GCA Starter V1.2.12 gates explorer rewards on confirmed CPU actions, confirms successful native sequences for Agent57, and imports debug events into title-suffixed episode directories",
+}
+_VERSION_EXECUTION_PROFILES["V1.2.13-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.2.12-GCA-Starter"],
+    "starter_version": "V1.2.13",
+    "profile_description": "GCA Starter V1.2.13 changes the --fasteval default duration to 100 seconds per game; explicit duration overrides and standard benchmark duration are unchanged",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1457,7 +1472,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V1.2.10"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V1.2.13"}
 
 
 def latest_registered_version(agent: str,

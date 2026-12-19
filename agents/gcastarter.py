@@ -204,7 +204,7 @@ class NotebookExplorer:
             name = self.rng.choice(self.brief["keys"] or ["Space", "Enter", "ArrowRight"])
         return {"action": "press_key", "key": name, "duration": 0.12}
 
-    def step(self, observation) -> dict[str, Any]:
+    def step(self, observation, *, reward_eligible: bool = True) -> dict[str, Any]:
         info = observation.info
         if observation.elapsed_s < self.last_elapsed or (
                 observation.elapsed_s == self.last_elapsed and not observation.last_action):
@@ -230,7 +230,8 @@ class NotebookExplorer:
         else:
             self.static_run = 0
         if self.t == 1 or self.static_run >= 3:
-            self._credit(-0.3 if self.arm is not None and self.static_run >= 3 else 0.0)
+            if reward_eligible:
+                self._credit(-0.3 if self.arm is not None and self.static_run >= 3 else 0.0)
             self.arm = None
             if self.t == 1 or (self.static_run >= 3 and self.static_run % 3 == 0):
                 self.last_kind = "opener"
@@ -238,7 +239,8 @@ class NotebookExplorer:
             self.last_kind = "skip"
             return {"action": "skip"}
         reward = min(difference / 6.0, 1.0) + (0.35 if novel else 0.0)
-        self._credit(reward)
+        if reward_eligible:
+            self._credit(reward)
         self.arm_age += 1
         if self.arm is None or self.arm_age >= 4 or self.rng.random() < 0.08:
             self.arm = self._choose()
@@ -418,6 +420,7 @@ class GcaStarterPolicy:
         self.use_agent57 = bool(config.get("use_agent57", False))
         self.adaptive_strategy = None
         self._adaptive_pending_action = None
+        self._last_action_source: str | None = None
         if self.use_agent57:
             score_endpoint = str(config.get("gamescaling_api_url") or
                 config.get("model_endpoint") or os.environ.get("GAMESCALING_API_URL") or
@@ -469,6 +472,7 @@ class GcaStarterPolicy:
             self.adaptive_strategy.reset(0.0)
         self.reasoning_memory.clear()
         self._mute_until = -1.0
+        self._last_action_source = None
         if hasattr(self.client, "reasoning_memory"):
             self.client.reasoning_memory = ""
         self._context = context
@@ -631,6 +635,16 @@ class GcaStarterPolicy:
     def _cpu_action(action: Mapping[str, Any]) -> dict[str, Any]:
         return dict(action)
 
+    def _previous_cpu_action_confirmed(self, observation) -> bool:
+        """Whether the preceding visual interval followed an executed explorer action."""
+        if getattr(self, "_last_action_source", None) not in {
+                "gcastarter_cpu", "gcastarter_opener",
+                "gcastarter_repetition_cpu_fallback"}:
+            return False
+        result = getattr(observation, "previous_result", None)
+        return (isinstance(result, Mapping) and bool(result.get("actions")) and
+                not result.get("errors"))
+
     async def decide(self, observation, **_kwargs):
         if getattr(self, "adaptive_strategy", None) is not None:
             return await self._decide_adaptive(observation)
@@ -646,7 +660,8 @@ class GcaStarterPolicy:
             image = observation.screenshot_path.read_bytes()
         cpu_observation = SimpleNamespace(image=bytes(image), elapsed_s=float(observation.t),
             info=info, last_action=observation.previous_result or {})
-        cpu_action = self._cpu_action(self.explorer.step(cpu_observation))
+        cpu_action = self._cpu_action(self.explorer.step(cpu_observation,
+            reward_eligible=self._previous_cpu_action_confirmed(observation)))
         if cpu_action.get("action") == "skip":
             cpu_action = None
         self._submit(observation)
@@ -697,6 +712,7 @@ class GcaStarterPolicy:
                 "cpu_suppressed": chosen is None and cpu_action is not None},
                 elapsed_s=observation.t, episode_id=observation.episode_id,
                 observation_id=observation.observation_id, action_id=action_id)
+        self._last_action_source = source if chosen is not None else None
         return SimpleNamespace(controller_id=source,
             decision=Decision(plan=ActionPlan(actions=[chosen] if chosen is not None else []), note=source,
                 provider_metadata={"gcastarter_debug_action_id": action_id} if action_id else {}))
@@ -730,10 +746,16 @@ class GcaStarterPolicy:
         else:
             at, strategy, action = pending
             source = action_id = request_id = None
-        confirmed = (isinstance(result, Mapping) and bool(result.get("actions")) and
-                     not result.get("errors"))
+        has_action_list = isinstance(result, Mapping) and bool(result.get("actions"))
+        native_tool_succeeded = (isinstance(result, Mapping) and result.get("ok") is True and
+            str(result.get("tool", "")).casefold() not in {"", "skip", "wait"} and
+            not result.get("error"))
+        confirmed = (isinstance(result, Mapping) and not result.get("errors") and
+                     (has_action_list or result.get("actual_input") is True or
+                      native_tool_succeeded))
         reason = (None if confirmed else "execution_errors" if isinstance(result, Mapping) and
-            result.get("errors") else "no_actions_reported" if isinstance(result, Mapping) else
+            (result.get("errors") or result.get("error") or result.get("ok") is False)
+            else "no_actions_reported" if isinstance(result, Mapping) else
             "missing_execution_result")
         registered = False
         if confirmed:
@@ -795,7 +817,8 @@ class GcaStarterPolicy:
                 observation_id=observation.observation_id, elapsed_s=float(observation.t))
         cpu_observation = SimpleNamespace(image=bytes(image), elapsed_s=float(observation.t),
             info=info, last_action=observation.previous_result or {})
-        cpu_action = self._cpu_action(self.explorer.step(cpu_observation))
+        cpu_action = self._cpu_action(self.explorer.step(cpu_observation,
+            reward_eligible=self._previous_cpu_action_confirmed(observation)))
         if cpu_action.get("action") == "skip":
             cpu_action = None
         self._submit(observation)
@@ -875,6 +898,7 @@ class GcaStarterPolicy:
                 elapsed_s=observation.t, episode_id=observation.episode_id,
                 observation_id=observation.observation_id, request_id=model_request_id,
                 action_id=action_id)
+        self._last_action_source = source if chosen is not None else None
         return SimpleNamespace(controller_id=source,
             decision=Decision(plan=ActionPlan(actions=[chosen] if chosen is not None else []), note=source,
                 provider_metadata={"gcastarter_debug_action_id": action_id} if action_id else {}))

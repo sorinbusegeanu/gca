@@ -188,7 +188,10 @@ class CodexAppServerBackend:
                     if turn.get("id") != turn_id:
                         continue
                     if turn.get("status") not in (None, "completed"):
-                        raise RuntimeError(f"Codex app-server judge turn ended: {turn['status']}")
+                        detail = turn.get("error") or turn.get("failure") or turn
+                        raise RuntimeError(
+                            f"Codex app-server structured turn ended: {turn['status']}: "
+                            f"{json.dumps(detail, ensure_ascii=False)}")
                     break
             text = next((str(item.get("text") or "") for item in reversed(items)
                          if item.get("type") == "agentMessage"), "")

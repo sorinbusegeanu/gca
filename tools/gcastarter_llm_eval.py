@@ -18,11 +18,18 @@ from tools._gcastarter_eval.judge import assess_with_vision_model
 from tools._gcastarter_eval.prompts import build_messages, load_variant, schema_for_scenario
 from tools._gcastarter_eval.score_evaluation import assess_score_response, summarize_score_results
 from tools._gcastarter_eval.score_reader import build_score_messages, load_score_variant, score_schema
+from tools._gcastarter_eval.strategic_cpu import (
+    STRATEGIC_EFFORT, STRATEGIC_JUDGE_SCHEMA, STRATEGIC_MODEL, STRATEGIC_PROVIDER,
+    STRATEGIC_SYSTEM_PROMPT, build_judge_prompt, build_strategic_prompt,
+    copy_debug_request, cpu_arm_to_json, exploration_schema, load_strategic_dataset,
+    validate_exploration_response,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
 DATASET_ROOT = ROOT / "data" / "gcastarter-llm-eval-v2"
-TOOL_VERSION = "V0.5.3"
+TOOL_VERSION = "V0.6.0"
+STRATEGIC_DATASET_ROOT = ROOT / "data" / "gcastarter-strategic-cpu-v1"
 
 
 def _csv_or_repeated(values: list[str] | None) -> list[str] | None:
@@ -346,6 +353,135 @@ def _run_agent57_stage(
     return rows
 
 
+def _run_strategic_cpu_stage(
+    scenarios: list[dict[str, Any]], dataset: Path, out: Path, *, timeout_s: float,
+    inference_client: Any, judge_client: Any, debug: bool,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    request_path = out / "requests.jsonl"
+    with request_path.open("a", encoding="utf-8") as requests:
+        for scenario in scenarios:
+            prompt = build_strategic_prompt(scenario)
+            image_paths = [dataset / image["path"] for image in scenario["screenshots"]]
+            schema = exploration_schema(scenario)
+            row: dict[str, Any] = {
+                "stage": "strategic_cpu", "scenario_id": scenario["id"],
+                "game_id": scenario["game_id"], "model": STRATEGIC_MODEL,
+                "provider": STRATEGIC_PROVIDER, "reasoning_effort": STRATEGIC_EFFORT,
+                "source": scenario["source"], "screenshot_count": len(image_paths),
+            }
+            raw_response: dict[str, Any] | None = None
+            try:
+                inference_client.start_episode(system_prompt=STRATEGIC_SYSTEM_PROMPT)
+                raw_response, inference_latency = inference_client.run_structured(
+                    prompt=prompt, image_paths=image_paths, schema=schema)
+                raw_text = str(raw_response.get("text") or json.dumps(raw_response.get("parsed"), ensure_ascii=False))
+                candidate = raw_response.get("parsed")
+                if candidate is None:
+                    candidate = raw_text
+                validation = validate_exploration_response(candidate, scenario)
+                judge_prompt = build_judge_prompt(scenario, validation)
+                judge_result: dict[str, Any] | None = None
+                judge_latency: float | None = None
+                judge_raw: dict[str, Any] | None = None
+                judge_error: str | None = None
+                try:
+                    judge_client.start_episode(system_prompt=(
+                        "You are a vision judge evaluating strategic game guidance. "
+                        "Return only the requested JSON assessment."))
+                    judge_raw, judge_latency = judge_client.run_structured(
+                        prompt=judge_prompt, image_paths=image_paths, schema=STRATEGIC_JUDGE_SCHEMA)
+                    judge_result = judge_raw.get("parsed")
+                    if not isinstance(judge_result, dict):
+                        judge_result = json.loads(str(judge_raw.get("text") or ""))
+                    from jsonschema import Draft202012Validator
+                    Draft202012Validator(STRATEGIC_JUDGE_SCHEMA).validate(judge_result)
+                except Exception as exc:
+                    judge_error = f"{type(exc).__name__}: {exc}"
+                row.update({
+                    "status": "completed", "inference_latency_s": inference_latency,
+                    "raw_response": raw_response, "raw_text": raw_text,
+                    "schema_valid": validation["schema_valid"],
+                    "cpu_compatible": validation["cpu_compatible"],
+                    "validation_errors": validation["validation_errors"],
+                    "parsed_configuration": validation["parsed_configuration"],
+                    "cpu_arms": [cpu_arm_to_json(arm) for arm in validation["cpu_arms"]],
+                    "executable_actions": validation["cpu_actions"],
+                    "vision_judge": judge_result, "vision_judge_latency_s": judge_latency,
+                    "vision_judge_error": judge_error, "vision_judge_raw": judge_raw,
+                })
+                if debug:
+                    (out / "debug").mkdir(exist_ok=True)
+                    (out / "debug" / f"{scenario['id']}_strategic_request.json").write_text(
+                        json.dumps(copy_debug_request(out, scenario, prompt, dataset),
+                                   ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    judge_request = copy_debug_request(out, scenario, judge_prompt, dataset)
+                    judge_request["system_prompt"] = "You are a vision judge evaluating strategic game guidance. Return only the requested JSON assessment."
+                    (out / "debug" / f"{scenario['id']}_judge_request.json").write_text(
+                        json.dumps(judge_request, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            except Exception as exc:
+                row.update({"status": "failed", "inference_latency_s": None,
+                            "raw_response": raw_response,
+                            "error": f"{type(exc).__name__}: {exc}",
+                            "schema_valid": False, "cpu_compatible": False,
+                            "validation_errors": [f"{type(exc).__name__}: {exc}"],
+                            "vision_judge": None, "vision_judge_latency_s": None})
+            row["quality"] = (row.get("vision_judge") or {}).get("quality")
+            rows.append(row)
+            requests.write(json.dumps({
+                "stage": "strategic_cpu", "scenario_id": scenario["id"],
+                "game_id": scenario["game_id"], "model": STRATEGIC_MODEL,
+                "provider": STRATEGIC_PROVIDER, "reasoning_effort": STRATEGIC_EFFORT,
+                "image_count": len(image_paths), "response_schema": schema,
+                "debug_request": f"debug/{scenario['id']}_strategic_request.json" if debug else None,
+            }, ensure_ascii=False) + "\n")
+            requests.flush()
+    return rows
+
+
+def _write_strategic_summary(rows: list[dict[str, Any]], path: Path) -> dict[str, Any]:
+    by_game: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_game.setdefault(row["game_id"], []).append(row)
+    games = {}
+    for game_id, game_rows in sorted(by_game.items()):
+        scores = [row["quality"] for row in game_rows if isinstance(row.get("quality"), int)]
+        games[game_id] = {
+            "scenario_count": len(game_rows),
+            "schema_valid_count": sum(bool(row.get("schema_valid")) for row in game_rows),
+            "cpu_compatible_count": sum(bool(row.get("cpu_compatible")) for row in game_rows),
+            "judge_quality_mean": sum(scores) / len(scores) if scores else None,
+            "scenarios": [row["scenario_id"] for row in game_rows],
+        }
+    quality = [row["quality"] for row in rows if isinstance(row.get("quality"), int)]
+    summary = {"scenario_count": len(rows), "games": games,
+               "schema_valid_count": sum(bool(row.get("schema_valid")) for row in rows),
+               "cpu_compatible_count": sum(bool(row.get("cpu_compatible")) for row in rows),
+               "judge_quality_mean": sum(quality) / len(quality) if quality else None,
+               "scenarios": [{k: row.get(k) for k in ("scenario_id", "game_id", "status",
+                     "schema_valid", "cpu_compatible", "quality", "inference_latency_s",
+                     "vision_judge_latency_s", "error", "validation_errors")} for row in rows]}
+    lines = ["# Strategic CPU Offline Evaluation", "",
+             f"- Model: {STRATEGIC_MODEL} ({STRATEGIC_EFFORT}, {STRATEGIC_PROVIDER})",
+             "- Window: 30 seconds; screenshots sampled every 2 seconds.",
+             f"- Scenarios: {len(rows)}; schema valid: {summary['schema_valid_count']}; "
+             f"CPU compatible: {summary['cpu_compatible_count']}; "
+             f"mean judge quality: {summary['judge_quality_mean']:.2f}/3" if quality else
+             f"- Scenarios: {len(rows)}; schema valid: {summary['schema_valid_count']}; CPU compatible: {summary['cpu_compatible_count']}; mean judge quality: N/A/3",
+             "", "| Game | Scenarios | Schema valid | CPU compatible | Mean quality /3 |", "|---|---:|---:|---:|---:|"]
+    for game_id, game in sorted(games.items()):
+        mean = game["judge_quality_mean"]
+        lines.append(f"| {game_id} | {game['scenario_count']} | {game['schema_valid_count']} | "
+                     f"{game['cpu_compatible_count']} | {'N/A' if mean is None else f'{mean:.2f}'} |")
+    lines += ["", "| Scenario | Status | Schema valid | CPU compatible | Quality /3 | Inference s |", "|---|---|---:|---:|---:|---:|"]
+    for row in rows:
+        lines.append(f"| {row['scenario_id']} | {row.get('status')} | {row.get('schema_valid')} | "
+                     f"{row.get('cpu_compatible')} | {row.get('quality', 'N/A')} | "
+                     f"{'N/A' if row.get('inference_latency_s') is None else f'{row['inference_latency_s']:.2f}'} |")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return summary
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     stages = parser.add_mutually_exclusive_group()
@@ -355,8 +491,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Evaluate visible score-reading prompts and accuracy")
     stages.add_argument("--all", dest="stage", action="store_const", const="all",
                         help="Run gameplay evaluation followed by Agent57 score reading")
+    stages.add_argument("--strategic-cpu", dest="stage", action="store_const", const="strategic_cpu",
+                        help="Evaluate offline LLM recommendations for NotebookExplorer CPU arms")
     parser.set_defaults(stage="llm")
     parser.add_argument("--dataset", type=Path, default=DATASET_ROOT)
+    parser.add_argument("--strategic-dataset", type=Path, default=STRATEGIC_DATASET_ROOT,
+                        help="Recorded 8-scenario dataset used by --strategic-cpu")
     parser.add_argument("--endpoint", default=os.getenv("GCA_LLM_EVAL_ENDPOINT", "http://127.0.0.1:8000/v1"))
     parser.add_argument("--model", default=os.getenv("GCA_LLM_EVAL_MODEL", "Qwen/Qwen3.5-0.8B"))
     parser.add_argument("--variants", nargs="+", choices=["A", "B", "C", "D", "E", "F", "G"], default=["A", "B", "C", "D", "E"])
@@ -378,6 +518,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--judge-endpoint", help="OpenAI-compatible judge endpoint; only used with --judge-backend openai_compatible")
     parser.add_argument("--judge-prompt", type=Path, help="JSON file containing system_prompt for the vision judge")
     parser.add_argument("--list-scenarios", action="store_true", help="List dataset IDs without calling an endpoint")
+    parser.add_argument("--debug", action="store_true",
+                        help="Retain complete strategic and judge requests with copied screenshots")
     return parser
 
 
@@ -389,28 +531,31 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--max-tokens must be positive")
     if not args.variants or not args.agent57_variants:
         raise SystemExit("Each selected stage requires at least one prompt variant")
-    scenarios = load_dataset(args.dataset)
+    dataset = args.strategic_dataset if args.stage == "strategic_cpu" else args.dataset
+    scenarios = load_strategic_dataset(dataset) if args.stage == "strategic_cpu" else load_dataset(dataset)
     scenarios = select_scenarios(scenarios, games=_csv_or_repeated(args.game), scenario_ids=_csv_or_repeated(args.scenario))
     if not scenarios:
         raise SystemExit("No scenarios matched the selected filters")
     if args.list_scenarios:
         for scenario in scenarios:
-            print(f"{scenario['id']}\t{scenario['game_name']}\t{scenario['category']}\t{scenario['expected_intention']}")
+            print(f"{scenario['id']}\t{scenario['game_name']}\t"
+                  f"{scenario.get('category', 'strategic_cpu')}")
         return 0
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     out = args.output or ROOT / "data" / "experiments" / "GCA-Starter" / "offline-eval" / TOOL_VERSION / timestamp
     out.mkdir(parents=True, exist_ok=True)
-    dataset_meta = json.loads((args.dataset / "scenarios.json").read_text(encoding="utf-8"))
+    dataset_meta = json.loads((dataset / "scenarios.json").read_text(encoding="utf-8"))
     run_config = {
         "tool_version": TOOL_VERSION,
         "stage": args.stage,
         "dataset_id": dataset_meta.get("dataset_id"),
+        "dataset_path": str(dataset),
         "scenario_ids": [scenario["id"] for scenario in scenarios],
         "variants": args.variants if args.stage in {"llm", "all"} else args.agent57_variants,
         "gameplay_variants": args.variants if args.stage in {"llm", "all"} else [],
         "agent57_variants": args.agent57_variants if args.stage in {"agent57", "all"} else [],
-        "model": args.model,
+        "model": STRATEGIC_MODEL if args.stage == "strategic_cpu" else args.model,
         "endpoint": args.endpoint,
         "response_format": args.response_format,
         "reasoning_override": args.reasoning,
@@ -424,12 +569,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.stage in {"llm", "all"} and args.judge_backend == "openai_compatible" else None,
         "prompt_template_override": str(args.prompt_template) if args.prompt_template else None,
         "schema_override": str(args.schema) if args.schema else None,
+        "debug": args.debug,
+        "strategic_model": STRATEGIC_MODEL if args.stage == "strategic_cpu" else None,
+        "strategic_reasoning_effort": STRATEGIC_EFFORT if args.stage == "strategic_cpu" else None,
+        "strategic_provider": STRATEGIC_PROVIDER if args.stage == "strategic_cpu" else None,
     }
     (out / "run_config.json").write_text(json.dumps(run_config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     judge_cfg = json.loads(args.judge_prompt.read_text(encoding="utf-8")) if args.judge_prompt else json.loads(
         (Path(__file__).resolve().parent / "_gcastarter_eval/configs/vision_judge.json").read_text(encoding="utf-8")
     )
     judge_client = None
+    inference_client = None
     if args.stage in {"llm", "all"} and args.judge_backend == "codex_app_server":
         from agents.codex_app_server import CodexAppServerBackend
 
@@ -444,7 +594,7 @@ def main(argv: list[str] | None = None) -> int:
     score_summary = None
     if args.stage in {"llm", "all"}:
         gameplay_rows = _run_gameplay_stage(
-            scenarios, args.variants, args.dataset, out, endpoint=args.endpoint, model=args.model,
+            scenarios, args.variants, dataset, out, endpoint=args.endpoint, model=args.model,
             timeout_s=args.timeout_s, repetitions=args.repetitions, response_format=args.response_format,
             prompt_template=args.prompt_template, schema_path=args.schema, reasoning=args.reasoning,
             temperature=args.temperature, max_tokens=args.max_tokens, judge_endpoint=args.judge_endpoint,
@@ -455,22 +605,39 @@ def main(argv: list[str] | None = None) -> int:
         gameplay_summary = summarize_results(gameplay_rows)
     if args.stage in {"agent57", "all"}:
         score_rows = _run_agent57_stage(
-            scenarios, args.agent57_variants, args.dataset, out, endpoint=args.endpoint, model=args.model,
+            scenarios, args.agent57_variants, dataset, out, endpoint=args.endpoint, model=args.model,
             timeout_s=args.timeout_s, repetitions=args.repetitions, response_format=args.response_format,
             reasoning=args.reasoning, temperature=args.temperature, max_tokens=args.max_tokens,
         )
         rows.extend(score_rows)
         score_summary = summarize_score_results(score_rows)
+    if args.stage == "strategic_cpu":
+        from agents.codex_app_server import CodexAppServerBackend
+
+        inference_client = CodexAppServerBackend(
+            model=STRATEGIC_MODEL, effort=STRATEGIC_EFFORT, timeout_s=args.timeout_s)
+        judge_client = CodexAppServerBackend(
+            model=STRATEGIC_MODEL, effort=STRATEGIC_EFFORT, timeout_s=args.timeout_s)
+        atexit.register(inference_client.close)
+        atexit.register(judge_client.close)
+        rows.extend(_run_strategic_cpu_stage(
+            scenarios, dataset, out, timeout_s=args.timeout_s,
+            inference_client=inference_client, judge_client=judge_client, debug=args.debug))
+        score_summary = _write_strategic_summary(rows, out / "summary.md")
 
     with (out / "results.jsonl").open("w", encoding="utf-8") as stream:
         for row in rows:
             stream.write(json.dumps(row, ensure_ascii=False) + "\n")
-    summary = {"gameplay": gameplay_summary, "agent57": score_summary}
+    summary = {"gameplay": gameplay_summary, "agent57": score_summary if args.stage != "strategic_cpu" else None,
+               "strategic_cpu": score_summary if args.stage == "strategic_cpu" else None}
     (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    _write_combined_summary(gameplay_summary, score_summary, args.variants, args.agent57_variants,
-                            run_config, out / "summary.md")
+    if args.stage != "strategic_cpu":
+        _write_combined_summary(gameplay_summary, score_summary, args.variants, args.agent57_variants,
+                                run_config, out / "summary.md")
     if judge_client is not None:
         judge_client.close()
+    if inference_client is not None:
+        inference_client.close()
     print(f"gcastarter_llm_eval={TOOL_VERSION} results={out}")
     return 0
 

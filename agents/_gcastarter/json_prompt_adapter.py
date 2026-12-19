@@ -32,16 +32,16 @@ def build_gameplay_prompt(
 
 def schema_for_controls(name: str, allowed_keys: set[str], *, allow_mouse: bool) -> dict[str, Any]:
     schema = deepcopy(load_gameplay_profile(name)["schema"])
-    key_schema = schema["properties"]["steps"]["items"]["properties"]["keys"]["items"]
+    if "steps" in schema["properties"]:
+        action_schema = schema["properties"]["steps"]["items"]["properties"]
+    else:
+        action_schema = schema["properties"]
+    key_schema = action_schema["keys"]["items"]
     key_schema["enum"] = sorted(allowed_keys)
     if not allow_mouse:
-        schema["properties"].update({
-            "mouse_dx": {"const": 0}, "mouse_dy": {"const": 0},
-            "scroll": {"const": 0},
-        })
-        schema["properties"]["steps"]["items"]["properties"]["mouse_buttons"] = {
-            "type": "array", "maxItems": 0,
-        }
+        schema["properties"].update({"mouse_dx": {"const": 0},
+            "mouse_dy": {"const": 0}, "scroll": {"const": 0}})
+        action_schema["mouse_buttons"] = {"type": "array", "maxItems": 0}
     return schema
 
 
@@ -58,7 +58,7 @@ def parse_json_action(
     value: Mapping[str, Any], *, allowed_keys: set[str], allow_mouse: bool,
     viewport: tuple[int, int], schema: dict[str, Any] | None = None,
 ) -> Action:
-    """Validate a Variant D action and convert it to the shared native chunk."""
+    """Validate a configured gameplay action and convert it to the shared native chunk."""
     if not isinstance(value, Mapping):
         raise ValueError("JSON action must be an object")
     if schema is None:
@@ -72,8 +72,11 @@ def parse_json_action(
         float(value.get("mouse_dy", 0)) * 1000.0 / height,
         float(value.get("scroll", 0)),
     )
+    source_steps = value.get("steps")
+    if source_steps is None:
+        source_steps = [{"keys": value["keys"], "mouse_buttons": value["mouse_buttons"]}] * 6
     groups: list[list[str]] = []
-    for step in value["steps"]:
+    for step in source_steps:
         keys = [_key_token(key) for key in step["keys"]]
         buttons = [{"left": "LB", "right": "RB", "middle": "MB"}[button]
                    for button in step["mouse_buttons"]]
@@ -86,7 +89,8 @@ def parse_json_action(
     return Action(mouse=mouse, steps=groups, parsed=True, body=body)
 
 
-def history_action_json(action_text: str, *, viewport: tuple[int, int]) -> str:
+def history_action_json(action_text: str, *, viewport: tuple[int, int],
+                        variant: str = "D") -> str:
     """Represent a confirmed native history chunk in Variant D's JSON protocol."""
     action = parse_action(action_text)
     if not action.parsed:
@@ -94,14 +98,21 @@ def history_action_json(action_text: str, *, viewport: tuple[int, int]) -> str:
                            "mouse_dx": 0, "mouse_dy": 0, "scroll": 0}, separators=(",", ":"))
     width, height = max(1, int(viewport[0])), max(1, int(viewport[1]))
     buttons = {"LB": "left", "RB": "right", "MB": "middle"}
-    value = {
-        "steps": [
+    steps = [
             {"keys": [TO_PLAYWRIGHT.get(key, key) for key in group if key not in buttons],
              "mouse_buttons": [buttons[key] for key in group if key in buttons]}
             for group in action.steps[:6]
-        ],
+        ]
+    value = {
+        "steps": steps,
         "mouse_dx": int(round(action.mouse[0] * width / 1000.0)),
         "mouse_dy": int(round(action.mouse[1] * height / 1000.0)),
         "scroll": int(round(action.mouse[2])),
     }
+    if str(variant).upper() == "A":
+        value = {"keys": list(dict.fromkeys(key for step in steps for key in step["keys"])),
+            "mouse_dx": value["mouse_dx"], "mouse_dy": value["mouse_dy"],
+            "mouse_buttons": list(dict.fromkeys(button for step in steps
+                                                for button in step["mouse_buttons"])),
+            "scroll": value["scroll"]}
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))

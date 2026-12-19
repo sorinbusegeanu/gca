@@ -262,7 +262,8 @@ class GameScalingProposalClient:
             messages.append(_user_turn(_image_url(bytes(item["image_bytes"]))))
             executed_action = item["executed_action"]
             if self.json_action_prompt_variant:
-                executed_action = history_action_json(executed_action, viewport=viewport)
+                executed_action = history_action_json(executed_action, viewport=viewport,
+                    variant=self.json_action_prompt_variant)
             messages.append({"role": "assistant", "content": executed_action})
         messages.append(_user_turn(current_image, memory))
         return messages
@@ -334,7 +335,8 @@ class GameScalingProposalClient:
             body = {"model": self.model, "messages": messages,
                 "temperature": float(profile.get("temperature", 0)),
                 "max_tokens": min(self.max_tokens, int(profile.get("max_tokens", 256))),
-                "chat_template_kwargs": {"enable_thinking": False},
+                "chat_template_kwargs": {"enable_thinking":
+                    str(profile.get("reasoning", "off")).lower() == "on"},
                 "response_format": {"type": "json_schema", "json_schema": {
                     "name": f"gcastarter_action_{self.json_action_prompt_variant.lower()}",
                     "strict": True, "schema": self.json_action_schema}}}

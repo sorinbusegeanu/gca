@@ -42,13 +42,12 @@ converted movement once per action window and serializing confirmed actions with
 relative deltas. V1.4.8 gameplay score remains unvalidated until benchmarking.
 Historical global-version rows remain unchanged.
 
-The active GCA Starter default is now `V1.2.3-GCA-Starter`. It keeps the V1.2.2
-gameplay path, defaults to GameScaling, accepts `--model qwen3.5-0.8B` or
-`--model codex`, and retains the per-game `--duration` option. Opt-in debug
-captures correlated evidence and Agent57 events asynchronously, then mirrors
-the raw directory and `sysout.md` to ABTI without ZIP packaging. Model response
-P99 remains in the runner output. Existing V1.3/V1.4 benchmark rows below remain
-historical; V1.2.3 gameplay has not been benchmarked.
+The active GCA Starter code/profile is `V1.2.13-GCA-Starter`. It includes runtime
+selection of gameplay prompts A–G, with D as default, gates NotebookExplorer
+reward updates on a confirmed preceding CPU explorer action, and defaults
+`--fasteval` to 100 seconds per game. Explicit duration overrides and the
+standard 300-second profile are unchanged. No standard benchmark has validated
+V1.2.13's gameplay score; the historical result rows below are unchanged.
 
 V10.3.1 is the current registered global profile after candidate-identity and
 custom-profile corrections. Its gameplay score remains unvalidated until a standard

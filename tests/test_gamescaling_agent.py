@@ -1493,3 +1493,66 @@ def test_gamescaling_uses_ranked_exploration_fallback_when_selected_candidate_em
     fallback = policy._exploration_fallback(SimpleNamespace(),
         SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(actions=[]))))
     assert fallback == [action]
+
+
+def test_all_offline_gameplay_variants_are_available_in_the_runtime_adapter():
+    from tools._gcastarter_eval.prompts import load_variant
+    from agents._gcastarter.json_prompt_adapter import load_gameplay_profile
+
+    for name in "ABCDEFG":
+        runtime = load_gameplay_profile(name)
+        configured = load_variant(name)
+        assert runtime["prompt_template"] == configured["prompt_template"]
+        assert runtime["reasoning"] == configured["reasoning"]
+        assert runtime["temperature"] == configured["temperature"]
+        assert runtime["max_tokens"] == configured["max_tokens"]
+
+
+def test_variant_a_single_action_schema_converts_to_six_native_steps():
+    from agents._gcastarter.json_prompt_adapter import parse_json_action, schema_for_controls
+
+    schema = schema_for_controls("A", {"ArrowRight", "Space"}, allow_mouse=False)
+    assert schema["properties"]["keys"]["items"]["enum"] == ["ArrowRight", "Space"]
+    assert schema["properties"]["mouse_buttons"]["maxItems"] == 0
+    action = parse_json_action({"keys": ["ArrowRight"], "mouse_dx": 0, "mouse_dy": 0,
+        "mouse_buttons": [], "scroll": 0}, allowed_keys={"ArrowRight", "Space"},
+        allow_mouse=False, viewport=(320, 200), schema=schema)
+    assert action.steps == [["Right"]] * 6
+
+
+def test_variant_c_enables_thinking_from_its_configured_profile():
+    import asyncio
+    import io
+    import json
+    from PIL import Image
+    from agents.gamescaling import GameScalingProposalClient
+
+    context = SimpleNamespace(game=SimpleNamespace(game_id="off_line", game_name="Off Line",
+        description="Stay on the line.", player=SimpleNamespace(
+            context=SimpleNamespace(control_notes="Arrow keys."), controls=SimpleNamespace(
+                allowed_keys={"ArrowRight"}, lifecycle_keys=set(), allow_clicks=False))))
+    client = GameScalingProposalClient(model="Qwen/Qwen3.5-0.8B",
+                                      json_action_prompt_variant="C")
+    asyncio.run(client.activate(context))
+    body = {}
+
+    class Response:
+        def raise_for_status(self): pass
+        def json(self):
+            action = {"steps": [{"keys": [], "mouse_buttons": []} for _ in range(6)],
+                "mouse_dx": 0, "mouse_dy": 0, "scroll": 0}
+            return {"choices": [{"message": {"content": json.dumps(action)}}]}
+
+    class Session:
+        def post(self, _url, *, json, **_kwargs):
+            body.update(json)
+            return Response()
+
+    client.session = Session()
+    image = io.BytesIO()
+    Image.new("RGB", (32, 32), "white").save(image, format="JPEG")
+    client._infer(SimpleNamespace(image_bytes=image.getvalue(), execution_history=[],
+        public_info={"width": 32, "height": 32}, held_state={}, t=1.0,
+        observation_id="obs", observation_index=1, episode_id="ep"))
+    assert body["chat_template_kwargs"] == {"enable_thinking": True}
+    assert body["max_tokens"] == 512
