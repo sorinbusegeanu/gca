@@ -446,6 +446,9 @@ def test_gamescaling_client_sends_vllm_contract_and_translates_reply():
     assert request[1]["observation_id"] == response[1]["observation_id"] == "ep:1"
     assert response[1]["request_type"] == "gamescaling"
     assert response[1]["state"] == "completed"
+    assert response[1]["model_response_received"] is True
+    assert response[1]["response_latency_s"] == response[1]["latency_s"]
+    assert response[1]["request_elapsed_s"] >= response[1]["response_latency_s"]
     assert response[1]["usage"] == {"completion_tokens": 12}
     assert response[1]["latency_s"] >= 0
     assert captured == [(body, Response().json())]
@@ -490,8 +493,36 @@ def test_gamescaling_http_request_failure_still_counts_the_actual_post():
     assert failed_response["request_id"] == "request-failed"
     assert failed_response["state"] == "failed"
     assert client.metrics["model_calls"] == 2
-    assert len(client.metrics["model_response_latency_s"]) == 2
-    assert all(value >= 0 for value in client.metrics["model_response_latency_s"])
+    assert client.metrics["model_response_latency_s"] == []
+    assert failed_response["model_response_received"] is False
+
+
+def test_gamescaling_model_latency_stops_at_http_response_before_action_parsing():
+    import io
+    import pytest
+    from PIL import Image
+    from types import SimpleNamespace
+    from agents.gamescaling import GameScalingProposalClient
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), "black").save(buffer, format="JPEG")
+
+    class Response:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): raise ValueError("bad response JSON")
+
+    class Session:
+        def post(self, *_args, **_kwargs): return Response()
+
+    client = GameScalingProposalClient()
+    client.session = Session()
+    with pytest.raises(ValueError, match="bad response JSON"):
+        client._infer(SimpleNamespace(image_bytes=buffer.getvalue(),
+            execution_history=(), observation_id="parse-error", t=1))
+
+    assert len(client.metrics["model_response_latency_s"]) == 1
+    assert client.metrics["model_response_latency_s"][0] >= 0
 
 
 def test_gamescaling_empty_response_is_accounted_as_http_success_without_proposal():

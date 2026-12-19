@@ -9,9 +9,12 @@ from datetime import datetime, timezone
 import io
 import json
 import math
+import os
 from pathlib import Path
 import sys
 import shutil
+import urllib.error
+import urllib.request
 
 from gca.benchmark import parser as benchmark_parser
 from gca.gga import OFFICIAL_GAME_ORDER, aggregate_gga_scores
@@ -19,8 +22,8 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V1.2.6"
-BENCHMARK_VERSION = "V1.2.6-GCA-Starter"
+VERSION = "V1.2.8"
+BENCHMARK_VERSION = "V1.2.8-GCA-Starter"
 MODEL_NAMES = {
     "gamescaling": "gamescaling",
     "qwen3.5-0.8B": "Qwen/Qwen3.5-0.8B",
@@ -36,13 +39,13 @@ def score_line(row: dict) -> str:
     return f"{row['game_id']} raw={raw_text} normalized={normalized_text}"
 
 
-def response_time_p99(latencies: list[float]) -> float | None:
-    """Return nearest-rank P99 for model request round-trip samples."""
+def response_time_p95(latencies: list[float]) -> float | None:
+    """Return nearest-rank P95 for successful model response round-trip samples."""
     values = sorted(float(value) for value in latencies
         if isinstance(value, (int, float)) and math.isfinite(value) and value >= 0)
     if not values:
         return None
-    return values[min(len(values) - 1, math.ceil(len(values) * 0.99) - 1)]
+    return values[min(len(values) - 1, math.ceil(len(values) * 0.95) - 1)]
 
 
 def game_start_line(game_name: str) -> str:
@@ -60,10 +63,42 @@ def _positive_seconds(value: str) -> float:
     return seconds
 
 
+def _models_endpoint() -> str:
+    base = (os.environ.get("GAMESCALING_API_URL") or
+        os.environ.get("MODEL_API_URL") or os.environ.get("MODEL_BASE_URL") or
+        "http://127.0.0.1:8000/v1").rstrip("/")
+    if base.endswith("/chat/completions"):
+        base = base[:-len("/chat/completions")]
+    return base + "/models" if base.endswith("/v1") else base + "/v1/models"
+
+
+def _preflight_model(model: str) -> tuple[bool, str | None]:
+    """Verify the OpenAI-compatible endpoint is up and advertises the requested model."""
+    request = urllib.request.Request(_models_endpoint(), method="GET")
+    api_key = os.environ.get("GAMESCALING_API_KEY") or os.environ.get("MODEL_API_KEY")
+    if api_key:
+        request.add_header("Authorization", f"Bearer {api_key}")
+    try:
+        with urllib.request.urlopen(request, timeout=5.0) as response:
+            body = json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        return False, f"model endpoint preflight failed: HTTP {exc.code} from /v1/models"
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return False, f"model endpoint preflight failed: {type(exc).__name__}"
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        return False, f"model endpoint preflight failed: invalid /v1/models response ({type(exc).__name__})"
+    available = [item.get("id") for item in body.get("data", ())
+                 if isinstance(item, dict) and isinstance(item.get("id"), str)]
+    if model not in available:
+        offered = ", ".join(available) if available else "none"
+        return False, f"model endpoint does not advertise requested model {model!r}; available: {offered}"
+    return True, None
+
+
 def _argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", choices=tuple(MODEL_NAMES), default="gamescaling",
-        help="inference backend/model: gamescaling, qwen3.5-0.8B, or codex (GPT-6-Luna medium)")
+    parser.add_argument("--model", choices=tuple(MODEL_NAMES), default="qwen3.5-0.8B",
+        help="inference backend/model: qwen3.5-0.8B (default), gamescaling, or codex (GPT-6-Luna medium)")
     parser.add_argument("--use-agent57", action="store_true",
         help="enable the optional score-driven adaptive strategy controller")
     parser.add_argument("--gameplay-prompt-variant", choices=("D", "F", "G"), default="D",
@@ -161,6 +196,11 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     cli = _argument_parser().parse_args(argv)
+    if cli.model != "codex":
+        ready, error = _preflight_model(MODEL_NAMES[cli.model])
+        if not ready:
+            print(error or "model endpoint preflight failed", file=sys.stderr)
+            return 2
     run_id = datetime.now(timezone.utc).strftime("gcastarter-%Y%m%d_%H%M%S")
     output = ROOT / "data" / "experiments" / "GCA-Starter" / VERSION / run_id
     args = benchmark_parser().parse_args([
@@ -222,9 +262,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{game_id}: {row.get('error') or row.get('status')}", file=sys.stderr)
     emit_stdout("overall normalized score=N/A" if overall_score is None else
         f"overall normalized score={float(overall_score):.6f}")
-    p99 = response_time_p99(response_latencies)
-    emit_stdout("model_response_time_p99=N/A" if p99 is None else
-        f"model_response_time_p99={p99:.6f}s")
+    p95 = response_time_p95(response_latencies)
+    emit_stdout("model_response_time_p95=N/A" if p95 is None else
+        f"model_response_time_p95={p95:.6f}s")
     if cli.debug:
         try:
             _publish_debug_artifacts(output, run_id, stdout_lines)

@@ -494,7 +494,7 @@ def test_codex_app_server_request_includes_reasoning_memory_before_current_scree
     assert client.metrics["model_response_latency_s"][0] >= 0
 
 
-def test_codex_app_server_client_records_failed_model_call_latency(tmp_path):
+def test_codex_app_server_client_excludes_failed_model_call_from_response_latency(tmp_path):
     import asyncio
     import pytest
     from agents.codex_app_server import CodexAppServerClient
@@ -521,8 +521,7 @@ def test_codex_app_server_client_records_failed_model_call_latency(tmp_path):
     with pytest.raises(TimeoutError):
         asyncio.run(client.decide(observation))
 
-    assert len(client.metrics["model_response_latency_s"]) == 1
-    assert client.metrics["model_response_latency_s"][0] >= 0
+    assert client.metrics["model_response_latency_s"] == []
 
 
 def test_score_line_has_only_game_and_scores():
@@ -534,11 +533,11 @@ def test_score_line_has_only_game_and_scores():
 
 
 @pytest.mark.parametrize(("argv", "expected_model", "expected_duration"), [
-    ([], "gamescaling", 300.0),
+    ([], "Qwen/Qwen3.5-0.8B", 300.0),
     (["--model", "gamescaling"], "gamescaling", 300.0),
     (["--model", "qwen3.5-0.8B"], "Qwen/Qwen3.5-0.8B", 300.0),
     (["--model", "codex"], "gpt-6-luna", 300.0),
-    (["--duration", "12.5"], "gamescaling", 12.5),
+    (["--duration", "12.5"], "Qwen/Qwen3.5-0.8B", 12.5),
 ])
 def test_runner_model_option_selects_served_model_without_changing_score_output(
         argv, expected_model, expected_duration, monkeypatch, tmp_path, capsys):
@@ -549,6 +548,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
 
     observed = {}
     monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "_preflight_model", lambda model: (True, None))
 
     async def fake_benchmark(args):
         observed["model"] = args.gamescaling_model
@@ -578,7 +578,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert observed["backend"] == ("codex_app_server" if expected_model == "gpt-6-luna"
                                     else "gamescaling")
     assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
-    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.2.6")
+    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.2.8")
     if expected_model == "Qwen/Qwen3.5-0.8B":
         assert observed["json_action_prompt"] == "D"
         assert observed["score_prompt"] == "B"
@@ -586,11 +586,11 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
         assert observed["json_action_prompt"] is None
     assert observed["duration_s"] == expected_duration
     output = capsys.readouterr()
-    assert output.out.splitlines()[-1] == "model_response_time_p99=5.000000s"
+    assert output.out.splitlines()[-1] == "model_response_time_p95=5.000000s"
     assert output.out.splitlines()[-2] == "overall normalized score=0.150000"
     assert len(output.out.splitlines()) == 11
     from datetime import datetime
-    assert output.out.splitlines()[0] == "version=V1.2.6"
+    assert output.out.splitlines()[0] == "version=V1.2.8"
     start_lines = output.out.splitlines()[1:5]
     assert all(" starting " in line for line in start_lines)
     assert all(datetime.strptime(line.split(" starting ", 1)[0], "%H:%M:%S")
@@ -602,13 +602,14 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert output.err == ""
 
 
-def test_runner_reports_unavailable_model_response_p99_when_no_calls(monkeypatch, tmp_path, capsys):
+def test_runner_reports_unavailable_model_response_p95_when_no_calls(monkeypatch, tmp_path, capsys):
     import json
     from pathlib import Path
     import tools.gcastarter as runner
     from gca.gga import OFFICIAL_GAME_ORDER
 
     monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "_preflight_model", lambda model: (True, None))
 
     async def fake_benchmark(args):
         output = Path(args.output)
@@ -624,8 +625,47 @@ def test_runner_reports_unavailable_model_response_p99_when_no_calls(monkeypatch
     monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
     assert runner.main([]) == 0
     output = capsys.readouterr()
-    assert output.out.splitlines()[-1] == "model_response_time_p99=N/A"
+    assert output.out.splitlines()[-1] == "model_response_time_p95=N/A"
     assert output.out.splitlines()[-2] == "overall normalized score=0.000000"
+
+
+def test_response_time_p95_uses_nearest_rank_95th_sample():
+    from tools.gcastarter import response_time_p95
+
+    assert response_time_p95([float(value) for value in range(1, 101)]) == 95.0
+
+
+def test_model_preflight_checks_advertised_vllm_model(monkeypatch):
+    import io
+    import urllib.request
+    import tools.gcastarter as runner
+
+    class Response(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *_args): self.close()
+
+    monkeypatch.setenv("GAMESCALING_API_URL", "http://vllm.test/v1")
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout:
+        Response(b'{"data":[{"id":"Qwen/Qwen3.5-0.8B"}]}'))
+
+    assert runner._models_endpoint() == "http://vllm.test/v1/models"
+    assert runner._preflight_model("Qwen/Qwen3.5-0.8B") == (True, None)
+    ready, error = runner._preflight_model("gamescaling")
+    assert ready is False
+    assert "available: Qwen/Qwen3.5-0.8B" in error
+
+
+def test_runner_stops_before_gameplay_if_model_preflight_fails(monkeypatch, capsys):
+    import tools.gcastarter as runner
+
+    monkeypatch.setattr(runner, "_preflight_model", lambda model:
+        (False, "model endpoint preflight failed: HTTP 404 from /v1/models"))
+    monkeypatch.setattr(runner, "run_gga_benchmark", lambda _args:
+        pytest.fail("benchmark must not start after failed model preflight"))
+
+    assert runner.main([]) == 2
+    assert capsys.readouterr().err == (
+        "model endpoint preflight failed: HTTP 404 from /v1/models\n")
 
 
 @pytest.mark.parametrize("duration", ["0", "-1", "nan", "inf", "not-a-number"])
@@ -641,8 +681,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V1.2.6"
-    assert BENCHMARK_VERSION == "V1.2.6-GCA-Starter"
+    assert VERSION == "V1.2.8"
+    assert BENCHMARK_VERSION == "V1.2.8-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
     assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
@@ -657,7 +697,9 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     assert _VERSION_EXECUTION_PROFILES["V1.2.3-GCA-Starter"]["starter_version"] == "V1.2.3"
     assert _VERSION_EXECUTION_PROFILES["V1.2.4-GCA-Starter"]["starter_version"] == "V1.2.4"
     assert _VERSION_EXECUTION_PROFILES["V1.2.5-GCA-Starter"]["starter_version"] == "V1.2.5"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.2.6"
+    assert _VERSION_EXECUTION_PROFILES["V1.2.6-GCA-Starter"]["starter_version"] == "V1.2.6"
+    assert _VERSION_EXECUTION_PROFILES["V1.2.7-GCA-Starter"]["starter_version"] == "V1.2.7"
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.2.8"
 
 
 def test_gcastarter_runner_accepts_new_experiment_prompt_profiles():

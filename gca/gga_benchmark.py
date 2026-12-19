@@ -1279,6 +1279,16 @@ _VERSION_EXECUTION_PROFILES["V1.2.6-GCA-Starter"] = {
     "starter_version": "V1.2.6",
     "profile_description": "GCA Starter V1.2.6 adds selectable gameplay prompt profiles D, F and G, and Agent57 score-reading profiles B, D and E; defaults remain D and B",
 }
+_VERSION_EXECUTION_PROFILES["V1.2.7-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.2.6-GCA-Starter"],
+    "starter_version": "V1.2.7",
+    "profile_description": "GCA Starter V1.2.7 reports P95 successful model call-to-response-body latency; request failures are excluded and local response parsing is outside the measured interval",
+}
+_VERSION_EXECUTION_PROFILES["V1.2.8-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.2.7-GCA-Starter"],
+    "starter_version": "V1.2.8",
+    "profile_description": "GCA Starter V1.2.8 defaults to the Qwen3.5-0.8B model and checks the OpenAI-compatible model endpoint before starting gameplay, preventing silent CPU-only runs when inference is unavailable",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1437,7 +1447,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V1.2.6"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V1.2.8"}
 
 
 def latest_registered_version(agent: str,

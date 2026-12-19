@@ -963,19 +963,36 @@ def _summary(samples: list[float]) -> dict[str, Any]:
 
 
 def _model_response_latency_samples(trace_events: list[Mapping[str, Any]]) -> list[float]:
-    """Return terminal GameScaling, Qwen Starter and Codex request round-trip samples."""
+    """Return successful model call-to-complete-response-body latency samples.
+
+    New events explicitly identify received model responses. For historical traces,
+    completed responses and GameScaling parser failures (which occur after HTTP 2xx)
+    are retained; transport, timeout and HTTP failures are excluded.
+    """
     samples = []
     for event in trace_events:
         payload = event.get("payload") or {}
         if event.get("event_type") == "model.response":
             if payload.get("request_type") not in {"gamescaling", "gcastarter_qwen"}:
                 continue
+            if payload.get("model_response_received") is False:
+                continue
+            if payload.get("model_response_received") is not True:
+                state = payload.get("state")
+                received_parse_failure = (
+                    state == "failed" and str(payload.get("error", "")).startswith(
+                        "response_parse_or_translation:")
+                )
+                if state not in {"completed", "completed_empty"} and not received_parse_failure:
+                    continue
         elif event.get("event_type") == "gcastarter.codex.inference":
-            if payload.get("state") not in {"completed", "failed"}:
+            if payload.get("model_response_received") is False:
+                continue
+            if payload.get("model_response_received") is not True and payload.get("state") != "completed":
                 continue
         else:
             continue
-        latency = payload.get("latency_s")
+        latency = payload.get("response_latency_s", payload.get("latency_s"))
         if isinstance(latency, (int, float)) and not isinstance(latency, bool) and latency >= 0:
             samples.append(float(latency))
     return samples

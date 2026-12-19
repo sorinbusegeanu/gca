@@ -154,7 +154,6 @@ def summarize_results(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "repeat_ineffective_rate": _rate(items, "repeats_ineffective_action"),
             "latency_mean_s": statistics.fmean(latency) if latency else None,
             "latency_p95_s": _percentile(latency, .95),
-            "latency_p99_s": _percentile(latency, .99),
         }
 
     by_variant: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -177,45 +176,37 @@ def summarize_results(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _select_winner(overall: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    scored = {
+    candidates = {
         variant: row for variant, row in overall.items()
-        if row.get("count", 0) > 0 and row.get("vision_quality_mean") is not None
+        if row.get("count", 0) > 0 and row.get("intention_aligned_rate") is not None
     }
-    has_vision = bool(scored)
-    candidates = scored or {variant: row for variant, row in overall.items() if row.get("count", 0) > 0}
     if not candidates:
         return {
             "winner": None,
-            "basis": "No variant produced an evaluation response.",
-            "recommendation": "Resolve inference failures before comparing prompt variants.",
+            "basis": "No variant produced an appropriate-action assessment.",
+            "recommendation": "Resolve inference or action-assessment failures before comparing prompt variants.",
         }
 
     def rank(item: tuple[str, dict[str, Any]]) -> tuple[float, float, float, float, float]:
         _, row = item
-        primary = row.get("vision_quality_mean") if has_vision else row.get("intention_aligned_rate")
         return (
-            float(primary) if primary is not None else -1.0,
             float(row.get("intention_aligned_rate") or 0.0),
+            float(row.get("vision_quality_mean") if row.get("vision_quality_mean") is not None else -1.0),
             float(row.get("valid_response_rate") or 0.0),
             -float(row.get("repeat_ineffective_rate") or 0.0),
             -float(row.get("latency_p95_s") or float("inf")),
         )
     winner, row = max(candidates.items(), key=rank)
-    if has_vision:
-        basis = "Highest mean vision-judge quality across intention, spatial targeting, action sequencing and recovery; validity remains a separate reported metric."
-        if row.get("valid_response_rate", 0.0) < 1.0 or row.get("intention_aligned_rate", 0.0) < 0.8:
-            if row.get("truncated_response_count", 0):
-                recommendation = "Rerun the comparison with a shared 512-token output cap; confirm response validity and action quality before ABTI."
-            else:
-                recommendation = f"Inspect {winner}'s inappropriate actions and refine the prompt offline before ABTI."
+    basis = "Highest deterministic appropriate-action rate; ties use vision quality, validity, fewer repeated ineffective actions, then P95 latency."
+    if row.get("valid_response_rate", 0.0) < 1.0 or row.get("intention_aligned_rate", 0.0) < 0.8:
+        if row.get("truncated_response_count", 0):
+            recommendation = "Rerun the comparison with a shared 512-token output cap; confirm response validity and action quality before ABTI."
         else:
-            recommendation = f"Validate {winner} in a full ABTI gameplay benchmark; offline scores do not establish a gameplay score improvement."
-    elif sum(row.get("vision_judge_failure_count", 0) for row in overall.values()):
-        basis = "Highest deterministic acceptable-action rate; judge scoring failed, so visual quality is unavailable."
-        recommendation = "Resolve the Codex app-server judge errors and rerun before selecting a gameplay prompt."
+            recommendation = f"Inspect {winner}'s inappropriate actions and refine the prompt offline before ABTI."
     else:
-        basis = "Highest deterministic acceptable-action rate; ties use fewer repeated ineffective actions, then P95 latency. No vision judge was configured."
-        recommendation = f"Run {winner} with the vision judge before full ABTI validation; targeting and action-sequence quality were not assessed visually."
+        recommendation = f"Validate {winner} in a full ABTI gameplay benchmark; offline scores do not establish a gameplay score improvement."
+    if sum(row.get("vision_judge_failure_count", 0) for row in overall.values()):
+        recommendation += " Some vision-judge assessments failed; use vision quality as a secondary metric only."
     return {
         "winner": winner,
         "basis": basis,

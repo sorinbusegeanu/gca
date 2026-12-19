@@ -1114,9 +1114,12 @@ def test_official_gcastarter_latency_samples_include_qwen_gamescaling_and_codex(
          "state": "failed", "latency_s": 3.0}},
         {"event_type": "gcastarter.codex.inference", "payload": {
          "state": "started"}},
+        {"event_type": "model.response", "payload": {"request_type": "gamescaling",
+         "state": "failed", "error": "response_parse_or_translation:JSONDecodeError",
+         "latency_s": 0.35}},
     ]
 
-    assert _model_response_latency_samples(events) == [0.25, 2.5, 0.42, 1.2, 0.75, 3.0]
+    assert _model_response_latency_samples(events) == [0.25, 0.42, 0.75, 0.35]
 
 
 def test_official_result_rows_expose_response_latency_samples(tmp_path):

@@ -72,20 +72,23 @@ def summarize_score_results(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "score_correct_rate": sum(score_checks) / len(score_checks) if score_checks else None,
             "correct_abstention_rate": sum(abstention_checks) / len(abstention_checks) if abstention_checks else None,
             "latency_mean_s": statistics.fmean(latencies) if latencies else None,
-            "latency_p99_s": _percentile(latencies, .99),
+            "latency_p95_s": _percentile(latencies, .95),
         }
     candidates = {}
     for variant, row in overall.items():
-        class_rates = [rate for rate in (row["score_correct_rate"], row["correct_abstention_rate"]) if rate is not None]
-        if row["count"] and class_rates:
-            candidates[variant] = (statistics.fmean(class_rates), row)
-    winner = max(candidates, key=lambda key: (candidates[key][0], candidates[key][1]["valid_response_rate"] or 0,
-                                               -(candidates[key][1]["latency_p99_s"] or float("inf")))) if candidates else None
+        if row["count"] and (row["score_correct_rate"] is not None or row["correct_abstention_rate"] is not None):
+            candidates[variant] = row
+    winner = max(candidates, key=lambda key: (
+        candidates[key]["score_correct_rate"] if candidates[key]["score_correct_rate"] is not None else -1.0,
+        candidates[key]["correct_abstention_rate"] if candidates[key]["correct_abstention_rate"] is not None else -1.0,
+        candidates[key]["valid_response_rate"] if candidates[key]["valid_response_rate"] is not None else -1.0,
+        -(candidates[key]["latency_p95_s"] if candidates[key]["latency_p95_s"] is not None else float("inf")),
+    )) if candidates else None
     return {
         "overall": overall,
         "decision": {
             "winner": winner,
-            "basis": "Highest mean of exact-score accuracy and correct-abstention rate; ties use validity then P99 latency.",
+            "basis": "Highest exact-score accuracy; ties use correct-abstention rate, validity, then P95 latency.",
         },
     }
 

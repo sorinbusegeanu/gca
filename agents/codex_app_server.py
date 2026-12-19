@@ -380,7 +380,6 @@ class CodexAppServerClient:
                     raise
         except Exception as exc:
             elapsed = max(0.0, time.perf_counter() - request_started)
-            self.metrics.setdefault("model_response_latency_s", []).append(round(elapsed, 6))
             if getattr(self, "debug_writer", None) is not None:
                 self.debug_writer.submit({"system_prompt": self.backend._system_prompt,
                     "prompt": context_text + f" Viewport: {public.get('width', width)}x{public.get('height', height)}.",
@@ -390,20 +389,26 @@ class CodexAppServerClient:
                         "request_id": f"codex-{uuid.uuid4().hex}",
                         "elapsed_s": getattr(observation, "t", None),
                         "request_started_monotonic": time.monotonic() - elapsed,
-                        "response_arrived_monotonic": time.monotonic(),
-                        "response_elapsed_s": getattr(observation, "t", 0.0) + elapsed,
+                        "response_arrived_monotonic": None,
+                        "response_elapsed_s": None,
+                        "request_elapsed_s": elapsed,
+                        "model_response_received": False,
                         "request_type": "gameplay", "model": self.backend.model,
                         "status": "failed", "error": f"{type(exc).__name__}: {exc}"[:300]})
             if writer is not None:
                 writer.emit("gcastarter.codex.inference", {**trace_base, "state": "failed",
-                    "error_type": type(exc).__name__, "latency_s": elapsed}, elapsed_s=observation.t,
+                    "error_type": type(exc).__name__, "latency_s": elapsed,
+                    "request_elapsed_s": elapsed, "response_latency_s": None,
+                    "model_response_received": False}, elapsed_s=observation.t,
                     correlations=correlations)
             raise
         elapsed = max(0.0, time.perf_counter() - request_started)
         self.metrics.setdefault("model_response_latency_s", []).append(round(elapsed, 6))
         if writer is not None:
             writer.emit("gcastarter.codex.inference", {**trace_base, "state": "completed",
-                "action_count": len(turn.actions), "latency_s": elapsed}, elapsed_s=observation.t,
+                "action_count": len(turn.actions), "latency_s": elapsed,
+                "response_latency_s": elapsed, "request_elapsed_s": elapsed,
+                "model_response_received": True}, elapsed_s=observation.t,
                 correlations=correlations)
         return SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(actions=turn.actions),
             thinking=turn.thinking, usage=None, inference_latency_s=elapsed), response=turn.response)

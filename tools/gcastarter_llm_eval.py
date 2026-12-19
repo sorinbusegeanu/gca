@@ -22,7 +22,7 @@ from tools._gcastarter_eval.score_reader import build_score_messages, load_score
 
 ROOT = Path(__file__).resolve().parents[1]
 DATASET_ROOT = ROOT / "data" / "gcastarter-llm-eval-v2"
-TOOL_VERSION = "V0.5.0"
+TOOL_VERSION = "V0.5.3"
 
 
 def _csv_or_repeated(values: list[str] | None) -> list[str] | None:
@@ -53,7 +53,7 @@ def _write_markdown_summary(summary: dict[str, Any], config: dict[str, Any], pat
     def percent(value: Any) -> str:
         return "N/A" if value is None else f"{value * 100:.1f}%"
 
-    def p99_ms(value: Any) -> str:
+    def p95_ms(value: Any) -> str:
         return "N/A" if value is None else f"{value * 1000:.1f}"
 
     variants = config["variants"]
@@ -72,7 +72,7 @@ def _write_markdown_summary(summary: dict[str, Any], config: dict[str, Any], pat
         ("Appropriate actions (%)", "intention_aligned_rate", percent),
         ("Ineffective repetitions (%)", "repeat_ineffective_rate", percent),
         ("Vision quality (/5)", "vision_quality_mean", lambda value: "N/A" if value is None else f"{value:.2f}"),
-        ("P99 latency (ms)", "latency_p99_s", p99_ms),
+        ("P95 latency (ms)", "latency_p95_s", p95_ms),
     ]
     for label, key, formatter in metrics:
         lines.append("| " + " | ".join([label, *(formatter(summary["overall"].get(v, {}).get(key)) for v in variants)]) + " |")
@@ -86,7 +86,7 @@ def _write_markdown_summary(summary: dict[str, Any], config: dict[str, Any], pat
             ("vision quality", "vision_quality_mean", False, "/5"),
             ("appropriate actions", "intention_aligned_rate", False, "%"),
             ("ineffective repetitions", "repeat_ineffective_rate", True, "%"),
-            ("P99 latency", "latency_p99_s", True, "ms"),
+            ("P95 latency", "latency_p95_s", True, "ms"),
         ):
             candidates = [
                 (variant, row.get(key)) for variant, row in summary["overall"].items()
@@ -134,9 +134,12 @@ def _write_markdown_summary(summary: dict[str, Any], config: dict[str, Any], pat
         next_experiment = "Compare B, D and E offline on the corrected V2 dataset before considering a full ABTI benchmark."
     if decision["winner"] is None:
         best_variant = "None (no variant passed schema/control validation)"
-    elif winner.get("vision_quality_mean") is not None:
+    elif winner.get("intention_aligned_rate") is not None:
+        vision_quality = winner.get("vision_quality_mean")
+        vision_text = "N/A" if vision_quality is None else f"{vision_quality:.2f}/5"
         best_variant = (
-            f"{decision['winner']} (vision quality {winner['vision_quality_mean']:.2f}/5; "
+            f"{decision['winner']} (appropriate actions {percent(winner.get('intention_aligned_rate'))}; "
+            f"vision quality {vision_text}; "
             f"valid {percent(winner.get('valid_response_rate'))})"
         )
     else:
@@ -146,7 +149,7 @@ def _write_markdown_summary(summary: dict[str, Any], config: dict[str, Any], pat
         f"- Main failures: {'; '.join(failures)}", "",
         "## Conclusion", f"- Best variant: {best_variant}",
         f"- Next experiment: {next_experiment}", "",
-        "Valid means schema and supported controls both pass. P99 uses successful inference calls only.",
+        "Valid means schema and supported controls both pass. P95 measures successful inference from request start through complete response-body receipt; action parsing is excluded and failed transport/HTTP requests are excluded.",
         "Detailed per-scenario results and raw responses: `results.jsonl` and `responses/`.",
     ]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -159,7 +162,7 @@ def _write_combined_summary(
     def pct(value: Any) -> str:
         return "N/A" if value is None else f"{value * 100:.1f}%"
 
-    def p99(value: Any) -> str:
+    def p95(value: Any) -> str:
         return "N/A" if value is None else f"{value * 1000:.1f}"
 
     lines = ["# Offline LLM Evaluation", "", "## Configuration",
@@ -174,7 +177,7 @@ def _write_combined_summary(
             ("Valid responses (%)", "valid_response_rate", pct),
             ("Appropriate actions (%)", "intention_aligned_rate", pct),
             ("Vision quality (/5)", "vision_quality_mean", lambda x: "N/A" if x is None else f"{x:.2f}"),
-            ("P99 latency (ms)", "latency_p99_s", p99),
+            ("P95 latency (ms)", "latency_p95_s", p95),
         ):
             lines.append("| " + " | ".join([label, *(fmt(gameplay["overall"].get(v, {}).get(key)) for v in gameplay_variants)]) + " |")
         lines.append("")
@@ -185,7 +188,7 @@ def _write_combined_summary(
             ("Valid responses (%)", "valid_response_rate", pct),
             ("Correct scores (%)", "score_correct_rate", pct),
             ("Correct abstentions (%)", "correct_abstention_rate", pct),
-            ("P99 latency (ms)", "latency_p99_s", p99),
+            ("P95 latency (ms)", "latency_p95_s", p95),
         ):
             lines.append("| " + " | ".join([label, *(fmt(agent57["overall"].get(v, {}).get(key)) for v in score_variants)]) + " |")
         lines.append("")
@@ -193,8 +196,12 @@ def _write_combined_summary(
     lines += ["## Conclusion", ""]
     if gameplay is not None:
         lines.append(f"- Best gameplay configuration: **{gameplay['decision']['winner'] or 'N/A'}**")
+        if gameplay["decision"].get("winner"):
+            lines.append("- Gameplay winner criterion: highest appropriate-action rate; ties use vision quality, validity, fewer ineffective repetitions, then P95 latency.")
     if agent57 is not None:
         lines.append(f"- Best Agent57 score-reading configuration: **{agent57['decision']['winner'] or 'N/A'}**")
+        if agent57["decision"].get("winner"):
+            lines.append("- Agent57 winner criterion: highest correct-score rate; ties use correct-abstention rate, then validity and P95 latency.")
     lines += ["", "Gameplay action quality is assessed by the configured vision judge. Agent57 score-reading accuracy is deterministic against the visually reviewed annotations; its adaptive strategy performance remains part of live gameplay benchmarks.",
               "", "Raw requests, responses, and per-scenario results are retained in this run directory."]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")

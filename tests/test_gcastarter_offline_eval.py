@@ -146,7 +146,7 @@ def test_summary_keeps_vision_scores_missing_when_no_judge_was_configured():
 
     assert summary["overall"]["C"]["spatial_accuracy_mean"] is None
     assert summary["decision"]["winner"] == "C"
-    assert "vision judge" in summary["decision"]["recommendation"]
+    assert "full ABTI gameplay benchmark" in summary["decision"]["recommendation"]
     assert summary["overall"]["C"]["press_hold_release_mean"] is None
     assert summary["overall"]["C"]["latency_mean_s"] == 0.42
 
@@ -444,7 +444,7 @@ def test_cli_saves_raw_response_parsed_action_vision_result_and_comparison(tmp_p
     assert "Best gameplay configuration: **A**" in summary_md
     assert "## Configuration" in summary_md
     assert "| Valid responses (%) |" in summary_md
-    assert "| P99 latency (ms) |" in summary_md
+    assert "| P95 latency (ms) |" in summary_md
     assert "## Conclusion" in summary_md
     assert len(summary_md.splitlines()) < 35
     run_config = json.loads((output / "run_config.json").read_text())
@@ -517,6 +517,6 @@ def test_winner_requires_schema_and_control_validity_and_uses_vision_quality():
     summary = summarize_results(rows)
 
     assert summary["decision"]["winner"] == "B"
-    assert "vision-judge quality" in summary["decision"]["basis"]
-    assert "validity remains a separate" in summary["decision"]["basis"]
+    assert "vision quality" in summary["decision"]["basis"]
+    assert "validity" in summary["decision"]["basis"]
 
