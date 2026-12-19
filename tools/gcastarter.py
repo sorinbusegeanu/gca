@@ -22,8 +22,9 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V1.2.8"
-BENCHMARK_VERSION = "V1.2.8-GCA-Starter"
+VERSION = "V1.2.10"
+BENCHMARK_VERSION = "V1.2.10-GCA-Starter"
+FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "gamescaling": "gamescaling",
     "qwen3.5-0.8B": "Qwen/Qwen3.5-0.8B",
@@ -103,12 +104,14 @@ def _argument_parser() -> argparse.ArgumentParser:
         help="enable the optional score-driven adaptive strategy controller")
     parser.add_argument("--gameplay-prompt-variant", choices=("D", "F", "G"), default="D",
         help="JSON gameplay prompt profile used with Qwen (default: experiment D)")
-    parser.add_argument("--agent57-prompt-variant", choices=("B", "D", "E"), default="B",
+    parser.add_argument("--agent57-prompt-variant", choices=("A", "B", "D", "E"), default="B",
         help="Agent57 score-reading prompt profile (default: experiment B)")
     parser.add_argument("--debug", action="store_true",
         help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
-    parser.add_argument("--duration", type=_positive_seconds, default=300.0, metavar="SECONDS",
-        help="gameplay duration for each game, in seconds (default: 300)")
+    parser.add_argument("--fasteval", action="store_true",
+        help="run Asteroid Capitalist and Off Line for 60 seconds each (unless --duration overrides)")
+    parser.add_argument("--duration", type=_positive_seconds, default=None, metavar="SECONDS",
+        help="gameplay duration for each game, in seconds (default: 300; --fasteval: 60)")
     return parser
 
 
@@ -203,9 +206,11 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     run_id = datetime.now(timezone.utc).strftime("gcastarter-%Y%m%d_%H%M%S")
     output = ROOT / "data" / "experiments" / "GCA-Starter" / VERSION / run_id
+    game_order = FASTEVAL_GAME_ORDER if cli.fasteval else OFFICIAL_GAME_ORDER
+    duration_s = cli.duration if cli.duration is not None else (60.0 if cli.fasteval else 300.0)
     args = benchmark_parser().parse_args([
         "--suite", "gga-practice", "--runtime", "official", "--agent", "gcastarter",
-        "--games", ",".join(OFFICIAL_GAME_ORDER), "--duration-s", str(cli.duration), "--seed", "67",
+        "--games", ",".join(game_order), "--duration-s", str(duration_s), "--seed", "67",
         "--runs", "1", "--benchmark-version", BENCHMARK_VERSION, "--artifact-profile", "lean",
         "--gamescaling-model", MODEL_NAMES[cli.model],
         "--gcastarter-backend", "codex_app_server" if cli.model == "codex" else "gamescaling",
@@ -215,6 +220,10 @@ def main(argv: list[str] | None = None) -> int:
     args.gcastarter_json_action_prompt_variant = (
         cli.gameplay_prompt_variant if cli.model == "qwen3.5-0.8B" else None)
     args.gcastarter_score_prompt_variant = cli.agent57_prompt_variant
+    args.gcastarter_fasteval = cli.fasteval
+    args.gcastarter_agent57_window_s = 3.0 if cli.fasteval else 5.0
+    args.gcastarter_agent57_reward_history_s = 30.0 if cli.fasteval else 60.0
+    args.gcastarter_agent57_score_interval_s = 1.5
     output_stream = sys.stdout
     args.gcastarter_debug = cli.debug
     stdout_lines: list[str] = []
@@ -250,10 +259,10 @@ def main(argv: list[str] | None = None) -> int:
     if (not isinstance(overall_score, (int, float)) or isinstance(overall_score, bool) or
             not math.isfinite(float(overall_score))):
         overall_score = aggregate_gga_scores({game_id:
-            by_id.get(game_id, {}).get("normalized_score") for game_id in OFFICIAL_GAME_ORDER})
+            by_id.get(game_id, {}).get("normalized_score") for game_id in game_order})
     response_latencies = [value for row in games
         for value in (row.get("model_response_latency_s") or ())]
-    for game_id in OFFICIAL_GAME_ORDER:
+    for game_id in game_order:
         row = by_id.get(game_id)
         if row is None:
             row = {"game_id": game_id, "raw_score": None, "normalized_score": None}
@@ -273,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
             return 1
     error_status = any(by_id.get(game_id, {}).get("status") == "error"
-                       for game_id in OFFICIAL_GAME_ORDER)
+                       for game_id in game_order)
     return 1 if error_status or status != 0 else 0
 
 

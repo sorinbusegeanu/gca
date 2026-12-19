@@ -181,9 +181,18 @@ class AdaptiveStrategyController:
     MAX_REPLAY_SEQUENCES = 12
     MAX_CONCURRENT_SCORE_READS = 6
 
-    def __init__(self, *, score_reader: VisibleScoreReader | None, seed: int = 7):
+    def __init__(self, *, score_reader: VisibleScoreReader | None, seed: int = 7,
+                 selection_window_s: float | None = None,
+                 reward_history_s: float | None = None,
+                 score_interval_s: float | None = None):
         self.score_reader = score_reader
-        self.window_s = self.WINDOW_S
+        self.window_s = self.WINDOW_S if selection_window_s is None else float(selection_window_s)
+        self.reward_history_s = (self.REWARD_WINDOW_S if reward_history_s is None
+                                 else float(reward_history_s))
+        self.score_interval_s = (self.SCORE_INTERVAL_S if score_interval_s is None
+                                 else float(score_interval_s))
+        if self.window_s <= 0 or self.reward_history_s <= 0 or self.score_interval_s <= 0:
+            raise ValueError("Agent57 timing parameters must be positive")
         self.seed = int(seed)
         self.rng = random.Random(self.seed)
         self.trace_writer = None
@@ -244,7 +253,7 @@ class AdaptiveStrategyController:
         self._last_replay_context = {}
 
     def _prune(self, now: float) -> None:
-        cutoff = float(now) - self.REWARD_WINDOW_S
+        cutoff = float(now) - self.reward_history_s
         for history in (*self.reward_history.values(), *self.selection_history.values()):
             while history:
                 timestamp = history[0][0] if isinstance(history[0], tuple) else history[0]
@@ -518,7 +527,7 @@ class AdaptiveStrategyController:
         captured_at = float(observation.t)
         if captured_at < self._next_score_at:
             return
-        self._next_score_at = captured_at + self.SCORE_INTERVAL_S
+        self._next_score_at = captured_at + self.score_interval_s
         self._emit("gcastarter.score_observation", {"state": "started",
             "observation_id": getattr(observation, "observation_id", None)}, captured_at)
         try:

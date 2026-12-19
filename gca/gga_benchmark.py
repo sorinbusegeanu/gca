@@ -1289,6 +1289,16 @@ _VERSION_EXECUTION_PROFILES["V1.2.8-GCA-Starter"] = {
     "starter_version": "V1.2.8",
     "profile_description": "GCA Starter V1.2.8 defaults to the Qwen3.5-0.8B model and checks the OpenAI-compatible model endpoint before starting gameplay, preventing silent CPU-only runs when inference is unavailable",
 }
+_VERSION_EXECUTION_PROFILES["V1.2.9-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.2.8-GCA-Starter"],
+    "starter_version": "V1.2.9",
+    "profile_description": "GCA Starter V1.2.9 adds an optional 60-second, two-game fast-evaluation CLI profile; standard runs remain four games at 300 seconds each",
+}
+_VERSION_EXECUTION_PROFILES["V1.2.10-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.2.9-GCA-Starter"],
+    "starter_version": "V1.2.10",
+    "profile_description": "GCA Starter V1.2.10 exposes Agent57 score prompt A alongside B, D and E; default remains B",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1447,7 +1457,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V1.2.8"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V1.2.10"}
 
 
 def latest_registered_version(agent: str,
@@ -5571,6 +5581,16 @@ async def run_gga_benchmark(args) -> int:
             args, "gcastarter_json_action_prompt_variant", None) if agent_kind == "gcastarter" else None,
         "gcastarter_score_prompt_variant": getattr(
             args, "gcastarter_score_prompt_variant", "B") if agent_kind == "gcastarter" else None,
+        "gcastarter_fasteval": bool(getattr(args, "gcastarter_fasteval", False))
+            if agent_kind == "gcastarter" else False,
+        "gcastarter_agent57_window_s": getattr(args, "gcastarter_agent57_window_s", 5.0)
+            if agent_kind == "gcastarter" else None,
+        "gcastarter_agent57_reward_history_s": getattr(
+            args, "gcastarter_agent57_reward_history_s", 60.0)
+            if agent_kind == "gcastarter" else None,
+        "gcastarter_agent57_score_interval_s": getattr(
+            args, "gcastarter_agent57_score_interval_s", 1.5)
+            if agent_kind == "gcastarter" else None,
         "model": (getattr(args, "gamescaling_model", "gamescaling") if
                    agent_kind == "gcastarter" and
                    getattr(args, "gcastarter_backend", "gamescaling") == "codex_app_server" else
@@ -5805,6 +5825,12 @@ async def run_gga_benchmark(args) -> int:
             "gcastarter_score_prompt_variant": getattr(args, "gcastarter_score_prompt_variant", "B"),
             "use_agent57": bool(getattr(args, "use_agent57", False)),
             "gcastarter_debug": bool(getattr(args, "gcastarter_debug", False)),
+            "gcastarter_fasteval": bool(getattr(args, "gcastarter_fasteval", False)),
+            "gcastarter_agent57_window_s": getattr(args, "gcastarter_agent57_window_s", 5.0),
+            "gcastarter_agent57_reward_history_s": getattr(
+                args, "gcastarter_agent57_reward_history_s", 60.0),
+            "gcastarter_agent57_score_interval_s": getattr(
+                args, "gcastarter_agent57_score_interval_s", 1.5),
             "gamescaling_api_url": getattr(args, "gamescaling_api_url", None) or
                 getattr(args, "model_endpoint", None),
             "gamescaling_api_key": getattr(args, "gamescaling_api_key", None),

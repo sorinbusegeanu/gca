@@ -193,6 +193,7 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | V1.2.6-GCA-Starter (run gcastarter-20261219_065144) | notebook generic explorer + Qwen3.5-0.8B; gameplay G, Agent57 B (ABTI profile mismatch) | 820.000 / 0.142361 | 2.000 / 0.001110 | 95.000 / 0.158333 | 82.000 / 0.104994 | 0.101699 | 0.101699 | 4/4 | 58.380 / 78.600 | 0.015 / 0.025 | 0.073 / 0.102 | 1.6892 | 2470 | 19087399 | 0 errors / 1 timeouts |
 | V1.2.7-GCA-Starter | notebook generic explorer + gamescaling | 550.000 / 0.095486 | 1.000 / 0.000000 | 246.000 / 0.410000 | 94.000 / 0.120359 | 0.156461 | 0.156461 | 4/4 | 56.147 / 77.000 | 0.016 / 0.025 | 0.072 / 0.100 | 1.3317 | 5994 | N/A | 0 errors / 0 timeouts |
 | V1.2.8-GCA-Starter | notebook generic explorer + Qwen/Qwen3.5-0.8B | 720.000 / 0.125000 | 1.000 / 0.000000 | 299.000 / 0.498333 | 94.000 / 0.120359 | 0.185923 | 0.185923 | 4/4 | 56.587 / 78.300 | 0.016 / 0.025 | 0.073 / 0.102 | 1.3933 | 1131 | N/A | 0 errors / 1 timeouts |
+| V1.2.8-GCA-Starter (run gcastarter-20261219_102746) | notebook generic explorer + Qwen/Qwen3.5-0.8B | 450.000 / 0.078125 | 2.000 / 0.001110 | 289.000 / 0.481667 | 107.000 / 0.137004 | 0.174476 | 0.174476 | 4/4 | 56.952 / 79.100 | 0.017 / 0.026 | 0.074 / 0.103 | 1.2283 | 1233 | N/A | 0 errors / 0 timeouts |
 
 ### V8.8.8 tactical ablation runs
 

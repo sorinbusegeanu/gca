@@ -434,7 +434,10 @@ class GcaStarterPolicy:
                 timeout_s=float(config.get("gcastarter_score_timeout_s", 8.0)),
                 prompt_variant=str(config.get("gcastarter_score_prompt_variant", "B")))
             self.adaptive_strategy = AdaptiveStrategyController(score_reader=score_reader,
-                seed=int(config.get("gcastarter_explorer_seed", 7)))
+                seed=int(config.get("gcastarter_explorer_seed", 7)),
+                selection_window_s=config.get("gcastarter_agent57_window_s"),
+                reward_history_s=config.get("gcastarter_agent57_reward_history_s"),
+                score_interval_s=config.get("gcastarter_agent57_score_interval_s"))
 
     @property
     def trace_writer(self):

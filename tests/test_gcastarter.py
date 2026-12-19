@@ -578,7 +578,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert observed["backend"] == ("codex_app_server" if expected_model == "gpt-6-luna"
                                     else "gamescaling")
     assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
-    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.2.8")
+    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.2.10")
     if expected_model == "Qwen/Qwen3.5-0.8B":
         assert observed["json_action_prompt"] == "D"
         assert observed["score_prompt"] == "B"
@@ -590,7 +590,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert output.out.splitlines()[-2] == "overall normalized score=0.150000"
     assert len(output.out.splitlines()) == 11
     from datetime import datetime
-    assert output.out.splitlines()[0] == "version=V1.2.8"
+    assert output.out.splitlines()[0] == "version=V1.2.10"
     start_lines = output.out.splitlines()[1:5]
     assert all(" starting " in line for line in start_lines)
     assert all(datetime.strptime(line.split(" starting ", 1)[0], "%H:%M:%S")
@@ -681,8 +681,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V1.2.8"
-    assert BENCHMARK_VERSION == "V1.2.8-GCA-Starter"
+    assert VERSION == "V1.2.10"
+    assert BENCHMARK_VERSION == "V1.2.10-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
     assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
@@ -699,7 +699,7 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     assert _VERSION_EXECUTION_PROFILES["V1.2.5-GCA-Starter"]["starter_version"] == "V1.2.5"
     assert _VERSION_EXECUTION_PROFILES["V1.2.6-GCA-Starter"]["starter_version"] == "V1.2.6"
     assert _VERSION_EXECUTION_PROFILES["V1.2.7-GCA-Starter"]["starter_version"] == "V1.2.7"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.2.8"
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.2.10"
 
 
 def test_gcastarter_runner_accepts_new_experiment_prompt_profiles():
@@ -735,3 +735,97 @@ def _jpeg() -> bytes:
     stream = io.BytesIO()
     Image.new("RGB", (320, 200), "#234567").save(stream, format="JPEG")
     return stream.getvalue()
+
+
+def test_gcastarter_fasteval_cli_selects_two_game_profile_with_agent57_overrides(
+        monkeypatch, tmp_path, capsys):
+    import json
+    from pathlib import Path
+    import tools.gcastarter as runner
+
+    observed = {}
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "_preflight_model", lambda _model: (True, None))
+
+    async def fake_benchmark(args):
+        observed.update({
+            "games": args.games,
+            "duration_s": args.duration_s,
+            "seed": args.seed,
+            "runs": args.runs,
+            "use_agent57": args.use_agent57,
+            "debug": args.gcastarter_debug,
+            "gameplay_prompt": args.gcastarter_json_action_prompt_variant,
+            "agent57_prompt": args.gcastarter_score_prompt_variant,
+            "selection_window_s": args.gcastarter_agent57_window_s,
+            "reward_history_s": args.gcastarter_agent57_reward_history_s,
+            "score_interval_s": args.gcastarter_agent57_score_interval_s,
+        })
+        output = Path(args.output)
+        output.mkdir(parents=True, exist_ok=True)
+        rows = [{"game_id": game, "raw_score": 1, "normalized_score": .5,
+                 "status": "complete"} for game in args.games.split(",")]
+        (output / "results.json").write_text(json.dumps({"aggregate_score": .5,
+            "runs": [{"games": rows}]}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
+
+    assert runner.main(["--fasteval", "--use-agent57", "--debug", "--model", "qwen3.5-0.8B",
+                        "--gameplay-prompt-variant", "F", "--agent57-prompt-variant", "E"]) == 0
+    assert observed == {
+        "games": "asteroid_capitalist,off_line", "duration_s": 60.0, "seed": 67,
+        "runs": 1, "use_agent57": True, "debug": True,
+        "gameplay_prompt": "F", "agent57_prompt": "E",
+        "selection_window_s": 3.0, "reward_history_s": 30.0,
+        "score_interval_s": 1.5,
+    }
+    output = capsys.readouterr()
+    assert "asteroid_capitalist raw=1 normalized=0.500000" in output.out
+    assert "off_line raw=1 normalized=0.500000" in output.out
+    assert "blarglike raw=" not in output.out
+    assert "cavebots raw=" not in output.out
+
+
+def test_gcastarter_fasteval_absent_preserves_standard_profile(monkeypatch, tmp_path, capsys):
+    import json
+    from pathlib import Path
+    import tools.gcastarter as runner
+    from gca.gga import OFFICIAL_GAME_ORDER
+
+    observed = {}
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "_preflight_model", lambda _model: (True, None))
+
+    async def fake_benchmark(args):
+        observed.update({"games": args.games, "duration_s": args.duration_s,
+            "selection_window_s": args.gcastarter_agent57_window_s,
+            "reward_history_s": args.gcastarter_agent57_reward_history_s,
+            "score_interval_s": args.gcastarter_agent57_score_interval_s})
+        output = Path(args.output)
+        output.mkdir(parents=True, exist_ok=True)
+        rows = [{"game_id": game, "raw_score": 1, "normalized_score": .5,
+                 "status": "complete"} for game in OFFICIAL_GAME_ORDER]
+        (output / "results.json").write_text(json.dumps({"aggregate_score": .5,
+            "runs": [{"games": rows}]}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
+
+    assert runner.main([]) == 0
+    assert observed == {"games": ",".join(OFFICIAL_GAME_ORDER), "duration_s": 300.0,
+        "selection_window_s": 5.0, "reward_history_s": 60.0, "score_interval_s": 1.5}
+    capsys.readouterr()
+
+
+def test_gcastarter_accepts_agent57_prompt_variant_a_and_loads_runtime_profile():
+    from tools.gcastarter import _argument_parser
+    from agents._gcastarter.adaptive_strategy import VisibleScoreReader
+
+    args = _argument_parser().parse_args(["--use-agent57", "--agent57-prompt-variant", "A"])
+    assert args.agent57_prompt_variant == "A"
+    reader = VisibleScoreReader(endpoint="http://localhost/v1", model="qwen",
+                                prompt_variant=args.agent57_prompt_variant)
+    assert reader.prompt_variant == "A"
+    assert "Distinguish the score from health" in reader.prompt_config["system_prompt"]
+    assert "Use the value paired with the score label" not in reader.prompt_config["system_prompt"]

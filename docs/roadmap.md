@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 6.22
+# GCA Development Roadmap — Revision 6.23
 
 **Revision date:** 2026-12-19
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,7 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 6.23 | 2026-12-19 | Registers GCA Starter V1.2.9. Adds `--fasteval` for a two-game, 60-second profile and Agent57 3-second selection / 30-second reward history settings; default four-game 300-second runs and all other Agent57 settings remain unchanged. The profile is configurable with model, prompt and debug CLI options. Regression tests cover fast and standard configurations; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.2.9-fasteval.md`. |
 | 6.22 | 2026-12-19 | Registers GCA Starter V1.2.8. The CLI defaults to Qwen3.5-0.8B and checks `/v1/models` for an available OpenAI-compatible model before starting gameplay; a missing route or unserved model now fails fast. The latest V1.2.7 run was CPU-only: all 5,994 gameplay calls returned HTTP 404, and all 752 Agent57 score-reading requests failed with HTTPError. P95=N/A correctly reflects zero successful model responses. Focused preflight and runner regressions pass; no gameplay benchmark was rerun. See `docs/experiments/GCA-Starter-V1.2.8-qwen-default-preflight.md`. |
 | 6.21 | 2026-12-19 | Registers GCA Starter V1.2.7 and offline evaluator V0.5.3. Model-response P95 now measures request start through complete successful response-body receipt, excludes transport/HTTP failures, and excludes response parsing; HTTP 2xx bodies that later fail action parsing still count as model responses. Fixes the earlier 17 ms reading: that V1.2.6 run consisted entirely of HTTP 404 responses, so it did not measure model inference. Focused regressions pass; no new inference or gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.2.7-response-p95.md`. |
 | 6.20 | 2026-12-19 | Advances the offline evaluator to V0.5.2. Agent57 winners now rank exact-score accuracy first and correct abstention rate second, with validity and P99 latency as final tie-breakers. Re-ranking the saved results selects E (56.5% score accuracy, 14.3% correct abstentions) over D (56.5%, 0.0%) and B (52.2%). No inference or gameplay run was performed for this correction. |

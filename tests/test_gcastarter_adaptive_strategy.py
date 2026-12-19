@@ -362,3 +362,14 @@ def test_gcastarter_episode_activation_resets_agent57_learning():
 def test_observation_has_capture_time_for_score_timestamp():
     observation = SimpleNamespace(t=4.5, image_bytes=b"jpeg")
     assert observation.t == 4.5
+
+
+def test_agent57_accepts_fast_evaluation_timing_overrides():
+    from agents._gcastarter.adaptive_strategy import AdaptiveStrategyController
+
+    controller = AdaptiveStrategyController(score_reader=None, selection_window_s=3.0,
+        reward_history_s=30.0, score_interval_s=1.5)
+    controller.select_strategy(0.0)
+    assert controller._next_choice_at == 3.0
+    assert controller.reward_history_s == 30.0
+    assert controller.score_interval_s == 1.5
