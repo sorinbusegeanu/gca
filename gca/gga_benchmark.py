@@ -1360,6 +1360,16 @@ _VERSION_EXECUTION_PROFILES["V2.0.8-GCA-Starter"] = {
     "starter_version": "V2.0.8",
     "profile_description": "GCA Starter V2.0.8 adds opt-in Qwen3.8-27B strategic inference through the configured local OpenAI-compatible API",
 }
+_VERSION_EXECUTION_PROFILES["V2.0.9-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.8-GCA-Starter"],
+    "starter_version": "V2.0.9",
+    "profile_description": "GCA Starter V2.0.9 separates script-candidate assessments from retention decisions and emits definitions only for retained scripts, including an empty recommendation list",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.10-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.9-GCA-Starter"],
+    "starter_version": "V2.0.10",
+    "profile_description": "GCA Starter V2.0.10 adds an opt-in strategy-focused V2 prompt variant while preserving the existing prompt as default",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1518,7 +1528,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.8"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.10"}
 
 
 def latest_registered_version(agent: str,
@@ -5655,6 +5665,9 @@ async def run_gga_benchmark(args) -> int:
         "gcastarter_architecture": (
             _version_execution_profile(benchmark_version).get("starter_architecture", "v1")
             if agent_kind == "gcastarter" else None),
+        "gcastarter_strategic_prompt_variant": getattr(
+            args, "gcastarter_strategic_prompt_variant", "v1")
+            if agent_kind == "gcastarter" else None,
         "use_agent57": bool(getattr(args, "use_agent57", False)) if agent_kind == "gcastarter" else False,
         "gcastarter_json_action_prompt_variant": getattr(
             args, "gcastarter_json_action_prompt_variant", None) if agent_kind == "gcastarter" else None,
@@ -5901,6 +5914,8 @@ async def run_gga_benchmark(args) -> int:
             "gcastarter_backend": getattr(args, "gcastarter_backend", "gamescaling"),
             "gcastarter_architecture": _version_execution_profile(benchmark_version).get(
                 "starter_architecture", "v1"),
+            "gcastarter_strategic_prompt_variant": getattr(
+                args, "gcastarter_strategic_prompt_variant", "v1"),
             "gcastarter_json_action_prompt_variant": getattr(
                 args, "gcastarter_json_action_prompt_variant", None),
             "gcastarter_score_prompt_variant": getattr(args, "gcastarter_score_prompt_variant", "B"),

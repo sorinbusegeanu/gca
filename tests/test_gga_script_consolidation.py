@@ -71,19 +71,20 @@ def test_consolidation_response_rejects_unknown_duplicate_and_unexecuted_ids():
     candidates = {"exp-good": {"script": candidate, "executed": True},
                   "exp-no-input": {"script": {**candidate, "script_id": "exp-no-input"},
                                    "executed": False}}
-    valid = {"recommendations": [{"script_id": "exp-good", "observed_outcome": "Score rose.",
+    valid = {"assessments": [{"script_id": "exp-good", "decision": "retain",
+        "observed_outcome": "Score rose.",
         "retention_reason": "Reusable timing test.", "transferability": "Broad.",
         "dependencies": "Requires a start key.", "equivalent_library_script_ids": [],
         "confidence": "Medium"}]}
 
-    assert validate_consolidation_response(valid, candidates, []) == valid["recommendations"]
+    assert validate_consolidation_response(valid, candidates, []) == valid["assessments"]
     for script_id in ("unknown", "exp-no-input"):
         invalid = json.loads(json.dumps(valid))
-        invalid["recommendations"][0]["script_id"] = script_id
+        invalid["assessments"][0]["script_id"] = script_id
         with pytest.raises(ValueError):
             validate_consolidation_response(invalid, candidates, [])
     duplicate = json.loads(json.dumps(valid))
-    duplicate["recommendations"].append(dict(duplicate["recommendations"][0]))
+    duplicate["assessments"].append(dict(duplicate["assessments"][0]))
     with pytest.raises(ValueError, match="duplicate"):
         validate_consolidation_response(duplicate, candidates, [])
 
@@ -92,17 +93,39 @@ def test_report_includes_transferability_confidence_and_complete_script_definiti
     script = {"script_id": "exp-fire-move", "steps": [{"keys": ["a"],
         "mouse_buttons": ["left"], "mouse_position": [0.5, 0.75], "wheel": 0,
         "duration_ms": 500}]}
-    recommendations = [{"script_id": "exp-fire-move", "observed_outcome": "Score increased.",
+    recommendations = [{"script_id": "exp-fire-move", "decision": "retain",
+        "observed_outcome": "Score increased.",
         "retention_reason": "Combines movement and firing.", "transferability": "May transfer to shooters.",
         "dependencies": "Depends on left mouse being fire.",
         "equivalent_library_script_ids": [], "confidence": "High"}]
 
     markdown = render_script_consolidation(recommendations, {"exp-fire-move": script})
 
-    assert "| exp-fire-move | Score increased. |" in markdown
+    assert "| exp-fire-move | Retain | Score increased. |" in markdown
     assert "May transfer to shooters" in markdown
     assert "Confidence |" in markdown
     assert json.dumps([script], indent=2) in markdown
+
+
+def test_rejected_assessments_never_appear_as_recommended_scripts():
+    script = {"script_id": "exp-no-benefit", "steps": [{"keys": ["d"],
+        "mouse_buttons": ["left"], "mouse_position": [0.75, 0.45], "wheel": 0,
+        "duration_ms": 400}]}
+    candidates = {"exp-no-benefit": {"script": script, "executed": True}}
+    rejected = {"assessments": [{"script_id": "exp-no-benefit", "decision": "do_not_retain",
+        "observed_outcome": "No score gain or useful change was observed.",
+        "retention_reason": "No useful result; equivalent CPU script exists.",
+        "transferability": "Not established.", "dependencies": "Aim point is screen-relative.",
+        "equivalent_library_script_ids": ["cpu-firekey-example"], "confidence": "Low"}]}
+
+    assessments = validate_consolidation_response(rejected, candidates,
+        [{"script_id": "cpu-firekey-example", "steps": script["steps"]}])
+    markdown = render_script_consolidation(assessments, {"exp-no-benefit": script})
+
+    assert "| exp-no-benefit | Do not retain |" in markdown
+    assert "No scripts recommended for retention." in markdown
+    assert "```json\n[]\n```" in markdown
+    assert script["script_id"] not in markdown.split("## Recommended scripts", 1)[1]
 
 
 def test_run_postmortem_calls_consolidation_after_visual_review_and_writes_report(tmp_path):
@@ -163,7 +186,8 @@ def test_run_postmortem_calls_consolidation_after_visual_review_and_writes_repor
                      "visible_progress": key == "obs-after", "action_correlated_change": key == "obs-after",
                      "summary": "Active gameplay"} for key in ("obs-before", "obs-during", "obs-after")],
                     "problems": [], "overall_summary": "Score rises after the generated script."}}, 0.2)
-            return ({"parsed": {"recommendations": [{"script_id": "exp-fire-move",
+            return ({"parsed": {"assessments": [{"script_id": "exp-fire-move",
+                "decision": "retain",
                 "observed_outcome": "Score rose from 0 to 10.",
                 "retention_reason": "Combines motion and firing.",
                 "transferability": "May transfer to shooters.",
@@ -178,8 +202,10 @@ def test_run_postmortem_calls_consolidation_after_visual_review_and_writes_repor
     result = run_postmortem(tmp_path, client_factory=lambda: client)
 
     assert result["script_consolidation"]["status"] == "complete"
+    assert result["script_consolidation"]["recommendation_count"] == 1
+    assert result["script_consolidation"]["assessment_count"] == 1
     assert len(client.calls) == 2
-    assert client.calls[1][2]["properties"]["recommendations"]
+    assert client.calls[1][2]["properties"]["assessments"]
     assert len(client.calls[1][1]) == 3
     assert "Fly home" in client.calls[1][0]
     report = (tmp_path / "postmortem" / "script_consolidation.md").read_text()

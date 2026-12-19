@@ -417,6 +417,10 @@ class GcaStarterPolicy:
         config = dict(config or {})
         self.backend = str(config.get("gcastarter_backend", "gamescaling"))
         self.script_v2 = str(config.get("gcastarter_architecture", "v1")) == "script_v2"
+        self.strategic_prompt_variant = str(
+            config.get("gcastarter_strategic_prompt_variant", "v1")).lower()
+        if self.strategic_prompt_variant not in {"v1", "v2"}:
+            raise ValueError("GCA Starter strategic prompt variant must be v1 or v2")
         if self.script_v2 and self.backend not in {"codex_app_server", "gamescaling"}:
             raise ValueError("GCA Starter V2 supports Codex app-server or OpenAI-compatible strategic inference")
         self.strategic_model_id = str(config.get("gamescaling_model") or
@@ -802,9 +806,13 @@ class GcaStarterPolicy:
         return await self._decide_standard(observation)
 
     def _strategic_system_prompt(self) -> str:
-        profile = json.loads((Path(__file__).parent / "_gcastarter" / "prompt_profiles" /
-            "strategic_scripts_v2_v1.json").read_text(encoding="utf-8"))
+        profile = self._strategic_prompt_profile()
         return str(profile["system_prompt"])
+
+    def _strategic_prompt_profile(self) -> dict[str, Any]:
+        path = (Path(__file__).parent / "_gcastarter" / "prompt_profiles" /
+            f"strategic_scripts_v2_{self.strategic_prompt_variant}.json")
+        return json.loads(path.read_text(encoding="utf-8"))
 
     def _record_strategic_screenshot(self, observation) -> None:
         elapsed = float(observation.t)
@@ -836,8 +844,7 @@ class GcaStarterPolicy:
                        if t >= now - 30.01]
         history = [dict(row) for row in self._strategic_history if float(row.get("t", -1)) >= now - 30.01]
         library = (self._script_library.scripts if self._script_library is not None else {})
-        profile = json.loads((Path(__file__).parent / "_gcastarter" / "prompt_profiles" /
-            "strategic_scripts_v2_v1.json").read_text(encoding="utf-8"))
+        profile = self._strategic_prompt_profile()
         prompt = str(profile["user_prompt"]).format(
             game_name=game_name, game_rules=game_rules, controls=controls,
             screenshot_index=json.dumps([{"t": t, "observation_id": oid} for t, oid, _ in screenshots]),
@@ -860,6 +867,8 @@ class GcaStarterPolicy:
         self._strategic_request_id = request_id
         self._strategic_request_started_at = time.monotonic()
         self._strategic_submission = {"request_id": request_id, "prompt": prompt,
+            "system_prompt": self._strategic_system_prompt(),
+            "strategic_prompt_variant": self.strategic_prompt_variant,
             "images": images, "image_index": image_index, "observation": observation,
             "source_observation_id": getattr(observation, "observation_id", None),
             "request_started_monotonic": self._strategic_request_started_at}
@@ -867,6 +876,7 @@ class GcaStarterPolicy:
         if writer is not None:
             writer.emit("model.request.created", {"request_id": request_id,
                 "request_type": "strategic_scripts", "model": self.strategic_model_id,
+                "strategic_prompt_variant": self.strategic_prompt_variant,
                 "reasoning_effort": "medium" if self.backend == "codex_app_server" else None,
                 "source_observation_id":
                     getattr(observation, "observation_id", None),
@@ -912,18 +922,23 @@ class GcaStarterPolicy:
             if writer is not None:
                 writer.emit("model.response", {"request_id": request_id,
                     "request_type": "strategic_scripts", "model": self.strategic_model_id,
+                    "strategic_prompt_variant": submission.get("strategic_prompt_variant"),
                     "status": "failed",
                     "error": error, "latency_s": latency}, elapsed_s=observation.t,
                     correlations={"request_id": request_id,
                         "observation_id": submission.get("source_observation_id")}, critical=False)
             if getattr(self, "debug_dump_writer", None) is not None:
-                self.debug_dump_writer.submit({"prompt": submission.get("prompt"),
+                self.debug_dump_writer.submit({
+                    "system_prompt": submission.get("system_prompt"),
+                    "prompt": submission.get("prompt"),
                     "images": [{"type": "localImage", "path": str(path)}
                                for path in submission.get("images", [])]}, None,
                     metadata={"episode_id": observation.episode_id,
                         "observation_id": submission.get("source_observation_id"),
                         "request_id": request_id, "request_type": "strategic_scripts",
-                        "model": self.strategic_model_id, "status": "failed", "error": error,
+                        "model": self.strategic_model_id,
+                        "strategic_prompt_variant": submission.get("strategic_prompt_variant"),
+                        "status": "failed", "error": error,
                         "request_elapsed_s": latency,
                         "request_started_monotonic": submission.get("request_started_monotonic"),
                         "response_arrived_monotonic": response_arrived,
@@ -946,7 +961,9 @@ class GcaStarterPolicy:
                 self._metrics.get("gcastarter_strategic_registered_scripts", 0)) + len(
                     validation.registered_scripts)
             event = {"request_id": request_id, "request_type": "strategic_scripts",
-                "model": self.strategic_model_id, "status": "valid", "latency_s": latency,
+                "model": self.strategic_model_id,
+                "strategic_prompt_variant": submission.get("strategic_prompt_variant"),
+                "status": "valid", "latency_s": latency,
                 "source_observation_id": submission.get("source_observation_id"),
                 "proposed_script_count": len(result.get("parsed", {}).get("new_scripts", [])),
                 "recommended_script_ids": validation.recommended_script_ids,
@@ -964,14 +981,18 @@ class GcaStarterPolicy:
                     correlations={"request_id": request_id,
                         "observation_id": submission.get("source_observation_id")}, critical=False)
             if getattr(self, "debug_dump_writer", None) is not None:
-                self.debug_dump_writer.submit({"prompt": submission.get("prompt"),
+                self.debug_dump_writer.submit({
+                    "system_prompt": submission.get("system_prompt"),
+                    "prompt": submission.get("prompt"),
                     "images": [{"type": "localImage", "path": str(path)}
                                for path in submission.get("images", [])]},
                     {"raw_text": result.get("text"), "parsed": result.get("parsed"),
                      "validation": event}, metadata={"episode_id": observation.episode_id,
                         "observation_id": submission.get("source_observation_id"),
                         "request_id": request_id, "request_type": "strategic_scripts",
-                        "model": self.strategic_model_id, "status": "valid",
+                        "model": self.strategic_model_id,
+                        "strategic_prompt_variant": submission.get("strategic_prompt_variant"),
+                        "status": "valid",
                         "response_elapsed_s": observation.t, "request_elapsed_s": latency,
                         "request_started_monotonic": submission.get("request_started_monotonic"),
                         "response_arrived_monotonic": response_arrived,
@@ -983,12 +1004,15 @@ class GcaStarterPolicy:
             if writer is not None:
                 writer.emit("model.response", {"request_id": request_id,
                     "request_type": "strategic_scripts", "model": self.strategic_model_id,
+                    "strategic_prompt_variant": submission.get("strategic_prompt_variant"),
                     "status": "invalid",
                     "error": f"{type(exc).__name__}: {exc}"[:240], "latency_s": latency},
                     elapsed_s=observation.t, correlations={"request_id": request_id,
                         "observation_id": submission.get("source_observation_id")}, critical=False)
             if getattr(self, "debug_dump_writer", None) is not None:
-                self.debug_dump_writer.submit({"prompt": submission.get("prompt"),
+                self.debug_dump_writer.submit({
+                    "system_prompt": submission.get("system_prompt"),
+                    "prompt": submission.get("prompt"),
                     "images": [{"type": "localImage", "path": str(path)}
                                for path in submission.get("images", [])]},
                     {"raw_text": result.get("text"), "parsed": result.get("parsed"),
@@ -996,7 +1020,9 @@ class GcaStarterPolicy:
                     metadata={"episode_id": observation.episode_id,
                         "observation_id": submission.get("source_observation_id"),
                         "request_id": request_id, "request_type": "strategic_scripts",
-                        "model": self.strategic_model_id, "status": "invalid",
+                        "model": self.strategic_model_id,
+                        "strategic_prompt_variant": submission.get("strategic_prompt_variant"),
+                        "status": "invalid",
                         "response_elapsed_s": observation.t, "request_elapsed_s": latency,
                         "request_started_monotonic": submission.get("request_started_monotonic"),
                         "response_arrived_monotonic": response_arrived,

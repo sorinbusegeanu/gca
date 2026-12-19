@@ -42,7 +42,7 @@ converted movement once per action window and serializing confirmed actions with
 relative deltas. V1.4.8 gameplay score remains unvalidated until benchmarking.
 Historical global-version rows remain unchanged.
 
-The active GCA Starter code/profile is `V2.0.8-GCA-Starter`, which retains the
+The active GCA Starter code/profile is `V2.0.10-GCA-Starter`, which retains the
 V2.0.0 CPU script library and 30-second asynchronous strategic LLM cycle, fixes
 official-runtime P95 extraction for strategic script responses, and adds a
 trace-backed, GPT-6-Luna medium post-mortem after each evaluation. V2.0.0's two-game
@@ -75,6 +75,16 @@ V2.0.8 adds optional Qwen3.8 strategic inference through the local OpenAI-compat
 endpoint; Codex app-server remains the default. The new backend was regression-tested
 but not benchmarked, so its gameplay score impact is unvalidated. Post-mortem and
 script-consolidation calls continue to use GPT-6-Luna via Codex app-server.
+V2.0.9 gives each consolidation candidate an explicit retain/do-not-retain decision
+and serializes only retained scripts. A report may now recommend zero scripts. It
+also corrects the V2.0.7 report to show zero retained scripts from that run. This
+reporting correction has no gameplay benchmark evidence.
+V2.0.10 adds an opt-in gameplay-strategy prompt for the existing V2 script agent;
+V1 remains the default. Its matched two-game 100-second fast evaluation scored
+0.058280 versus 0.097495 for the retained V2.0.7 prompt-V1 reference (Asteroid
+Capitalist 0.053819 vs 0.098958; Off Line 0.062740 vs 0.096031). This is a
+single short-run regression signal, not a standard benchmark result or causal
+proof. See `docs/experiments/GCA-Starter-V2.0.10-strategy-prompt.md`.
 
 The previous GCA Starter profile `V1.2.13-GCA-Starter` includes runtime
 selection of gameplay prompts A–G, with D as default, gates NotebookExplorer

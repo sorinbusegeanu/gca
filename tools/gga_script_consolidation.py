@@ -270,9 +270,10 @@ def collect_script_execution_evidence(
 
 
 def _response_schema(candidate_ids: Iterable[str], library_ids: Iterable[str]) -> dict[str, Any]:
-    return {"type": "object", "properties": {"recommendations": {"type": "array",
+    return {"type": "object", "properties": {"assessments": {"type": "array",
         "items": {"type": "object", "properties": {
             "script_id": {"type": "string", "enum": sorted(set(candidate_ids))},
+            "decision": {"type": "string", "enum": ["retain", "do_not_retain"]},
             "observed_outcome": {"type": "string"},
             "retention_reason": {"type": "string"},
             "transferability": {"type": "string"},
@@ -280,10 +281,10 @@ def _response_schema(candidate_ids: Iterable[str], library_ids: Iterable[str]) -
             "equivalent_library_script_ids": {"type": "array", "items": {
                 "type": "string", "enum": sorted(set(library_ids))}, "uniqueItems": True},
             "confidence": {"type": "string", "enum": list(CONFIDENCE_LEVELS)},
-        }, "required": ["script_id", "observed_outcome", "retention_reason",
+        }, "required": ["script_id", "decision", "observed_outcome", "retention_reason",
             "transferability", "dependencies", "equivalent_library_script_ids", "confidence"],
             "additionalProperties": False}},
-        }, "required": ["recommendations"], "additionalProperties": False}
+        }, "required": ["assessments"], "additionalProperties": False}
 
 
 def validate_consolidation_response(response: Any, candidates: Mapping[str, Any],
@@ -296,30 +297,37 @@ def validate_consolidation_response(response: Any, candidates: Mapping[str, Any]
         Draft202012Validator(schema).validate(response)
     except Exception as exc:
         raise ValueError(f"invalid script consolidation response: {exc.message if hasattr(exc, 'message') else exc}") from exc
-    recommendations = response["recommendations"]
-    ids = [str(row["script_id"]) for row in recommendations]
+    assessments = response["assessments"]
+    ids = [str(row["script_id"]) for row in assessments]
     if len(ids) != len(set(ids)):
-        raise ValueError("duplicate script_id in consolidation recommendations")
+        raise ValueError("duplicate script_id in consolidation assessments")
     if any(script_id not in eligible for script_id in ids):
-        raise ValueError("recommendation references a script without confirmed execution")
-    return [dict(row) for row in recommendations]
+        raise ValueError("assessment references a script without confirmed execution")
+    return [dict(row) for row in assessments]
 
 
-def render_script_consolidation(recommendations: Sequence[Mapping[str, Any]],
+def render_script_consolidation(assessments: Sequence[Mapping[str, Any]],
                                 scripts: Mapping[str, Mapping[str, Any]], *,
                                 error: str | None = None) -> str:
-    lines = ["# Script Consolidation", "", "| Script ID | Observed outcome | Reason for retention | Confidence |",
-        "|-----------|------------------|----------------------|------------|"]
-    for row in recommendations:
+    lines = ["# Script Consolidation", "", "## Candidate assessments", "",
+        "| Script ID | Decision | Observed outcome | Assessment | Confidence |",
+        "|-----------|----------|------------------|------------|------------|"]
+    for row in assessments:
         equivalents = ", ".join(row.get("equivalent_library_script_ids", [])) or "none identified"
         reason = (f"{row['retention_reason']} Transferability: {row['transferability']} "
             f"Dependencies: {row['dependencies']} Existing equivalents: {equivalents}.")
-        cells = (row["script_id"], row["observed_outcome"], reason, row["confidence"])
+        decision = "Retain" if row["decision"] == "retain" else "Do not retain"
+        cells = (row["script_id"], decision, row["observed_outcome"], reason,
+                 row["confidence"])
         lines.append("| " + " | ".join(str(value).replace("|", "\\|").replace("\n", " ")
             for value in cells) + " |")
+    retained = [row for row in assessments if row["decision"] == "retain"]
     lines += ["", "## Recommended scripts", "", "```json",
-        json.dumps([dict(scripts[row["script_id"]]) for row in recommendations],
+        json.dumps([dict(scripts[row["script_id"]]) for row in retained],
                    ensure_ascii=False, indent=2), "```", ""]
+    if not retained:
+        lines.insert(lines.index("```json"), "No scripts recommended for retention.")
+        lines.insert(lines.index("```json"), "")
     if error:
         lines += [f"Analysis status: unavailable ({error}).", ""]
     return "\n".join(lines)
@@ -357,10 +365,13 @@ def _build_prompt(evidence: Mapping[str, Any], library: Sequence[Mapping[str, An
                 for row in visual.get("problems", [])]})
     prompt = ("Identify executed scripts with observable useful outcomes and potential applicability across "
         "different games. Assess dependence on specific game mechanics, screen coordinates and game states. "
-        "Check for equivalent scripts in the existing persistent library. Recommend only candidates with "
-        "confirmed physical execution and evidence of a useful outcome. Explain the observed outcome, "
-        "potential transferability, dependencies, equivalent library scripts and confidence. Return only the "
-        "required JSON schema. Each recommendation must reference an eligible script ID.\n\n"
+        "Check for equivalent scripts in the existing persistent library. Assess each executed candidate and "
+        "set decision to retain only when evidence supports a useful outcome and cross-game applicability. "
+        "Use do_not_retain when outcome is absent, mixed, causally unclear, or duplicates a seed without "
+        "distinct demonstrated value. Never write a rejection in the reason for a retained script. If none "
+        "qualify, mark every candidate do_not_retain; the recommended script list will then be empty. "
+        "Explain observed outcomes, transferability, dependencies, equivalents and confidence. Return only the "
+        "required JSON schema. Each assessment must reference an eligible script ID.\n\n"
         f"Persistent starter script library:\n{json.dumps(library, ensure_ascii=False, separators=(',', ':'))}\n\n"
         f"Per-game rules, controls, script executions and screenshot index (images are attached in index order):\n"
         f"{json.dumps(evidence['games'], ensure_ascii=False, separators=(',', ':'))}\n\n"
@@ -402,7 +413,7 @@ def run_script_consolidation(episodes: Sequence[Mapping[str, Any]], artifact_roo
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(render_script_consolidation([], {}), encoding="utf-8")
         return {"status": "no_executed_scripts", "report": "postmortem/script_consolidation.md",
-                "recommendation_count": 0, "latency_s": None}
+                "recommendation_count": 0, "assessment_count": 0, "latency_s": None}
 
     image_paths: list[str] = []
     try:
@@ -423,13 +434,15 @@ def run_script_consolidation(episodes: Sequence[Mapping[str, Any]], artifact_roo
             image_paths=image_paths, schema=schema)
         parsed = result.get("parsed") if isinstance(result, Mapping) else result
         candidate_map = {item["script_id"]: item for item in evidence["scripts"]}
-        recommendations = validate_consolidation_response(parsed, candidate_map, library)
+        assessments = validate_consolidation_response(parsed, candidate_map, library)
         definitions = {script_id: item["script"] for script_id, item in candidate_map.items()}
         report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(render_script_consolidation(recommendations, definitions),
+        report_path.write_text(render_script_consolidation(assessments, definitions),
                                encoding="utf-8")
+        recommendation_count = sum(row["decision"] == "retain" for row in assessments)
         return {"status": "complete", "report": "postmortem/script_consolidation.md",
-            "recommendation_count": len(recommendations), "latency_s": float(latency),
+            "recommendation_count": recommendation_count,
+            "assessment_count": len(assessments), "latency_s": float(latency),
             "candidate_count": sum(bool(item["executed"]) for item in evidence["scripts"]),
             "image_count": len(image_paths)}
     except Exception as exc:

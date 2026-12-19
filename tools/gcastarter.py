@@ -22,8 +22,8 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V2.0.8"
-BENCHMARK_VERSION = "V2.0.8-GCA-Starter"
+VERSION = "V2.0.10"
+BENCHMARK_VERSION = "V2.0.10-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -105,6 +105,8 @@ def _argument_parser() -> argparse.ArgumentParser:
         help="use qwen3.8-27b-iq3-s through http://127.0.0.1:30002/v1")
     parser.add_argument("--debug", action="store_true",
         help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
+    parser.add_argument("--strategic-prompt", choices=("v1", "v2"), default="v1",
+        help="V2 strategic prompt variant (default: v1)")
     parser.add_argument("--fasteval", action="store_true",
         help="run Asteroid Capitalist and Off Line for 100 seconds each (unless --duration overrides)")
     parser.add_argument("--duration", type=_positive_seconds, default=None, metavar="SECONDS",
@@ -229,6 +231,7 @@ def main(argv: list[str] | None = None) -> int:
     ])
     args.use_agent57 = False
     args.gcastarter_json_action_prompt_variant = None
+    args.gcastarter_strategic_prompt_variant = cli.strategic_prompt
     args.gcastarter_score_prompt_variant = "B"
     args.gcastarter_fasteval = cli.fasteval
     args.gcastarter_agent57_window_s = 3.0 if cli.fasteval else 5.0
