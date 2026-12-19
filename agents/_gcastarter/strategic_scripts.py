@@ -1,0 +1,280 @@
+"""V2 strategic script contract, library and small priority queue."""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+import hashlib
+import json
+import math
+from typing import Any, Mapping
+
+from harnesses.actions import PLAYWRIGHT_KEYS, normalize_key
+
+
+_STEP_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "keys": {"type": "array", "items": {"type": "string", "minLength": 1},
+                 "uniqueItems": True},
+        "mouse_buttons": {"type": "array", "items": {
+            "type": "string", "enum": ["left", "middle", "right"]},
+            "uniqueItems": True},
+        "mouse_position": {"anyOf": [
+            {"type": "null"}, {"type": "array", "items": {"type": "number",
+                "minimum": 0, "maximum": 1}, "minItems": 2, "maxItems": 2}]},
+        "wheel": {"type": "integer"},
+        "duration_ms": {"type": "integer", "minimum": 1, "maximum": 10000},
+    },
+    "required": ["keys", "mouse_buttons", "mouse_position", "wheel", "duration_ms"],
+    "additionalProperties": False,
+}
+
+GAMEPLAY_SCRIPT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "script_id": {"type": "string", "minLength": 1, "maxLength": 128,
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
+        "steps": {"type": "array", "minItems": 1, "maxItems": 200,
+                   "items": _STEP_SCHEMA},
+    },
+    "required": ["script_id", "steps"],
+    "additionalProperties": False,
+}
+
+STRATEGIC_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "recommended_script_ids": {"type": "array", "items": {"type": "string",
+            "minLength": 1}, "uniqueItems": True},
+        "new_scripts": {"type": "array", "items": GAMEPLAY_SCRIPT_SCHEMA},
+        "findings": {"type": "string"},
+    },
+    "required": ["recommended_script_ids", "new_scripts", "findings"],
+    "additionalProperties": False,
+}
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
+def validate_script(script: Any, *, allowed_keys: set[str], allow_mouse: bool) -> dict[str, Any]:
+    if not isinstance(script, Mapping) or set(script) != {"script_id", "steps"}:
+        raise ValueError("script must contain exactly script_id and steps")
+    script_id = script["script_id"]
+    if (not isinstance(script_id, str) or not script_id or len(script_id) > 128 or
+            not script_id[0].isalnum() or any(not (c.isalnum() or c in "_.:-") for c in script_id)):
+        raise ValueError("invalid script_id")
+    steps = script["steps"]
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 200:
+        raise ValueError("steps must contain 1 to 200 input actions")
+    clean_steps = []
+    for index, step in enumerate(steps):
+        if not isinstance(step, Mapping) or set(step) != {
+                "keys", "mouse_buttons", "mouse_position", "wheel", "duration_ms"}:
+            raise ValueError(f"step {index} must contain exactly keys, mouse_buttons, mouse_position, wheel and duration_ms")
+        keys, buttons = step["keys"], step["mouse_buttons"]
+        if (not isinstance(keys, list) or any(not isinstance(key, str) for key in keys) or
+                len(set(keys)) != len(keys)):
+            raise ValueError(f"invalid keys in step {index}")
+        normalized = [normalize_key(key) for key in keys]
+        if any(key not in PLAYWRIGHT_KEYS for key in normalized):
+            bad = next(key for key in normalized if key not in PLAYWRIGHT_KEYS)
+            raise ValueError(f"unsupported key: {bad}")
+        if any(key not in allowed_keys for key in normalized):
+            bad = next(key for key in normalized if key not in allowed_keys)
+            raise ValueError(f"unsupported key: {bad}")
+        if (not isinstance(buttons, list) or any(button not in {"left", "middle", "right"}
+                                                   for button in buttons) or
+                len(set(buttons)) != len(buttons)):
+            raise ValueError(f"invalid mouse_buttons in step {index}")
+        if buttons and not allow_mouse:
+            raise ValueError("mouse buttons are not supported by this game")
+        position = step["mouse_position"]
+        if position is not None and (not isinstance(position, list) or len(position) != 2 or
+                any(not _is_number(value) or not 0 <= float(value) <= 1 for value in position)):
+            raise ValueError(f"invalid normalized mouse_position in step {index}")
+        if position is not None and not allow_mouse:
+            raise ValueError("mouse movement is not supported by this game")
+        wheel = step["wheel"]
+        if not isinstance(wheel, int) or isinstance(wheel, bool):
+            raise ValueError(f"wheel must be an integer in step {index}")
+        if wheel and not allow_mouse:
+            raise ValueError("scrolling is not supported by this game")
+        if wheel and (normalized or buttons):
+            raise ValueError("GGA cannot combine scrolling with held keyboard or mouse buttons")
+        duration = step["duration_ms"]
+        if not isinstance(duration, int) or isinstance(duration, bool) or not 1 <= duration <= 10000:
+            raise ValueError(f"duration_ms must be an integer from 1 to 10000 in step {index}")
+        clean_steps.append({"keys": normalized, "mouse_buttons": list(buttons),
+            "mouse_position": (None if position is None else [float(position[0]), float(position[1])]),
+            "wheel": wheel, "duration_ms": duration})
+    return {"script_id": script_id, "steps": clean_steps}
+
+
+@dataclass
+class ResponseValidation:
+    recommended_script_ids: list[str]
+    registered_scripts: list[dict[str, Any]]
+    rejected_scripts: dict[str, str]
+    rejected_recommendations: list[str]
+    findings: str
+
+
+class ScriptLibrary:
+    def __init__(self, *, allowed_keys: set[str], allow_mouse: bool):
+        self.allowed_keys = set(allowed_keys)
+        self.allow_mouse = bool(allow_mouse)
+        self.scripts: dict[str, dict[str, Any]] = {}
+
+    def register(self, script: Any) -> dict[str, Any]:
+        valid = validate_script(script, allowed_keys=self.allowed_keys,
+                                allow_mouse=self.allow_mouse)
+        if valid["script_id"] in self.scripts:
+            raise ValueError(f"script_id already exists: {valid['script_id']}")
+        self.scripts[valid["script_id"]] = valid
+        return valid
+
+    def register_cpu_script(self, script: Any) -> dict[str, Any]:
+        """Store deterministic CPU/library entries idempotently."""
+        valid = validate_script(script, allowed_keys=self.allowed_keys,
+                                allow_mouse=self.allow_mouse)
+        existing = self.scripts.get(valid["script_id"])
+        if existing is not None:
+            return existing
+        self.scripts[valid["script_id"]] = valid
+        return valid
+
+    def validate_response(self, response: Any) -> ResponseValidation:
+        return validate_response(response, self)
+
+
+def validate_response(response: Any, library: ScriptLibrary) -> ResponseValidation:
+    if not isinstance(response, Mapping) or set(response) != {
+            "recommended_script_ids", "new_scripts", "findings"}:
+        raise ValueError("strategic response must contain exactly recommended_script_ids, new_scripts and findings")
+    recommendations, new_scripts, findings = (response["recommended_script_ids"],
+        response["new_scripts"], response["findings"])
+    if (not isinstance(recommendations, list) or any(not isinstance(item, str) or not item
+            for item in recommendations) or len(set(recommendations)) != len(recommendations)):
+        raise ValueError("recommended_script_ids must be unique non-empty strings")
+    if not isinstance(new_scripts, list) or not isinstance(findings, str):
+        raise ValueError("new_scripts must be an array and findings must be a string")
+    valid_recommendations = [item for item in recommendations if item in library.scripts]
+    rejected_recommendations = [item for item in recommendations if item not in library.scripts]
+    registered, rejected = [], {}
+    response_ids: set[str] = set()
+    for index, candidate in enumerate(new_scripts):
+        candidate_id = (str(candidate.get("script_id", f"<item-{index}>"))
+                        if isinstance(candidate, Mapping) else f"<item-{index}>")
+        try:
+            valid = validate_script(candidate, allowed_keys=library.allowed_keys,
+                                    allow_mouse=library.allow_mouse)
+            candidate_id = valid["script_id"]
+            if candidate_id in response_ids:
+                raise ValueError(f"duplicate script_id in response: {candidate_id}")
+            response_ids.add(candidate_id)
+            if candidate_id in library.scripts:
+                raise ValueError(f"script_id already exists: {candidate_id}")
+            library.scripts[candidate_id] = valid
+            registered.append(valid)
+        except (ValueError, TypeError) as exc:
+            rejected[candidate_id] = str(exc)
+    return ResponseValidation(valid_recommendations, registered, rejected,
+                              rejected_recommendations, findings)
+
+
+class ScriptPriorityQueue:
+    """FIFO queue whose pending contents are replaced by each valid response."""
+
+    def __init__(self):
+        self._items: deque[str] = deque()
+
+    def replace(self, script_ids: list[str]) -> None:
+        self._items = deque(dict.fromkeys(str(script_id) for script_id in script_ids))
+
+    def pop_next(self) -> str | None:
+        return self._items.popleft() if self._items else None
+
+    def __bool__(self) -> bool:
+        return bool(self._items)
+
+    def __iter__(self):
+        return iter(self._items)
+
+
+def cpu_arm_script_id(arm: tuple[Any, ...]) -> str:
+    digest = hashlib.sha1(repr(arm).encode("utf-8")).hexdigest()[:12]
+    return f"cpu-{arm[0]}-{digest}"
+
+
+def cpu_arm_to_script(arm: tuple[Any, ...]) -> dict[str, Any]:
+    kind = str(arm[0])
+    keys: list[str] = []
+    buttons: list[str] = []
+    position = None
+    if kind == "keys":
+        keys = [str(key) for key in arm[1]]
+    elif kind in {"click", "fire", "firekey"}:
+        position = [float(arm[1][0]), float(arm[1][1])]
+        buttons = ["left"]
+        if kind == "firekey":
+            keys = [str(arm[1][2])]
+    step = {"keys": keys, "mouse_buttons": buttons, "mouse_position": position,
+            "wheel": 0, "duration_ms": 200 if kind != "click" else 50}
+    return {"script_id": cpu_arm_script_id(arm), "steps": [step]}
+
+
+def script_step_to_action(step: Mapping[str, Any], *, viewport: tuple[int, int]) -> dict[str, Any]:
+    width, height = viewport
+    position = step.get("mouse_position")
+    native = {"keys": list(step.get("keys", ())),
+        "buttons": list(step.get("mouse_buttons", ())), "wheel": int(step.get("wheel", 0)),
+        "duration_ms": int(step["duration_ms"])}
+    endpoint = None
+    if position is not None:
+        endpoint = (min(width - 1, max(0, round(float(position[0]) * width))),
+                    min(height - 1, max(0, round(float(position[1]) * height))))
+        native.update(x=endpoint[0], y=endpoint[1])
+    action = {"action": "gamescaling_chunk", "steps": [native],
+        "release_at_end": False, "gamescaling_native": True}
+    if endpoint is not None:
+        action["mouse_endpoint"] = endpoint
+    return action
+
+
+def action_to_script(action: Mapping[str, Any], *, script_id: str,
+                     viewport: tuple[int, int]) -> dict[str, Any] | None:
+    """Translate a NotebookExplorer action to the canonical library contract."""
+    kind = str(action.get("action", ""))
+    if kind == "wait":
+        step = {"keys": [], "mouse_buttons": [], "mouse_position": None, "wheel": 0,
+                "duration_ms": max(1, round(float(action.get("duration", 0.2)) * 1000))}
+    elif kind in {"press_key", "press_keys", "set_keys"}:
+        keys = ([action["key"]] if kind == "press_key" else action.get("keys", ()))
+        if isinstance(keys, str):
+            keys = [keys]
+        step = {"keys": list(keys), "mouse_buttons": [], "mouse_position": None, "wheel": 0,
+                "duration_ms": max(1, round(float(action.get("duration", 0.2)) * 1000))}
+    elif kind in {"click", "click_hold"}:
+        width, height = viewport
+        step = {"keys": [], "mouse_buttons": [str(action.get("button") or "left")],
+            "mouse_position": [float(action.get("x", width / 2)) / max(1, width),
+                               float(action.get("y", height / 2)) / max(1, height)],
+            "wheel": 0, "duration_ms": max(1, round(float(action.get("duration", 0.05)) * 1000))}
+    elif kind == "gamescaling_chunk":
+        width, height = viewport
+        steps = []
+        for item in action.get("steps", ()):
+            point = None
+            if _is_number(item.get("x")) and _is_number(item.get("y")):
+                point = [float(item["x"]) / max(1, width), float(item["y"]) / max(1, height)]
+            steps.append({"keys": list(item.get("keys", ())),
+                "mouse_buttons": list(item.get("buttons", ())), "mouse_position": point,
+                "wheel": int(item.get("wheel", 0)),
+                "duration_ms": int(item.get("duration_ms", 33))})
+        return {"script_id": script_id, "steps": steps} if steps else None
+    else:
+        return None
+    return {"script_id": script_id, "steps": [step]}

@@ -585,11 +585,9 @@ def test_score_line_has_only_game_and_scores():
 
 
 @pytest.mark.parametrize(("argv", "expected_model", "expected_duration"), [
-    ([], "Qwen/Qwen3.5-0.8B", 300.0),
-    (["--model", "gamescaling"], "gamescaling", 300.0),
-    (["--model", "qwen3.5-0.8B"], "Qwen/Qwen3.5-0.8B", 300.0),
+    ([], "gpt-6-luna", 300.0),
     (["--model", "codex"], "gpt-6-luna", 300.0),
-    (["--duration", "12.5"], "Qwen/Qwen3.5-0.8B", 12.5),
+    (["--duration", "12.5"], "gpt-6-luna", 12.5),
 ])
 def test_runner_model_option_selects_served_model_without_changing_score_output(
         argv, expected_model, expected_duration, monkeypatch, tmp_path, capsys):
@@ -627,22 +625,18 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
 
     assert runner.main(argv) == 0
     assert observed["model"] == expected_model
-    assert observed["backend"] == ("codex_app_server" if expected_model == "gpt-6-luna"
-                                    else "gamescaling")
+    assert observed["backend"] == "codex_app_server"
     assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
-    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.2.13")
-    if expected_model == "Qwen/Qwen3.5-0.8B":
-        assert observed["json_action_prompt"] == "D"
-        assert observed["score_prompt"] == "B"
-    else:
-        assert observed["json_action_prompt"] is None
+    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V2.0.3")
+    assert observed["json_action_prompt"] is None
     assert observed["duration_s"] == expected_duration
     output = capsys.readouterr()
-    assert output.out.splitlines()[-1] == "model_response_time_p95=5.000000s"
-    assert output.out.splitlines()[-2] == "overall normalized score=0.150000"
-    assert len(output.out.splitlines()) == 11
+    assert output.out.splitlines()[-2] == "model_response_time_p95=5.000000s"
+    assert output.out.splitlines()[-3] == "overall normalized score=0.150000"
+    assert output.out.splitlines()[-1] == "postmortem_analysis=unavailable; report=not available"
+    assert len(output.out.splitlines()) == 12
     from datetime import datetime
-    assert output.out.splitlines()[0] == "version=V1.2.13"
+    assert output.out.splitlines()[0] == "version=V2.0.3"
     start_lines = output.out.splitlines()[1:5]
     assert all(" starting " in line for line in start_lines)
     assert all(datetime.strptime(line.split(" starting ", 1)[0], "%H:%M:%S")
@@ -677,8 +671,9 @@ def test_runner_reports_unavailable_model_response_p95_when_no_calls(monkeypatch
     monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
     assert runner.main([]) == 0
     output = capsys.readouterr()
-    assert output.out.splitlines()[-1] == "model_response_time_p95=N/A"
-    assert output.out.splitlines()[-2] == "overall normalized score=0.000000"
+    assert output.out.splitlines()[-2] == "model_response_time_p95=N/A"
+    assert output.out.splitlines()[-3] == "overall normalized score=0.000000"
+    assert output.out.splitlines()[-1] == "postmortem_analysis=unavailable; report=not available"
 
 
 def test_response_time_p95_uses_nearest_rank_95th_sample():
@@ -707,17 +702,11 @@ def test_model_preflight_checks_advertised_vllm_model(monkeypatch):
     assert "available: Qwen/Qwen3.5-0.8B" in error
 
 
-def test_runner_stops_before_gameplay_if_model_preflight_fails(monkeypatch, capsys):
+def test_v2_runner_rejects_non_codex_models():
     import tools.gcastarter as runner
 
-    monkeypatch.setattr(runner, "_preflight_model", lambda model:
-        (False, "model endpoint preflight failed: HTTP 404 from /v1/models"))
-    monkeypatch.setattr(runner, "run_gga_benchmark", lambda _args:
-        pytest.fail("benchmark must not start after failed model preflight"))
-
-    assert runner.main([]) == 2
-    assert capsys.readouterr().err == (
-        "model endpoint preflight failed: HTTP 404 from /v1/models\n")
+    with pytest.raises(SystemExit):
+        runner._argument_parser().parse_args(["--model", "gamescaling"])
 
 
 @pytest.mark.parametrize("duration", ["0", "-1", "nan", "inf", "not-a-number"])
@@ -733,8 +722,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V1.2.13"
-    assert BENCHMARK_VERSION == "V1.2.13-GCA-Starter"
+    assert VERSION == "V2.0.3"
+    assert BENCHMARK_VERSION == "V2.0.3-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
     assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
@@ -754,18 +743,17 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     assert _VERSION_EXECUTION_PROFILES["V1.2.9-GCA-Starter"]["starter_version"] == "V1.2.9"
     assert _VERSION_EXECUTION_PROFILES["V1.2.10-GCA-Starter"]["starter_version"] == "V1.2.10"
     assert _VERSION_EXECUTION_PROFILES["V1.2.12-GCA-Starter"]["starter_version"] == "V1.2.12"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.2.13"
+    assert _VERSION_EXECUTION_PROFILES["V2.0.0-GCA-Starter"]["starter_version"] == "V2.0.0"
+    assert _VERSION_EXECUTION_PROFILES["V2.0.1-GCA-Starter"]["starter_version"] == "V2.0.1"
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V2.0.3"
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_architecture"] == "script_v2"
 
 
-def test_gcastarter_runner_accepts_new_experiment_prompt_profiles():
+def test_gcastarter_v2_runner_selects_codex_app_server():
     from tools.gcastarter import _argument_parser
 
-    args = _argument_parser().parse_args([
-        "--model", "qwen3.5-0.8B", "--gameplay-prompt-variant", "F",
-        "--agent57-prompt-variant", "E",
-    ])
-    assert args.gameplay_prompt_variant == "F"
-    assert args.agent57_prompt_variant == "E"
+    args = _argument_parser().parse_args([])
+    assert args.model == "codex"
 
 
 def test_runtime_prompt_profiles_f_g_and_score_d_e_load_with_their_schemas():
@@ -794,7 +782,7 @@ def _jpeg() -> bytes:
 
 @pytest.mark.parametrize(("duration_args", "expected_duration"), [([], 100.0),
     (["--duration", "73"], 73.0)])
-def test_gcastarter_fasteval_cli_selects_two_game_profile_with_agent57_overrides(
+def test_gcastarter_fasteval_cli_selects_two_game_v2_profile(
         duration_args, expected_duration, monkeypatch, tmp_path, capsys):
     import json
     from pathlib import Path
@@ -828,13 +816,11 @@ def test_gcastarter_fasteval_cli_selects_two_game_profile_with_agent57_overrides
 
     monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
 
-    assert runner.main(["--fasteval", *duration_args, "--use-agent57", "--debug",
-        "--model", "qwen3.5-0.8B", "--gameplay-prompt-variant", "F",
-        "--agent57-prompt-variant", "E"]) == 0
+    assert runner.main(["--fasteval", *duration_args, "--debug"]) == 0
     assert observed == {
         "games": "asteroid_capitalist,off_line", "duration_s": expected_duration, "seed": 67,
-        "runs": 1, "use_agent57": True, "debug": True,
-        "gameplay_prompt": "F", "agent57_prompt": "E",
+        "runs": 1, "use_agent57": False, "debug": True,
+        "gameplay_prompt": None, "agent57_prompt": "B",
         "selection_window_s": 3.0, "reward_history_s": 30.0,
         "score_interval_s": 1.5,
     }
@@ -876,16 +862,14 @@ def test_gcastarter_fasteval_absent_preserves_standard_profile(monkeypatch, tmp_
     capsys.readouterr()
 
 
-def test_gcastarter_accepts_agent57_prompt_variant_a_and_loads_runtime_profile():
+def test_v2_cli_excludes_tactical_and_agent57_prompt_overrides():
     from tools.gcastarter import _argument_parser
     from agents._gcastarter.adaptive_strategy import VisibleScoreReader
 
-    args = _argument_parser().parse_args(["--use-agent57", "--gameplay-prompt-variant", "A",
-        "--agent57-prompt-variant", "A"])
-    assert args.gameplay_prompt_variant == "A"
-    assert args.agent57_prompt_variant == "A"
+    with pytest.raises(SystemExit):
+        _argument_parser().parse_args(["--use-agent57"])
     reader = VisibleScoreReader(endpoint="http://localhost/v1", model="qwen",
-                                prompt_variant=args.agent57_prompt_variant)
+                                prompt_variant="A")
     assert reader.prompt_variant == "A"
     assert "Distinguish the score from health" in reader.prompt_config["system_prompt"]
     assert "Use the value paired with the score label" not in reader.prompt_config["system_prompt"]

@@ -505,6 +505,14 @@ def run_official_gga_benchmark(
     inference_samples = [latency for run in all_runs for row in run["games"]
                          for latency in row.get("inference_latency_samples_s", [])]
     results["metrics"]["inference_latency_s"] = _summary(inference_samples)
+    try:
+        from tools.gga_postmortem import run_postmortem
+        postmortem = run_postmortem(output)
+    except Exception as exc:
+        postmortem = {"status": "failed", "report": "postmortem/postmortem.md",
+            "episodes": 0, "visual_review_failures": 0,
+            "last_error": f"{type(exc).__name__}: {exc}"[:500]}
+    results["postmortem_analysis"] = postmortem
     (output / "results.json").write_text(json.dumps(results, indent=2, allow_nan=False) + "\n",
                                         encoding="utf-8")
     report = ["# Official GGA Benchmark Results", "", f"- Execution status: `{results['status']}`",
@@ -518,6 +526,8 @@ def run_official_gga_benchmark(
             report.append(f"| {row.get('title', row['game_id'])} | {row['status']} | {row.get('raw_score')} | "
                           f"{row.get('normalized_score')} | {row.get('steps')} | "
                           f"{row.get('effective_actions')} |")
+    report.append("")
+    report.append(f"Post-mortem analysis: `{postmortem['status']}`; report: `{postmortem['report']}`.")
     report.append("")
     (output / "results.md").write_text("\n".join(report), encoding="utf-8")
     if _should_publish_standard_result(config, results, selected_ids, duration_s):
@@ -533,6 +543,7 @@ def run_official_gga_benchmark(
             print(f"| {row.get('title', row['game_id'])} | {row['status']} | {row.get('duration_s', 0):.1f}s | "
                   f"{row.get('raw_score')} | {row.get('normalized_score')} |", flush=True)
     print(f"Aggregate normalized score: {results['aggregate_score']} | ABTI analysis: pending", flush=True)
+    print(f"Post-mortem analysis: {postmortem['status']} | report: {postmortem['report']}", flush=True)
     if results.get("group_aggregates"):
         groups = results["group_aggregates"]
         print("Aggregate normalized scores: " + " | ".join(
@@ -973,17 +984,18 @@ def _model_response_latency_samples(trace_events: list[Mapping[str, Any]]) -> li
     for event in trace_events:
         payload = event.get("payload") or {}
         if event.get("event_type") == "model.response":
-            if payload.get("request_type") not in {"gamescaling", "gcastarter_qwen"}:
+            if payload.get("request_type") not in {
+                    "gamescaling", "gcastarter_qwen", "strategic_scripts"}:
                 continue
             if payload.get("model_response_received") is False:
                 continue
             if payload.get("model_response_received") is not True:
-                state = payload.get("state")
+                state = payload.get("state", payload.get("status"))
                 received_parse_failure = (
-                    state == "failed" and str(payload.get("error", "")).startswith(
+                    state in {"failed", "invalid"} and str(payload.get("error", "")).startswith(
                         "response_parse_or_translation:")
                 )
-                if state not in {"completed", "completed_empty"} and not received_parse_failure:
+                if state not in {"completed", "completed_empty", "valid", "empty", "invalid"} and not received_parse_failure:
                     continue
         elif event.get("event_type") == "gcastarter.codex.inference":
             if payload.get("model_response_received") is False:

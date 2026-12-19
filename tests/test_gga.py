@@ -26,6 +26,7 @@ from gca.gga import (
     normalize_gga_score,
 )
 from gca.gga_benchmark import (
+    _attach_postmortem_analysis,
     _RamScreenshotStore,
     _json_compatible,
     same_owned_held_action,
@@ -44,6 +45,36 @@ from gca.gga_benchmark import (
     _evidence_priority,
     _confirmed_pair_execution_ids,
 )
+
+
+def test_evaluation_attaches_postmortem_report_without_changing_score(tmp_path, monkeypatch):
+    import tools.gga_postmortem as postmortem
+
+    monkeypatch.setattr(postmortem, "run_postmortem", lambda output: {
+        "status": "complete", "report": "postmortem/postmortem.md"})
+    results = {"status": "complete", "aggregate_score": 0.42}
+
+    attached = _attach_postmortem_analysis(results, tmp_path)
+
+    assert attached["aggregate_score"] == 0.42
+    assert attached["postmortem_analysis"]["status"] == "complete"
+    assert attached["postmortem_analysis"]["report"] == "postmortem/postmortem.md"
+
+
+def test_postmortem_failure_does_not_mark_gameplay_evaluation_failed(tmp_path, monkeypatch):
+    import tools.gga_postmortem as postmortem
+
+    def fail(_output):
+        raise RuntimeError("visual backend unavailable")
+
+    monkeypatch.setattr(postmortem, "run_postmortem", fail)
+    results = {"status": "complete", "aggregate_score": 0.42}
+
+    attached = _attach_postmortem_analysis(results, tmp_path)
+
+    assert attached["status"] == "complete"
+    assert attached["postmortem_analysis"]["status"] == "failed"
+    assert "visual backend unavailable" in attached["postmortem_analysis"]["error"]
 
 
 def test_ram_screenshot_store_is_write_on_demand_pinned_and_thread_safe():
@@ -1108,6 +1139,14 @@ def test_official_gcastarter_latency_samples_include_qwen_gamescaling_and_codex(
          "state": "completed", "request_id": "qwen-ok", "latency_s": 0.42}},
         {"event_type": "model.response", "payload": {"request_type": "gcastarter_qwen",
          "state": "failed", "request_id": "qwen-failed", "latency_s": 1.2}},
+        {"event_type": "model.response", "payload": {"request_type": "strategic_scripts",
+         "state": "completed", "request_id": "scripts-ok", "latency_s": 8.25}},
+        {"event_type": "model.response", "payload": {"request_type": "strategic_scripts",
+         "state": "timeout", "request_id": "scripts-timeout", "latency_s": 30.0}},
+        {"event_type": "model.response", "payload": {"request_type": "strategic_scripts",
+         "status": "invalid", "request_id": "scripts-invalid-json", "latency_s": 1.1}},
+        {"event_type": "model.response", "payload": {"request_type": "strategic_scripts",
+         "status": "failed", "request_id": "scripts-failed", "latency_s": 2.1}},
         {"event_type": "gcastarter.codex.inference", "payload": {
          "state": "completed", "latency_s": 0.75}},
         {"event_type": "gcastarter.codex.inference", "payload": {
@@ -1119,7 +1158,7 @@ def test_official_gcastarter_latency_samples_include_qwen_gamescaling_and_codex(
          "latency_s": 0.35}},
     ]
 
-    assert _model_response_latency_samples(events) == [0.25, 0.42, 0.75, 0.35]
+    assert _model_response_latency_samples(events) == [0.25, 0.42, 8.25, 1.1, 0.75, 0.35]
 
 
 def test_official_result_rows_expose_response_latency_samples(tmp_path):
@@ -1137,7 +1176,7 @@ def test_official_result_rows_expose_response_latency_samples(tmp_path):
     episode_dir.mkdir(parents=True)
     (episode_dir / "trace.jsonl").write_text(json.dumps({
         "event_type": "model.response", "payload": {
-            "request_type": "gcastarter_qwen", "state": "completed", "latency_s": 0.4}},
+            "request_type": "strategic_scripts", "state": "completed", "latency_s": 8.1}},
     ) + "\n", encoding="utf-8")
 
     class Runtime:
@@ -1149,7 +1188,7 @@ def test_official_result_rows_expose_response_latency_samples(tmp_path):
     result = _read_official_run(runtime=Runtime(), runner_output=tmp_path / "official",
         output=tmp_path, run_id=run_id, seed=67, game_ids=(game_id,))
 
-    assert result["games"][0]["model_response_latency_s"] == [0.4]
+    assert result["games"][0]["model_response_latency_s"] == [8.1]
 
 
 def test_official_game_start_hook_only_emits_for_gcastarter():

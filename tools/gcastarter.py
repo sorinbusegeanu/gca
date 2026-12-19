@@ -22,12 +22,10 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V1.2.13"
-BENCHMARK_VERSION = "V1.2.13-GCA-Starter"
+VERSION = "V2.0.3"
+BENCHMARK_VERSION = "V2.0.3-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
-    "gamescaling": "gamescaling",
-    "qwen3.5-0.8B": "Qwen/Qwen3.5-0.8B",
     "codex": "gpt-6-luna",
 }
 
@@ -98,14 +96,8 @@ def _preflight_model(model: str) -> tuple[bool, str | None]:
 
 def _argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", choices=tuple(MODEL_NAMES), default="qwen3.5-0.8B",
-        help="inference backend/model: qwen3.5-0.8B (default), gamescaling, or codex (GPT-6-Luna medium)")
-    parser.add_argument("--use-agent57", action="store_true",
-        help="enable the optional score-driven adaptive strategy controller")
-    parser.add_argument("--gameplay-prompt-variant", choices=tuple("ABCDEFG"), default="D",
-        help="JSON gameplay prompt profile used with Qwen (variants A-G; default: experiment D)")
-    parser.add_argument("--agent57-prompt-variant", choices=("A", "B", "D", "E"), default="B",
-        help="Agent57 score-reading prompt profile (default: experiment B)")
+    parser.add_argument("--model", choices=("codex",), default="codex",
+        help="strategic model: GPT-6-Luna through Codex App Server")
     parser.add_argument("--debug", action="store_true",
         help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
     parser.add_argument("--fasteval", action="store_true",
@@ -131,10 +123,13 @@ def _publish_debug_artifacts(output: Path, run_id: str, stdout_lines: list[str])
     target.mkdir(parents=True, exist_ok=True)
     summary_files = {
         path for path in output.glob("*.md")
-        if path.name == "sysout.md" or "summary" in path.name.casefold()
+        if path.name in {"results.md", "sysout.md"} or "summary" in path.name.casefold()
     }
     for summary_path in sorted(summary_files):
         shutil.copy2(summary_path, target / summary_path.name)
+    postmortem = output / "postmortem" / "postmortem.md"
+    if postmortem.is_file():
+        shutil.copy2(postmortem, target / "postmortem.md")
 
 
 def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
@@ -142,6 +137,7 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
     wanted = {"action.execution", "action.execution_feedback", "evaluator.score",
         "gamescaling.arbitration", "gcastarter.adaptive_strategy", "agent.decision",
         "gcastarter.score_observation", "model.request.created", "model.response"}
+    wanted.update({"gcastarter.strategic_scripts", "gcastarter.script_arbitration"})
     event_dirs: dict[str, Path] = {}
     known_ids: dict[Path, set[str]] = {}
     for trace_path in sorted((output / "episodes").rglob("trace.jsonl")):
@@ -202,11 +198,6 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     cli = _argument_parser().parse_args(argv)
-    if cli.model != "codex":
-        ready, error = _preflight_model(MODEL_NAMES[cli.model])
-        if not ready:
-            print(error or "model endpoint preflight failed", file=sys.stderr)
-            return 2
     run_id = datetime.now(timezone.utc).strftime("gcastarter-%Y%m%d_%H%M%S")
     output = ROOT / "data" / "experiments" / "GCA-Starter" / VERSION / run_id
     game_order = FASTEVAL_GAME_ORDER if cli.fasteval else OFFICIAL_GAME_ORDER
@@ -219,10 +210,9 @@ def main(argv: list[str] | None = None) -> int:
         "--gcastarter-backend", "codex_app_server" if cli.model == "codex" else "gamescaling",
         "--run-id", run_id, "--output", str(output),
     ])
-    args.use_agent57 = cli.use_agent57
-    args.gcastarter_json_action_prompt_variant = (
-        cli.gameplay_prompt_variant if cli.model == "qwen3.5-0.8B" else None)
-    args.gcastarter_score_prompt_variant = cli.agent57_prompt_variant
+    args.use_agent57 = False
+    args.gcastarter_json_action_prompt_variant = None
+    args.gcastarter_score_prompt_variant = "B"
     args.gcastarter_fasteval = cli.fasteval
     args.gcastarter_agent57_window_s = 3.0 if cli.fasteval else 5.0
     args.gcastarter_agent57_reward_history_s = 30.0 if cli.fasteval else 60.0
@@ -277,6 +267,9 @@ def main(argv: list[str] | None = None) -> int:
     p95 = response_time_p95(response_latencies)
     emit_stdout("model_response_time_p95=N/A" if p95 is None else
         f"model_response_time_p95={p95:.6f}s")
+    postmortem = result.get("postmortem_analysis") or {}
+    emit_stdout(f"postmortem_analysis={postmortem.get('status', 'unavailable')}; "
+        f"report={postmortem.get('report', 'not available')}")
     if cli.debug:
         try:
             _publish_debug_artifacts(output, run_id, stdout_lines)

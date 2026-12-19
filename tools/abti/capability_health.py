@@ -63,6 +63,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("gcastarter_model_inference", "Asynchronous proposals from the configured GCA Starter inference backend", "gcastarter"),
     CapabilityDefinition("gcastarter_model_arbitration", "Fresh grounded GCA Starter model proposals selected over the CPU explorer", "gcastarter"),
     CapabilityDefinition("gcastarter_model_execution_history", "Confirmed screenshot and action history sent to the GCA Starter model backend", "gcastarter"),
+    CapabilityDefinition("gcastarter_strategic_script_queue", "Strategic recommendations and generated scripts queued for CPU execution", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_agent57_strategy_selection", "Opt-in score-driven GCA Starter strategy selection", "use_agent57"),
     CapabilityDefinition("gcastarter_visible_score_feedback", "Asynchronous visible-score extraction and strategy reward feedback", "use_agent57"),
     CapabilityDefinition("gcastarter_debug_evidence", "Optional correlated GCA Starter debug evidence capture", "gcastarter_debug"),
@@ -151,6 +152,8 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
             "verified_route_step_feedback",
             "lumine_cpu_verified_recovery", "productive_persistence"}
     if agent == "gcastarter":
+        if definition.capability_id == "gcastarter_strategic_script_queue":
+            return config.get("gcastarter_architecture") == "script_v2"
         if definition.capability_id in {"gcastarter_agent57_strategy_selection",
                 "gcastarter_visible_score_feedback"}:
             return bool(config.get("use_agent57", False))
@@ -245,7 +248,13 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
                 payload.get("candidate_source") == "qwen")
     if capability_id == "gcastarter_model_inference":
         return ((kind == "gamescaling.inference_attempt" and state in {"completed", "completed_empty"}) or
-                (kind == "gcastarter.codex.inference" and state == "completed"))
+                (kind == "gcastarter.codex.inference" and state == "completed") or
+                (kind == "model.response" and
+                 str(payload.get("request_type") or "") == "strategic_scripts" and
+                 state == "valid"))
+    if capability_id == "gcastarter_strategic_script_queue":
+        return (kind == "gcastarter.strategic_scripts" and state == "valid" and
+                bool(payload.get("queue")))
     if capability_id == "gcastarter_model_execution_history":
         indices = payload.get("history_observation_indices")
         return (kind == "gamescaling.inference_attempt" and state in {"completed", "completed_empty"}
@@ -582,7 +591,13 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
     if capability_id == "gcastarter_qwen_arbitration":
         return kind == "gamescaling.arbitration" and payload.get("candidate_source") == "qwen"
     if capability_id in {"gcastarter_model_inference", "gcastarter_model_execution_history"}:
-        return (kind in {"gamescaling.inference_attempt", "gcastarter.codex.inference"})
+        return (kind in {"gamescaling.inference_attempt", "gcastarter.codex.inference"} or
+            capability_id == "gcastarter_model_inference" and kind == "model.request.created" and
+            str(payload.get("request_type") or "") == "strategic_scripts")
+    if capability_id == "gcastarter_strategic_script_queue":
+        return ((kind == "model.request.created" and
+                 str(payload.get("request_type") or "") == "strategic_scripts") or
+                kind == "gcastarter.strategic_scripts")
     if capability_id == "gcastarter_model_arbitration":
         return kind == "gamescaling.arbitration" and payload.get("candidate_source") in {
             "gamescaling", "codex_app_server"}
@@ -702,7 +717,14 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "gcastarter_model_inference":
         return ((kind == "gamescaling.inference_attempt" and state in {
             "failed", "timeout", "timed_out", "connection_failed", "parsing_failed", "translation_failed"}) or
-            (kind == "gcastarter.codex.inference" and state in {"failed", "timeout", "timed_out"}))
+            (kind == "gcastarter.codex.inference" and state in {"failed", "timeout", "timed_out"}) or
+            (kind == "model.response" and
+             str(payload.get("request_type") or "") == "strategic_scripts" and
+             state in {"failed", "timeout", "timed_out", "invalid"}))
+    if capability_id == "gcastarter_strategic_script_queue":
+        return (kind == "model.response" and
+            str(payload.get("request_type") or "") == "strategic_scripts" and
+            state in {"failed", "timeout", "timed_out", "invalid"})
     if capability_id == "gcastarter_model_execution_history":
         return (kind == "gamescaling.inference_attempt" and state in {
             "failed", "timeout", "timed_out", "connection_failed", "parsing_failed", "translation_failed"})

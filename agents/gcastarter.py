@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import math
 import os
 import random
 import re
+import tempfile
 import time
+import uuid
 from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +25,9 @@ from harnesses.base import Decision
 from agents.gamescaling import GameScalingProposalClient, gamescaling_action_to_gca
 from agents._gcastarter.adaptive_strategy import (AdaptiveStrategyController,
     VisibleScoreReader)
+from agents._gcastarter.strategic_scripts import (ScriptLibrary, ScriptPriorityQueue,
+    STRATEGIC_RESPONSE_SCHEMA, action_to_script, cpu_arm_script_id,
+    cpu_arm_to_script, script_step_to_action)
 
 
 ARROWS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]
@@ -156,6 +162,8 @@ class NotebookExplorer:
         return best
 
     def _action(self, info: Mapping[str, Any], arm: tuple[Any, ...]) -> dict[str, Any]:
+        if arm[0] == "script":
+            return {"action": "script_ref", "script_id": str(arm[1])}
         if arm[0] == "idle":
             return {"action": "wait", "duration": 0.2, "release_inputs": True}
         if arm[0] == "keys":
@@ -380,6 +388,9 @@ class GcaStarterPolicy:
     def __init__(self, config: Mapping[str, Any] | None = None):
         config = dict(config or {})
         self.backend = str(config.get("gcastarter_backend", "gamescaling"))
+        self.script_v2 = str(config.get("gcastarter_architecture", "v1")) == "script_v2"
+        if self.script_v2 and self.backend != "codex_app_server":
+            raise ValueError("GCA Starter V2 strategic scripts require the Codex app-server backend")
         if self.backend == "codex_app_server":
             from agents.codex_app_server import CodexAppServerClient
             self.client = CodexAppServerClient(model="gpt-6-luna", effort="medium",
@@ -421,6 +432,21 @@ class GcaStarterPolicy:
         self.adaptive_strategy = None
         self._adaptive_pending_action = None
         self._last_action_source: str | None = None
+        self._script_library: ScriptLibrary | None = None
+        self._script_queue = ScriptPriorityQueue()
+        self._strategic_task: asyncio.Task | None = None
+        self._strategic_completed: tuple[Any, ...] | None = None
+        self._strategic_request_id: str | None = None
+        self._strategic_request_started_at: float | None = None
+        self._next_strategic_at = 30.0
+        self._strategic_screenshots: deque[tuple[float, str, Path]] = deque(maxlen=32)
+        self._strategic_history: deque[dict[str, Any]] = deque(maxlen=200)
+        self._previous_script: dict[str, Any] | None = None
+        self._active_script: dict[str, Any] | None = None
+        self._active_script_step = 0
+        self._active_script_source = "gcastarter_cpu_script"
+        self._active_script_request_id: str | None = None
+        self._queued_batch_request_id: str | None = None
         if self.use_agent57:
             score_endpoint = str(config.get("gamescaling_api_url") or
                 config.get("model_endpoint") or os.environ.get("GAMESCALING_API_URL") or
@@ -511,8 +537,18 @@ class GcaStarterPolicy:
             score_reader = getattr(self.adaptive_strategy, "score_reader", None)
             if score_reader is not None:
                 score_reader.debug_writer = None
-        await self.client.activate(context)
-        self.explorer.reset_game(None)
+        if getattr(self, "script_v2", False):
+            await self.client.activate(context, system_prompt=self._strategic_system_prompt())
+        else:
+            await self.client.activate(context)
+        game = getattr(context, "game", None)
+        player_context = getattr(getattr(game, "player", None), "context", None)
+        explorer_info = {"controls": str(getattr(player_context, "control_notes", "") or ""),
+            "description": str(getattr(game, "game_rules", None) or
+                                getattr(game, "description", "") or ""),
+            "width": int(getattr(game, "width", 1280) or 1280),
+            "height": int(getattr(game, "height", 720) or 720)}
+        self.explorer.reset_game(explorer_info)
         player = getattr(getattr(context.game, "player", None), "controls", None)
         self._allowed_keys = {str(key) for key in (
             *(getattr(player, "allowed_keys", ()) or ()),
@@ -522,6 +558,65 @@ class GcaStarterPolicy:
         self._proposal = None
         self._task = None
         self._adaptive_pending_action = None
+        self._script_queue = ScriptPriorityQueue()
+        self._strategic_task = None
+        self._strategic_completed = None
+        self._next_strategic_at = 30.0
+        self._strategic_screenshots = deque(maxlen=32)
+        self._strategic_history = deque(maxlen=200)
+        self._previous_script = None
+        self._active_script = None
+        self._active_script_step = 0
+        self._active_script_source = "gcastarter_cpu_script"
+        self._active_script_request_id = None
+        self._queued_batch_request_id = None
+        self._active_step_remaining_ms = 0
+        self._strategic_submission: dict[str, Any] | None = None
+        self._previous_script = None
+        if getattr(self, "script_v2", False):
+            controls = getattr(getattr(context.game, "player", None), "controls", None)
+            allowed = set(self._allowed_keys)
+            allowed.update(str(key) for key in (getattr(controls, "lifecycle_keys", ()) or ()))
+            self._script_library = ScriptLibrary(allowed_keys=allowed,
+                allow_mouse=self._allow_mouse)
+            old_arms = list(self.explorer.arms)
+            script_arms = []
+            for arm in old_arms:
+                try:
+                    script = self._script_library.register_cpu_script(cpu_arm_to_script(arm))
+                except ValueError:
+                    continue
+                script_arms.append(("script", script["script_id"]))
+            for script_id, step in (
+                ("start-space", {"keys": ["Space"], "mouse_buttons": [],
+                    "mouse_position": None, "wheel": 0, "duration_ms": 100}),
+                ("start-enter", {"keys": ["Enter"], "mouse_buttons": [],
+                    "mouse_position": None, "wheel": 0, "duration_ms": 100}),
+                ("restart-r", {"keys": ["r"], "mouse_buttons": [],
+                    "mouse_position": None, "wheel": 0, "duration_ms": 100}),
+            ):
+                if all(key in allowed for key in step["keys"]):
+                    self._script_library.register_cpu_script({"script_id": script_id,
+                        "steps": [step]})
+            if self._allow_mouse:
+                for script_id, point in (("start-click-center", [0.5, 0.5]),
+                        ("start-click-lower-center", [0.5, 0.6])):
+                    self._script_library.register_cpu_script({"script_id": script_id,
+                        "steps": [{"keys": [], "mouse_buttons": ["left"],
+                            "mouse_position": point, "wheel": 0, "duration_ms": 50}]})
+            self._v2_script_arms = set(script_arms)
+            for script_id in self._script_library.scripts:
+                arm = ("script", script_id)
+                if arm not in self._v2_script_arms:
+                    script_arms.append(arm)
+                    self._v2_script_arms.add(arm)
+            self.explorer.arms = script_arms
+            self.explorer.last_elapsed = -1.0
+            if getattr(self, "_strategic_temp", None) is not None:
+                self._strategic_temp.cleanup()
+            self._strategic_temp = tempfile.TemporaryDirectory(prefix="gcastarter-v2-")
+        else:
+            self._script_library = None
 
     async def finish_episode(self) -> None:
         debugging = getattr(self, "debug_dump_writer", None) is not None
@@ -557,6 +652,11 @@ class GcaStarterPolicy:
         task, self._task = self._task, None
         if task is not None and not task.done():
             task.cancel()
+        strategic, self._strategic_task = getattr(self, "_strategic_task", None), None
+        if strategic is not None and not strategic.done():
+            strategic.cancel()
+        self._strategic_completed = None
+        self._strategic_submission = None
         return task
 
     async def close(self) -> None:
@@ -639,16 +739,386 @@ class GcaStarterPolicy:
         """Whether the preceding visual interval followed an executed explorer action."""
         if getattr(self, "_last_action_source", None) not in {
                 "gcastarter_cpu", "gcastarter_opener",
-                "gcastarter_repetition_cpu_fallback"}:
+                "gcastarter_repetition_cpu_fallback", "gcastarter_cpu_script",
+                "gcastarter_opener_script", "gcastarter_strategic_script"}:
             return False
         result = getattr(observation, "previous_result", None)
         return (isinstance(result, Mapping) and bool(result.get("actions")) and
                 not result.get("errors"))
 
+    def _reset_v2_explorer(self, info: Mapping[str, Any], elapsed_s: float) -> None:
+        self.explorer.reset_game(info)
+        arms = []
+        for cpu_arm in list(self.explorer.arms):
+            try:
+                script = self._script_library.register_cpu_script(cpu_arm_to_script(cpu_arm))
+            except ValueError:
+                continue
+            arms.append(("script", script["script_id"]))
+        for script_id in self._script_library.scripts:
+            arm = ("script", script_id)
+            if arm not in arms:
+                arms.append(arm)
+        self.explorer.arms = arms
+        # NotebookExplorer normally resets once on its first screenshot.
+        # V2 has already rebuilt the script arms from that screenshot's controls.
+        self.explorer.last_elapsed = float(elapsed_s) - 0.001
+
     async def decide(self, observation, **_kwargs):
+        if getattr(self, "script_v2", False):
+            return await self._decide_script_v2(observation)
         if getattr(self, "adaptive_strategy", None) is not None:
             return await self._decide_adaptive(observation)
         return await self._decide_standard(observation)
+
+    def _strategic_system_prompt(self) -> str:
+        profile = json.loads((Path(__file__).parent / "_gcastarter" / "prompt_profiles" /
+            "strategic_scripts_v2_v1.json").read_text(encoding="utf-8"))
+        return str(profile["system_prompt"])
+
+    def _record_strategic_screenshot(self, observation) -> None:
+        elapsed = float(observation.t)
+        if self._strategic_screenshots and elapsed - self._strategic_screenshots[-1][0] < 1.95:
+            return
+        path = getattr(observation, "screenshot_path", None)
+        if path is not None and Path(path).is_file():
+            screenshot = Path(path)
+        else:
+            image = getattr(observation, "image_bytes", None)
+            if not isinstance(image, (bytes, bytearray)):
+                return
+            screenshot = Path(self._strategic_temp.name) / (
+                f"observation-{getattr(observation, 'observation_index', len(self._strategic_screenshots))}.jpg")
+            screenshot.write_bytes(bytes(image))
+        self._strategic_screenshots.append((elapsed,
+            str(getattr(observation, "observation_id", "")), screenshot))
+
+    def _strategic_prompt(self, now: float) -> tuple[str, list[Path], list[dict[str, Any]]]:
+        context = self._context
+        game = getattr(context, "game", None)
+        player = getattr(game, "player", None)
+        controls_obj = getattr(player, "controls", None)
+        game_name = str(getattr(game, "game_name", None) or getattr(game, "game_id", None) or
+                        getattr(game, "title", None) or "the game")
+        game_rules = str(getattr(game, "game_rules", None) or getattr(game, "description", "") or "")
+        controls = str(getattr(getattr(player, "context", None), "control_notes", "") or "")
+        screenshots = [(t, oid, path) for t, oid, path in self._strategic_screenshots
+                       if t >= now - 30.01]
+        history = [dict(row) for row in self._strategic_history if float(row.get("t", -1)) >= now - 30.01]
+        library = (self._script_library.scripts if self._script_library is not None else {})
+        profile = json.loads((Path(__file__).parent / "_gcastarter" / "prompt_profiles" /
+            "strategic_scripts_v2_v1.json").read_text(encoding="utf-8"))
+        prompt = str(profile["user_prompt"]).format(
+            game_name=game_name, game_rules=game_rules, controls=controls,
+            screenshot_index=json.dumps([{"t": t, "observation_id": oid} for t, oid, _ in screenshots]),
+            execution_history=json.dumps(history, ensure_ascii=False, separators=(",", ":")),
+            script_library=json.dumps(list(library.values()), ensure_ascii=False,
+                                      separators=(",", ":")),
+            previous_findings=getattr(self, "_previous_strategic_findings", "") or "None yet")
+        return prompt, [path for _, _, path in screenshots], [
+            {"t": t, "observation_id": oid} for t, oid, _ in screenshots]
+
+    def _submit_strategic_request(self, observation) -> None:
+        if self._strategic_task is not None or self._script_library is None:
+            return
+        prompt, images, image_index = self._strategic_prompt(float(observation.t))
+        if not images:
+            self._metrics["gcastarter_strategic_skipped_no_screenshots"] = int(
+                self._metrics.get("gcastarter_strategic_skipped_no_screenshots", 0)) + 1
+            return
+        request_id = uuid.uuid4().hex
+        self._strategic_request_id = request_id
+        self._strategic_request_started_at = time.monotonic()
+        self._strategic_submission = {"request_id": request_id, "prompt": prompt,
+            "images": images, "image_index": image_index, "observation": observation,
+            "source_observation_id": getattr(observation, "observation_id", None),
+            "request_started_monotonic": self._strategic_request_started_at}
+        writer = getattr(self, "_trace_writer", None)
+        if writer is not None:
+            writer.emit("model.request.created", {"request_id": request_id,
+                "request_type": "strategic_scripts", "model": "gpt-6-luna",
+                "reasoning_effort": "medium", "source_observation_id":
+                    getattr(observation, "observation_id", None),
+                "screenshot_observation_ids": [item["observation_id"] for item in image_index]},
+                elapsed_s=observation.t, correlations={"request_id": request_id,
+                    "observation_id": getattr(observation, "observation_id", None)},
+                critical=False)
+        self._metrics["gcastarter_strategic_requests"] = int(
+            self._metrics.get("gcastarter_strategic_requests", 0)) + 1
+        self._strategic_task = asyncio.create_task(self.client.run_structured(
+            prompt=prompt, image_paths=images, schema=STRATEGIC_RESPONSE_SCHEMA))
+        task = self._strategic_task
+        task.add_done_callback(lambda completed: self._strategic_request_finished(
+            completed, request_id, float(observation.t)))
+
+    def _strategic_request_finished(self, task: asyncio.Task, request_id: str,
+                                    source_elapsed: float) -> None:
+        if self._strategic_task is not task or request_id != self._strategic_request_id:
+            return
+        self._strategic_task = None
+        try:
+            payload, latency = task.result()
+            self._strategic_completed = (request_id, payload, float(latency), None,
+                                         source_elapsed, time.monotonic())
+        except asyncio.CancelledError:
+            self._strategic_completed = (request_id, None, 0.0, "cancelled", source_elapsed,
+                                         time.monotonic())
+        except Exception as exc:
+            self._strategic_completed = (request_id, None, 0.0,
+                f"{type(exc).__name__}: {exc}"[:240], source_elapsed, time.monotonic())
+
+    def _harvest_strategic_response(self, observation) -> None:
+        completed, self._strategic_completed = self._strategic_completed, None
+        if completed is None:
+            return
+        request_id, result, latency, error, source_elapsed, response_arrived = completed
+        submission = self._strategic_submission or {}
+        self._strategic_submission = None
+        writer = getattr(self, "_trace_writer", None)
+        if error:
+            self._metrics["gcastarter_strategic_errors"] = int(
+                self._metrics.get("gcastarter_strategic_errors", 0)) + 1
+            if writer is not None:
+                writer.emit("model.response", {"request_id": request_id,
+                    "request_type": "strategic_scripts", "status": "failed",
+                    "error": error, "latency_s": latency}, elapsed_s=observation.t,
+                    correlations={"request_id": request_id,
+                        "observation_id": submission.get("source_observation_id")}, critical=False)
+            if getattr(self, "debug_dump_writer", None) is not None:
+                self.debug_dump_writer.submit({"prompt": submission.get("prompt"),
+                    "images": [{"type": "localImage", "path": str(path)}
+                               for path in submission.get("images", [])]}, None,
+                    metadata={"episode_id": observation.episode_id,
+                        "observation_id": submission.get("source_observation_id"),
+                        "request_id": request_id, "request_type": "strategic_scripts",
+                        "model": "gpt-6-luna", "status": "failed", "error": error,
+                        "request_elapsed_s": latency,
+                        "request_started_monotonic": submission.get("request_started_monotonic"),
+                        "response_arrived_monotonic": response_arrived,
+                        "response_elapsed_s": observation.t,
+                        "screenshot_observation_ids": [item["observation_id"]
+                            for item in submission.get("image_index", [])]})
+            return
+        try:
+            validation = self._script_library.validate_response(result["parsed"])
+            queue_ids = list(validation.recommended_script_ids)
+            queue_ids.extend(item["script_id"] for item in validation.registered_scripts)
+            for script in validation.registered_scripts:
+                arm = ("script", script["script_id"])
+                if arm not in self.explorer.arms:
+                    self.explorer.arms.append(arm)
+            self._script_queue.replace(queue_ids)
+            self._queued_batch_request_id = request_id
+            self._previous_strategic_findings = validation.findings
+            self._metrics["gcastarter_strategic_registered_scripts"] = int(
+                self._metrics.get("gcastarter_strategic_registered_scripts", 0)) + len(
+                    validation.registered_scripts)
+            event = {"request_id": request_id, "request_type": "strategic_scripts",
+                "status": "valid", "latency_s": latency,
+                "source_observation_id": submission.get("source_observation_id"),
+                "recommended_script_ids": validation.recommended_script_ids,
+                "registered_script_ids": [item["script_id"] for item in validation.registered_scripts],
+                "rejected_scripts": validation.rejected_scripts,
+                "rejected_recommendations": validation.rejected_recommendations,
+                "replaced_queue": True, "queue": list(self._script_queue),
+                "findings": validation.findings}
+            if writer is not None:
+                writer.emit("model.response", event, elapsed_s=observation.t,
+                    correlations={"request_id": request_id,
+                        "observation_id": submission.get("source_observation_id")}, critical=False)
+                writer.emit("gcastarter.strategic_scripts", event, elapsed_s=observation.t,
+                    correlations={"request_id": request_id,
+                        "observation_id": submission.get("source_observation_id")}, critical=False)
+            if getattr(self, "debug_dump_writer", None) is not None:
+                self.debug_dump_writer.submit({"prompt": submission.get("prompt"),
+                    "images": [{"type": "localImage", "path": str(path)}
+                               for path in submission.get("images", [])]},
+                    {"raw_text": result.get("text"), "parsed": result.get("parsed"),
+                     "validation": event}, metadata={"episode_id": observation.episode_id,
+                        "observation_id": submission.get("source_observation_id"),
+                        "request_id": request_id, "request_type": "strategic_scripts",
+                        "model": "gpt-6-luna", "status": "valid",
+                        "response_elapsed_s": observation.t, "request_elapsed_s": latency,
+                        "request_started_monotonic": submission.get("request_started_monotonic"),
+                        "response_arrived_monotonic": response_arrived,
+                        "screenshot_observation_ids": [item["observation_id"]
+                            for item in submission.get("image_index", [])]})
+        except Exception as exc:
+            self._metrics["gcastarter_strategic_validation_errors"] = int(
+                self._metrics.get("gcastarter_strategic_validation_errors", 0)) + 1
+            if writer is not None:
+                writer.emit("model.response", {"request_id": request_id,
+                    "request_type": "strategic_scripts", "status": "invalid",
+                    "error": f"{type(exc).__name__}: {exc}"[:240], "latency_s": latency},
+                    elapsed_s=observation.t, correlations={"request_id": request_id,
+                        "observation_id": submission.get("source_observation_id")}, critical=False)
+            if getattr(self, "debug_dump_writer", None) is not None:
+                self.debug_dump_writer.submit({"prompt": submission.get("prompt"),
+                    "images": [{"type": "localImage", "path": str(path)}
+                               for path in submission.get("images", [])]},
+                    {"raw_text": result.get("text"), "parsed": result.get("parsed"),
+                     "validation_error": f"{type(exc).__name__}: {exc}"[:240]},
+                    metadata={"episode_id": observation.episode_id,
+                        "observation_id": submission.get("source_observation_id"),
+                        "request_id": request_id, "request_type": "strategic_scripts",
+                        "model": "gpt-6-luna", "status": "invalid",
+                        "response_elapsed_s": observation.t, "request_elapsed_s": latency,
+                        "request_started_monotonic": submission.get("request_started_monotonic"),
+                        "response_arrived_monotonic": response_arrived,
+                        "screenshot_observation_ids": [item["observation_id"]
+                            for item in submission.get("image_index", [])]})
+
+    def _script_action_chunk(self, script: Mapping[str, Any], step_index: int,
+                             remaining_ms: int, *, final_chunk: bool) -> tuple[dict[str, Any], int]:
+        step = script["steps"][step_index]
+        if int(step["wheel"]):
+            action = script_step_to_action(step, viewport=self._viewport)
+            return action, int(step["duration_ms"])
+        duration = min(int(remaining_ms), 198)
+        slices, rest = [], duration
+        position = step.get("mouse_position")
+        point = None if position is None else (
+            min(self._viewport[0] - 1, max(0, round(float(position[0]) * self._viewport[0]))),
+            min(self._viewport[1] - 1, max(0, round(float(position[1]) * self._viewport[1]))))
+        while rest > 0:
+            part = min(33, rest)
+            item = {"keys": list(step["keys"]), "buttons": list(step["mouse_buttons"]),
+                "wheel": 0, "duration_ms": part}
+            if point is not None:
+                item.update(x=point[0], y=point[1])
+            slices.append(item)
+            rest -= part
+        if final_chunk:
+            slices.append({"keys": [], "buttons": [], "wheel": 0, "duration_ms": 0})
+        action = {"action": "gamescaling_chunk", "steps": slices,
+            "release_at_end": False, "gamescaling_native": True}
+        if point is not None:
+            action["mouse_endpoint"] = point
+        return action, duration
+
+    @staticmethod
+    def _action_succeeded(observation) -> bool:
+        result = getattr(observation, "previous_result", None)
+        return (isinstance(result, Mapping) and bool(result.get("actions")) and
+                not result.get("errors"))
+
+    async def _decide_script_v2(self, observation):
+        if getattr(self, "debug_dump_writer", None) is not None:
+            self.debug_dump_writer.capture_observation(observation)
+        info = dict(observation.public_info or {})
+        self._viewport = (int(info.get("width", 1280)), int(info.get("height", 720)))
+        self._record_strategic_screenshot(observation)
+        image = observation.image_bytes
+        if image is None and observation.screenshot_path:
+            image = observation.screenshot_path.read_bytes()
+        cpu_observation = SimpleNamespace(image=bytes(image), elapsed_s=float(observation.t),
+            info=info, last_action=observation.previous_result or {})
+        if (float(observation.t) < float(self.explorer.last_elapsed) or
+                float(observation.t) == float(self.explorer.last_elapsed) and
+                not observation.previous_result):
+            self._reset_v2_explorer(info, float(observation.t))
+        cpu_action = self._cpu_action(self.explorer.step(cpu_observation,
+            reward_eligible=self._previous_cpu_action_confirmed(observation)))
+        succeeded = self._action_succeeded(observation)
+        previous, self._previous_script = self._previous_script, None
+        if previous is not None:
+            record = {"t": previous["t"], "script_id": previous["script_id"],
+                "step_index": previous["step_index"], "confirmed": succeeded,
+                "visual_response": round(float(self.explorer.diff), 4),
+                "source": previous["source"]}
+            self._strategic_history.append(record)
+            if previous.get("request_id"):
+                record["request_id"] = previous["request_id"]
+        if self._active_script is not None and previous is not None:
+            if succeeded:
+                self._active_step_remaining_ms = max(0,
+                    self._active_step_remaining_ms - int(previous["dispatched_ms"]))
+                if self._active_step_remaining_ms == 0:
+                    self._active_script_step += 1
+                    if self._active_script_step >= len(self._active_script["steps"]):
+                        self._active_script = None
+                        self._active_script_step = 0
+                    else:
+                        self._active_step_remaining_ms = int(
+                            self._active_script["steps"][self._active_script_step]["duration_ms"])
+            else:
+                self._active_script = None
+                self._active_script_step = 0
+        self._harvest_strategic_response(observation)
+        now = float(observation.t)
+        if now >= self._next_strategic_at:
+            self._submit_strategic_request(observation)
+            self._next_strategic_at += 30.0
+
+        source = self._active_script_source if self._active_script is not None else "gcastarter_cpu_script"
+        request_id = self._active_script_request_id if self._active_script is not None else None
+        if self._active_script is None:
+            next_id = self._script_queue.pop_next()
+            if next_id is not None and self._script_library is not None:
+                self._active_script = self._script_library.scripts[next_id]
+                self._active_script_step = 0
+                self._active_step_remaining_ms = int(self._active_script["steps"][0]["duration_ms"])
+                source = "gcastarter_strategic_script"
+                request_id = self._queued_batch_request_id
+                self._active_script_source = source
+                self._active_script_request_id = request_id
+            elif cpu_action and cpu_action.get("action") == "script_ref":
+                self._active_script = self._script_library.scripts.get(str(cpu_action["script_id"]))
+                self._active_script_step = 0
+                self._active_step_remaining_ms = int(self._active_script["steps"][0]["duration_ms"])
+                source = "gcastarter_cpu_script"
+                self._active_script_source = source
+                self._active_script_request_id = None
+            elif cpu_action:
+                script_id = f"cpu-opener-{uuid.uuid4().hex[:12]}"
+                script = action_to_script(cpu_action, script_id=script_id,
+                                          viewport=self._viewport)
+                if script is not None:
+                    self._active_script = self._script_library.register_cpu_script(script)
+                    self._active_script_step = 0
+                    self._active_step_remaining_ms = int(self._active_script["steps"][0]["duration_ms"])
+                    source = ("gcastarter_opener_script" if self.explorer.last_kind == "opener"
+                              else "gcastarter_cpu_script")
+                    self._active_script_source = source
+                    self._active_script_request_id = None
+        if self._active_script is not None:
+            source = self._active_script_source
+            request_id = self._active_script_request_id
+            script_id = self._active_script["script_id"]
+            arm = ("script", script_id)
+            if arm not in self.explorer.arms:
+                self.explorer.arms.append(arm)
+            self.explorer.arm = arm
+            self.explorer.arm_age = 0
+            step = self._active_script["steps"][self._active_script_step]
+            final_chunk = (self._active_step_remaining_ms <= 198 and
+                           self._active_script_step == len(self._active_script["steps"]) - 1)
+            chosen, dispatched_ms = self._script_action_chunk(self._active_script,
+                self._active_script_step, self._active_step_remaining_ms,
+                final_chunk=final_chunk)
+            self._previous_script = {"t": now, "script_id": script_id,
+                "step_index": self._active_script_step, "dispatched_ms": dispatched_ms,
+                "source": source, "request_id": request_id}
+            action_id = self._debug_selected_action(observation, chosen, source,
+                "strategic_priority_queue" if source == "gcastarter_strategic_script"
+                else "notebook_script_explorer", request_id=request_id)
+        else:
+            self.explorer.arm = None
+            chosen = None
+            action_id = None
+        self._last_action_source = source if chosen is not None else None
+        self._last_trace = {"gcastarter_selected_source": source,
+            "gcastarter_script_queue_depth": len(list(self._script_queue))}
+        if getattr(self, "_trace_writer", None) is not None:
+            self._trace_writer.emit("gcastarter.script_arbitration", {
+                "selected_source": source if chosen is not None else "none",
+                "script_id": self._previous_script.get("script_id") if self._previous_script else None,
+                "queue_depth": len(list(self._script_queue)),
+                "observation_id": observation.observation_id}, elapsed_s=now,
+                correlations={"observation_id": observation.observation_id}, critical=False)
+        return SimpleNamespace(controller_id="gcastarter_cpu",
+            decision=Decision(plan=ActionPlan(actions=[chosen] if chosen is not None else []),
+                note=source, provider_metadata={"gcastarter_debug_action_id": action_id} if action_id else {}))
 
     async def _decide_standard(self, observation):
         if getattr(self, "debug_dump_writer", None) is not None:

@@ -1,0 +1,820 @@
+"""Trace-backed, screenshot-reviewed post-mortem reports for GGA evaluations."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+import statistics
+from typing import Any, Iterable, Mapping
+
+from jsonschema import Draft202012Validator
+
+
+MAX_SCREENSHOTS_PER_EPISODE = 24
+POSTMORTEM_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "state_assessments": {"type": "array", "items": {
+            "type": "object", "properties": {
+                "screenshot_id": {"type": "string"},
+                "state": {"type": "string", "enum": [
+                    "start_screen", "menu", "active_gameplay", "death_or_restart", "unknown"]},
+                "visible_progress": {"type": "boolean"},
+                "action_correlated_change": {"type": "boolean"},
+                "summary": {"type": "string"},
+            }, "required": ["screenshot_id", "state", "visible_progress",
+                "action_correlated_change", "summary"],
+            "additionalProperties": False,
+        }},
+        "problems": {"type": "array", "items": {
+            "type": "object", "properties": {
+                "category": {"type": "string", "enum": [
+                    "start_screen", "death_or_restart", "menus",
+                    "repeating_actions_no_visible_result", "no_input_active_gameplay", "other"]},
+                "start_s": {"type": "number", "minimum": 0},
+                "end_s": {"type": "number", "minimum": 0},
+                "duration_s": {"type": "number", "minimum": 0},
+                "description": {"type": "string"},
+                "screenshot_ids": {"type": "array", "items": {"type": "string"},
+                    "uniqueItems": True},
+                "execution_ids": {"type": "array", "items": {"type": "string"},
+                    "uniqueItems": True},
+                "confirmed_cause": {"type": ["string", "null"]},
+                "cause_confidence": {"type": "string", "enum": ["confirmed", "likely", "unknown"]},
+            }, "required": ["category", "start_s", "end_s", "duration_s", "description",
+                "screenshot_ids", "execution_ids", "confirmed_cause", "cause_confidence"],
+            "additionalProperties": False,
+        }},
+        "overall_summary": {"type": "string"},
+    }, "required": ["state_assessments", "problems", "overall_summary"],
+    "additionalProperties": False,
+}
+
+_SYSTEM_PROMPT = """You are a gameplay post-mortem analyst. Use only the supplied screenshots, public game context, and execution trace excerpts. Analyze visual state changes over time and identify concrete periods of ineffective gameplay. Screenshot-based intervals are approximate and must be bounded by adjacent sample times. Cite only supplied screenshot IDs and execution IDs from the reported interval. Mark a cause confirmed only when visible evidence and executed inputs establish it; otherwise use likely or unknown. Distinguish no input during active gameplay from intentional waiting, menus, pauses, and lifecycle screens. Label a start screen only before the first active gameplay; a title/restart screen after active gameplay is death_or_restart. For each screenshot, mark action_correlated_change true when score, objective, player position, or lifecycle changes relative to the prior sample in a way plausibly affected by input; ignore ambient animation. Do not classify repeated actions as having no visible result when score, objective state, player position, or lifecycle visibly changes, even if the change is negative. Do not treat unrelated animation as score/objective progress. Return only the required structured JSON."""
+
+
+def _payload(event: Mapping[str, Any]) -> Mapping[str, Any]:
+    value = event.get("payload")
+    return value if isinstance(value, Mapping) else {}
+
+
+def _correlations(event: Mapping[str, Any]) -> Mapping[str, Any]:
+    value = event.get("correlations")
+    return value if isinstance(value, Mapping) else {}
+
+
+def _time(event: Mapping[str, Any]) -> float | None:
+    for key in ("elapsed_gameplay_s", "elapsed_s"):
+        value = event.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return max(0.0, float(value))
+    return None
+
+
+def _request_id(event: Mapping[str, Any]) -> str | None:
+    value = _payload(event).get("request_id") or _correlations(event).get("request_id")
+    return str(value) if value is not None else None
+
+
+def _is_strategic_request(event: Mapping[str, Any]) -> bool:
+    request_type = str(_payload(event).get("request_type") or "").casefold()
+    return "strateg" in request_type or request_type in {"agent57_strategy", "gcastarter_coaching"}
+
+
+def _percentile95(values: list[float]) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(len(ordered) * 0.95) - 1)]
+
+
+def _input_from_action(action: Mapping[str, Any]) -> tuple[set[str], set[str], int]:
+    keys: set[str] = set()
+    buttons: set[str] = set()
+    wheel = 0
+    if isinstance(action.get("keys"), list):
+        keys.update(str(value) for value in action["keys"])
+    if isinstance(action.get("buttons"), list):
+        buttons.update(str(value) for value in action["buttons"])
+    if isinstance(action.get("mouse_buttons"), list):
+        buttons.update(str(value) for value in action["mouse_buttons"])
+    if isinstance(action.get("wheel"), (int, float)):
+        wheel += int(action["wheel"])
+    steps = action.get("steps")
+    if isinstance(steps, list):
+        for step in steps:
+            if isinstance(step, Mapping):
+                child_keys, child_buttons, child_wheel = _input_from_action(step)
+                keys.update(child_keys)
+                buttons.update(child_buttons)
+                wheel += child_wheel
+    return keys, buttons, wheel
+
+
+def _execution_inputs(event: Mapping[str, Any]) -> tuple[set[str], set[str], int]:
+    keys: set[str] = set()
+    buttons: set[str] = set()
+    wheel = 0
+    for action in _payload(event).get("actions", []):
+        if isinstance(action, Mapping):
+            action_keys, action_buttons, action_wheel = _input_from_action(action)
+            keys.update(action_keys)
+            buttons.update(action_buttons)
+            wheel += action_wheel
+    return keys, buttons, wheel
+
+
+def _action_description(action: Mapping[str, Any]) -> dict[str, Any]:
+    keys, buttons, wheel = _input_from_action(action)
+    steps = []
+    for step in action.get("steps", []):
+        if not isinstance(step, Mapping):
+            continue
+        step_keys, step_buttons, step_wheel = _input_from_action(step)
+        state = {"keys": sorted(step_keys), "buttons": sorted(step_buttons),
+            "wheel": step_wheel,
+            "mouse_position": step.get("mouse_position", step.get("position")),
+            "mouse_delta": step.get("mouse_delta", step.get("mouse_move"))}
+        duration_ms = int(step.get("duration_ms") or 0)
+        if steps and {key: value for key, value in steps[-1].items() if key != "duration_ms"} == state:
+            steps[-1]["repeat_count"] += 1
+            steps[-1]["duration_ms"] += duration_ms
+        else:
+            steps.append({**state, "duration_ms": duration_ms, "repeat_count": 1})
+    return {"action": action.get("action"), "keys": sorted(keys),
+        "buttons": sorted(buttons), "wheel": wheel,
+        "mouse_position": action.get("mouse_position", action.get("position")),
+        "mouse_delta": action.get("mouse_delta", action.get("mouse_move")),
+        "steps": steps}
+
+
+def _without_timing(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: _without_timing(item) for key, item in value.items()
+                if key not in {"duration_ms", "repeat_count"}}
+    if isinstance(value, list):
+        return [_without_timing(item) for item in value]
+    return value
+
+
+def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
+                            duration_s: float | None = None) -> dict[str, Any]:
+    """Calculate model and execution metrics without visual/model inference."""
+    rows = [dict(event) for event in events]
+    requests: dict[str, Mapping[str, Any]] = {}
+    responses: dict[str, Mapping[str, Any]] = {}
+    for event in rows:
+        event_type = event.get("event_type")
+        request_id = _request_id(event)
+        if not request_id or not _is_strategic_request(event):
+            continue
+        if event_type in {"model.request.created", "model.request", "vlm.request"}:
+            requests[request_id] = event
+        elif event_type in {"model.response", "vlm.response", "gcastarter.codex.inference"}:
+            responses[request_id] = event
+
+    latencies: list[float] = []
+    failed: list[dict[str, Any]] = []
+    timeouts = invalid = response_count = 0
+    for request_id, event in responses.items():
+        payload = _payload(event)
+        status = str(payload.get("status") or payload.get("state") or "").casefold()
+        if payload.get("model_response_received") is True or status in {
+                "valid", "empty", "completed", "completed_empty", "invalid"}:
+            response_count += 1
+            latency = payload.get("latency_s", payload.get("response_latency_s"))
+            if isinstance(latency, (int, float)) and not isinstance(latency, bool) and latency >= 0:
+                latencies.append(float(latency))
+        if status in {"timeout", "timed_out"}:
+            timeouts += 1
+            failed.append({"request_id": request_id, "status": status,
+                "error": payload.get("error")})
+        elif status in {"failed", "error"}:
+            failed.append({"request_id": request_id, "status": status,
+                "error": payload.get("error")})
+        elif status in {"invalid", "rejected"}:
+            invalid += 1
+            failed.append({"request_id": request_id, "status": status,
+                "error": payload.get("error")})
+    for request_id in requests.keys() - responses.keys():
+        failed.append({"request_id": request_id, "status": "unanswered", "error": None})
+
+    episode_end = (max((_time(event) or 0.0 for event in rows), default=0.0)
+                   if duration_s is None else max(0.0, float(duration_s)))
+    input_times = sorted(set(_time(event) for event in rows
+        if event.get("event_type") == "action.execution_feedback" and
+        _payload(event).get("actual_input") is True and _time(event) is not None))
+    no_input_intervals = []
+    previous_input = 0.0
+    for current_input in [*input_times, episode_end]:
+        if current_input - previous_input >= 1.0:
+            no_input_intervals.append({"start_s": previous_input, "end_s": current_input,
+                "duration_s": current_input - previous_input,
+                "classification": "visual_review_required_active_state"})
+        previous_input = current_input
+
+    repeated_groups: dict[str, list[Mapping[str, Any]]] = {}
+    for event in rows:
+        if event.get("event_type") != "action.execution" or _payload(event).get("state") != "started":
+            continue
+        execution_id = _payload(event).get("execution_id") or _correlations(event).get("execution_id")
+        signature = [_action_description(action) for action in _payload(event).get("actions", [])
+                     if isinstance(action, Mapping)]
+        if signature:
+            key = json.dumps(_without_timing(signature), sort_keys=True, separators=(",", ":"))
+            repeated_groups.setdefault(key, []).append({"execution_id": str(execution_id or ""),
+                "elapsed_s": _time(event) or 0.0})
+    repeated_action_candidates = []
+    for signature, items in repeated_groups.items():
+        clusters = []
+        current = []
+        for item in items:
+            if current and item["elapsed_s"] - current[-1]["elapsed_s"] > 5.0:
+                clusters.append(current)
+                current = []
+            current.append(item)
+        if current:
+            clusters.append(current)
+        for cluster in clusters:
+            start, end = cluster[0]["elapsed_s"], cluster[-1]["elapsed_s"]
+            if len(cluster) < 5 or end - start < 1.0:
+                continue
+            repeated_action_candidates.append({"start_s": start, "end_s": end,
+                "duration_s": end - start, "count": len(cluster),
+                "execution_ids": [item["execution_id"] for item in cluster if item["execution_id"]],
+                "action_signature": json.loads(signature),
+                "visual_result_check_required": True})
+
+    execution_events: dict[str, Mapping[str, Any]] = {}
+    feedback: dict[str, list[Mapping[str, Any]]] = {}
+    execution_failures: set[str] = set()
+    for event in rows:
+        event_type = str(event.get("event_type") or "")
+        payload = _payload(event)
+        execution_id = payload.get("execution_id") or _correlations(event).get("execution_id")
+        state = str(payload.get("state") or "").casefold()
+        if event_type == "action.execution" and execution_id:
+            if state == "started" or str(execution_id) not in execution_events:
+                execution_events[str(execution_id)] = event
+            if state in {"failed", "error", "timeout"}:
+                execution_failures.add(str(execution_id))
+        elif event_type == "action.execution_feedback" and execution_id:
+            feedback.setdefault(str(execution_id), []).append(event)
+            if state in {"failed", "error", "timeout"}:
+                execution_failures.add(str(execution_id))
+        elif event_type in {"runtime.action_error", "action.execution_error"}:
+            execution_failures.add(str(execution_id or event.get("event_id") or len(execution_failures)))
+
+    discrepancies = []
+    for execution_id, event in execution_events.items():
+        sent_keys, sent_buttons, sent_wheel = _execution_inputs(event)
+        physical = [item for item in feedback.get(execution_id, [])
+                    if _payload(item).get("actual_input") is True]
+        if not physical:
+            continue
+        actual_keys: set[str] = set()
+        actual_buttons: set[str] = set()
+        actual_wheel = 0
+        for item in physical:
+            payload = _payload(item)
+            actual_keys.update(str(value) for value in payload.get("held_keys", []))
+            actual_buttons.update(str(value) for value in payload.get("held_buttons", []))
+            actual_wheel += int(payload.get("wheel", payload.get("scroll_delta", 0)) or 0)
+        missing_keys = sorted(sent_keys - actual_keys)
+        missing_buttons = sorted(sent_buttons - actual_buttons)
+        wheel_mismatch = bool(sent_wheel and sent_wheel != actual_wheel)
+        if missing_keys or missing_buttons or wheel_mismatch:
+            discrepancies.append({"execution_id": execution_id,
+                "elapsed_s": _time(event), "missing_keys": missing_keys,
+                "missing_buttons": missing_buttons, "wheel_mismatch": wheel_mismatch,
+                "requested_wheel": sent_wheel, "observed_wheel": actual_wheel,
+                "actual_input_confirmed": True})
+
+    rejected_script_ids: set[str] = set()
+    for event in responses.values():
+        rejected = _payload(event).get("rejected_scripts")
+        if isinstance(rejected, Mapping):
+            rejected_script_ids.update(str(key) for key in rejected)
+    durations = [float(value) for value in latencies]
+    return {
+        "strategic_llm": {
+            "request_count": len(requests), "response_count": response_count,
+            "failed_count": sum(item["status"] in {"failed", "error"} for item in failed),
+            "timeout_count": timeouts, "invalid_response_count": invalid,
+            "unanswered_count": sum(item["status"] == "unanswered" for item in failed),
+            "latency_s": {"count": len(durations),
+                "mean": statistics.fmean(durations) if durations else None,
+                "p95": _percentile95(durations), "max": max(durations) if durations else None},
+            "errors": failed,
+        },
+        "script_execution": {
+            "validation_failure_count": len(rejected_script_ids) + invalid,
+            "rejected_script_ids": sorted(rejected_script_ids),
+            "invalid_response_request_ids": sorted(request_id for request_id, event in responses.items()
+                if str(_payload(event).get("status") or _payload(event).get("state") or "").casefold()
+                in {"invalid", "rejected"}),
+            "execution_failure_count": len(execution_failures),
+            "execution_failure_ids": sorted(execution_failures),
+            "requested_executed_discrepancies": discrepancies,
+        },
+        "input_activity": {"confirmed_input_observation_count": len(input_times),
+            "no_input_intervals_requiring_visual_state_check": no_input_intervals,
+            "repeated_action_candidates_requiring_visual_result_check": repeated_action_candidates},
+    }
+
+
+def prepare_visual_evidence(events: Iterable[Mapping[str, Any]], artifact_root: Path, *,
+                            game_id: str, duration_s: float,
+                            max_screenshots: int = MAX_SCREENSHOTS_PER_EPISODE) -> dict[str, Any]:
+    """Pair retained images with nearby dispatched actions for the vision review."""
+    rows = [dict(event) for event in events]
+    root = Path(artifact_root).resolve()
+    captures = []
+    for event in rows:
+        if event.get("event_type") not in {"evidence.screenshot_retained", "observation.captured"}:
+            continue
+        payload = _payload(event)
+        screenshot_id = str(payload.get("observation_id") or _correlations(event).get("observation_id") or "")
+        raw_path = payload.get("path") or event.get("screenshot_ref")
+        if not screenshot_id or not raw_path:
+            continue
+        path = (root / str(raw_path)).resolve()
+        if not path.is_file():
+            continue
+        captures.append({"screenshot_id": screenshot_id, "elapsed_s": _time(event) or 0.0,
+                         "image_path": str(path)})
+    captures.sort(key=lambda row: row["elapsed_s"])
+    screenshot_limit = max(1, int(max_screenshots))
+    if len(captures) > screenshot_limit:
+        if screenshot_limit == 1:
+            captures = [captures[0]]
+        else:
+            indices = sorted({round(index * (len(captures) - 1) /
+                                (screenshot_limit - 1)) for index in range(screenshot_limit)})
+            captures = [captures[index] for index in indices]
+
+    actual_inputs: dict[str, dict[str, Any]] = {}
+    for event in rows:
+        if event.get("event_type") != "action.execution_feedback":
+            continue
+        payload = _payload(event)
+        if payload.get("actual_input") is not True:
+            continue
+        execution_id = str(payload.get("execution_id") or _correlations(event).get("execution_id") or "")
+        if not execution_id:
+            continue
+        actual = actual_inputs.setdefault(execution_id, {"confirmed": True,
+            "keys": set(), "buttons": set(), "wheel": 0})
+        actual["keys"].update(str(value) for value in payload.get("held_keys") or [])
+        actual["buttons"].update(str(value) for value in payload.get("held_buttons") or [])
+        actual["wheel"] += int(payload.get("wheel", payload.get("scroll_delta", 0)) or 0)
+
+    action_events = []
+    for event in rows:
+        if event.get("event_type") != "action.execution":
+            continue
+        payload = _payload(event)
+        if payload.get("state") != "started":
+            continue
+        execution_id = str(payload.get("execution_id") or _correlations(event).get("execution_id") or "")
+        if not execution_id:
+            continue
+        keys, buttons, wheel = _execution_inputs(event)
+        observed = actual_inputs.get(execution_id, {"confirmed": False,
+            "keys": set(), "buttons": set(), "wheel": 0})
+        action_events.append({"execution_id": execution_id, "elapsed_s": _time(event) or 0.0,
+            "keys": sorted(keys), "mouse_buttons": sorted(buttons), "wheel": wheel,
+            "actions": [_action_description(action) for action in payload.get("actions", [])
+                        if isinstance(action, Mapping)],
+            "confirmed_actual_input": observed["confirmed"],
+            "actual_held_keys": sorted(observed["keys"]),
+            "actual_held_buttons": sorted(observed["buttons"]),
+            "actual_wheel": observed["wheel"],
+            "controller": payload.get("controller_id")})
+    action_events.sort(key=lambda row: row["elapsed_s"])
+    score_progression = []
+    for event in rows:
+        if event.get("event_type") != "evaluator.score":
+            continue
+        payload = _payload(event)
+        score = payload.get("current_score", payload.get("score"))
+        if isinstance(score, (int, float)) and not isinstance(score, bool) and _time(event) is not None:
+            score_progression.append({"elapsed_s": _time(event), "score": float(score),
+                "sample_id": _correlations(event).get("evaluator_sample_id")})
+    score_progression.sort(key=lambda row: row["elapsed_s"])
+
+    timeline = []
+    previous_t = 0.0
+    for screenshot in captures:
+        current_t = screenshot["elapsed_s"]
+        window_actions = [row for row in action_events
+                          if previous_t < row["elapsed_s"] <= current_t]
+        if not timeline and previous_t == 0:
+            window_actions = [row for row in action_events if row["elapsed_s"] <= current_t]
+        grouped_actions: dict[str, list[dict[str, Any]]] = {}
+        for row in window_actions:
+            signature = json.dumps(row["actions"], sort_keys=True, separators=(",", ":"))
+            grouped_actions.setdefault(signature, []).append(row)
+        action_summaries = []
+        for signature, group in grouped_actions.items():
+            ids = [row["execution_id"] for row in group]
+            representative_ids = ids if len(ids) <= 3 else ids[:2] + ids[-1:]
+            action_summaries.append({"start_s": group[0]["elapsed_s"],
+                "end_s": group[-1]["elapsed_s"], "count": len(group),
+                "execution_ids": representative_ids,
+                "requested_action_signature": json.loads(signature),
+                "confirmed_physical_input": any(row["confirmed_actual_input"] for row in group),
+                "observed_held_keys": sorted({key for row in group for key in row["actual_held_keys"]}),
+                "observed_held_buttons": sorted({button for row in group
+                    for button in row["actual_held_buttons"]}),
+                "observed_wheel": sum(row["actual_wheel"] for row in group)})
+        action_summaries.sort(key=lambda row: (-row["count"], row["start_s"]))
+        omitted_action_group_count = max(0, len(action_summaries) - 2)
+        timeline.append({"screenshot_id": screenshot["screenshot_id"],
+            "elapsed_s": current_t, "actions_since_previous_screenshot": action_summaries[:2],
+            "omitted_action_group_count": omitted_action_group_count})
+        previous_t = current_t
+    return {"game_id": str(game_id), "duration_s": max(0.0, float(duration_s)),
+        "screenshots": captures, "timeline": timeline,
+        "score_progression": score_progression,
+        "action_ids": [row["execution_id"] for row in action_events],
+        "action_events": action_events}
+
+
+def analyze_visual_response(value: Any, evidence: Mapping[str, Any]) -> dict[str, Any]:
+    Draft202012Validator(POSTMORTEM_SCHEMA).validate(value)
+    screenshot_ids = {str(row["screenshot_id"]) for row in evidence.get("screenshots", [])}
+    action_ids = {str(value) for value in evidence.get("action_ids", [])}
+    duration = float(evidence.get("duration_s") or 0.0)
+    assessments = []
+    states: dict[str, str] = {}
+    screenshot_times = {str(row["screenshot_id"]): float(row["elapsed_s"])
+                        for row in evidence.get("screenshots", [])}
+    for row in value["state_assessments"]:
+        screenshot_id = str(row["screenshot_id"])
+        if screenshot_id not in screenshot_ids:
+            raise ValueError(f"visual response cites unknown screenshot {screenshot_id!r}")
+        if screenshot_id in states:
+            raise ValueError(f"visual response repeats screenshot {screenshot_id!r}")
+        states[screenshot_id] = row["state"]
+        assessments.append({**row, "elapsed_s": screenshot_times[screenshot_id]})
+    if set(states) != screenshot_ids:
+        missing = sorted(screenshot_ids - set(states))
+        raise ValueError(f"visual response omitted screenshot assessment {missing[0]!r}")
+    proposed_problems = []
+    action_times = {str(row["execution_id"]): float(row["elapsed_s"])
+                    for row in evidence.get("action_events", [])}
+    ordered_screenshots = sorted(screenshot_times.items(), key=lambda item: item[1])
+    sample_tolerance = (duration / max(1, len(ordered_screenshots) - 1) + 1.0
+                        if ordered_screenshots else 0.0)
+    rejected_problems = []
+    for problem in value["problems"]:
+        start, end, reported_duration = (float(problem[key]) for key in
+                                         ("start_s", "end_s", "duration_s"))
+        if end < start or end > duration + 1.0:
+            rejected_problems.append({"category": problem["category"],
+                "reason": "problem timestamps are outside the episode"})
+            continue
+        if abs((end - start) - reported_duration) > 0.5:
+            rejected_problems.append({"category": problem["category"],
+                "reason": "duration does not match start/end"})
+            continue
+        unknown_screens = set(problem["screenshot_ids"]) - screenshot_ids
+        unknown_actions = set(problem["execution_ids"]) - action_ids
+        if not problem["screenshot_ids"]:
+            rejected_problems.append({"category": problem["category"],
+                "reason": "no screenshot evidence cited"})
+            continue
+        if unknown_screens:
+            rejected_problems.append({"category": problem["category"],
+                "reason": f"unknown screenshot {sorted(unknown_screens)[0]} cited"})
+            continue
+        if unknown_actions:
+            rejected_problems.append({"category": problem["category"],
+                "reason": f"unknown execution {sorted(unknown_actions)[0]} cited"})
+            continue
+        cited_times = [screenshot_times[screenshot_id] for screenshot_id in problem["screenshot_ids"]]
+        if not any(start - sample_tolerance <= time_s <= end + sample_tolerance
+                   for time_s in cited_times):
+            rejected_problems.append({"category": problem["category"],
+                "start_s": start, "end_s": end,
+                "reason": "cited screenshots do not overlap the problem interval"})
+            continue
+        bad_execution = None
+        for execution_id in problem["execution_ids"]:
+            execution_t = action_times.get(execution_id)
+            if execution_t is not None and not start - 5.0 <= execution_t <= end + 5.0:
+                bad_execution = execution_id
+                break
+        if bad_execution is not None:
+            rejected_problems.append({"category": problem["category"],
+                "start_s": start, "end_s": end,
+                "reason": f"execution {bad_execution} falls outside the problem interval"})
+            continue
+        proposed_problems.append(dict(problem))
+    state_durations: dict[str, float] = {}
+    assessments.sort(key=lambda row: row["elapsed_s"])
+    state_intervals = []
+    for index, current in enumerate(assessments):
+        next_t = (assessments[index + 1]["elapsed_s"] if index + 1 < len(assessments)
+                  else duration)
+        if next_t <= current["elapsed_s"]:
+            continue
+        segment = {"state": current["state"], "start_s": current["elapsed_s"],
+            "end_s": min(duration, next_t), "screenshot_ids": [current["screenshot_id"]]}
+        if state_intervals and state_intervals[-1]["state"] == segment["state"] and \
+                abs(state_intervals[-1]["end_s"] - segment["start_s"]) < 1e-6:
+            state_intervals[-1]["end_s"] = segment["end_s"]
+            state_intervals[-1]["screenshot_ids"].append(current["screenshot_id"])
+        else:
+            state_intervals.append(segment)
+    state_categories = {"start_screen": "start_screen", "menu": "menus",
+                        "death_or_restart": "death_or_restart"}
+    problems = []
+    for interval in state_intervals:
+        state = interval["state"]
+        elapsed = interval["end_s"] - interval["start_s"]
+        if state != "unknown":
+            state_durations[state] = state_durations.get(state, 0.0) + elapsed
+        category = state_categories.get(state)
+        if category is None or elapsed <= 0:
+            continue
+        match = next((problem for problem in proposed_problems
+            if problem["category"] == category and
+            problem["start_s"] <= interval["end_s"] and problem["end_s"] >= interval["start_s"]), None)
+        cited_screenshots = list(interval["screenshot_ids"])
+        following = next((row for row in assessments
+            if abs(row["elapsed_s"] - interval["end_s"]) < 1e-6), None)
+        if following is not None:
+            cited_screenshots.append(following["screenshot_id"])
+        cited_actions = [str(row["execution_id"]) for row in evidence.get("action_events", [])
+            if interval["start_s"] <= float(row["elapsed_s"]) <= interval["end_s"]]
+        problems.append({"category": category, "start_s": interval["start_s"],
+            "end_s": interval["end_s"], "duration_s": elapsed,
+            "description": (match["description"] if match else
+                f"Sampled screenshots remained in the {state.replace('_', ' ')} state."),
+            "screenshot_ids": list(dict.fromkeys(cited_screenshots)),
+            "execution_ids": cited_actions[:3] + cited_actions[-2:] if len(cited_actions) > 5
+                else cited_actions,
+            "confirmed_cause": match["confirmed_cause"] if match else None,
+            "cause_confidence": match["cause_confidence"] if match else "unknown"})
+    active_intervals = [interval for interval in state_intervals
+                        if interval["state"] == "active_gameplay"]
+    score_progression = evidence.get("score_progression", [])
+    input_activity = evidence.get("input_activity", {})
+    repeated_candidates = input_activity.get(
+        "repeated_action_candidates_requiring_visual_result_check", [])
+    no_input_candidates = input_activity.get(
+        "no_input_intervals_requiring_visual_state_check", [])
+    for problem in proposed_problems:
+        category = problem["category"]
+        if category in state_categories.values():
+            continue
+        if category == "no_input_active_gameplay":
+            intersections = [(max(problem["start_s"], gap["start_s"], active["start_s"]),
+                              min(problem["end_s"], gap["end_s"], active["end_s"]))
+                for gap in no_input_candidates for active in active_intervals]
+            intersections = [(start, end) for start, end in intersections if end > start]
+            if not intersections:
+                continue
+            start, end = max(intersections, key=lambda pair: pair[1] - pair[0])
+            problem["start_s"], problem["end_s"] = start, end
+            problem["duration_s"] = end - start
+            nearby_screens = sorted((row for row in evidence.get("screenshots", [])
+                if start - sample_tolerance <= float(row["elapsed_s"]) <= end + sample_tolerance),
+                key=lambda row: min(abs(float(row["elapsed_s"]) - start),
+                                    abs(float(row["elapsed_s"]) - end)))
+            if not nearby_screens:
+                continue
+            problem["screenshot_ids"] = [str(row["screenshot_id"]) for row in nearby_screens[:4]]
+            problem["execution_ids"] = [str(row["execution_id"]) for row in
+                evidence.get("action_events", []) if start - 5.0 <= float(row["elapsed_s"]) <= end + 5.0]
+        elif category == "repeating_actions_no_visible_result":
+            correlated_change = any(row["action_correlated_change"] or row["visible_progress"]
+                for row in assessments
+                if problem["start_s"] - sample_tolerance <= row["elapsed_s"] <=
+                   problem["end_s"] + sample_tolerance)
+            score_rows = [row for row in score_progression
+                if problem["start_s"] - sample_tolerance <= float(row["elapsed_s"]) <=
+                   problem["end_s"] + sample_tolerance]
+            score_change = any(float(after["score"]) != float(before["score"])
+                for before, after in zip(score_rows, score_rows[1:]))
+            if correlated_change or score_change:
+                rejected_problems.append({"category": category,
+                    "start_s": problem["start_s"], "end_s": problem["end_s"],
+                    "reason": "screenshot or score evidence shows a gameplay-relevant change"})
+                continue
+            relevant_ids = set(problem["execution_ids"])
+            relevant_candidates = [candidate for candidate in repeated_candidates
+                if candidate["start_s"] <= problem["end_s"] and
+                candidate["end_s"] >= problem["start_s"] and
+                relevant_ids.intersection(candidate["execution_ids"])]
+            if not relevant_candidates:
+                continue
+        problems.append(problem)
+    return {"state_assessments": assessments, "state_intervals_approx": state_intervals,
+        "state_durations_approx_s": state_durations,
+        "problems": problems, "rejected_visual_problems": rejected_problems,
+        "overall_summary": value["overall_summary"]}
+
+
+def _build_prompt(evidence: Mapping[str, Any], metrics: Mapping[str, Any]) -> str:
+    prompt_metrics = dict(metrics)
+    input_activity = dict(metrics.get("input_activity", {}))
+    input_activity["repeated_action_candidates_requiring_visual_result_check"] = [
+        {**row, "execution_count": len(row.get("execution_ids", [])),
+         "execution_ids": row.get("execution_ids", []) if len(row.get("execution_ids", [])) <= 6
+            else row.get("execution_ids", [])[:3] + row.get("execution_ids", [])[-2:]}
+        for row in input_activity.get("repeated_action_candidates_requiring_visual_result_check", [])]
+    prompt_metrics["input_activity"] = input_activity
+    return ("Review this completed gameplay evaluation. Screenshot-based durations are approximate.\n"
+        "For every problem, give start/end/duration, cite the screenshot IDs and executed action IDs, "
+        "and state a confirmed cause only when directly established by those sources. Include observed "
+        "start/title screens, death/restart screens, menus, repetitive actions without visible results, "
+        "and input-free intervals only when the screenshots show active gameplay. For each screenshot, "
+        "set action_correlated_change true when score, objective, player position, or lifecycle changes "
+        "relative to the prior sample in a way plausibly affected by input; ignore ambient animation. "
+        "A no-input interval "
+        "may be intentional; explain the evidence. Do not classify repeated actions as having no result "
+        "when the screenshot shows score, objective, player-position, or lifecycle change. Use the deterministic "
+        "metrics for model latency and execution discrepancies; do not estimate or replace them. Compare requested action signatures "
+        "with confirmed physical-input feedback when supplied.\n\n"
+        f"Game: {evidence['game_id']}\nEpisode duration: {evidence['duration_s']:.2f} seconds\n"
+        "Deterministic trace metrics:\n" + json.dumps(prompt_metrics, ensure_ascii=False) +
+        "\nTimestamped evaluator score samples:\n" +
+        json.dumps(evidence.get("score_progression", []), ensure_ascii=False,
+                   separators=(",", ":")) +
+        "\nTimestamped screenshots and actions between adjacent samples:\n" +
+        json.dumps(evidence["timeline"], ensure_ascii=False, separators=(",", ":")) +
+        "\nTrace-derived input gaps and repeated-action candidates that need visual confirmation:\n" +
+        json.dumps(input_activity, ensure_ascii=False,
+                   separators=(",", ":")) +
+        "\nReturn the required states and concrete gameplay problems. Every problem must cite at least "
+        "one supplied screenshot ID; cite action IDs when action evidence is relevant.")
+
+
+def _render_episode(report: Mapping[str, Any]) -> str:
+    metrics = report["trace_metrics"]
+    llm = metrics["strategic_llm"]
+    latency = llm["latency_s"]
+    scripts = metrics["script_execution"]
+    visual = report.get("visual_analysis") or {}
+    lines = [f"## {report['game_id']} — {report.get('run_id', '')}", "",
+        f"Duration: {report['duration_s']:.2f}s; visual review: `{report.get('visual_status', 'unavailable')}`.", "",
+        "### Trace metrics", "",
+        f"Strategic LLM: {llm['request_count']} requests; {llm['response_count']} responses; "
+        f"latency mean/p95/max = {latency['mean']}/{latency['p95']}/{latency['max']} s; "
+        f"failed={llm['failed_count']}, timeouts={llm['timeout_count']}, "
+        f"invalid={llm['invalid_response_count']}, unanswered={llm['unanswered_count']}.",
+        f"Scripts/actions: validation failures={scripts['validation_failure_count']}; "
+        f"execution failures={scripts['execution_failure_count']}; "
+        f"confirmed requested/executed discrepancies={len(scripts['requested_executed_discrepancies'])}.", "",
+        "### Post-mortem analysis checklist", ""]
+    issue_by_category: dict[str, list[Mapping[str, Any]]] = {}
+    for issue in visual.get("problems", []):
+        issue_by_category.setdefault(issue["category"], []).append(issue)
+    categories = [
+        ("start_screen", "Time stuck on start screen"),
+        ("death_or_restart", "Time stuck on death or restart screen"),
+        ("menus", "Time stuck in menus"),
+        ("repeating_actions_no_visible_result", "Time repeating actions without visible results"),
+        ("no_input_active_gameplay", "Time without input during active gameplay"),
+    ]
+    for key, label in categories:
+        issues = issue_by_category.get(key, [])
+        total = sum(float(item["duration_s"]) for item in issues)
+        lines.append(f"- **{label}:** ~{total:.1f}s across {len(issues)} interval(s)." if issues
+                     else f"- **{label}:** no interval identified." if visual else
+                     f"- **{label}:** unavailable (visual review did not complete).")
+    state_durations = visual.get("state_durations_approx_s", {})
+    state_summary = (", ".join(f"{state} ~{seconds:.1f}s" for state, seconds in
+        sorted(state_durations.items())) if state_durations else "unavailable")
+    lines.append(f"- **Approximate state time from adjacent screenshots:** {state_summary}.")
+    input_activity = metrics.get("input_activity", {})
+    lines.append("- **Trace candidates for visual confirmation:** "
+        f"{len(input_activity.get('no_input_intervals_requiring_visual_state_check', []))} input-free; "
+        f"{len(input_activity.get('repeated_action_candidates_requiring_visual_result_check', []))} repeated-action windows.")
+    lines += [f"- **Strategic LLM latency:** mean {latency['mean']}; p95 {latency['p95']}; max {latency['max']} seconds.",
+        f"- **Strategic LLM response errors:** failed {llm['failed_count']}; timeouts {llm['timeout_count']}; "
+        f"invalid {llm['invalid_response_count']}; unanswered {llm['unanswered_count']}.",
+        f"- **Script execution errors:** validation {scripts['validation_failure_count']}; "
+        f"execution {scripts['execution_failure_count']}; input discrepancies "
+        f"{len(scripts['requested_executed_discrepancies'])}.", ""]
+    if visual:
+        lines += ["### Detected problems", ""]
+        if not visual.get("problems"):
+            lines.append("No concrete gameplay problem was identified from the sampled screenshots.")
+        for issue in visual.get("problems", []):
+            lines += [f"- **{issue['category']} {issue['start_s']:.1f}–{issue['end_s']:.1f}s "
+                f"({issue['duration_s']:.1f}s):** {issue['description']}",
+                f"  - Screenshots: {', '.join(issue['screenshot_ids']) or 'none'}; "
+                f"executed actions: {', '.join(issue['execution_ids']) or 'none'}.",
+                f"  - Cause ({issue['cause_confidence']}): {issue['confirmed_cause'] or 'not established'}."]
+        lines += ["", "### Visual summary", "", visual.get("overall_summary", "Unavailable."), ""]
+        rejected = visual.get("rejected_visual_problems", [])
+        if rejected:
+            lines += ["### Visual claims excluded by evidence checks", "",
+                "These model claims were omitted because their source references or timestamps did not match the supplied trace:", ""]
+            lines.extend(f"- {row['category']}: {row['reason']}" for row in rejected)
+            lines.append("")
+    else:
+        lines += ["", "### Visual summary", "", report.get("visual_error", "Visual review unavailable."), ""]
+    discrepancies = scripts["requested_executed_discrepancies"]
+    if discrepancies:
+        lines += ["### Requested versus executed inputs", ""]
+        for row in discrepancies:
+            lines.append(f"- `{row['execution_id']}` at {row['elapsed_s']}s: missing keys "
+                f"{row['missing_keys']}, missing buttons {row['missing_buttons']}, "
+                f"wheel mismatch={row['wheel_mismatch']}.")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def render_postmortem(report: Mapping[str, Any]) -> str:
+    lines = ["# Gameplay post-mortem analysis", "",
+        "Trace metrics are deterministic. Visual states and their durations are approximate because they are inferred from sampled screenshots.", ""]
+    for episode in report.get("episodes", []):
+        lines.append(_render_episode(episode))
+    return "\n".join(lines)
+
+
+def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
+    """Review every evaluated episode and write a separate post-mortem artifact."""
+    root = Path(output_root).resolve()
+    trace_paths = sorted((root / "episodes").glob("*/trace.jsonl"))
+    grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for trace_path in trace_paths:
+        events = []
+        for line in trace_path.read_text(encoding="utf-8").splitlines():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(event, dict):
+                events.append(event)
+        if not events:
+            continue
+        first = events[0]
+        run_id = str(first.get("run_id") or trace_path.parent.name)
+        game_id = str(first.get("game_id") or "unknown")
+        episode_id = str(first.get("episode_id") or trace_path.parent.name)
+        grouped[(run_id, game_id, episode_id)] = events
+
+    reports = []
+    client = None
+    client_error = None
+    for (run_id, game_id, _episode_id), events in grouped.items():
+        times = [_time(event) for event in events if _time(event) is not None]
+        duration_s = max(times, default=0.0)
+        metrics = calculate_trace_metrics(events, duration_s=duration_s)
+        evidence = prepare_visual_evidence(events, root, game_id=game_id, duration_s=duration_s)
+        evidence["input_activity"] = metrics["input_activity"]
+        report: dict[str, Any] = {"run_id": run_id, "game_id": game_id,
+            "duration_s": duration_s, "trace_metrics": metrics,
+            "visual_status": "unavailable", "visual_analysis": None,
+            "visual_latency_s": None}
+        if evidence["screenshots"]:
+            try:
+                if client_factory is None:
+                    if client is None:
+                        from agents.codex_app_server import CodexAppServerBackend
+                        client = CodexAppServerBackend(model="gpt-6-luna", effort="medium",
+                                                       timeout_s=180.0)
+                else:
+                    client = client or client_factory()
+                client.start_episode(system_prompt=_SYSTEM_PROMPT)
+                prompt = _build_prompt(evidence, metrics)
+                result, latency = client.run_structured(prompt=prompt,
+                    image_paths=[row["image_path"] for row in evidence["screenshots"]],
+                    schema=POSTMORTEM_SCHEMA)
+                parsed = result.get("parsed") if isinstance(result, Mapping) else result
+                report["visual_analysis"] = analyze_visual_response(parsed, evidence)
+                report["visual_status"] = "complete"
+                report["visual_latency_s"] = float(latency)
+            except Exception as exc:
+                client_error = f"{type(exc).__name__}: {exc}"
+                report["visual_error"] = client_error
+                report["visual_status"] = "failed"
+        else:
+            report["visual_error"] = "No retained screenshots were available for visual review."
+            report["visual_status"] = "no_screenshots"
+        reports.append(report)
+    if client is not None:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+    report_root = root / "postmortem"
+    report_root.mkdir(parents=True, exist_ok=True)
+    result = {"schema_version": 1, "provider": "codex_app_server", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "episodes": reports,
+        "visual_review_failures": sum(row["visual_status"] != "complete" for row in reports)}
+    (report_root / "postmortem.json").write_text(json.dumps(result, ensure_ascii=False,
+        indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    (report_root / "postmortem.md").write_text(render_postmortem(result), encoding="utf-8")
+    return {"status": "complete" if result["visual_review_failures"] == 0 else "partial",
+        "report": "postmortem/postmortem.md", "episodes": len(reports),
+        "visual_review_failures": result["visual_review_failures"],
+        "last_error": client_error}

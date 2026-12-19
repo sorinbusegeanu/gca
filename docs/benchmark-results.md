@@ -42,12 +42,30 @@ converted movement once per action window and serializing confirmed actions with
 relative deltas. V1.4.8 gameplay score remains unvalidated until benchmarking.
 Historical global-version rows remain unchanged.
 
-The active GCA Starter code/profile is `V1.2.13-GCA-Starter`. It includes runtime
+The active GCA Starter code/profile is `V2.0.3-GCA-Starter`, which retains the
+V2.0.0 CPU script library and 30-second asynchronous strategic LLM cycle, fixes
+official-runtime P95 extraction for strategic script responses, and adds a
+trace-backed, GPT-6-Luna medium post-mortem after each evaluation. V2.0.0's two-game
+100-second fast evaluation scored 0.070790 aggregate (Asteroid Capitalist 550 /
+0.095486; Off Line 36 / 0.046095), with three strategic model calls per game and
+no execution errors or decision timeouts. This is a short run, so it is excluded
+from the comparable four-game benchmark table below. See
+`docs/experiments/GCA-Starter-V2.0.0-strategic-script-fast-eval.md`.
+V2.0.2's post-mortem integration was exercised in a two-game 100-second fast
+evaluation, which scored 0.059039 aggregate (Asteroid Capitalist 0.093750; Off Line
+0.024328). V2.0.3 copies `results.md`, `sysout.md` and `postmortem.md` into the ABTI
+run mirror. V2.0.3 changes ABTI Markdown publishing only; gameplay remains
+unvalidated for V2.0.3 until gameplay is evaluated under its profile. The latest
+V2.0.2 two-game fast evaluation scored 0.059039 aggregate; this is not comparable to
+the standard four-game benchmark. Its post-mortem report does not contribute its
+own inference requests to gameplay model-call totals.
+
+The previous GCA Starter profile `V1.2.13-GCA-Starter` includes runtime
 selection of gameplay prompts A–G, with D as default, gates NotebookExplorer
 reward updates on a confirmed preceding CPU explorer action, and defaults
 `--fasteval` to 100 seconds per game. Explicit duration overrides and the
-standard 300-second profile are unchanged. No standard benchmark has validated
-V1.2.13's gameplay score; the historical result rows below are unchanged.
+standard 300-second profile are unchanged. Its standard benchmark result was not
+validated; the historical result rows below are unchanged.
 
 V10.3.1 is the current registered global profile after candidate-identity and
 custom-profile corrections. Its gameplay score remains unvalidated until a standard

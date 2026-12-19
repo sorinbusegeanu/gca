@@ -2,6 +2,8 @@
 
 GCA plays unfamiliar browser games from screenshots and public instructions. Its job is to improve gameplay score, not to maximize model calls, action counts, or enabled capabilities.
 
+**Architecture status:** Sections 1–5 describe the established V1 runtime. Section 6 documents the implemented V2 script-based strategic gameplay architecture. Its two-game fast evaluation is recorded separately; the standard four-game benchmark remains unrun.
+
 ## 1. Runtime boundary
 
 The official GGA runtime owns the browser, game clock, observations, and input execution. [GGAAgentAdapter](../agents/gga_adapter.py) converts public observations and prior action feedback into harness inputs, then translates the selected plan into an official action or sequence. The agent never receives evaluator-only state. Local score readers and [ABTI](trace-analysis/ABTI.md) assess gameplay independently; evaluator scores are not in-game rewards.
@@ -74,3 +76,134 @@ Start with the failed outcome and trace backward. Join the source observation, r
 The [standard development benchmark](benchmark-results.md) uses four practice games, 300 seconds each, seed 67, one headless run. A short single-game diagnostic is not a standard score comparison. Keep runtime, routing, scoring coverage, model/profile and other protocol conditions explicit when comparing runs.
 
 See [ABTI methodology](trace-analysis/ABTI.md) for evidence collection, the [score-optimization skill](../.agents/skills/gca-score-optimization/SKILL.md) for investigation and validation, and the [roadmap](roadmap.md) for planned work. Historical F1–F9 implementation details and design rationale are preserved in the [previous architecture reference](https://github.com/sorinbusegeanu/gca/blob/0ef993d858b4e0b37843ac0c4559aa1bc38242f7/docs/gca-architecture.md).
+
+## 6. V2 — Script-based adaptive gameplay
+
+V2 replaces per-decision action arbitration as the primary gameplay architecture with two cooperating agents: a CPU agent that continuously selects and executes scripts from a library, and a strategic LLM that reviews gameplay experience asynchronously. The CPU remains responsible for gameplay execution while the LLM analyzes the preceding 30 seconds. The LLM is not on the action-dispatch path.
+
+### 6.1 Agents and script library
+
+- **CPU agent:** Selects and executes one script at a time from the current library. Scripts may be individual actions or ordered multi-step behaviours. CPU execution continues while the strategic request is pending.
+- **Strategic LLM:** Runs asynchronously every 30 seconds. It recommends identifiers from the existing library and may propose new scripts. Its response registers valid scripts and replaces the pending FIFO priority queue with recommended IDs followed by new IDs; it never sends input directly.
+- **Initial library:** Seeded from the existing CPU exploration arms and recovery behaviours, represented using the canonical script format below. This retains familiar individual actions while allowing reusable multi-step behaviours.
+- **Library updates:** A new script is admitted only after schema validation, unique-ID checking, and validation against the game's public controls and the native action interface. An admitted script is available to later CPU selections. Recommendations must refer to identifiers already present in the library or admitted from the same response.
+
+### 6.2 Canonical executable script schema
+
+The runtime contract in `agents/_gcastarter/strategic_scripts.py` is the canonical JSON Schema for storage, prompts, structured responses, validation, and execution. A script has a unique `script_id` and ordered `steps`. Each step holds keys and mouse buttons simultaneously for 1–10,000 ms; mouse coordinates are normalized absolute viewport coordinates or `null` to preserve the pointer; wheel is a signed integer displacement. Scripts contain 1–200 steps, with no aggregate batch time cap. GGA cannot combine scrolling with held keys or buttons in one step, so that combination is rejected during per-script validation. Library-wide ID uniqueness is checked at registration.
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gca.local/schemas/gameplay-script-v2.json",
+  "title": "GCA V2 Gameplay Script",
+  "type": "object",
+  "properties": {
+    "script_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 200,
+      "items": { "$ref": "#/$defs/input_step" }
+    }
+  },
+  "required": ["script_id", "steps"],
+  "additionalProperties": false,
+  "$defs": {
+    "input_step": {
+      "type": "object",
+      "properties": {
+        "keys": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "mouse_buttons": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["left", "right", "middle"] },
+          "uniqueItems": true
+        },
+        "mouse_position": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "array",
+              "prefixItems": [
+                { "type": "number", "minimum": 0, "maximum": 1 },
+                { "type": "number", "minimum": 0, "maximum": 1 }
+              ],
+              "items": false,
+              "minItems": 2,
+              "maxItems": 2
+            }
+          ]
+        },
+        "wheel": { "type": "integer" },
+        "duration_ms": { "type": "integer", "minimum": 1, "maximum": 10000 }
+      },
+      "required": ["keys", "mouse_buttons", "mouse_position", "wheel", "duration_ms"],
+      "additionalProperties": false
+    }
+  }
+}
+```
+
+The schema defines structural validity. Before execution, the agent also checks that every key and button is supported by the current game's public controls, converts normalized pointer coordinates to the current viewport, preserves pointer position for `null`, and dispatches each step for its declared duration. The same validated script object is stored and passed to the executor; adapters must not maintain a second, divergent script format.
+
+### 6.3 Strategic response
+
+The response returns both recommendations and new scripts. Each new script uses the canonical gameplay-script definition above without translation into a separate model-only representation.
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gca.local/schemas/strategic-response-v2.json",
+  "title": "GCA V2 Strategic Response",
+  "type": "object",
+  "properties": {
+    "recommended_script_ids": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    },
+    "new_scripts": {
+      "type": "array",
+      "items": { "$ref": "gameplay-script-v2.json" }
+    },
+    "findings": { "type": "string" }
+  },
+  "required": ["recommended_script_ids", "new_scripts", "findings"],
+  "additionalProperties": false
+}
+```
+
+The response schema's relative `$ref` resolves to the canonical gameplay-script schema above. The schema sent to the model combines these definitions through that reference; it does not maintain a separately editable copy of the executable script definition.
+
+The strategic prompt contains game rules and controls, screenshots sampled every two seconds over the preceding 30 seconds, confirmed timestamped script executions and visual effects, the current library, and previous strategic findings. Recommendations must reference library IDs. Each new script is validated independently; invalid scripts are reported and omitted while valid scripts from the same response can still be registered.
+
+### 6.4 Gameplay loop and boundaries
+
+1. During the first 30 seconds, CPU selects and executes scripts using its existing adaptive exploration mechanism.
+2. Every 30 seconds, the Strategic LLM asynchronously reviews the preceding gameplay window while CPU execution continues.
+3. The agent validates and registers new scripts, then replaces the pending FIFO queue with recommended IDs followed by generated IDs, preserving each response list's order.
+4. CPU completes its currently executing script, then executes the next queued script. A newer response replaces only the unstarted queue; it never interrupts the active script.
+5. Every executed script contributes confirmed outcomes to the existing CPU effectiveness statistics. When the queue is empty, CPU resumes adaptive selection across the updated script library.
+
+The V2 runtime uses CPU script execution and periodic strategic LLM analysis. Agent57 reward learning and continuous tactical LLM inference are outside this design. Script validation, queue replacement and active-script completion are covered by regression tests. A two-game, 100-second fast evaluation completed on 2026-12-19; gameplay score impact remains unvalidated by the standard four-game benchmark.
+
+### 6.5 Evaluation post-mortem
+
+The official evaluation runner writes `postmortem/postmortem.json` and
+`postmortem/postmortem.md` after every completed evaluation. Trace-derived request
+latency, failures, input-free intervals, repeated-action candidates, script
+validation/execution failures and requested-versus-confirmed input discrepancies
+are calculated deterministically. GPT-6-Luna medium classifies sampled screenshots
+and reviews candidate gameplay problems; every reported problem cites source
+screenshots and executed action IDs. Screenshot-derived states and durations are
+approximate. A failed visual request leaves the deterministic trace report intact
+and does not change the gameplay score or model-call totals.

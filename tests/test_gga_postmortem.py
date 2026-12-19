@@ -1,0 +1,263 @@
+import json
+
+from tools.gga_postmortem import (
+    POSTMORTEM_SCHEMA,
+    analyze_visual_response,
+    calculate_trace_metrics,
+    prepare_visual_evidence,
+    render_postmortem,
+)
+
+
+def test_trace_metrics_report_latency_errors_scripts_and_execution_discrepancies():
+    events = [
+        {"event_type": "model.request.created", "elapsed_gameplay_s": 10,
+         "correlations": {"request_id": "req-1"},
+         "payload": {"request_type": "strategic_scripts"}},
+        {"event_type": "model.response", "elapsed_gameplay_s": 11,
+         "correlations": {"request_id": "req-1"},
+         "payload": {"request_type": "strategic_scripts", "status": "valid", "latency_s": 1.0}},
+        {"event_type": "model.request.created", "elapsed_gameplay_s": 20,
+         "correlations": {"request_id": "req-2"},
+         "payload": {"request_type": "strategic_scripts"}},
+        {"event_type": "model.response", "elapsed_gameplay_s": 24,
+         "correlations": {"request_id": "req-2"},
+         "payload": {"request_type": "strategic_scripts", "status": "timeout", "latency_s": 4.0}},
+        {"event_type": "action.execution", "elapsed_gameplay_s": 3,
+         "correlations": {"execution_id": "exec-1"},
+         "payload": {"execution_id": "exec-1", "state": "started", "actions": [
+             {"action": "gamescaling_chunk", "steps": [
+                 {"keys": ["ArrowUp"], "buttons": ["left"], "wheel": 0, "duration_ms": 200}]}]}},
+        {"event_type": "action.execution_feedback", "elapsed_gameplay_s": 3.2,
+         "correlations": {"execution_id": "exec-1"},
+         "payload": {"execution_id": "exec-1", "state": "completed", "actual_input": True,
+             "held_keys": ["ArrowUp"], "held_buttons": []}},
+        {"event_type": "action.execution", "elapsed_gameplay_s": 5,
+         "correlations": {"execution_id": "exec-2"},
+         "payload": {"execution_id": "exec-2", "state": "failed", "error": "dispatch failed"}},
+        {"event_type": "model.response", "elapsed_gameplay_s": 12,
+         "correlations": {"request_id": "req-1"},
+         "payload": {"request_type": "strategic_scripts", "status": "valid",
+             "latency_s": 1.0, "rejected_scripts": {"bad-script": ["unsupported key"]}}},
+    ]
+
+    report = calculate_trace_metrics(events)
+
+    assert report["strategic_llm"] == {
+        "request_count": 2, "response_count": 1, "failed_count": 0,
+        "timeout_count": 1, "invalid_response_count": 0, "unanswered_count": 0,
+        "latency_s": {"count": 1, "mean": 1.0, "p95": 1.0, "max": 1.0},
+        "errors": [{"request_id": "req-2", "status": "timeout", "error": None}],
+    }
+    assert report["script_execution"]["validation_failure_count"] == 1
+    assert report["script_execution"]["execution_failure_count"] == 1
+    discrepancy = report["script_execution"]["requested_executed_discrepancies"][0]
+    assert discrepancy["execution_id"] == "exec-1"
+    assert discrepancy["missing_buttons"] == ["left"]
+
+
+def test_trace_metrics_find_repeated_action_runs_and_input_gaps_for_visual_review():
+    events = []
+    for index in range(6):
+        events.append({"event_type": "action.execution", "elapsed_gameplay_s": index * 0.5,
+            "correlations": {"execution_id": f"e{index}"},
+            "payload": {"execution_id": f"e{index}", "state": "started", "actions": [
+                {"action": "gamescaling_chunk", "steps": [
+                    {"keys": ["ArrowLeft"], "buttons": [], "wheel": 0,
+                     "duration_ms": 100 + index}]}]}})
+    events.extend([
+        {"event_type": "action.execution_feedback", "elapsed_gameplay_s": 0.1,
+         "payload": {"actual_input": True}},
+        {"event_type": "action.execution_feedback", "elapsed_gameplay_s": 0.2,
+         "payload": {"actual_input": True}},
+    ])
+
+    activity = calculate_trace_metrics(events, duration_s=8)["input_activity"]
+
+    assert activity["repeated_action_candidates_requiring_visual_result_check"][0]["count"] == 6
+    assert activity["repeated_action_candidates_requiring_visual_result_check"][0]["execution_ids"] == [
+        "e0", "e1", "e2", "e3", "e4", "e5"]
+    assert activity["no_input_intervals_requiring_visual_state_check"][-1] == {
+        "start_s": 0.2, "end_s": 8.0, "duration_s": 7.8,
+        "classification": "visual_review_required_active_state"}
+
+
+def test_visual_evidence_pairs_sampled_screenshots_with_timestamped_action_ids(tmp_path):
+    from PIL import Image
+
+    screenshot = tmp_path / "frame.jpg"
+    Image.new("RGB", (8, 8), "white").save(screenshot)
+    events = [
+        {"event_type": "evidence.screenshot_retained", "elapsed_gameplay_s": 1.0,
+         "correlations": {"observation_id": "obs-1"},
+         "payload": {"observation_id": "obs-1", "path": "frame.jpg"}},
+        {"event_type": "action.execution", "elapsed_gameplay_s": 0.9,
+         "correlations": {"execution_id": "exec-1"},
+         "payload": {"execution_id": "exec-1", "state": "started", "actions": [
+             {"action": "gamescaling_chunk", "steps": [
+                 {"keys": ["Space"], "buttons": [], "wheel": 0, "duration_ms": 200}]}]}},
+    ]
+
+    evidence = prepare_visual_evidence(events, tmp_path, game_id="test-game", duration_s=2)
+
+    assert evidence["screenshots"] == [{
+        "screenshot_id": "obs-1", "elapsed_s": 1.0,
+        "image_path": str(screenshot.resolve()),
+    }]
+    assert evidence["timeline"][0]["actions_since_previous_screenshot"][0]["execution_ids"] == ["exec-1"]
+
+
+def test_visual_response_requires_grounded_timestamps_and_evidence_ids():
+    evidence = {"duration_s": 10, "screenshots": [{"screenshot_id": "obs-1", "elapsed_s": 0}],
+                "action_ids": ["exec-1"]}
+    valid = {"state_assessments": [{"screenshot_id": "obs-1", "state": "start_screen",
+        "visible_progress": False, "action_correlated_change": False,
+        "summary": "Title screen"}],
+        "problems": [{"category": "start_screen", "start_s": 0, "end_s": 5,
+            "duration_s": 5, "description": "Start was never confirmed.",
+            "screenshot_ids": ["obs-1"], "execution_ids": ["exec-1"],
+            "confirmed_cause": None, "cause_confidence": "unknown"}],
+        "overall_summary": "The episode remained on the title screen."}
+
+    result = analyze_visual_response(valid, evidence)
+
+    assert result["problems"][0]["duration_s"] == 10
+    assert result["state_durations_approx_s"]["start_screen"] == 10
+    invalid = json.loads(json.dumps(valid))
+    invalid["problems"][0]["screenshot_ids"] = ["invented"]
+    rejected = analyze_visual_response(invalid, evidence)
+    assert rejected["rejected_visual_problems"][0]["reason"] == "unknown screenshot invented cited"
+
+
+def test_no_input_problem_is_retained_only_where_trace_gap_overlaps_active_gameplay():
+    evidence = {"duration_s": 10, "screenshots": [
+        {"screenshot_id": "obs-1", "elapsed_s": 0},
+        {"screenshot_id": "obs-2", "elapsed_s": 10}], "action_ids": [],
+        "action_events": [], "input_activity": {
+            "no_input_intervals_requiring_visual_state_check": [
+                {"start_s": 2, "end_s": 8, "duration_s": 6}],
+            "repeated_action_candidates_requiring_visual_result_check": []}}
+    response = {"state_assessments": [
+        {"screenshot_id": "obs-1", "state": "active_gameplay",
+         "visible_progress": False, "action_correlated_change": False,
+         "summary": "Player is on the board."},
+        {"screenshot_id": "obs-2", "state": "active_gameplay",
+         "visible_progress": False, "action_correlated_change": False,
+         "summary": "Player remains on the board."}],
+        "problems": [{"category": "no_input_active_gameplay", "start_s": 0, "end_s": 10,
+            "duration_s": 10, "description": "No input was observed.",
+            "screenshot_ids": ["obs-1", "obs-2"], "execution_ids": [],
+            "confirmed_cause": None, "cause_confidence": "unknown"}],
+        "overall_summary": "The game remained active."}
+
+    report = analyze_visual_response(response, evidence)
+
+    assert [(row["start_s"], row["end_s"], row["duration_s"])
+            for row in report["problems"]] == [(2, 8, 6)]
+    response["state_assessments"][0]["state"] = "start_screen"
+    response["state_assessments"][1]["state"] = "start_screen"
+    report = analyze_visual_response(response, evidence)
+    assert all(row["category"] != "no_input_active_gameplay" for row in report["problems"])
+
+
+def test_repeated_actions_are_not_reported_as_result_free_when_score_changes():
+    evidence = {"duration_s": 5, "screenshots": [
+        {"screenshot_id": "obs-1", "elapsed_s": 0},
+        {"screenshot_id": "obs-2", "elapsed_s": 5}],
+        "action_ids": ["exec-1"], "action_events": [{"execution_id": "exec-1", "elapsed_s": 2}],
+        "score_progression": [{"elapsed_s": 1, "score": 0}, {"elapsed_s": 4, "score": 1}],
+        "input_activity": {"no_input_intervals_requiring_visual_state_check": [],
+            "repeated_action_candidates_requiring_visual_result_check": [
+                {"start_s": 1, "end_s": 4, "execution_ids": ["exec-1"]}]}}
+    response = {"state_assessments": [
+        {"screenshot_id": "obs-1", "state": "active_gameplay", "visible_progress": False,
+         "action_correlated_change": False, "summary": "Playfield."},
+        {"screenshot_id": "obs-2", "state": "active_gameplay", "visible_progress": True,
+         "action_correlated_change": True, "summary": "Score increased."}],
+        "problems": [{"category": "repeating_actions_no_visible_result", "start_s": 1,
+            "end_s": 4, "duration_s": 3, "description": "Repeated inputs showed no result.",
+            "screenshot_ids": ["obs-1", "obs-2"], "execution_ids": ["exec-1"],
+            "confirmed_cause": None, "cause_confidence": "unknown"}],
+        "overall_summary": "The score increased."}
+
+    report = analyze_visual_response(response, evidence)
+
+    assert not any(row["category"] == "repeating_actions_no_visible_result"
+                   for row in report["problems"])
+    assert report["rejected_visual_problems"][0]["reason"].startswith("screenshot or score evidence")
+
+
+def test_schema_and_render_include_all_requested_postmortem_categories():
+    assert POSTMORTEM_SCHEMA["properties"]["problems"]["items"]["properties"]["category"]["enum"]
+    markdown = render_postmortem({"episodes": [{"game_id": "game", "duration_s": 10,
+        "run_id": "run", "visual_status": "complete",
+        "trace_metrics": {"strategic_llm": {"request_count": 1, "response_count": 1,
+            "failed_count": 0, "timeout_count": 0, "invalid_response_count": 0,
+            "unanswered_count": 0, "latency_s": {"mean": 1, "p95": 2, "max": 3}},
+            "script_execution": {"validation_failure_count": 0,
+                "execution_failure_count": 0, "requested_executed_discrepancies": []},
+            "input_activity": {"no_input_intervals_requiring_visual_state_check": [],
+                "repeated_action_candidates_requiring_visual_result_check": []}},
+        "visual_analysis": {"state_durations_approx_s": {}, "problems": [],
+            "overall_summary": "No issues."}}]})
+    for category in ("start screen", "death or restart", "menus",
+                     "repeating actions", "without input", "Strategic LLM latency",
+                     "response errors", "Script execution errors"):
+        assert category.casefold() in markdown.casefold()
+
+
+def test_run_postmortem_writes_per_evaluation_report_with_codex_visual_review(tmp_path):
+    from PIL import Image
+    from tools.gga_postmortem import run_postmortem
+
+    episode = tmp_path / "episodes" / "episode-1"
+    screenshot = episode / "screenshots" / "one.jpg"
+    screenshot.parent.mkdir(parents=True)
+    Image.new("RGB", (8, 8), "white").save(screenshot)
+    events = [
+        {"event_type": "evidence.screenshot_retained", "game_id": "sample-game",
+         "run_id": "run-1", "episode_id": "episode-1", "elapsed_gameplay_s": 0,
+         "correlations": {"observation_id": "obs-1"},
+         "payload": {"observation_id": "obs-1", "path": "episodes/episode-1/screenshots/one.jpg"}},
+        {"event_type": "evidence.screenshot_retained", "game_id": "sample-game",
+         "run_id": "run-1", "episode_id": "episode-1", "elapsed_gameplay_s": 10,
+         "correlations": {"observation_id": "obs-2"},
+         "payload": {"observation_id": "obs-2", "path": "episodes/episode-1/screenshots/one.jpg"}},
+    ]
+    (episode / "trace.jsonl").write_text("\n".join(json.dumps(row) for row in events), encoding="utf-8")
+
+    class FakeClient:
+        def __init__(self):
+            self.started = []
+            self.calls = []
+
+        def start_episode(self, *, system_prompt):
+            self.started.append(system_prompt)
+
+        def run_structured(self, *, prompt, image_paths, schema):
+            self.calls.append((prompt, image_paths, schema))
+            return ({"parsed": {"state_assessments": [
+                {"screenshot_id": "obs-1", "state": "start_screen",
+                 "visible_progress": False, "action_correlated_change": False,
+                 "summary": "Menu"},
+                {"screenshot_id": "obs-2", "state": "active_gameplay",
+                 "visible_progress": True, "action_correlated_change": True,
+                 "summary": "Gameplay"}],
+                "problems": [{"category": "start_screen", "start_s": 0, "end_s": 10,
+                    "duration_s": 10, "description": "Start screen persisted until the end of the sample.",
+                    "screenshot_ids": ["obs-1", "obs-2"], "execution_ids": [],
+                    "confirmed_cause": None, "cause_confidence": "unknown"}],
+                "overall_summary": "The first sample shows a menu."}}, 0.5)
+
+        def close(self):
+            pass
+
+    client = FakeClient()
+    result = run_postmortem(tmp_path, client_factory=lambda: client)
+
+    assert result["status"] == "complete"
+    assert client.calls[0][2] == POSTMORTEM_SCHEMA
+    assert "Trace-derived input gaps" in client.calls[0][0]
+    report_path = tmp_path / "postmortem" / "postmortem.md"
+    assert report_path.is_file()
+    assert "start_screen ~10.0s" in report_path.read_text()

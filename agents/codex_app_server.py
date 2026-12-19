@@ -167,39 +167,52 @@ class CodexAppServerBackend:
                 "outputSchema": strict_schema(schema),
             }
             started = time.perf_counter()
-            result = self._rpc("turn/start", params)
-            turn_id = (result.get("turn") or {}).get("id")
-            if not turn_id:
-                raise RuntimeError("Codex app-server did not return a turn id")
-            events, deadline = list(self._backlog), time.monotonic() + self.timeout_s
-            self._backlog = []
-            items: list[dict[str, Any]] = []
-            while True:
-                message = events.pop(0) if events else self._next_message(deadline - time.monotonic())
-                method, message_params = message.get("method"), message.get("params") or {}
-                if message_params.get("threadId") not in (None, self._thread_id):
-                    continue
-                if method == "item/completed" and message_params.get("turnId") == turn_id:
-                    item = message_params.get("item")
-                    if isinstance(item, dict):
-                        items.append(item)
-                elif method == "turn/completed":
-                    turn = message_params.get("turn") or {}
-                    if turn.get("id") != turn_id:
-                        continue
-                    if turn.get("status") not in (None, "completed"):
-                        detail = turn.get("error") or turn.get("failure") or turn
-                        raise RuntimeError(
-                            f"Codex app-server structured turn ended: {turn['status']}: "
-                            f"{json.dumps(detail, ensure_ascii=False)}")
-                    break
-            text = next((str(item.get("text") or "") for item in reversed(items)
-                         if item.get("type") == "agentMessage"), "")
+            self.metrics["model_calls"] = int(self.metrics.get("model_calls", 0)) + 1
+            self.metrics["codex_app_server_calls"] = int(
+                self.metrics.get("codex_app_server_calls", 0)) + 1
             try:
-                parsed = json.loads(text)
-            except json.JSONDecodeError as exc:
-                raise RuntimeError("Codex app-server returned invalid judge JSON") from exc
-            return {"text": text, "parsed": parsed, "turn": turn, "items": items}, time.perf_counter() - started
+                result = self._rpc("turn/start", params)
+                turn_id = (result.get("turn") or {}).get("id")
+                if not turn_id:
+                    raise RuntimeError("Codex app-server did not return a turn id")
+                self._active_turn_id = turn_id
+                events, deadline = list(self._backlog), time.monotonic() + self.timeout_s
+                self._backlog = []
+                items: list[dict[str, Any]] = []
+                while True:
+                    message = events.pop(0) if events else self._next_message(
+                        deadline - time.monotonic())
+                    method, message_params = message.get("method"), message.get("params") or {}
+                    if message_params.get("threadId") not in (None, self._thread_id):
+                        continue
+                    if method == "item/completed" and message_params.get("turnId") == turn_id:
+                        item = message_params.get("item")
+                        if isinstance(item, dict):
+                            items.append(item)
+                    elif method == "turn/completed":
+                        turn = message_params.get("turn") or {}
+                        if turn.get("id") != turn_id:
+                            continue
+                        if turn.get("status") not in (None, "completed"):
+                            detail = turn.get("error") or turn.get("failure") or turn
+                            raise RuntimeError(
+                                f"Codex app-server structured turn ended: {turn['status']}: "
+                                f"{json.dumps(detail, ensure_ascii=False)}")
+                        break
+                text = next((str(item.get("text") or "") for item in reversed(items)
+                             if item.get("type") == "agentMessage"), "")
+                try:
+                    parsed = json.loads(text)
+                except json.JSONDecodeError as exc:
+                    raise RuntimeError("Codex app-server returned invalid structured JSON") from exc
+                latency = time.perf_counter() - started
+                self.metrics.setdefault("model_response_latency_s", []).append(round(latency, 6))
+                return {"text": text, "parsed": parsed, "turn": turn, "items": items}, latency
+            except BaseException:
+                self.metrics["errors"] = int(self.metrics.get("errors", 0)) + 1
+                raise
+            finally:
+                self._active_turn_id = None
 
     def _run_locked(self, observation: Observation, *, prompt: str,
                     contract: ActionContract) -> ModelTurn:
@@ -320,7 +333,7 @@ class CodexAppServerClient:
         self._context = None
         self.reasoning_memory = ""
 
-    async def activate(self, context) -> None:
+    async def activate(self, context, *, system_prompt: str | None = None) -> None:
         self._context = context
         game = getattr(context, "game", None)
         player = getattr(game, "player", None)
@@ -330,15 +343,20 @@ class CodexAppServerClient:
         game_id = str(getattr(game, "game_id", None) or getattr(game, "game_name", None) or "game")
         allowed_keys = sorted(str(key) for key in
             (getattr(getattr(player, "controls", None), "allowed_keys", ()) or ()))
-        prompt = ("You are the gameplay decision maker for an unfamiliar browser game. "
+        prompt = (system_prompt or ("You are the gameplay decision maker for an unfamiliar browser game. "
             "Choose exactly one immediate keyboard or mouse action from the current screenshot. "
             "Return only the requested structured action object. Do not use tools, code, shell, "
             "or external information. Use pixel coordinates for mouse actions. Keep actions "
             "short and grounded in the visible screen and game instructions.\n\n"
             f"Game: {game_id}\nDescription: {description}\nControls: {controls}\n"
             f"Allowed keys: {allowed_keys}; mouse allowed: "
-            f"{bool(getattr(getattr(player, 'controls', None), 'allow_clicks', True))}")
+            f"{bool(getattr(getattr(player, 'controls', None), 'allow_clicks', True))}"))
         await asyncio.to_thread(self.backend.start_episode, system_prompt=prompt)
+
+    async def run_structured(self, *, prompt: str, image_paths: list[str | Path],
+                             schema: dict[str, Any]):
+        return await asyncio.to_thread(self.backend.run_structured, prompt=prompt,
+            image_paths=image_paths, schema=schema)
 
     async def decide(self, observation, *, reasoning_memory: str | None = None):
         image_path = observation.screenshot_path

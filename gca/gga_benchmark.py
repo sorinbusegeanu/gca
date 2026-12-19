@@ -1314,6 +1314,27 @@ _VERSION_EXECUTION_PROFILES["V1.2.13-GCA-Starter"] = {
     "starter_version": "V1.2.13",
     "profile_description": "GCA Starter V1.2.13 changes the --fasteval default duration to 100 seconds per game; explicit duration overrides and standard benchmark duration are unchanged",
 }
+_VERSION_EXECUTION_PROFILES["V2.0.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.2.13-GCA-Starter"],
+    "starter_version": "V2.0.0", "starter_architecture": "script_v2",
+    "model": "gpt-6-luna", "reasoning_effort": "medium",
+    "profile_description": "GCA Starter V2.0.0 uses CPU-selected gameplay scripts and asynchronous GPT-6-Luna strategic recommendations every 30 seconds",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.1-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.0-GCA-Starter"],
+    "starter_version": "V2.0.1",
+    "profile_description": "GCA Starter V2.0.1 fixes strategic script response latency reporting",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.2-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.1-GCA-Starter"],
+    "starter_version": "V2.0.2",
+    "profile_description": "GCA Starter V2.0.2 appends trace-backed and GPT-6-Luna visual post-mortem analysis to each evaluation",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.3-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.2-GCA-Starter"],
+    "starter_version": "V2.0.3",
+    "profile_description": "GCA Starter V2.0.3 publishes evaluation results, sysout and post-mortem Markdown files to the ABTI mirror",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1472,7 +1493,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V1.2.13"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.3"}
 
 
 def latest_registered_version(agent: str,
@@ -5287,6 +5308,21 @@ def _check_lumine_server_readiness(args) -> dict[str, Any]:
         client.close()
 
 
+def _attach_postmortem_analysis(results: dict[str, Any], output: Path) -> dict[str, Any]:
+    """Append visual and deterministic post-mortem analysis to an evaluation."""
+    try:
+        from tools.gga_postmortem import run_postmortem
+        results["postmortem_analysis"] = run_postmortem(output)
+    except Exception as exc:
+        # Analysis must not turn a completed gameplay evaluation into a failed run.
+        results["postmortem_analysis"] = {
+            "status": "failed",
+            "report": "postmortem/postmortem.md",
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+    return results
+
+
 async def run_gga_benchmark(args) -> int:
     games = load_practice_games()
     ds_games = load_ds01_games()
@@ -5591,6 +5627,9 @@ async def run_gga_benchmark(args) -> int:
         "agent": agent_kind,
         "gcastarter_backend": (getattr(args, "gcastarter_backend", "gamescaling")
                               if agent_kind == "gcastarter" else None),
+        "gcastarter_architecture": (
+            _version_execution_profile(benchmark_version).get("starter_architecture", "v1")
+            if agent_kind == "gcastarter" else None),
         "use_agent57": bool(getattr(args, "use_agent57", False)) if agent_kind == "gcastarter" else False,
         "gcastarter_json_action_prompt_variant": getattr(
             args, "gcastarter_json_action_prompt_variant", None) if agent_kind == "gcastarter" else None,
@@ -5835,6 +5874,8 @@ async def run_gga_benchmark(args) -> int:
             "lumine2_instruction": getattr(args, "lumine2_instruction", None),
             "gamescaling_model": getattr(args, "gamescaling_model", "gamescaling"),
             "gcastarter_backend": getattr(args, "gcastarter_backend", "gamescaling"),
+            "gcastarter_architecture": _version_execution_profile(benchmark_version).get(
+                "starter_architecture", "v1"),
             "gcastarter_json_action_prompt_variant": getattr(
                 args, "gcastarter_json_action_prompt_variant", None),
             "gcastarter_score_prompt_variant": getattr(args, "gcastarter_score_prompt_variant", "B"),
@@ -6284,6 +6325,7 @@ async def run_gga_benchmark(args) -> int:
         }
         results["hybrid_metrics"]["tactical_vlm"]["gpu_telemetry_available"] = gpu_telemetry is not None
     results = _json_compatible(results)
+    _attach_postmortem_analysis(results, output)
     (output / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     lines = [
         "# GGA Practice Benchmark Results", "",
@@ -6296,6 +6338,8 @@ async def run_gga_benchmark(args) -> int:
         f"- Duration per game: `{duration_s:g}` seconds",
         f"- Runs / base seed: `{run_count}` / `{base_seed}`",
         f"- Aggregate normalized score: `{results['aggregate_score']}` (0–1)",
+        f"- Post-mortem analysis: `{results['postmortem_analysis']['status']}`; "
+        f"report `{results['postmortem_analysis']['report']}`",
         f"- Scoring coverage: `{results['metrics']['scoring_coverage']['scored']}/{results['metrics']['scoring_coverage']['total']}`",
         "- Scores use the official reference normalization, with local evaluator readers.", "",
         "- Latency mean/p95 (screenshot ms; decision s; observation-to-action s): "

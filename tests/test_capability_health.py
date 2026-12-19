@@ -37,6 +37,7 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
         "gcastarter_qwen_execution_history",
         "gcastarter_model_inference", "gcastarter_model_arbitration",
         "gcastarter_model_execution_history",
+        "gcastarter_strategic_script_queue",
         "gcastarter_debug_evidence",
     } <= ids
     assert "generated_controller_replay_validation" not in ids
@@ -681,6 +682,34 @@ def test_gcastarter_does_not_claim_the_gamescaling_lifecycle_arbitration_path():
     assert rows["gcastarter_qwen_inference"]["enabled"] is False
     assert rows["gcastarter_model_inference"]["enabled"] is True
     assert rows["gcastarter_model_arbitration"]["enabled"] is True
+
+
+def test_gcastarter_v2_strategic_script_queue_requires_valid_queue_evidence():
+    config = {"agent": "gcastarter", "gcastarter_architecture": "script_v2",
+              "gcastarter_backend": "codex_app_server", "games": ["off_line"]}
+    trace = {"episode": [
+        _event("model.request.created", "off_line", {
+            "request_type": "strategic_scripts", "request_id": "r1"}, 1),
+        _event("model.response", "off_line", {
+            "request_type": "strategic_scripts", "status": "valid", "request_id": "r1"}, 2),
+        _event("gcastarter.strategic_scripts", "off_line", {
+            "status": "valid", "queue": ["cpu-forward", "generated-forward"],
+            "registered_script_ids": ["generated-forward"]}, 3),
+        _event("model.request.created", "off_line", {
+            "request_type": "strategic_scripts", "request_id": "r2"}, 4),
+        _event("model.response", "off_line", {
+            "request_type": "strategic_scripts", "status": "invalid", "request_id": "r2"}, 5),
+    ]}
+
+    rows = {row["capability_id"]: row for row in
+        build_capability_health(trace, config)["aggregate"]}
+
+    assert rows["gcastarter_strategic_script_queue"]["enabled"] is True
+    assert rows["gcastarter_strategic_script_queue"]["activation_opportunities"] == 3
+    assert rows["gcastarter_strategic_script_queue"]["successful_outputs"] == 1
+    assert rows["gcastarter_strategic_script_queue"]["runtime_errors"] == 1
+    assert rows["gcastarter_strategic_script_queue"]["status"] == "PASS"
+    assert rows["gcastarter_model_inference"]["successful_outputs"] == 1
 
 
 def test_gcastarter_qwen_health_requires_inference_history_and_selected_action_evidence():
