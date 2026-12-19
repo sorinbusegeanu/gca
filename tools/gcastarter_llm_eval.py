@@ -22,7 +22,7 @@ from tools._gcastarter_eval.score_reader import build_score_messages, load_score
 
 ROOT = Path(__file__).resolve().parents[1]
 DATASET_ROOT = ROOT / "data" / "gcastarter-llm-eval-v2"
-TOOL_VERSION = "V0.4.0"
+TOOL_VERSION = "V0.5.0"
 
 
 def _csv_or_repeated(values: list[str] | None) -> list[str] | None:
@@ -352,8 +352,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dataset", type=Path, default=DATASET_ROOT)
     parser.add_argument("--endpoint", default=os.getenv("GCA_LLM_EVAL_ENDPOINT", "http://127.0.0.1:8000/v1"))
     parser.add_argument("--model", default=os.getenv("GCA_LLM_EVAL_MODEL", "Qwen/Qwen3.5-0.8B"))
-    parser.add_argument("--variants", nargs="+", choices=["A", "B", "C", "D", "E"], default=["A", "B", "C", "D", "E"])
-    parser.add_argument("--agent57-variants", nargs="+", choices=["A", "B", "C"], default=["A", "B", "C"])
+    parser.add_argument("--variants", nargs="+", choices=["A", "B", "C", "D", "E", "F", "G"], default=["A", "B", "C", "D", "E"])
+    parser.add_argument("--agent57-variants", nargs="+", choices=["A", "B", "C", "D", "E"], default=["A", "B", "C"])
     parser.add_argument("--prompt-template", type=Path, help="Text file replacing the selected variant's system prompt template")
     parser.add_argument("--schema", type=Path, help="JSON Schema file replacing the selected variant's base schema")
     parser.add_argument("--response-format", choices=["json_schema", "json_object"], default="json_schema")

@@ -19,8 +19,8 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V1.2.4"
-BENCHMARK_VERSION = "V1.2.4-GCA-Starter"
+VERSION = "V1.2.6"
+BENCHMARK_VERSION = "V1.2.6-GCA-Starter"
 MODEL_NAMES = {
     "gamescaling": "gamescaling",
     "qwen3.5-0.8B": "Qwen/Qwen3.5-0.8B",
@@ -66,6 +66,10 @@ def _argument_parser() -> argparse.ArgumentParser:
         help="inference backend/model: gamescaling, qwen3.5-0.8B, or codex (GPT-6-Luna medium)")
     parser.add_argument("--use-agent57", action="store_true",
         help="enable the optional score-driven adaptive strategy controller")
+    parser.add_argument("--gameplay-prompt-variant", choices=("D", "F", "G"), default="D",
+        help="JSON gameplay prompt profile used with Qwen (default: experiment D)")
+    parser.add_argument("--agent57-prompt-variant", choices=("B", "D", "E"), default="B",
+        help="Agent57 score-reading prompt profile (default: experiment B)")
     parser.add_argument("--debug", action="store_true",
         help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
     parser.add_argument("--duration", type=_positive_seconds, default=300.0, metavar="SECONDS",
@@ -168,6 +172,9 @@ def main(argv: list[str] | None = None) -> int:
         "--run-id", run_id, "--output", str(output),
     ])
     args.use_agent57 = cli.use_agent57
+    args.gcastarter_json_action_prompt_variant = (
+        cli.gameplay_prompt_variant if cli.model == "qwen3.5-0.8B" else None)
+    args.gcastarter_score_prompt_variant = cli.agent57_prompt_variant
     output_stream = sys.stdout
     args.gcastarter_debug = cli.debug
     stdout_lines: list[str] = []

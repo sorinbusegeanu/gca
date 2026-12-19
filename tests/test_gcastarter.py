@@ -553,6 +553,8 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     async def fake_benchmark(args):
         observed["model"] = args.gamescaling_model
         observed["backend"] = args.gcastarter_backend
+        observed["json_action_prompt"] = getattr(args, "gcastarter_json_action_prompt_variant", None)
+        observed["score_prompt"] = getattr(args, "gcastarter_score_prompt_variant", None)
         observed["benchmark_version"] = args.benchmark_version
         observed["duration_s"] = args.duration_s
         observed["output"] = Path(args.output)
@@ -576,14 +578,19 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert observed["backend"] == ("codex_app_server" if expected_model == "gpt-6-luna"
                                     else "gamescaling")
     assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
-    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.2.4")
+    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V1.2.6")
+    if expected_model == "Qwen/Qwen3.5-0.8B":
+        assert observed["json_action_prompt"] == "D"
+        assert observed["score_prompt"] == "B"
+    else:
+        assert observed["json_action_prompt"] is None
     assert observed["duration_s"] == expected_duration
     output = capsys.readouterr()
     assert output.out.splitlines()[-1] == "model_response_time_p99=5.000000s"
     assert output.out.splitlines()[-2] == "overall normalized score=0.150000"
     assert len(output.out.splitlines()) == 11
     from datetime import datetime
-    assert output.out.splitlines()[0] == "version=V1.2.4"
+    assert output.out.splitlines()[0] == "version=V1.2.6"
     start_lines = output.out.splitlines()[1:5]
     assert all(" starting " in line for line in start_lines)
     assert all(datetime.strptime(line.split(" starting ", 1)[0], "%H:%M:%S")
@@ -634,8 +641,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V1.2.4"
-    assert BENCHMARK_VERSION == "V1.2.4-GCA-Starter"
+    assert VERSION == "V1.2.6"
+    assert BENCHMARK_VERSION == "V1.2.6-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
     assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
@@ -648,7 +655,35 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     assert _VERSION_EXECUTION_PROFILES["V1.2.0-GCA-Starter"]["starter_version"] == "V1.2.0"
     assert _VERSION_EXECUTION_PROFILES["V1.2.1-GCA-Starter"]["starter_version"] == "V1.2.1"
     assert _VERSION_EXECUTION_PROFILES["V1.2.3-GCA-Starter"]["starter_version"] == "V1.2.3"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.2.4"
+    assert _VERSION_EXECUTION_PROFILES["V1.2.4-GCA-Starter"]["starter_version"] == "V1.2.4"
+    assert _VERSION_EXECUTION_PROFILES["V1.2.5-GCA-Starter"]["starter_version"] == "V1.2.5"
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V1.2.6"
+
+
+def test_gcastarter_runner_accepts_new_experiment_prompt_profiles():
+    from tools.gcastarter import _argument_parser
+
+    args = _argument_parser().parse_args([
+        "--model", "qwen3.5-0.8B", "--gameplay-prompt-variant", "F",
+        "--agent57-prompt-variant", "E",
+    ])
+    assert args.gameplay_prompt_variant == "F"
+    assert args.agent57_prompt_variant == "E"
+
+
+def test_runtime_prompt_profiles_f_g_and_score_d_e_load_with_their_schemas():
+    import json
+    from pathlib import Path
+
+    from agents._gcastarter.json_prompt_adapter import load_gameplay_profile
+    from agents._gcastarter.adaptive_strategy import VisibleScoreReader
+
+    for name in ("F", "G"):
+        profile = load_gameplay_profile(name)
+        assert profile["schema"]["properties"]["steps"]["minItems"] == 6
+    for name in ("D", "E"):
+        reader = VisibleScoreReader(endpoint="http://localhost/v1", model="qwen", prompt_variant=name)
+        assert reader.response_schema["properties"]["score"]["type"] == ["number", "null"]
 
 
 def _jpeg() -> bytes:

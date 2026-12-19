@@ -16,6 +16,7 @@ import random
 import re
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Mapping
 
 import requests
@@ -40,15 +41,27 @@ class VisibleScoreReader:
     """Read an explicitly visible numeric game score from one screenshot."""
 
     def __init__(self, *, endpoint: str, model: str, api_key: str | None = None,
-                 timeout_s: float = 8.0):
+                 timeout_s: float = 8.0, prompt_variant: str = "B"):
         self.url = _normalize_endpoint(endpoint)
         self.model = str(model)
         self.api_key = api_key
         self.timeout_s = float(timeout_s)
+        self.prompt_variant = str(prompt_variant).upper()
+        config_path = (Path(__file__).resolve().parent / "prompt_profiles"
+                       / f"agent57_{self.prompt_variant}.json")
+        self.prompt_config = json.loads(config_path.read_text(encoding="utf-8"))
+        schema_path = config_path.parent / self.prompt_config["schema_file"]
+        self.response_schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        self.game_name = "the game"
+        self.game_rules = ""
         self.debug_writer = None
 
+    def set_game_context(self, game_name: str, game_rules: str) -> None:
+        self.game_name = str(game_name or "the game")
+        self.game_rules = str(game_rules or "")
+
     @staticmethod
-    def _parse_response(text: str) -> tuple[float, float, str] | None:
+    def _parse_response(text: str) -> tuple[float | None, float, str] | None:
         text = str(text or "").strip()
         match = re.search(r"\{.*\}", text, flags=re.DOTALL)
         if match is None:
@@ -59,9 +72,14 @@ class VisibleScoreReader:
             visible_text = str(value.get("visible_text") or "").strip()
         except (json.JSONDecodeError, AttributeError, TypeError, ValueError):
             return None
-        if (not isinstance(score, (int, float)) or isinstance(score, bool) or
-                not math.isfinite(float(score)) or not math.isfinite(confidence) or
-                not 0.0 <= confidence <= 1.0 or confidence < 0.7 or not visible_text):
+        if (score is not None and (not isinstance(score, (int, float)) or isinstance(score, bool) or
+                not math.isfinite(float(score)))):
+            return None
+        if (not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0 or confidence < 0.7):
+            return None
+        if score is None:
+            return None, confidence, visible_text
+        if not visible_text:
             return None
         visible_values = re.findall(r"-?\d[\d,]*(?:\.\d+)?", visible_text)
         if not any(float(number.replace(",", "")) == float(score)
@@ -72,26 +90,28 @@ class VisibleScoreReader:
     def _read(self, image_bytes: bytes, captured_at: float, observation_id: str | None = None,
               episode_id: str | None = None) -> ScoreReading:
         request_id = uuid.uuid4().hex
-        prompt = ("Read the game's score only if a numeric score is clearly visible in this "
-            "screenshot. Do not infer score from gameplay, objects, or prior frames. Return "
-            'JSON only: {"score": number|null, "confidence": number, '
-            '"visible_text": string}. Copy the exact visible text containing the score '
-            "number into visible_text. Use null, an empty visible_text, and confidence 0 "
-            "when the score is absent, ambiguous, or unreadable.")
+        system_prompt = str(self.prompt_config["system_prompt"])
+        user_prompt = str(self.prompt_config["user_prompt_template"])
+        user_prompt = user_prompt.replace("{game_name}", self.game_name).replace(
+            "{game_rules}", self.game_rules)
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         request_body = {
             "model": self.model,
             "messages": [
-                {"role": "system", "content": "You read visible game UI and return exact JSON."},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": [
-                    {"type": "text", "text": prompt},
+                    {"type": "text", "text": user_prompt},
                     {"type": "image_url", "image_url": {"url": _image_url(image_bytes)}},
                 ]},
             ],
             "temperature": 0,
-            "max_tokens": 80,
+            "max_tokens": int(self.prompt_config.get("max_tokens", 128)),
+            "chat_template_kwargs": {"enable_thinking": False},
+            "response_format": {"type": "json_schema", "json_schema": {
+                "name": "gcastarter_agent57_score", "strict": True,
+                "schema": self.response_schema}},
         }
         request_started = time.monotonic()
         try:

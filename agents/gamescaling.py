@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 import math
 import os
 import re
@@ -78,7 +79,8 @@ class GameScalingProposalClient:
     def __init__(self, *, base_url: str = "http://127.0.0.1:8000/v1",
                  model: str = "gamescaling", api_key: str | None = None,
                  max_tokens: int = 512, timeout_s: float = 30.0,
-                 history_len: int = 5, reasoning: bool = True):
+                 history_len: int = 5, reasoning: bool = True,
+                 json_action_prompt_variant: str | None = None):
         if max_tokens <= 0 or timeout_s <= 0 or history_len < 0:
             raise ValueError("GameScaling token, timeout and history settings are invalid")
         self.url = _normalize_endpoint(base_url)
@@ -88,6 +90,11 @@ class GameScalingProposalClient:
         self.timeout_s = float(timeout_s)
         self.history_len = int(history_len)
         self.reasoning = bool(reasoning)
+        self.json_action_prompt_variant = (str(json_action_prompt_variant).upper()
+                                           if json_action_prompt_variant else None)
+        self.json_action_schema: dict[str, Any] | None = None
+        self.json_allowed_keys: set[str] = set()
+        self.json_allow_mouse = True
         self.session = requests.Session()
         self._semantic_session = requests.Session()
         self.system_prompt = ""
@@ -129,10 +136,26 @@ class GameScalingProposalClient:
         game_context = getattr(player, "context", None)
         controls = str(getattr(game_context, "control_notes", "") or "")
         description = str(getattr(game, "description", "") or "")
+        game_rules = str(getattr(game, "game_rules", None) or description)
         rule_text = "\n".join(part for part in (description, f"Controls: {controls}" if controls else "")
                               if part)
         control_spec = getattr(player, "controls", None)
-        allowed = sorted(str(key) for key in getattr(control_spec, "allowed_keys", ()) or ())
+        allowed = sorted({str(key) for key in (
+            *(getattr(control_spec, "allowed_keys", ()) or ()),
+            *(getattr(control_spec, "lifecycle_keys", ()) or ()),
+        )})
+        if self.json_action_prompt_variant:
+            from agents._gcastarter.json_prompt_adapter import build_gameplay_prompt, schema_for_controls
+
+            self.json_allowed_keys = set(allowed)
+            self.json_allow_mouse = bool(getattr(control_spec, "allow_clicks", True))
+            self.json_action_schema = schema_for_controls(
+                self.json_action_prompt_variant, self.json_allowed_keys,
+                allow_mouse=self.json_allow_mouse)
+            self.system_prompt = build_gameplay_prompt(
+                self.json_action_prompt_variant, game_name=name, game_rules=game_rules,
+                controls=controls)
+            return
         bindings = [(PLAYWRIGHT_TO_TOKEN.get(key, key), "Available gameplay control")
                     for key in allowed]
         self.system_prompt = build_system_prompt(name, rules=translate_controls(rule_text),
@@ -230,9 +253,17 @@ class GameScalingProposalClient:
             history = history[-self.history_len:]
         else:
             history = []
+        if self.json_action_prompt_variant:
+            from agents._gcastarter.json_prompt_adapter import history_action_json
+
+            public = getattr(observation, "public_info", {}) or {}
+            viewport = (int(public.get("width") or 1280), int(public.get("height") or 720))
         for item in history:
             messages.append(_user_turn(_image_url(bytes(item["image_bytes"]))))
-            messages.append({"role": "assistant", "content": item["executed_action"]})
+            executed_action = item["executed_action"]
+            if self.json_action_prompt_variant:
+                executed_action = history_action_json(executed_action, viewport=viewport)
+            messages.append({"role": "assistant", "content": executed_action})
         messages.append(_user_turn(current_image, memory))
         return messages
 
@@ -296,13 +327,25 @@ class GameScalingProposalClient:
         observation_id = getattr(observation, "observation_id", None)
         request_generation = self._request_generation
         messages = self._request_messages(observation, reasoning_memory=reasoning_memory)
-        body = {"model": self.model, "messages": messages,
-            "temperature": 1.0, "max_tokens": self.max_tokens,
-            "skip_special_tokens": False,
-            "stop": [ACTION_END],
-            "continue_final_message": True, "add_generation_prompt": False}
-        body["messages"].append({"role": "assistant", "content": THINK_OPEN if self.reasoning
-            else "<think>\n\n</think>"})
+        if self.json_action_prompt_variant:
+            from agents._gcastarter.json_prompt_adapter import load_gameplay_profile
+
+            profile = load_gameplay_profile(self.json_action_prompt_variant)
+            body = {"model": self.model, "messages": messages,
+                "temperature": float(profile.get("temperature", 0)),
+                "max_tokens": min(self.max_tokens, int(profile.get("max_tokens", 256))),
+                "chat_template_kwargs": {"enable_thinking": False},
+                "response_format": {"type": "json_schema", "json_schema": {
+                    "name": f"gcastarter_action_{self.json_action_prompt_variant.lower()}",
+                    "strict": True, "schema": self.json_action_schema}}}
+        else:
+            body = {"model": self.model, "messages": messages,
+                "temperature": 1.0, "max_tokens": self.max_tokens,
+                "skip_special_tokens": False,
+                "stop": [ACTION_END],
+                "continue_final_message": True, "add_generation_prompt": False}
+            body["messages"].append({"role": "assistant", "content": THINK_OPEN if self.reasoning
+                else "<think>\n\n</think>"})
         sent_history = [item for item in (getattr(observation, "execution_history", ()) or ())
             if isinstance(item, Mapping) and isinstance(item.get("executed_action"), str)
             and item.get("confirmed", True) is True
@@ -379,8 +422,19 @@ class GameScalingProposalClient:
             message = choice.get("message") or {}
             text = message.get("content") or ""
             finish = choice.get("finish_reason")
-            finalized = _finalize_reply(text, finish, self.reasoning)
-            parsed = parse_action(finalized)
+            if self.json_action_prompt_variant:
+                from agents._gcastarter.json_prompt_adapter import parse_json_action
+
+                parsed_json = json.loads(text)
+                public = getattr(observation, "public_info", {}) or {}
+                parsed = parse_json_action(parsed_json,
+                    allowed_keys=self.json_allowed_keys, allow_mouse=self.json_allow_mouse,
+                    viewport=(int(public.get("width") or 1280), int(public.get("height") or 720)),
+                    schema=self.json_action_schema)
+                finalized = text
+            else:
+                finalized = _finalize_reply(text, finish, self.reasoning)
+                parsed = parse_action(finalized)
             native = gamescaling_action_to_gca(parsed, observation) if parsed.parsed else None
         except Exception as exc:
             self.metrics["inference_failures"] = int(self.metrics.get("inference_failures", 0)) + 1

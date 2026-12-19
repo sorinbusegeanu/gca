@@ -152,7 +152,39 @@ def test_agent57_visible_score_reader_parses_only_confident_numeric_json(monkeyp
     assert reader._parse_response('{"score": 42, "confidence": 0.99, '
         '"visible_text":"Score: 24"}') is None
     assert reader._parse_response('{"score": null, "confidence": 0.99, '
-        '"visible_text":""}') is None
+        '"visible_text":""}') == (None, 0.99, "")
+
+
+def test_gcastarter_agent57_b_score_prompt_receives_active_game_rules(monkeypatch):
+    import asyncio
+    import io
+    from PIL import Image
+    from agents._gcastarter.adaptive_strategy import VisibleScoreReader
+
+    captured = {}
+    class Response:
+        def raise_for_status(self): pass
+        def json(self):
+            return {"choices": [{"message": {"content":
+                '{"score":null,"confidence":0.9,"visible_text":""}'}}]}
+    def fake_post(_url, **kwargs):
+        captured.update(kwargs["json"])
+        return Response()
+    monkeypatch.setattr("agents._gcastarter.adaptive_strategy.requests.post", fake_post)
+    reader = VisibleScoreReader(endpoint="http://localhost/v1", model="Qwen/Qwen3.5-0.8B",
+                                prompt_variant="B")
+    reader.set_game_context("Off Line", "Avoid the orange hazards; score is time spent on the line.")
+    image = io.BytesIO()
+    Image.new("RGB", (32, 32), "white").save(image, format="JPEG")
+    reading = asyncio.run(reader.read(image.getvalue(), 0.0))
+
+    assert captured["messages"][0]["content"].startswith("You are a game score reader.")
+    user_text = captured["messages"][1]["content"][0]["text"]
+    assert "Game: Off Line" in user_text
+    assert "score is time spent on the line" in user_text
+    assert captured["response_format"]["type"] == "json_schema"
+    assert captured["max_tokens"] == 128
+    assert reading.score is None and reading.confidence == .9
 
 
 def test_agent57_score_reads_are_scheduled_asynchronously_and_processed_by_capture_time():
@@ -317,12 +349,14 @@ def test_gcastarter_episode_activation_resets_agent57_learning():
     policy._mute_until = 10.0
     policy.explorer = SimpleNamespace(reset_game=lambda _info: None)
     context = SimpleNamespace(game=SimpleNamespace(
-        player=SimpleNamespace(controls=SimpleNamespace(allowed_keys=[], allow_clicks=True))))
+        player=SimpleNamespace(controls=SimpleNamespace(allowed_keys={"w"},
+            lifecycle_keys={"r"}, allow_clicks=True))))
 
     asyncio.run(policy.activate(context))
 
     assert policy.adaptive_strategy.reset_at == 0.0
     assert policy._mute_until == -1.0
+    assert policy._allowed_keys == {"w", "r"}
 
 
 def test_observation_has_capture_time_for_score_timestamp():

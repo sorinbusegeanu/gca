@@ -1,6 +1,6 @@
-# GCA Development Roadmap — Revision 6.15
+# GCA Development Roadmap — Revision 6.18
 
-**Revision date:** 2026-12-18
+**Revision date:** 2026-12-19
 **Status:** Authoritative development roadmap  
 **Supersedes:** Revision 2.0 and revision 1.0; prior revisions are preserved in `roadmap-revision-1.0.md` and Git history.
 
@@ -8,6 +8,9 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 6.18 | 2026-12-19 | Records the V0.5.0 offline comparison (gameplay winner G by vision quality; Agent57 winner B by score/abstention balance) and the requested G/B four-game Qwen run. G/B scored 0.101699 normalized versus 0.178544 in the preceding same-day run, with most of the decrease in Cavebots. Post-run ABTI completed 51 checks but marks the run invalid for comparison because the registered profile expects GPT-6-Luna and this prompt experiment explicitly ran Qwen; one inference investigation remains incomplete. See `docs/experiments/GCA-Starter-V1.2.6-prompts-FG-agent57-DE.md` and the run artifact. |
+| 6.17 | 2026-12-18 | Registers GCA Starter V1.2.6 with selectable gameplay prompts D/F/G and Agent57 prompts B/D/E; defaults remain D/B. The offline evaluator advances to V0.5.0 and accepts the same additional variants while retaining the existing inference settings. Focused profile, schema and CLI tests pass; no inference or gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.2.6-prompts-FG-agent57-DE.md`. |
+| 6.16 | 2026-12-18 | Registers GCA Starter V1.2.5. Qwen gameplay runs can select offline prompt D with structured six-step JSON translated into the existing native executor; Agent57 uses offline score prompt B with game rules and schema-enforced nullable scores. The generic GameScaling prompt path stays available. Targeted GCA Starter, GameScaling and Agent57 regressions pass; no model evaluation or gameplay benchmark was run. See `docs/experiments/GCA-Starter-V1.2.5-offline-D-agent57-B-prompts.md`. |
 | 6.15 | 2026-12-18 | Advances the standalone offline evaluator to V0.4.0 with selectable gameplay (`--llm`), Agent57 visible score reading (`--agent57`) and ordered combined (`--all`) stages. Adds visually reviewed score/label annotations to the shared 40-scenario dataset, independent A/B/C score-reader prompts and score/abstention accuracy reporting. Focused evaluator tests pass; no inference or ABTI benchmark was run. See `docs/experiments/GCA-Starter-offline-LLM-eval-V0.4.0-agent57-score-reading.md`. |
 | 6.14 | 2026-12-18 | Advances the offline evaluator to V0.3.1 and changes its defaults to run variants A–E on dataset V2 in one evaluation. Per-variant schemas and inference settings remain intact. Targeted parser/default tests pass; no evaluation or ABTI benchmark was run. See `docs/experiments/GCA-Starter-offline-LLM-eval-V0.3.1-all-variants-default.md`. |
 | 6.13 | 2026-12-18 | Advances the offline LLM evaluator to V0.3. Adds reasoning-off prompt variants D/E with the existing six-step action schema, makes B/D/E the default comparison, includes vision quality in the score table and versions the corrected target annotations as dataset V2. Reviews all 25 inappropriate V0.2 B responses and records their game-specific patterns. The offline B/D/E run selected D by mean vision quality (1.60/5), but found 5/40 D and 13/40 E responses token-truncated at 256 tokens; next step is a shared 512-token offline rerun. Focused tests pass; no full ABTI benchmark was run. See `docs/experiments/GCA-Starter-offline-LLM-eval-V0.3-BDE.md`. |

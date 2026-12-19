@@ -395,7 +395,8 @@ class GcaStarterPolicy:
             max_tokens=int(config.get("gamescaling_max_tokens", 512)),
             timeout_s=float(config.get("gamescaling_timeout_s", 30.0)),
             history_len=int(config.get("gamescaling_history_len", 5)),
-            reasoning=bool(config.get("gamescaling_reasoning", True)))
+            reasoning=bool(config.get("gamescaling_reasoning", True)),
+            json_action_prompt_variant=config.get("gcastarter_json_action_prompt_variant"))
         self.controller_id = self.backend
         self.explorer = NotebookExplorer(seed=int(config.get("gcastarter_explorer_seed", 7)))
         self._task: asyncio.Task | None = None
@@ -430,7 +431,8 @@ class GcaStarterPolicy:
                 model=str(score_model),
                 api_key=config.get("gamescaling_api_key") or
                     os.environ.get("GAMESCALING_API_KEY") or os.environ.get("MODEL_API_KEY"),
-                timeout_s=float(config.get("gcastarter_score_timeout_s", 8.0)))
+                timeout_s=float(config.get("gcastarter_score_timeout_s", 8.0)),
+                prompt_variant=str(config.get("gcastarter_score_prompt_variant", "B")))
             self.adaptive_strategy = AdaptiveStrategyController(score_reader=score_reader,
                 seed=int(config.get("gcastarter_explorer_seed", 7)))
 
@@ -467,6 +469,15 @@ class GcaStarterPolicy:
         if hasattr(self.client, "reasoning_memory"):
             self.client.reasoning_memory = ""
         self._context = context
+        game = getattr(context, "game", None)
+        game_name = str(getattr(game, "game_name", None) or getattr(game, "game_id", None) or
+                        getattr(game, "title", None) or "the game")
+        game_rules = str(getattr(game, "game_rules", None) or
+                         getattr(game, "description", "") or "")
+        if getattr(self, "adaptive_strategy", None) is not None:
+            score_reader = getattr(self.adaptive_strategy, "score_reader", None)
+            if score_reader is not None:
+                score_reader.set_game_context(game_name, game_rules)
         if getattr(self, "debug_dump_enabled", False):
             from agents._gcastarter.debug_dump import AsyncDebugDumpWriter
             if self.debug_dump_writer is not None:
@@ -496,7 +507,10 @@ class GcaStarterPolicy:
         await self.client.activate(context)
         self.explorer.reset_game(None)
         player = getattr(getattr(context.game, "player", None), "controls", None)
-        self._allowed_keys = {str(key) for key in (getattr(player, "allowed_keys", ()) or ())}
+        self._allowed_keys = {str(key) for key in (
+            *(getattr(player, "allowed_keys", ()) or ()),
+            *(getattr(player, "lifecycle_keys", ()) or ()),
+        )}
         self._allow_mouse = bool(getattr(player, "allow_clicks", True))
         self._proposal = None
         self._task = None

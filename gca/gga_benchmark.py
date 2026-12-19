@@ -1269,6 +1269,16 @@ _VERSION_EXECUTION_PROFILES["V1.2.4-GCA-Starter"] = {
     "starter_version": "V1.2.4",
     "profile_description": "GCA Starter V1.2.4 retains V1.2.3 gameplay behavior and publishes only summary Markdown to ABTI from debug runs",
 }
+_VERSION_EXECUTION_PROFILES["V1.2.5-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.2.4-GCA-Starter"],
+    "starter_version": "V1.2.5",
+    "profile_description": "GCA Starter V1.2.5 applies offline gameplay prompt D with Qwen's six-step JSON action schema and Agent57 score prompt B when enabled",
+}
+_VERSION_EXECUTION_PROFILES["V1.2.6-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V1.2.5-GCA-Starter"],
+    "starter_version": "V1.2.6",
+    "profile_description": "GCA Starter V1.2.6 adds selectable gameplay prompt profiles D, F and G, and Agent57 score-reading profiles B, D and E; defaults remain D and B",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1427,7 +1437,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V1.2.4"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V1.2.6"}
 
 
 def latest_registered_version(agent: str,
@@ -5547,6 +5557,10 @@ async def run_gga_benchmark(args) -> int:
         "gcastarter_backend": (getattr(args, "gcastarter_backend", "gamescaling")
                               if agent_kind == "gcastarter" else None),
         "use_agent57": bool(getattr(args, "use_agent57", False)) if agent_kind == "gcastarter" else False,
+        "gcastarter_json_action_prompt_variant": getattr(
+            args, "gcastarter_json_action_prompt_variant", None) if agent_kind == "gcastarter" else None,
+        "gcastarter_score_prompt_variant": getattr(
+            args, "gcastarter_score_prompt_variant", "B") if agent_kind == "gcastarter" else None,
         "model": (getattr(args, "gamescaling_model", "gamescaling") if
                    agent_kind == "gcastarter" and
                    getattr(args, "gcastarter_backend", "gamescaling") == "codex_app_server" else
@@ -5776,6 +5790,9 @@ async def run_gga_benchmark(args) -> int:
             "lumine2_instruction": getattr(args, "lumine2_instruction", None),
             "gamescaling_model": getattr(args, "gamescaling_model", "gamescaling"),
             "gcastarter_backend": getattr(args, "gcastarter_backend", "gamescaling"),
+            "gcastarter_json_action_prompt_variant": getattr(
+                args, "gcastarter_json_action_prompt_variant", None),
+            "gcastarter_score_prompt_variant": getattr(args, "gcastarter_score_prompt_variant", "B"),
             "use_agent57": bool(getattr(args, "use_agent57", False)),
             "gcastarter_debug": bool(getattr(args, "gcastarter_debug", False)),
             "gamescaling_api_url": getattr(args, "gamescaling_api_url", None) or

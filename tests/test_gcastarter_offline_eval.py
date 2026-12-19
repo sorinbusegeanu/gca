@@ -213,6 +213,35 @@ def test_score_reader_configs_are_independently_editable_and_use_structured_sche
     assert len({item["system_prompt"] for item in variants}) == 3
 
 
+def test_requested_f_g_and_score_d_e_profiles_preserve_baseline_inference_settings():
+    from tools._gcastarter_eval.score_reader import load_score_variant
+
+    d, f, g = [load_variant(name) for name in ("D", "F", "G")]
+    score_b, score_d, score_e = [load_score_variant(name) for name in ("B", "D", "E")]
+    for candidate in (f, g):
+        assert candidate["schema_file"] == d["schema_file"]
+        assert (candidate["reasoning"], candidate["temperature"], candidate["max_tokens"]) == (
+            d["reasoning"], d["temperature"], d["max_tokens"])
+        assert candidate["schema"] == d["schema"]
+    for candidate in (score_d, score_e):
+        assert candidate["schema_file"] == score_b["schema_file"]
+        assert (candidate["reasoning"], candidate["temperature"], candidate["max_tokens"]) == (
+            score_b["reasoning"], score_b["temperature"], score_b["max_tokens"])
+        assert candidate["schema"] == score_b["schema"]
+    assert "Identify the player, cursor, relevant targets and obstacles" in f["prompt_template"]
+    assert "Determine the most useful action for the next 200 milliseconds" in g["prompt_template"]
+    assert "Identify the scoring objective from the game rules" in score_d["user_prompt_template"]
+    assert "current score rather than the historical best score" in score_e["user_prompt_template"]
+
+
+def test_cli_accepts_recommended_gameplay_and_agent57_variant_sets():
+    args = build_parser().parse_args([
+        "--all", "--variants", "D", "F", "G", "--agent57-variants", "B", "D", "E",
+    ])
+    assert args.variants == ["D", "F", "G"]
+    assert args.agent57_variants == ["B", "D", "E"]
+
+
 def test_agent57_cli_runs_score_stage_and_writes_deterministic_metrics(tmp_path, monkeypatch):
     from tools._gcastarter_eval.score_reader import build_score_messages, load_score_variant
 

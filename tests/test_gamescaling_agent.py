@@ -23,6 +23,88 @@ def test_gamescaling_six_slice_action_maps_to_gca_native_inputs():
     assert candidate["mouse_endpoint"] == (138, 68)
 
 
+def test_gcastarter_experiment_d_prompt_uses_validated_six_step_json_action():
+    import asyncio
+    from agents.gamescaling import GameScalingProposalClient
+
+    context = SimpleNamespace(game=SimpleNamespace(
+        game_id="off_line", game_name="Off Line", description="Stay on the line.",
+        player=SimpleNamespace(context=SimpleNamespace(control_notes="Use Arrow keys."),
+            controls=SimpleNamespace(allowed_keys={"ArrowUp", "ArrowLeft", "ArrowRight"},
+                lifecycle_keys={"Space"}, allow_clicks=False))))
+    client = GameScalingProposalClient(model="Qwen/Qwen3.5-0.8B", json_action_prompt_variant="D")
+    asyncio.run(client.activate(context))
+
+    assert client.system_prompt == __import__("json").loads(
+        __import__("pathlib").Path("tools/_gcastarter_eval/configs/D.json").read_text()
+    )["prompt_template"].replace("{game_name}", "Off Line").replace(
+        "{game_rules}", "Stay on the line.").replace("{controls}", "Use Arrow keys.")
+    assert client.json_action_schema["properties"]["steps"]["items"]["properties"]["keys"]["items"]["enum"] == [
+        "ArrowLeft", "ArrowRight", "ArrowUp", "Space"]
+    assert client.json_action_schema["properties"]["mouse_dx"] == {"const": 0}
+    assert client.json_action_schema["properties"]["scroll"] == {"const": 0}
+
+
+def test_gcastarter_experiment_d_json_response_converts_to_native_six_slice_action():
+    from agents._gcastarter.json_prompt_adapter import parse_json_action
+
+    action = parse_json_action({
+        "steps": [
+            {"keys": ["ArrowRight"], "mouse_buttons": []},
+            {"keys": ["ArrowRight"], "mouse_buttons": []},
+            {"keys": [], "mouse_buttons": []},
+            {"keys": [], "mouse_buttons": []},
+            {"keys": [], "mouse_buttons": []},
+            {"keys": [], "mouse_buttons": []},
+        ], "mouse_dx": 64, "mouse_dy": -32, "scroll": 1,
+    }, allowed_keys={"ArrowRight"}, allow_mouse=True, viewport=(320, 200))
+
+    assert action.parsed and action.steps == [["Right"], ["Right"], [], [], [], []]
+    assert action.mouse == (200.0, -160.0, 1.0)
+
+
+def test_qwen_experiment_d_request_uses_structured_json_and_native_execution(monkeypatch):
+    import asyncio
+    import io
+    import json
+    from PIL import Image
+    from agents.gamescaling import GameScalingProposalClient
+
+    context = SimpleNamespace(game=SimpleNamespace(
+        game_id="off_line", game_name="Off Line", description="Stay on the line.",
+        player=SimpleNamespace(context=SimpleNamespace(control_notes="Arrow keys."),
+            controls=SimpleNamespace(allowed_keys={"ArrowRight"}, allow_clicks=False))))
+    client = GameScalingProposalClient(model="Qwen/Qwen3.5-0.8B", json_action_prompt_variant="D")
+    asyncio.run(client.activate(context))
+    request = {}
+    class Response:
+        def raise_for_status(self): pass
+        def json(self):
+            return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps({
+                "steps": [{"keys": ["ArrowRight"], "mouse_buttons": []}] +
+                         [{"keys": [], "mouse_buttons": []} for _ in range(5)],
+                "mouse_dx": 0, "mouse_dy": 0, "scroll": 0,
+            })}}], "usage": {"total_tokens": 20}}
+    class Session:
+        def post(self, _url, *, json, **_kwargs):
+            request.update(json)
+            return Response()
+    client.session = Session()
+    image = io.BytesIO()
+    Image.new("RGB", (320, 200), "white").save(image, format="JPEG")
+    observation = SimpleNamespace(image_bytes=image.getvalue(), execution_history=[],
+        public_info={"width": 320, "height": 200}, held_state={}, t=1.0,
+        observation_id="obs-1", observation_index=1, episode_id="ep-1")
+
+    proposal = client._infer(observation)
+
+    assert request["temperature"] == 0
+    assert request["max_tokens"] == 256
+    assert request["chat_template_kwargs"] == {"enable_thinking": False}
+    assert request["response_format"]["json_schema"]["schema"] == client.json_action_schema
+    assert proposal.decision.plan.actions[0]["steps"][0]["keys"] == ["ArrowRight"]
+
+
 def test_gamescaling_wheel_with_held_keys_is_ineligible_for_gga_dispatch():
     from agents._gamescaling.action import parse_action
     from agents.gamescaling import gamescaling_action_to_gca
