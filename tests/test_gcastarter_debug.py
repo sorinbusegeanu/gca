@@ -166,12 +166,15 @@ def test_debug_publisher_copies_postmortem_summary_to_abti(tmp_path, monkeypatch
     postmortem = output / "postmortem" / "postmortem.md"
     postmortem.parent.mkdir(parents=True)
     postmortem.write_text("# Gameplay post-mortem\n", encoding="utf-8")
+    consolidation = postmortem.parent / "script_consolidation.md"
+    consolidation.write_text("# Script Consolidation\n", encoding="utf-8")
     (output / "results.md").write_text("# Evaluation results\n", encoding="utf-8")
 
     runner._publish_debug_artifacts(output, "run-id", ["evaluation complete"])
 
     mirror = tmp_path / "abti" / f"run-id--{runner.BENCHMARK_VERSION}"
     assert (mirror / "postmortem.md").read_text() == "# Gameplay post-mortem\n"
+    assert (mirror / "script_consolidation.md").read_text() == "# Script Consolidation\n"
     assert (mirror / "results.md").read_text() == "# Evaluation results\n"
     assert (mirror / "sysout.md").is_file()
 
@@ -197,7 +200,7 @@ def test_debug_cli_enables_policy_capture_and_writes_sysout(tmp_path, monkeypatc
     import json
     monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
     assert runner.main(["--debug"]) == 0
-    run_dir = next((tmp_path / "data/experiments/GCA-Starter/V2.0.3").iterdir())
+    run_dir = next((tmp_path / "data/experiments/GCA-Starter/V2.0.8").iterdir())
     sysout = (run_dir / "sysout.md").read_text()
     assert "starting " in sysout
     assert f"overall normalized score=0.000000" in sysout

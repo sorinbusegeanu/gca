@@ -1335,6 +1335,31 @@ _VERSION_EXECUTION_PROFILES["V2.0.3-GCA-Starter"] = {
     "starter_version": "V2.0.3",
     "profile_description": "GCA Starter V2.0.3 publishes evaluation results, sysout and post-mortem Markdown files to the ABTI mirror",
 }
+_VERSION_EXECUTION_PROFILES["V2.0.4-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.3-GCA-Starter"],
+    "starter_version": "V2.0.4",
+    "profile_description": "GCA Starter V2.0.4 detects sparse visual activity as lifecycle stagnation and probes lower-center start targets",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.5-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.4-GCA-Starter"],
+    "starter_version": "V2.0.5",
+    "profile_description": "GCA Starter V2.0.5 centers the lower start probe on observed normalized y=0.625",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.6-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.5-GCA-Starter"],
+    "starter_version": "V2.0.6",
+    "profile_description": "GCA Starter V2.0.6 prioritizes publicly documented lifecycle keys during stagnant-screen recovery",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.7-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.6-GCA-Starter"],
+    "starter_version": "V2.0.7",
+    "profile_description": "GCA Starter V2.0.7 adds script consolidation after post-mortem analysis and clearer script/evidence summaries",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.8-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.7-GCA-Starter"],
+    "starter_version": "V2.0.8",
+    "profile_description": "GCA Starter V2.0.8 adds opt-in Qwen3.8-27B strategic inference through the configured local OpenAI-compatible API",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1493,7 +1518,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.3"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.8"}
 
 
 def latest_registered_version(agent: str,
@@ -6340,6 +6365,8 @@ async def run_gga_benchmark(args) -> int:
         f"- Aggregate normalized score: `{results['aggregate_score']}` (0–1)",
         f"- Post-mortem analysis: `{results['postmortem_analysis']['status']}`; "
         f"report `{results['postmortem_analysis']['report']}`",
+        f"- Script consolidation: `{(results['postmortem_analysis'].get('script_consolidation') or {}).get('status', 'unavailable')}`; "
+        f"report `{(results['postmortem_analysis'].get('script_consolidation') or {}).get('report', 'not available')}`",
         f"- Scoring coverage: `{results['metrics']['scoring_coverage']['scored']}/{results['metrics']['scoring_coverage']['total']}`",
         "- Scores use the official reference normalization, with local evaluator readers.", "",
         "- Latency mean/p95 (screenshot ms; decision s; observation-to-action s): "

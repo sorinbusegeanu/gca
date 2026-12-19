@@ -619,6 +619,60 @@ def analyze_visual_response(value: Any, evidence: Mapping[str, Any]) -> dict[str
         "overall_summary": value["overall_summary"]}
 
 
+def summarize_llm_scripts(events: Iterable[Mapping[str, Any]], artifact_root: Path) -> dict[str, Any]:
+    """Summarize registered LLM scripts and their later execution from trace/debug evidence."""
+    rows = [dict(event) for event in events]
+    definitions: dict[tuple[str, str], Mapping[str, Any]] = {}
+    for path in Path(artifact_root).glob("gcastarter_debug/**/answer_*.json"):
+        try:
+            answer = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        request_id = str((answer.get("validation") or {}).get("request_id") or "")
+        parsed = answer.get("parsed") or {}
+        for script in parsed.get("new_scripts", []):
+            if isinstance(script, Mapping) and script.get("script_id"):
+                definitions[(request_id, str(script["script_id"]))] = script
+
+    registered: dict[str, dict[str, Any]] = {}
+    proposed_count = rejected_count = 0
+    for event in rows:
+        if event.get("event_type") != "gcastarter.strategic_scripts":
+            continue
+        payload = _payload(event)
+        rejected_count += len(payload.get("rejected_scripts") or {})
+        request_id = str(payload.get("request_id") or _correlations(event).get("request_id") or "")
+        proposed_count += max(int(payload.get("proposed_script_count", 0) or 0),
+            sum(1 for source_request, _script_id in definitions if source_request == request_id))
+        event_definitions = {str(item.get("script_id")): item
+            for item in payload.get("registered_scripts", []) if isinstance(item, Mapping)}
+        for script_id in payload.get("registered_script_ids") or []:
+            key = str(script_id)
+            script = event_definitions.get(key) or definitions.get((request_id, key), {})
+            registered.setdefault(key, {"script_id": key, "steps": list(script.get("steps") or []),
+                "selected_count": 0})
+
+    for event in rows:
+        payload = _payload(event)
+        if event.get("event_type") == "gcastarter.script_arbitration":
+            script_id = str(payload.get("script_id") or "")
+            if script_id in registered and payload.get("selected_source") == "gcastarter_strategic_script":
+                registered[script_id]["selected_count"] += 1
+    return {"proposed_count": proposed_count, "registered_count": len(registered),
+        "rejected_count": rejected_count, "scripts": list(registered.values())}
+
+
+def _action_label(row: Mapping[str, Any]) -> str:
+    keys = row.get("actual_held_keys") or row.get("keys") or []
+    buttons = row.get("actual_held_buttons") or row.get("mouse_buttons") or []
+    parts = ["+".join(str(key) for key in keys)] if keys else []
+    parts.extend(f"{button} mouse" for button in buttons)
+    wheel = row.get("actual_wheel", row.get("wheel", 0))
+    if wheel:
+        parts.append(f"scroll {wheel:+g}")
+    return " + ".join(parts) if parts else "idle"
+
+
 def _build_prompt(evidence: Mapping[str, Any], metrics: Mapping[str, Any]) -> str:
     prompt_metrics = dict(metrics)
     input_activity = dict(metrics.get("input_activity", {}))
@@ -706,10 +760,25 @@ def _render_episode(report: Mapping[str, Any]) -> str:
         if not visual.get("problems"):
             lines.append("No concrete gameplay problem was identified from the sampled screenshots.")
         for issue in visual.get("problems", []):
+            evidence = visual.get("report_evidence", {})
+            screenshot_map = evidence.get("screenshots", {})
+            action_map = evidence.get("actions", {})
+            screenshots = []
+            for screenshot_id in issue.get("screenshot_ids", [])[:3]:
+                ref = screenshot_map.get(screenshot_id)
+                if ref:
+                    screenshots.append(f"[{ref['elapsed_s']:.1f}s]({ref['path']})")
+            action_counts: dict[str, int] = {}
+            for execution_id in issue.get("execution_ids", []):
+                ref = action_map.get(execution_id)
+                if ref:
+                    action_counts[ref["label"]] = action_counts.get(ref["label"], 0) + 1
+            action_summary = ", ".join(
+                f"{label} ×{count}" if count > 1 else label
+                for label, count in action_counts.items()) or "none recorded"
             lines += [f"- **{issue['category']} {issue['start_s']:.1f}–{issue['end_s']:.1f}s "
                 f"({issue['duration_s']:.1f}s):** {issue['description']}",
-                f"  - Screenshots: {', '.join(issue['screenshot_ids']) or 'none'}; "
-                f"executed actions: {', '.join(issue['execution_ids']) or 'none'}.",
+                f"  - Screenshots: {', '.join(screenshots) or 'none'}; actions: {action_summary}.",
                 f"  - Cause ({issue['cause_confidence']}): {issue['confirmed_cause'] or 'not established'}."]
         lines += ["", "### Visual summary", "", visual.get("overall_summary", "Unavailable."), ""]
         rejected = visual.get("rejected_visual_problems", [])
@@ -720,11 +789,33 @@ def _render_episode(report: Mapping[str, Any]) -> str:
             lines.append("")
     else:
         lines += ["", "### Visual summary", "", report.get("visual_error", "Visual review unavailable."), ""]
+    scripts_summary = report.get("llm_scripts") or {}
+    lines += ["### LLM-generated scripts", "",
+        f"Proposed: {scripts_summary.get('proposed_count', 0)}; registered: "
+        f"{scripts_summary.get('registered_count', 0)}; rejected: {scripts_summary.get('rejected_count', 0)}."]
+    if scripts_summary.get("scripts"):
+        for script in scripts_summary["scripts"]:
+            steps = []
+            for step in script.get("steps", []):
+                keys = "+".join(step.get("keys") or [])
+                buttons = "+".join(step.get("mouse_buttons") or [])
+                position = step.get("mouse_position")
+                label = "+".join(value for value in (keys, buttons) if value) or "idle"
+                if position is not None:
+                    label += f" at ({position[0]:.2f}, {position[1]:.2f})"
+                if step.get("wheel"):
+                    label += f" scroll {step['wheel']:+g}"
+                steps.append(f"{label} for {step.get('duration_ms', 0)}ms")
+            lines.append(f"- `{script['script_id']}`: {'; '.join(steps) or 'definition unavailable'}; "
+                f"selected by the CPU {script.get('selected_count', 0)} time(s).")
+    else:
+        lines.append("No registered LLM-generated scripts.")
+    lines.append("")
     discrepancies = scripts["requested_executed_discrepancies"]
     if discrepancies:
         lines += ["### Requested versus executed inputs", ""]
         for row in discrepancies:
-            lines.append(f"- `{row['execution_id']}` at {row['elapsed_s']}s: missing keys "
+            lines.append(f"- At {row['elapsed_s']}s: missing keys "
                 f"{row['missing_keys']}, missing buttons {row['missing_buttons']}, "
                 f"wheel mismatch={row['wheel_mismatch']}.")
         lines.append("")
@@ -773,7 +864,7 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
         report: dict[str, Any] = {"run_id": run_id, "game_id": game_id,
             "duration_s": duration_s, "trace_metrics": metrics,
             "visual_status": "unavailable", "visual_analysis": None,
-            "visual_latency_s": None}
+            "visual_latency_s": None, "llm_scripts": summarize_llm_scripts(events, root)}
         if evidence["screenshots"]:
             try:
                 if client_factory is None:
@@ -790,6 +881,22 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
                     schema=POSTMORTEM_SCHEMA)
                 parsed = result.get("parsed") if isinstance(result, Mapping) else result
                 report["visual_analysis"] = analyze_visual_response(parsed, evidence)
+                screenshot_evidence = {}
+                for row in evidence["screenshots"]:
+                    try:
+                        relative = Path(row["image_path"]).resolve().relative_to(root)
+                    except ValueError:
+                        continue
+                    screenshot_evidence[row["screenshot_id"]] = {
+                        "elapsed_s": row["elapsed_s"], "path": "../" + relative.as_posix()}
+                actions_by_id = {row["execution_id"]: row for row in evidence["action_events"]}
+                cited_ids = {value for issue in report["visual_analysis"].get("problems", [])
+                             for value in issue.get("execution_ids", [])}
+                report["visual_analysis"]["report_evidence"] = {
+                    "screenshots": screenshot_evidence,
+                    "actions": {key: {"elapsed_s": actions_by_id[key]["elapsed_s"],
+                        "label": _action_label(actions_by_id[key])}
+                        for key in cited_ids if key in actions_by_id}}
                 report["visual_status"] = "complete"
                 report["visual_latency_s"] = float(latency)
             except Exception as exc:
@@ -800,6 +907,22 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
             report["visual_error"] = "No retained screenshots were available for visual review."
             report["visual_status"] = "no_screenshots"
         reports.append(report)
+    from tools.gga_script_consolidation import run_script_consolidation
+    consolidation_episodes = [{"game_id": game_id, "events": events}
+        for (_run_id, game_id, _episode_id), events in grouped.items()]
+    try:
+        consolidation = run_script_consolidation(consolidation_episodes, root, client,
+            postmortems=reports)
+    except Exception as exc:
+        message = f"{type(exc).__name__}: {exc}"[:300]
+        consolidation_path = root / "postmortem" / "script_consolidation.md"
+        consolidation_path.parent.mkdir(parents=True, exist_ok=True)
+        consolidation_path.write_text(
+            "# Script Consolidation\n\nAnalysis unavailable: " + message + "\n",
+            encoding="utf-8")
+        consolidation = {"status": "failed", "report": "postmortem/script_consolidation.md",
+            "error": message, "recommendation_count": 0, "latency_s": None}
+
     if client is not None:
         try:
             client.close()
@@ -810,11 +933,13 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
     report_root.mkdir(parents=True, exist_ok=True)
     result = {"schema_version": 1, "provider": "codex_app_server", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "episodes": reports,
-        "visual_review_failures": sum(row["visual_status"] != "complete" for row in reports)}
+        "visual_review_failures": sum(row["visual_status"] != "complete" for row in reports),
+        "script_consolidation": consolidation}
     (report_root / "postmortem.json").write_text(json.dumps(result, ensure_ascii=False,
         indent=2, allow_nan=False) + "\n", encoding="utf-8")
     (report_root / "postmortem.md").write_text(render_postmortem(result), encoding="utf-8")
     return {"status": "complete" if result["visual_review_failures"] == 0 else "partial",
         "report": "postmortem/postmortem.md", "episodes": len(reports),
         "visual_review_failures": result["visual_review_failures"],
+        "script_consolidation": consolidation,
         "last_error": client_error}

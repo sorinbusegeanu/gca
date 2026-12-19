@@ -1,0 +1,188 @@
+import json
+
+import pytest
+
+from tools.gga_script_consolidation import (
+    STARTER_LIBRARY_PATH,
+    build_v2_cpu_seed_library,
+    collect_script_execution_evidence,
+    load_script_library,
+    render_script_consolidation,
+    validate_consolidation_response,
+)
+
+
+def test_persistent_seed_library_matches_the_v2_cpu_seed_behaviours():
+    scripts = load_script_library()
+    generated = build_v2_cpu_seed_library()
+
+    assert scripts == generated
+    assert len({script["script_id"] for script in scripts}) == len(scripts)
+    assert any(script["script_id"].startswith("cpu-idle-") for script in scripts)
+    assert {"start-space", "start-enter", "restart-r",
+            "start-click-center", "start-click-lower-center"} <= {
+                script["script_id"] for script in scripts}
+
+
+def test_script_evidence_requires_confirmed_execution_and_selects_neighbor_screenshots(tmp_path):
+    from PIL import Image
+
+    image_paths = {}
+    for observation_id in ("before", "during", "after"):
+        path = tmp_path / f"{observation_id}.jpg"
+        Image.new("RGB", (4, 4), "white").save(path)
+        image_paths[observation_id] = path
+    events = [
+        {"event_type": "evidence.screenshot_retained", "elapsed_gameplay_s": 1,
+         "payload": {"observation_id": "before", "path": "before.jpg"}},
+        {"event_type": "evidence.screenshot_retained", "elapsed_gameplay_s": 2.25,
+         "payload": {"observation_id": "during", "path": "during.jpg"}},
+        {"event_type": "evidence.screenshot_retained", "elapsed_gameplay_s": 4,
+         "payload": {"observation_id": "after", "path": "after.jpg"}},
+        {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": 2,
+         "payload": {"selected_source": "gcastarter_strategic_script",
+                     "script_id": "exp-move", "observation_id": "during"}},
+        {"event_type": "action.execution_feedback", "elapsed_gameplay_s": 2.5,
+         "payload": {"execution_id": "exec-confirmed", "pre_action_observation_id": "during",
+                     "actual_input": True, "held_keys": ["ArrowRight"],
+                     "held_buttons": [], "wheel": 0}},
+        {"event_type": "action.execution_feedback", "elapsed_gameplay_s": 3,
+         "payload": {"execution_id": "exec-unconfirmed", "pre_action_observation_id": "other",
+                     "actual_input": False, "held_keys": [], "held_buttons": [], "wheel": 0}},
+    ]
+    script = {"script_id": "exp-move", "steps": [{"keys": ["ArrowRight"],
+        "mouse_buttons": [], "mouse_position": None, "wheel": 0, "duration_ms": 300}]}
+
+    evidence = collect_script_execution_evidence(
+        [{"game_id": "sample", "events": events}], {"exp-move": script}, tmp_path)
+
+    assert len(evidence["scripts"]) == 1
+    execution = evidence["scripts"][0]["executions"][0]
+    assert execution["confirmed_physical_input"] is True
+    assert execution["actual_input"][0]["keys"] == ["ArrowRight"]
+    assert [item["role"] for item in execution["screenshots"]] == ["before", "during", "after"]
+    assert [item["path"] for item in execution["screenshots"]] == [
+        str(image_paths[key]) for key in ("before", "during", "after")]
+
+
+def test_consolidation_response_rejects_unknown_duplicate_and_unexecuted_ids():
+    candidate = {"script_id": "exp-good", "steps": [{"keys": ["Space"],
+        "mouse_buttons": [], "mouse_position": None, "wheel": 0, "duration_ms": 100}]}
+    candidates = {"exp-good": {"script": candidate, "executed": True},
+                  "exp-no-input": {"script": {**candidate, "script_id": "exp-no-input"},
+                                   "executed": False}}
+    valid = {"recommendations": [{"script_id": "exp-good", "observed_outcome": "Score rose.",
+        "retention_reason": "Reusable timing test.", "transferability": "Broad.",
+        "dependencies": "Requires a start key.", "equivalent_library_script_ids": [],
+        "confidence": "Medium"}]}
+
+    assert validate_consolidation_response(valid, candidates, []) == valid["recommendations"]
+    for script_id in ("unknown", "exp-no-input"):
+        invalid = json.loads(json.dumps(valid))
+        invalid["recommendations"][0]["script_id"] = script_id
+        with pytest.raises(ValueError):
+            validate_consolidation_response(invalid, candidates, [])
+    duplicate = json.loads(json.dumps(valid))
+    duplicate["recommendations"].append(dict(duplicate["recommendations"][0]))
+    with pytest.raises(ValueError, match="duplicate"):
+        validate_consolidation_response(duplicate, candidates, [])
+
+
+def test_report_includes_transferability_confidence_and_complete_script_definitions():
+    script = {"script_id": "exp-fire-move", "steps": [{"keys": ["a"],
+        "mouse_buttons": ["left"], "mouse_position": [0.5, 0.75], "wheel": 0,
+        "duration_ms": 500}]}
+    recommendations = [{"script_id": "exp-fire-move", "observed_outcome": "Score increased.",
+        "retention_reason": "Combines movement and firing.", "transferability": "May transfer to shooters.",
+        "dependencies": "Depends on left mouse being fire.",
+        "equivalent_library_script_ids": [], "confidence": "High"}]
+
+    markdown = render_script_consolidation(recommendations, {"exp-fire-move": script})
+
+    assert "| exp-fire-move | Score increased. |" in markdown
+    assert "May transfer to shooters" in markdown
+    assert "Confidence |" in markdown
+    assert json.dumps([script], indent=2) in markdown
+
+
+def test_run_postmortem_calls_consolidation_after_visual_review_and_writes_report(tmp_path):
+    from PIL import Image
+
+    from tools.gga_postmortem import POSTMORTEM_SCHEMA, run_postmortem
+
+    episode = tmp_path / "episodes" / "episode-1"
+    episode.mkdir(parents=True)
+    events = []
+    for index, (observation_id, elapsed) in enumerate((("obs-before", 0.5),
+            ("obs-during", 1.5), ("obs-after", 2.5))):
+        frame = episode / f"frame-{index}.jpg"
+        Image.new("RGB", (8, 8), "white").save(frame)
+        events.append({"event_type": "evidence.screenshot_retained", "game_id": "asteroid_capitalist",
+            "run_id": "run-1", "episode_id": "episode-1", "elapsed_gameplay_s": elapsed,
+            "correlations": {"observation_id": observation_id},
+            "payload": {"observation_id": observation_id, "path": str(frame.relative_to(tmp_path))}})
+    script = {"script_id": "exp-fire-move", "steps": [{"keys": ["d"],
+        "mouse_buttons": ["left"], "mouse_position": [0.5, 0.5], "wheel": 0,
+        "duration_ms": 500}]}
+    events.extend([
+        {"event_type": "gcastarter.strategic_scripts", "game_id": "asteroid_capitalist",
+         "run_id": "run-1", "episode_id": "episode-1", "elapsed_gameplay_s": 0.9,
+         "payload": {"request_id": "req-1", "status": "valid",
+             "registered_script_ids": ["exp-fire-move"], "registered_scripts": [script]}},
+        {"event_type": "gcastarter.script_arbitration", "game_id": "asteroid_capitalist",
+         "run_id": "run-1", "episode_id": "episode-1", "elapsed_gameplay_s": 1.0,
+         "payload": {"selected_source": "gcastarter_strategic_script",
+             "script_id": "exp-fire-move", "observation_id": "obs-during"}},
+        {"event_type": "action.execution_feedback", "game_id": "asteroid_capitalist",
+         "run_id": "run-1", "episode_id": "episode-1", "elapsed_gameplay_s": 2.0,
+         "payload": {"execution_id": "exec-1", "pre_action_observation_id": "obs-during",
+             "actual_input": True, "held_keys": ["d"], "held_buttons": ["left"], "wheel": 0}},
+        {"event_type": "evaluator.score", "game_id": "asteroid_capitalist",
+         "run_id": "run-1", "episode_id": "episode-1", "elapsed_gameplay_s": 0.8,
+         "payload": {"score": 0}},
+        {"event_type": "evaluator.score", "game_id": "asteroid_capitalist",
+         "run_id": "run-1", "episode_id": "episode-1", "elapsed_gameplay_s": 2.4,
+         "payload": {"score": 10}},
+    ])
+    (episode / "trace.jsonl").write_text("\n".join(json.dumps(event) for event in events),
+                                           encoding="utf-8")
+
+    class FakeClient:
+        def __init__(self):
+            self.calls = []
+            self.system_prompts = []
+
+        def start_episode(self, *, system_prompt):
+            self.system_prompts.append(system_prompt)
+
+        def run_structured(self, *, prompt, image_paths, schema):
+            self.calls.append((prompt, image_paths, schema))
+            if schema == POSTMORTEM_SCHEMA:
+                return ({"parsed": {"state_assessments": [
+                    {"screenshot_id": key, "state": "active_gameplay",
+                     "visible_progress": key == "obs-after", "action_correlated_change": key == "obs-after",
+                     "summary": "Active gameplay"} for key in ("obs-before", "obs-during", "obs-after")],
+                    "problems": [], "overall_summary": "Score rises after the generated script."}}, 0.2)
+            return ({"parsed": {"recommendations": [{"script_id": "exp-fire-move",
+                "observed_outcome": "Score rose from 0 to 10.",
+                "retention_reason": "Combines motion and firing.",
+                "transferability": "May transfer to shooters.",
+                "dependencies": "Left mouse must fire.",
+                "equivalent_library_script_ids": [], "confidence": "Medium"}]}}, 0.3)
+
+        def close(self):
+            pass
+
+    client = FakeClient()
+    library_before = STARTER_LIBRARY_PATH.read_bytes()
+    result = run_postmortem(tmp_path, client_factory=lambda: client)
+
+    assert result["script_consolidation"]["status"] == "complete"
+    assert len(client.calls) == 2
+    assert client.calls[1][2]["properties"]["recommendations"]
+    assert len(client.calls[1][1]) == 3
+    assert "Fly home" in client.calls[1][0]
+    report = (tmp_path / "postmortem" / "script_consolidation.md").read_text()
+    assert "exp-fire-move" in report
+    assert "500" in report
+    assert STARTER_LIBRARY_PATH.read_bytes() == library_before

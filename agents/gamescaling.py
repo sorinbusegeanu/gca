@@ -8,6 +8,7 @@ import io
 import json
 import math
 import os
+from pathlib import Path
 import re
 import time
 import uuid
@@ -128,7 +129,10 @@ class GameScalingProposalClient:
             correlations=({"observation_id": payload["observation_id"]}
                 if payload["observation_id"] else {}), critical=False)
 
-    async def activate(self, context) -> None:
+    async def activate(self, context, *, system_prompt: str | None = None) -> None:
+        if system_prompt is not None:
+            self.system_prompt = str(system_prompt)
+            return
         game = getattr(context, "game", None)
         name = str(getattr(game, "game_name", None) or getattr(game, "game_id", None) or
                    getattr(game, "title", None) or "the game")
@@ -161,6 +165,53 @@ class GameScalingProposalClient:
         self.system_prompt = build_system_prompt(name, rules=translate_controls(rule_text),
             key_bindings=bindings or None,
             mouse_aim=bool(getattr(getattr(player, "controls", None), "allow_clicks", True)))
+
+    async def run_structured(self, *, prompt: str, image_paths, schema):
+        """Issue a structured multimodal request for GCA Starter V2 strategy."""
+        return await asyncio.to_thread(self._run_structured, prompt, image_paths, schema)
+
+    def _run_structured(self, prompt: str, image_paths, schema):
+        messages = []
+        if self.system_prompt:
+            messages.append({"role": "system", "content": self.system_prompt})
+        content = [{"type": "text", "text": str(prompt)}]
+        for path in image_paths:
+            content.append({"type": "image_url", "image_url": {
+                "url": _image_url(Path(path).read_bytes())}})
+        messages.append({"role": "user", "content": content})
+        body = {"model": self.model, "messages": messages, "temperature": 0.2,
+            "max_tokens": self.max_tokens, "response_format": {"type": "json_schema",
+                "json_schema": {"name": "gcastarter_strategic_scripts", "strict": True,
+                                "schema": schema}}}
+        started = time.perf_counter()
+        self.metrics["http_requests"] = int(self.metrics.get("http_requests", 0)) + 1
+        self.metrics["model_calls"] = int(self.metrics.get("model_calls", 0)) + 1
+        try:
+            response = self.session.post(self.url, json=body, headers=self._headers(),
+                                         timeout=self.timeout_s)
+            response.raise_for_status()
+            payload = response.json()
+            choice = (payload.get("choices") or [{}])[0]
+            message = choice.get("message") or {}
+            text = message.get("content") or ""
+            if isinstance(text, list):
+                text = "".join(str(part.get("text") or "") for part in text
+                               if isinstance(part, Mapping))
+            if not isinstance(text, str):
+                raise ValueError("structured model response content was not text")
+            parsed = json.loads(text)
+            latency = max(0.0, time.perf_counter() - started)
+            self.metrics.setdefault("model_response_latency_s", []).append(round(latency, 6))
+            usage = payload.get("usage") if isinstance(payload, Mapping) else None
+            if isinstance(usage, Mapping):
+                for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                    if isinstance(usage.get(key), (int, float)) and not isinstance(usage.get(key), bool):
+                        self.metrics[key] = int(self.metrics.get(key, 0)) + max(0, int(usage[key]))
+            return {"text": text, "parsed": parsed, "usage": usage or {}}, latency
+        except Exception:
+            self.metrics["inference_failures"] = int(
+                self.metrics.get("inference_failures", 0)) + 1
+            raise
 
     async def finish_episode(self) -> None:
         # Context is constructed from each observation's physically confirmed history.

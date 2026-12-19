@@ -22,12 +22,14 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V2.0.3"
-BENCHMARK_VERSION = "V2.0.3-GCA-Starter"
+VERSION = "V2.0.8"
+BENCHMARK_VERSION = "V2.0.8-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
+    "qwen3.8": "qwen3.8-27b-iq3-s",
 }
+QWEN38_ENDPOINT = "http://127.0.0.1:30002/v1"
 
 
 def score_line(row: dict) -> str:
@@ -62,8 +64,8 @@ def _positive_seconds(value: str) -> float:
     return seconds
 
 
-def _models_endpoint() -> str:
-    base = (os.environ.get("GAMESCALING_API_URL") or
+def _models_endpoint(base_url: str | None = None) -> str:
+    base = (base_url or os.environ.get("GAMESCALING_API_URL") or
         os.environ.get("MODEL_API_URL") or os.environ.get("MODEL_BASE_URL") or
         "http://127.0.0.1:8000/v1").rstrip("/")
     if base.endswith("/chat/completions"):
@@ -71,9 +73,9 @@ def _models_endpoint() -> str:
     return base + "/models" if base.endswith("/v1") else base + "/v1/models"
 
 
-def _preflight_model(model: str) -> tuple[bool, str | None]:
+def _preflight_model(model: str, base_url: str | None = None) -> tuple[bool, str | None]:
     """Verify the OpenAI-compatible endpoint is up and advertises the requested model."""
-    request = urllib.request.Request(_models_endpoint(), method="GET")
+    request = urllib.request.Request(_models_endpoint(base_url), method="GET")
     api_key = os.environ.get("GAMESCALING_API_KEY") or os.environ.get("MODEL_API_KEY")
     if api_key:
         request.add_header("Authorization", f"Bearer {api_key}")
@@ -96,8 +98,11 @@ def _preflight_model(model: str) -> tuple[bool, str | None]:
 
 def _argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", choices=("codex",), default="codex",
-        help="strategic model: GPT-6-Luna through Codex App Server")
+    backend = parser.add_mutually_exclusive_group()
+    backend.add_argument("--model", choices=("codex",), default="codex",
+        help="strategic model: GPT-6-Luna through Codex App Server (default)")
+    backend.add_argument("--qwen3.8", dest="qwen3_8", action="store_true",
+        help="use qwen3.8-27b-iq3-s through http://127.0.0.1:30002/v1")
     parser.add_argument("--debug", action="store_true",
         help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
     parser.add_argument("--fasteval", action="store_true",
@@ -130,6 +135,9 @@ def _publish_debug_artifacts(output: Path, run_id: str, stdout_lines: list[str])
     postmortem = output / "postmortem" / "postmortem.md"
     if postmortem.is_file():
         shutil.copy2(postmortem, target / "postmortem.md")
+    consolidation = output / "postmortem" / "script_consolidation.md"
+    if consolidation.is_file():
+        shutil.copy2(consolidation, target / "script_consolidation.md")
 
 
 def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
@@ -198,6 +206,15 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     cli = _argument_parser().parse_args(argv)
+    model_key = "qwen3.8" if cli.qwen3_8 else cli.model
+    model_id = MODEL_NAMES[model_key]
+    backend = "gamescaling" if cli.qwen3_8 else "codex_app_server"
+    endpoint = QWEN38_ENDPOINT if cli.qwen3_8 else None
+    if cli.qwen3_8:
+        ready, error = _preflight_model(model_id, endpoint)
+        if not ready:
+            print(error, file=sys.stderr)
+            return 2
     run_id = datetime.now(timezone.utc).strftime("gcastarter-%Y%m%d_%H%M%S")
     output = ROOT / "data" / "experiments" / "GCA-Starter" / VERSION / run_id
     game_order = FASTEVAL_GAME_ORDER if cli.fasteval else OFFICIAL_GAME_ORDER
@@ -206,8 +223,8 @@ def main(argv: list[str] | None = None) -> int:
         "--suite", "gga-practice", "--runtime", "official", "--agent", "gcastarter",
         "--games", ",".join(game_order), "--duration-s", str(duration_s), "--seed", "67",
         "--runs", "1", "--benchmark-version", BENCHMARK_VERSION, "--artifact-profile", "lean",
-        "--gamescaling-model", MODEL_NAMES[cli.model],
-        "--gcastarter-backend", "codex_app_server" if cli.model == "codex" else "gamescaling",
+        "--gamescaling-model", model_id,
+        "--gcastarter-backend", backend,
         "--run-id", run_id, "--output", str(output),
     ])
     args.use_agent57 = False
@@ -219,6 +236,10 @@ def main(argv: list[str] | None = None) -> int:
     args.gcastarter_agent57_score_interval_s = 1.5
     output_stream = sys.stdout
     args.gcastarter_debug = cli.debug
+    if endpoint:
+        args.gamescaling_api_url = endpoint
+        args.gamescaling_max_tokens = 4096
+        args.gamescaling_timeout_s = 120.0
     stdout_lines: list[str] = []
     def emit_stdout(line: str) -> None:
         stdout_lines.append(line)
@@ -270,6 +291,9 @@ def main(argv: list[str] | None = None) -> int:
     postmortem = result.get("postmortem_analysis") or {}
     emit_stdout(f"postmortem_analysis={postmortem.get('status', 'unavailable')}; "
         f"report={postmortem.get('report', 'not available')}")
+    consolidation = postmortem.get("script_consolidation") or {}
+    emit_stdout(f"script_consolidation={consolidation.get('status', 'unavailable')}; "
+        f"report={consolidation.get('report', 'not available')}")
     if cli.debug:
         try:
             _publish_debug_artifacts(output, run_id, stdout_lines)

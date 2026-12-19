@@ -86,6 +86,8 @@ V2 replaces per-decision action arbitration as the primary gameplay architecture
 - **CPU agent:** Selects and executes one script at a time from the current library. Scripts may be individual actions or ordered multi-step behaviours. CPU execution continues while the strategic request is pending.
 - **Strategic LLM:** Runs asynchronously every 30 seconds. It recommends identifiers from the existing library and may propose new scripts. Its response registers valid scripts and replaces the pending FIFO priority queue with recommended IDs followed by new IDs; it never sends input directly.
 - **Initial library:** Seeded from the existing CPU exploration arms and recovery behaviours, represented using the canonical script format below. This retains familiar individual actions while allowing reusable multi-step behaviours.
+- **Persistent advisory library:** `agents/_gcastarter/script_library.json` stores the canonical union of V2 CPU seed and lifecycle-recovery scripts. Post-run consolidation compares generated scripts against this file; it does not modify the file.
+- **Strategic model selection:** GCA Starter V2 defaults to GPT-6-Luna through Codex app-server. `tools/gcastarter.py --qwen3.8` selects the local Qwen3.8 OpenAI-compatible endpoint for 30-second multimodal strategic script reviews; post-mortem and consolidation review remain on Codex app-server.
 - **Library updates:** A new script is admitted only after schema validation, unique-ID checking, and validation against the game's public controls and the native action interface. An admitted script is available to later CPU selections. Recommendations must refer to identifiers already present in the library or admitted from the same response.
 
 ### 6.2 Canonical executable script schema
@@ -185,6 +187,14 @@ The response returns both recommendations and new scripts. Each new script uses 
 The response schema's relative `$ref` resolves to the canonical gameplay-script schema above. The schema sent to the model combines these definitions through that reference; it does not maintain a separately editable copy of the executable script definition.
 
 The strategic prompt contains game rules and controls, screenshots sampled every two seconds over the preceding 30 seconds, confirmed timestamped script executions and visual effects, the current library, and previous strategic findings. Recommendations must reference library IDs. Each new script is validated independently; invalid scripts are reported and omitted while valid scripts from the same response can still be registered.
+
+After the V2 visual post-mortem, an advisory GPT-6-Luna medium consolidation review
+uses confirmed generated-script executions, nearby before/during/after screenshots,
+score evidence, public game rules and controls, and the persistent advisory library.
+It writes `postmortem/script_consolidation.md` with outcome, retention rationale,
+transferability, dependencies, library equivalents and confidence, followed by the
+complete definitions of recommended scripts. The report never updates the library;
+humans select any entries for later manual addition.
 
 ### 6.4 Gameplay loop and boundaries
 

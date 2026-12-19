@@ -32,7 +32,8 @@ from agents._gcastarter.strategic_scripts import (ScriptLibrary, ScriptPriorityQ
 
 ARROWS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]
 WASD = ["a", "d", "w", "s"]
-OPENERS = ["click_center", "Space", "Enter", "click_blobs", "Space+click", "r", "any"]
+OPENERS = ["click_center", "click_lower_center", "Space", "Enter",
+           "click_blobs", "Space+click", "r", "any"]
 
 
 def _gray(jpeg: bytes, size: tuple[int, int] = (96, 60)) -> np.ndarray:
@@ -65,7 +66,19 @@ def _parse_brief(text: str) -> dict[str, Any]:
     for match in re.finditer(r"\b([1-9])\s*[-–]\s*([1-9])\b", text):
         keys.extend(str(value) for value in range(int(match.group(1)), int(match.group(2)) + 1))
     mouse = bool(re.search(r"mouse|click|cursor|drag|aim|pointer|hover|tap", low))
+    lifecycle_keys: list[str] = []
+    for clause in re.split(r"[;.!?\n]+", text):
+        if not re.search(r"\b(start|restart|continue|title screen|after (?:dying|death))\b",
+                         clause, flags=re.IGNORECASE):
+            continue
+        for key in keys:
+            aliases = {"Space": r"\bspace\b", "Enter": r"\benter\b",
+                "Escape": r"\b(?:escape|esc)\b", "Tab": r"\btab\b"}
+            pattern = aliases.get(key, rf"(?<![A-Za-z0-9]){re.escape(key)}(?![A-Za-z0-9])")
+            if re.search(pattern, clause, flags=re.IGNORECASE) and key not in lifecycle_keys:
+                lifecycle_keys.append(key)
     return {"keys": list(dict.fromkeys(keys)), "mouse": mouse,
+            "lifecycle_keys": lifecycle_keys,
             "fire": bool(re.search(
                 r"hold (?:down )?the (?:left )?mouse|hold the left|continuously|fire", low))}
 
@@ -115,6 +128,7 @@ class NotebookExplorer:
         self.restarts = 0
         self.recent_diffs = deque(maxlen=12)
         self.diff = 0.0
+        self.change_fraction = 0.0
         self.rng = random.Random(self.seed)
         self.brief = _parse_brief(" ".join((str((info or {}).get("controls") or ""),
                                              str((info or {}).get("description") or ""))))
@@ -136,7 +150,8 @@ class NotebookExplorer:
         if "Space" in keys:
             arms.extend(("keys", (key, "Space")) for key in movement[:4])
         if self.brief["mouse"]:
-            arms.extend(("click", (x / 8, y / 5)) for x in range(1, 8) for y in range(1, 5))
+            arms.extend(("click", (x / 8, y)) for x in range(1, 8)
+                        for y in (0.2, 0.4, 0.6, 0.625, 0.8))
             if self.brief["fire"]:
                 for x in (0.2, 0.5, 0.8):
                     for y in (0.25, 0.5, 0.75):
@@ -188,11 +203,19 @@ class NotebookExplorer:
             "gamescaling_native": True}
 
     def _opener(self, info: Mapping[str, Any], gray: np.ndarray) -> dict[str, Any]:
+        if self.brief["lifecycle_keys"]:
+            key = self.brief["lifecycle_keys"][
+                self.opener_index % len(self.brief["lifecycle_keys"])]
+            self.opener_index += 1
+            return {"action": "press_key", "key": key, "duration": 0.12}
         name = OPENERS[self.opener_index % len(OPENERS)]
         index = self.opener_index
         self.opener_index += 1
         if name == "click_center":
             x, y = self._point(info, 0.5, 0.5)
+            return {"action": "click", "x": x, "y": y, "button": "left"}
+        if name == "click_lower_center":
+            x, y = self._point(info, 0.5, 0.625)
             return {"action": "click", "x": x, "y": y, "button": "left"}
         if name == "click_blobs":
             points = blobs(gray) or [(0.5, 0.6), (0.5, 0.4)]
@@ -226,6 +249,8 @@ class NotebookExplorer:
         gray = _gray(observation.image)
         difference = (0.0 if self.previous is None else
                       float(np.abs(gray - self.previous).mean()))
+        self.change_fraction = (0.0 if self.previous is None else
+            float((np.abs(gray - self.previous) > 12.0).mean()))
         self.previous = gray
         self.diff = difference
         self.recent_diffs.append(difference)
@@ -233,7 +258,10 @@ class NotebookExplorer:
         novel = signature not in self.seen
         if len(self.seen) < 4000:
             self.seen.add(signature)
-        if self.t <= 2 or difference < 0.15:
+        # Small moving backgrounds can keep mean pixel difference above the old
+        # near-zero threshold on an unchanged lifecycle screen. Treat sparse
+        # pixel changes as environmental animation so opener recovery continues.
+        if self.t <= 2 or self.change_fraction < 0.02:
             self.static_run += 1
         else:
             self.static_run = 0
@@ -389,8 +417,10 @@ class GcaStarterPolicy:
         config = dict(config or {})
         self.backend = str(config.get("gcastarter_backend", "gamescaling"))
         self.script_v2 = str(config.get("gcastarter_architecture", "v1")) == "script_v2"
-        if self.script_v2 and self.backend != "codex_app_server":
-            raise ValueError("GCA Starter V2 strategic scripts require the Codex app-server backend")
+        if self.script_v2 and self.backend not in {"codex_app_server", "gamescaling"}:
+            raise ValueError("GCA Starter V2 supports Codex app-server or OpenAI-compatible strategic inference")
+        self.strategic_model_id = str(config.get("gamescaling_model") or
+            ("gpt-6-luna" if self.backend == "codex_app_server" else "gamescaling"))
         if self.backend == "codex_app_server":
             from agents.codex_app_server import CodexAppServerClient
             self.client = CodexAppServerClient(model="gpt-6-luna", effort="medium",
@@ -425,7 +455,7 @@ class GcaStarterPolicy:
         self._trace_writer = None
         self.debug_dump_enabled = bool(config.get("gcastarter_debug", False))
         self.debug_dump_writer = None
-        tokenizer_model = ("gpt-6-luna" if self.backend == "codex_app_server"
+        tokenizer_model = ("gpt-6-luna" if self.script_v2 or self.backend == "codex_app_server"
                            else self.client.model)
         self.reasoning_memory = StarterReasoningMemory(model=tokenizer_model)
         self.use_agent57 = bool(config.get("use_agent57", False))
@@ -600,7 +630,7 @@ class GcaStarterPolicy:
                         "steps": [step]})
             if self._allow_mouse:
                 for script_id, point in (("start-click-center", [0.5, 0.5]),
-                        ("start-click-lower-center", [0.5, 0.6])):
+                        ("start-click-lower-center", [0.5, 0.625])):
                     self._script_library.register_cpu_script({"script_id": script_id,
                         "steps": [{"keys": [], "mouse_buttons": ["left"],
                             "mouse_position": point, "wheel": 0, "duration_ms": 50}]})
@@ -836,8 +866,9 @@ class GcaStarterPolicy:
         writer = getattr(self, "_trace_writer", None)
         if writer is not None:
             writer.emit("model.request.created", {"request_id": request_id,
-                "request_type": "strategic_scripts", "model": "gpt-6-luna",
-                "reasoning_effort": "medium", "source_observation_id":
+                "request_type": "strategic_scripts", "model": self.strategic_model_id,
+                "reasoning_effort": "medium" if self.backend == "codex_app_server" else None,
+                "source_observation_id":
                     getattr(observation, "observation_id", None),
                 "screenshot_observation_ids": [item["observation_id"] for item in image_index]},
                 elapsed_s=observation.t, correlations={"request_id": request_id,
@@ -880,7 +911,8 @@ class GcaStarterPolicy:
                 self._metrics.get("gcastarter_strategic_errors", 0)) + 1
             if writer is not None:
                 writer.emit("model.response", {"request_id": request_id,
-                    "request_type": "strategic_scripts", "status": "failed",
+                    "request_type": "strategic_scripts", "model": self.strategic_model_id,
+                    "status": "failed",
                     "error": error, "latency_s": latency}, elapsed_s=observation.t,
                     correlations={"request_id": request_id,
                         "observation_id": submission.get("source_observation_id")}, critical=False)
@@ -891,7 +923,7 @@ class GcaStarterPolicy:
                     metadata={"episode_id": observation.episode_id,
                         "observation_id": submission.get("source_observation_id"),
                         "request_id": request_id, "request_type": "strategic_scripts",
-                        "model": "gpt-6-luna", "status": "failed", "error": error,
+                        "model": self.strategic_model_id, "status": "failed", "error": error,
                         "request_elapsed_s": latency,
                         "request_started_monotonic": submission.get("request_started_monotonic"),
                         "response_arrived_monotonic": response_arrived,
@@ -914,10 +946,12 @@ class GcaStarterPolicy:
                 self._metrics.get("gcastarter_strategic_registered_scripts", 0)) + len(
                     validation.registered_scripts)
             event = {"request_id": request_id, "request_type": "strategic_scripts",
-                "status": "valid", "latency_s": latency,
+                "model": self.strategic_model_id, "status": "valid", "latency_s": latency,
                 "source_observation_id": submission.get("source_observation_id"),
+                "proposed_script_count": len(result.get("parsed", {}).get("new_scripts", [])),
                 "recommended_script_ids": validation.recommended_script_ids,
                 "registered_script_ids": [item["script_id"] for item in validation.registered_scripts],
+                "registered_scripts": validation.registered_scripts,
                 "rejected_scripts": validation.rejected_scripts,
                 "rejected_recommendations": validation.rejected_recommendations,
                 "replaced_queue": True, "queue": list(self._script_queue),
@@ -937,7 +971,7 @@ class GcaStarterPolicy:
                      "validation": event}, metadata={"episode_id": observation.episode_id,
                         "observation_id": submission.get("source_observation_id"),
                         "request_id": request_id, "request_type": "strategic_scripts",
-                        "model": "gpt-6-luna", "status": "valid",
+                        "model": self.strategic_model_id, "status": "valid",
                         "response_elapsed_s": observation.t, "request_elapsed_s": latency,
                         "request_started_monotonic": submission.get("request_started_monotonic"),
                         "response_arrived_monotonic": response_arrived,
@@ -948,7 +982,8 @@ class GcaStarterPolicy:
                 self._metrics.get("gcastarter_strategic_validation_errors", 0)) + 1
             if writer is not None:
                 writer.emit("model.response", {"request_id": request_id,
-                    "request_type": "strategic_scripts", "status": "invalid",
+                    "request_type": "strategic_scripts", "model": self.strategic_model_id,
+                    "status": "invalid",
                     "error": f"{type(exc).__name__}: {exc}"[:240], "latency_s": latency},
                     elapsed_s=observation.t, correlations={"request_id": request_id,
                         "observation_id": submission.get("source_observation_id")}, critical=False)
@@ -961,7 +996,7 @@ class GcaStarterPolicy:
                     metadata={"episode_id": observation.episode_id,
                         "observation_id": submission.get("source_observation_id"),
                         "request_id": request_id, "request_type": "strategic_scripts",
-                        "model": "gpt-6-luna", "status": "invalid",
+                        "model": self.strategic_model_id, "status": "invalid",
                         "response_elapsed_s": observation.t, "request_elapsed_s": latency,
                         "request_started_monotonic": submission.get("request_started_monotonic"),
                         "response_arrived_monotonic": response_arrived,

@@ -6,6 +6,7 @@ from tools.gga_postmortem import (
     calculate_trace_metrics,
     prepare_visual_evidence,
     render_postmortem,
+    summarize_llm_scripts,
 )
 
 
@@ -206,6 +207,71 @@ def test_schema_and_render_include_all_requested_postmortem_categories():
         assert category.casefold() in markdown.casefold()
 
 
+def test_postmortem_counts_and_describes_registered_llm_scripts_and_execution(tmp_path):
+    answer = tmp_path / "gcastarter_debug" / "episode" / "answer_000001.json"
+    answer.parent.mkdir(parents=True)
+    answer.write_text(json.dumps({
+        "parsed": {"new_scripts": [{"script_id": "exp-dodge-fire", "steps": [{
+            "keys": ["ArrowLeft"], "mouse_buttons": ["left"],
+            "mouse_position": [0.4, 0.7], "wheel": 0, "duration_ms": 500}]}]},
+        "validation": {"request_id": "request-1"}}))
+    events = [
+        {"event_type": "gcastarter.strategic_scripts", "elapsed_gameplay_s": 4,
+         "payload": {"request_id": "request-1", "status": "valid",
+             "proposed_script_count": 2, "registered_script_ids": ["exp-dodge-fire"],
+             "rejected_scripts": {"exp-unsupported": "unsupported key"}}},
+        {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": 5,
+         "payload": {"selected_source": "gcastarter_strategic_script",
+             "script_id": "exp-dodge-fire", "observation_id": "obs-5"}},
+    ]
+
+    summary = summarize_llm_scripts(events, tmp_path)
+
+    assert summary["proposed_count"] == 2
+    assert summary["registered_count"] == 1
+    assert summary["rejected_count"] == 1
+    assert summary["scripts"][0]["script_id"] == "exp-dodge-fire"
+    assert summary["scripts"][0]["selected_count"] == 1
+    assert summary["scripts"][0]["steps"] == [{
+        "keys": ["ArrowLeft"], "mouse_buttons": ["left"],
+        "mouse_position": [0.4, 0.7], "wheel": 0, "duration_ms": 500}]
+
+
+def test_markdown_uses_compact_screenshot_and_action_evidence_not_trace_ids():
+    long_execution_id = "execution-1234567890abcdef1234567890abcdef"
+    episode = {
+        "game_id": "sample", "duration_s": 10, "run_id": "run",
+        "visual_status": "complete",
+        "trace_metrics": {"strategic_llm": {"request_count": 0, "response_count": 0,
+            "failed_count": 0, "timeout_count": 0, "invalid_response_count": 0,
+            "unanswered_count": 0, "latency_s": {"mean": None, "p95": None, "max": None}},
+            "script_execution": {"validation_failure_count": 0,
+                "execution_failure_count": 0, "requested_executed_discrepancies": []},
+            "input_activity": {"no_input_intervals_requiring_visual_state_check": [],
+                "repeated_action_candidates_requiring_visual_result_check": []}},
+        "visual_analysis": {"state_durations_approx_s": {},
+            "problems": [{"category": "menus", "start_s": 1, "end_s": 3,
+                "duration_s": 2, "description": "Menu remained visible.",
+                "screenshot_ids": ["obs-1"], "execution_ids": [long_execution_id],
+                "confirmed_cause": None, "cause_confidence": "unknown"}],
+            "report_evidence": {"screenshots": {"obs-1": {
+                "elapsed_s": 1.2, "path": "../episodes/e1/frame.jpg"}},
+                "actions": {long_execution_id: {"elapsed_s": 1.4,
+                    "label": "ArrowLeft + left mouse"}}},
+            "overall_summary": "Menu state."},
+        "llm_scripts": {"proposed_count": 1, "registered_count": 1,
+            "rejected_count": 0, "scripts": [{"script_id": "exp-dodge-fire",
+                "steps": [{"keys": ["ArrowLeft"], "mouse_buttons": ["left"],
+                    "mouse_position": [0.4, 0.7], "wheel": 0, "duration_ms": 500}],
+                "selected_count": 1}]}}
+    markdown = render_postmortem({"episodes": [episode]})
+
+    assert long_execution_id not in markdown
+    assert "[1.2s](../episodes/e1/frame.jpg)" in markdown
+    assert "ArrowLeft+left at (0.40, 0.70) for 500ms" in markdown
+    assert "exp-dodge-fire" in markdown
+
+
 def test_run_postmortem_writes_per_evaluation_report_with_codex_visual_review(tmp_path):
     from PIL import Image
     from tools.gga_postmortem import run_postmortem
@@ -261,3 +327,7 @@ def test_run_postmortem_writes_per_evaluation_report_with_codex_visual_review(tm
     report_path = tmp_path / "postmortem" / "postmortem.md"
     assert report_path.is_file()
     assert "start_screen ~10.0s" in report_path.read_text()
+    consolidation_path = tmp_path / "postmortem" / "script_consolidation.md"
+    assert consolidation_path.is_file()
+    assert "## Recommended scripts" in consolidation_path.read_text()
+    assert result["script_consolidation"]["status"] == "no_executed_scripts"

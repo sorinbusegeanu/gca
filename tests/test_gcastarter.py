@@ -44,7 +44,47 @@ def test_notebook_arm_set_includes_space_combinations_and_aim_fire_arms():
     assert ("keys", ("a", "Space")) in explorer.arms
     assert ("fire", (0.2, 0.25)) in explorer.arms
     assert ("firekey", (0.2, 0.25, "a")) in explorer.arms
+    assert ("click", (0.5, 0.625)) in explorer.arms
     assert explorer.arms[0] == ("idle",)
+
+
+def test_notebook_retries_lower_center_start_target_despite_ambient_motion():
+    import io
+    from PIL import Image, ImageDraw
+    from agents.gcastarter import NotebookExplorer
+
+    def frame(offset):
+        image = Image.new("RGB", (96, 60), "#101010")
+        ImageDraw.Draw(image).rectangle((offset, 12, offset + 5, 23), fill="#e0e0e0")
+        stream = io.BytesIO()
+        image.save(stream, format="JPEG", quality=100)
+        return stream.getvalue()
+
+    explorer = NotebookExplorer(seed=7)
+    info = {"width": 1600, "height": 1000, "controls": "Use WASD and mouse to play."}
+    actions = [explorer.step(SimpleNamespace(image=frame(offset), elapsed_s=index * .2,
+        info=info, last_action={"dropped": []}))
+        for index, offset in enumerate((4, 8, 12), start=1)]
+
+    assert explorer.static_run >= 3
+    assert actions[-1]["action"] == "click"
+    assert actions[-1]["x"] == 800
+    assert actions[-1]["y"] == 625
+
+
+def test_lifecycle_opener_prioritizes_publicly_declared_restart_key():
+    import numpy as np
+    from agents.gcastarter import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    explorer.reset_game({"controls":
+        "Press Space to start, and again after dying; use the arrow keys to steer."})
+    info = {"width": 320, "height": 200}
+
+    action = explorer._opener(info, np.zeros((60, 96), dtype=np.float32))
+
+    assert action == {"action": "press_key", "key": "Space", "duration": 0.12}
+    assert explorer.brief["lifecycle_keys"] == ["Space"]
 
 
 def test_notebook_control_discovery_and_button_blob_detection():
@@ -54,6 +94,7 @@ def test_notebook_control_discovery_and_button_blob_detection():
     controls = _parse_brief("Use arrows, Space, 1-3, and hold the left mouse button to fire.")
     assert controls["keys"] == ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown",
                                  "Space", "1", "3", "2"]
+    assert controls["lifecycle_keys"] == []
     assert controls["mouse"] and controls["fire"]
     gray = np.full((60, 96), 20, dtype=np.float32)
     gray[25:34, 35:61] = 220
@@ -62,7 +103,7 @@ def test_notebook_control_discovery_and_button_blob_detection():
     assert points[0] == (48 / 96, 29.5 / 60)
 
 
-def test_notebook_freeze_opener_sequence_matches_original():
+def test_notebook_static_opener_sequence_includes_lower_center_probe():
     from agents.gcastarter import NotebookExplorer
 
     explorer = NotebookExplorer(seed=7)
@@ -74,8 +115,9 @@ def test_notebook_freeze_opener_sequence_matches_original():
 
     assert [action.get("key") for action in actions if action.get("action") == "press_key"] == [
         "Space", "Enter"]
-    assert sum(action.get("action") == "click" for action in actions) == 2
-    assert actions[11]["action"] == "gamescaling_chunk"  # Space+click opener
+    assert sum(action.get("action") == "click" for action in actions) == 3
+    assert actions[2] == {"action": "click", "x": 160, "y": 125, "button": "left"}
+    assert actions[11]["action"] == "click"  # click-blobs opener
 
 
 def test_notebook_freeze_credits_penalty_once_and_forgets_frozen_arm():
@@ -627,16 +669,17 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert observed["model"] == expected_model
     assert observed["backend"] == "codex_app_server"
     assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
-    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V2.0.3")
+    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V2.0.8")
     assert observed["json_action_prompt"] is None
     assert observed["duration_s"] == expected_duration
     output = capsys.readouterr()
-    assert output.out.splitlines()[-2] == "model_response_time_p95=5.000000s"
-    assert output.out.splitlines()[-3] == "overall normalized score=0.150000"
-    assert output.out.splitlines()[-1] == "postmortem_analysis=unavailable; report=not available"
-    assert len(output.out.splitlines()) == 12
+    assert output.out.splitlines()[-3] == "model_response_time_p95=5.000000s"
+    assert output.out.splitlines()[-4] == "overall normalized score=0.150000"
+    assert output.out.splitlines()[-2] == "postmortem_analysis=unavailable; report=not available"
+    assert output.out.splitlines()[-1] == "script_consolidation=unavailable; report=not available"
+    assert len(output.out.splitlines()) == 13
     from datetime import datetime
-    assert output.out.splitlines()[0] == "version=V2.0.3"
+    assert output.out.splitlines()[0] == "version=V2.0.8"
     start_lines = output.out.splitlines()[1:5]
     assert all(" starting " in line for line in start_lines)
     assert all(datetime.strptime(line.split(" starting ", 1)[0], "%H:%M:%S")
@@ -671,9 +714,10 @@ def test_runner_reports_unavailable_model_response_p95_when_no_calls(monkeypatch
     monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
     assert runner.main([]) == 0
     output = capsys.readouterr()
-    assert output.out.splitlines()[-2] == "model_response_time_p95=N/A"
-    assert output.out.splitlines()[-3] == "overall normalized score=0.000000"
-    assert output.out.splitlines()[-1] == "postmortem_analysis=unavailable; report=not available"
+    assert output.out.splitlines()[-3] == "model_response_time_p95=N/A"
+    assert output.out.splitlines()[-4] == "overall normalized score=0.000000"
+    assert output.out.splitlines()[-2] == "postmortem_analysis=unavailable; report=not available"
+    assert output.out.splitlines()[-1] == "script_consolidation=unavailable; report=not available"
 
 
 def test_response_time_p95_uses_nearest_rank_95th_sample():
@@ -722,8 +766,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V2.0.3"
-    assert BENCHMARK_VERSION == "V2.0.3-GCA-Starter"
+    assert VERSION == "V2.0.8"
+    assert BENCHMARK_VERSION == "V2.0.8-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
     assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
@@ -745,7 +789,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     assert _VERSION_EXECUTION_PROFILES["V1.2.12-GCA-Starter"]["starter_version"] == "V1.2.12"
     assert _VERSION_EXECUTION_PROFILES["V2.0.0-GCA-Starter"]["starter_version"] == "V2.0.0"
     assert _VERSION_EXECUTION_PROFILES["V2.0.1-GCA-Starter"]["starter_version"] == "V2.0.1"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V2.0.3"
+    assert _VERSION_EXECUTION_PROFILES["V2.0.7-GCA-Starter"]["starter_version"] == "V2.0.7"
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V2.0.8"
     assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_architecture"] == "script_v2"
 
 
@@ -754,6 +799,113 @@ def test_gcastarter_v2_runner_selects_codex_app_server():
 
     args = _argument_parser().parse_args([])
     assert args.model == "codex"
+    assert not args.qwen3_8
+
+
+def test_gcastarter_qwen38_flag_selects_local_vllm_model():
+    from tools.gcastarter import _argument_parser
+
+    args = _argument_parser().parse_args(["--qwen3.8"])
+    assert args.qwen3_8
+
+
+def test_gcastarter_qwen38_runner_uses_configured_local_endpoint(
+        monkeypatch, tmp_path, capsys):
+    import json
+    from pathlib import Path
+    import tools.gcastarter as runner
+
+    observed = {}
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "_preflight_model", lambda model, endpoint=None:
+        (observed.update(preflight=(model, endpoint)) or (True, None)))
+
+    async def fake_benchmark(args):
+        observed.update(model=args.gamescaling_model, backend=args.gcastarter_backend,
+            endpoint=args.gamescaling_api_url, version=args.benchmark_version)
+        output = Path(args.output)
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "results.json").write_text(json.dumps({"aggregate_score": 0.0,
+            "runs": [{"games": [{"game_id": game, "raw_score": 0,
+                "normalized_score": 0.0, "status": "complete"}
+                for game in args.games.split(",")]}]}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
+
+    assert runner.main(["--qwen3.8", "--fasteval"]) == 0
+    expected_endpoint = "http://127.0.0.1:30002/v1"
+    assert observed == {"preflight": ("qwen3.8-27b-iq3-s", expected_endpoint),
+        "model": "qwen3.8-27b-iq3-s", "backend": "gamescaling",
+        "endpoint": expected_endpoint, "version": runner.BENCHMARK_VERSION}
+    assert "version=V2.0.8" in capsys.readouterr().out
+
+
+def test_gamescaling_structured_request_sends_schema_and_screenshots(tmp_path):
+    import asyncio
+    import base64
+    import io
+    import json
+    from PIL import Image
+    from agents.gamescaling import GameScalingProposalClient
+
+    image_path = tmp_path / "screen.png"
+    Image.new("RGB", (8, 8), "#123456").save(image_path)
+    schema = {"type": "object", "properties": {"findings": {"type": "string"}},
+              "required": ["findings"], "additionalProperties": False}
+    parsed = {"findings": "The player moved toward the objective."}
+    captured = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": json.dumps(parsed)}}],
+                    "usage": {"prompt_tokens": 12, "completion_tokens": 5,
+                              "total_tokens": 17}}
+
+    client = GameScalingProposalClient(base_url="http://127.0.0.1:30002/v1",
+        model="qwen3.8-27b-iq3-s", max_tokens=4096, timeout_s=120)
+    client.session.post = lambda url, **kwargs: (captured.update(url=url, body=kwargs["json"])
+                                                  or Response())
+    client.system_prompt = "Return a JSON script review."
+
+    result, latency = asyncio.run(client.run_structured(prompt="Assess gameplay.",
+        image_paths=[image_path], schema=schema))
+
+    assert result["parsed"] == parsed
+    assert latency >= 0
+    assert client.metrics["model_calls"] == client.metrics["http_requests"] == 1
+    assert client.metrics["total_tokens"] == 17
+    assert captured["url"] == "http://127.0.0.1:30002/v1/chat/completions"
+    body = captured["body"]
+    assert body["model"] == "qwen3.8-27b-iq3-s"
+    assert body["max_tokens"] == 4096
+    assert body["response_format"]["json_schema"]["schema"] == schema
+    assert body["messages"][0]["content"] == client.system_prompt
+    image_url = body["messages"][1]["content"][1]["image_url"]["url"]
+    assert image_url.startswith("data:image/jpeg;base64,")
+    assert base64.b64decode(image_url.split(",", 1)[1])
+
+
+def test_script_v2_accepts_gamescaling_client_for_qwen_strategic_inference(monkeypatch):
+    from agents.gcastarter import GcaStarterPolicy, StarterReasoningMemory
+
+    monkeypatch.setattr(StarterReasoningMemory, "_load_tokenizer",
+        staticmethod(lambda _model: _WordTokenizer()))
+    policy = GcaStarterPolicy({"gcastarter_architecture": "script_v2",
+        "gcastarter_backend": "gamescaling", "gamescaling_model": "qwen3.8-27b-iq3-s",
+        "gamescaling_api_url": "http://127.0.0.1:30002/v1"})
+    try:
+        assert policy.script_v2
+        assert policy.backend == "gamescaling"
+        assert policy.strategic_model_id == "qwen3.8-27b-iq3-s"
+        assert policy.client.model == "qwen3.8-27b-iq3-s"
+        assert policy.client.url == "http://127.0.0.1:30002/v1/chat/completions"
+    finally:
+        policy.client.session.close()
+        policy.client._semantic_session.close()
 
 
 def test_runtime_prompt_profiles_f_g_and_score_d_e_load_with_their_schemas():

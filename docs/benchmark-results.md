@@ -42,7 +42,7 @@ converted movement once per action window and serializing confirmed actions with
 relative deltas. V1.4.8 gameplay score remains unvalidated until benchmarking.
 Historical global-version rows remain unchanged.
 
-The active GCA Starter code/profile is `V2.0.3-GCA-Starter`, which retains the
+The active GCA Starter code/profile is `V2.0.8-GCA-Starter`, which retains the
 V2.0.0 CPU script library and 30-second asynchronous strategic LLM cycle, fixes
 official-runtime P95 extraction for strategic script responses, and adds a
 trace-backed, GPT-6-Luna medium post-mortem after each evaluation. V2.0.0's two-game
@@ -52,13 +52,29 @@ no execution errors or decision timeouts. This is a short run, so it is excluded
 from the comparable four-game benchmark table below. See
 `docs/experiments/GCA-Starter-V2.0.0-strategic-script-fast-eval.md`.
 V2.0.2's post-mortem integration was exercised in a two-game 100-second fast
-evaluation, which scored 0.059039 aggregate (Asteroid Capitalist 0.093750; Off Line
-0.024328). V2.0.3 copies `results.md`, `sysout.md` and `postmortem.md` into the ABTI
-run mirror. V2.0.3 changes ABTI Markdown publishing only; gameplay remains
-unvalidated for V2.0.3 until gameplay is evaluated under its profile. The latest
-V2.0.2 two-game fast evaluation scored 0.059039 aggregate; this is not comparable to
-the standard four-game benchmark. Its post-mortem report does not contribute its
-own inference requests to gameplay model-call totals.
+evaluation, which scored 0.059039 aggregate. V2.0.3 copies `results.md`, `sysout.md`
+and `postmortem.md` into the ABTI run mirror. V2.0.4 changes lifecycle stagnation
+detection and achieved 0.061003 aggregate in a 100-second fast evaluation
+(Asteroid Capitalist 0.098958; Off Line 0.023047). The new screenshot-grounded
+normalized start-button probe in V2.0.5 achieved 0.068414 aggregate (Asteroid
+Capitalist 0.092014; Off Line 0.044814). Its post-mortem measured the Asteroid
+start-screen interval at 5.8s, down from 21.8s in V2.0.4. Fast-eval scores are not
+comparable to the standard four-game benchmark. Post-mortem requests do not
+contribute to gameplay model-call totals.
+V2.0.6 prioritizes documented lifecycle keys during CPU stagnant-screen recovery;
+its two-game 100-second fast-eval scored 0.118057 (Asteroid Capitalist 0.133681;
+Off Line 0.102433). The Off Line restart-screen estimate fell from 20.1s in V2.0.5
+to 4.2s. This short fast-eval is not comparable to the standard four-game
+benchmark.
+V2.0.7 adds an advisory cross-game script-consolidation report after the
+post-mortem, backed by a persistent canonical library of 129 CPU seed and recovery
+scripts. Confirmed physical executions and nearby screenshots ground candidate
+recommendations; no library changes are automated. Reporting changes were
+regression-tested without a gameplay benchmark, so score impact is unvalidated.
+V2.0.8 adds optional Qwen3.8 strategic inference through the local OpenAI-compatible
+endpoint; Codex app-server remains the default. The new backend was regression-tested
+but not benchmarked, so its gameplay score impact is unvalidated. Post-mortem and
+script-consolidation calls continue to use GPT-6-Luna via Codex app-server.
 
 The previous GCA Starter profile `V1.2.13-GCA-Starter` includes runtime
 selection of gameplay prompts A–G, with D as default, gates NotebookExplorer
