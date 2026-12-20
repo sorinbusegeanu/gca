@@ -115,7 +115,11 @@ def _parser() -> argparse.ArgumentParser:
                            help="Lumine 2 request timeout in seconds")
     benchmark.add_argument("--lumine2-instruction", default=None,
                            help="override the per-game public objective in the Lumine 2 prompt")
-    benchmark.add_argument("--gamescaling-model", default="gamescaling")
+    benchmark.add_argument("--gamescaling-model", default=None)
+    benchmark.add_argument("--gcastarter-backend",
+                           choices=("codex_app_server", "gamescaling"),
+                           default="codex_app_server",
+                           help="GCA Starter strategic inference backend")
     benchmark.add_argument("--gamescaling-api-url", help="OpenAI-compatible vLLM base URL")
     benchmark.add_argument("--gamescaling-max-tokens", type=int, default=512)
     benchmark.add_argument("--gamescaling-timeout-s", type=float, default=30.0)
@@ -345,10 +349,15 @@ def main(argv: list[str] | None = None) -> int:
             if args.lumine2_api_url:
                 command.extend(["--model-endpoint", args.lumine2_api_url])
         if args.agent in {"gamescaling", "gcastarter"}:
-            command.extend(["--gamescaling-model", args.gamescaling_model,
+            gamescaling_model = args.gamescaling_model or (
+                "gpt-6-luna" if args.agent == "gcastarter" and
+                args.gcastarter_backend == "codex_app_server" else "gamescaling")
+            command.extend(["--gamescaling-model", gamescaling_model,
                 "--gamescaling-max-tokens", str(args.gamescaling_max_tokens),
                 "--gamescaling-timeout-s", str(args.gamescaling_timeout_s),
                 "--gamescaling-history-len", str(args.gamescaling_history_len)])
+            if args.agent == "gcastarter":
+                command.extend(["--gcastarter-backend", args.gcastarter_backend])
             if args.gamescaling_api_url:
                 command.extend(["--gamescaling-api-url", args.gamescaling_api_url])
         if args.extended:

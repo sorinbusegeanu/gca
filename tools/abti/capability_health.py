@@ -170,7 +170,8 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
             return bool(config.get("gcastarter_debug", False))
         return definition.capability_id in {
             "runtime_initialization", "visual_capture_processing",
-            "cpu_exploration_action_execution", "local_evaluator_scoring",
+            "cpu_exploration_action_execution", "lifecycle_recognition_recovery",
+            "local_evaluator_scoring",
             "gcastarter_model_inference", "gcastarter_model_arbitration",
             "gcastarter_model_execution_history"}
     if agent == "gamescaling":
@@ -227,6 +228,9 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     kind = str(event.get("event_type") or "")
     payload = _payload(event)
     state = _state(event)
+    if (capability_id == "lifecycle_recognition_recovery" and
+            kind == "gcastarter.script_arbitration"):
+        return str(payload.get("lifecycle_state") or "").casefold() == "active"
     if capability_id == "standalone_lumine_inference":
         return kind == "lumine.inference_attempt" and state in {"completed", "completed_empty"}
     if capability_id == "gamescaling_async_proposals":
@@ -325,7 +329,9 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
                 bool(payload.get("new_evidence")) and
                 bool(payload.get("source_observation_id") or payload.get("source_frame_id") is not None))
     if capability_id == "lifecycle_recognition_recovery":
-        return kind == "lifecycle.source_recognition" and state not in {"", "unknown", "uncertain"}
+        return ((kind == "lifecycle.source_recognition" and state not in {"", "unknown", "uncertain"}) or
+                kind == "gcastarter.script_arbitration" and
+                str(payload.get("lifecycle_state") or "").casefold() in {"start", "restart"})
     if capability_id == "strategic_llm_scheduling_guidance":
         return ((kind == "capability.request_outcome" and state in {
             "accepted", "applied", "committed", "actionable", "lifecycle_evidence_committed"}) or
@@ -515,7 +521,8 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "visual_capture_processing":
         return kind == "cpu.visual_assessment"
     if capability_id == "lifecycle_recognition_recovery":
-        return kind in {"lifecycle.source_recognition", "lifecycle.evidence", "lifecycle.transition"}
+        return (kind in {"lifecycle.source_recognition", "lifecycle.evidence", "lifecycle.transition"} or
+                kind == "gcastarter.script_arbitration")
     if capability_id == "strategic_llm_scheduling_guidance":
         return kind == "model.request"
     if capability_id == "entity_discovery":
@@ -643,7 +650,7 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
     if capability_id == "visual_capture_processing":
         return kind == "observation.available"
     if capability_id == "lifecycle_recognition_recovery":
-        return kind == "observation.available"
+        return kind in {"observation.available", "gcastarter.script_arbitration"}
     if capability_id == "entity_tracking":
         return kind in {"observation.available", "agent.decision"}
     if capability_id == "dynamic_cpu_candidate_generation":

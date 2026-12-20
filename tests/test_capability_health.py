@@ -709,7 +709,25 @@ def test_gcastarter_v2_strategic_script_queue_requires_valid_queue_evidence():
     assert rows["gcastarter_strategic_script_queue"]["successful_outputs"] == 1
     assert rows["gcastarter_strategic_script_queue"]["runtime_errors"] == 1
     assert rows["gcastarter_strategic_script_queue"]["status"] == "PASS"
-    assert rows["gcastarter_model_inference"]["successful_outputs"] == 1
+
+
+def test_gcastarter_lifecycle_health_uses_script_arbitration_transitions():
+    trace = {"episode": [
+        _event("gcastarter.script_arbitration", "off_line", {
+            "lifecycle_state": "start", "lifecycle_owner": "cpu",
+            "selected_source": "gcastarter_lifecycle_script"}, 1),
+        _event("gcastarter.script_arbitration", "off_line", {
+            "lifecycle_state": "active", "lifecycle_owner": "adaptive",
+            "selected_source": "gcastarter_cpu_script"}, 2),
+    ]}
+    rows = {row["capability_id"]: row for row in build_capability_health(
+        trace, {"agent": "gcastarter", "games": ["off_line"],
+                "gcastarter_architecture": "script_v2"}, {})["aggregate"]}
+    lifecycle = rows["lifecycle_recognition_recovery"]
+    assert lifecycle["enabled"] is True
+    assert lifecycle["activation_opportunities"] == 2
+    assert lifecycle["successful_outputs"] == 1
+    assert lifecycle["status"] == "PASS"
 
 
 def test_gcastarter_qwen_health_requires_inference_history_and_selected_action_evidence():

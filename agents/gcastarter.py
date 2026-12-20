@@ -43,6 +43,38 @@ def _gray(jpeg: bytes, size: tuple[int, int] = (96, 60)) -> np.ndarray:
                           dtype=np.float32)
 
 
+class VisualTitleMatcher:
+    """Match a remembered lifecycle screen despite changes in a few image regions."""
+
+    TILE_WIDTH = 8
+    TILE_HEIGHT = 6
+    TILE_MAE_LIMIT = 10.0
+    MATCH_FRACTION = 0.80
+
+    def __init__(self, reference: np.ndarray):
+        self.reference = np.asarray(reference, dtype=np.float32).copy()
+
+    def similarity(self, image: np.ndarray) -> float:
+        candidate = np.asarray(image, dtype=np.float32)
+        if candidate.shape != self.reference.shape or candidate.ndim != 2:
+            return 0.0
+        height, width = candidate.shape
+        matching, total = 0, 0
+        for top in range(0, height, self.TILE_HEIGHT):
+            for left in range(0, width, self.TILE_WIDTH):
+                ref = self.reference[top:top + self.TILE_HEIGHT,
+                                     left:left + self.TILE_WIDTH]
+                cur = candidate[top:top + self.TILE_HEIGHT,
+                                 left:left + self.TILE_WIDTH]
+                if ref.size and float(np.abs(ref - cur).mean()) <= self.TILE_MAE_LIMIT:
+                    matching += 1
+                total += 1
+        return matching / total if total else 0.0
+
+    def matches(self, image: np.ndarray) -> bool:
+        return self.similarity(image) >= self.MATCH_FRACTION
+
+
 def _parse_brief(text: str) -> dict[str, Any]:
     low = text.lower()
     keys: list[str] = []
@@ -67,18 +99,30 @@ def _parse_brief(text: str) -> dict[str, Any]:
         keys.extend(str(value) for value in range(int(match.group(1)), int(match.group(2)) + 1))
     mouse = bool(re.search(r"mouse|click|cursor|drag|aim|pointer|hover|tap", low))
     lifecycle_keys: list[str] = []
+    start_keys: list[str] = []
+    restart_keys: list[str] = []
     for clause in re.split(r"[;.!?\n]+", text):
         if not re.search(r"\b(start|restart|continue|title screen|after (?:dying|death))\b",
                          clause, flags=re.IGNORECASE):
             continue
+        is_start = bool(re.search(r"\b(start|continue|title screen)\b", clause,
+                                  flags=re.IGNORECASE))
+        is_restart = bool(re.search(r"\b(restart|after (?:dying|death))\b", clause,
+                                    flags=re.IGNORECASE))
         for key in keys:
             aliases = {"Space": r"\bspace\b", "Enter": r"\benter\b",
                 "Escape": r"\b(?:escape|esc)\b", "Tab": r"\btab\b"}
             pattern = aliases.get(key, rf"(?<![A-Za-z0-9]){re.escape(key)}(?![A-Za-z0-9])")
             if re.search(pattern, clause, flags=re.IGNORECASE) and key not in lifecycle_keys:
                 lifecycle_keys.append(key)
+            if re.search(pattern, clause, flags=re.IGNORECASE):
+                if is_start and key not in start_keys:
+                    start_keys.append(key)
+                if is_restart and key not in restart_keys:
+                    restart_keys.append(key)
     return {"keys": list(dict.fromkeys(keys)), "mouse": mouse,
             "lifecycle_keys": lifecycle_keys,
+            "start_keys": start_keys, "restart_keys": restart_keys,
             "fire": bool(re.search(
                 r"hold (?:down )?the (?:left )?mouse|hold the left|continuously|fire", low))}
 
@@ -468,6 +512,12 @@ class GcaStarterPolicy:
         self._last_action_source: str | None = None
         self._script_library: ScriptLibrary | None = None
         self._script_queue = ScriptPriorityQueue()
+        self._lifecycle_scripts: dict[str, list[str]] = {"start": [], "restart": []}
+        self._lifecycle_script_ids: set[str] = set()
+        self._title_matcher: VisualTitleMatcher | None = None
+        self._gameplay_confirmed = False
+        self._lifecycle_recovery: dict[str, Any] | None = None
+        self._lifecycle_last_gray: np.ndarray | None = None
         self._strategic_task: asyncio.Task | None = None
         self._strategic_completed: tuple[Any, ...] | None = None
         self._strategic_request_id: str | None = None
@@ -593,6 +643,12 @@ class GcaStarterPolicy:
         self._task = None
         self._adaptive_pending_action = None
         self._script_queue = ScriptPriorityQueue()
+        self._lifecycle_scripts = {"start": [], "restart": []}
+        self._lifecycle_script_ids = set()
+        self._title_matcher = None
+        self._gameplay_confirmed = False
+        self._lifecycle_recovery = None
+        self._lifecycle_last_gray = None
         self._strategic_task = None
         self._strategic_completed = None
         self._next_strategic_at = 30.0
@@ -621,30 +677,14 @@ class GcaStarterPolicy:
                 except ValueError:
                     continue
                 script_arms.append(("script", script["script_id"]))
-            for script_id, step in (
-                ("start-space", {"keys": ["Space"], "mouse_buttons": [],
-                    "mouse_position": None, "wheel": 0, "duration_ms": 100}),
-                ("start-enter", {"keys": ["Enter"], "mouse_buttons": [],
-                    "mouse_position": None, "wheel": 0, "duration_ms": 100}),
-                ("restart-r", {"keys": ["r"], "mouse_buttons": [],
-                    "mouse_position": None, "wheel": 0, "duration_ms": 100}),
-            ):
-                if all(key in allowed for key in step["keys"]):
-                    self._script_library.register_cpu_script({"script_id": script_id,
-                        "steps": [step]})
-            if self._allow_mouse:
-                for script_id, point in (("start-click-center", [0.5, 0.5]),
-                        ("start-click-lower-center", [0.5, 0.625])):
-                    self._script_library.register_cpu_script({"script_id": script_id,
-                        "steps": [{"keys": [], "mouse_buttons": ["left"],
-                            "mouse_position": point, "wheel": 0, "duration_ms": 50}]})
-            self._v2_script_arms = set(script_arms)
-            for script_id in self._script_library.scripts:
-                arm = ("script", script_id)
-                if arm not in self._v2_script_arms:
-                    script_arms.append(arm)
-                    self._v2_script_arms.add(arm)
-            self.explorer.arms = script_arms
+            declared_start = list(getattr(controls, "start_keys", ()) or
+                                  self.explorer.brief.get("start_keys", ()))
+            declared_restart = list(getattr(controls, "restart_keys", ()) or
+                                    self.explorer.brief.get("restart_keys", ()))
+            self._register_v2_lifecycle_scripts(allowed, declared_start,
+                                                 declared_restart)
+            self.explorer.arms = self._v2_exploration_arms(script_arms)
+            self._v2_script_arms = set(self.explorer.arms)
             self.explorer.last_elapsed = -1.0
             if getattr(self, "_strategic_temp", None) is not None:
                 self._strategic_temp.cleanup()
@@ -789,14 +829,171 @@ class GcaStarterPolicy:
             except ValueError:
                 continue
             arms.append(("script", script["script_id"]))
-        for script_id in self._script_library.scripts:
-            arm = ("script", script_id)
-            if arm not in arms:
-                arms.append(arm)
-        self.explorer.arms = arms
+        self.explorer.arms = self._v2_exploration_arms(arms)
         # NotebookExplorer normally resets once on its first screenshot.
         # V2 has already rebuilt the script arms from that screenshot's controls.
         self.explorer.last_elapsed = float(elapsed_s) - 0.001
+
+    def _register_v2_lifecycle_scripts(self, allowed: set[str],
+                                      start_keys: list[str],
+                                      restart_keys: list[str]) -> None:
+        """Build an isolated, control-grounded set of lifecycle scripts."""
+        self._lifecycle_scripts = {"start": [], "restart": []}
+        self._lifecycle_script_ids = set()
+        if self._script_library is None:
+            return
+
+        # Existing documented lifecycle inputs lead. Common controls remain
+        # fallbacks only when the public control set supports them.
+        start_order = list(dict.fromkeys([*start_keys, "Space", "Enter"]))
+        restart_order = list(dict.fromkeys([*restart_keys, "r", "Space", "Enter"]))
+        key_names = {"Space": "space", "Enter": "enter", "r": "r"}
+
+        for role, keys in (("start", start_order), ("restart", restart_order)):
+            for key in keys:
+                if key not in allowed:
+                    continue
+                token = key_names.get(key, re.sub(r"[^A-Za-z0-9]+", "-", key).strip("-").lower())
+                script_id = f"{role}-{token}"
+                script = {"script_id": script_id, "steps": [{
+                    "keys": [key], "mouse_buttons": [], "mouse_position": None,
+                    "wheel": 0, "duration_ms": 100}]}
+                self._script_library.register_cpu_script(script)
+                self._lifecycle_scripts[role].append(script_id)
+                self._lifecycle_script_ids.add(script_id)
+
+        if self._allow_mouse:
+            for role in ("start", "restart"):
+                for suffix, point in (("click-center", [0.5, 0.5]),
+                                      ("click-lower-center", [0.5, 0.625])):
+                    script_id = f"{role}-{suffix}"
+                    self._script_library.register_cpu_script({"script_id": script_id,
+                        "steps": [{"keys": [], "mouse_buttons": ["left"],
+                            "mouse_position": point, "wheel": 0, "duration_ms": 50}]})
+                    self._lifecycle_scripts[role].append(script_id)
+                    self._lifecycle_script_ids.add(script_id)
+
+    def _v2_exploration_arms(self, arms: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+        """Exclude lifecycle-only scripts from adaptive gameplay exploration."""
+        lifecycle_ids = set(getattr(self, "_lifecycle_script_ids", set()))
+        return [arm for arm in arms if not (
+            isinstance(arm, tuple) and len(arm) > 1 and arm[0] == "script" and
+            str(arm[1]) in lifecycle_ids)]
+
+    @staticmethod
+    def _lifecycle_release_chunk() -> dict[str, Any]:
+        return {"action": "gamescaling_chunk", "steps": [
+            {"keys": [], "buttons": [], "wheel": 0, "duration_ms": 33}
+            for _ in range(6)], "release_at_end": False, "gamescaling_native": True}
+
+    def _lifecycle_decision(self, observation, gray: np.ndarray,
+                            previous: Mapping[str, Any] | None,
+                            previous_succeeded: bool) -> tuple[bool, dict[str, Any] | None]:
+        """Preempt gameplay while the remembered title screen is active."""
+        if self._title_matcher is None:
+            # The first official-runtime screenshot is the episode's initial
+            # title/start screen. It is retained as the visual restart target.
+            self._title_matcher = VisualTitleMatcher(gray)
+        title_match = self._title_matcher.matches(gray)
+        now = float(observation.t)
+        recovery = getattr(self, "_lifecycle_recovery", None)
+
+        if recovery is not None and previous is not None and previous.get("source") == "gcastarter_lifecycle_script":
+            if previous_succeeded:
+                recovery["confirmed_action_at"] = now
+
+        if recovery is not None and not title_match:
+            recovery["away_observations"] += 1
+            # GGA can return `skip` while an already-dispatched native
+            # sequence continues. Correlate the title-screen transition with
+            # the lifecycle command we issued; gameplay may be visually
+            # static after the initial transition, so ongoing pixel changes
+            # are not required.
+            issued_at = recovery.get("last_action_issued_at")
+            if issued_at is not None and 0.0 <= now - float(issued_at) <= 4.0:
+                recovery["action_correlated_change"] = True
+            if (recovery["away_observations"] >= 2 and
+                    recovery["action_correlated_change"]):
+                self._gameplay_confirmed = True
+                self._lifecycle_recovery = None
+                self._active_script = None
+                self._active_script_step = 0
+                self._active_step_remaining_ms = 0
+                return False, None
+            self._script_queue.replace([])
+            self._active_script = None
+            self._active_script_step = 0
+            self._active_step_remaining_ms = 0
+            self.explorer.arm = None
+            return True, self._lifecycle_release_chunk()
+
+        if not title_match:
+            if float(self.explorer.diff) >= 1.0:
+                self._gameplay_confirmed = True
+            return False, None
+
+        kind = "restart" if self._gameplay_confirmed else "start"
+        if recovery is None or recovery.get("kind") != kind:
+            release_pending = (self._active_script is not None or
+                (previous is not None and previous.get("source") !=
+                 "gcastarter_lifecycle_script"))
+            recovery = {"kind": kind, "attempted": [], "candidate": None,
+                "cycle_started_at": now, "release_pending": release_pending,
+                "away_observations": 0, "active_change_observations": 0,
+                "action_correlated_change": False, "confirmed_action_at": None}
+            self._lifecycle_recovery = recovery
+            self._active_script = None
+            self._active_script_step = 0
+            self._active_step_remaining_ms = 0
+        self._script_queue.replace([])
+        self.explorer.arm = None
+
+        # A previous lifecycle candidate only counts as attempted after its
+        # script has completed or failed; long scripts continue across calls.
+        if (previous is not None and previous.get("source") == "gcastarter_lifecycle_script" and
+                self._active_script is None and previous.get("script_id") == recovery.get("candidate")):
+            if recovery["candidate"] not in recovery["attempted"]:
+                recovery["attempted"].append(recovery["candidate"])
+            recovery["candidate"] = None
+            recovery["release_pending"] = True
+
+        candidates = list(getattr(self, "_lifecycle_scripts", {}).get(kind, ()))
+        if self._active_script is not None and self._active_script_source == "gcastarter_lifecycle_script":
+            selected_id = self._active_script["script_id"]
+        else:
+            selected_id = next((script_id for script_id in candidates
+                                if script_id not in recovery["attempted"]), None)
+            if selected_id is None:
+                if now - float(recovery["cycle_started_at"]) < 2.0:
+                    return True, self._lifecycle_release_chunk()
+                recovery["attempted"] = []
+                recovery["cycle_started_at"] = now
+                selected_id = next(iter(candidates), None)
+            if selected_id is None or self._script_library is None:
+                return True, self._lifecycle_release_chunk()
+            self._active_script = self._script_library.scripts[selected_id]
+            self._active_script_step = 0
+            self._active_step_remaining_ms = int(self._active_script["steps"][0]["duration_ms"])
+            self._active_script_source = "gcastarter_lifecycle_script"
+            self._active_script_request_id = None
+            recovery["candidate"] = selected_id
+
+        script_id = self._active_script["script_id"]
+        step = self._active_script["steps"][self._active_script_step]
+        final_chunk = (self._active_step_remaining_ms <= 198 and
+                       self._active_script_step == len(self._active_script["steps"]) - 1)
+        action, dispatched_ms = self._script_action_chunk(self._active_script,
+            self._active_script_step, self._active_step_remaining_ms,
+            final_chunk=final_chunk)
+        if recovery.get("release_pending"):
+            release = {"keys": [], "buttons": [], "wheel": 0, "duration_ms": 33}
+            action["steps"] = [release, *action.get("steps", [])]
+            recovery["release_pending"] = False
+        self._previous_script = {"t": now, "script_id": script_id,
+            "step_index": self._active_script_step, "dispatched_ms": dispatched_ms,
+            "source": "gcastarter_lifecycle_script", "request_id": None}
+        recovery["last_action_issued_at"] = now
+        return True, action
 
     async def decide(self, observation, **_kwargs):
         if getattr(self, "script_v2", False):
@@ -948,11 +1145,14 @@ class GcaStarterPolicy:
             return
         try:
             validation = self._script_library.validate_response(result["parsed"])
-            queue_ids = list(validation.recommended_script_ids)
-            queue_ids.extend(item["script_id"] for item in validation.registered_scripts)
+            lifecycle_ids = set(getattr(self, "_lifecycle_script_ids", set()))
+            queue_ids = [script_id for script_id in validation.recommended_script_ids
+                         if script_id not in lifecycle_ids]
+            queue_ids.extend(item["script_id"] for item in validation.registered_scripts
+                             if item["script_id"] not in lifecycle_ids)
             for script in validation.registered_scripts:
                 arm = ("script", script["script_id"])
-                if arm not in self.explorer.arms:
+                if script["script_id"] not in lifecycle_ids and arm not in self.explorer.arms:
                     self.explorer.arms.append(arm)
             self._script_queue.replace(queue_ids)
             self._queued_batch_request_id = request_id
@@ -1060,8 +1260,15 @@ class GcaStarterPolicy:
     @staticmethod
     def _action_succeeded(observation) -> bool:
         result = getattr(observation, "previous_result", None)
-        return (isinstance(result, Mapping) and bool(result.get("actions")) and
-                not result.get("errors"))
+        if not isinstance(result, Mapping) or result.get("errors") or result.get("error"):
+            return False
+        if result.get("actions"):
+            return True
+        # The official GGA runtime returns its accepted tool result directly
+        # (`ok`/`tool`); the internal `actions` list is not present there.
+        return bool(result.get("ok") is True and
+                    str(result.get("tool") or "").casefold() not in {"", "skip", "wait"} and
+                    not result.get("notice"))
 
     async def _decide_script_v2(self, observation):
         if getattr(self, "debug_dump_writer", None) is not None:
@@ -1072,12 +1279,18 @@ class GcaStarterPolicy:
         image = observation.image_bytes
         if image is None and observation.screenshot_path:
             image = observation.screenshot_path.read_bytes()
+        gray = _gray(bytes(image))
         cpu_observation = SimpleNamespace(image=bytes(image), elapsed_s=float(observation.t),
             info=info, last_action=observation.previous_result or {})
-        if (float(observation.t) < float(self.explorer.last_elapsed) or
+        episode_restarted = (float(observation.t) < float(self.explorer.last_elapsed) or
                 float(observation.t) == float(self.explorer.last_elapsed) and
-                not observation.previous_result):
+                not observation.previous_result)
+        if episode_restarted:
             self._reset_v2_explorer(info, float(observation.t))
+            self._title_matcher = None
+            self._gameplay_confirmed = False
+            self._lifecycle_recovery = None
+            self._lifecycle_last_gray = None
         cpu_action = self._cpu_action(self.explorer.step(cpu_observation,
             reward_eligible=self._previous_cpu_action_confirmed(observation)))
         succeeded = self._action_succeeded(observation)
@@ -1111,72 +1324,87 @@ class GcaStarterPolicy:
             self._submit_strategic_request(observation)
             self._next_strategic_at += 30.0
 
-        source = self._active_script_source if self._active_script is not None else "gcastarter_cpu_script"
-        request_id = self._active_script_request_id if self._active_script is not None else None
-        if self._active_script is None:
-            next_id = self._script_queue.pop_next()
-            if next_id is not None and self._script_library is not None:
-                self._active_script = self._script_library.scripts[next_id]
-                self._active_script_step = 0
-                self._active_step_remaining_ms = int(self._active_script["steps"][0]["duration_ms"])
-                source = "gcastarter_strategic_script"
-                request_id = self._queued_batch_request_id
-                self._active_script_source = source
-                self._active_script_request_id = request_id
-            elif cpu_action and cpu_action.get("action") == "script_ref":
-                self._active_script = self._script_library.scripts.get(str(cpu_action["script_id"]))
-                self._active_script_step = 0
-                self._active_step_remaining_ms = int(self._active_script["steps"][0]["duration_ms"])
-                source = "gcastarter_cpu_script"
-                self._active_script_source = source
-                self._active_script_request_id = None
-            elif cpu_action:
-                script_id = f"cpu-opener-{uuid.uuid4().hex[:12]}"
-                script = action_to_script(cpu_action, script_id=script_id,
-                                          viewport=self._viewport)
-                if script is not None:
-                    self._active_script = self._script_library.register_cpu_script(script)
+        lifecycle_handled, chosen = self._lifecycle_decision(
+            observation, gray, previous, succeeded)
+        if lifecycle_handled:
+            source = ("gcastarter_lifecycle_script" if self._previous_script is not None
+                      else "gcastarter_lifecycle_wait")
+            request_id = None
+        else:
+            source = self._active_script_source if self._active_script is not None else "gcastarter_cpu_script"
+            request_id = self._active_script_request_id if self._active_script is not None else None
+            if self._active_script is None:
+                next_id = self._script_queue.pop_next()
+                if next_id is not None and self._script_library is not None:
+                    self._active_script = self._script_library.scripts[next_id]
                     self._active_script_step = 0
                     self._active_step_remaining_ms = int(self._active_script["steps"][0]["duration_ms"])
-                    source = ("gcastarter_opener_script" if self.explorer.last_kind == "opener"
-                              else "gcastarter_cpu_script")
+                    source = "gcastarter_strategic_script"
+                    request_id = self._queued_batch_request_id
+                    self._active_script_source = source
+                    self._active_script_request_id = request_id
+                elif cpu_action and cpu_action.get("action") == "script_ref":
+                    self._active_script = self._script_library.scripts.get(str(cpu_action["script_id"]))
+                    self._active_script_step = 0
+                    self._active_step_remaining_ms = int(self._active_script["steps"][0]["duration_ms"])
+                    source = "gcastarter_cpu_script"
                     self._active_script_source = source
                     self._active_script_request_id = None
-        if self._active_script is not None:
-            source = self._active_script_source
-            request_id = self._active_script_request_id
-            script_id = self._active_script["script_id"]
-            arm = ("script", script_id)
-            if arm not in self.explorer.arms:
-                self.explorer.arms.append(arm)
-            self.explorer.arm = arm
-            self.explorer.arm_age = 0
-            step = self._active_script["steps"][self._active_script_step]
-            final_chunk = (self._active_step_remaining_ms <= 198 and
-                           self._active_script_step == len(self._active_script["steps"]) - 1)
-            chosen, dispatched_ms = self._script_action_chunk(self._active_script,
-                self._active_script_step, self._active_step_remaining_ms,
-                final_chunk=final_chunk)
-            self._previous_script = {"t": now, "script_id": script_id,
-                "step_index": self._active_script_step, "dispatched_ms": dispatched_ms,
-                "source": source, "request_id": request_id}
+                elif cpu_action and self.explorer.last_kind != "opener":
+                    script_id = f"cpu-opener-{uuid.uuid4().hex[:12]}"
+                    script = action_to_script(cpu_action, script_id=script_id,
+                                              viewport=self._viewport)
+                    if script is not None:
+                        self._active_script = self._script_library.register_cpu_script(script)
+                        self._active_script_step = 0
+                        self._active_step_remaining_ms = int(self._active_script["steps"][0]["duration_ms"])
+                        source = ("gcastarter_opener_script" if self.explorer.last_kind == "opener"
+                                  else "gcastarter_cpu_script")
+                        self._active_script_source = source
+                        self._active_script_request_id = None
+            if self._active_script is not None:
+                source = self._active_script_source
+                request_id = self._active_script_request_id
+                script_id = self._active_script["script_id"]
+                arm = ("script", script_id)
+                if arm not in self.explorer.arms and script_id not in self._lifecycle_script_ids:
+                    self.explorer.arms.append(arm)
+                self.explorer.arm = arm
+                self.explorer.arm_age = 0
+                final_chunk = (self._active_step_remaining_ms <= 198 and
+                               self._active_script_step == len(self._active_script["steps"]) - 1)
+                chosen, dispatched_ms = self._script_action_chunk(self._active_script,
+                    self._active_script_step, self._active_step_remaining_ms,
+                    final_chunk=final_chunk)
+                self._previous_script = {"t": now, "script_id": script_id,
+                    "step_index": self._active_script_step, "dispatched_ms": dispatched_ms,
+                    "source": source, "request_id": request_id}
+            else:
+                self.explorer.arm = None
+                chosen = None
             action_id = self._debug_selected_action(observation, chosen, source,
                 "strategic_priority_queue" if source == "gcastarter_strategic_script"
                 else "notebook_script_explorer", request_id=request_id)
-        else:
-            self.explorer.arm = None
-            chosen = None
-            action_id = None
+        if lifecycle_handled:
+            action_id = self._debug_selected_action(observation, chosen, source,
+                "visual_title_screen_lifecycle_recovery")
         self._last_action_source = source if chosen is not None else None
         self._last_trace = {"gcastarter_selected_source": source,
-            "gcastarter_script_queue_depth": len(list(self._script_queue))}
+            "gcastarter_script_queue_depth": len(list(self._script_queue)),
+            "gcastarter_lifecycle_state": (
+                self._lifecycle_recovery.get("kind") if self._lifecycle_recovery else "active"),
+            "gcastarter_lifecycle_owner": "cpu" if lifecycle_handled else "adaptive"}
         if getattr(self, "_trace_writer", None) is not None:
             self._trace_writer.emit("gcastarter.script_arbitration", {
                 "selected_source": source if chosen is not None else "none",
                 "script_id": self._previous_script.get("script_id") if self._previous_script else None,
                 "queue_depth": len(list(self._script_queue)),
+                "lifecycle_state": (self._lifecycle_recovery.get("kind")
+                    if self._lifecycle_recovery else "active"),
+                "lifecycle_owner": "cpu" if lifecycle_handled else "adaptive",
                 "observation_id": observation.observation_id}, elapsed_s=now,
                 correlations={"observation_id": observation.observation_id}, critical=False)
+        self._lifecycle_last_gray = gray.copy()
         return SimpleNamespace(controller_id="gcastarter_cpu",
             decision=Decision(plan=ActionPlan(actions=[chosen] if chosen is not None else []),
                 note=source, provider_metadata={"gcastarter_debug_action_id": action_id} if action_id else {}))

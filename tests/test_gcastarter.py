@@ -669,7 +669,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert observed["model"] == expected_model
     assert observed["backend"] == "codex_app_server"
     assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
-    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V2.0.10")
+    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V2.0.15")
     assert observed["json_action_prompt"] is None
     assert observed["duration_s"] == expected_duration
     output = capsys.readouterr()
@@ -679,7 +679,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert output.out.splitlines()[-1] == "script_consolidation=unavailable; report=not available"
     assert len(output.out.splitlines()) == 13
     from datetime import datetime
-    assert output.out.splitlines()[0] == "version=V2.0.10"
+    assert output.out.splitlines()[0] == "version=V2.0.15"
     start_lines = output.out.splitlines()[1:5]
     assert all(" starting " in line for line in start_lines)
     assert all(datetime.strptime(line.split(" starting ", 1)[0], "%H:%M:%S")
@@ -766,8 +766,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V2.0.10"
-    assert BENCHMARK_VERSION == "V2.0.10-GCA-Starter"
+    assert VERSION == "V2.0.15"
+    assert BENCHMARK_VERSION == "V2.0.15-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
     assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
@@ -792,7 +792,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     assert _VERSION_EXECUTION_PROFILES["V2.0.7-GCA-Starter"]["starter_version"] == "V2.0.7"
     assert _VERSION_EXECUTION_PROFILES["V2.0.8-GCA-Starter"]["starter_version"] == "V2.0.8"
     assert _VERSION_EXECUTION_PROFILES["V2.0.9-GCA-Starter"]["starter_version"] == "V2.0.9"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V2.0.10"
+    assert _VERSION_EXECUTION_PROFILES["V2.0.14-GCA-Starter"]["starter_version"] == "V2.0.14"
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V2.0.15"
     assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_architecture"] == "script_v2"
 
 
@@ -876,7 +877,48 @@ def test_gcastarter_qwen38_runner_uses_configured_local_endpoint(
         "model": "qwen3.8-27b-iq3-s", "backend": "gamescaling",
         "endpoint": expected_endpoint, "version": runner.BENCHMARK_VERSION,
         "strategic_prompt": "v2"}
-    assert "version=V2.0.10" in capsys.readouterr().out
+    assert "version=V2.0.15" in capsys.readouterr().out
+
+
+def test_gcastarter_qwen4_flag_selects_strata_model_and_endpoint():
+    from tools.gcastarter import _argument_parser
+
+    args = _argument_parser().parse_args(["--qwen4"])
+    assert args.qwen4 is True
+
+
+def test_gcastarter_qwen4_runner_uses_strata_endpoint(
+        monkeypatch, tmp_path, capsys):
+    import json
+    from pathlib import Path
+    import tools.gcastarter as runner
+
+    observed = {}
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "_preflight_model", lambda model, endpoint=None:
+        (observed.update(preflight=(model, endpoint)) or (True, None)))
+
+    async def fake_benchmark(args):
+        observed.update(model=args.gamescaling_model, backend=args.gcastarter_backend,
+            endpoint=args.gamescaling_api_url, version=args.benchmark_version,
+            strategic_prompt=args.gcastarter_strategic_prompt_variant)
+        output = Path(args.output)
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "results.json").write_text(json.dumps({"aggregate_score": 0.0,
+            "runs": [{"games": [{"game_id": game, "raw_score": 0,
+                "normalized_score": 0.0, "status": "complete"}
+                for game in args.games.split(",")]}]}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
+
+    assert runner.main(["--qwen4", "--fasteval", "--strategic-prompt", "v2"]) == 0
+    expected_endpoint = "http://127.0.0.1:8080/v1"
+    assert observed == {"preflight": ("qwen4-35b-a3b-ultra", expected_endpoint),
+        "model": "qwen4-35b-a3b-ultra", "backend": "gamescaling",
+        "endpoint": expected_endpoint, "version": runner.BENCHMARK_VERSION,
+        "strategic_prompt": "v2"}
+    assert "version=V2.0.15" in capsys.readouterr().out
 
 
 def test_gamescaling_structured_request_sends_schema_and_screenshots(tmp_path):

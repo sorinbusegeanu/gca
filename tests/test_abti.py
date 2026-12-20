@@ -1885,6 +1885,31 @@ def test_abti_lumine2_cpu_mode_forwards_agent_and_profile(tmp_path, monkeypatch)
     assert command[command.index("--benchmark-version") + 1] == "V10.2.70-lumine2-cpu"
 
 
+def test_abti_gcastarter_defaults_to_codex_backend_and_forwards_explicit_backend(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
+    commands = []
+
+    class FakeProcess:
+        def __init__(self, command, **kwargs):
+            commands.append(command)
+            self.stdout = iter(())
+
+        def wait(self):
+            return 1
+
+    monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
+    assert abti_cli.main(["benchmark", "--agent", "gcastarter",
+        "--version", "V2.0.14-GCA-Starter", "--games", "off_line",
+        "--duration", "60", "--run-id", "gcastarter-backend-smoke"]) == 1
+
+    command = commands[0]
+    assert command[command.index("--gcastarter-backend") + 1] == "codex_app_server"
+    assert command[command.index("--gamescaling-model") + 1] == "gpt-6-luna"
+    assert command[command.index("--games") + 1] == "off_line"
+    assert command[command.index("--duration-s") + 1] == "60"
+
+
 @pytest.mark.parametrize("artifact_profile", ["lean", "diagnostic"])
 def test_abti_artifact_access_accepts_profile_specific_files(tmp_path, monkeypatch, artifact_profile):
     source = tmp_path / "repo"

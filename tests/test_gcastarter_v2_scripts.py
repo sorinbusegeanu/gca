@@ -182,6 +182,15 @@ def test_cpu_finishes_active_script_then_pops_next_priority_script():
     policy._viewport = (320, 200)
     policy._context = None
     policy._last_trace = {}
+    policy._title_reference = None
+    import numpy as np
+    from agents.gcastarter import VisualTitleMatcher
+    policy._title_matcher = VisualTitleMatcher(np.zeros((60, 96), dtype=np.float32))
+    policy._lifecycle_scripts = {"start": [], "restart": []}
+    policy._lifecycle_script_ids = set()
+    policy._lifecycle_recovery = None
+    policy._gameplay_confirmed = True
+    policy._lifecycle_last_gray = None
 
     def obs(t, previous_result=None):
         return type("Observation", (), {"t": t, "observation_id": f"obs-{t}",
@@ -199,6 +208,272 @@ def test_cpu_finishes_active_script_then_pops_next_priority_script():
     assert policy._strategic_history[0]["confirmed"] is True
 
 
+def _lifecycle_policy(title_image, play_image):
+    import tempfile
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, ScriptPriorityQueue
+    from agents.gcastarter import GcaStarterPolicy, NotebookExplorer
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.script_v2 = True
+    policy.debug_dump_writer = None
+    policy._trace_writer = None
+    policy.explorer = NotebookExplorer(seed=7)
+    policy.explorer.reset_game({"controls":
+        "Press Space to start and again after dying; use arrow keys to move."})
+    policy.explorer.arms = [("script", "cpu-move")]
+    policy.explorer.last_elapsed = -1.0
+    policy.explorer.last_elapsed = -1.0
+    policy._script_library = ScriptLibrary(
+        allowed_keys={"Space", "Enter", "ArrowDown"}, allow_mouse=False)
+    for script_id, key in (("cpu-move", "ArrowDown"),
+                           ("strategic-move", "ArrowDown"),
+                           ("start-space", "Space"),
+                           ("restart-space", "Space"),
+                           ("restart-enter", "Enter")):
+        policy._script_library.register_cpu_script({"script_id": script_id, "steps": [{
+            "keys": [key], "mouse_buttons": [], "mouse_position": None,
+            "wheel": 0, "duration_ms": 100,
+        }]})
+    policy._lifecycle_scripts = {"start": ["start-space"],
+                                 "restart": ["restart-space", "restart-enter"]}
+    policy._lifecycle_script_ids = {"start-space", "restart-space", "restart-enter"}
+    from agents.gcastarter import VisualTitleMatcher
+    from agents.gcastarter import _gray
+    policy._title_matcher = VisualTitleMatcher(_gray(title_image))
+    policy._gameplay_confirmed = False
+    policy._lifecycle_recovery = None
+    policy._active_script = policy._script_library.scripts["cpu-move"]
+    policy._active_script_step = 0
+    policy._active_step_remaining_ms = 100
+    policy._active_script_source = "gcastarter_cpu_script"
+    policy._active_script_request_id = None
+    policy._script_queue = ScriptPriorityQueue()
+    policy._script_queue.replace(["strategic-move"])
+    policy._strategic_screenshots = deque()
+    policy._strategic_history = deque()
+    policy._strategic_temp = tempfile.TemporaryDirectory()
+    policy._strategic_completed = None
+    policy._strategic_submission = None
+    policy._next_strategic_at = 1000.0
+    policy._previous_script = None
+    policy._queued_batch_request_id = "request-1"
+    policy._last_action_source = None
+    policy._metrics = {}
+    policy._viewport = (96, 60)
+    policy._context = None
+    policy._last_trace = {}
+    policy._allowed_keys = {"Space", "ArrowDown"}
+    policy._allow_mouse = False
+    policy._title_reference = title_image
+    policy._episode_has_seen_gameplay = False
+    policy._lifecycle_wait_since = None
+    policy._lifecycle_candidate_index = 0
+    policy._lifecycle_last_attempt_at = None
+    policy._lifecycle_away_observations = 0
+    policy._lifecycle_activity_observations = 0
+    policy._play_image = play_image
+    return policy
+
+
+def test_animated_title_match_ignores_localized_visual_changes():
+    import numpy as np
+    from agents.gcastarter import VisualTitleMatcher
+
+    title = np.full((60, 96), 80, dtype=np.float32)
+    title[10:25, 15:78] = 180
+    animated = title.copy()
+    animated[5:13, 40:55] = 230
+    play = np.full((60, 96), 80, dtype=np.float32)
+    play[30:48, 20:42] = 230
+
+    matcher = VisualTitleMatcher(title)
+
+    assert matcher.matches(animated)
+    assert not matcher.matches(play)
+
+
+def test_restart_screen_preempts_active_and_strategic_scripts_until_recovery():
+    import asyncio
+    import io
+    from PIL import Image, ImageDraw
+    from agents.gcastarter import GcaStarterPolicy
+
+    def jpeg(play_offset=None):
+        image = Image.new("RGB", (96, 60), "#505050" if play_offset is None else "#a0a0a0")
+        draw = ImageDraw.Draw(image)
+        if play_offset is None:
+            draw.rectangle((15, 10, 78, 24), fill="#b4b4b4")
+        if play_offset is not None:
+            draw.rectangle((play_offset, 32, play_offset + 22, 50), fill="#e0e0e0")
+        stream = io.BytesIO()
+        image.save(stream, format="JPEG", quality=100)
+        return stream.getvalue()
+
+    title, play1, play2 = jpeg(), jpeg(20), jpeg(30)
+    policy = _lifecycle_policy(title, play1)
+
+    def obs(t, image, previous_result=None):
+        return type("Observation", (), {"t": t, "observation_id": f"obs-{t}",
+            "episode_id": "episode", "image_bytes": image, "screenshot_path": None,
+            "public_info": {"width": 96, "height": 60,
+                "controls": "Press Space to start and again after dying; use arrow keys."},
+            "previous_result": previous_result})()
+
+    startup = asyncio.run(policy.decide(obs(0.0, title)))
+    assert startup.decision.plan.actions[0]["steps"][0]["keys"] == []
+    assert startup.decision.plan.actions[0]["steps"][1]["keys"] == ["Space"]
+    asyncio.run(policy.decide(obs(0.2, title, {"ok": True, "tool": "sequence"})))
+    asyncio.run(policy.decide(obs(0.4, play1, {"ok": True, "tool": "sequence"})))
+    asyncio.run(policy.decide(obs(0.6, play2, {"ok": True, "tool": "sequence"})))
+    assert policy._gameplay_confirmed
+
+    policy._active_script = policy._script_library.scripts["cpu-move"]
+    policy._active_step_remaining_ms = 100
+    policy._script_queue.replace(["strategic-move"])
+    restart = asyncio.run(policy.decide(obs(2.0, title,
+        {"actions": [{"action": "sequence"}], "errors": []})))
+
+    assert restart.decision.plan.actions[0]["steps"][0]["keys"] == []  # release first
+    assert restart.decision.plan.actions[0]["steps"][1]["keys"] == ["Space"]
+    assert policy._active_script["script_id"] == "restart-space"
+    assert list(policy._script_queue) == []
+
+    still_restart = asyncio.run(policy.decide(obs(2.2, title,
+        {"actions": [{"action": "sequence"}], "errors": []})))
+    assert all(step.get("keys") != ["ArrowDown"]
+               for step in still_restart.decision.plan.actions[0]["steps"])
+
+
+def test_lifecycle_scripts_are_not_exploration_arms():
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._lifecycle_script_ids = {"start-space", "restart-r"}
+    policy._script_library = type("Library", (), {"scripts": {
+        "cpu-forward": {}, "start-space": {}, "restart-r": {}}})()
+
+    arms = policy._v2_exploration_arms([("script", "cpu-forward"),
+        ("script", "start-space"), ("script", "restart-r")])
+
+    assert arms == [("script", "cpu-forward")]
+
+
+def test_explorer_opener_does_not_press_lifecycle_keys_during_gameplay():
+    import asyncio
+    import io
+    from PIL import Image, ImageDraw
+    from agents._gcastarter.strategic_scripts import ScriptPriorityQueue
+    from agents.gcastarter import GcaStarterPolicy
+
+    title = Image.new("RGB", (96, 60), "#505050")
+    ImageDraw.Draw(title).rectangle((15, 10, 78, 24), fill="#b4b4b4")
+    active = Image.new("RGB", (96, 60), "#a0a0a0")
+    stream = io.BytesIO()
+    title.save(stream, format="JPEG", quality=100)
+    title_bytes = stream.getvalue()
+    stream = io.BytesIO()
+    active.save(stream, format="JPEG", quality=100)
+    policy = _lifecycle_policy(title_bytes, stream.getvalue())
+    policy._gameplay_confirmed = True
+    policy._active_script = None
+    policy._script_queue = ScriptPriorityQueue()
+
+    observation = type("Observation", (), {"t": 0.0, "observation_id": "active-0",
+        "episode_id": "episode", "image_bytes": stream.getvalue(),
+        "screenshot_path": None, "public_info": {"width": 96, "height": 60,
+            "controls": "Press Space to start and again after dying; use arrow keys."},
+        "previous_result": None})()
+
+    result = asyncio.run(policy.decide(observation))
+
+    assert result.decision.plan.actions == []
+
+
+def test_restart_tries_alternate_candidate_then_waits_before_retrying_cycle():
+    import asyncio
+    import io
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (96, 60), "#505050")
+    ImageDraw.Draw(image).rectangle((15, 10, 78, 24), fill="#b4b4b4")
+    stream = io.BytesIO()
+    image.save(stream, format="JPEG", quality=100)
+    policy = _lifecycle_policy(stream.getvalue(), stream.getvalue())
+    policy._gameplay_confirmed = True
+    policy._active_script = None
+
+    def obs(t, previous_result=None):
+        return type("Observation", (), {"t": t, "observation_id": f"obs-{t}",
+            "episode_id": "episode", "image_bytes": stream.getvalue(),
+            "screenshot_path": None, "public_info": {"width": 96, "height": 60,
+                "controls": "Press Space to restart."},
+            "previous_result": previous_result})()
+
+    first = asyncio.run(policy.decide(obs(2.0)))
+    assert first.decision.plan.actions[0]["steps"][1]["keys"] == ["Space"]
+
+    second = asyncio.run(policy.decide(obs(2.2, {"errors": [{"reason": "input_failed"}]})))
+    assert second.decision.plan.actions[0]["steps"][1]["keys"] == ["Enter"]
+
+    waiting = asyncio.run(policy.decide(obs(2.4, {"errors": [{"reason": "input_failed"}]})))
+    assert all(not step["keys"] for step in waiting.decision.plan.actions[0]["steps"])
+
+    retry = asyncio.run(policy.decide(obs(4.1,
+        {"actions": [{"action": "sequence"}], "errors": []})))
+    assert retry.decision.plan.actions[0]["steps"][1]["keys"] == ["Space"]
+
+
+def test_official_gga_success_result_confirms_lifecycle_action_execution():
+    from agents.gcastarter import GcaStarterPolicy
+
+    def observation(result):
+        return type("Observation", (), {"previous_result": result})()
+
+    assert GcaStarterPolicy._action_succeeded(observation({"ok": True, "tool": "sequence"}))
+    assert not GcaStarterPolicy._action_succeeded(observation({"ok": False, "tool": "sequence"}))
+    assert not GcaStarterPolicy._action_succeeded(observation({"ok": True, "tool": "skip"}))
+
+
+def test_lifecycle_transition_confirms_after_official_skip_continuation():
+    """Official GGA emits skip while a previously dispatched sequence runs."""
+    import asyncio
+    import io
+    from PIL import Image, ImageDraw
+
+    title = Image.new("RGB", (96, 60), "#505050")
+    ImageDraw.Draw(title).rectangle((15, 10, 78, 24), fill="#b4b4b4")
+    playing1 = Image.new("RGB", (96, 60), "#a0a0a0")
+    ImageDraw.Draw(playing1).ellipse((10, 15, 30, 35), fill="#ffffff")
+    playing2 = Image.new("RGB", (96, 60), "#909090")
+    ImageDraw.Draw(playing2).ellipse((18, 15, 38, 35), fill="#ffff00")
+
+    def encoded(image):
+        stream = io.BytesIO()
+        image.save(stream, format="JPEG", quality=100)
+        return stream.getvalue()
+
+    policy = _lifecycle_policy(encoded(title), encoded(playing1))
+    policy._active_script = None
+
+    def obs(t, image, previous_result=None):
+        return type("Observation", (), {"t": t, "observation_id": f"obs-{t}",
+            "episode_id": "episode", "image_bytes": image, "screenshot_path": None,
+            "public_info": {"width": 96, "height": 60,
+                "controls": "Press Space to start; arrows move."},
+            "previous_result": previous_result})()
+
+    asyncio.run(policy.decide(obs(0.0, encoded(title))))
+    first = asyncio.run(policy.decide(obs(0.2, encoded(playing1),
+        {"ok": True, "tool": "skip"})))
+    # The game screen is stable across observations after the initial transition.
+    second = asyncio.run(policy.decide(obs(0.4, encoded(playing1),
+        {"ok": True, "tool": "skip"})))
+
+    assert first.decision.plan.actions
+    assert second.decision.note == "gcastarter_cpu_script"
+    assert policy._gameplay_confirmed is True
+
+
 def test_strategic_call_uses_structured_schema_and_samples_screenshots():
     import asyncio
     from agents._gcastarter.strategic_scripts import ScriptLibrary
@@ -214,6 +489,7 @@ def test_strategic_call_uses_structured_schema_and_samples_screenshots():
 
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
     policy.client = Client()
+    policy.strategic_prompt_variant = "v1"
     policy._script_library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
     policy._script_library.register_cpu_script({"script_id": "cpu-forward", "steps": [{
         "keys": ["w"], "mouse_buttons": [], "mouse_position": None,

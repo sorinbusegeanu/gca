@@ -22,14 +22,16 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V2.0.10"
-BENCHMARK_VERSION = "V2.0.10-GCA-Starter"
+VERSION = "V2.0.15"
+BENCHMARK_VERSION = "V2.0.15-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
     "qwen3.8": "qwen3.8-27b-iq3-s",
+    "qwen4": "qwen4-35b-a3b-ultra",
 }
 QWEN38_ENDPOINT = "http://127.0.0.1:30002/v1"
+QWEN4_ENDPOINT = "http://127.0.0.1:8080/v1"
 
 
 def score_line(row: dict) -> str:
@@ -103,6 +105,8 @@ def _argument_parser() -> argparse.ArgumentParser:
         help="strategic model: GPT-6-Luna through Codex App Server (default)")
     backend.add_argument("--qwen3.8", dest="qwen3_8", action="store_true",
         help="use qwen3.8-27b-iq3-s through http://127.0.0.1:30002/v1")
+    backend.add_argument("--qwen4", action="store_true",
+        help="use qwen4-35b-a3b-ultra through Strata at http://127.0.0.1:8080/v1")
     parser.add_argument("--debug", action="store_true",
         help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
     parser.add_argument("--strategic-prompt", choices=("v1", "v2"), default="v1",
@@ -208,11 +212,13 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     cli = _argument_parser().parse_args(argv)
-    model_key = "qwen3.8" if cli.qwen3_8 else cli.model
+    model_key = "qwen4" if cli.qwen4 else "qwen3.8" if cli.qwen3_8 else cli.model
     model_id = MODEL_NAMES[model_key]
-    backend = "gamescaling" if cli.qwen3_8 else "codex_app_server"
-    endpoint = QWEN38_ENDPOINT if cli.qwen3_8 else None
-    if cli.qwen3_8:
+    use_local_model_api = cli.qwen3_8 or cli.qwen4
+    backend = "gamescaling" if use_local_model_api else "codex_app_server"
+    endpoint = (QWEN4_ENDPOINT if cli.qwen4 else
+                QWEN38_ENDPOINT if cli.qwen3_8 else None)
+    if use_local_model_api:
         ready, error = _preflight_model(model_id, endpoint)
         if not ready:
             print(error, file=sys.stderr)

@@ -1,0 +1,183 @@
+{
+  "benchmark": "gcastarter-v2-0-12-offline-restart-codex-60s",
+  "issues": [
+    {
+      "issue_id": "V889-04",
+      "title": "Action accounting does not reconcile completed feedback with selected decisions",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Off Line",
+      "evidence": "ABTI check R-12 failed: 149 completed actions exceed 143 selected action decisions; 134 completed actions lack physical dispatch, and the effective action total is 142. The check reports two accounting faults, but the supplied evidence does not establish whether the discrepancy comes from runtime behavior, event correlation, or aggregation. Relevant trace evidence references: 4a8396c160814e648cc20a758bc06bcf, a0f1802302764e639ec531858ce08fbe, 9372411720d5493bb4db1a555556358b, a49a24bfa7b8465bb03ab5c558cfb86c.",
+      "source": "`tools/abti/runtime_evidence.py`: `episode_runtime` counts completed feedback records at lines 139–140 and 242–243, builds distinct execution-ID sets at 141–148, and computes completed programs without physical dispatch at 252–253. `tools/abti/checks.py`: R-12 compares these unlike counts at 1360–1383. `agents/gga_adapter.py`: `_trace_observation` emits each outcome execution event as `action.execution_feedback` at 1185–1205. Trace references and observations are listed in `confirmed_evidence`.",
+      "root_cause": "Part of the discrepancy is an accounting-definition mismatch: `episode_runtime` uses the number of completed feedback records for `completed_actions`, but uses distinct execution IDs for `completed_execution_ids`; R-12 then compares that record count directly with decision count and effective-action count. The supplied trace lines do not identify which six feedback records exceed the 143 decisions, nor do they show why the 134 completed programs lack physical dispatch. The aggregate says their execution IDs matched selected decisions, but that does not establish why dispatch was absent. The exact investigation question is therefore only partly resolved.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Which trace events account for the 6 excess completed-action feedback records, and why do 134 completed actions have no physical dispatch?",
+      "functions": [
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI check R-12 failed: 149 completed actions exceed 143 selected action decisions; 134 completed actions lack physical dispatch, and the effective action total is 142. The check reports two accounting faults, but the supplied evidence does not establish whether the discrepancy comes from runtime behavior, event correlation, or aggregation. Relevant trace evidence references: 4a8396c160814e648cc20a758bc06bcf, a0f1802302764e639ec531858ce08fbe, 9372411720d5493bb4db1a555556358b, a49a24bfa7b8465bb03ab5c558cfb86c.",
+      "classification_source": "Supplied ABTI check R-12 and G4 functional diagnostics; no repository-relative source function or line reference was supplied.",
+      "classification_root_cause": "Unresolved action lifecycle accounting discrepancy; the evidence does not identify which producer or reconciliation stage is responsible.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The compact index identifies trace events 4a8396c160814e648cc20a758bc06bcf (sequence 31), a0f1802302764e639ec531858ce08fbe (1167), 9372411720d5493bb4db1a555556358b (1364), and a49a24bfa7b8465bb03ab5c558cfb86c (1403), in episode gcastarter-v2-0-12-offline-restart-codex-60s_r01_01_off_line_off_line. The cited decision/action pairs include observation gga-1:off_line:680 (decision sequence 1166, dispatch 1167) and observation gga-1:off_line:728 (decision sequence 1402, dispatch 1403). The cited dispatch clusters show one execution ID associated with multiple physical input events. The deterministic summary reports 149 completed feedback records, 143 selected non-skip decisions, 142 effective actions, 142 distinct completed execution IDs, zero unmatched completed IDs, and 134 completed programs without a matching physical execution ID. Source inspection confirms the 149 figure counts completed feedback *records*, while the completed-ID set deduplicates by execution ID. Thus 149 records do not mean 149 distinct completed actions; 142 distinct completed IDs are reported. The 134 figure is computed separately from completed `action.execution` programs and physical execution IDs.",
+      "confidence": "High for the record-count versus distinct-ID mismatch; low for the specific six records and the cause of the 134 missing dispatches.",
+      "correction": "Count completed actions by distinct execution ID, after defining which terminal event represents one completed action. Reconcile completed programs, feedback records, selected decisions, and physical dispatches on that identity; separately classify valid nonphysical completions and executions that should have dispatched but did not. Avoid treating repeated feedback records for one execution as separate completed actions.",
+      "test": "Add a synthetic trace regression fixture with 143 selected decisions, 149 completed feedback records, and 142 distinct completed execution IDs; assert R-12 does not report 149 distinct completions. Add separate cases for repeated feedback on one execution, a selected completion with no physical dispatch, a valid nonphysical completion, and an unmatched completion. Assert the report preserves record counts for diagnostics while using unique execution identities for reconciliation.",
+      "acceptance": "On the retained artifact, report 149 feedback records separately from 142 distinct completed execution IDs; identify the exact feedback event IDs and execution IDs responsible for any excess records; account for each of the 134 no-dispatch completed programs as either an explicitly valid nonphysical completion or a dispatch defect. R-12 must compare like-for-like identities and flag any unexplained missing dispatch. No gameplay or score change is required to accept the accounting correction.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F7",
+          "F8"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "A counting inconsistency is confirmed in ABTI source, but the allowed compact trace references do not identify the six feedback records or establish why 134 completed programs had no physical dispatch. The milestone cannot be assigned from the supplied candidate association."
+      },
+      "uncertainties": "The compact index provides no completion-event IDs for the six excess feedback records, and no cited lines for any of the 134 completed programs without physical dispatch. No screenshots were supplied, so no semantic decision assessment is supported. Exact per-event attribution requires additional targeted trace references, which this investigation did not retrieve under the instruction to inspect only indexed references.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "OFFLINE-LONG-DISPATCH-GAP",
+      "title": "Two long gaps between physical action dispatches",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Off Line",
+      "evidence": "ABTI reports two inter-dispatch gaps over one second and a maximum gap of 32.4 seconds. The finding recommends checking whether a held action spans the gaps, but the supplied evidence does not include the underlying dispatch/action sequence needed to distinguish intentional holds from periods without input. Trace references: 4a8396c160814e648cc20a758bc06bcf, a0f1802302764e639ec531858ce08fbe, 9372411720d5493bb4db1a555556358b, a49a24bfa7b8465bb03ab5c558cfb86c.",
+      "source": "Trace: `episodes/gcastarter-v2-0-12-offline-restart-codex-60s_r01_01_off_line_off_line/trace.jsonl`, referenced lines 31, 1167, 1364, and 1403 (with associated decision events at 1166 and 1402). No source files or source-function references were supplied in the compact index, so source functions remain unresolved. No screenshots are indexed.",
+      "root_cause": "Unresolved. The supplied dispatch events show no explicit release at the end of the referenced action chunks, but do not show intervening key-up/key-down state or scheduler decisions. They cannot distinguish a maintained hold from waiting or suppression of executable actions.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Do confirmed held inputs span both gaps, or was the agent waiting/suppressing executable actions?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI reports two inter-dispatch gaps over one second and a maximum gap of 32.4 seconds. The finding recommends checking whether a held action spans the gaps, but the supplied evidence does not include the underlying dispatch/action sequence needed to distinguish intentional holds from periods without input. Trace references: 4a8396c160814e648cc20a758bc06bcf, a0f1802302764e639ec531858ce08fbe, 9372411720d5493bb4db1a555556358b, a49a24bfa7b8465bb03ab5c558cfb86c.",
+      "classification_source": "Supplied ABTI G4 functional diagnostics and finding off_line:long_inter_dispatch_gap; no repository-relative source function or line reference was supplied.",
+      "classification_root_cause": "Unresolved: held-action coverage and decision-path behavior during the gaps are not shown.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In trace `episodes/gcastarter-v2-0-12-offline-restart-codex-60s_r01_01_off_line_off_line/trace.jsonl`, dispatch events 4a8396c160814e648cc20a758bc06bcf (observation `gga-1:off_line:32`), a0f1802302764e639ec531858ce08fbe (observation `gga-1:off_line:680`), 9372411720d5493bb4db1a555556358b (observation `gga-1:off_line:704`), and a49a24bfa7b8465bb03ab5c558cfb86c (observation `gga-1:off_line:728`) contain `gamescaling_chunk` actions with `release_at_end: false`. Their actions specify short step durations: about 100 ms, 133 ms, and 198 ms for the latter three dispatch batches. Dispatch timestamps show a 32.35 s interval from the first to second referenced batch, then intervals of about 1.20 s and 1.20 s. Thus the raw references show three intervals over one second, while the finding reports frequency 2. The trace snippets do not establish whether keys remained physically held throughout those intervals: `release_at_end: false` alone does not establish the input state between dispatches.",
+      "confidence": "High that the supplied events are short action chunks with `release_at_end: false` and that referenced timestamps span long intervals; low on the physical input state and the decision-path behavior during those intervals.",
+      "correction": "Before changing action selection, make the runtime evidence distinguish maintained key state from idle time: record bounded key-down/key-up or held-state intervals linked to execution_id, and record whether an action opportunity was selected, suppressed, or waiting during dispatch gaps. If follow-up evidence confirms uncommanded idle time, correct the decision or scheduling path so an executable action is dispatched; if it confirms a maintained hold, preserve that behavior and report hold coverage separately from dispatch gaps.",
+      "test": "Add a trace-driven regression test with three cases: a held key whose recorded down/up interval spans a dispatch gap; an interval with no held key and no executable action; and an interval where an executable action was selected but suppressed or delayed. Assert that the evidence classifies these cases separately and links each interval to its execution and observation IDs. This is a proposed test; no files were changed and no tests were run.",
+      "acceptance": "For the reproduced trace sequence, account for every interval greater than 1 second between dispatch batches with explicit held-state coverage or an explicit waiting/suppression classification. The interval count and maximum duration must agree with the authoritative trace timestamps. A correction to dispatch behavior should additionally pass the regression cases and demonstrate zero unexplained intervals over 1 second in the targeted trace replay; gameplay-score impact remains unvalidated without a benchmark.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F7"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The trace establishes sparse dispatch intervals and short action chunks, but cannot establish whether inputs remained held or executable actions were awaited or suppressed. No source function or supported roadmap association is provided."
+      },
+      "uncertainties": "Previously established: The compact index contains no screenshots, held-key state transitions, decision windows for the full gaps, or source references. The indexed finding reports two gaps, but the four cited timestamps yield three successive intervals above one second; the authoritative trace should resolve the counting discrepancy before reclassification. No semantic decision assessment is supported without exact pre/post screenshots and trace evidence.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "OFFLINE-VISUAL-BEHAVIOR-ASSESSMENT",
+      "title": "Reusable behavior outcome quality was not visually assessed",
+      "category": "INVESTIGATION",
+      "severity": "low",
+      "affected_games": "Off Line",
+      "evidence": "ABTI reports 285 behavior transitions but zero reusable-behavior candidates, CPU-selected behaviors, or sampled visual assessments. Its finding recommends screenshot assessment before a policy change. No candidate availability, selection, arbitration, physical dispatch, or progress window is supplied, so no behavior's effectiveness can be judged.",
+      "source": "Trace: episodes/gcastarter-v2-0-12-offline-restart-codex-60s_r01_01_off_line_off_line/trace.jsonl, events aa826c8766ce43479d54ac975a148902, 8c8d56bce9734a84abd5d13b7adca143, 42006ce7540e4293957475764c8c6720, and af3d82df1adc4433b975d127ab09ed8b. The compact index supplied no source file references, so source functions are Unresolved.",
+      "root_cause": "The supplied evidence and retrieved trace lines do not include candidate availability or arbitration records sufficient to answer whether reusable behavior candidates were available. They do show that the sampled CPU executions were not attributed to a candidate or macro. The Space action appears to have started the game; the evidence does not establish a reusable behavior's outcome quality.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Were reusable behavior candidates available or selected, and what do their exact execution windows and pre/post screenshots show?",
+      "functions": [
+        "F3",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI reports 285 behavior transitions but zero reusable-behavior candidates, CPU-selected behaviors, or sampled visual assessments. Its finding recommends screenshot assessment before a policy change. No candidate availability, selection, arbitration, physical dispatch, or progress window is supplied, so no behavior's effectiveness can be judged.",
+      "classification_source": "Supplied G3 functional diagnostics and finding off_line:visual_quality_not_assessed; no repository-relative source function or line reference was supplied.",
+      "classification_root_cause": "The supplied evidence package contains no sampled behavior windows or attached pre/post screenshots for assessment.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "For episode gcastarter-v2-0-12-offline-restart-codex-60s_r01_01_off_line_off_line, CPU execution 845157c1503a433f810b2daedc293a34 was selected at observation gga-1:off_line:32 (trace event aa826c8766ce43479d54ac975a148902), dispatched Space (8c8d56bce9734a84abd5d13b7adca143), and completed (42006ce7540e4293957475764c8c6720). Its candidate_id and macro_id were null. The screenshot at observation 32 shows the “press space to start” screen; observation 40 shows active gameplay with score 1. Referenced screenshot paths: episodes/gcastarter-v2-0-12-offline-restart-codex-60s_r01_01_off_line_off_line/screenshots/frame-000000032.jpg, frame-000000036.jpg, and frame-000000040.jpg. The later CPU decision at observation gga-1:off_line:40 (af3d82df1adc4433b975d127ab09ed8b) selected an empty-input sequence, also with candidate_id null; no exact post-action screenshot for that decision was supplied. The traces establish no candidate selection in these sampled events, but do not establish whether reusable candidates were available elsewhere or why candidate_id was null.",
+      "confidence": "High for the sampled event fields and visible screen change; low for candidate availability and reusable-behavior quality.",
+      "correction": "Instrument candidate opportunity, availability, arbitration outcome, selection, and candidate_id through dispatch and completion, including an explicit reason when no candidate is available or selected. Retain exact pre-action and post-execution screenshots and link them to the execution and observation IDs. Assess reusable behavior outcomes only for those linked windows before proposing a policy change.",
+      "test": "Add trace-level regression cases for: candidate available and selected; candidate available but not selected with arbitration reason; no candidate available with explicit status; and selected candidate dispatched/completed with linked pre/post observations. Verify candidate identity survives decision, execution, dispatch, and feedback, and that missing screenshot links yield inconclusive assessment rather than a quality judgment.",
+      "acceptance": "For every sampled CPU behavior decision, trace records candidate availability and arbitration status, with an explicit null reason when none is available or selected. For every selected reusable behavior, its execution links exact pre-action and post-execution screenshots and a completion outcome. Regression cases pass for all four scenarios. Do not classify behavior effectiveness without a linked visual window.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "low",
+        "functions": [
+          "F3",
+          "F7"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The sampled executions have null candidate IDs, but the evidence does not show whether reusable candidates were available or provide outcome windows for a selected reusable behavior. The investigation question is only partially resolved; a defect or roadmap association is unsupported."
+      },
+      "uncertainties": "Previously established: Candidate availability, arbitration details, and the reason candidate_id is null are not established. The screenshot transition from the start prompt at observation 32 to gameplay at observation 40 is consistent with the dispatched Space action starting the game, but the exact transition timing is not captured by a supplied screenshot at the dispatch boundary. No source function can be named from the provided references.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "OFFLINE-LIFECYCLE-UNCERTAINTY",
+      "title": "Lifecycle state remains unknown throughout the episode",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Off Line",
+      "evidence": "ABTI check E-01 reports uncertain/unknown lifecycle state for 58.2 of 58.2 observed seconds. G2 diagnostics report missing runtime gate diagnostics, zero lifecycle transitions, and no lifecycle state counts. The evidence does not establish whether this reflects a runtime contract failure or unavailable lifecycle instrumentation.",
+      "source": "`agents/gga_adapter.py`, `_emit_agent_decision_event` (reads `hybrid_trace.lifecycle.state`, defaults to `unknown`). Relevant evidence: episode trace `episodes/gcastarter-v2-0-12-offline-restart-codex-60s_r01_01_off_line_off_line/trace.jsonl`, event IDs `aa826c8766ce43479d54ac975a148902` and `564be62b28e04935903868ac2112bdcc`, observations `gga-1:off_line:32` and `gga-1:off_line:36`.",
+      "root_cause": "The retained trace and adapter code establish that lifecycle state was missing from the decision trace representation and that the emitter masks this absence as `unknown`. They do not establish whether the runtime lifecycle classifier failed to classify state or classified it somewhere not exposed through `hybrid_trace`. The investigation question therefore remains unresolved between runtime classification failure and omitted lifecycle/gate instrumentation.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Did the runtime fail to classify lifecycle state, or were lifecycle/gate events omitted from the retained trace?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI check E-01 reports uncertain/unknown lifecycle state for 58.2 of 58.2 observed seconds. G2 diagnostics report missing runtime gate diagnostics, zero lifecycle transitions, and no lifecycle state counts. The evidence does not establish whether this reflects a runtime contract failure or unavailable lifecycle instrumentation.",
+      "classification_source": "Supplied ABTI check E-01 and G2 functional diagnostics; no repository-relative source function or line reference was supplied.",
+      "classification_root_cause": "Unresolved lifecycle state and runtime-gate evidence are absent from the supplied diagnostics.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "Trace `episodes/gcastarter-v2-0-12-offline-restart-codex-60s_r01_01_off_line_off_line/trace.jsonl` contains 292 `agent.decision` events, each reporting `lifecycle_state: \"unknown\"`; it contains one `episode.started` event and no lifecycle transition or episode-end event. At sequence 15, event `aa826c8766ce43479d54ac975a148902`, observation `gga-1:off_line:32`, records a CPU sequence decision while lifecycle state is unknown. At sequence 37, event `564be62b28e04935903868ac2112bdcc`, observation `gga-1:off_line:36`, records a CPU skip with the same state. In `agents/gga_adapter.py`, `_emit_agent_decision_event` reads `hybrid_trace.lifecycle.state` and substitutes `\"unknown\"` when the lifecycle mapping or state is absent. Thus unknown is written to the trace even when no lifecycle state was exposed to the emitter.",
+      "confidence": "High that the retained trace lacks lifecycle-state evidence and that the adapter emits an unknown fallback; low on whether the underlying classifier failed.",
+      "correction": "Instrument the lifecycle decision boundary so each observation records the classifier’s state, confidence/evidence status, and runtime-gate outcome in authoritative trace data. Preserve a distinct `unavailable` or `not_emitted` value when state cannot be obtained instead of conflating it with a classified `unknown`; correlate lifecycle evidence to the observation ID. This would distinguish classification failure from missing adapter instrumentation.",
+      "test": "Add an adapter trace-emission regression test covering: (1) a lifecycle state supplied by the runtime is recorded unchanged; (2) absent lifecycle data is explicitly recorded as unavailable rather than as a classifier-produced unknown; and (3) a lifecycle/gate result is correlated to the originating observation. Add a synthetic trace-analysis case verifying that unavailable telemetry is not counted as a classifier’s unknown state.",
+      "acceptance": "In a retained trace, every lifecycle-enabled decision has an observation-correlated classification result or an explicit unavailable reason, and the runtime-gate result is recorded. Synthetic analysis must report unavailable instrumentation separately from classified unknown. This issue remains unresolved until such evidence or equivalent runtime diagnostics distinguishes the two cases.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F2",
+          "F7"
+        ],
+        "roadmap_milestone": "V8.8.9",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The evidence proves a lifecycle telemetry gap and an unknown fallback in the decision emitter, but cannot establish whether the runtime classifier failed. Retain investigation status; the supplied authoritative roadmap association is V8.8.9."
+      },
+      "uncertainties": "Previously established: No exact pre/post screenshots were supplied in the compact evidence index, so no semantic decision assessment is supported. The trace lacks lifecycle transition and episode-end records, but this absence alone cannot prove a runtime classifier failure. No persistent register was changed.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    }
+  ]
+}

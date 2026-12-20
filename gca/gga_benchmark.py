@@ -1370,6 +1370,31 @@ _VERSION_EXECUTION_PROFILES["V2.0.10-GCA-Starter"] = {
     "starter_version": "V2.0.10",
     "profile_description": "GCA Starter V2.0.10 adds an opt-in strategy-focused V2 prompt variant while preserving the existing prompt as default",
 }
+_VERSION_EXECUTION_PROFILES["V2.0.11-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.10-GCA-Starter"],
+    "starter_version": "V2.0.11",
+    "profile_description": "GCA Starter V2.0.11 recognizes its initial title screen, isolates lifecycle scripts, and verifies restart recovery",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.12-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.11-GCA-Starter"],
+    "starter_version": "V2.0.12",
+    "profile_description": "GCA Starter V2.0.12 correlates lifecycle transitions with dispatched scripts across official GGA skip continuations",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.13-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.12-GCA-Starter"],
+    "starter_version": "V2.0.13",
+    "profile_description": "GCA Starter V2.0.13 confirms action-correlated title transitions after repeated stable non-title observations",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.14-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.13-GCA-Starter"],
+    "starter_version": "V2.0.14",
+    "profile_description": "GCA Starter V2.0.14 maps lifecycle arbitration evidence into ABTI capability health",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.15-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.14-GCA-Starter"],
+    "starter_version": "V2.0.15",
+    "profile_description": "GCA Starter V2.0.15 adds the Strata-hosted Qwen4 strategic model option",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1528,7 +1553,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.10"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.15"}
 
 
 def latest_registered_version(agent: str,

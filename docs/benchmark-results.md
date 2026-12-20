@@ -42,7 +42,7 @@ converted movement once per action window and serializing confirmed actions with
 relative deltas. V1.4.8 gameplay score remains unvalidated until benchmarking.
 Historical global-version rows remain unchanged.
 
-The active GCA Starter code/profile is `V2.0.10-GCA-Starter`, which retains the
+The active GCA Starter code/profile is `V2.0.14-GCA-Starter`, which retains the
 V2.0.0 CPU script library and 30-second asynchronous strategic LLM cycle, fixes
 official-runtime P95 extraction for strategic script responses, and adds a
 trace-backed, GPT-6-Luna medium post-mortem after each evaluation. V2.0.0's two-game
@@ -85,6 +85,19 @@ V1 remains the default. Its matched two-game 100-second fast evaluation scored
 Capitalist 0.053819 vs 0.098958; Off Line 0.062740 vs 0.096031). This is a
 single short-run regression signal, not a standard benchmark result or causal
 proof. See `docs/experiments/GCA-Starter-V2.0.10-strategy-prompt.md`.
+V2.0.11 added visual title-screen recovery but its 60-second Off Line diagnostic
+revealed a transition-verification defect. V2.0.12 correlated transitions with
+issued lifecycle scripts, and V2.0.13 confirmed start at 2.0s and recovered from
+one restart at 10.0s in a 60-second Off Line diagnostic. The same run needed about
+21 seconds to recover from a later restart and did not recover from its final
+restart before the episode ended (raw score 15; normalized 0.019206). V2.0.14
+adds the script-arbitration evidence to ABTI lifecycle capability health. These
+single-game diagnostic scores do not establish a gameplay improvement; the
+standard benchmark was not run. See
+`docs/experiments/GCA-Starter-V2.0.14-lifecycle-recovery.md`.
+The V2.0.10 Off Line post-mortem's reported 31-second restart interval was not
+continuous: retained screenshots show multiple short active rounds separated by
+title/death frames. The earlier interval estimate was too coarse.
 
 The previous GCA Starter profile `V1.2.13-GCA-Starter` includes runtime
 selection of gameplay prompts A–G, with D as default, gates NotebookExplorer
@@ -131,6 +144,8 @@ action commands per episode second. Errors/timeouts counts execution errors and
 | V7-pre-correction | hybrid CPU explorer + game2player-4b / off | 310.000 / 0.053819 | 1.000 / 0.000000 | 204.000 / 0.340000 | 0.000 / 0.000000 | 0.098455 | 0.098455 | 4/4 | 68.617 / 123.771 | 0.031 / 0.044 | 0.201 / 0.209 | 2.8129 | 200 | 7538735 | 0 errors / 0 timeouts |
 | V7 | hybrid CPU explorer + game2player-4b / off | 210.000 / 0.036458 | 2.000 / 0.001110 | 192.000 / 0.320000 | 0.000 / 0.000000 | 0.089392 | 0.089392 | 4/4 | 70.077 / 127.494 | 0.031 / 0.045 | 0.201 / 0.208 | 2.5525 | 221 | 5324252 | 0 errors / 0 timeouts |
 | V7-GPT6-Luna-Medium | hybrid CPU explorer + gpt-6-luna / medium | 530.000 / 0.092014 | 9.000 / 0.008879 | 212.000 / 0.353333 | 0.000 / 0.000000 | 0.113557 | 0.113557 | 4/4 | 70.156 / 128.449 | 0.031 / 0.044 | 0.201 / 0.202 | 3.2342 | 220 | 7247332 | 0 errors / 0 timeouts |
+| V2.0.14-GCA-Starter | notebook generic explorer + gpt-6-luna | 540.000 / 0.093750 | 0.000 / 0.000000 | 127.000 / 0.211667 | 12.000 / 0.015365 | 0.080195 | 0.080195 | 4/4 | 57.328 / 80.800 | 0.021 / 0.034 | 0.079 / 0.112 | 1.7879 | 73 | N/A | 0 errors / 1 timeouts |
+| V2.0.14-GCA-Starter (run gcastarter-20261219_221127) | notebook generic explorer + gpt-6-luna | 700.000 / 0.121528 | 0.000 / 0.000000 | 90.000 / 0.150000 | 12.000 / 0.015365 | 0.071723 | 0.071723 | 4/4 | 56.442 / 79.300 | 0.021 / 0.036 | 0.077 / 0.113 | 1.6829 | 71 | N/A | 0 errors / 1 timeouts |
 
 V1's Cavebots score and four-game aggregate include a supplemental 600-second rerun
 using the V1 model, reasoning effort and seed; its original full-suite Cavebots episode
