@@ -445,7 +445,7 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
             elif prior_active and not current_active and hold_start is not None:
                 active_ranges.append((hold_start, at))
                 hold_start = None
-            if not current_active:
+            if not current_active and payload.get("actual_input") is True:
                 activity_points.append(at)
             continue
         name = str(payload.get("event") or "").casefold()
@@ -479,7 +479,9 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
             activity_points.append(at)
     if bool(held_keys or held_buttons) and hold_start is not None:
         active_ranges.append((hold_start, episode_end))
-    input_times = sorted(set(at for at, _ in activity_events))
+    input_times = sorted(set(at for at, event in activity_events
+        if event.get("event_type") == "input.dispatched" or
+        _payload(event).get("actual_input") is True))
     activity = sorted([*active_ranges, *((point, point) for point in activity_points)])
     merged_activity: list[list[float]] = []
     for start, end in activity:

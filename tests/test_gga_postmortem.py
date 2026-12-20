@@ -129,6 +129,24 @@ def test_release_feedback_closes_hold_even_without_actual_input_flag():
     ]
 
 
+def test_repeated_empty_feedback_does_not_fragment_inactivity_or_count_as_activity():
+    events = [
+        {"event_type": "action.execution_feedback", "elapsed_gameplay_s": 0.0,
+         "payload": {"actual_input": True, "held_keys": ["w"], "held_buttons": []}},
+        {"event_type": "action.execution_feedback", "elapsed_gameplay_s": 1.0,
+         "payload": {"actual_input": False, "held_keys": [], "held_buttons": []}},
+        {"event_type": "action.execution_feedback", "elapsed_gameplay_s": 2.0,
+         "payload": {"actual_input": False, "held_keys": [], "held_buttons": []}},
+        {"event_type": "action.execution_feedback", "elapsed_gameplay_s": 3.0,
+         "payload": {"actual_input": False, "held_keys": [], "held_buttons": []}},
+    ]
+    activity = calculate_trace_metrics(events, duration_s=4)["input_activity"]
+    assert activity["confirmed_input_observation_count"] == 1
+    assert activity["no_input_intervals_requiring_visual_state_check"] == [{
+        "start_s": 1.0, "end_s": 4.0, "duration_s": 3.0,
+        "classification": "visual_review_required_active_state"}]
+
+
 def test_input_activity_uses_physical_dispatch_times_not_trace_arrival_times():
     events = [
         {"event_type": "input.dispatched", "elapsed_gameplay_s": 9.0, "payload": {

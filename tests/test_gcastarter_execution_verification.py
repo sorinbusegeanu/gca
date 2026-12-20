@@ -14,7 +14,7 @@ def _record(*, state="completed", dispatch=True, duration_ms=200):
     completions = [{"script_execution_id": invocation, "script_step_index": 0,
         "execution_id": "native-1", "state": state,
         "started_at_monotonic_s": 10.0,
-        "terminated_at_monotonic_s": 10.199 if state == "completed" else 10.05,
+        "terminated_at_monotonic_s": 10.2 if state == "completed" else 10.05,
         "frame_duration_ms": 50.0, "held_keys": [], "held_buttons": []}]
     return verify_script_step(script_id="fire-right", script_execution_id=invocation,
         step_index=0, requested_inputs={"keys": ["d"], "mouse_buttons": ["left"],
@@ -33,7 +33,7 @@ def test_verifier_retains_ids_inputs_and_frame_quantized_completed_duration():
     assert record.native_execution_ids == ("native-1",)
     assert record.requested_inputs["keys"] == ["d"]
     assert record.confirmed_physical_inputs["mouse_buttons"] == ["left"]
-    assert record.actual_duration_ms == pytest.approx(199.0)
+    assert record.actual_duration_ms == pytest.approx(200.0)
 
 
 def test_verifier_distinguishes_failed_interrupted_partial_and_unverified():
@@ -420,6 +420,73 @@ def test_nonfinal_chunk_does_not_use_frame_tolerance_to_finish_remaining_step():
             "held_keys": [], "held_buttons": []}],
         frame_duration_ms=50, final_chunk=False)
     assert record.status == "pending"
+
+
+@pytest.mark.parametrize("final_chunk,expected", [(False, "pending"), (True, "partial")])
+def test_completion_requires_requested_key_hold_duration_for_all_chunks(final_chunk, expected):
+    record = verify_script_step(script_id="long-hold", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=500,
+        dispatch_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "native", "physical_dispatch_id": "down",
+            "event": "keydown", "key": "w", "input_dispatch_frame": 0,
+            "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}},
+            {"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "native", "physical_dispatch_id": "up",
+            "event": "keyup", "key": "w", "input_dispatch_frame": 9,
+            "physical_input_state": {"keys": [], "buttons": [], "wheel": 0}}],
+        completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "native", "state": "completed", "started_frame": 0,
+            "terminated_frame": 10, "frame_duration_ms": 50,
+            "held_keys": [], "held_buttons": []}],
+        frame_duration_ms=50, final_chunk=final_chunk)
+    assert record.actual_duration_ms == pytest.approx(500)
+    assert record.status == expected
+
+
+def test_runtime_confirmed_start_frame_overrides_submission_frame_online_and_offline():
+    from agents._gcastarter.execution_verification import verify_trace_script_steps
+
+    request = {"keys": ["w"], "mouse_buttons": [], "mouse_position": None, "wheel": 0}
+    dispatches = [
+        {"script_execution_id": "inv", "script_step_index": 0,
+         "execution_id": "native", "physical_dispatch_id": "down", "event": "keydown",
+         "key": "w", "input_dispatch_frame": 14,
+         "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}},
+        {"script_execution_id": "inv", "script_step_index": 0,
+         "execution_id": "native", "physical_dispatch_id": "up", "event": "keyup",
+         "key": "w", "input_dispatch_frame": 18,
+         "physical_input_state": {"keys": [], "buttons": [], "wheel": 0}},
+    ]
+    completions = [
+        {"script_execution_id": "inv", "script_step_index": 0,
+         "execution_id": "native", "state": "started", "started_frame": 10,
+         "start_frame_timing_source": "submission_observation",
+         "started_at_monotonic_s": 9.0},
+        {"script_execution_id": "inv", "script_step_index": 0,
+         "execution_id": "native", "state": "completed", "started_frame": 14,
+         "start_frame_confirmed": True, "start_frame_timing_source": "runtime_last_action_frame",
+         "started_at_monotonic_s": 9.0, "terminated_at_monotonic_s": 10.0,
+         "observed_at_monotonic_s": 10.1,
+         "terminated_frame": 18, "frame_duration_ms": 50,
+         "held_keys": [], "held_buttons": []},
+    ]
+    online = verify_script_step(script_id="timed", script_execution_id="inv",
+        step_index=0, requested_inputs=request, requested_duration_ms=200,
+        dispatch_events=dispatches, completion_events=completions,
+        frame_duration_ms=50, final_chunk=True)
+    events = [{"event_type": "gcastarter.script_arbitration", "payload": {
+        "script_id": "timed", "script_execution_id": "inv", "step_index": 0,
+        "step_duration_ms": 200, "requested_inputs": request,
+        "script_step_final_chunk": True}}]
+    events.extend({"event_type": "input.dispatched", "payload": item} for item in dispatches)
+    events.extend({"event_type": "action.execution_feedback", "payload": item}
+        for item in completions)
+    offline = verify_trace_script_steps(events)[0].to_dict()
+    assert online.status == "completed"
+    assert online.actual_duration_ms == pytest.approx(200)
+    assert offline["status"] == online.status
+    assert offline["actual_duration_ms"] == online.actual_duration_ms
 
 
 def test_adapter_evidence_has_identical_online_and_offline_verification():

@@ -27,6 +27,8 @@ def test_confirm_direct_execution_start_frame_without_active_program():
     _confirm_execution_start_frame(execution, {"ok": True, "frame": 13}, None)
 
     assert execution["started_frame"] == 13
+    assert execution["start_frame_confirmed"] is True
+    assert execution["start_frame_timing_source"] == "runtime_last_action_frame"
 
 
 def test_replaced_direct_execution_is_not_reported_as_completed():
@@ -1261,7 +1263,7 @@ def test_lumine_sequence_dispatch_attributes_each_native_input_slice():
         fps=20, frame=16)
 
     assert [event["event"] for event in events] == [
-        "keydown", "mousedown", "mousemove", "keydown", "keyup", "mouseup",
+        "keydown", "mousedown", "mousemove", "keyup", "mouseup", "keydown",
         "mousemove", "keyup"]
     assert [event.get("key") for event in events if event["event"] == "keydown"] == [
         "Space", "ArrowLeft"]
@@ -1430,3 +1432,32 @@ def test_interrupted_program_discards_unexecuted_input_edges():
     assert emitted == []
     assert execution["discard_unexecuted_input_events"] is True
     assert execution["input_event_state"]["pending"] == {}
+
+
+def test_canonical_sequence_is_built_once_and_runtime_slices_keep_canonical_times():
+    from agents.gga_adapter import _physical_input_events
+
+    action = {"action": "gamescaling_chunk", "steps": [
+        {"keys": ["w"], "buttons": [], "duration_ms": 100},
+        {"keys": ["d"], "buttons": [], "duration_ms": 100},
+        {"keys": [], "buttons": [], "duration_ms": 0}]}
+    execution = {"execution_id": "seq-once", "tool": "sequence",
+        "program_owner": "cpu:seq-once", "started_frame": 10, "fps": 20,
+        "input_confirmation_frame": 11,
+        "input_event_state": {"confirmed": set(), "pending": {}}}
+    runtime_slices = [{"keys": ["w"], "buttons": [], "start_frame": 10}]
+    first = _physical_input_events((action,), execution, {"frame": 10}, 1.0,
+        fps=20, frame=11, program=runtime_slices)
+    assert [(event["event"], event.get("key"), event["input_dispatch_frame"])
+        for event in first] == [("keydown", "w", 10)]
+
+    execution["input_confirmation_frame"] = 12
+    continued = _physical_input_events((action,), execution, {"frame": 10}, 1.1,
+        fps=20, frame=12, program=[{"keys": ["d"], "buttons": [], "start_frame": 12}])
+    assert [(event["event"], event.get("key"), event["input_dispatch_frame"])
+        for event in continued] == [("keyup", "w", 12), ("keydown", "d", 12)]
+    assert not _physical_input_events((action,), execution, {"frame": 10}, 1.2,
+        fps=20, frame=12, program=runtime_slices)
+    assert execution["input_event_state"]["canonical_sequence_execution_id"] == "seq-once"
+    assert execution["input_event_state"]["runtime_slice_correlations"]["12:0"][
+        "canonical_slice_index"] == 1

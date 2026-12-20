@@ -113,13 +113,20 @@ def _native_durations(completions: Sequence[Mapping[str, Any]], frame_duration_m
         states[native_id] = state
         if state != "completed":
             continue
+        confirmed_start_rows = [row for row in rows
+            if row.get("start_frame_confirmed") is True or
+            str(row.get("start_frame_timing_source") or "").casefold() ==
+                "runtime_last_action_frame"]
+        start_rows = confirmed_start_rows or rows
         start = next((_frame(row, ("started_frame", "start_frame", "frame_start"))
-            for row in rows if _frame(row, ("started_frame", "start_frame", "frame_start")) is not None), None)
+            for row in reversed(start_rows)
+            if _frame(row, ("started_frame", "start_frame", "frame_start")) is not None), None)
         end = next((_frame(row, ("terminated_frame", "completed_frame", "end_frame"))
             for row in reversed(rows) if _frame(row, (
                 "terminated_frame", "completed_frame", "end_frame")) is not None), None)
-        start_time = next((row.get("started_at_monotonic_s") for row in rows
-            if isinstance(row.get("started_at_monotonic_s"), (int, float))), None)
+        start_time = (None if confirmed_start_rows else next((row.get(
+            "started_at_monotonic_s") for row in rows
+            if isinstance(row.get("started_at_monotonic_s"), (int, float))), None))
         end_time = terminal.get("terminated_at_monotonic_s")
         observed_time = terminal.get("observed_at_monotonic_s")
         timing_source = terminal.get("termination_timing_source")
@@ -474,11 +481,12 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
     wheel_impulse_only = bool(requested["wheel"] and not requested["keys"] and
         not requested["mouse_buttons"])
     duration_applicable = requested_duration_ms > 0 and not wheel_impulse_only
+    hold_duration_satisfied = (not has_requested_holds or requested_duration_ms <= 0 or
+        held_ms + 1e-6 >= float(requested_duration_ms))
     duration_ok = (all_completed_chunks_timed and
         (not duration_applicable or actual_ms is not None and
          abs(actual_ms - float(requested_duration_ms)) <= tolerance) and
-        (not has_requested_holds or requested_duration_ms == 0 or
-         (held_ms > 0 and held_ms + tolerance >= float(requested_duration_ms))))
+        hold_duration_satisfied)
     if failure:
         status = "failed"
     elif interrupted:
@@ -505,12 +513,12 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         # to claim that canonical script time has elapsed. Adapter timing is
         # frame-quantized already (e.g. 198 ms at 20 FPS is measured as 200 ms).
         # Continue until measured frames cover the full requested step.
-        status = ("completed" if input_ok and actual_ms is not None and
+        status = ("completed" if input_ok and duration_ok and actual_ms is not None and
             actual_ms + 1e-6 >= float(requested_duration_ms) else "pending")
     elif (not wheel_impulse_only and actual_ms is not None and requested_duration_ms > 0 and
           actual_ms < float(requested_duration_ms) - tolerance) or (
           hold_verified and has_requested_holds and
-          held_ms + tolerance < float(requested_duration_ms)):
+          held_ms + 1e-6 < float(requested_duration_ms)):
         status = "partial"
     elif not hold_verified:
         status = "unverified"

@@ -322,29 +322,92 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
     if not execution_id:
         return []
     rows: list[tuple[int, str, dict[str, Any]]] = []
+    input_state = execution.get("input_event_state")
+    if not isinstance(input_state, dict):
+        input_state = {"confirmed": set(), "pending": {}}
+        if isinstance(execution, dict):
+            execution["input_event_state"] = input_state
     active_program = [item for item in (program or ()) if isinstance(item, Mapping)]
-    if execution.get("tool") == "sequence" or execution.get("program_owner"):
-        for item in active_program:
-            keys = [str(key) for key in item.get("keys", ())]
-            buttons = [str(button) for button in item.get("buttons", ())]
-            has_point = isinstance(item.get("x"), (int, float)) and isinstance(
-                item.get("y"), (int, float))
-            if not keys and not buttons and not has_point:
+    is_sequence = execution.get("tool") == "sequence" or bool(execution.get("program_owner"))
+    sequence_execution_id = input_state.get("canonical_sequence_execution_id")
+    canonical_slices: list[dict[str, Any]] = []
+    if is_sequence and sequence_execution_id != execution_id:
+        # Build a single canonical timeline for the native program. Runtime
+        # `program` entries describe slices currently executing, not a new
+        # sequence origin; using each slice start as an origin duplicated and
+        # shifted later edges on every continuation.
+        start_frame = execution.get("started_frame")
+        if not isinstance(start_frame, (int, float)):
+            start_frame = last_action.get("frame")
+        try:
+            start_frame = float(start_frame) if isinstance(start_frame, (int, float)) else None
+        except (TypeError, ValueError, OverflowError):
+            start_frame = None
+        if start_frame is not None:
+            elapsed_ms = 0.0
+            for action_index, action in enumerate(actions):
+                kind = str(action.get("action") or "")
+                if kind in {"lumine_chunk", "gamescaling_chunk"}:
+                    source_steps = [step for step in action.get("steps", ())
+                        if isinstance(step, Mapping)]
+                else:
+                    point = _pixel_coordinates(action,
+                        int(execution.get("viewport_width", 1280)),
+                        int(execution.get("viewport_height", 720)))
+                    step = {"keys": _action_keys(action), "buttons": _action_buttons(action),
+                        "wheel": int(action.get("wheel", 0) or 0),
+                        "duration_ms": _duration_ms(action,
+                            default=50 if kind in {"click", "press_key"} else 200)}
+                    if "x" in point and "y" in point:
+                        step.update(x=point["x"], y=point["y"])
+                    source_steps = [step]
+                for action_slice_index, source_step in enumerate(source_steps):
+                    step = dict(source_step)
+                    keys = sorted(str(value) for value in step.get("keys", ()) or ())
+                    buttons = sorted(str(value) for value in step.get("buttons", ()) or ())
+                    point = (step.get("x"), step.get("y"))
+                    offset_s = elapsed_ms / 1000.0
+                    canonical_slices.append({**step, "keys": keys, "buttons": buttons,
+                        "wheel": int(step.get("wheel", 0) or 0),
+                        "duration_ms": max(0, int(step.get("duration_ms", 0) or 0)),
+                        "canonical_action_index": action_index,
+                        "canonical_action_slice_index": action_slice_index,
+                        "canonical_slice_index": len(canonical_slices),
+                        "scheduled_start_frame": start_frame + offset_s * max(1.0, fps)})
+                    elapsed_ms += max(0, int(step.get("duration_ms", 0) or 0))
+            if canonical_slices:
+                combined = {"action": "gamescaling_chunk", "steps": canonical_slices,
+                    "start_frame": start_frame}
+                rows.append((0, "canonical_sequence", combined))
+                input_state["canonical_sequence_execution_id"] = execution_id
+                input_state["canonical_slices"] = canonical_slices
+    if is_sequence and input_state.get("canonical_sequence_execution_id") == execution_id:
+        # Associate each runtime-reported slice with its canonical slice on every
+        # observation. This is evidence only: it never resets canonical timing.
+        canonical_slices = input_state.get("canonical_slices", canonical_slices)
+        correlations = input_state.setdefault("runtime_slice_correlations", {})
+        for runtime_index, runtime_slice in enumerate(active_program):
+            runtime_start = runtime_slice.get("start_frame")
+            if not isinstance(runtime_start, (int, float)):
                 continue
-            start_frame = item.get("start_frame")
-            action_index = next((index for index, action in enumerate(actions)
-                if index not in execution.get("confirmed_action_indexes", set()) and
-                ((bool(keys) and set(keys).issubset(_action_keys(action))) or
-                 (bool(buttons) and set(buttons).issubset(_action_buttons(action))) or
-                 (has_point and _action_has_pointer_motion(action)))), None)
-            if action_index is not None:
-                action = actions[action_index]
-                rows.append((action_index, "program_state", {**dict(action),
-                    "keys": keys, "buttons": buttons, "start_frame": start_frame}))
+            runtime_keys = sorted(str(value) for value in runtime_slice.get("keys", ()) or ())
+            runtime_buttons = sorted(str(value) for value in runtime_slice.get("buttons", ()) or ())
+            match = next((item for item in canonical_slices
+                if round(float(item["scheduled_start_frame"])) == int(runtime_start)
+                and item["keys"] == runtime_keys and item["buttons"] == runtime_buttons), None)
+            if match is not None:
+                correlation_id = f"{int(runtime_start)}:{runtime_index}"
+                correlations[correlation_id] = {
+                    "runtime_start_frame": int(runtime_start),
+                    "canonical_action_index": match["canonical_action_index"],
+                    "canonical_action_slice_index": match["canonical_action_slice_index"],
+                    "canonical_slice_index": match["canonical_slice_index"],
+                }
     # GGA confirms direct tool replies with last_action.ok. For short input edges
     # that have already been released by the next screenshot, the accepted tool
     # and its effective frame still provide authoritative dispatch evidence.
-    if not rows and execution.get("tool") != "skip" and not execution.get("continued_program"):
+    if (not rows and not is_sequence and execution.get("tool") != "skip" and
+            not execution.get("continued_program")):
         for index, action in enumerate(actions):
             if (_action_keys(action) or _action_buttons(action) or
                     _action_has_pointer_motion(action) or
@@ -395,10 +458,26 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
                     step_action = {**dict(action), "slice_index": slice_index,
                         "keys": sorted(keys), "buttons": sorted(buttons),
                         "x": point[0], "y": point[1],
-                        "wheel": int(step.get("wheel", 0) or 0)}
+                        "wheel": int(step.get("wheel", 0) or 0),
+                        "canonical_action_index": int(step.get("canonical_action_index", 0)),
+                        "canonical_action_slice_index": int(step.get(
+                            "canonical_action_slice_index", slice_index)),
+                        "canonical_slice_index": int(step.get("canonical_slice_index", slice_index))}
                     slice_time = dispatch_time + elapsed_slice_s
                     slice_game_time = (dispatch_game_time + elapsed_slice_s
                                        if dispatch_game_time is not None else None)
+                    for key in sorted(previous_keys - keys):
+                        result.append({**_dispatch_provenance(
+                            {"event": "keyup", "key": key}, step_action, execution,
+                            action_index, input_index, slice_time, slice_game_time, source),
+                            "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
+                        input_index += 1
+                    for button in sorted(previous_buttons - buttons):
+                        result.append({**_dispatch_provenance(
+                            {"event": "mouseup", "button": button}, step_action, execution,
+                            action_index, input_index, slice_time, slice_game_time, source),
+                            "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
+                        input_index += 1
                     for key in sorted(keys - previous_keys):
                         result.append({**_dispatch_provenance(
                             {"event": "keydown", "key": key}, step_action, execution,
@@ -410,18 +489,6 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
                         if all(isinstance(value, (int, float)) for value in point):
                             event.update(client_x=int(point[0]), client_y=int(point[1]))
                         result.append({**_dispatch_provenance(event, step_action, execution,
-                            action_index, input_index, slice_time, slice_game_time, source),
-                            "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
-                        input_index += 1
-                    for key in sorted(previous_keys - keys):
-                        result.append({**_dispatch_provenance(
-                            {"event": "keyup", "key": key}, step_action, execution,
-                            action_index, input_index, slice_time, slice_game_time, source),
-                            "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
-                        input_index += 1
-                    for button in sorted(previous_buttons - buttons):
-                        result.append({**_dispatch_provenance(
-                            {"event": "mouseup", "button": button}, step_action, execution,
                             action_index, input_index, slice_time, slice_game_time, source),
                             "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
                         input_index += 1
@@ -621,6 +688,8 @@ def _confirmed_execution_timing(execution: Mapping[str, Any],
     if not isinstance(end_time, (int, float)):
         end_time = None
     return {"started_frame": int(start_frame) if start_frame is not None else None,
+        "start_frame_confirmed": bool(execution.get("start_frame_confirmed")),
+        "start_frame_timing_source": execution.get("start_frame_timing_source"),
         "terminated_frame": int(end_frame) if end_frame is not None else None,
         "started_at_monotonic_s": float(start_time) if start_time is not None else None,
         "terminated_at_monotonic_s": float(end_time) if end_time is not None else None,
@@ -668,6 +737,8 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
             "state": program_state,
             "started_at_monotonic_s": timing["started_at_monotonic_s"],
             "started_frame": timing["started_frame"],
+            "start_frame_confirmed": timing["start_frame_confirmed"],
+            "start_frame_timing_source": timing["start_frame_timing_source"],
             "observed_frame": frame,
             "observed_at_monotonic_s": observed_at,
             "terminated_at_monotonic_s": (timing["terminated_at_monotonic_s"]
@@ -708,6 +779,8 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
             "state": program_state,
             "started_at_monotonic_s": timing["started_at_monotonic_s"],
             "started_frame": timing["started_frame"],
+            "start_frame_confirmed": timing["start_frame_confirmed"],
+            "start_frame_timing_source": timing["start_frame_timing_source"],
             "observed_frame": frame,
             "observed_at_monotonic_s": observed_at,
             "completed_at_monotonic_s": observed_at if program_state == "completed" else None,
@@ -738,6 +811,8 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
             "state": "completed", "actual_input": bool(dispatch),
             "started_at_monotonic_s": timing["started_at_monotonic_s"],
             "started_frame": timing["started_frame"],
+            "start_frame_confirmed": timing["start_frame_confirmed"],
+            "start_frame_timing_source": timing["start_frame_timing_source"],
             "terminated_at_monotonic_s": timing["terminated_at_monotonic_s"],
             "terminated_frame": timing["terminated_frame"],
             "termination_timing_source": timing["termination_timing_source"],
@@ -776,9 +851,14 @@ def _confirm_execution_start_frame(execution: dict[str, Any],
                 not active_program.get("start_frame_confirmed")):
             active_program["started_frame"] = int(frame)
             execution["started_frame"] = int(frame)
+            active_program["start_frame_timing_source"] = "runtime_last_action_frame"
+            execution["start_frame_timing_source"] = "runtime_last_action_frame"
+            execution["start_frame_confirmed"] = True
             active_program["start_frame_confirmed"] = True
         return
     execution["started_frame"] = int(frame)
+    execution["start_frame_confirmed"] = True
+    execution["start_frame_timing_source"] = "runtime_last_action_frame"
 
 
 def _episode_is_new(previous: Any, observation: Any, previous_game_id: str | None,
@@ -2102,6 +2182,10 @@ class GGAAgentAdapter:
                             "observation_id": self._active_program.get("source_observation_id"),
                             "scene_id": observation.scene_id,
                             "started_frame": self._active_program.get("started_frame"),
+                            "start_frame_confirmed": self._active_program.get(
+                                "start_frame_confirmed", False),
+                            "start_frame_timing_source": self._active_program.get(
+                                "start_frame_timing_source"),
                             "expected_duration_s": self._active_program.get("expected_duration_s"),
                             "fps": self._active_program.get("fps"),
                             "input_event_state": self._active_program.setdefault(
@@ -2187,6 +2271,7 @@ class GGAAgentAdapter:
                 "started_at_monotonic_s": time.monotonic(),
                 "started_frame": int(getattr(observation, "step_index", 0) or 0),
                 "start_frame_confirmed": False,
+                "start_frame_timing_source": "submission_observation",
                 "source_observation_id": observation.observation_id,
                 "expected_duration_s": sum(float(step.get("duration_ms", 0)) / 1000
                                             for step in tool_action.params.get("steps", ())),
@@ -2265,6 +2350,11 @@ class GGAAgentAdapter:
                   "submitted_frame": int(getattr(observation, "step_index", 0) or 0),
                   "started_frame": (self._active_program.get("started_frame")
                       if self._active_program else int(getattr(observation, "step_index", 0) or 0)),
+                  "start_frame_confirmed": (self._active_program.get(
+                      "start_frame_confirmed", False) if self._active_program else False),
+                  "start_frame_timing_source": (self._active_program.get(
+                      "start_frame_timing_source") if self._active_program else
+                      "submission_observation"),
                   "expected_duration_s": (self._active_program.get("expected_duration_s")
                       if self._active_program else None),
                   "program_owner": program_owner,
