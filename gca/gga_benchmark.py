@@ -1615,6 +1615,11 @@ _VERSION_EXECUTION_PROFILES["V2.1.3-GCA-Starter"] = {
     "starter_version": "V2.1.3",
     "profile_description": "GCA Starter V2.1.3 records confirmed action termination separately from observation arrival, verifies complete input and timing evidence with frame tolerance, and advances or waits on script steps according to terminal execution state",
 }
+_VERSION_EXECUTION_PROFILES["V2.1.4-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.1.3-GCA-Starter"],
+    "starter_version": "V2.1.4",
+    "profile_description": "GCA Starter V2.1.4 requires per-chunk timing and input hold evidence, rejects stale pointer-state carryover and pointer-only idle evidence, preserves pending V2 decisions, handles direct action frames safely, and keeps restart detection available when restart controls are declared without start cues",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1773,7 +1778,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.1.3"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.1.4"}
 
 
 def latest_registered_version(agent: str,

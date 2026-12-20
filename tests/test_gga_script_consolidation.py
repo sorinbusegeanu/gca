@@ -130,10 +130,16 @@ def _generated_execution_events(script, source, observations):
         if step.get("mouse_position") is not None:
             physical_inputs.append(("mousemove", {"client_x": 640, "client_y": 360}))
         for input_index, (event_name, fields) in enumerate(physical_inputs):
+            event_keys = (list(actual_keys) if event_name == "keydown" else
+                [key for key in actual_keys if key != fields.get("key")])
+            event_buttons = (list(step.get("mouse_buttons", [])) if event_name == "mousedown" else
+                [button for button in step.get("mouse_buttons", []) if button != fields.get("button")])
             events.append({"event_type": "input.dispatched",
+                "elapsed_gameplay_s": float(observation_number) + input_index *
+                    float(step.get("duration_ms", 0)) / 1000,
                 "payload": {"event": event_name, **fields, "execution_id": execution_id,
-                    "physical_input_state": {"keys": list(actual_keys),
-                        "buttons": list(step.get("mouse_buttons", [])),
+                    "physical_input_state": {"keys": event_keys,
+                        "buttons": event_buttons,
                         "wheel": int(step.get("wheel", 0) or 0),
                         **({"x": 640, "y": 360} if step.get("mouse_position") is not None else {})},
                     "script_execution_id": f"invocation-{observations[0][0]}",
@@ -151,7 +157,8 @@ def _generated_execution_events(script, source, observations):
                 "script_execution_id": f"invocation-{observations[0][0]}",
                 "script_step_index": step_index,
                 "started_at_monotonic_s": float(observation_number),
-                "terminated_at_monotonic_s": float(observation_number) + duration_ms / 1000}})
+                "terminated_at_monotonic_s": float(observation_number) + duration_ms / 1000,
+                "held_keys": [], "held_buttons": []}})
     return events
 
 
@@ -235,9 +242,11 @@ def test_same_script_invocations_are_separate_and_duration_must_be_confirmed(tmp
             {"event_type": "input.dispatched", "payload": {"event": "keydown",
                 "key": "ArrowRight", "physical_input_state": {"keys": ["ArrowRight"],
                     "buttons": [], "wheel": 0}, "execution_id": execution_id,
+                    "input_dispatch_monotonic_s": 10.0 + index,
                 "script_execution_id": f"invocation-{index}", "script_step_index": 0}},
             {"event_type": "input.dispatched", "payload": {"event": "keyup",
                 "key": "ArrowRight", "execution_id": execution_id,
+                    "input_dispatch_monotonic_s": 10.0 + index + duration_ms / 1000,
                 "script_execution_id": f"invocation-{index}", "script_step_index": 0}},
             {"event_type": "action.execution", "elapsed_gameplay_s": start + 0.2,
              "payload": {"execution_id": execution_id, "script_execution_id": f"invocation-{index}",
@@ -425,6 +434,7 @@ def test_run_postmortem_calls_consolidation_after_visual_review_and_writes_repor
         *[{"event_type": "input.dispatched", "game_id": "asteroid_capitalist",
              "run_id": "run-1", "episode_id": "episode-1", "elapsed_gameplay_s": 1.2,
              "payload": {"event": event_name, **fields, "execution_id": "exec-1",
+                 "input_dispatch_monotonic_s": (10.5 if event_name in {"keyup", "mouseup"} else 10.0),
                  "physical_dispatch_id": f"exec-1:{event_name}",
                  "script_execution_id": "script-run-1", "script_step_index": 0}}
           for event_name, fields in (("keydown", {"key": "d", "physical_input_state": {
@@ -511,16 +521,19 @@ def _verified_dispatch_events(script, *, actual_ms=100, status="completed", incl
             "script_identity": _script_identity(script), "script_execution_id": invocation_id,
             "step_index": 0, "dispatched_ms": step["duration_ms"], "observation_id": "obs-1"}}]
     for index, event_name in enumerate(["keydown", "keyup"] if include_release else ["keydown"]):
+        event_keys = list(step.get("keys", [])) if event_name == "keydown" else []
         events.append({"event_type": "input.dispatched", "elapsed_gameplay_s": 1.0 + index * .05,
             "payload": {"event": event_name, "key": step["keys"][0],
-                "physical_input_state": {"keys": list(step.get("keys", [])),
+                "input_dispatch_monotonic_s": 5.0 + index * actual_ms / 1000,
+                "physical_input_state": {"keys": event_keys,
                     "buttons": list(step.get("mouse_buttons", [])), "wheel": step.get("wheel", 0)},
                 "script_execution_id": invocation_id, "script_step_index": 0,
                 "execution_id": execution_id, "physical_dispatch_id": f"{execution_id}:{index}"}})
     events.append({"event_type": "action.execution", "elapsed_gameplay_s": 1.0 + actual_ms / 1000,
         "payload": {"execution_id": execution_id, "script_execution_id": invocation_id,
             "script_step_index": 0, "state": status, "started_at_monotonic_s": 5.0,
-            "terminated_at_monotonic_s": 5.0 + actual_ms / 1000}})
+            "terminated_at_monotonic_s": 5.0 + actual_ms / 1000,
+            "held_keys": [], "held_buttons": []}})
     return events
 
 
@@ -560,12 +573,13 @@ def test_consolidation_sums_native_chunks_against_canonical_step_duration(tmp_pa
                 "event": "keydown", "key": "Space", "execution_id": native_id,
                 "script_execution_id": invocation, "script_step_index": 0,
                 "physical_dispatch_id": f"{native_id}:down",
+                "input_dispatch_frame": start_frame,
                 "physical_input_state": {"keys": ["Space"], "buttons": [], "wheel": 0}}},
             {"event_type": "action.execution_feedback", "payload": {
                 "execution_id": native_id, "script_execution_id": invocation,
                 "script_step_index": 0, "state": "completed",
                 "started_frame": start_frame, "terminated_frame": end_frame,
-                "frame_duration_ms": 33}},
+                "frame_duration_ms": 33, "held_keys": ["Space"], "held_buttons": []}},
         ])
     result = collect_script_execution_evidence([{"game_id": "split", "events": events}],
         {script["script_id"]: script}, tmp_path)

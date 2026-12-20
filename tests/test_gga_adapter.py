@@ -20,6 +20,29 @@ from gca.gga_benchmark import _version_execution_profile
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_confirm_direct_execution_start_frame_without_active_program():
+    from agents.gga_adapter import _confirm_execution_start_frame
+
+    execution = {"program_owner": None, "submitted_frame": 12}
+    _confirm_execution_start_frame(execution, {"ok": True, "frame": 13}, None)
+
+    assert execution["started_frame"] == 13
+
+
+def test_replaced_direct_execution_is_not_reported_as_completed():
+    from agents.gga_adapter import _action_outcome
+
+    outcome = _action_outcome({"ok": True, "frame": 12, "replaced": True}, {
+        "execution_id": "direct-replaced", "tool": "press_key",
+        "canonical_action": {"action": "press_key", "key": "w", "duration_ms": 100},
+        "started_frame": 12, "started_at_monotonic_s": 10.0,
+        "submitted_at_monotonic_s": 10.0,
+    }, 10.1, fps=20, frame=14)
+
+    assert outcome.execution_events[0]["state"] == "interrupted"
+    assert outcome.execution_events[0]["terminated_at_monotonic_s"] is None
+
+
 def _jpeg(color: str = "black", size: tuple[int, int] = (320, 200)) -> bytes:
     buffer = io.BytesIO()
     Image.new("RGB", size, color).save(buffer, format="JPEG")

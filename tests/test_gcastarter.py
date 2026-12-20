@@ -217,11 +217,13 @@ def test_starter_reward_eligibility_requires_confirmed_previous_cpu_action():
 
     observation.action_outcome = SimpleNamespace(input_events=[{
         "script_execution_id": "inv", "script_step_index": 0, "execution_id": "native",
+        "input_dispatch_monotonic_s": 1.0,
         "event": "input_state", "physical_input_state": {"keys": ["ArrowRight"],
             "buttons": [], "wheel": 0}}], execution_events=[{
         "script_execution_id": "inv", "script_step_index": 0, "execution_id": "native",
         "state": "completed", "started_at_monotonic_s": 1.0,
-        "terminated_at_monotonic_s": 1.1}])
+        "terminated_at_monotonic_s": 1.1,
+        "held_keys": [], "held_buttons": []}])
     assert policy._previous_cpu_action_confirmed(observation)
     observation.action_outcome.execution_events[0]["state"] = "failed"
     assert not policy._previous_cpu_action_confirmed(observation)
@@ -238,11 +240,13 @@ def test_starter_reward_eligibility_accepts_official_gga_success_feedback():
     observation = SimpleNamespace(previous_result={"ok": True, "tool": "sequence"},
         action_outcome=SimpleNamespace(input_events=[{
             "script_execution_id": "inv", "script_step_index": 0, "execution_id": "native",
+            "input_dispatch_monotonic_s": 1.0,
             "event": "input_state", "physical_input_state": {"keys": ["w"],
                 "buttons": [], "wheel": 0}}], execution_events=[{
             "script_execution_id": "inv", "script_step_index": 0, "execution_id": "native",
             "state": "completed", "started_at_monotonic_s": 1.0,
-            "terminated_at_monotonic_s": 1.1}]))
+            "terminated_at_monotonic_s": 1.1,
+            "held_keys": [], "held_buttons": []}]))
     assert policy._previous_cpu_action_confirmed(observation)
 
     observation.previous_result = {"ok": True, "tool": "skip"}
@@ -704,7 +708,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert observed["backend"] == "codex_app_server"
     assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
     assert observed["output"].parts[-2] == "experiments"
-    assert observed["output"].parts[-1].startswith("v213-")
+    assert observed["output"].parts[-1].startswith("v214-")
     assert observed["legacy_fields_absent"] is True
     assert observed["duration_s"] == expected_duration
     output = capsys.readouterr()
@@ -715,7 +719,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert all("postmortem_analysis=" not in line and "script_consolidation=" not in line
                for line in output.out.splitlines())
     from datetime import datetime
-    assert output.out.splitlines()[0] == "version=V2.1.3"
+    assert output.out.splitlines()[0] == "version=V2.1.4"
     start_lines = output.out.splitlines()[1:5]
     assert all(" starting " in line for line in start_lines)
     assert all(datetime.strptime(line.split(" starting ", 1)[0], "%H:%M:%S")
@@ -810,8 +814,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V2.1.3"
-    assert BENCHMARK_VERSION == "V2.1.3-GCA-Starter"
+    assert VERSION == "V2.1.4"
+    assert BENCHMARK_VERSION == "V2.1.4-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
     assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
@@ -843,7 +847,7 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     assert _VERSION_EXECUTION_PROFILES["V2.0.18-GCA-Starter"]["starter_version"] == "V2.0.18"
     assert _VERSION_EXECUTION_PROFILES["V2.0.19-GCA-Starter"]["starter_version"] == "V2.0.19"
     assert _VERSION_EXECUTION_PROFILES["V2.0.20-GCA-Starter"]["starter_version"] == "V2.0.20"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V2.1.3"
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V2.1.4"
     assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_architecture"] == "script_v2"
 
 
@@ -935,7 +939,7 @@ def test_v2_official_boundary_persists_only_v2_configuration(monkeypatch, tmp_pa
     monkeypatch.setattr(official, "run_official_gga_benchmark", fake_official_runner)
     config = GcaStarterV2Config(
         evaluation=EvaluationSettings(("asteroid_capitalist",), 12, 1, 67,
-            "V2.1.3-GCA-Starter", "run-v2", tmp_path),
+            "V2.1.4-GCA-Starter", "run-v2", tmp_path),
         strategic_model=StrategicModelSettings("gamescaling", "qwen4-35b-a3b-compact",
             "http://127.0.0.1:8080/v1", "off"),
         strategic_prompt=StrategicPromptSettings("v2", 10, 10, .6, 10, 50),
@@ -1083,7 +1087,7 @@ def test_gcastarter_runner_passes_llm_frequency_to_runtime(
     assert observed == {"frequency": 3.5, "initial_wait": 24.5,
         "max_scripts": 12, "max_words": 97,
         "sample_freq": 0.4}
-    assert "version=V2.1.3" in capsys.readouterr().out
+    assert "version=V2.1.4" in capsys.readouterr().out
 
 
 def test_strategic_prompt_v2_includes_gameplay_and_lifecycle_recommendations():
@@ -1175,7 +1179,7 @@ def test_gcastarter_qwen38_runner_uses_configured_local_endpoint(
         "model": "qwen3.8-27b-iq3-s", "backend": "gamescaling",
         "endpoint": expected_endpoint, "version": runner.BENCHMARK_VERSION,
         "strategic_prompt": "v2", "reasoning_effort": None}
-    assert "version=V2.1.3" in capsys.readouterr().out
+    assert "version=V2.1.4" in capsys.readouterr().out
 
 
 def test_gcastarter_qwen4_flag_selects_strata_model_and_endpoint():
@@ -1227,7 +1231,7 @@ def test_gcastarter_qwen4_runner_uses_strata_endpoint(
         "model": "qwen4-35b-a3b-compact", "backend": "gamescaling",
         "endpoint": expected_endpoint, "version": runner.BENCHMARK_VERSION,
         "strategic_prompt": "v2", "reasoning_effort": "low"}
-    assert "version=V2.1.3" in capsys.readouterr().out
+    assert "version=V2.1.4" in capsys.readouterr().out
 
 
 def test_gcastarter_reasoning_cli_overrides_qwen4_default(
@@ -1252,7 +1256,7 @@ def test_gcastarter_reasoning_cli_overrides_qwen4_default(
     monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
     assert runner.main(["--qwen4", "--reasoning", "high", "--fasteval"]) == 0
     assert observed["reasoning"] == "high"
-    assert "version=V2.1.3" in capsys.readouterr().out
+    assert "version=V2.1.4" in capsys.readouterr().out
 
 
 def test_gcastarter_qwen4_reasoning_off_reaches_local_api_configuration(
@@ -1277,7 +1281,7 @@ def test_gcastarter_qwen4_reasoning_off_reaches_local_api_configuration(
     monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
     assert runner.main(["--qwen4", "--reasoning", "off", "--fasteval"]) == 0
     assert observed["reasoning"] == "off"
-    assert "version=V2.1.3" in capsys.readouterr().out
+    assert "version=V2.1.4" in capsys.readouterr().out
 
 
 def test_gcastarter_reasoning_off_requires_qwen4_backend(capsys):
@@ -1311,7 +1315,7 @@ def test_gcastarter_reasoning_cli_overrides_codex_effort(
     monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
     assert runner.main(["--reasoning", "low", "--fasteval"]) == 0
     assert observed["effort"] == "low"
-    assert "version=V2.1.3" in capsys.readouterr().out
+    assert "version=V2.1.4" in capsys.readouterr().out
 
 
 def test_gamescaling_structured_request_sends_schema_and_screenshots(tmp_path):

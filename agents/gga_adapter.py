@@ -651,13 +651,12 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
             "component_influence": dict(execution.get("component_influence", {}))
                 if isinstance(execution.get("component_influence"), Mapping) else {},
             "context_key": execution.get("candidate_context_key"),
-            "state": program_state if execution.get("program_owner") else "completed",
+            "state": program_state,
             "started_at_monotonic_s": timing["started_at_monotonic_s"],
             "started_frame": timing["started_frame"],
             "observed_frame": frame,
             "observed_at_monotonic_s": observed_at,
-            "completed_at_monotonic_s": observed_at if not execution.get("program_owner") or
-                program_state == "completed" else None,
+            "completed_at_monotonic_s": observed_at if program_state == "completed" else None,
             "terminated_at_monotonic_s": (timing["terminated_at_monotonic_s"]
                 if program_state == "completed" else None),
             "terminated_frame": (timing["terminated_frame"]
@@ -708,6 +707,24 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
         input_events=tuple(dispatch),
         execution_events=tuple(execution_events),
     )
+
+
+def _confirm_execution_start_frame(execution: dict[str, Any],
+                                   last_action: Mapping[str, Any],
+                                   active_program: dict[str, Any] | None) -> None:
+    """Attach the runtime-confirmed start frame without assuming a program exists."""
+    frame = last_action.get("frame")
+    if last_action.get("ok") is not True or not isinstance(frame, (int, float)):
+        return
+    if execution.get("program_owner"):
+        if (isinstance(active_program, dict) and
+                execution.get("execution_id") == active_program.get("execution_id") and
+                not active_program.get("start_frame_confirmed")):
+            active_program["started_frame"] = int(frame)
+            execution["started_frame"] = int(frame)
+            active_program["start_frame_confirmed"] = True
+        return
+    execution["started_frame"] = int(frame)
 
 
 def _episode_is_new(previous: Any, observation: Any, previous_game_id: str | None,
@@ -2217,17 +2234,8 @@ class GGAAgentAdapter:
         last_execution = self._previous_execution
         last_action = dict(getattr(obs, "last_action", {}) or {})
         active_program = getattr(self, "_active_program", None)
-        if (isinstance(last_execution, dict) and isinstance(active_program, dict) and
-                last_execution.get("program_owner") and
-                last_execution.get("execution_id") == active_program.get("execution_id") and
-                not active_program.get("start_frame_confirmed") and last_action.get("ok") is True and
-                isinstance(last_action.get("frame"), (int, float))):
-            active_program["started_frame"] = int(last_action["frame"])
-            last_execution["started_frame"] = int(last_action["frame"])
-        elif (isinstance(last_execution, dict) and not last_execution.get("program_owner") and
-                last_action.get("ok") is True and isinstance(last_action.get("frame"), (int, float))):
-            last_execution["started_frame"] = int(last_action["frame"])
-            active_program["start_frame_confirmed"] = True
+        if isinstance(last_execution, dict):
+            _confirm_execution_start_frame(last_execution, last_action, active_program)
         lumine_mode = self._is_lumine2_controller()
         gamescaling_mode = self._is_gamescaling_controller()
         if lumine_mode:

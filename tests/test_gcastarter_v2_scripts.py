@@ -645,10 +645,12 @@ def test_lifecycle_state_machine_cancels_gameplay_and_verifies_start_transition(
     execution_observation = SimpleNamespace(action_outcome=SimpleNamespace(
         input_events=[{"script_execution_id": previous["script_execution_id"],
             "script_step_index": 0, "execution_id": "native-start", "event": "input_state",
+            "input_dispatch_monotonic_s": 10.0,
             "physical_input_state": {"keys": ["Space"], "buttons": [], "wheel": 0}}],
         execution_events=[{"script_execution_id": previous["script_execution_id"],
             "script_step_index": 0, "execution_id": "native-start", "state": "completed",
-            "started_at_monotonic_s": 10.0, "terminated_at_monotonic_s": 10.1}]))
+            "started_at_monotonic_s": 10.0, "terminated_at_monotonic_s": 10.1,
+            "held_keys": [], "held_buttons": []}]))
     physical_status = _verified_script_step_outcome(execution_observation, previous)
     assert physical_status == "completed"
     waiting, _ = policy._lifecycle_decision(type("Obs", (), {"t": 0.2})(), active,
@@ -826,6 +828,7 @@ def test_v2_accumulates_dispatch_and_native_completion_across_observations():
         "frame_duration_ms": 33.0}
     dispatch = {"script_execution_id": "inv", "script_step_index": 0,
         "execution_id": "native", "physical_dispatch_id": "native:key",
+        "input_dispatch_frame": 0,
         "physical_input_state": {"keys": ["d"], "buttons": [], "wheel": 0}}
     running = SimpleNamespace(action_outcome=SimpleNamespace(input_events=[dispatch],
         execution_events=[{"script_execution_id": "inv", "script_step_index": 0,
@@ -835,7 +838,8 @@ def test_v2_accumulates_dispatch_and_native_completion_across_observations():
     complete = SimpleNamespace(action_outcome=SimpleNamespace(input_events=[],
         execution_events=[{"script_execution_id": "inv", "script_step_index": 0,
             "execution_id": "native", "state": "completed", "started_frame": 0,
-            "terminated_frame": 6, "frame_duration_ms": 33}]))
+            "terminated_frame": 6, "frame_duration_ms": 33,
+            "held_keys": ["d"], "held_buttons": []}]))
     result = policy._verified_record_for_previous(complete, previous)
     assert result["status"] == "completed"
     assert result["actual_duration_ms"] == 198
@@ -986,6 +990,148 @@ def test_pending_execution_does_not_emit_another_native_action():
 
     assert action.tool == "skip"
     assert execution["continued_program"] is True
+
+
+def test_v2_pending_execution_branch_returns_without_unbound_action_id():
+    import asyncio
+    import numpy as np
+    from collections import deque
+    from types import SimpleNamespace
+    from agents._gcastarter.strategic_scripts import ScriptPriorityQueue
+    from agents.gcastarter import GcaStarterPolicy
+
+    class Explorer:
+        last_elapsed = .5
+        last_kind = "script"
+        arms = []
+        arm = None
+        arm_age = 0
+        diff = 0.0
+        def step(self, _observation, *, reward_eligible=False):
+            self.last_elapsed = .6
+            return {}
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.cpu_only = True
+    policy.explorer = Explorer()
+    policy._viewport = (1280, 720)
+    policy._strategic_scene_id = None
+    policy._strategic_history = deque()
+    policy._script_queue = ScriptPriorityQueue()
+    policy._script_library = SimpleNamespace(scripts={"long": {"script_id": "long",
+        "steps": [{"keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+            "wheel": 0, "duration_ms": 198}]}})
+    policy._active_script = policy._script_library.scripts["long"]
+    policy._active_script_step = 0
+    policy._active_step_remaining_ms = 198
+    policy._active_script_execution_id = "inv"
+    policy._active_script_source = "gcastarter_cpu_script"
+    policy._active_script_request_id = None
+    policy._previous_script = {"t": .5, "script_id": "long", "step_index": 0,
+        "step": policy._active_script["steps"][0], "step_duration_ms": 198,
+        "final_chunk": True, "script_execution_id": "inv",
+        "source": "gcastarter_cpu_script", "verified_before_ms": 0}
+    policy._verified_record_for_previous = lambda *_args: {
+        "status": "pending", "actual_duration_ms": None,
+        "native_execution_pending": True}
+    policy._previous_cpu_action_confirmed = lambda _observation: False
+    policy._action_continues_native_sequence = lambda _observation: True
+    policy._lifecycle_state = "active"
+    policy._gameplay_confirmed = True
+    policy._lifecycle_script_ids = set()
+    policy._lifecycle_start_indicated = True
+    policy._title_matcher = SimpleNamespace(matches=lambda _image: False)
+    policy._trace_writer = None
+    policy.debug_dump_writer = None
+    policy._debug_selected_action = lambda *_args, **_kwargs: None
+
+    observation = SimpleNamespace(t=.6, observation_id="obs-2", episode_id="ep",
+        image_bytes=_jpeg_image(np.zeros((60, 96), dtype=np.float32)),
+        screenshot_path=None, public_info={"width": 1280, "height": 720, "fps": 20},
+        previous_result={"ok": True, "tool": "skip"}, scene_id=None)
+
+    result = asyncio.run(policy._decide_script_v2(observation))
+
+    assert result.decision.plan.actions == []
+    assert policy._previous_script["script_execution_id"] == "inv"
+
+
+def test_restart_controls_keep_title_return_detection_enabled_without_start_cue():
+    import numpy as np
+    from types import SimpleNamespace
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.explorer = SimpleNamespace(arms=[], brief={}, last_elapsed=-1.0)
+    policy._allowed_keys = {"r", "Space"}
+    policy._allow_mouse = False
+    policy._register_v2_lifecycle_scripts = lambda *_args, **_kwargs: None
+    policy._load_standard_script_library = lambda: None
+    policy._script_library = SimpleNamespace(scripts={})
+    policy._v2_exploration_arms = lambda arms: arms
+    policy._initialize_v2_configuration({})
+    policy._reset_v2_episode_state()
+    context = SimpleNamespace(game=SimpleNamespace(player=SimpleNamespace(
+        controls=SimpleNamespace(lifecycle_keys=["r"], start_keys=[], restart_keys=["r"]))),)
+    game = SimpleNamespace(game_rules="Survive as long as possible.", description="")
+    player_context = SimpleNamespace(control_notes="")
+
+    policy._activate_v2_episode(context, game, player_context)
+
+    assert policy._lifecycle_detection_enabled is True
+    assert policy._lifecycle_state == "active"
+    handled, _ = policy._lifecycle_decision(
+        SimpleNamespace(t=0.0, observation_id="restart-baseline"),
+        np.zeros((60, 96), dtype=np.float32), None, "unverified")
+    assert handled is False
+    assert policy._title_matcher is not None
+
+
+def test_declared_restart_controls_reenter_recovery_after_title_returns():
+    import numpy as np
+    from types import SimpleNamespace
+    from agents._gcastarter.strategic_scripts import ScriptPriorityQueue
+    from agents.gcastarter import GcaStarterPolicy
+
+    script = {"script_id": "restart-r", "steps": [{"keys": ["r"],
+        "mouse_buttons": [], "mouse_position": None, "wheel": 0, "duration_ms": 100}]}
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._lifecycle_state = "active"
+    policy._gameplay_confirmed = True
+    policy._lifecycle_start_indicated = False
+    policy._lifecycle_detection_enabled = True
+    policy._lifecycle_seen_non_title = True
+    policy._title_matcher = SimpleNamespace(matches=lambda _image: True)
+    policy._lifecycle_recovery = None
+    policy._script_queue = ScriptPriorityQueue()
+    policy._lifecycle_scripts = {"start": [], "restart": ["restart-r"]}
+    policy._lifecycle_script_ids = {"restart-r"}
+    policy._lifecycle_recommendations = {"start": [], "restart": []}
+    policy._script_library = SimpleNamespace(scripts={"restart-r": script})
+    policy._active_script = None
+    policy._active_script_step = 0
+    policy._active_script_execution_id = None
+    policy._active_step_remaining_ms = 0
+    policy._active_script_source = "gcastarter_lifecycle_script"
+    policy._active_script_request_id = None
+    policy._previous_script = None
+    policy._viewport = (1280, 720)
+    policy._strategic_max_words = 50
+    policy._previous_recommended_script_ids = []
+    policy._previous_strategic_findings = ""
+    policy.explorer = SimpleNamespace(arm=None)
+    policy.cpu_only = True
+    policy._script_action_chunk = lambda *_args, **_kwargs: (
+        {"action": "press_key", "key": "r", "duration_ms": 100}, 100)
+    policy._invalidate_stale_gameplay_recommendations = lambda: None
+
+    handled, action = policy._lifecycle_decision(
+        SimpleNamespace(t=4.0, observation_id="returned-title", public_info={}),
+        np.zeros((60, 96), dtype=np.float32), None, "unverified")
+
+    assert handled is True
+    assert action["action"] == "press_key"
+    assert policy._lifecycle_state == "restart"
 
 
 def test_v2_cpu_policy_initializes_v2_components_without_legacy_agent57():
@@ -1429,11 +1575,12 @@ def test_cpu_exploration_rewards_only_verified_script_execution():
         input_events=(), execution_events=({"script_execution_id": "inv",
             "script_step_index": 0, "execution_id": "native", "state": "completed",
             "started_at_monotonic_s": 10.0, "terminated_at_monotonic_s": 10.1,
-            "actual_input": True},)))
+            "held_keys": [], "held_buttons": [], "actual_input": True},)))
     assert policy._previous_cpu_action_confirmed(observation) is False
 
     observation.action_outcome.input_events = ({"script_execution_id": "inv",
         "script_step_index": 0, "execution_id": "native", "event": "input_state",
+        "input_dispatch_monotonic_s": 10.0,
         "physical_input_state": {"keys": ["d"], "buttons": [], "wheel": 0}},)
     assert policy._previous_cpu_action_confirmed(observation) is True
 

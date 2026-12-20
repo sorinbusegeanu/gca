@@ -126,11 +126,12 @@ def test_postmortem_uses_shared_script_step_verification_records():
         {"event_type": "input.dispatched", "correlations": {"script_execution_id": "inv",
             "script_step_index": 0, "execution_id": "native"}, "payload": {
             "event": "input_state", "physical_input_state": {"keys": ["d"],
-                "buttons": [], "wheel": 0}}},
+                "buttons": [], "wheel": 0}, "input_dispatch_monotonic_s": 2}},
         {"event_type": "action.execution", "correlations": {"script_execution_id": "inv",
             "script_step_index": 0, "execution_id": "native"}, "payload": {
             "script_id": "move", "state": "completed", "started_at_monotonic_s": 2,
             "terminated_at_monotonic_s": 2.1, "frame_duration_ms": 50,
+            "held_keys": [], "held_buttons": [],
             "actions": [{"keys": ["d"], "duration_ms": 100}]}}]
     report = calculate_trace_metrics(events)
     step = report["script_execution"]["verified_steps"][0]

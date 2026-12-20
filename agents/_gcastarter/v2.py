@@ -131,6 +131,8 @@ class GcaStarterV2Mixin:
         self._lifecycle_script_ids = set()
         self._title_matcher = None
         self._lifecycle_start_indicated = False
+        self._lifecycle_detection_enabled = False
+        self._lifecycle_seen_non_title = False
         self._lifecycle_state = "start"
         self._gameplay_confirmed = False
         self._previous_strategic_findings = ""
@@ -191,6 +193,8 @@ class GcaStarterV2Mixin:
             r"\b(?:start|begin|play)\b.{0,45}\b(?:button|key|to start|to begin)\b",
             instructions, flags=re.IGNORECASE))
         self._lifecycle_start_indicated = start_indicated
+        self._lifecycle_detection_enabled = bool(declared_start or declared_restart or any_key_starts)
+        self._lifecycle_seen_non_title = False
         if not start_indicated:
             # The first screenshot is not evidence of a title screen. When the
             # public game description has no start cue, let the CPU explore from
@@ -375,19 +379,26 @@ class GcaStarterV2Mixin:
                             native_execution_pending: bool = False
                             ) -> tuple[bool, dict[str, Any] | None]:
         """Run one sequential, verified start/active/restart recovery flow."""
+        reference_created = self._title_matcher is None
         if self._title_matcher is None:
             if (self._lifecycle_state == "active" and
-                    not getattr(self, "_lifecycle_start_indicated", False)):
+                    not getattr(self, "_lifecycle_detection_enabled", False)):
                 return False, None
             self._title_matcher = VisualTitleMatcher(gray)
-        title_match = self._title_matcher.matches(gray)
+            title_match = (self._lifecycle_state != "active" or
+                getattr(self, "_lifecycle_start_indicated", False)) and self._title_matcher.matches(gray)
+        else:
+            title_match = self._title_matcher.matches(gray)
         now = float(observation.t)
         if getattr(self, "_lifecycle_state", None) not in {"start", "active", "restart"}:
             self._lifecycle_state = "active" if getattr(self, "_gameplay_confirmed", False) else "start"
-        if title_match and self._lifecycle_state == "active":
+        if title_match and self._lifecycle_state == "active" and getattr(
+                self, "_lifecycle_seen_non_title", False):
             self._lifecycle_state = "restart"
             self._gameplay_confirmed = True
             self._invalidate_stale_gameplay_recommendations()
+        elif not title_match and not reference_created:
+            self._lifecycle_seen_non_title = True
         if self._lifecycle_state == "active":
             return False, None
         kind = self._lifecycle_state
@@ -1013,6 +1024,7 @@ class GcaStarterV2Mixin:
         lifecycle_handled, chosen = self._lifecycle_decision(
             observation, gray, previous, physical,
             native_execution_pending=native_execution_pending)
+        action_id = None
         if lifecycle_handled:
             source = ("gcastarter_lifecycle_script" if self._previous_script is not None
                       else "gcastarter_lifecycle_wait")
