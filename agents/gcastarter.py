@@ -40,54 +40,29 @@ STRATEGIC_CONTEXT_WINDOW_S = 10.0
 
 
 def _verified_script_step_outcome(observation: Any, previous: Mapping[str, Any]) -> str:
-    """Verify a script step from physical dispatch edges and native completion."""
+    """Compatibility wrapper around the shared authoritative V2 verifier."""
+    from agents._gcastarter.execution_verification import verify_script_step
+    from agents._gcastarter.execution_verification import verify_script_step
+
     outcome = getattr(observation, "action_outcome", None)
     if outcome is None and isinstance(getattr(observation, "previous_result", None), Mapping):
         outcome = observation.previous_result.get("action_outcome")
-    if outcome is None:
-        return "unverified"
-    invocation_id = str(previous.get("script_execution_id") or "")
-    step_index = previous.get("step_index")
-    dispatches = [dict(row) for row in getattr(outcome, "input_events", ())
-        if isinstance(row, Mapping) and str(row.get("script_execution_id") or "") == invocation_id
-        and row.get("script_step_index") == step_index]
-    native_events = [dict(row) for row in getattr(outcome, "execution_events", ())
-        if isinstance(row, Mapping) and str(row.get("script_execution_id") or "") == invocation_id
-        and row.get("script_step_index") == step_index]
-    states = [str(row.get("state") or "").lower() for row in native_events]
-    if "interrupted" in states or "cancelled" in states:
-        return "interrupted"
-    if "failed" in states or "error" in states:
-        return "failed"
-    completed = next((row for row in reversed(native_events) if row.get("state") == "completed"), None)
-    if completed is None:
-        return "partial" if dispatches else "unverified"
-    if not dispatches:
-        return "complete" if previous.get("idle_step") is True else "unverified"
-    expected = previous.get("step") if isinstance(previous.get("step"), Mapping) else {}
-    expected_keys = {str(key) for key in expected.get("keys", ())}
-    expected_buttons = {str(button) for button in expected.get("mouse_buttons", ())}
-    expected_wheel = int(expected.get("wheel") or 0)
-    states = [row for row in dispatches if row.get("event") == "input_state"]
-    state_match = any(set(row.get("held_keys", ())) == expected_keys and
-        set(row.get("held_buttons", ())) == expected_buttons and
-        int(row.get("wheel", 0) or 0) == expected_wheel for row in states)
-    downs = {str(row.get("key")) for row in dispatches if row.get("event") == "keydown"}
-    clicks = {str(row.get("button")) for row in dispatches if row.get("event") == "mousedown"}
-    wheel = sum(int(row.get("delta_y", 0) or 0) for row in dispatches
-                if row.get("event") == "wheel")
-    if (not (state_match or (expected_keys.issubset(downs) and
-            expected_buttons.issubset(clicks))) or
-            expected_wheel and abs(wheel) != abs(expected_wheel)):
-        return "partial"
-    start, end = completed.get("started_at_monotonic_s"), completed.get("terminated_at_monotonic_s")
-    expected_ms = previous.get("dispatched_ms")
-    if all(isinstance(value, (int, float)) for value in (start, end, expected_ms)):
-        actual_ms = (float(end) - float(start)) * 1000
-        frame_ms = float(completed.get("frame_duration_ms", 50.0))
-        if abs(actual_ms - float(expected_ms)) > max(frame_ms, float(expected_ms) * 0.1):
-            return "partial"
-    return "complete"
+    dispatches = list(getattr(outcome, "input_events", ()) or ()) if outcome is not None else []
+    completions = list(getattr(outcome, "execution_events", ()) or ()) if outcome is not None else []
+    step = previous.get("step") if isinstance(previous.get("step"), Mapping) else {}
+    viewport = getattr(previous, "viewport", (1280.0, 720.0))
+    record = verify_script_step(script_id=previous.get("script_id"),
+        script_execution_id=previous.get("script_execution_id"),
+        step_index=int(previous.get("step_index", 0)),
+        requested_inputs={"keys": step.get("keys", ()),
+            "mouse_buttons": step.get("mouse_buttons", ()),
+            "mouse_position": step.get("mouse_position"), "wheel": step.get("wheel", 0)},
+        requested_duration_ms=float(previous.get("dispatched_ms", 0)),
+        dispatch_events=[row for row in dispatches if isinstance(row, Mapping)],
+        completion_events=[row for row in completions if isinstance(row, Mapping)],
+        frame_duration_ms=float(previous.get("frame_duration_ms", 50.0)),
+        viewport=tuple(viewport))
+    return record.status
 
 
 ARROWS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]
