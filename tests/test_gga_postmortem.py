@@ -220,10 +220,14 @@ def test_schema_and_render_include_all_requested_postmortem_categories():
                 "useful_knowledge_retained": "The later response kept the start mechanic.",
                 "recommended_improvements": "Keep the finding evidence grounded."}}}]})
     for category in ("start screen", "death or restart", "menus",
-                     "repeating actions", "without input", "Strategic LLM latency",
-                     "response errors", "Script execution errors", "Strategic LLM Memory",
+                     "repeating actions", "without input", "Strategic LLM Memory",
                      "49.0 words", "Useful discoveries", "response r1"):
         assert category.casefold() in markdown.casefold()
+    for log_heading in ("Trace metrics are deterministic", "### Trace metrics",
+                        "### LLM-generated scripts",
+                        "### Requested versus executed inputs",
+                        "Scripts/actions: validation failures="):
+        assert log_heading not in markdown
 
 
 def test_strategic_memory_evidence_pairs_findings_prompts_and_confirmed_execution(tmp_path):
@@ -354,8 +358,10 @@ def test_markdown_uses_compact_screenshot_and_action_evidence_not_trace_ids():
 
     assert long_execution_id not in markdown
     assert "[1.2s](../episodes/e1/frame.jpg)" in markdown
-    assert "ArrowLeft+left at (0.40, 0.70) for 500ms" in markdown
-    assert "exp-dodge-fire" in markdown
+    assert "ArrowLeft + left mouse" in markdown
+    assert "exp-dodge-fire" not in markdown
+    assert "### LLM-generated scripts" not in markdown
+    assert "### Requested versus executed inputs" not in markdown
 
 
 def test_run_postmortem_writes_per_evaluation_report_with_codex_visual_review(tmp_path):

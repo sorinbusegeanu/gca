@@ -913,21 +913,10 @@ def _build_prompt(evidence: Mapping[str, Any], metrics: Mapping[str, Any], *,
 
 
 def _render_episode(report: Mapping[str, Any]) -> str:
-    metrics = report["trace_metrics"]
-    llm = metrics["strategic_llm"]
-    latency = llm["latency_s"]
-    scripts = metrics["script_execution"]
+    llm = report["trace_metrics"]["strategic_llm"]
     visual = report.get("visual_analysis") or {}
     lines = [f"## {report['game_id']} — {report.get('run_id', '')}", "",
         f"Duration: {report['duration_s']:.2f}s; visual review: `{report.get('visual_status', 'unavailable')}`.", "",
-        "### Trace metrics", "",
-        f"Strategic LLM: {llm['request_count']} requests; {llm['response_count']} responses; "
-        f"latency mean/p95/max = {latency['mean']}/{latency['p95']}/{latency['max']} s; "
-        f"failed={llm['failed_count']}, timeouts={llm['timeout_count']}, "
-        f"invalid={llm['invalid_response_count']}, unanswered={llm['unanswered_count']}.",
-        f"Scripts/actions: validation failures={scripts['validation_failure_count']}; "
-        f"execution failures={scripts['execution_failure_count']}; "
-        f"confirmed requested/executed discrepancies={len(scripts['requested_executed_discrepancies'])}.", "",
         "### Post-mortem analysis checklist", ""]
     issue_by_category: dict[str, list[Mapping[str, Any]]] = {}
     for issue in visual.get("problems", []):
@@ -946,19 +935,11 @@ def _render_episode(report: Mapping[str, Any]) -> str:
                      else f"- **{label}:** no interval identified." if visual else
                      f"- **{label}:** unavailable (visual review did not complete).")
     state_durations = visual.get("state_durations_approx_s", {})
-    state_summary = (", ".join(f"{state} ~{seconds:.1f}s" for state, seconds in
-        sorted(state_durations.items())) if state_durations else "unavailable")
-    lines.append(f"- **Approximate state time from adjacent screenshots:** {state_summary}.")
-    input_activity = metrics.get("input_activity", {})
-    lines.append("- **Trace candidates for visual confirmation:** "
-        f"{len(input_activity.get('no_input_intervals_requiring_visual_state_check', []))} input-free; "
-        f"{len(input_activity.get('repeated_action_candidates_requiring_visual_result_check', []))} repeated-action windows.")
-    lines += [f"- **Strategic LLM latency:** mean {latency['mean']}; p95 {latency['p95']}; max {latency['max']} seconds.",
-        f"- **Strategic LLM response errors:** failed {llm['failed_count']}; timeouts {llm['timeout_count']}; "
-        f"invalid {llm['invalid_response_count']}; unanswered {llm['unanswered_count']}.",
-        f"- **Script execution errors:** validation {scripts['validation_failure_count']}; "
-        f"execution {scripts['execution_failure_count']}; input discrepancies "
-        f"{len(scripts['requested_executed_discrepancies'])}.", ""]
+    if state_durations:
+        summary = ", ".join(f"{state} ~{seconds:.1f}s" for state, seconds in
+                            sorted(state_durations.items()))
+        lines.append(f"- **Approximate state time:** {summary}.")
+    lines.append("")
     if visual:
         lines += ["### Detected problems", ""]
         if not visual.get("problems"):
@@ -1006,42 +987,11 @@ def _render_episode(report: Mapping[str, Any]) -> str:
         ("recommended_improvements", "Recommended improvements")):
         lines.append(f"- **{label}:** {memory.get(key, 'Unavailable.')}")
     lines.append("")
-    scripts_summary = report.get("llm_scripts") or {}
-    lines += ["### LLM-generated scripts", "",
-        f"Proposed: {scripts_summary.get('proposed_count', 0)}; registered: "
-        f"{scripts_summary.get('registered_count', 0)}; rejected: {scripts_summary.get('rejected_count', 0)}."]
-    if scripts_summary.get("scripts"):
-        for script in scripts_summary["scripts"]:
-            steps = []
-            for step in script.get("steps", []):
-                keys = "+".join(step.get("keys") or [])
-                buttons = "+".join(step.get("mouse_buttons") or [])
-                position = step.get("mouse_position")
-                label = "+".join(value for value in (keys, buttons) if value) or "idle"
-                if position is not None:
-                    label += f" at ({position[0]:.2f}, {position[1]:.2f})"
-                if step.get("wheel"):
-                    label += f" scroll {step['wheel']:+g}"
-                steps.append(f"{label} for {step.get('duration_ms', 0)}ms")
-            lines.append(f"- `{script['script_id']}`: {'; '.join(steps) or 'definition unavailable'}; "
-                f"selected by the CPU {script.get('selected_count', 0)} time(s).")
-    else:
-        lines.append("No registered LLM-generated scripts.")
-    lines.append("")
-    discrepancies = scripts["requested_executed_discrepancies"]
-    if discrepancies:
-        lines += ["### Requested versus executed inputs", ""]
-        for row in discrepancies:
-            lines.append(f"- At {row['elapsed_s']}s: missing keys "
-                f"{row['missing_keys']}, missing buttons {row['missing_buttons']}, "
-                f"wheel mismatch={row['wheel_mismatch']}.")
-        lines.append("")
     return "\n".join(lines)
 
 
 def render_postmortem(report: Mapping[str, Any]) -> str:
-    lines = ["# Gameplay post-mortem analysis", "",
-        "Trace metrics are deterministic. Visual states and their durations are approximate because they are inferred from sampled screenshots.", ""]
+    lines = ["# Gameplay post-mortem analysis", ""]
     for episode in report.get("episodes", []):
         lines.append(_render_episode(episode))
     return "\n".join(lines)

@@ -57,9 +57,7 @@ class VisualTitleMatcher:
     TILE_WIDTH = 8
     TILE_HEIGHT = 6
     TILE_MAE_LIMIT = 10.0
-    # A returned title screen can replace the initial instructions with a
-    # result message while retaining its title, Play control and layout.
-    MATCH_FRACTION = 0.76
+    MATCH_FRACTION = 0.80
 
     def __init__(self, reference: np.ndarray):
         self.reference = np.asarray(reference, dtype=np.float32).copy()

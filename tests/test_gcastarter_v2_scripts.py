@@ -818,47 +818,6 @@ def test_animated_title_match_ignores_localized_visual_changes():
     assert not matcher.matches(play)
 
 
-def test_title_matcher_recognizes_returned_screen_with_changed_center_copy():
-    import numpy as np
-    from agents.gcastarter import VisualTitleMatcher
-
-    reference = np.zeros((60, 96), dtype=np.float32)
-    tiles = []
-    for row in range(10):
-        for column in range(12):
-            value = float(20 + ((row * 12 + column) * 31) % 200)
-            reference[row * 6:(row + 1) * 6,
-                      column * 8:(column + 1) * 8] = value
-            tiles.append((row, column))
-
-    returned = reference.copy()
-    # Animated scenery and changed result text account for twenty-eight tiles.
-    # The title, Play control and instructions still identify the same screen.
-    for row, column in tiles[:28]:
-        returned[row * 6:(row + 1) * 6,
-                 column * 8:(column + 1) * 8] = 255.0
-
-    assert VisualTitleMatcher(reference).matches(returned)
-
-    less_similar = reference.copy()
-    for row, column in tiles[:29]:
-        less_similar[row * 6:(row + 1) * 6,
-                     column * 8:(column + 1) * 8] = 255.0
-    assert not VisualTitleMatcher(reference).matches(less_similar)
-
-
-def test_lifecycle_library_includes_play_button_near_lower_center():
-    import json
-    from pathlib import Path
-
-    scripts = json.loads((Path(__file__).parents[1] /
-                          "agents/_gcastarter/script_library.json").read_text())
-    for role in ("start", "restart"):
-        script = next(item for item in scripts
-                      if item["script_id"] == f"{role}-click-play-lower-center")
-        assert script["steps"][0]["mouse_position"] == [0.5, 0.7]
-
-
 def test_restart_screen_preempts_active_and_strategic_scripts_until_recovery():
     import asyncio
     import io

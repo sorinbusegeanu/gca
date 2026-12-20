@@ -1550,11 +1550,6 @@ _VERSION_EXECUTION_PROFILES["V2.0.46-GCA-Starter"] = {
     "starter_version": "V2.0.46",
     "profile_description": "GCA Starter V2.0.46 retains successful LLM-generated restart scripts with priority, records originating request and script invocation IDs through continued execution, and verifies consolidation evidence by invocation, ordered steps, and confirmed durations",
 }
-_VERSION_EXECUTION_PROFILES["V2.0.47-GCA-Starter"] = {
-    **_VERSION_EXECUTION_PROFILES["V2.0.46-GCA-Starter"],
-    "starter_version": "V2.0.47",
-    "profile_description": "GCA Starter V2.0.47 recognizes returned lifecycle screens with changed center text and adds lower-center Play clicks to the standard start and restart script library",
-}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1713,7 +1708,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.47"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.46"}
 
 
 def latest_registered_version(agent: str,
