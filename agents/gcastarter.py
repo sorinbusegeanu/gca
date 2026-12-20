@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import math
@@ -478,6 +479,10 @@ class GcaStarterPolicy:
             "gcastarter_llm_frequency_s", STRATEGIC_INTERVAL_S))
         if not np.isfinite(self._strategic_interval_s) or self._strategic_interval_s <= 0:
             raise ValueError("GCA Starter LLM frequency must be a positive number of seconds")
+        self._strategic_initial_wait_s = float(config.get(
+            "gcastarter_initial_wait_s", STRATEGIC_INTERVAL_S))
+        if not np.isfinite(self._strategic_initial_wait_s) or self._strategic_initial_wait_s < 0:
+            raise ValueError("GCA Starter initial LLM wait must be a non-negative number of seconds")
         self._strategic_max_scripts = int(config.get("gcastarter_max_scripts", 30))
         self._strategic_max_words = int(config.get("gcastarter_max_words", 218))
         self._strategic_screenshot_frequency_s = float(config.get(
@@ -555,7 +560,7 @@ class GcaStarterPolicy:
         self._strategic_request_id: str | None = None
         self._strategic_request_started_at: float | None = None
         self._next_strategic_at = float(getattr(
-            self, "_strategic_interval_s", STRATEGIC_INTERVAL_S))
+            self, "_strategic_initial_wait_s", STRATEGIC_INTERVAL_S))
         self._strategic_screenshots: deque[tuple[float, str, Path]] = deque(maxlen=32)
         self._strategic_history: deque[dict[str, Any]] = deque(maxlen=200)
         self._previous_recommended_script_ids: list[str] = []
@@ -692,7 +697,7 @@ class GcaStarterPolicy:
         self._strategic_task = None
         self._strategic_completed = None
         self._next_strategic_at = float(getattr(
-            self, "_strategic_interval_s", STRATEGIC_INTERVAL_S))
+            self, "_strategic_initial_wait_s", STRATEGIC_INTERVAL_S))
         self._strategic_screenshots = deque(maxlen=32)
         self._strategic_capture_counter = 0
         self._strategic_history = deque(maxlen=200)
@@ -1062,6 +1067,7 @@ class GcaStarterPolicy:
                     if successful_id in self._script_library.scripts:
                         self._last_successful_restart_script_id = successful_id
                 self._gameplay_confirmed = True
+                self._lifecycle_attempted_by_kind = {"start": set(), "restart": set()}
                 self._lifecycle_recovery = None
                 self._active_script = None
                 self._active_script_step = 0
@@ -1123,6 +1129,8 @@ class GcaStarterPolicy:
                 if now - float(recovery["cycle_started_at"]) < 2.0:
                     return True, self._lifecycle_release_chunk()
                 recovery["cycle_started_at"] = now
+                recovery["attempted"] = []
+                attempted_by_kind[kind].clear()
                 selected_id = next((item for item in recommended if item in candidates), None)
                 selected_id = selected_id or next(iter(candidates), None)
             if selected_id is None or self._script_library is None:
@@ -1627,9 +1635,20 @@ class GcaStarterPolicy:
                 self._lifecycle_recovery.get("kind") if self._lifecycle_recovery else "active"),
             "gcastarter_lifecycle_owner": "cpu" if lifecycle_handled else "adaptive"}
         if getattr(self, "_trace_writer", None) is not None:
+            script_steps = (self._active_script.get("steps", [])
+                            if self._active_script is not None else [])
+            identity_steps = [{**step, "keys": sorted(step.get("keys", [])),
+                "mouse_buttons": sorted(step.get("mouse_buttons", []))}
+                for step in script_steps]
             self._trace_writer.emit("gcastarter.script_arbitration", {
                 "selected_source": source if chosen is not None else "none",
                 "script_id": self._previous_script.get("script_id") if self._previous_script else None,
+                "script_identity": (hashlib.sha256(json.dumps(
+                    identity_steps, sort_keys=True,
+                    separators=(",", ":")).encode("utf-8")).hexdigest()
+                    if self._active_script is not None else None),
+                "step_index": (self._previous_script.get("step_index")
+                    if self._previous_script else None),
                 "queue_depth": len(list(self._script_queue)),
                 "lifecycle_state": (self._lifecycle_recovery.get("kind")
                     if self._lifecycle_recovery else "active"),

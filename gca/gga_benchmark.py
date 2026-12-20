@@ -1510,6 +1510,16 @@ _VERSION_EXECUTION_PROFILES["V2.0.38-GCA-Starter"] = {
     "starter_version": "V2.0.38",
     "profile_description": "GCA Starter V2.0.38 exposes CLI limits for new scripts, findings words and screenshot sample frequency",
 }
+_VERSION_EXECUTION_PROFILES["V2.0.39-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.38-GCA-Starter"],
+    "starter_version": "V2.0.39",
+    "profile_description": "GCA Starter V2.0.39 fixes lifecycle retry exhaustion, FastEval5 debug isolation and execution-backed script consolidation",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.40-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.39-GCA-Starter"],
+    "starter_version": "V2.0.40",
+    "profile_description": "GCA Starter V2.0.40 adds a configurable initial wait before the first strategic LLM request, separate from the recurring --llm-freq cadence",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1668,7 +1678,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.38"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.40"}
 
 
 def latest_registered_version(agent: str,
@@ -5804,6 +5814,8 @@ async def run_gga_benchmark(args) -> int:
                               if agent_kind == "gcastarter" else None),
         "gcastarter_llm_frequency_s": getattr(args, "gcastarter_llm_frequency_s", 10.0)
             if agent_kind == "gcastarter" else None,
+        "gcastarter_initial_wait_s": getattr(args, "gcastarter_initial_wait_s", 10.0)
+            if agent_kind == "gcastarter" else None,
         "gcastarter_max_scripts": getattr(args, "gcastarter_max_scripts", 30)
             if agent_kind == "gcastarter" else None,
         "gcastarter_max_words": getattr(args, "gcastarter_max_words", 218)
@@ -6064,6 +6076,7 @@ async def run_gga_benchmark(args) -> int:
             "gamescaling_model": getattr(args, "gamescaling_model", "gamescaling"),
             "gcastarter_backend": getattr(args, "gcastarter_backend", "gamescaling"),
             "gcastarter_llm_frequency_s": getattr(args, "gcastarter_llm_frequency_s", 10.0),
+            "gcastarter_initial_wait_s": getattr(args, "gcastarter_initial_wait_s", 10.0),
             "gcastarter_max_scripts": getattr(args, "gcastarter_max_scripts", 30),
             "gcastarter_max_words": getattr(args, "gcastarter_max_words", 218),
             "gcastarter_screenshot_frequency_s": getattr(

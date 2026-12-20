@@ -22,6 +22,23 @@ def test_official_aggregate_score_averages_repetition_scores():
     ]) == pytest.approx(0.25)
 
 
+def test_execution_feedback_retains_confirmed_normalized_pointer_and_wheel():
+    from agents.gga_adapter import _action_outcome
+
+    action = {"action": "gamescaling_chunk", "steps": [{
+        "keys": [], "buttons": [], "wheel": 2, "duration_ms": 100}]}
+    outcome = _action_outcome({"ok": True, "frame": 10}, {
+        "execution_id": "exec-scroll", "tool": "scroll",
+        "canonical_actions": [action], "observation_id": "obs-10",
+        "viewport_width": 1000, "viewport_height": 500}, 0.5,
+        frame=10, held_state={"keys": [], "buttons": [], "pointer": [500, 125]})
+
+    feedback = outcome.execution_events[0]
+    assert feedback["actual_input"] is True
+    assert feedback["pointer"] == [0.5, 0.25]
+    assert feedback["wheel"] == 2
+
+
 def test_discovery_uses_pinned_official_checkout_and_real_protocol():
     runtime = discover_official_gga_runtime(project_root=ROOT)
 

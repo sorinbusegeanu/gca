@@ -23,8 +23,8 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V2.0.38"
-BENCHMARK_VERSION = "V2.0.38-GCA-Starter"
+VERSION = "V2.0.40"
+BENCHMARK_VERSION = "V2.0.40-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -121,6 +121,16 @@ def _positive_frequency_seconds(value: str) -> float:
     return seconds
 
 
+def _non_negative_seconds(value: str) -> float:
+    try:
+        seconds = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("initial wait must be a non-negative number of seconds") from exc
+    if not math.isfinite(seconds) or seconds < 0:
+        raise argparse.ArgumentTypeError("initial wait must be a non-negative number of seconds")
+    return seconds
+
+
 def _non_negative_integer(value: str) -> int:
     try:
         number = int(value)
@@ -176,6 +186,8 @@ def _argument_parser() -> argparse.ArgumentParser:
         default=None, help="reasoning effort (Qwen4: off/low/high/xhigh; Qwen3.8 and Codex: low/medium/high)")
     parser.add_argument("--llm-freq", type=_positive_frequency_seconds, default=10.0,
         metavar="SECONDS", help="seconds between strategic LLM requests (default: 10)")
+    parser.add_argument("--wait-llm-call", type=_non_negative_seconds, default=10.0,
+        metavar="SECONDS", help="initial delay before the first strategic LLM request (default: 10)")
     parser.add_argument("--max-scripts", type=_non_negative_integer, default=30,
         metavar="COUNT", help="maximum new scripts per strategic response (default: 30)")
     parser.add_argument("--max-words", type=_non_negative_integer, default=218,
@@ -230,7 +242,7 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
         "gamescaling.arbitration", "gcastarter.adaptive_strategy", "agent.decision",
         "gcastarter.score_observation", "model.request.created", "model.response"}
     wanted.update({"gcastarter.strategic_scripts", "gcastarter.script_arbitration"})
-    event_dirs: dict[str, Path] = {}
+    event_dirs: dict[tuple[str, str], Path] = {}
     known_ids: dict[Path, set[str]] = {}
     for trace_path in sorted((output / "episodes").rglob("trace.jsonl")):
         for line in trace_path.read_text(encoding="utf-8").splitlines():
@@ -242,15 +254,35 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
             if event_type not in wanted:
                 continue
             game_id = str(source.get("game_id") or "game")
-            episode_dir = event_dirs.get(game_id)
+            run_id = str(source.get("run_id") or "")
+            episode_id = str(source.get("episode_id") or "")
+            key = (run_id, episode_id)
+            episode_dir = event_dirs.get(key)
             if episode_dir is None:
-                candidates = sorted(dump_root.glob(f"*_{game_id}"))
-                if not candidates:
-                    candidates = sorted(dump_root.glob(f"*_{game_id}_*"))
-                episode_dir = next(iter(candidates), None)
+                candidates = [path for path in dump_root.iterdir() if path.is_dir() and
+                    (path.name.startswith(f"{run_id}_{game_id}") if run_id else
+                     game_id in path.name)] if dump_root.is_dir() else []
+                if episode_id:
+                    matching = []
+                    for candidate in candidates:
+                        event_path = candidate / "events.jsonl"
+                        if not event_path.is_file():
+                            continue
+                        for row in event_path.read_text(encoding="utf-8").splitlines():
+                            try:
+                                if str(json.loads(row).get("episode_id") or "") == episode_id:
+                                    matching.append(candidate)
+                                    break
+                            except json.JSONDecodeError:
+                                continue
+                    if matching:
+                        candidates = matching
+                # Older traces may not contain run IDs or debug event manifests.
+                # Use that compatibility path only when a single directory is unambiguous.
+                episode_dir = candidates[0] if len(candidates) == 1 else None
             if episode_dir is None:
                 continue
-            event_dirs[game_id] = episode_dir
+            event_dirs[key] = episode_dir
             episode_dir.mkdir(parents=True, exist_ok=True)
             payload = source.get("payload") if isinstance(source.get("payload"), dict) else {}
             correlations = source.get("correlations") if isinstance(source.get("correlations"), dict) else {}
@@ -333,6 +365,7 @@ def main(argv: list[str] | None = None) -> int:
     output_stream = sys.stdout
     args.gcastarter_debug = cli.debug
     args.gcastarter_llm_frequency_s = cli.llm_freq
+    args.gcastarter_initial_wait_s = cli.wait_llm_call
     args.gcastarter_max_scripts = cli.max_scripts
     args.gcastarter_max_words = cli.max_words
     args.gcastarter_screenshot_frequency_s = cli.sample_freq

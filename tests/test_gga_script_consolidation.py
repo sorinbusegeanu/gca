@@ -9,6 +9,7 @@ from tools.gga_script_consolidation import (
     load_script_library,
     render_script_consolidation,
     validate_consolidation_response,
+    _script_identity,
 )
 
 
@@ -76,6 +77,153 @@ def test_script_evidence_requires_confirmed_execution_and_selects_neighbor_scree
     assert [item["role"] for item in execution["screenshots"]] == ["before", "during", "after"]
     assert [item["path"] for item in execution["screenshots"]] == [
         str(image_paths[key]) for key in ("before", "during", "after")]
+
+
+def _step(keys, duration=100):
+    return {"keys": keys, "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": duration}
+
+
+def _generated_execution_events(script, source, observations):
+    events = [{"event_type": "gcastarter.strategic_scripts", "payload": {
+        "request_id": "generated-request", "registered_script_ids": [script["script_id"]],
+        "registered_scripts": [script]}}]
+    for observation_number, (observation, step_index, actual_keys) in enumerate(observations):
+        events.append({"event_type": "gcastarter.script_arbitration",
+            "elapsed_gameplay_s": 0.2 * (observation_number + 1),
+            "payload": {"selected_source": source, "script_id": script["script_id"],
+                "script_identity": _script_identity(script),
+                "step_index": step_index, "observation_id": observation}})
+        events.append({"event_type": "action.execution_feedback",
+            "elapsed_gameplay_s": 0.2 * (observation_number + 1) + 0.1,
+            "payload": {"pre_action_observation_id": observation, "actual_input": True,
+                "state": "completed", "controller_id": "gcastarter_cpu",
+                "held_keys": actual_keys, "held_buttons": [], "wheel": 0}})
+    return events
+
+
+@pytest.mark.parametrize("source", ["gcastarter_strategic_script", "gcastarter_cpu_script",
+                                     "gcastarter_lifecycle_script"])
+def test_generated_scripts_are_collected_when_executed_by_each_v2_source(tmp_path, source):
+    script = {"script_id": "exp-shift", "steps": [_step(["ArrowLeft"])]}
+    events = _generated_execution_events(script, source,
+        [("obs-1", 0, ["ArrowLeft"])])
+
+    result = collect_script_execution_evidence(
+        [{"game_id": "sample", "events": events}], {"exp-shift": script}, tmp_path)
+
+    assert result["scripts"][0]["executed"] is True
+    assert result["scripts"][0]["executions"][0]["verification_status"] == "complete"
+
+
+def test_script_execution_requires_all_steps_confirmed_in_order(tmp_path):
+    script = {"script_id": "exp-two-step", "steps": [
+        _step(["ArrowLeft"]), _step(["ArrowRight"])]}
+    complete_events = _generated_execution_events(script, "gcastarter_cpu_script", [
+        ("obs-left", 0, ["ArrowLeft"]), ("obs-right", 1, ["ArrowRight"])])
+    partial_events = _generated_execution_events(script, "gcastarter_cpu_script", [
+        ("obs-left", 0, ["ArrowLeft"])])
+
+    complete = collect_script_execution_evidence(
+        [{"game_id": "complete", "events": complete_events}], {"exp-two-step": script}, tmp_path)
+    partial = collect_script_execution_evidence(
+        [{"game_id": "partial", "events": partial_events}], {"exp-two-step": script}, tmp_path)
+    failed = collect_script_execution_evidence(
+        [{"game_id": "failed", "events": _generated_execution_events(
+            script, "gcastarter_cpu_script", [("obs-empty", 0, ["ArrowUp"])])}],
+        {"exp-two-step": script}, tmp_path)
+    reversed_events = _generated_execution_events(script, "gcastarter_cpu_script", [
+        ("obs-right-first", 1, ["ArrowRight"]), ("obs-left-last", 0, ["ArrowLeft"])])
+    reversed_steps = collect_script_execution_evidence(
+        [{"game_id": "reversed", "events": reversed_events}], {"exp-two-step": script}, tmp_path)
+
+    assert complete["scripts"][0]["executions"][0]["verification_status"] == "complete"
+    assert complete["scripts"][0]["executed"] is True
+    assert partial["scripts"][0]["executions"][0]["verification_status"] == "partial"
+    assert partial["scripts"][0]["executed"] is False
+    assert failed["scripts"][0]["executions"][0]["verification_status"] == "failed"
+    assert failed["scripts"][0]["executed"] is False
+    assert reversed_steps["scripts"][0]["executed"] is False
+
+
+def test_feedback_marked_failed_cannot_confirm_a_script_step(tmp_path):
+    script = {"script_id": "exp-failed-step", "steps": [_step(["ArrowLeft"])]}
+    events = _generated_execution_events(script, "gcastarter_cpu_script",
+        [("obs-failed", 0, ["ArrowLeft"])])
+    events[-1]["payload"].update(state="failed", error="dispatch failed")
+
+    result = collect_script_execution_evidence(
+        [{"game_id": "sample", "events": events}], {"exp-failed-step": script}, tmp_path)
+
+    assert result["scripts"][0]["executions"][0]["verification_status"] == "failed"
+    assert result["scripts"][0]["executed"] is False
+
+
+def test_same_script_id_with_different_steps_keeps_definitions_separate(tmp_path):
+    left = {"script_id": "exp-duplicate", "steps": [_step(["ArrowLeft"])]}
+    right = {"script_id": "exp-duplicate", "steps": [_step(["ArrowRight"])]}
+    events = [{"event_type": "gcastarter.strategic_scripts", "payload": {
+        "request_id": "request-left", "registered_script_ids": ["exp-duplicate"],
+        "registered_scripts": [left]}},
+        {"event_type": "gcastarter.strategic_scripts", "payload": {
+        "request_id": "request-right", "registered_script_ids": ["exp-duplicate"],
+        "registered_scripts": [right]}}]
+
+    from tools.gga_script_consolidation import _scripts_from_events
+    definitions = _scripts_from_events(events, tmp_path, "sample")
+
+    assert len(definitions) == 2
+    assert {definition["steps"][0]["keys"][0] for definition in definitions.values()} == {
+        "ArrowLeft", "ArrowRight"}
+    candidates = {f"exp-duplicate~{identity[:8]}": {"script": definition,
+        "identity": identity} for identity, definition in definitions.items()}
+    execution_events = []
+    for index, (identity, definition) in enumerate(definitions.items()):
+        observation = f"obs-{index}"
+        key = definition["steps"][0]["keys"][0]
+        execution_events.extend([
+            {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": index * 0.2,
+             "payload": {"selected_source": "gcastarter_strategic_script",
+                 "script_id": "exp-duplicate", "script_identity": identity,
+                 "step_index": 0, "observation_id": observation}},
+            {"event_type": "action.execution_feedback", "elapsed_gameplay_s": index * 0.2 + 0.1,
+             "payload": {"pre_action_observation_id": observation, "actual_input": True,
+                 "held_keys": [key], "held_buttons": [], "wheel": 0}},
+        ])
+    evidence = collect_script_execution_evidence(
+        [{"game_id": "sample", "events": execution_events}], candidates, tmp_path)
+    assert len(evidence["scripts"]) == 2
+    assert all(row["executed"] for row in evidence["scripts"])
+
+
+def test_equivalent_normalized_steps_merge_evidence_across_script_ids(tmp_path):
+    first = {"script_id": "exp-first", "steps": [{**_step(["d", "a"]),
+        "mouse_buttons": ["left", "right"]}]}
+    equivalent = {"script_id": "exp-alias", "steps": [{**_step(["a", "d"]),
+        "mouse_buttons": ["right", "left"]}]}
+    identity = _script_identity(first)
+    assert identity == _script_identity(equivalent)
+    events = []
+    for script in (first, equivalent):
+        events.append({"event_type": "gcastarter.script_arbitration",
+            "elapsed_gameplay_s": 1.0 + len(events) * 0.2,
+            "payload": {"selected_source": "gcastarter_cpu_script",
+                "script_id": script["script_id"], "script_identity": identity,
+                "step_index": 0, "observation_id": script["script_id"]}})
+        events.append({"event_type": "action.execution_feedback",
+            "elapsed_gameplay_s": 1.1 + len(events) * 0.2,
+            "payload": {"pre_action_observation_id": script["script_id"],
+                "actual_input": True, "held_keys": ["a", "d"],
+                "held_buttons": ["left", "right"], "wheel": 0}})
+    candidates = {"exp-first": {"script": first, "identity": identity,
+        "source_script_ids": ["exp-first", "exp-alias"]}}
+
+    result = collect_script_execution_evidence(
+        [{"game_id": "sample", "events": events}], candidates, tmp_path)
+
+    assert len(result["scripts"]) == 1
+    assert len(result["scripts"][0]["executions"]) == 1
+    assert result["scripts"][0]["executions"][0]["verification_status"] == "complete"
 
 
 def test_consolidation_response_rejects_unknown_duplicate_and_unexecuted_ids():
@@ -172,7 +320,8 @@ def test_run_postmortem_calls_consolidation_after_visual_review_and_writes_repor
         {"event_type": "action.execution_feedback", "game_id": "asteroid_capitalist",
          "run_id": "run-1", "episode_id": "episode-1", "elapsed_gameplay_s": 2.0,
          "payload": {"execution_id": "exec-1", "pre_action_observation_id": "obs-during",
-             "actual_input": True, "held_keys": ["d"], "held_buttons": ["left"], "wheel": 0}},
+                 "actual_input": True, "held_keys": ["d"], "held_buttons": ["left"],
+                 "mouse_position": [0.5, 0.5], "wheel": 0}},
         {"event_type": "evaluator.score", "game_id": "asteroid_capitalist",
          "run_id": "run-1", "episode_id": "episode-1", "elapsed_gameplay_s": 0.8,
          "payload": {"score": 0}},

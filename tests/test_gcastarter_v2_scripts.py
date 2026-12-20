@@ -863,6 +863,58 @@ def test_recovery_attempts_survive_timeout_and_prioritize_new_llm_recommendation
     assert policy._previous_script["script_id"] == "llm-restart"
 
 
+def test_recovery_candidate_pool_exhaustion_starts_a_fresh_attempt_cycle():
+    import numpy as np
+    from agents.gcastarter import VisualTitleMatcher
+
+    title = np.zeros((60, 96), dtype=np.float32)
+    policy = _lifecycle_policy(_jpeg_image(title), _jpeg_image(title))
+    policy._title_matcher = VisualTitleMatcher(title)
+    policy._gameplay_confirmed = True
+    policy._lifecycle_recovery = {"kind": "restart",
+        "attempted": ["restart-space", "restart-enter"], "candidate": None,
+        "cycle_started_at": 0.0, "recovery_started_at": 0.0,
+        "release_pending": False, "away_observations": 0,
+        "action_correlated_change": False, "suspended_script": None}
+    policy._lifecycle_attempted_by_kind = {"start": set(), "restart": set()}
+    policy._lifecycle_attempted_by_kind["restart"] = {"restart-space", "restart-enter"}
+
+    handled, action = policy._lifecycle_decision(
+        type("Observation", (), {"t": 2.1})(), title, None, False)
+
+    assert handled
+    assert policy._previous_script["script_id"] == "restart-space"
+    assert policy._lifecycle_recovery["attempted"] == []
+    assert policy._lifecycle_attempted_by_kind["restart"] == set()
+
+
+def test_successful_lifecycle_recovery_clears_attempt_history():
+    import numpy as np
+    from agents.gcastarter import VisualTitleMatcher
+
+    title = np.zeros((60, 96), dtype=np.float32)
+    gameplay = np.ones((60, 96), dtype=np.float32) * 20
+    policy = _lifecycle_policy(_jpeg_image(title), _jpeg_image(gameplay))
+    policy._title_matcher = VisualTitleMatcher(title)
+    policy._gameplay_confirmed = True
+    policy._lifecycle_attempted_by_kind = {"start": set(), "restart": set()}
+    policy._lifecycle_attempted_by_kind["restart"] = {"restart-space"}
+    policy._lifecycle_attempted_by_kind["start"] = {"start-space"}
+    policy._lifecycle_recovery = {"kind": "restart", "attempted": ["restart-space"],
+        "candidate": "restart-space", "last_candidate": "restart-space",
+        "cycle_started_at": 0.0, "recovery_started_at": 0.0,
+        "release_pending": False, "away_observations": 1,
+        "last_action_issued_at": 1.0, "action_correlated_change": True,
+        "suspended_script": None}
+
+    handled, _ = policy._lifecycle_decision(
+        type("Observation", (), {"t": 1.2})(), gameplay, None, True)
+
+    assert not handled
+    assert policy._lifecycle_recovery is None
+    assert policy._lifecycle_attempted_by_kind == {"start": set(), "restart": set()}
+
+
 def test_explorer_reset_reloads_compatible_standard_gameplay_scripts():
     from agents.gcastarter import GcaStarterPolicy, NotebookExplorer
     from agents._gcastarter.strategic_scripts import ScriptLibrary
@@ -1243,8 +1295,8 @@ def test_strategic_screenshot_sampling_uses_configured_seconds():
         "obs-0", "obs-2", "obs-4"]
 
 
-@pytest.mark.parametrize("frequency", [10.0, 3.5])
-def test_strategic_schedule_uses_configured_interval(frequency):
+@pytest.mark.parametrize("frequency, initial_wait", [(10.0, 10.0), (3.5, 3.5), (0.25, 10.0)])
+def test_strategic_schedule_uses_initial_wait_then_configured_interval(frequency, initial_wait):
     import asyncio
     import io
     import numpy as np
@@ -1253,7 +1305,8 @@ def test_strategic_schedule_uses_configured_interval(frequency):
 
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
     policy._strategic_interval_s = frequency
-    policy._next_strategic_at = frequency
+    policy._strategic_initial_wait_s = initial_wait
+    policy._next_strategic_at = initial_wait
     policy._strategic_completed = None
     policy._strategic_task = None
     policy._strategic_temp = __import__("tempfile").TemporaryDirectory()
@@ -1290,11 +1343,11 @@ def test_strategic_schedule_uses_configured_interval(frequency):
             "public_info": {"width": 96, "height": 60, "controls": "Press Space to start."},
             "previous_result": None})()
 
-    asyncio.run(policy._decide_script_v2(observation(frequency - 0.1)))
+    asyncio.run(policy._decide_script_v2(observation(initial_wait - 0.1)))
     assert submissions == []
-    asyncio.run(policy._decide_script_v2(observation(frequency)))
-    assert submissions == [frequency]
-    assert policy._next_strategic_at == 2 * frequency
+    asyncio.run(policy._decide_script_v2(observation(initial_wait)))
+    assert submissions == [initial_wait]
+    assert policy._next_strategic_at == initial_wait + frequency
 
 
 def test_scheduled_strategic_submission_is_skipped_while_request_pending():

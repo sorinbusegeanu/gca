@@ -107,6 +107,35 @@ def _hybrid_decision_trace(harness: Any, observation: HarnessObservation | None 
     return result
 
 
+def _confirmed_pointer(held_state: Mapping[str, Any] | None,
+                       execution: Mapping[str, Any]) -> list[float] | None:
+    raw = (held_state or {}).get("pointer")
+    if isinstance(raw, Mapping):
+        raw = [raw.get("x"), raw.get("y")]
+    if not isinstance(raw, (list, tuple)) or len(raw) != 2:
+        return None
+    try:
+        x, y = float(raw[0]), float(raw[1])
+    except (TypeError, ValueError):
+        return None
+    if max(abs(x), abs(y)) > 1.0:
+        x /= max(1.0, float(execution.get("viewport_width") or 1280))
+        y /= max(1.0, float(execution.get("viewport_height") or 720))
+    return [x, y]
+
+
+def _confirmed_wheel(dispatch: Sequence[Mapping[str, Any]]) -> int:
+    total = 0
+    for item in dispatch:
+        if item.get("event") != "wheel":
+            continue
+        try:
+            total += -int(item.get("delta_y", item.get("deltaY", 0)) or 0)
+        except (TypeError, ValueError):
+            continue
+    return total
+
+
 def _write_frame(root: Path, episode_id: str, frame_number: int, data: bytes) -> Path:
     episode_dir = root / re.sub(r"[^A-Za-z0-9_.-]+", "_", episode_id)
     episode_dir.mkdir(parents=True, exist_ok=True)
@@ -512,6 +541,8 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
             "actual_input": bool(dispatch),
             "held_keys": list((held_state or {}).get("keys", ())),
             "held_buttons": list((held_state or {}).get("buttons", ())),
+            "pointer": _confirmed_pointer(held_state, execution),
+            "wheel": _confirmed_wheel(dispatch),
             "error": None if accepted else (errors[0] if errors else None),
         })
     if accepted and dispatch and not execution.get("program_owner"):
@@ -533,6 +564,8 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
             "actual_input": bool(dispatch), "owner": execution.get("mode"),
             "held_keys": list((held_state or {}).get("keys", ())),
             "held_buttons": list((held_state or {}).get("buttons", ())),
+            "pointer": _confirmed_pointer(held_state, execution),
+            "wheel": _confirmed_wheel(dispatch),
         }
         execution_events.append(execution_event)
     if accepted and not execution_events:
@@ -548,6 +581,8 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
             "state": "completed", "actual_input": bool(dispatch),
             "held_keys": list((held_state or {}).get("keys", ())),
             "held_buttons": list((held_state or {}).get("buttons", ())),
+            "pointer": _confirmed_pointer(held_state, execution),
+            "wheel": _confirmed_wheel(dispatch),
         })
     for event in dispatch:
         event["held_keys"] = list((held_state or {}).get("keys", ()))

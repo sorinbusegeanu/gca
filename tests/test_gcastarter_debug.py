@@ -127,6 +127,37 @@ def test_debug_event_import_matches_game_id_with_display_title_suffix(tmp_path):
         "action.execution", "action.execution_feedback"]
 
 
+def test_debug_event_import_isolated_by_run_and_episode(tmp_path):
+    import tools.gcastarter as runner
+
+    output = tmp_path / "run"
+    trace_root = output / "episodes"
+    trace_root.mkdir(parents=True)
+    trace_rows = []
+    dump_root = output / "gcastarter_debug"
+    for repetition in ("r01", "r02"):
+        run_id = f"run_{repetition}_asteroid_capitalist"
+        episode_id = f"episode-{repetition}"
+        trace_rows.append({"event_type": "evaluator.score", "event_id": f"{repetition}-score",
+            "game_id": "asteroid_capitalist", "run_id": run_id, "episode_id": episode_id,
+            "elapsed_gameplay_s": 1.0, "payload": {"score": repetition}})
+        episode_dump = dump_root / f"{run_id}_asteroid_capitalist_Asteroid Capitalist"
+        episode_dump.mkdir(parents=True)
+        (episode_dump / "events.jsonl").write_text(json.dumps({
+            "event_id": f"{repetition}-debug", "episode_id": episode_id,
+            "event_type": "debug.started"}) + "\n", encoding="utf-8")
+    (trace_root / "trace.jsonl").write_text(
+        "\n".join(json.dumps(event) for event in trace_rows) + "\n", encoding="utf-8")
+
+    runner._import_debug_trace_events(output, dump_root)
+
+    for repetition in ("r01", "r02"):
+        episode_dump = next(dump_root.glob(f"run_{repetition}_asteroid_capitalist*"))
+        imported = [json.loads(line) for line in
+            (episode_dump / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+        assert {event["episode_id"] for event in imported} == {f"episode-{repetition}"}
+
+
 def test_gcastarter_cli_debug_is_opt_in():
     from tools.gcastarter import _argument_parser
 
@@ -140,7 +171,7 @@ def test_generated_run_id_uses_compact_version_timestamp_and_agent_name():
 
     stamp = datetime(2026, 12, 19, 6, 18, 47, tzinfo=timezone.utc)
 
-    assert _make_run_id(stamp) == "v2038-20261219_061847-gcastarter"
+    assert _make_run_id(stamp) == "v2040-20261219_061847-gcastarter"
 
 
 def test_debug_artifacts_include_raw_dumps_locally_and_only_summary_markdown_in_abti(tmp_path, monkeypatch):
@@ -209,7 +240,7 @@ def test_debug_cli_enables_policy_capture_and_writes_sysout(tmp_path, monkeypatc
     import json
     monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
     assert runner.main(["--debug"]) == 0
-    run_dir = next((tmp_path / "data/experiments/GCA-Starter/V2.0.38").iterdir())
+    run_dir = next((tmp_path / "data/experiments/GCA-Starter/V2.0.40").iterdir())
     sysout = (run_dir / "sysout.md").read_text()
     assert "starting " in sysout
     assert f"overall normalized score=0.000000" in sysout

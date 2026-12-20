@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -91,21 +92,26 @@ def _observation_id(event: Mapping[str, Any], payload_key: str = "observation_id
 
 def _scripts_from_events(events: Sequence[Mapping[str, Any]], artifact_root: Path,
                          game_id: str) -> dict[str, dict[str, Any]]:
+    """Return registered generated definitions keyed by normalized executable steps."""
     definitions: dict[str, dict[str, Any]] = {}
-    request_ids: dict[str, str] = {}
+    registered_by_request: dict[str, set[str]] = {}
     for event in events:
         if event.get("event_type") != "gcastarter.strategic_scripts":
             continue
         payload = _payload(event)
         request_id = str(payload.get("request_id") or "")
+        registered_ids = {str(value) for value in payload.get("registered_script_ids") or []}
+        registered_by_request.setdefault(request_id, set()).update(registered_ids)
         registered = payload.get("registered_scripts") or []
         for script in registered:
             if isinstance(script, Mapping) and script.get("script_id"):
-                script_id = str(script["script_id"])
-                definitions[script_id] = dict(script)
-                request_ids[script_id] = request_id
-        for script_id in payload.get("registered_script_ids") or []:
-            request_ids.setdefault(str(script_id), request_id)
+                try:
+                    clean = validate_script(script, allowed_keys=set(PLAYWRIGHT_KEYS), allow_mouse=True)
+                except (TypeError, ValueError):
+                    continue
+                identity = _script_identity(clean)
+                current = definitions.setdefault(identity, clean)
+                current.setdefault("_source_script_ids", set()).add(str(clean["script_id"]))
 
     debug_root = Path(artifact_root) / "gcastarter_debug"
     for path in debug_root.glob("**/answer_*.json"):
@@ -120,42 +126,73 @@ def _scripts_from_events(events: Sequence[Mapping[str, Any]], artifact_root: Pat
         for script in (answer.get("parsed") or {}).get("new_scripts", []):
             if isinstance(script, Mapping) and script.get("script_id"):
                 script_id = str(script["script_id"])
-                if request_ids.get(script_id, request_id) == request_id:
-                    definitions.setdefault(script_id, dict(script))
-                    request_ids.setdefault(script_id, request_id)
+                if script_id not in registered_by_request.get(request_id, set()):
+                    continue
+                try:
+                    clean = validate_script(script, allowed_keys=set(PLAYWRIGHT_KEYS), allow_mouse=True)
+                except (TypeError, ValueError):
+                    continue
+                identity = _script_identity(clean)
+                current = definitions.setdefault(identity, clean)
+                current.setdefault("_source_script_ids", set()).add(str(clean["script_id"]))
+    return definitions
 
-    registered_ids = {str(script_id) for event in events
-        if event.get("event_type") == "gcastarter.strategic_scripts"
-        for script_id in (_payload(event).get("registered_script_ids") or [])}
-    return {script_id: definition for script_id, definition in definitions.items()
-            if script_id in registered_ids}
+
+def _script_identity(script: Mapping[str, Any]) -> str:
+    """Identify scripts by canonical executable steps, independent of their IDs."""
+    clean = validate_script(script, allowed_keys=set(PLAYWRIGHT_KEYS), allow_mouse=True)
+    steps = [{**step, "keys": sorted(step["keys"]),
+              "mouse_buttons": sorted(step["mouse_buttons"])} for step in clean["steps"]]
+    value = json.dumps(steps, ensure_ascii=False, sort_keys=True,
+                       separators=(",", ":"))
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def _native_inputs(feedback: Mapping[str, Any]) -> dict[str, Any]:
+    pointer = feedback.get("mouse_position", feedback.get("pointer_position"))
+    if pointer is None and isinstance(feedback.get("pointer"), Mapping):
+        pointer = feedback["pointer"]
+    if isinstance(pointer, Mapping):
+        pointer = [pointer.get("x"), pointer.get("y")]
     return {"keys": sorted(str(key) for key in feedback.get("held_keys") or []),
         "mouse_buttons": sorted(str(button) for button in feedback.get("held_buttons") or []),
-        "wheel": int(feedback.get("wheel", feedback.get("scroll_delta", 0)) or 0)}
+        "wheel": int(feedback.get("wheel", feedback.get("scroll_delta", 0)) or 0),
+        "mouse_position": pointer if isinstance(pointer, (list, tuple)) and len(pointer) == 2 else None}
 
 
-def _inputs_match_script(actual: Mapping[str, Any], script: Mapping[str, Any]) -> bool:
+def _inputs_match_step(actual: Mapping[str, Any], step: Mapping[str, Any]) -> bool:
     actual_keys = set(actual.get("keys") or [])
     actual_buttons = set(actual.get("mouse_buttons") or [])
     actual_wheel = int(actual.get("wheel") or 0)
-    for step in script.get("steps", []):
-        if (set(step.get("keys") or []).issubset(actual_keys) and
-                set(step.get("mouse_buttons") or []).issubset(actual_buttons) and
-                int(step.get("wheel") or 0) == actual_wheel):
-            return True
-    return False
+    expected_position = step.get("mouse_position")
+    actual_position = actual.get("mouse_position")
+    position_matches = expected_position is None
+    if expected_position is not None and actual_position is not None:
+        try:
+            position_matches = all(abs(float(a) - float(b)) <= 0.02
+                                   for a, b in zip(expected_position, actual_position))
+        except (TypeError, ValueError):
+            position_matches = False
+    return (set(step.get("keys") or []).issubset(actual_keys) and
+        set(step.get("mouse_buttons") or []).issubset(actual_buttons) and
+        int(step.get("wheel") or 0) == actual_wheel and position_matches)
 
 
 def collect_script_execution_evidence(
         episodes: Sequence[Mapping[str, Any]], scripts: Mapping[str, Mapping[str, Any]],
         artifact_root: Path) -> dict[str, Any]:
-    """Join generated scripts to selection, actual input feedback, scores and nearby frames."""
-    collected: dict[str, dict[str, Any]] = {str(script_id): {
-        "script": dict(value.get("script") if isinstance(value.get("script"), Mapping) else value),
-        "executions": []} for script_id, value in scripts.items()}
+    """Join generated scripts to ordered, physically confirmed execution evidence."""
+    collected: dict[str, dict[str, Any]] = {}
+    candidates_by_script_id: dict[str, list[str]] = {}
+    for candidate_id, value in scripts.items():
+        script = dict(value.get("script") if isinstance(value.get("script"), Mapping) else value)
+        identity = str(value.get("identity") or _script_identity(script))
+        original_id = str(script.get("script_id") or candidate_id)
+        collected[str(candidate_id)] = {"script": script, "identity": identity,
+            "original_script_id": original_id, "executions": []}
+        source_ids = value.get("source_script_ids", (original_id,))
+        for source_id in source_ids:
+            candidates_by_script_id.setdefault(str(source_id), []).append(str(candidate_id))
 
     for episode in episodes:
         game_id = str(episode.get("game_id") or "unknown")
@@ -202,45 +239,109 @@ def collect_script_execution_evidence(
                 continue
             payload = _payload(event)
             script_id = str(payload.get("script_id") or "")
-            if (script_id not in collected or
-                    payload.get("selected_source") != "gcastarter_strategic_script"):
+            if payload.get("selected_source") not in {
+                    "gcastarter_strategic_script", "gcastarter_cpu_script",
+                    "gcastarter_lifecycle_script"}:
                 continue
-            selections.append({"script_id": script_id,
-                "observation_id": _observation_id(event), "elapsed_s": _event_time(event)})
+            candidate_ids = candidates_by_script_id.get(script_id, [])
+            if not candidate_ids:
+                continue
+            identity = str(payload.get("script_identity") or "")
+            matching = [candidate_id for candidate_id in candidate_ids
+                        if collected[candidate_id]["identity"] == identity] if identity else []
+            if matching:
+                candidate_id = matching[0]
+            elif len(candidate_ids) == 1:
+                candidate_id = candidate_ids[0]
+            else:
+                observation_id = _observation_id(event)
+                feedback = feedback_by_observation.get(observation_id, [])
+                possible = [candidate_id for candidate_id in candidate_ids
+                    if any(_inputs_match_step(_native_inputs(row), step)
+                        for _, row in feedback
+                        for step in collected[candidate_id]["script"].get("steps", []))]
+                if len(possible) != 1:
+                    continue
+                candidate_id = possible[0]
+            selections.append({"candidate_id": candidate_id,
+                "observation_id": _observation_id(event), "elapsed_s": _event_time(event),
+                "step_index": payload.get("step_index")})
 
         segments: list[list[dict[str, Any]]] = []
         for selection in selections:
-            if (segments and segments[-1][-1]["script_id"] == selection["script_id"] and
+            if (segments and segments[-1][-1]["candidate_id"] == selection["candidate_id"] and
                     0 <= selection["elapsed_s"] - segments[-1][-1]["elapsed_s"] <= 0.5):
                 segments[-1].append(selection)
             else:
                 segments.append([selection])
 
         for segment in segments:
-            script_id = segment[0]["script_id"]
-            observations = [(feedback_t, feedback) for selection in segment
-                for feedback_t, feedback in feedback_by_observation.get(
-                    selection["observation_id"], [])]
+            candidate_id = segment[0]["candidate_id"]
+            candidate = collected[candidate_id]
+            script = candidate["script"]
             actual_inputs = []
-            for feedback_t, feedback in observations:
+            confirmed_step_indices: list[int] = []
+            last_step_index = -1
+            for selection in segment:
+                feedback_rows = feedback_by_observation.get(selection["observation_id"], [])
+                requested_index = selection.get("step_index")
+                if isinstance(requested_index, int) and not isinstance(requested_index, bool):
+                    possible_indices = [requested_index]
+                else:
+                    possible_indices = list(range(max(0, last_step_index), len(script["steps"])))
+                selected_index = None
+                selected_row = None
+                for step_index in possible_indices:
+                    if not 0 <= step_index < len(script["steps"]):
+                        continue
+                    step = script["steps"][step_index]
+                    is_idle = (not step.get("keys") and not step.get("mouse_buttons") and
+                        not int(step.get("wheel") or 0) and step.get("mouse_position") is None)
+                    for feedback_t, feedback in feedback_rows:
+                        physical = _native_inputs(feedback)
+                        confirmed_physical = (feedback.get("actual_input") is True and
+                            feedback.get("state") not in {"failed", "interrupted"} and
+                            not feedback.get("error") and
+                            _inputs_match_step(physical, step))
+                        confirmed_idle = (is_idle and feedback.get("actual_input") is False and
+                            feedback.get("state") == "completed" and
+                            str(feedback.get("controller_id") or "").startswith("gcastarter") and
+                            not physical["keys"] and not physical["mouse_buttons"] and
+                            not physical["wheel"] and not feedback.get("error"))
+                        if confirmed_physical or confirmed_idle:
+                            selected_index, selected_row = step_index, (feedback_t, feedback)
+                            break
+                    if selected_row is not None:
+                        break
+                if selected_row is None:
+                    continue
+                feedback_t, feedback = selected_row
                 physical = _native_inputs(feedback)
-                matches = _inputs_match_script(physical, collected[script_id]["script"])
-                confirmed_physical = feedback.get("actual_input") is True and matches
-                is_idle = all(not step.get("keys") and not step.get("mouse_buttons") and
-                              not int(step.get("wheel") or 0)
-                              for step in collected[script_id]["script"].get("steps", []))
+                step = script["steps"][selected_index]
+                confirmed_physical = (feedback.get("actual_input") is True and
+                    feedback.get("state") not in {"failed", "interrupted"} and
+                    not feedback.get("error") and _inputs_match_step(physical, step))
+                is_idle = (not step.get("keys") and not step.get("mouse_buttons") and
+                    not int(step.get("wheel") or 0) and step.get("mouse_position") is None)
                 confirmed_idle = (is_idle and feedback.get("actual_input") is False and
                     feedback.get("state") == "completed" and
-                    feedback.get("controller_id") == "gcastarter_cpu" and
-                    not physical["keys"] and not physical["mouse_buttons"] and not physical["wheel"] and
-                    not feedback.get("error"))
-                actual_inputs.append({"elapsed_s": feedback_t,
+                    str(feedback.get("controller_id") or "").startswith("gcastarter") and
+                    not physical["keys"] and not physical["mouse_buttons"] and
+                    not physical["wheel"] and not feedback.get("error"))
+                actual_inputs.append({"elapsed_s": feedback_t, "step_index": selected_index,
                     "confirmed_physical_input": confirmed_physical,
                     "confirmed_idle_execution": confirmed_idle,
-                    "actual_input": feedback.get("actual_input") is True,
-                    **physical})
+                    "actual_input": feedback.get("actual_input") is True, **physical})
+                if selected_index < last_step_index or selected_index > last_step_index + 1:
+                    continue
+                if not confirmed_step_indices or selected_index != confirmed_step_indices[-1]:
+                    confirmed_step_indices.append(selected_index)
+                last_step_index = selected_index
             confirmed_physical = any(row["confirmed_physical_input"] for row in actual_inputs)
             confirmed_idle = any(row["confirmed_idle_execution"] for row in actual_inputs)
+            ordered_complete = confirmed_step_indices == list(range(len(script["steps"])))
+            verification_status = "complete" if ordered_complete else (
+                "partial" if confirmed_step_indices else "failed")
             started_t = segment[0]["elapsed_s"]
             finished_t = max([segment[-1]["elapsed_s"], *(row["elapsed_s"]
                 for row in actual_inputs)])
@@ -260,9 +361,10 @@ def collect_script_execution_evidence(
             after_scores = [row for row in score_rows if row["elapsed_s"] >= finished_t]
             outcome = {"score_before": before_scores[-1] if before_scores else None,
                 "score_after": after_scores[0] if after_scores else None}
-            collected[script_id]["executions"].append({"game_id": game_id,
+            candidate["executions"].append({"game_id": game_id,
                 "start_s": started_t, "end_s": finished_t,
-                "confirmed_execution": confirmed_physical or confirmed_idle,
+                "verification_status": verification_status,
+                "confirmed_execution": ordered_complete,
                 "confirmed_physical_input": confirmed_physical,
                 "confirmed_idle_execution": confirmed_idle,
                 "actual_input": actual_inputs, "score": outcome,
@@ -270,9 +372,9 @@ def collect_script_execution_evidence(
                 "missing_screenshot_roles": [role for role in ("before", "during", "after")
                     if role not in {item["role"] for item in selected_frames}]})
 
-    return {"scripts": [{"script_id": script_id, **value,
+    return {"scripts": [{"script_id": candidate_id, **value,
         "executed": any(row["confirmed_execution"] for row in value["executions"])}
-        for script_id, value in sorted(collected.items())]}
+        for candidate_id, value in sorted(collected.items())]}
 
 
 def _response_schema(candidate_ids: Iterable[str], library_ids: Iterable[str]) -> dict[str, Any]:
@@ -407,11 +509,25 @@ def run_script_consolidation(episodes: Sequence[Mapping[str, Any]], artifact_roo
             "game_rules": game.description if game else "Unavailable in bundled practice metadata.",
             "controls": game.controls if game else "Unavailable in bundled practice metadata."})
         episode_script_inputs.append({"game_id": game_id, "events": events})
-    by_id: dict[str, dict[str, Any]] = {}
+    by_identity: dict[str, dict[str, Any]] = {}
     for episode in episode_script_inputs:
         definitions = _scripts_from_events(episode["events"], root, episode["game_id"])
-        for script_id, definition in definitions.items():
-            by_id.setdefault(script_id, {"script": definition, "executed": False})
+        for identity, definition in definitions.items():
+            script = {key: value for key, value in definition.items()
+                      if key != "_source_script_ids"}
+            item = by_identity.setdefault(identity, {"script": script, "identity": identity,
+                "source_script_ids": set(), "executed": False})
+            item["source_script_ids"].update(definition.get("_source_script_ids", {
+                str(script["script_id"])}))
+    ids_by_name: dict[str, list[str]] = {}
+    for identity, item in by_identity.items():
+        ids_by_name.setdefault(str(item["script"]["script_id"]), []).append(identity)
+    by_id = {}
+    for identity, item in by_identity.items():
+        script_id = str(item["script"]["script_id"])
+        candidate_id = (script_id if len(ids_by_name[script_id]) == 1 else
+                        f"{script_id}~{identity[:8]}")
+        by_id[candidate_id] = item
     evidence = collect_script_execution_evidence(episode_script_inputs, by_id, root)
     evidence["games"] = episode_context
     evidence["scripts"] = [{**item, "executed": item["executed"]} for item in evidence["scripts"]]
