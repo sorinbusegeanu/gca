@@ -117,6 +117,23 @@ Obtain missing evidence and resolve competing causal hypotheses through focused 
 
 Use the best-performing validated implementation as the next baseline.
 
+### Autonomous optimization loop
+
+When invoked for self-optimization, continue iterating while actionable gameplay
+issues or useful script candidates remain.
+
+For each iteration:
+
+1. Read the latest evaluation results, `postmortem.md` and
+   `script_consolidation.md` from all five runs.
+2. Identify and prioritize:
+   - Confirmed bugs.
+   - Incorrect gameplay behaviours.
+   - Strategic prompt weaknesses.
+   - Useful, non-duplicate scripts recommended for retention.
+3. Verify findings against source code and debug evidence.
+4. Implement targeted corrections and evaluate eligible script library additions.
+
 ## 7. Confirm performance
 
 After successful focused validation, perform broader evaluation within the authorized scope:

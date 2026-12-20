@@ -42,7 +42,7 @@ converted movement once per action window and serializing confirmed actions with
 relative deltas. V1.4.8 gameplay score remains unvalidated until benchmarking.
 Historical global-version rows remain unchanged.
 
-The active GCA Starter code/profile is `V2.0.16-GCA-Starter`, which retains the
+The active GCA Starter code/profile is `V2.0.23-GCA-Starter`, which retains the
 V2.0.0 CPU script library and 30-second asynchronous strategic LLM cycle, fixes
 official-runtime P95 extraction for strategic script responses, and adds a
 trace-backed, GPT-6-Luna medium post-mortem after each evaluation. V2.0.0's two-game
@@ -105,6 +105,41 @@ validated LLM start/restart recommendations. Recovery has a 10-second default
 bound and returns arbitration to script selection after timeout. Targeted
 regressions pass; no gameplay benchmark was run, so score impact is unvalidated.
 See `docs/experiments/GCA-Starter-V2.0.16-lifecycle-recovery.md`.
+V2.0.17 schedules strategic calls every 10 seconds from the first call at 10s,
+samples screenshots once per second, and supplies the latest 10 screenshots and
+preceding 10 seconds of execution history. Pending inference continues to skip
+scheduled submissions. Tests pass; no gameplay run was made and score impact is
+unvalidated. See `docs/experiments/GCA-Starter-V2.0.17-strategic-frequency.md`.
+V2.0.18 removes post-mortem and script-consolidation status lines from the
+captured CLI output; report generation is unchanged. Targeted tests pass and no
+gameplay benchmark was run. See
+`docs/experiments/GCA-Starter-V2.0.18-quiet-sysout.md`.
+V2.0.19 shortens generated local and ABTI run folder names to the compact
+version-timestamp-agent form, such as `v2019-20261220_123456-gcastarter`.
+Gameplay behavior is unchanged. Focused tests pass; no gameplay benchmark was
+run. See `docs/experiments/GCA-Starter-V2.0.19-compact-run-folders.md`.
+V2.0.20 loads compatible standard and lifecycle scripts from
+`agents/_gcastarter/script_library.json` at episode initialization and prioritizes
+the last successful restart script. Targeted tests pass; no gameplay benchmark was
+run. See `docs/experiments/GCA-Starter-V2.0.20-standard-script-library.md`.
+V2.0.21 adds `--fasteval5`: five fast-eval repetitions with an average raw and
+normalized score for each game and an average normalized score across the fast-eval
+games. No gameplay run was started. See
+`docs/experiments/GCA-Starter-V2.0.21-fasteval5.md`.
+V2.0.22 replaces permanent title-screen blocking after a failed 10-second
+lifecycle recovery with a two-second retry cooldown. The matched five-run,
+100-second fast evaluation (GPT-6-Luna medium, prompt v2, seed 67) averaged
+0.056867 normalized across Asteroid Capitalist (0.084028) and Off Line (0.029706),
+compared with V2.0.21's 0.057262 (0.080208 and 0.034315). The overall score did not
+improve; Off Line's restart screen remained visible for long periods. Nine of ten
+visual post-mortems completed, and script consolidation recommended no additions.
+See `docs/experiments/GCA-Starter-V2.0.22-lifecycle-retry.md`.
+V2.0.23 fixes the official runner's top-level aggregate for repeated runs. The
+V2.0.22 CLI had reported correct five-run averages, but `results.json` and
+`results.md` showed the final repetition's aggregate. Future multi-run artifacts
+now average the run-level aggregates. The regression and 101 affected tests pass;
+no gameplay rerun was needed because this change affects reporting only. See
+`docs/experiments/GCA-Starter-V2.0.23-run-aggregate.md`.
 The V2.0.10 Off Line post-mortem's reported 31-second restart interval was not
 continuous: retained screenshots show multiple short active rounds separated by
 title/death frames. The earlier interval estimate was too coarse.

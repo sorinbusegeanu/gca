@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import stat
@@ -20,6 +21,15 @@ from typing import Any, Mapping
 
 from tools.gga_runtime import discover_official_gga_runtime
 from .gga import OFFICIAL_GAME_ORDER, load_ds01_games, load_practice_games
+
+
+def _mean_run_aggregate_score(runs: list[Mapping[str, Any]]) -> float | None:
+    """Average comparable run-level aggregates without collapsing repeated game IDs."""
+    values = [float(run["aggregate_score"]) for run in runs
+        if isinstance(run.get("aggregate_score"), (int, float)) and
+        not isinstance(run.get("aggregate_score"), bool) and
+        math.isfinite(float(run["aggregate_score"]))]
+    return sum(values) / len(values) if values else None
 
 
 class _Progress:
@@ -460,11 +470,8 @@ def run_official_gga_benchmark(
                          "aggregate_score": sum(float(row.get("normalized_score") or 0)
                              for row in game_rows) / max(1, len(selected_ids))})
 
-    from .gga import aggregate_gga_scores
     from .benchmark_results import aggregate_gga_metrics, append_gga_run_result_row
 
-    scores = {row["game_id"]: row.get("normalized_score")
-              for run in all_runs for row in run["games"]}
     execution_status = _execution_status(all_runs, run_count, selected_ids)
     metrics = aggregate_gga_metrics(all_runs)
     scored = metrics["scoring_coverage"]["scored"]
@@ -484,7 +491,7 @@ def run_official_gga_benchmark(
         "score_label": "locally evaluated; not official Kaggle score readers",
         "config": config,
         "runs": all_runs,
-        "aggregate_score": aggregate_gga_scores(scores),
+        "aggregate_score": _mean_run_aggregate_score(all_runs),
         "metrics": metrics,
     }
     if set(OFFICIAL_GAME_ORDER).issubset(selected_ids) and set(ds_games).issubset(selected_ids):

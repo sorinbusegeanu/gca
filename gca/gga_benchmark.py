@@ -1400,6 +1400,41 @@ _VERSION_EXECUTION_PROFILES["V2.0.16-GCA-Starter"] = {
     "starter_version": "V2.0.16",
     "profile_description": "GCA Starter V2.0.16 preserves strategic recommendations during bounded lifecycle recovery and supports strategic lifecycle scripts",
 }
+_VERSION_EXECUTION_PROFILES["V2.0.17-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.16-GCA-Starter"],
+    "starter_version": "V2.0.17",
+    "profile_description": "GCA Starter V2.0.17 requests strategic guidance every 10 seconds using the latest 10 once-per-second screenshots and 10-second execution history",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.18-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.17-GCA-Starter"],
+    "starter_version": "V2.0.18",
+    "profile_description": "GCA Starter V2.0.18 omits post-mortem and script-consolidation status lines from stdout and sysout",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.19-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.18-GCA-Starter"],
+    "starter_version": "V2.0.19",
+    "profile_description": "GCA Starter V2.0.19 uses compact version-timestamp-agent run folder names",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.20-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.19-GCA-Starter"],
+    "starter_version": "V2.0.20",
+    "profile_description": "GCA Starter V2.0.20 loads standard and lifecycle scripts from the authoritative JSON library and prioritizes the last successful restart script",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.21-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.20-GCA-Starter"],
+    "starter_version": "V2.0.21",
+    "profile_description": "GCA Starter V2.0.21 adds --fasteval5 for five fast-eval repetitions and per-game average score reporting",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.22-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.21-GCA-Starter"],
+    "starter_version": "V2.0.22",
+    "profile_description": "GCA Starter V2.0.22 retries lifecycle recovery after a bounded cooldown when the title screen remains visible",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.23-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.22-GCA-Starter"],
+    "starter_version": "V2.0.23",
+    "profile_description": "GCA Starter V2.0.23 reports the mean of repeated official-run aggregates",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1558,7 +1593,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.16"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.23"}
 
 
 def latest_registered_version(agent: str,

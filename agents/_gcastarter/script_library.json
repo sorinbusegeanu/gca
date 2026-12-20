@@ -2148,5 +2148,331 @@
         "duration_ms": 100
       }
     ]
+  },
+  {
+    "script_id": "start-r",
+    "steps": [
+      {
+        "keys": [
+          "r"
+        ],
+        "mouse_buttons": [],
+        "mouse_position": null,
+        "wheel": 0,
+        "duration_ms": 100
+      }
+    ]
+  },
+  {
+    "script_id": "start-escape",
+    "steps": [
+      {
+        "keys": [
+          "Escape"
+        ],
+        "mouse_buttons": [],
+        "mouse_position": null,
+        "wheel": 0,
+        "duration_ms": 100
+      }
+    ]
+  },
+  {
+    "script_id": "start-arrow-up",
+    "steps": [
+      {
+        "keys": [
+          "ArrowUp"
+        ],
+        "mouse_buttons": [],
+        "mouse_position": null,
+        "wheel": 0,
+        "duration_ms": 100
+      }
+    ]
+  },
+  {
+    "script_id": "start-arrow-down",
+    "steps": [
+      {
+        "keys": [
+          "ArrowDown"
+        ],
+        "mouse_buttons": [],
+        "mouse_position": null,
+        "wheel": 0,
+        "duration_ms": 100
+      }
+    ]
+  },
+  {
+    "script_id": "start-arrow-left",
+    "steps": [
+      {
+        "keys": [
+          "ArrowLeft"
+        ],
+        "mouse_buttons": [],
+        "mouse_position": null,
+        "wheel": 0,
+        "duration_ms": 100
+      }
+    ]
+  },
+  {
+    "script_id": "start-arrow-right",
+    "steps": [
+      {
+        "keys": [
+          "ArrowRight"
+        ],
+        "mouse_buttons": [],
+        "mouse_position": null,
+        "wheel": 0,
+        "duration_ms": 100
+      }
+    ]
+  },
+  {
+    "script_id": "start-space-hold-500ms",
+    "steps": [
+      {
+        "keys": [
+          "Space"
+        ],
+        "mouse_buttons": [],
+        "mouse_position": null,
+        "wheel": 0,
+        "duration_ms": 500
+      }
+    ]
+  },
+  {
+    "script_id": "start-release-space",
+    "steps": [
+      {
+        "keys": [],
+        "mouse_buttons": [],
+        "mouse_position": null,
+        "wheel": 0,
+        "duration_ms": 50
+      },
+      {
+        "keys": [
+          "Space"
+        ],
+        "mouse_buttons": [],
+        "mouse_position": null,
+        "wheel": 0,
+        "duration_ms": 100
+      }
+    ]
+  },
+  {
+    "script_id": "start-click-top-center",
+    "steps": [
+      {
+        "keys": [],
+        "mouse_buttons": [
+          "left"
+        ],
+        "mouse_position": [
+          0.5,
+          0.35
+        ],
+        "wheel": 0,
+        "duration_ms": 50
+      }
+    ]
+  },
+  {
+    "script_id": "start-click-middle-center",
+    "steps": [
+      {
+        "keys": [],
+        "mouse_buttons": [
+          "left"
+        ],
+        "mouse_position": [
+          0.5,
+          0.5
+        ],
+        "wheel": 0,
+        "duration_ms": 50
+      }
+    ]
+  },
+  {
+    "script_id": "start-click-bottom-center",
+    "steps": [
+      {
+        "keys": [],
+        "mouse_buttons": [
+          "left"
+        ],
+        "mouse_position": [
+          0.5,
+          0.75
+        ],
+        "wheel": 0,
+        "duration_ms": 50
+      }
+    ]
+  },
+  {
+    "script_id": "restart-escape",
+    "steps": [
+      {
+        "keys": [
+          "Escape"
+        ],
+        "mouse_buttons": [],
+        "mouse_position": null,
+        "wheel": 0,
+        "duration_ms": 100
+      }
+    ]
+  },
+  {
+    "script_id": "restart-arrow-up",
+    "steps": [
+      {
+        "keys": [
+          "ArrowUp"
+        ],
+        "mouse_buttons": [],
+        "mouse_position": null,
+        "wheel": 0,
+        "duration_ms": 100
+      }
+    ]
+  },
+  {
+    "script_id": "restart-arrow-down",
+    "steps": [
+      {
+        "keys": [
+          "ArrowDown"
+        ],
+        "mouse_buttons": [],
+        "mouse_position": null,
+        "wheel": 0,
+        "duration_ms": 100
+      }
+    ]
+  },
+  {
+    "script_id": "restart-arrow-left",
+    "steps": [
+      {
+        "keys": [
+          "ArrowLeft"
+        ],
+        "mouse_buttons": [],
+        "mouse_position": null,
+        "wheel": 0,
+        "duration_ms": 100
+      }
+    ]
+  },
+  {
+    "script_id": "restart-arrow-right",
+    "steps": [
+      {
+        "keys": [
+          "ArrowRight"
+        ],
+        "mouse_buttons": [],
+        "mouse_position": null,
+        "wheel": 0,
+        "duration_ms": 100
+      }
+    ]
+  },
+  {
+    "script_id": "restart-space-hold-500ms",
+    "steps": [
+      {
+        "keys": [
+          "Space"
+        ],
+        "mouse_buttons": [],
+        "mouse_position": null,
+        "wheel": 0,
+        "duration_ms": 500
+      }
+    ]
+  },
+  {
+    "script_id": "restart-release-space",
+    "steps": [
+      {
+        "keys": [],
+        "mouse_buttons": [],
+        "mouse_position": null,
+        "wheel": 0,
+        "duration_ms": 50
+      },
+      {
+        "keys": [
+          "Space"
+        ],
+        "mouse_buttons": [],
+        "mouse_position": null,
+        "wheel": 0,
+        "duration_ms": 100
+      }
+    ]
+  },
+  {
+    "script_id": "restart-click-top-center",
+    "steps": [
+      {
+        "keys": [],
+        "mouse_buttons": [
+          "left"
+        ],
+        "mouse_position": [
+          0.5,
+          0.35
+        ],
+        "wheel": 0,
+        "duration_ms": 50
+      }
+    ]
+  },
+  {
+    "script_id": "restart-click-middle-center",
+    "steps": [
+      {
+        "keys": [],
+        "mouse_buttons": [
+          "left"
+        ],
+        "mouse_position": [
+          0.5,
+          0.5
+        ],
+        "wheel": 0,
+        "duration_ms": 50
+      }
+    ]
+  },
+  {
+    "script_id": "restart-click-bottom-center",
+    "steps": [
+      {
+        "keys": [],
+        "mouse_buttons": [
+          "left"
+        ],
+        "mouse_position": [
+          0.5,
+          0.75
+        ],
+        "wheel": 0,
+        "duration_ms": 50
+      }
+    ]
   }
 ]

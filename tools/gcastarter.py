@@ -22,8 +22,8 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V2.0.16"
-BENCHMARK_VERSION = "V2.0.16-GCA-Starter"
+VERSION = "V2.0.23"
+BENCHMARK_VERSION = "V2.0.23-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -40,6 +40,36 @@ def score_line(row: dict) -> str:
     raw_text = "N/A" if raw is None else str(raw)
     normalized_text = "N/A" if normalized is None else f"{float(normalized):.6f}"
     return f"{row['game_id']} raw={raw_text} normalized={normalized_text}"
+
+
+def _make_run_id(now: datetime | None = None) -> str:
+    timestamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%d_%H%M%S")
+    version_token = "v" + VERSION.removeprefix("V").replace(".", "").lower()
+    return f"{version_token}-{timestamp}-gcastarter"
+
+
+def _average_score_rows(runs: list[dict], game_order: tuple[str, ...]) -> list[dict]:
+    """Average finite raw and normalized scores for each game across repeats."""
+    rows = []
+    for game_id in game_order:
+        samples = [game for run in runs for game in (run.get("games") or [])
+                   if isinstance(game, dict) and game.get("game_id") == game_id]
+        averaged: dict[str, Any] = {"game_id": game_id, "status": "complete",
+            "sample_count": 0}
+        for key in ("raw_score", "normalized_score"):
+            values = [float(game[key]) for game in samples
+                if isinstance(game.get(key), (int, float)) and
+                not isinstance(game.get(key), bool) and math.isfinite(float(game[key]))]
+            averaged[key] = sum(values) / len(values) if values else None
+            if key == "normalized_score":
+                averaged["sample_count"] = len(values)
+        errors = [game for game in samples
+                  if game.get("status") == "error" or game.get("error")]
+        if errors:
+            averaged["status"] = "error"
+            averaged["error"] = errors[0].get("error") or errors[0].get("status")
+        rows.append(averaged)
+    return rows
 
 
 def response_time_p95(latencies: list[float]) -> float | None:
@@ -111,8 +141,11 @@ def _argument_parser() -> argparse.ArgumentParser:
         help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
     parser.add_argument("--strategic-prompt", choices=("v1", "v2"), default="v1",
         help="V2 strategic prompt variant (default: v1)")
-    parser.add_argument("--fasteval", action="store_true",
-        help="run Asteroid Capitalist and Off Line for 100 seconds each (unless --duration overrides)")
+    fast_modes = parser.add_mutually_exclusive_group()
+    fast_modes.add_argument("--fasteval", action="store_true",
+        help="run Asteroid Capitalist and Off Line once for 100 seconds each (unless --duration overrides)")
+    fast_modes.add_argument("--fasteval5", action="store_true",
+        help="run the fast-eval games five times and report average scores")
     parser.add_argument("--duration", type=_positive_seconds, default=None, metavar="SECONDS",
         help="gameplay duration for each game, in seconds (default: 300; --fasteval: 100)")
     return parser
@@ -126,10 +159,10 @@ def _publish_debug_artifacts(output: Path, run_id: str, stdout_lines: list[str])
     sysout_path.write_text(sysout, encoding="utf-8")
     abti_root = ROOT / "abti"
     abti_root.mkdir(parents=True, exist_ok=True)
-    target = abti_root / f"{run_id}--{BENCHMARK_VERSION}"
+    target = abti_root / run_id
     suffix = 2
     while target.exists() and any(target.iterdir()):
-        target = abti_root / f"{run_id}--{BENCHMARK_VERSION}-{suffix}"
+        target = abti_root / f"{run_id}-{suffix}"
         suffix += 1
     target.mkdir(parents=True, exist_ok=True)
     summary_files = {
@@ -223,14 +256,16 @@ def main(argv: list[str] | None = None) -> int:
         if not ready:
             print(error, file=sys.stderr)
             return 2
-    run_id = datetime.now(timezone.utc).strftime("gcastarter-%Y%m%d_%H%M%S")
+    run_id = _make_run_id()
     output = ROOT / "data" / "experiments" / "GCA-Starter" / VERSION / run_id
-    game_order = FASTEVAL_GAME_ORDER if cli.fasteval else OFFICIAL_GAME_ORDER
-    duration_s = cli.duration if cli.duration is not None else (100.0 if cli.fasteval else 300.0)
+    is_fast_eval = cli.fasteval or cli.fasteval5
+    game_order = FASTEVAL_GAME_ORDER if is_fast_eval else OFFICIAL_GAME_ORDER
+    duration_s = cli.duration if cli.duration is not None else (100.0 if is_fast_eval else 300.0)
+    run_count = 5 if cli.fasteval5 else 1
     args = benchmark_parser().parse_args([
         "--suite", "gga-practice", "--runtime", "official", "--agent", "gcastarter",
         "--games", ",".join(game_order), "--duration-s", str(duration_s), "--seed", "67",
-        "--runs", "1", "--benchmark-version", BENCHMARK_VERSION, "--artifact-profile", "lean",
+        "--runs", str(run_count), "--benchmark-version", BENCHMARK_VERSION, "--artifact-profile", "lean",
         "--gamescaling-model", model_id,
         "--gcastarter-backend", backend,
         "--run-id", run_id, "--output", str(output),
@@ -239,9 +274,9 @@ def main(argv: list[str] | None = None) -> int:
     args.gcastarter_json_action_prompt_variant = None
     args.gcastarter_strategic_prompt_variant = cli.strategic_prompt
     args.gcastarter_score_prompt_variant = "B"
-    args.gcastarter_fasteval = cli.fasteval
-    args.gcastarter_agent57_window_s = 3.0 if cli.fasteval else 5.0
-    args.gcastarter_agent57_reward_history_s = 30.0 if cli.fasteval else 60.0
+    args.gcastarter_fasteval = is_fast_eval
+    args.gcastarter_agent57_window_s = 3.0 if is_fast_eval else 5.0
+    args.gcastarter_agent57_reward_history_s = 30.0 if is_fast_eval else 60.0
     args.gcastarter_agent57_score_interval_s = 1.5
     output_stream = sys.stdout
     args.gcastarter_debug = cli.debug
@@ -273,36 +308,48 @@ def main(argv: list[str] | None = None) -> int:
     results_path = output / "results.json"
     try:
         result = json.loads(results_path.read_text(encoding="utf-8"))
-        games = result["runs"][0]["games"]
+        result_runs = result["runs"]
+        if not isinstance(result_runs, list) or not result_runs:
+            raise ValueError("benchmark results contain no runs")
+        games = (_average_score_rows(result_runs, game_order) if cli.fasteval5
+                 else result_runs[0]["games"])
     except (OSError, KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
         print(f"Could not read benchmark scores from {results_path}: {exc}", file=sys.stderr)
         return 1
     by_id = {row.get("game_id"): row for row in games}
-    overall_score = result.get("aggregate_score")
+    overall_score = (aggregate_gga_scores({game_id:
+        next((row.get("normalized_score") for row in games
+              if row.get("game_id") == game_id), None)
+        for game_id in game_order}) if cli.fasteval5 else result.get("aggregate_score"))
     if (not isinstance(overall_score, (int, float)) or isinstance(overall_score, bool) or
             not math.isfinite(float(overall_score))):
         overall_score = aggregate_gga_scores({game_id:
             by_id.get(game_id, {}).get("normalized_score") for game_id in game_order})
-    response_latencies = [value for row in games
+    response_latencies = [value for run in result_runs for row in (run.get("games") or [])
         for value in (row.get("model_response_latency_s") or ())]
     for game_id in game_order:
         row = by_id.get(game_id)
         if row is None:
             row = {"game_id": game_id, "raw_score": None, "normalized_score": None}
-        emit_stdout(score_line(row))
+        if cli.fasteval5:
+            raw_average = "N/A" if row.get("raw_score") is None else f"{row['raw_score']:.6f}"
+            normalized_average = ("N/A" if row.get("normalized_score") is None else
+                f"{row['normalized_score']:.6f}")
+            emit_stdout(f"{game_id} average raw={raw_average} normalized={normalized_average} "
+                f"({row.get('sample_count', 0)}/{run_count} runs)")
+        else:
+            emit_stdout(score_line(row))
         if row.get("status") == "error" or row.get("error"):
             print(f"{game_id}: {row.get('error') or row.get('status')}", file=sys.stderr)
-    emit_stdout("overall normalized score=N/A" if overall_score is None else
-        f"overall normalized score={float(overall_score):.6f}")
-    p95 = response_time_p95(response_latencies)
-    emit_stdout("model_response_time_p95=N/A" if p95 is None else
-        f"model_response_time_p95={p95:.6f}s")
-    postmortem = result.get("postmortem_analysis") or {}
-    emit_stdout(f"postmortem_analysis={postmortem.get('status', 'unavailable')}; "
-        f"report={postmortem.get('report', 'not available')}")
-    consolidation = postmortem.get("script_consolidation") or {}
-    emit_stdout(f"script_consolidation={consolidation.get('status', 'unavailable')}; "
-        f"report={consolidation.get('report', 'not available')}")
+    if cli.fasteval5:
+        emit_stdout("average normalized score across games=N/A" if overall_score is None else
+            f"average normalized score across games={float(overall_score):.6f}")
+    else:
+        emit_stdout("overall normalized score=N/A" if overall_score is None else
+            f"overall normalized score={float(overall_score):.6f}")
+        p95 = response_time_p95(response_latencies)
+        emit_stdout("model_response_time_p95=N/A" if p95 is None else
+            f"model_response_time_p95={p95:.6f}s")
     if cli.debug:
         try:
             _publish_debug_artifacts(output, run_id, stdout_lines)
@@ -310,8 +357,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Could not publish GCA Starter debug artifacts: {type(exc).__name__}: {exc}",
                   file=sys.stderr)
             return 1
-    error_status = any(by_id.get(game_id, {}).get("status") == "error"
-                       for game_id in game_order)
+    error_status = any(game.get("status") == "error" or game.get("error")
+        for run in result_runs for game in (run.get("games") or []))
     return 1 if error_status or status != 0 else 0
 
 

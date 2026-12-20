@@ -138,6 +138,158 @@ def test_strategic_response_replaces_pending_queue_and_adds_scripts_to_cpu_explo
     assert "generated-start" not in list(policy._script_queue)
 
 
+def _activated_real_policy(monkeypatch, *, allowed_keys, control_notes):
+    import asyncio
+    from types import SimpleNamespace
+    from agents.gcastarter import GcaStarterPolicy, StarterReasoningMemory
+
+    class Tokenizer:
+        def encode(self, text, add_special_tokens=False):
+            return type("Encoded", (), {"ids": text.split()})()
+
+        def decode(self, token_ids, skip_special_tokens=True):
+            return " ".join(token_ids)
+
+    monkeypatch.setattr(StarterReasoningMemory, "_load_tokenizer",
+        staticmethod(lambda _model: Tokenizer()))
+    policy = GcaStarterPolicy({"gcastarter_architecture": "script_v2",
+        "gcastarter_backend": "gamescaling", "gamescaling_model": "test-model",
+        "gamescaling_api_url": "http://127.0.0.1:9/v1"})
+    controls = SimpleNamespace(allowed_keys=list(allowed_keys), lifecycle_keys=[],
+        start_keys=[], restart_keys=[], allow_clicks=True)
+    player = SimpleNamespace(controls=controls,
+        context=SimpleNamespace(control_notes=control_notes))
+    game = SimpleNamespace(game_id="test-game", game_name="Test Game",
+        game_rules=control_notes, description="", width=96, height=60, player=player)
+    context = SimpleNamespace(game=game, episode_id="test-episode")
+    asyncio.run(policy.activate(context))
+    return policy
+
+
+def _production_observation(t, image, *, previous_result=None):
+    return type("Observation", (), {"t": t, "observation_id": f"obs-{t}",
+        "episode_id": "test-episode", "image_bytes": image, "screenshot_path": None,
+        "observation_index": int(t * 10),
+        "public_info": {"width": 96, "height": 60, "controls": ""},
+        "previous_result": previous_result})()
+
+
+def test_actual_standard_library_loads_into_runtime_policy(monkeypatch):
+    import json
+    from pathlib import Path
+
+    scripts = json.loads(Path("agents/_gcastarter/script_library.json").read_text())
+    allowed = {key for item in scripts for step in item["steps"] for key in step["keys"]}
+    policy = _activated_real_policy(monkeypatch, allowed_keys=allowed,
+        control_notes="Press Space to start.")
+
+    assert all(script["script_id"] in policy._script_library.scripts for script in scripts)
+    assert set(policy._lifecycle_scripts["start"]) >= {"start-space", "start-enter"}
+    assert "restart-r" in policy._lifecycle_scripts["restart"]
+
+
+def test_actual_standard_library_contains_required_lifecycle_behaviours():
+    import json
+    from pathlib import Path
+
+    scripts = {item["script_id"]: item for item in json.loads(
+        Path("agents/_gcastarter/script_library.json").read_text())}
+    required_keys = {"Space", "Enter", "r", "Escape", "ArrowUp", "ArrowDown",
+                     "ArrowLeft", "ArrowRight"}
+    observed_keys = {key for item in scripts.values() if item["script_id"].startswith(
+        ("start-", "restart-")) for step in item["steps"] for key in step["keys"]}
+    assert required_keys <= observed_keys
+    assert any(item["steps"][0]["keys"] == ["Space"] and
+        item["steps"][0]["duration_ms"] == 500 for item in scripts.values())
+    assert any(len(item["steps"]) >= 2 and not item["steps"][0]["keys"] and
+        item["steps"][1]["keys"] == ["Space"] for item in scripts.values())
+    click_scripts = [item for item in scripts.values() if item["script_id"].startswith(
+        ("start-click-", "restart-click-"))]
+    assert len(click_scripts) >= 4
+
+
+def test_actual_policy_starts_with_standard_script_without_llm(monkeypatch):
+    import asyncio
+    from PIL import Image, ImageDraw
+
+    title = Image.new("RGB", (96, 60), "#505050")
+    ImageDraw.Draw(title).rectangle((15, 10, 78, 24), fill="#b4b4b4")
+    stream = __import__("io").BytesIO()
+    title.save(stream, format="JPEG", quality=100)
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"Space", "Enter"},
+        control_notes="Press Space or Enter to start.")
+
+    decision = asyncio.run(policy.decide(_production_observation(0.0, stream.getvalue())))
+
+    assert policy._strategic_task is None
+    assert decision.decision.plan.actions[0]["steps"][1]["keys"] == ["Space"]
+    assert policy._previous_script["script_id"] == "start-space"
+
+
+def test_actual_policy_uses_directional_any_key_start_fallback(monkeypatch):
+    import asyncio
+    from PIL import Image, ImageDraw
+
+    title = Image.new("RGB", (96, 60), "#505050")
+    ImageDraw.Draw(title).rectangle((15, 10, 78, 24), fill="#b4b4b4")
+    stream = __import__("io").BytesIO()
+    title.save(stream, format="JPEG", quality=100)
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"ArrowRight"},
+        control_notes="Press any key to start.")
+
+    decision = asyncio.run(policy.decide(_production_observation(0.0, stream.getvalue())))
+
+    assert decision.decision.plan.actions[0]["steps"][1]["keys"] == ["ArrowRight"]
+    assert policy._previous_script["script_id"] == "start-arrowright"
+
+
+def test_actual_policy_runs_standard_restart_recovers_and_reuses_success(monkeypatch):
+    import asyncio
+    import io
+    from PIL import Image, ImageDraw
+
+    title = Image.new("RGB", (96, 60), "#505050")
+    ImageDraw.Draw(title).rectangle((15, 10, 78, 24), fill="#b4b4b4")
+    playing = Image.new("RGB", (96, 60), "#a0a0a0")
+    ImageDraw.Draw(playing).ellipse((15, 30, 35, 50), fill="#ffffff")
+
+    def encoded(image):
+        stream = io.BytesIO()
+        image.save(stream, format="JPEG", quality=100)
+        return stream.getvalue()
+
+    title_bytes, play_bytes = encoded(title), encoded(playing)
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"Space", "Enter", "r"},
+        control_notes="Press Space to start. Press R to restart.")
+
+    def step(t, frame, result=None):
+        return asyncio.run(policy.decide(_production_observation(t, frame,
+            previous_result=result)))
+
+    first = step(0.0, title_bytes)
+    assert policy._previous_script["script_id"] == "start-space"
+    step(0.2, title_bytes, {"actions": [{"action": "sequence"}], "errors": []})
+    step(0.4, play_bytes, {"actions": [{"action": "sequence"}], "errors": []})
+    step(0.6, play_bytes, {"actions": [{"action": "sequence"}], "errors": []})
+    assert policy._gameplay_confirmed
+
+    first_restart = step(2.0, title_bytes,
+        {"actions": [{"action": "sequence"}], "errors": []})
+    assert first_restart.decision.plan.actions[0]["steps"][1]["keys"] == ["r"]
+    failed_r = step(2.2, title_bytes, {"errors": [{"reason": "input_failed"}]})
+    assert failed_r.decision.plan.actions[0]["steps"][1]["keys"] == ["Space"]
+    step(2.4, play_bytes, {"actions": [{"action": "sequence"}], "errors": []})
+    step(2.6, play_bytes, {"actions": [{"action": "sequence"}], "errors": []})
+    assert policy._gameplay_confirmed
+    assert policy._lifecycle_recovery is None
+    assert policy._last_successful_restart_script_id == "restart-space"
+
+    reused_restart = step(4.0, title_bytes,
+        {"actions": [{"action": "sequence"}], "errors": []})
+    assert reused_restart.decision.plan.actions[0]["steps"][1]["keys"] == ["Space"]
+    assert policy._active_script["script_id"] == "restart-space"
+
+
 def test_v2_cpu_explorer_candidate_references_a_library_script():
     from agents.gcastarter import NotebookExplorer
 
@@ -253,8 +405,11 @@ def _lifecycle_policy(title_image, play_image):
     from agents.gcastarter import _gray
     policy._title_matcher = VisualTitleMatcher(_gray(title_image))
     policy._gameplay_confirmed = False
+    policy._last_successful_restart_script_id = None
     policy._lifecycle_recovery = None
     policy._lifecycle_recovery_timeout_s = 10.0
+    policy._lifecycle_retry_cooldown_s = 2.0
+    policy._lifecycle_retry_after = 0.0
     policy._lifecycle_blocked_until_non_title = False
     policy._lifecycle_recommendations = {"start": [], "restart": []}
     policy._active_script = policy._script_library.scripts["cpu-move"]
@@ -490,6 +645,17 @@ def test_failed_lifecycle_recovery_times_out_and_releases_queue():
     assert policy._lifecycle_blocked_until_non_title
     assert list(policy._script_queue) == ["strategic-move"]
 
+    handled, action = policy._lifecycle_decision(
+        type("Observation", (), {"t": 11.0})(), title, None, False)
+    assert not handled and action is None
+    assert policy._lifecycle_recovery is None
+
+    handled, _ = policy._lifecycle_decision(
+        type("Observation", (), {"t": 12.2})(), title, None, False)
+    assert handled
+    assert policy._lifecycle_recovery is not None
+    assert policy._lifecycle_recovery["kind"] == "start"
+
 
 def test_explorer_opener_does_not_press_lifecycle_keys_during_gameplay():
     import asyncio
@@ -651,7 +817,9 @@ def test_strategic_call_uses_structured_schema_and_samples_screenshots():
     policy.explorer = type("Explorer", (), {"arms": []})()
     image = __import__("pathlib").Path(policy._strategic_temp.name) / "frame.jpg"
     image.write_bytes(b"image")
-    policy._strategic_screenshots.append((0.0, "obs-0", image))
+    policy._strategic_screenshots.extend((float(t), f"obs-{t}", image)
+        for t in range(19, 31))
+    policy._strategic_history = deque([{"t": 19.9}, {"t": 20.0}, {"t": 29.9}])
     observation = type("Observation", (), {"t": 30.0, "observation_id": "obs-30",
         "episode_id": "ep"})()
 
@@ -661,7 +829,95 @@ def test_strategic_call_uses_structured_schema_and_samples_screenshots():
 
     asyncio.run(submit_and_drain())
 
-    assert policy.client.call["image_paths"] == [image]
+    assert policy.client.call["image_paths"] == [image] * 10
+    assert policy._strategic_submission["image_index"] == [
+        {"t": float(t), "observation_id": f"obs-{t}"} for t in range(21, 31)]
+    prompt, _, screenshot_index = policy._strategic_prompt(30.0)
+    assert [item["t"] for item in screenshot_index] == [float(t) for t in range(21, 31)]
+    assert '"t":19.9' not in prompt
+    assert '"t":20.0' in prompt and '"t":29.9' in prompt
     assert policy.client.call["schema"]["required"] == [
         "recommended_script_ids", "lifecycle_recommendations", "new_scripts", "findings"]
     assert policy._metrics["gcastarter_strategic_requests"] == 1
+
+
+def test_strategic_schedule_starts_at_ten_seconds_and_uses_ten_second_interval():
+    import asyncio
+    import io
+    import numpy as np
+    from PIL import Image
+    from agents.gcastarter import GcaStarterPolicy, VisualTitleMatcher
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._next_strategic_at = 10.0
+    policy._strategic_completed = None
+    policy._strategic_task = None
+    policy._strategic_temp = __import__("tempfile").TemporaryDirectory()
+    policy._strategic_screenshots = deque()
+    policy._strategic_history = deque()
+    policy._script_queue = __import__("agents._gcastarter.strategic_scripts",
+        fromlist=["ScriptPriorityQueue"]).ScriptPriorityQueue()
+    policy._script_library = None
+    title = Image.new("RGB", (96, 60), "#404040")
+    stream = io.BytesIO()
+    title.save(stream, format="JPEG", quality=100)
+    image = stream.getvalue()
+    policy._title_matcher = VisualTitleMatcher(np.asarray(title.convert("L"), dtype=np.float32))
+    policy.explorer = __import__("agents.gcastarter", fromlist=["NotebookExplorer"]).NotebookExplorer()
+    policy.explorer.reset_game({"controls": "Press Space to start."})
+    policy.explorer.last_elapsed = -1.0
+    policy._active_script = None
+    policy._previous_script = None
+    policy._lifecycle_scripts = {"start": [], "restart": []}
+    policy._lifecycle_script_ids = set()
+    policy._lifecycle_recovery = None
+    policy._lifecycle_recovery_timeout_s = 10.0
+    policy._lifecycle_blocked_until_non_title = False
+    policy._lifecycle_recommendations = {"start": [], "restart": []}
+    policy._gameplay_confirmed = False
+    policy._trace_writer = None
+    policy._strategic_submission = None
+    submissions = []
+    policy._submit_strategic_request = lambda observation: submissions.append(observation.t)
+
+    def observation(t):
+        return type("Observation", (), {"t": t, "observation_id": f"obs-{t}",
+            "episode_id": "ep", "image_bytes": image, "screenshot_path": None,
+            "public_info": {"width": 96, "height": 60, "controls": "Press Space to start."},
+            "previous_result": None})()
+
+    asyncio.run(policy._decide_script_v2(observation(9.9)))
+    assert submissions == []
+    asyncio.run(policy._decide_script_v2(observation(10.0)))
+    assert submissions == [10.0]
+    assert policy._next_strategic_at == 20.0
+
+
+def test_screenshot_sampling_interval_is_one_second():
+    import tempfile
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._strategic_temp = tempfile.TemporaryDirectory()
+    policy._strategic_screenshots = deque()
+    observation = lambda t: type("Observation", (), {"t": t,
+        "observation_id": f"obs-{t}", "image_bytes": b"image",
+        "screenshot_path": None})()
+
+    policy._record_strategic_screenshot(observation(0.0))
+    policy._record_strategic_screenshot(observation(0.999))
+    policy._record_strategic_screenshot(observation(1.0))
+
+    assert [item[0] for item in policy._strategic_screenshots] == [0.0, 1.0]
+
+
+def test_scheduled_strategic_submission_is_skipped_while_request_pending():
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._strategic_task = object()
+    policy._script_library = object()
+    policy._strategic_prompt = lambda _now: (_ for _ in ()).throw(
+        AssertionError("pending request must prevent submission"))
+
+    policy._submit_strategic_request(type("Observation", (), {"t": 10.0})())

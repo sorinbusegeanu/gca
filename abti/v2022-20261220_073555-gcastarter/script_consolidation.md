@@ -1,0 +1,19 @@
+# Script Consolidation
+
+## Candidate assessments
+
+| Script ID | Decision | Observed outcome | Assessment | Confidence |
+|-----------|----------|------------------|------------|------------|
+| escape-edge-fire-at-pursuers | Do not retain | Physical input was confirmed, but the before, during, and after screenshots show the same Asteroid Capitalist congratulations/title screen and score 380; no useful gameplay outcome is visible. | The execution occurred on a non-gameplay screen and produced no observed change attributable to the script. Transferability: Movement plus firing could apply to other games with compatible controls, but no cross-game outcome was demonstrated. Dependencies: Requires WASD movement and mouse-aim/left-button firing; the aim target is a screen-relative coordinate and the game must be in active play. Existing equivalents: cpu-firekey-b820a9f33ca2. | High |
+| evasive-fire-rightward | Do not retain | Physical input was confirmed during active play, but score remained 80 and the screenshots do not establish a useful change attributable to this short action. | No distinct useful outcome is demonstrated; the observed score is unchanged. Transferability: Combined movement and firing may be broadly applicable where those controls exist, but the execution supplies no evidence of a successful cross-game tactic. Dependencies: Requires Asteroid Capitalist-style WASD movement and mouse aiming/firing; depends on active gameplay and the chosen aim coordinate. Existing equivalents: cpu-firekey-d823129119bd. | Medium |
+| stay-on-line-up-1000ms | Do not retain | ArrowUp input was physically confirmed in four executions, but screenshots show the Off Line restart screen throughout and the score stayed at 29 each time. | The repeated executions did not demonstrate movement or score gain in active play; they occurred while the restart screen was visible. Transferability: Arrow-key steering is common, but a fixed upward hold is not a general strategy and no useful outcome was observed. Dependencies: Requires arrow-key steering and an active Off Line state; success depends on the line's current direction and position, so the fixed direction is state-dependent. Existing equivalents: cpu-keys-63779fc5954c. | High |
+| sustain-northeast-fire | Do not retain | Physical input was confirmed in Asteroid Capitalist; score increased from 270 to 280 during the interval, but screenshots show active gameplay and do not establish that this particular action caused the increase or that the tactic is repeatably useful. | The score change is temporally associated but causally unclear, and the tactic relies on game-specific combined movement and firing rather than demonstrated cross-game utility. Transferability: Only potentially useful in games with simultaneous directional movement and continuous aimed firing; no other game demonstrated this behavior. Dependencies: Requires WASD movement, mouse aiming, left-button fire, active gameplay, and a screen-relative aim location; the fixed diagonal direction may be state-dependent. Existing equivalents: cpu-firekey-7c9a9c3eb7c3. | Medium |
+| sweep-right-while-descending | Do not retain | Physical input was confirmed in active Asteroid Capitalist play; score increased from 220 to 230, but there is no after screenshot and the score gain cannot be attributed confidently to this brief action. | Evidence is incomplete and the apparent gain is causally unclear; no distinct cross-game value is demonstrated. Transferability: A directional movement-plus-fire pattern could transfer only to games with compatible controls, but no cross-game outcome supports retention. Dependencies: Requires WASD movement and mouse-aim/left-button firing; depends on active gameplay and the selected screen-relative aim coordinate. Existing equivalents: cpu-firekey-d3e829536726. | Low |
+
+## Recommended scripts
+
+No scripts recommended for retention.
+
+```json
+[]
+```

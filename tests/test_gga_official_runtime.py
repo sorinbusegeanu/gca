@@ -13,6 +13,15 @@ from tools.gga_runtime import OfficialGGARuntime, discover_official_gga_runtime
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_official_aggregate_score_averages_repetition_scores():
+    from gca.gga_official_benchmark import _mean_run_aggregate_score
+
+    assert _mean_run_aggregate_score([
+        {"aggregate_score": 0.15},
+        {"aggregate_score": 0.35},
+    ]) == pytest.approx(0.25)
+
+
 def test_discovery_uses_pinned_official_checkout_and_real_protocol():
     runtime = discover_official_gga_runtime(project_root=ROOT)
 
