@@ -33,7 +33,7 @@ def test_library_loader_accepts_and_rederives_description_metadata(tmp_path):
 
     loaded = load_script_library(path)
 
-    assert loaded == [{"script_id": "fire", "description": "hold Space for 250 ms",
+    assert loaded == [{"script_id": "fire", "description": "Space 250ms",
         "steps": script["steps"]}]
 
 

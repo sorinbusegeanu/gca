@@ -1475,6 +1475,16 @@ _VERSION_EXECUTION_PROFILES["V2.0.31-GCA-Starter"] = {
     "starter_version": "V2.0.31",
     "profile_description": "GCA Starter V2.0.31 adds Qwen4 reasoning off and xhigh CLI options matching the Strata Qwen4 API contract",
 }
+_VERSION_EXECUTION_PROFILES["V2.0.32-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.31-GCA-Starter"],
+    "starter_version": "V2.0.32",
+    "profile_description": "GCA Starter V2.0.32 makes strategic LLM request cadence configurable with --llm-freq, default 10 seconds",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.33-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.32-GCA-Starter"],
+    "starter_version": "V2.0.33",
+    "profile_description": "GCA Starter V2.0.33 compresses the strategic prompt catalogue and execution history while preserving gameplay context and schema",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1633,7 +1643,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.31"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.33"}
 
 
 def latest_registered_version(agent: str,

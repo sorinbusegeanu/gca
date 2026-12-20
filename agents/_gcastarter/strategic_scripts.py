@@ -35,12 +35,17 @@ GAMEPLAY_SCRIPT_SCHEMA = {
     "properties": {
         "script_id": {"type": "string", "minLength": 1, "maxLength": 128,
                       "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
-        "description": {"type": "string", "minLength": 1},
         "steps": {"type": "array", "minItems": 1, "maxItems": 200,
                    "items": _STEP_SCHEMA},
     },
     "required": ["script_id", "steps"],
     "additionalProperties": False,
+}
+
+SCRIPT_LIBRARY_SCHEMA = {
+    **GAMEPLAY_SCRIPT_SCHEMA,
+    "properties": {**GAMEPLAY_SCRIPT_SCHEMA["properties"],
+        "description": {"type": "string", "minLength": 1}},
 }
 
 STRATEGIC_RESPONSE_SCHEMA = {
@@ -68,26 +73,124 @@ def _is_number(value: Any) -> bool:
 
 
 def describe_script_steps(steps: list[dict[str, Any]]) -> str:
-    """Build a concise, exact catalogue description from validated timed steps."""
-    descriptions = []
+    """Build compact executable notation from normalized timed steps."""
+    descriptions: list[str] = []
+    button_names = {"left": "LMB", "middle": "MMB", "right": "RMB"}
     for step in steps:
         parts = []
-        keys = step["keys"]
+        keys = list(step["keys"])
         if keys:
-            parts.append("hold " + " + ".join(keys))
-        buttons = step["mouse_buttons"]
+            parts.extend(keys)
+        buttons = list(step["mouse_buttons"])
         position = step["mouse_position"]
         if buttons:
-            location = (" at current position" if position is None else
-                f" at ({position[0]:g}, {position[1]:g})")
-            parts.append("hold " + " + ".join(buttons) + " mouse" + location)
+            button_text = "+".join(button_names[button] for button in buttons)
+            if position is not None:
+                button_text += f"({position[0]:g},{position[1]:g})"
+            parts.append(button_text)
         elif position is not None:
-            parts.append(f"move mouse to ({position[0]:g}, {position[1]:g})")
+            parts.append(f"move({position[0]:g},{position[1]:g})")
         if step["wheel"]:
-            parts.append(f"scroll {step['wheel']:+d}")
-        action = " and ".join(parts) if parts else "wait"
-        descriptions.append(f"{action} for {step['duration_ms']} ms")
-    return "; then ".join(descriptions)
+            parts.append(f"wheel({step['wheel']:+d})")
+        action = "+".join(parts) if parts else "idle"
+        descriptions.append(f"{action} {step['duration_ms']}ms")
+    return "; ".join(descriptions)
+
+
+def format_execution_history(history: list[Mapping[str, Any]]) -> str:
+    """Group adjacent runs of the same script while keeping per-run evidence compact."""
+    groups: list[list[Mapping[str, Any]]] = []
+    for row in history:
+        script_id = str(row.get("script_id") or "unknown")
+        if groups and str(groups[-1][-1].get("script_id") or "unknown") == script_id:
+            groups[-1].append(row)
+        else:
+            groups.append([row])
+    rendered = []
+    for group in groups:
+        times = ",".join(str(float(row.get("t", 0.0))) for row in group)
+        confirmations = ",".join("Y" if row.get("confirmed") is True else "N" for row in group)
+        changes = ",".join(
+            f"{float(row['visual_response']):g}" if _is_number(row.get("visual_response")) else "-"
+            for row in group)
+        rendered.append(f"{group[0].get('script_id') or 'unknown'} n={len(group)} "
+            f"t={times} confirmed={confirmations} visual={changes}")
+    return "\n".join(rendered) if rendered else "None"
+
+
+def limit_findings_words(text: str, max_words: int = 100) -> str:
+    """Keep prior findings bounded, marking truncation inside the word budget."""
+    words = str(text or "").split()
+    if len(words) <= max_words:
+        return " ".join(words)
+    if max_words <= 0:
+        return ""
+    return " ".join([*words[:max_words - 1], "…"])
+
+
+def select_strategic_script_catalogue(
+        scripts: Mapping[str, Mapping[str, Any]], *,
+        lifecycle_ids: list[str] | set[str] | tuple[str, ...] = (),
+        recently_executed_ids: list[str] | tuple[str, ...] = (),
+        recommended_ids: list[str] | tuple[str, ...] = (),
+        newly_registered_ids: list[str] | tuple[str, ...] = (),
+        limit: int = 30) -> list[dict[str, str]]:
+    """Select a bounded catalogue, preserving high-value context before diverse seeds."""
+    if limit <= 0:
+        return []
+    selected: list[str] = []
+    seen: set[str] = set()
+    lifecycle_values = (sorted(lifecycle_ids) if isinstance(lifecycle_ids, set)
+                        else lifecycle_ids)
+    lifecycle = list(dict.fromkeys(str(value) for value in lifecycle_values))
+
+    def add(script_id: Any) -> None:
+        value = str(script_id)
+        if value in scripts and value not in seen and len(selected) < limit:
+            selected.append(value)
+            seen.add(value)
+
+    category_budgets = (round(limit * 0.27), round(limit * 0.20),
+                        round(limit * 0.20), round(limit * 0.20))
+    for group, budget in zip((lifecycle, recently_executed_ids,
+                              recommended_ids, newly_registered_ids), category_budgets):
+        accepted = 0
+        for script_id in group:
+            before = len(selected)
+            add(script_id)
+            if len(selected) > before:
+                accepted += 1
+            if accepted >= max(1, budget):
+                break
+
+    lifecycle_set = set(lifecycle)
+    remaining = [(str(script_id), script) for script_id, script in scripts.items()
+                 if str(script_id) not in seen and str(script_id) not in lifecycle_set]
+
+    def signature(script: Mapping[str, Any]) -> tuple[Any, ...]:
+        steps = script.get("steps") or []
+        if not steps:
+            return ("empty",)
+        step = steps[0]
+        position = step.get("mouse_position")
+        region = (tuple(round(float(value), 1) for value in position)
+                  if position is not None else None)
+        duration_band = int(step.get("duration_ms", 0)) // 250
+        return (tuple(step.get("keys") or ()), tuple(step.get("mouse_buttons") or ()),
+            region, bool(step.get("wheel")), duration_band)
+
+    signatures = set()
+    for script_id, script in remaining:
+        action_signature = signature(script)
+        if action_signature not in signatures:
+            add(script_id)
+            signatures.add(action_signature)
+    for script_id, _script in remaining:
+        add(script_id)
+
+    return [{"script_id": script_id,
+             "description": describe_script_steps(scripts[script_id]["steps"])}
+            for script_id in selected]
 
 
 def validate_script(script: Any, *, allowed_keys: set[str], allow_mouse: bool) -> dict[str, Any]:

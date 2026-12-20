@@ -27,7 +27,8 @@ from agents._gcastarter.adaptive_strategy import (AdaptiveStrategyController,
     VisibleScoreReader)
 from agents._gcastarter.strategic_scripts import (ScriptLibrary, ScriptPriorityQueue,
     STRATEGIC_RESPONSE_SCHEMA, action_to_script, cpu_arm_script_id,
-    cpu_arm_to_script, script_step_to_action)
+    cpu_arm_to_script, format_execution_history, limit_findings_words, script_step_to_action,
+    select_strategic_script_catalogue)
 
 
 STRATEGIC_INTERVAL_S = 10.0
@@ -543,9 +544,12 @@ class GcaStarterPolicy:
         self._strategic_completed: tuple[Any, ...] | None = None
         self._strategic_request_id: str | None = None
         self._strategic_request_started_at: float | None = None
-        self._next_strategic_at = self._strategic_interval_s
+        self._next_strategic_at = float(getattr(
+            self, "_strategic_interval_s", STRATEGIC_INTERVAL_S))
         self._strategic_screenshots: deque[tuple[float, str, Path]] = deque(maxlen=32)
         self._strategic_history: deque[dict[str, Any]] = deque(maxlen=200)
+        self._previous_recommended_script_ids: list[str] = []
+        self._newly_registered_script_ids: list[str] = []
         self._previous_script: dict[str, Any] | None = None
         self._active_script: dict[str, Any] | None = None
         self._active_script_step = 0
@@ -677,9 +681,12 @@ class GcaStarterPolicy:
         self._lifecycle_last_gray = None
         self._strategic_task = None
         self._strategic_completed = None
-        self._next_strategic_at = self._strategic_interval_s
+        self._next_strategic_at = float(getattr(
+            self, "_strategic_interval_s", STRATEGIC_INTERVAL_S))
         self._strategic_screenshots = deque(maxlen=32)
         self._strategic_history = deque(maxlen=200)
+        self._previous_recommended_script_ids = []
+        self._newly_registered_script_ids = []
         self._previous_script = None
         self._active_script = None
         self._active_script_step = 0
@@ -1184,15 +1191,34 @@ class GcaStarterPolicy:
         history = [dict(row) for row in self._strategic_history
                    if float(row.get("t", -1)) >= now - STRATEGIC_CONTEXT_WINDOW_S - 0.01]
         library = (self._script_library.scripts if self._script_library is not None else {})
+        recently_executed = []
+        recent_seen = set()
+        for row in reversed(history):
+            script_id = str(row.get("script_id") or "")
+            if script_id and script_id not in recent_seen:
+                recently_executed.append(script_id)
+                recent_seen.add(script_id)
+        lifecycle_groups = (getattr(self, "_lifecycle_scripts", {}).get("start", ()),
+                            getattr(self, "_lifecycle_scripts", {}).get("restart", ()))
+        lifecycle_ids = [script_id for index in range(max(map(len, lifecycle_groups), default=0))
+            for group in lifecycle_groups if index < len(group)
+            for script_id in (group[index],)]
+        catalogue = select_strategic_script_catalogue(library,
+            lifecycle_ids=lifecycle_ids,
+            recently_executed_ids=recently_executed,
+            recommended_ids=getattr(self, "_previous_recommended_script_ids", ()),
+            newly_registered_ids=getattr(self, "_newly_registered_script_ids", ()),
+            limit=30)
+        findings = limit_findings_words(
+            str(getattr(self, "_previous_strategic_findings", "") or ""), 100)
         profile = self._strategic_prompt_profile()
         prompt = str(profile["user_prompt"]).format(
             game_name=game_name, game_rules=game_rules, controls=controls,
-            screenshot_index=json.dumps([{"t": t, "observation_id": oid} for t, oid, _ in screenshots]),
-            execution_history=json.dumps(history, ensure_ascii=False, separators=(",", ":")),
-            script_library=json.dumps([{"script_id": script["script_id"],
-                "description": script["description"]} for script in library.values()],
-                ensure_ascii=False, separators=(",", ":")),
-            previous_findings=getattr(self, "_previous_strategic_findings", "") or "None yet",
+            screenshot_index=" ".join(f"{t:g}:{oid}" for t, oid, _ in screenshots),
+            execution_history=format_execution_history(history),
+            script_library="\n".join(f"{script['script_id']}: {script['description']}"
+                                     for script in catalogue),
+            previous_findings=findings or "None yet",
             llm_frequency_s=float(getattr(self, "_strategic_interval_s", STRATEGIC_INTERVAL_S)))
         return prompt, [path for _, _, path in screenshots], [
             {"t": t, "observation_id": oid} for t, oid, _ in screenshots]
@@ -1312,6 +1338,9 @@ class GcaStarterPolicy:
                        if script_id in self._script_library.scripts]
                 for kind in ("start", "restart")}
             self._queued_batch_request_id = request_id
+            self._previous_recommended_script_ids = list(validation.recommended_script_ids)
+            self._newly_registered_script_ids = [item["script_id"]
+                for item in validation.registered_scripts]
             self._previous_strategic_findings = validation.findings
             self._metrics["gcastarter_strategic_registered_scripts"] = int(
                 self._metrics.get("gcastarter_strategic_registered_scripts", 0)) + len(

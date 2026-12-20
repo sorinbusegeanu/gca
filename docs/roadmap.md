@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 6.55
+# GCA Development Roadmap — Revision 6.57
 
 **Revision date:** 2026-12-20
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,8 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 6.57 | 2026-12-20 | Registers GCA Starter V2.0.33. Bounds the compatible script catalogue at 30 with lifecycle/recent/recommended/new-script priority and diverse gameplay fill; derives compact ordered action notation; groups consecutive execution history while retaining timestamps, counts, confirmation and visual changes; caps prior findings at 100 words; and removes duplicated prompt instructions. Ten screenshots remain sampled each second. Focused regressions pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V2.0.33-strategic-prompt-compression.md`. |
+| 6.56 | 2026-12-20 | Registers GCA Starter V2.0.32. Adds `--llm-freq SECONDS` to configure the strategic LLM request cadence, defaulting to 10 seconds. The configured interval reaches runtime scheduling and prompt wording; screenshot and evidence windows remain at 10 seconds. CLI, prompt and schedule regressions pass; no gameplay benchmark was run. |
 | 6.55 | 2026-12-20 | Registers GCA Starter V2.0.31. Adds Qwen4 `--reasoning off` and `xhigh` using Strata's supported values; Qwen4 `medium` and unsupported off/xhigh combinations are rejected before inference. CLI and request-configuration regressions pass; no gameplay benchmark was run. |
 | 6.54 | 2026-12-20 | Registers GCA Starter V2.0.30. Script consolidation now validates the optional description field used by the persistent V2 library, recomputes descriptions from executable steps, returns library entries in stable ID order and compares the CPU-derived seed set together with the complete shared lifecycle library. Consolidation and post-mortem regressions pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V2.0.30-script-consolidation-description.md`. |
 | 6.53 | 2026-12-20 | Registers GCA Starter V2.0.29. Adds `--reasoning low|medium|high` and passes the selected effort to the configured model backend. Qwen4 defaults to low, Qwen3.8 remains unset and Codex remains medium when omitted. Focused CLI and request regressions pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V2.0.29-reasoning-cli.md`. |

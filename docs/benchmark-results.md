@@ -42,7 +42,7 @@ converted movement once per action window and serializing confirmed actions with
 relative deltas. V1.4.8 gameplay score remains unvalidated until benchmarking.
 Historical global-version rows remain unchanged.
 
-The active GCA Starter code/profile is `V2.0.31-GCA-Starter`, which retains the
+The active GCA Starter code/profile is `V2.0.33-GCA-Starter`, which retains the
 V2.0.0 CPU script library and 30-second asynchronous strategic LLM cycle, fixes
 official-runtime P95 extraction for strategic script responses, and adds a
 trace-backed, GPT-6-Luna medium post-mortem after each evaluation. V2.0.0's two-game
@@ -54,8 +54,10 @@ from the comparable four-game benchmark table below. See
 V2.0.28 contains targeted lifecycle, execution-feedback, standard script-pool
 and FastEval5 completeness corrections. V2.0.29 adds the reasoning-effort CLI
 option for the selected backend. V2.0.30 fixes script-consolidation validation for described library
-entries. V2.0.31 supports Qwen4 reasoning `off` and `xhigh`. Gameplay scores for
-these versions are unvalidated.
+entries. V2.0.31 supports Qwen4 reasoning `off` and `xhigh`. V2.0.32 adds
+configurable strategic LLM call frequency, defaulting to 10 seconds. V2.0.33
+compresses strategic prompt text and bounds its catalogue and findings. Gameplay
+scores for these versions are unvalidated.
 V2.0.2's post-mortem integration was exercised in a two-game 100-second fast
 evaluation, which scored 0.059039 aggregate. V2.0.3 copies `results.md`, `sysout.md`
 and `postmortem.md` into the ABTI run mirror. V2.0.4 changes lifecycle stagnation

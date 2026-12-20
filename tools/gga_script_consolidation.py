@@ -8,7 +8,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from jsonschema import Draft202012Validator
 
-from agents._gcastarter.strategic_scripts import GAMEPLAY_SCRIPT_SCHEMA, validate_script
+from agents._gcastarter.strategic_scripts import SCRIPT_LIBRARY_SCHEMA, validate_script
 from harnesses.actions import PLAYWRIGHT_KEYS
 
 
@@ -60,7 +60,7 @@ def load_script_library(path: Path = STARTER_LIBRARY_PATH) -> list[dict[str, Any
     result = []
     seen = set()
     for script in raw:
-        Draft202012Validator(GAMEPLAY_SCRIPT_SCHEMA).validate(script)
+        Draft202012Validator(SCRIPT_LIBRARY_SCHEMA).validate(script)
         clean = validate_script(script, allowed_keys=set(PLAYWRIGHT_KEYS), allow_mouse=True)
         if clean["script_id"] in seen:
             raise ValueError(f"duplicate script_id in script_library.json: {clean['script_id']}")

@@ -68,13 +68,74 @@ def test_script_library_derives_description_from_executable_steps():
          "wheel": 0, "duration_ms": 250},
     ]})
 
-    assert script["description"] == (
-        "hold Space + a for 500 ms; then hold d and hold left mouse at (0.5, 0.25) for 250 ms")
+    assert script["description"] == "Space+a 500ms; d+LMB(0.5,0.25) 250ms"
     assert script["steps"][0]["keys"] == ["Space", "a"]
 
 
+def test_compact_script_notation_preserves_order_coordinates_and_durations():
+    from agents._gcastarter.strategic_scripts import describe_script_steps
+
+    assert describe_script_steps([{
+        "keys": ["d"], "mouse_buttons": ["left"], "mouse_position": [0.5, 0.5],
+        "wheel": 0, "duration_ms": 200}, {
+        "keys": ["ArrowLeft"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 350}]) == (
+        "d+LMB(0.5,0.5) 200ms; ArrowLeft 350ms")
+
+
+def test_execution_history_groups_adjacent_runs_and_preserves_evidence():
+    from agents._gcastarter.strategic_scripts import format_execution_history
+
+    rendered = format_execution_history([
+        {"t": 1.0, "script_id": "fire", "confirmed": True, "visual_response": 0.1},
+        {"t": 1.2, "script_id": "fire", "confirmed": False, "visual_response": 0.8},
+        {"t": 1.4, "script_id": "move", "confirmed": True, "visual_response": 0.0},
+    ])
+
+    assert rendered == (
+        "fire n=2 t=1.0,1.2 confirmed=Y,N visual=0.1,0.8\n"
+        "move n=1 t=1.4 confirmed=Y visual=0")
+
+
+def test_previous_findings_are_limited_to_one_hundred_words():
+    from agents._gcastarter.strategic_scripts import limit_findings_words
+
+    result = limit_findings_words(" ".join(f"w{i}" for i in range(130)))
+
+    assert len(result.split()) == 100
+    assert result.split()[-1] == "…"
+
+
+def test_strategic_catalogue_prioritizes_context_and_fills_with_diversity():
+    from agents._gcastarter.strategic_scripts import select_strategic_script_catalogue
+
+    scripts = {f"move-{index}": {"script_id": f"move-{index}", "steps": [{
+        "keys": ["d" if index % 2 else "a"], "mouse_buttons": [],
+        "mouse_position": None, "wheel": 0, "duration_ms": 100}],
+        "description": f"move {index}"} for index in range(40)}
+    scripts["start-space"] = {"script_id": "start-space", "steps": [], "description": "start"}
+    scripts["new-shot"] = {"script_id": "new-shot", "steps": [], "description": "new"}
+    scripts["last-used"] = {"script_id": "last-used", "steps": [], "description": "used"}
+
+    selected = select_strategic_script_catalogue(scripts, lifecycle_ids=["start-space"],
+        recently_executed_ids=["last-used"], recommended_ids=["move-2"],
+        newly_registered_ids=["new-shot"], limit=6)
+
+    assert len(selected) == 6
+    assert [script["script_id"] for script in selected[:4]] == [
+        "start-space", "last-used", "move-2", "new-shot"]
+    assert {tuple(scripts[item["script_id"]]["steps"][0]["keys"])
+            for item in selected[4:]} == {("a",), ("d",)}
+
+    bounded = select_strategic_script_catalogue(scripts,
+        lifecycle_ids=["start-space"], recently_executed_ids=["last-used"],
+        recommended_ids=["move-2"], newly_registered_ids=["new-shot"])
+    assert len(bounded) == 30
+    assert [script["script_id"] for script in bounded[:4]] == [
+        "start-space", "last-used", "move-2", "new-shot"]
+
+
 def test_strategic_prompt_receives_compact_script_catalogue():
-    import json
     from collections import deque
     from types import SimpleNamespace
     from agents._gcastarter.strategic_scripts import ScriptLibrary
@@ -96,12 +157,10 @@ def test_strategic_prompt_receives_compact_script_catalogue():
 
     prompt, images, _ = policy._strategic_prompt(10.0)
 
-    marker = "Current script catalogue (each entry contains script_id and a concise description derived from its executable steps):\n"
-    catalogue = json.loads(prompt.split(marker, 1)[1].split("\n\nPrevious strategic findings:", 1)[0])
-    assert catalogue == [{"script_id": "forward", "description": "hold w for 500 ms"}]
-    assert "steps" not in catalogue[0]
+    assert "forward: w 500ms" in prompt
+    assert "Current script catalogue" not in prompt
     assert images == []
-    assert "strategic analysis runs every 4.5 seconds" in prompt
+    assert "Call cadence: 4.5s" in prompt
 
 
 @pytest.mark.parametrize("patch", [
@@ -952,8 +1011,8 @@ def test_strategic_call_uses_structured_schema_and_samples_screenshots():
         {"t": float(t), "observation_id": f"obs-{t}"} for t in range(21, 31)]
     prompt, _, screenshot_index = policy._strategic_prompt(30.0)
     assert [item["t"] for item in screenshot_index] == [float(t) for t in range(21, 31)]
-    assert '"t":19.9' not in prompt
-    assert '"t":20.0' in prompt and '"t":29.9' in prompt
+    assert "19.9" not in prompt
+    assert "20.0" in prompt and "29.9" in prompt
     assert policy.client.call["schema"]["required"] == [
         "recommended_script_ids", "lifecycle_recommendations", "new_scripts", "findings"]
     assert policy._metrics["gcastarter_strategic_requests"] == 1
