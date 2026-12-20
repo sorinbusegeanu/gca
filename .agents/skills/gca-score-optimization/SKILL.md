@@ -24,11 +24,15 @@ V2 fast optimization loop.
 
 ## 1. Establish a comparable baseline
 
-Read the latest complete FastEval5 results and all five repetitions' `postmortem.md`
-and `script_consolidation.md` reports for both games. Inspect the linked raw traces,
-screenshots, strategic requests and responses when a report finding could affect
-implementation or script retention. Compare against the most recent complete
-FastEval5 evaluation with matching settings.
+Before making any gameplay correction or changing the script library, run a clean
+FastEval5 on the unmodified V2.0.44 implementation with the exact configuration
+below. This is the baseline for the optimization cycle, and it must complete all
+five repetitions of both games with every score present. Do not treat earlier
+V2.0.21 or V2.0.22 GPT Luna evaluations as comparable: they used a different model.
+After the baseline completes, read its results and all five repetitions'
+`postmortem.md` and `script_consolidation.md` reports for both games. Inspect linked
+raw traces, screenshots, strategic requests and responses when a report finding
+could affect implementation or script retention.
 
 Review the `Strategic LLM Memory` chapter for every game and repetition. Compare its
 claims with that repetition's raw strategic requests, responses, submitted history,
@@ -135,16 +139,20 @@ configuration and script library for every evaluated version.
 
 ## 5. Run FastEval5
 
-Run the established V2 evaluation command:
+Use this fixed evaluation configuration for the V2.0.44 baseline and subsequent
+comparable iterations:
 
 ```bash
-.venv/bin/python -m tools.gcastarter --fasteval5 --debug
+.venv/bin/python -m tools.gcastarter \
+  --fasteval5 --debug --qwen4 --reasoning off \
+  --strategic-prompt v2 \
+  --wait-llm-call 10 --llm-freq 6 --sample-freq 0.6 \
+  --max-scripts 10 --max-words 50
 ```
 
-Pass the same explicit model, reasoning, prompt and frequency options used by the
-baseline when they are not the intended defaults. For example, preserve an
-established configuration with `--qwen4 --reasoning low --strategic-prompt v2
---llm-freq 10`. Do not change model settings merely to simplify the command.
+Do not omit or alter these options for comparable runs. If a future experiment
+intentionally changes one, label it as a separate comparison and do not attribute
+the score difference solely to implementation changes.
 
 FastEval5 is complete only when all five repetitions finish successfully for both
 games and every expected score is present. If any run or score is missing, mark
