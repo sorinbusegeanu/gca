@@ -23,8 +23,8 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V2.0.25"
-BENCHMARK_VERSION = "V2.0.25-GCA-Starter"
+VERSION = "V2.0.26"
+BENCHMARK_VERSION = "V2.0.26-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",

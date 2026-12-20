@@ -117,6 +117,22 @@ Obtain missing evidence and resolve competing causal hypotheses through focused 
 
 Use the best-performing validated implementation as the next baseline.
 
+### Script consolidation descriptions
+
+When producing `script_consolidation.md`:
+
+- Include a concise description for every assessed existing or newly generated
+  script, derived from its actual ordered timed steps.
+- Verify that descriptions preserve simultaneous keys, mouse buttons and target or
+  position semantics, step ordering, and durations. Do not infer behavior from a
+  script ID or observed outcome.
+- Compare executable steps and applicability to identify duplicate behaviours;
+  descriptions are a compact catalogue, not a substitute for step-level checks.
+- Keep retained library descriptions synchronized with the executable steps.
+- Runtime strategic prompts receive only `script_id` and `description`; keep the
+  existing structured LLM response schema unchanged. Runtime derives descriptions
+  for newly registered LLM scripts from their validated steps.
+
 ### Autonomous optimization loop
 
 When invoked for self-optimization, continue iterating while actionable gameplay

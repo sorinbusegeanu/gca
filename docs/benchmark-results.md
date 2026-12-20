@@ -42,7 +42,7 @@ converted movement once per action window and serializing confirmed actions with
 relative deltas. V1.4.8 gameplay score remains unvalidated until benchmarking.
 Historical global-version rows remain unchanged.
 
-The active GCA Starter code/profile is `V2.0.25-GCA-Starter`, which retains the
+The active GCA Starter code/profile is `V2.0.26-GCA-Starter`, which retains the
 V2.0.0 CPU script library and 30-second asynchronous strategic LLM cycle, fixes
 official-runtime P95 extraction for strategic script responses, and adds a
 trace-backed, GPT-6-Luna medium post-mortem after each evaluation. V2.0.0's two-game
@@ -148,6 +148,12 @@ V2.0.25 adds the median (`P50`) successful model response latency beside P95 in
 standard and five-run CLI evaluation output. Missing latency samples are reported
 as `N/A`; no gameplay benchmark was run for this reporting-only change. See
 `docs/experiments/GCA-Starter-V2.0.25-response-p50.md`.
+V2.0.26 adds concise descriptions derived from validated timed steps to all 150
+standard scripts and to subsequently registered LLM scripts. The strategic prompt
+receives only script IDs and descriptions; the LLM's existing script response
+schema remains `script_id` plus `steps`. No gameplay benchmark was run for this
+catalogue change. See
+`docs/experiments/GCA-Starter-V2.0.26-script-descriptions.md`.
 The V2.0.10 Off Line post-mortem's reported 31-second restart interval was not
 continuous: retained screenshots show multiple short active rounds separated by
 title/death frames. The earlier interval estimate was too coarse.

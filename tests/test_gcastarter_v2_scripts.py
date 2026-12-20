@@ -133,7 +133,8 @@ def test_priority_queue_replaces_pending_items_without_touching_active_script():
 
 
 def test_v2_response_schema_is_strict_and_contains_script_contract():
-    from agents._gcastarter.strategic_scripts import STRATEGIC_RESPONSE_SCHEMA
+    from agents._gcastarter.strategic_scripts import (GAMEPLAY_SCRIPT_SCHEMA,
+        STRATEGIC_RESPONSE_SCHEMA)
 
     assert STRATEGIC_RESPONSE_SCHEMA["additionalProperties"] is False
     assert set(STRATEGIC_RESPONSE_SCHEMA["required"]) == {
@@ -142,6 +143,7 @@ def test_v2_response_schema_is_strict_and_contains_script_contract():
         "steps"]["items"]
     assert step["required"] == [
         "keys", "mouse_buttons", "mouse_position", "wheel", "duration_ms"]
+    assert set(GAMEPLAY_SCRIPT_SCHEMA["properties"]) == {"script_id", "steps"}
 
 
 def test_strategic_response_replaces_pending_queue_and_adds_scripts_to_cpu_exploration():

@@ -1445,6 +1445,11 @@ _VERSION_EXECUTION_PROFILES["V2.0.25-GCA-Starter"] = {
     "starter_version": "V2.0.25",
     "profile_description": "GCA Starter V2.0.25 reports P50 median and P95 strategic model response latency",
 }
+_VERSION_EXECUTION_PROFILES["V2.0.26-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.25-GCA-Starter"],
+    "starter_version": "V2.0.26",
+    "profile_description": "GCA Starter V2.0.26 adds concise step-derived script descriptions to the runtime library and strategic catalogue",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1603,7 +1608,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.25"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.26"}
 
 
 def latest_registered_version(agent: str,
