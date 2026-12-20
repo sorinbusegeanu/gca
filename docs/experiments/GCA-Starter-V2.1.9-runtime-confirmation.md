@@ -36,6 +36,6 @@ analysis.
 Affected suites: `tests/test_gcastarter_execution_verification.py`,
 `tests/test_gcastarter_v2_scripts.py`, `tests/test_gga_adapter.py`,
 `tests/test_gga_postmortem.py` and `tests/test_gga_script_consolidation.py` —
-**241 passed**.
+**247 passed**.
 
 No gameplay benchmark was run. Score impact is unvalidated.

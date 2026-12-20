@@ -373,23 +373,33 @@ def test_native_scroll_impulse_completes_without_inventing_a_duration():
 
 
 def test_scroll_with_target_position_is_still_a_discrete_impulse():
+    dispatch_events = [{"script_execution_id": "inv", "script_step_index": 0,
+        "execution_id": "native", "physical_dispatch_id": "wheel",
+        "event": "wheel", "delta_y": -2, "client_x": 640, "client_y": 360,
+        "input_dispatch_frame": 10,
+        "physical_input_state": {"keys": [], "buttons": [],
+            "client_x": 640, "client_y": 360, "wheel": 2}}]
+    completion_events = [{"script_execution_id": "inv", "script_step_index": 0,
+        "execution_id": "native", "state": "completed", "started_frame": 10,
+        "terminated_frame": 10, "observed_frame": 14,
+        "termination_timing_source": "official_scroll_action",
+        "frame_duration_ms": 50, "held_keys": [], "held_buttons": [], "wheel": 2}]
     record = verify_script_step(script_id="scroll-target", script_execution_id="inv",
         step_index=0, requested_inputs={"keys": [], "mouse_buttons": [],
             "mouse_position": [0.5, 0.5], "wheel": 2}, requested_duration_ms=200,
-        dispatch_events=[{"script_execution_id": "inv", "script_step_index": 0,
-            "execution_id": "native", "physical_dispatch_id": "wheel",
-            "event": "wheel", "delta_y": -2, "client_x": 640, "client_y": 360,
-            "input_dispatch_frame": 10,
-            "physical_input_state": {"keys": [], "buttons": [],
-                "client_x": 640, "client_y": 360, "wheel": 2}}],
-        completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
-            "execution_id": "native", "state": "completed", "started_frame": 10,
-            "terminated_frame": 10, "observed_frame": 14,
-            "termination_timing_source": "official_scroll_action",
-            "frame_duration_ms": 50, "held_keys": [], "held_buttons": [], "wheel": 2}],
+        dispatch_events=dispatch_events, completion_events=completion_events,
         frame_duration_ms=50, viewport=(1280, 720), final_chunk=True)
     assert record.status == "completed"
     assert record.actual_duration_ms == pytest.approx(0)
+    wrong_target = {**dispatch_events[0], "client_x": 500,
+        "physical_input_state": {"keys": [], "buttons": [], "client_x": 500,
+            "client_y": 360, "wheel": 2}}
+    mismatched = verify_script_step(script_id="scroll-target", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": [], "mouse_buttons": [],
+            "mouse_position": [0.5, 0.5], "wheel": 2}, requested_duration_ms=200,
+        dispatch_events=[wrong_target], completion_events=completion_events,
+        frame_duration_ms=50, viewport=(1280, 720), final_chunk=True)
+    assert mismatched.status == "mismatch"
 
 
 def test_nonfinal_chunk_does_not_use_frame_tolerance_to_finish_remaining_step():
