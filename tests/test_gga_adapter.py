@@ -1218,3 +1218,27 @@ def test_physical_input_events_include_release_edges_and_script_correlation():
     assert [event["event"] for event in events] == ["keydown", "keyup"]
     assert all(event["script_execution_id"] == "script-1" for event in events)
     assert all(event["script_step_index"] == 2 for event in events)
+
+
+def test_action_outcome_keeps_native_frame_progress_across_continuation():
+    from agents.gga_adapter import _action_outcome
+
+    base = {"execution_id": "native-step", "tool": "sequence",
+        "program_owner": "gcastarter:test", "script_execution_id": "script-run",
+        "script_step_index": 0, "script_id": "move", "started_frame": 10,
+        "submitted_at_monotonic_s": 1.0, "canonical_actions": [
+            {"action": "lumine_chunk", "steps": [{"keys": ["d"], "buttons": [],
+                "x": None, "y": None, "duration_ms": 198}]}]}
+    active = _action_outcome({"ok": True}, base, 1.1, program_left_s=0.1,
+        fps=30, frame=13, program=[{"keys": ["d"], "buttons": [], "start_frame": 10}])
+    assert active.execution_events[0]["state"] == "running"
+    assert active.execution_events[0]["started_frame"] == 10
+    assert active.execution_events[0]["observed_frame"] == 13
+
+    continuation = {**base, "tool": "skip", "continued_program": True}
+    completed = _action_outcome({"ok": True}, continuation, 1.2,
+        program_left_s=0.0, fps=30, frame=16,
+        program=[{"keys": ["d"], "buttons": [], "start_frame": 10}])
+    assert completed.execution_events[0]["state"] == "completed"
+    assert completed.execution_events[0]["terminated_frame"] == 16
+    assert completed.execution_events[0]["execution_id"] == "native-step"

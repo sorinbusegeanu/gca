@@ -63,146 +63,44 @@ class VisualTitleMatcher:
         return self.similarity(image) >= self.MATCH_FRACTION
 
 
-def _verified_script_step_record(observation: Any, previous: Mapping[str, Any]) -> dict[str, Any]:
+def _verified_script_step_record(observation: Any, previous: Mapping[str, Any],
+                                accumulator: Any | None = None) -> dict[str, Any]:
     """Serialize the shared authoritative physical execution record."""
     from agents._gcastarter.execution_verification import verify_script_step
 
     outcome = getattr(observation, "action_outcome", None)
     if outcome is None and isinstance(getattr(observation, "previous_result", None), Mapping):
         outcome = observation.previous_result.get("action_outcome")
-    dispatches = list(getattr(outcome, "input_events", ()) or ()) if outcome else []
-    completions = list(getattr(outcome, "execution_events", ()) or ()) if outcome else []
+    if isinstance(outcome, Mapping):
+        dispatches = list(outcome.get("input_events", ()) or ())
+        completions = list(outcome.get("execution_events", ()) or ())
+    else:
+        dispatches = list(getattr(outcome, "input_events", ()) or ()) if outcome else []
+        completions = list(getattr(outcome, "execution_events", ()) or ()) if outcome else []
     step = previous.get("step") if isinstance(previous.get("step"), Mapping) else {}
-    record = verify_script_step(script_id=previous.get("script_id"),
-        script_execution_id=previous.get("script_execution_id"),
-        step_index=int(previous.get("step_index", 0)),
-        requested_inputs={"keys": step.get("keys", ()),
+    requested = {"keys": step.get("keys", ()),
             "mouse_buttons": step.get("mouse_buttons", ()),
-            "mouse_position": step.get("mouse_position"), "wheel": step.get("wheel", 0)},
-        requested_duration_ms=float(previous.get("dispatched_ms", 0)),
-        dispatch_events=[row for row in dispatches if isinstance(row, Mapping)],
-        completion_events=[row for row in completions if isinstance(row, Mapping)],
-        frame_duration_ms=float(previous.get("frame_duration_ms", 50.0)),
-        viewport=tuple(previous.get("viewport", (1280.0, 720.0))))
+            "mouse_position": step.get("mouse_position"), "wheel": step.get("wheel", 0)}
+    arguments = {"script_id": previous.get("script_id"),
+        "script_execution_id": previous.get("script_execution_id"),
+        "step_index": int(previous.get("step_index", 0)),
+        "requested_inputs": requested,
+        "requested_duration_ms": float(step.get("duration_ms",
+            previous.get("step_duration_ms", previous.get("dispatched_ms", 0)))),
+        "dispatch_events": [row for row in dispatches if isinstance(row, Mapping)],
+        "completion_events": [row for row in completions if isinstance(row, Mapping)],
+        "frame_duration_ms": float(previous.get("frame_duration_ms", 50.0)),
+        "viewport": tuple(previous.get("viewport", (1280.0, 720.0))),
+        "final_chunk": previous.get("final_chunk")}
+    record = (accumulator.add(dispatch_events=arguments.pop("dispatch_events"),
+        completion_events=arguments.pop("completion_events"),
+        final_chunk=arguments.pop("final_chunk")) if accumulator is not None
+        else verify_script_step(**arguments))
     return record.to_dict()
 
 
 def _verified_script_step_outcome(observation: Any, previous: Mapping[str, Any]) -> str:
     return str(_verified_script_step_record(observation, previous)["status"])
-
-
-class StarterReasoningMemory:
-    """Bounded, episode-local reasoning context shared with later model requests."""
-
-    MAX_ENTRIES = 5
-    MAX_TOKENS = 512
-    _HEADER = "Previous reasoning:\n"
-
-    def __init__(self, *, tokenizer: Any | None = None, model: str = "gamescaling"):
-        self.entries: list[tuple[float, str]] = []
-        self.tokenizer = tokenizer if tokenizer is not None else self._load_tokenizer(model)
-        self._last_reasoning: str | None = None
-
-    @staticmethod
-    def _load_tokenizer(model: str):
-        override = os.environ.get("GCASTARTER_TOKENIZER")
-        if override:
-            candidate = Path(override).expanduser()
-            if candidate.is_dir():
-                candidate = candidate / "tokenizer.json"
-            if not candidate.is_file():
-                raise RuntimeError(f"GCASTARTER_TOKENIZER does not point to a tokenizer.json: {candidate}")
-            from tokenizers import Tokenizer
-            return Tokenizer.from_file(str(candidate))
-
-        if str(model).lower() in {"gpt-6-luna", "codex", "codex_app_server"}:
-            import tiktoken
-            return tiktoken.get_encoding("o200k_base")
-
-        model_id = ("Qwen/Qwen3.5-0.8B" if str(model).lower() == "gamescaling"
-                    else str(model))
-        direct = Path(model_id).expanduser()
-        candidates = [direct / "tokenizer.json"] if direct.is_dir() else []
-        cache_roots = []
-        for env_name in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
-            if os.environ.get(env_name):
-                cache_roots.append(Path(os.environ[env_name]).expanduser())
-        cache_roots.append(Path.home() / ".cache" / "huggingface" / "hub")
-        repo_dirname = "models--" + model_id.replace("/", "--")
-        for cache_root in dict.fromkeys(cache_roots):
-            repo_dir = cache_root / repo_dirname
-            ref = repo_dir / "refs" / "main"
-            if ref.is_file():
-                candidates.append(repo_dir / "snapshots" / ref.read_text().strip() / "tokenizer.json")
-            candidates.extend(sorted((repo_dir / "snapshots").glob("*/tokenizer.json"), reverse=True))
-        path = next((candidate for candidate in candidates if candidate.is_file()), None)
-        if path is None:
-            raise RuntimeError(
-                f"No local tokenizer found for GCA Starter model {model_id!r}; "
-                "set GCASTARTER_TOKENIZER to its tokenizer.json path")
-        from tokenizers import Tokenizer
-        return Tokenizer.from_file(str(path))
-
-    def _encode(self, text: str) -> list[int]:
-        encode = self.tokenizer.encode
-        try:
-            encoded = encode(text, add_special_tokens=False)
-        except TypeError:
-            encoded = encode(text)
-        return list(encoded.ids if hasattr(encoded, "ids") else encoded)
-
-    def _decode(self, token_ids: list[int]) -> str:
-        try:
-            return self.tokenizer.decode(token_ids, skip_special_tokens=True)
-        except TypeError:
-            return self.tokenizer.decode(token_ids)
-
-    def _token_count(self, text: str) -> int:
-        return len(self._encode(text))
-
-    def clear(self) -> None:
-        self.entries.clear()
-        self._last_reasoning = None
-
-    @classmethod
-    def _render_entries(cls, entries: list[tuple[float, str]]) -> str:
-        if not entries:
-            return ""
-        rows = [f"[{elapsed:.2f}s] {text}" for elapsed, text in entries]
-        return cls._HEADER + "\n".join(rows)
-
-    def render(self) -> str:
-        return self._render_entries(self.entries)
-
-    def add(self, elapsed_s: float, reasoning: str | None) -> bool:
-        text = str(reasoning or "").strip()
-        if not text or self._last_reasoning == text:
-            return False
-        self._last_reasoning = text
-        self.entries.append((float(elapsed_s), text))
-        while len(self.entries) > self.MAX_ENTRIES:
-            self.entries.pop(0)
-        while self.entries and self._token_count(self.render()) > self.MAX_TOKENS:
-            if len(self.entries) > 1:
-                self.entries.pop(0)
-                continue
-            elapsed, text = self.entries[0]
-            token_ids = self._encode(text)
-            low, high = 0, len(token_ids)
-            while low < high:
-                middle = (low + high + 1) // 2
-                clipped = self._decode(token_ids[:middle]).rstrip()
-                candidate = self._render_entries([(elapsed, clipped)])
-                if self._token_count(candidate) <= self.MAX_TOKENS:
-                    low = middle
-                else:
-                    high = middle - 1
-            clipped = self._decode(token_ids[:low]).rstrip()
-            if clipped and self._token_count(self._render_entries([(elapsed, clipped)])) <= self.MAX_TOKENS:
-                self.entries[0] = (elapsed, clipped)
-            else:
-                self.entries.clear()
-        return bool(self.entries)
 
 
 class GcaStarterV2Mixin:
@@ -234,6 +132,7 @@ class GcaStarterV2Mixin:
         self._title_matcher = None
         self._lifecycle_state = "start"
         self._gameplay_confirmed = False
+        self._previous_strategic_findings = ""
         self._last_successful_restart_script_id = None
         self._lifecycle_recovery = None
         self._lifecycle_recommendations = {"start": [], "restart": []}
@@ -243,7 +142,6 @@ class GcaStarterV2Mixin:
         self._strategic_request_started_at = None
         self._next_strategic_at = self._strategic_initial_wait_s
         self._strategic_screenshots = deque(maxlen=32)
-        self._strategic_capture_counter = 0
         self._strategic_capture_counter = 0
         self._strategic_history = deque(maxlen=200)
         self._previous_recommended_script_ids = []
@@ -300,76 +198,6 @@ class GcaStarterV2Mixin:
             self._strategic_temp.cleanup()
         self._strategic_temp = tempfile.TemporaryDirectory(prefix="gcastarter-v2-")
 
-    def _ground_model_action(self, action: Mapping[str, Any]) -> bool:
-        if getattr(self, "backend", "gamescaling") == "codex_app_server":
-            from harnesses.actions import ActionContractError, validate_competition_actions
-            try:
-                validate_competition_actions([action], allowed_keys=self._allowed_keys,
-                    allow_clicks=self._allow_mouse, viewport=self._viewport, max_actions=1)
-                return True
-            except (ActionContractError, TypeError, ValueError):
-                return False
-        if action.get("action") != "gamescaling_chunk":
-            return False
-        steps = action.get("steps")
-        if not isinstance(steps, list) or len(steps) != 6:
-            return False
-        for step in steps:
-            if not isinstance(step, Mapping):
-                return False
-            keys = {str(key) for key in step.get("keys", ()) or ()}
-            if self._allowed_keys and not keys <= self._allowed_keys:
-                return False
-            if step.get("buttons") and not self._allow_mouse:
-                return False
-            if step.get("wheel") and not self._allow_mouse:
-                return False
-        return True
-
-    def _request_finished(self, task: asyncio.Task, observation, generation: int) -> None:
-        if self._task is not task or generation != self._request_generation:
-            return
-        self._task = None
-        try:
-            result = task.result()
-            decision = getattr(result, "decision", result)
-            plan = getattr(decision, "plan", None)
-            candidates = list(getattr(plan, "actions", ()) or ())
-            provider = getattr(decision, "provider_metadata", None)
-            if self.backend == "codex_app_server":
-                response_valid = (len(candidates) <= 1 and
-                    (not candidates or self._ground_model_action(candidates[0])))
-            else:
-                response_valid = (isinstance(provider, Mapping) and
-                    provider.get("gamescaling_parsed") is True and len(candidates) <= 1 and
-                    (not candidates or self._ground_model_action(candidates[0])))
-            if response_valid and isinstance(self.reasoning_memory, StarterReasoningMemory):
-                self.reasoning_memory.add(observation.t, getattr(decision, "thinking", None))
-            self._proposal = (result, float(observation.t), observation.episode_id)
-        except asyncio.CancelledError:
-            pass
-        except Exception as exc:
-            self._metrics["gcastarter_inference_errors"] = int(
-                self._metrics.get("gcastarter_inference_errors", 0)) + 1
-            self._last_trace = {"gcastarter_inference_error": f"{type(exc).__name__}: {exc}"[:240]}
-
-    def _submit(self, observation) -> None:
-        if getattr(self, "cpu_only", False) or self.client is None:
-            return
-        if self._task is None:
-            generation = self._request_generation
-            memory = self.reasoning_memory.render()
-            self._task = asyncio.create_task(self.client.decide(
-                observation, reasoning_memory=memory))
-            self._task.add_done_callback(lambda task: self._request_finished(
-                task, observation, generation))
-
-    @staticmethod
-    def _proposal_fresh(meta: tuple[Any, float, str | None], observation) -> bool:
-        _proposal, source_elapsed, episode_id = meta
-        age = float(observation.t) - source_elapsed
-        return bool(0.0 <= age <= 4.0 and episode_id == observation.episode_id)
-
     @staticmethod
     def _cpu_action(action: Mapping[str, Any]) -> dict[str, Any]:
         return dict(action)
@@ -382,8 +210,36 @@ class GcaStarterV2Mixin:
                 "gcastarter_opener_script", "gcastarter_strategic_script"}:
             return False
         previous = getattr(self, "_previous_script", None)
-        return bool(isinstance(previous, Mapping) and
-                    _verified_script_step_outcome(observation, previous) == "completed")
+        if not isinstance(previous, Mapping):
+            return False
+        return self._verified_record_for_previous(observation, previous)["status"] == "completed"
+
+    def _verification_accumulator(self, previous: Mapping[str, Any]):
+        from agents._gcastarter.execution_verification import ScriptStepEvidenceAccumulator
+        invocation = str(previous.get("script_execution_id") or "")
+        step_index = int(previous.get("step_index", 0))
+        key = (invocation, step_index)
+        accumulators = getattr(self, "_script_verification_accumulators", None)
+        if accumulators is None:
+            accumulators = self._script_verification_accumulators = {}
+        accumulator = accumulators.get(key)
+        if accumulator is None:
+            step = previous.get("step") if isinstance(previous.get("step"), Mapping) else {}
+            accumulator = ScriptStepEvidenceAccumulator(script_id=previous.get("script_id"),
+                script_execution_id=invocation, step_index=step_index,
+                requested_inputs={"keys": step.get("keys", ()),
+                    "mouse_buttons": step.get("mouse_buttons", ()),
+                    "mouse_position": step.get("mouse_position"), "wheel": step.get("wheel", 0)},
+                requested_duration_ms=float(step.get("duration_ms",
+                    previous.get("step_duration_ms", previous.get("dispatched_ms", 0)))),
+                frame_duration_ms=float(previous.get("frame_duration_ms", 50.0)),
+                viewport=tuple(previous.get("viewport", (1280.0, 720.0))))
+            accumulators[key] = accumulator
+        return accumulator
+
+    def _verified_record_for_previous(self, observation, previous: Mapping[str, Any]) -> dict[str, Any]:
+        return _verified_script_step_record(observation, previous,
+            self._verification_accumulator(previous))
 
     def _reset_v2_explorer(self, info: Mapping[str, Any], elapsed_s: float) -> None:
         self.explorer.reset_game(info)
@@ -525,7 +381,8 @@ class GcaStarterV2Mixin:
             self._active_step_remaining_ms = 0
             self._script_queue.replace([])
             recovery = {"kind": kind, "candidate": None, "attempted": [],
-                "verified_steps": set(), "active_observations": 0}
+                "verified_steps": set(), "active_observations": 0,
+                "last_active_observation": None}
             self._lifecycle_recovery = recovery
 
         # A lifecycle candidate only becomes eligible for transition credit after
@@ -541,10 +398,19 @@ class GcaStarterV2Mixin:
                     recovery["candidate"] = None
 
         if not title_match:
+            observation_id = getattr(observation, "observation_id", None)
+            observation_key = (str(observation_id) if observation_id is not None
+                else ("elapsed", now))
+            if observation_key == recovery.get("last_active_observation"):
+                # Repeated processing of the same screenshot is not fresh
+                # evidence and must not issue another input-release command.
+                return True, None
+            recovery["last_active_observation"] = observation_key
             recovery["active_observations"] += 1
-            if recovery.get("candidate_verified") and recovery["active_observations"] >= 2:
+            if recovery["active_observations"] >= 2:
                 successful_id = str(recovery.get("last_candidate") or "")
-                if kind == "restart" and successful_id in self._script_library.scripts:
+                if (recovery.get("candidate_verified") and kind == "restart" and
+                        successful_id in self._script_library.scripts):
                     self._last_successful_restart_script_id = successful_id
                 self._lifecycle_state = "active"
                 self._gameplay_confirmed = True
@@ -560,6 +426,7 @@ class GcaStarterV2Mixin:
             self.explorer.arm = None
             return True, self._lifecycle_release_chunk()
         recovery["active_observations"] = 0
+        recovery["last_active_observation"] = None
         self.explorer.arm = None
 
         if recovery.get("candidate_verified"):
@@ -604,18 +471,29 @@ class GcaStarterV2Mixin:
 
         script_id = self._active_script["script_id"]
         step = self._active_script["steps"][self._active_script_step]
-        final_chunk = (self._active_step_remaining_ms <= 198 and
-                       self._active_script_step == len(self._active_script["steps"]) - 1)
+        step_final_chunk = bool(step.get("wheel")) or self._active_step_remaining_ms <= 198
+        script_final_chunk = (step_final_chunk and
+            self._active_script_step == len(self._active_script["steps"]) - 1)
         action, dispatched_ms = self._script_action_chunk(self._active_script,
             self._active_script_step, self._active_step_remaining_ms,
-            final_chunk=final_chunk)
+            final_chunk=script_final_chunk)
         if not recovery.get("release_sent"):
             action["steps"] = [{"keys": [], "buttons": [], "wheel": 0,
-                                "duration_ms": 33}, *action.get("steps", [])]
+                                "duration_ms": 0}, *action.get("steps", [])]
             recovery["release_sent"] = True
+        verification_previous = {"script_id": script_id,
+            "script_execution_id": self._active_script_execution_id,
+            "step_index": self._active_script_step, "step": dict(step),
+            "frame_duration_ms": 1000.0 / max(1.0, float(getattr(observation, "fps", 20) or 20)),
+            "viewport": getattr(self, "_viewport", (1280, 720))}
+        verified_before = float(self._verification_accumulator(
+            verification_previous).record().actual_duration_ms or 0)
         self._previous_script = {"t": now, "script_id": script_id,
             "step_index": self._active_script_step, "step_count": len(self._active_script["steps"]),
             "dispatched_ms": dispatched_ms, "step": dict(step),
+            "step_duration_ms": step.get("duration_ms", 0),
+            "final_chunk": step_final_chunk, "script_final_chunk": script_final_chunk,
+            "verified_before_ms": verified_before,
             "viewport": getattr(self, "_viewport", (1280, 720)),
             "frame_duration_ms": 1000.0 / max(1.0, float(getattr(observation, "fps", 20) or 20)),
             "source": "gcastarter_lifecycle_script",
@@ -694,7 +572,7 @@ class GcaStarterV2Mixin:
             limit=30)
         findings = limit_findings_words(
             str(getattr(self, "_previous_strategic_findings", "") or ""),
-            min(50, int(getattr(self, "_strategic_max_words", 50))))
+            int(getattr(self, "_strategic_max_words", 50)))
         profile = self._strategic_prompt_profile()
         prompt = str(profile["user_prompt"]).format(
             game_name=game_name, game_rules=game_rules, controls=controls,
@@ -1035,6 +913,7 @@ class GcaStarterV2Mixin:
             self._gameplay_confirmed = False
             self._lifecycle_recovery = None
             self._lifecycle_state = "start"
+            self._script_verification_accumulators = {}
             self._gameplay_title_invalidated = False
             self._strategic_context_generation = int(
                 getattr(self, "_strategic_context_generation", 0)) + 1
@@ -1051,22 +930,26 @@ class GcaStarterV2Mixin:
         previous, self._previous_script = self._previous_script, None
         physical = "unverified"
         if previous is not None:
-            physical = _verified_script_step_outcome(observation, previous)
+            execution_record = self._verified_record_for_previous(observation, previous)
+            physical = str(execution_record["status"])
             record = {"t": previous["t"], "script_id": previous["script_id"],
                 "step_index": previous["step_index"], "accepted": succeeded,
                 "physical_execution_status": physical,
                 "physical_execution_verified": physical == "completed",
                 "visual_response": round(float(self.explorer.diff), 4),
                 "source": previous["source"]}
-            record["execution_record"] = _verified_script_step_record(observation, previous)
+            record["execution_record"] = execution_record
             self._strategic_history.append(record)
             if previous.get("request_id"):
                 record["request_id"] = previous["request_id"]
         if self._active_script is not None and previous is not None:
-            if physical == "completed":
-                self._active_step_remaining_ms = max(0,
-                    self._active_step_remaining_ms - int(previous["dispatched_ms"]))
-                if self._active_step_remaining_ms == 0:
+            if previous.get("script_execution_id") == getattr(self, "_active_script_execution_id", None):
+                verified_ms = float(execution_record.get("actual_duration_ms") or 0)
+                increase_ms = max(0.0, verified_ms - float(previous.get("verified_before_ms", 0)))
+                if increase_ms:
+                    self._active_step_remaining_ms = max(0,
+                        self._active_step_remaining_ms - round(increase_ms))
+                if physical == "completed" and self._active_step_remaining_ms == 0:
                     self._active_script_step += 1
                     if self._active_script_step >= len(self._active_script["steps"]):
                         self._active_script = None
@@ -1075,6 +958,11 @@ class GcaStarterV2Mixin:
                     else:
                         self._active_step_remaining_ms = int(
                             self._active_script["steps"][self._active_script_step]["duration_ms"])
+                elif physical in {"failed", "interrupted"} or (
+                        physical in {"partial", "unverified"} and previous.get("final_chunk")):
+                    self._active_script = None
+                    self._active_script_step = 0
+                    self._active_script_execution_id = None
             elif not self._action_continues_native_sequence(observation):
                 self._active_script = None
                 self._active_script_step = 0
@@ -1135,14 +1023,26 @@ class GcaStarterV2Mixin:
                     self.explorer.arms.append(arm)
                 self.explorer.arm = arm
                 self.explorer.arm_age = 0
-                final_chunk = (self._active_step_remaining_ms <= 198 and
-                               self._active_script_step == len(self._active_script["steps"]) - 1)
+                canonical_step = dict(self._active_script["steps"][self._active_script_step])
+                step_final_chunk = bool(canonical_step.get("wheel")) or self._active_step_remaining_ms <= 198
+                script_final_chunk = (step_final_chunk and
+                    self._active_script_step == len(self._active_script["steps"]) - 1)
+                verification_previous = {"script_id": script_id,
+                    "script_execution_id": self._active_script_execution_id,
+                    "step_index": self._active_script_step, "step": canonical_step,
+                    "step_duration_ms": canonical_step.get("duration_ms", 0),
+                    "frame_duration_ms": 1000.0 / max(1.0, float(info.get("fps") or 20)),
+                    "viewport": self._viewport}
+                accumulator = self._verification_accumulator(verification_previous)
+                verified_before = float(accumulator.record().actual_duration_ms or 0)
                 chosen, dispatched_ms = self._script_action_chunk(self._active_script,
                     self._active_script_step, self._active_step_remaining_ms,
-                    final_chunk=final_chunk)
+                    final_chunk=script_final_chunk)
                 self._previous_script = {"t": now, "script_id": script_id,
                     "step_index": self._active_script_step, "dispatched_ms": dispatched_ms,
-                    "step": dict(self._active_script["steps"][self._active_script_step]),
+                    "step": canonical_step, "step_duration_ms": canonical_step.get("duration_ms", 0),
+                    "final_chunk": step_final_chunk, "script_final_chunk": script_final_chunk,
+                    "verified_before_ms": verified_before,
                     "viewport": self._viewport,
                     "frame_duration_ms": 1000.0 / max(1.0, float(info.get("fps") or 20)),
                     "idle_step": not (self._active_script["steps"][self._active_script_step].get("keys") or
@@ -1181,6 +1081,19 @@ class GcaStarterV2Mixin:
                 "step_index": (self._previous_script.get("step_index")
                     if self._previous_script else None),
                 "dispatched_ms": (self._previous_script.get("dispatched_ms")
+                    if self._previous_script else None),
+                "step_duration_ms": (self._previous_script.get("step_duration_ms")
+                    if self._previous_script else None),
+                "requested_inputs": ({"keys": self._previous_script["step"].get("keys", []),
+                    "mouse_buttons": self._previous_script["step"].get("mouse_buttons", []),
+                    "mouse_position": self._previous_script["step"].get("mouse_position"),
+                    "wheel": self._previous_script["step"].get("wheel", 0)}
+                    if self._previous_script else None),
+                "script_step_final_chunk": (self._previous_script.get("final_chunk")
+                    if self._previous_script else None),
+                "step_count": len(self._active_script.get("steps", []))
+                    if self._active_script is not None else None,
+                "frame_duration_ms": (self._previous_script.get("frame_duration_ms")
                     if self._previous_script else None),
                 "request_id": (self._previous_script.get("request_id")
                     if self._previous_script else None),

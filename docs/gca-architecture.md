@@ -2,7 +2,7 @@
 
 GCA plays unfamiliar browser games from screenshots and public instructions. Its job is to improve gameplay score, not to maximize model calls, action counts, or enabled capabilities.
 
-**Architecture status:** Sections 1–5 describe the established V1 runtime. Section 6 documents the implemented V2 script-based strategic gameplay architecture. Its two-game fast evaluation is recorded separately; the standard four-game benchmark remains unrun.
+**Architecture status:** Sections 1–5 describe the established V1 runtime. Section 6 documents the implemented V2 script-based strategic gameplay architecture. The current GCA Starter release is **V2.1.1**; its lifecycle and CPU resumption corrections are recorded in [the V2.1.1 experiment](experiments/GCA-Starter-V2.1.1-lifecycle-resumption.md). Its two-game fast evaluation is recorded separately; the standard four-game benchmark remains unrun.
 
 ## 1. Runtime boundary
 
@@ -79,15 +79,16 @@ See [ABTI methodology](trace-analysis/ABTI.md) for evidence collection, the [sco
 
 ## 6. V2 — Script-based adaptive gameplay
 
-V2 replaces per-decision action arbitration as the primary gameplay architecture with two cooperating agents: a CPU agent that continuously selects and executes scripts from a library, and a strategic LLM that reviews gameplay experience asynchronously. The CPU remains responsible for gameplay execution while the LLM analyzes the preceding 30 seconds. The LLM is not on the action-dispatch path.
+V2 is implemented as an independent runtime in `agents/_gcastarter/agent.py` and `agents/_gcastarter/v2.py`, configured through `agents/_gcastarter/config.py`. A CPU agent continuously selects and executes scripts from a library. An optional strategic LLM asynchronously analyzes gameplay and supplies recommendations; it is not on the action-dispatch path. The standalone policy does not initialize legacy tactical inference, Agent57 or adaptive-strategy state.
 
 ### 6.1 Agents and script library
 
 - **CPU agent:** Selects and executes one script at a time from the current library. Scripts may be individual actions or ordered multi-step behaviours. CPU execution continues while the strategic request is pending.
-- **Strategic LLM:** Runs asynchronously every 30 seconds. It recommends identifiers from the existing library and may propose new scripts. Its response registers valid scripts and replaces the pending FIFO priority queue with recommended IDs followed by new IDs; it never sends input directly.
+- **Strategic LLM:** Runs asynchronously at the configured `--llm-freq` cadence (10 seconds by default), after the configured initial `--wait-llm-call` delay. The request includes up to ten recent screenshots sampled at the configured `--sample-freq` (0.6 seconds by default), from the preceding ten-second evidence window, plus execution history and the current script catalogue. Its response recommends existing gameplay IDs, `start` and `restart` lifecycle IDs, new scripts and cumulative findings. Valid new scripts are registered and the pending priority queue is replaced by recommended IDs followed by new IDs; the LLM never sends input directly.
 - **Initial library:** Seeded from the existing CPU exploration arms and recovery behaviours, represented using the canonical script format below. This retains familiar individual actions while allowing reusable multi-step behaviours.
 - **Persistent advisory library:** `agents/_gcastarter/script_library.json` stores the canonical union of V2 CPU seed and lifecycle-recovery scripts. Post-run consolidation compares generated scripts against this file; it does not modify the file.
-- **Strategic prompt and model selection:** GCA Starter V2 defaults to prompt V1 and GPT-6-Luna through Codex app-server. `tools/gcastarter.py --strategic-prompt v2` selects the strategy-focused prompt variant without changing the script schema or executor. `--qwen3.8` selects the local Qwen3.8 OpenAI-compatible endpoint for 30-second multimodal strategic script reviews; post-mortem and consolidation review remain on Codex app-server.
+- **Standalone configuration:** `GcaStarterV2Config` contains evaluation, strategic model, strategic prompt, script execution and debug settings. `--cpu` sets the strategic model and prompt configuration to `None`, and initializes CPU script execution and lifecycle handling without model setup or inference. Otherwise the selectable strategic backends are Codex app-server and the configured OpenAI-compatible inference endpoint. The V2 CLI constructs this config directly and does not inherit V1 or Agent57 runtime settings.
+- **Strategic prompt and model selection:** GCA Starter V2 defaults to prompt V1 and GPT-6-Luna through Codex app-server. `tools/gcastarter.py --strategic-prompt v2` selects the strategy-focused prompt variant without changing the script schema or executor. The Qwen CLI options select local OpenAI-compatible endpoints for multimodal strategic script reviews; post-mortem and consolidation review remain on Codex app-server.
 - **Script retention decisions:** Consolidation responses assess candidates independently from the final retain list. Rejected candidates remain documented for review, and only explicitly retained scripts are emitted as recommendations; an empty recommendation list is valid.
 - **Library updates:** A new script is admitted only after schema validation, unique-ID checking, and validation against the game's public controls and the native action interface. An admitted script is available to later CPU selections. Recommendations must refer to identifiers already present in the library or admitted from the same response.
 
@@ -187,7 +188,7 @@ The response returns both recommendations and new scripts. Each new script uses 
 
 The response schema's relative `$ref` resolves to the canonical gameplay-script schema above. The schema sent to the model combines these definitions through that reference; it does not maintain a separately editable copy of the executable script definition.
 
-The strategic prompt contains game rules and controls, screenshots sampled every two seconds over the preceding 30 seconds, confirmed timestamped script executions and visual effects, the current library, and previous strategic findings. Recommendations must reference library IDs. Each new script is validated independently; invalid scripts are reported and omitted while valid scripts from the same response can still be registered.
+The strategic prompt contains game rules and controls, up to ten screenshots sampled at the configured interval from the preceding ten seconds, timestamped execution history and visual effects, the current library, and previous strategic findings. Recommendations must reference library IDs. Each new script is validated independently; invalid scripts are reported and omitted while valid scripts from the same response can still be registered.
 
 After the V2 visual post-mortem, an advisory GPT-6-Luna medium consolidation review
 uses confirmed generated-script executions, nearby before/during/after screenshots,
@@ -199,13 +200,13 @@ humans select any entries for later manual addition.
 
 ### 6.4 Gameplay loop and boundaries
 
-1. During the first 30 seconds, CPU selects and executes scripts using its existing adaptive exploration mechanism.
-2. Every 30 seconds, the Strategic LLM asynchronously reviews the preceding gameplay window while CPU execution continues.
+1. CPU selects and executes scripts using its adaptive exploration mechanism; the first strategic request waits for `--wait-llm-call` seconds (10 by default).
+2. At each `--llm-freq` boundary (10 seconds by default), the Strategic LLM asynchronously reviews recent screenshots and execution history while CPU execution continues. A scheduled request is skipped while an earlier request is pending.
 3. The agent validates and registers new scripts, then replaces the pending FIFO queue with recommended IDs followed by generated IDs, preserving each response list's order.
 4. CPU completes its currently executing script, then executes the next queued script. A newer response replaces only the unstarted queue; it never interrupts the active script.
 5. Every executed script contributes confirmed outcomes to the existing CPU effectiveness statistics. When the queue is empty, CPU resumes adaptive selection across the updated script library.
 
-The V2 runtime uses CPU script execution and periodic strategic LLM analysis. Agent57 reward learning and continuous tactical LLM inference are outside this design. Script validation, queue replacement and active-script completion are covered by regression tests. A two-game, 100-second fast evaluation completed on 2026-12-19; gameplay score impact remains unvalidated by the standard four-game benchmark.
+Lifecycle recovery has three states: `start`, `active` and `restart`. The CPU immediately selects compatible library or strategic lifecycle candidates, interrupts gameplay scripts after terminal transitions, and checks fresh screenshots for a return to active gameplay. Previously successful restart scripts retain priority. Once active gameplay is verified, normal CPU script selection resumes. Agent57 reward learning and tactical action inference are outside this design. Findings are scoped to an episode and constrained consistently by the configured `--max-words` limit in the prompts, structured response schema and retained memory. Script validation, queue replacement and active-script completion are covered by regression tests. A two-game, 100-second fast evaluation completed on 2026-12-19; gameplay score impact remains unvalidated by the standard four-game benchmark.
 
 ### 6.5 Evaluation post-mortem
 

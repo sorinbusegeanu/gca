@@ -80,9 +80,8 @@ def test_press_then_release_and_simultaneous_input_are_verified_across_interval(
     dispatches = [
         {"script_execution_id": invocation, "script_step_index": 0,
          "execution_id": "native", "physical_dispatch_id": "press",
-         "event": "input_state", "physical_input_state": {
-             "keys": ["d"], "buttons": ["right"], "client_x": 640,
-             "client_y": 360, "wheel": 0}},
+         "event": "mousemove", "client_x": 640, "client_y": 360,
+         "physical_input_state": {"keys": ["d"], "buttons": ["right"], "wheel": 0}},
         {"script_execution_id": invocation, "script_step_index": 0,
          "execution_id": "native", "physical_dispatch_id": "release",
          "event": "input_state", "physical_input_state": {
@@ -116,7 +115,7 @@ def test_sequential_nonconcurrent_inputs_do_not_confirm_a_simultaneous_request()
         completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
             "execution_id": "n", "state": "completed", "started_frame": 0,
             "terminated_frame": 4, "frame_duration_ms": 50}], frame_duration_ms=50)
-    assert record.status == "partial"
+    assert record.status == "failed"
 
 
 def test_native_chunks_accumulate_across_observations_and_use_runtime_frames():
@@ -170,9 +169,36 @@ def test_trace_assembler_requires_canonical_full_script_step_durations():
                 "keys": ["d"], "buttons": [], "wheel": 0}}},
         {"event_type": "action.execution_feedback", "payload": {
             "script_execution_id": "inv", "script_step_index": 0, "execution_id": "n",
-            "state": "completed", "started_frame": 0, "terminated_frame": 4,
+            "state": "completed", "started_frame": 0, "terminated_frame": 2,
             "frame_duration_ms": 50}}]
     records = verify_trace_script_steps(events)
     assert len(records) == 1
     assert records[0].requested_duration_ms == 200
     assert records[0].status == "partial"
+
+
+def test_runtime_game_clock_dispatch_interval_beats_slow_completion_polling():
+    invocation = "inv-click"
+    dispatches = [
+        {"script_execution_id": invocation, "script_step_index": 0,
+         "execution_id": "native-click", "physical_dispatch_id": "press",
+         "event": "mousedown", "button": "left", "client_x": 800, "client_y": 500,
+         "input_dispatch_game_time_s": 0.483,
+         "physical_input_state": {"keys": [], "buttons": ["left"], "x": 800,
+             "y": 500, "wheel": 0}},
+        {"script_execution_id": invocation, "script_step_index": 0,
+         "execution_id": "native-click", "physical_dispatch_id": "release",
+         "event": "mouseup", "button": "left", "input_dispatch_game_time_s": 0.533,
+         "physical_input_state": {"keys": [], "buttons": [], "wheel": 0}},
+    ]
+    record = verify_script_step(script_id="start-click", script_execution_id=invocation,
+        step_index=0, requested_inputs={"keys": [], "mouse_buttons": ["left"],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=50,
+        dispatch_events=dispatches, completion_events=[{
+            "script_execution_id": invocation, "script_step_index": 0,
+            "execution_id": "native-click", "state": "completed",
+            "started_at_monotonic_s": 10.0, "terminated_at_monotonic_s": 10.376,
+            "frame_duration_ms": 50}], frame_duration_ms=50, viewport=(1600, 1000))
+
+    assert record.status == "completed"
+    assert record.actual_duration_ms == pytest.approx(50)

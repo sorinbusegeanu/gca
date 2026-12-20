@@ -542,6 +542,50 @@ def test_execution_verification_accepts_frame_quantized_duration(tmp_path):
     assert result["scripts"][0]["executions"][0]["verification_status"] == "completed"
 
 
+def test_consolidation_sums_native_chunks_against_canonical_step_duration(tmp_path):
+    script = {"script_id": "split-step", "steps": [_step(["Space"], 396)]}
+    invocation = "split-invocation"
+    events = []
+    for index, (start_frame, end_frame) in enumerate(((0, 6), (6, 12))):
+        native_id = f"native-{index}"
+        events.extend([
+            {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": index * .2,
+             "payload": {"selected_source": "gcastarter_strategic_script",
+                 "script_id": script["script_id"], "script_identity": _script_identity(script),
+                 "script_execution_id": invocation, "step_index": 0, "dispatched_ms": 198,
+                 "step_duration_ms": 396, "requested_inputs": {
+                     "keys": ["Space"], "mouse_buttons": [], "mouse_position": None, "wheel": 0},
+                 "script_step_final_chunk": index == 1}},
+            {"event_type": "input.dispatched", "payload": {
+                "event": "keydown", "key": "Space", "execution_id": native_id,
+                "script_execution_id": invocation, "script_step_index": 0,
+                "physical_dispatch_id": f"{native_id}:down",
+                "physical_input_state": {"keys": ["Space"], "buttons": [], "wheel": 0}}},
+            {"event_type": "action.execution_feedback", "payload": {
+                "execution_id": native_id, "script_execution_id": invocation,
+                "script_step_index": 0, "state": "completed",
+                "started_frame": start_frame, "terminated_frame": end_frame,
+                "frame_duration_ms": 33}},
+        ])
+    result = collect_script_execution_evidence([{"game_id": "split", "events": events}],
+        {script["script_id"]: script}, tmp_path)
+    execution = result["scripts"][0]["executions"][0]
+    assert execution["verification_status"] == "completed"
+    assert execution["actual_input"][0]["actual_duration_ms"] == pytest.approx(396)
+
+
+def test_consolidation_rejects_truncated_canonical_multistep_invocation(tmp_path):
+    script = {"script_id": "truncated", "steps": [
+        _step(["ArrowLeft"], 100), _step(["ArrowRight"], 200)]}
+    events = _generated_execution_events(script, "gcastarter_cpu_script",
+        [("obs-left", 0, ["ArrowLeft"])])
+    result = collect_script_execution_evidence([{"game_id": "truncated", "events": events}],
+        {script["script_id"]: script}, tmp_path)
+    execution = result["scripts"][0]["executions"][0]
+    assert execution["verification_status"] == "partial"
+    assert result["scripts"][0]["executed"] is False
+
+
 def test_native_failure_and_interruption_are_distinguished_from_partial_and_unverified(tmp_path):
     script = {"script_id": "states", "steps": [_step(["Space"], 100)]}
     statuses = {}

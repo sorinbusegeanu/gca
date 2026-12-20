@@ -1,7 +1,6 @@
 """Standalone GCA Starter V2 policy implementation."""
 from __future__ import annotations
 
-import asyncio
 import os
 from pathlib import Path
 from typing import Any, Mapping
@@ -51,10 +50,6 @@ class GcaStarterV2Policy(GcaStarterV2Mixin):
                 reasoning_effort=config.get("gamescaling_reasoning_effort"))
         self.controller_id = self.backend
         self.explorer = NotebookExplorer(seed=int(config.get("gcastarter_explorer_seed", 7)))
-        self._task: asyncio.Task | None = None
-        self._proposal = None
-        self._request_generation = 0
-        self._mute_until = -1.0
         self._context = None
         self._allowed_keys: set[str] = set()
         self._allow_mouse = True
@@ -64,8 +59,6 @@ class GcaStarterV2Policy(GcaStarterV2Mixin):
         self._trace_writer = None
         self.debug_dump_enabled = bool(config.get("gcastarter_debug", False))
         self.debug_dump_writer = None
-        self.adaptive_strategy = None
-        self._adaptive_pending_action = None
         self._last_action_source = None
         self._reset_v2_episode_state()
 
@@ -91,18 +84,14 @@ class GcaStarterV2Policy(GcaStarterV2Mixin):
         return {**client_trace, **self._last_trace}
 
     def _invalidate_episode_requests(self):
-        self._request_generation += 1
         if self.client is not None:
             self.client.invalidate_pending()
-        tasks = (self._task, self._strategic_task)
-        self._task = None
-        self._strategic_task = None
-        for task in tasks:
-            if task is not None and not task.done():
-                task.cancel()
+        task, self._strategic_task = self._strategic_task, None
+        if task is not None and not task.done():
+            task.cancel()
         self._strategic_completed = None
         self._strategic_submission = None
-        return tasks[0]
+        return task
 
     def _debug_selected_action(self, observation, action, source: str, reason: str, *,
                                request_id: str | None = None,
@@ -160,7 +149,6 @@ class GcaStarterV2Policy(GcaStarterV2Mixin):
 
     async def finish_episode(self) -> None:
         self._invalidate_episode_requests()
-        self._proposal = None
         temporary = getattr(self, "_strategic_temp", None)
         if temporary is not None:
             temporary.cleanup()

@@ -220,7 +220,7 @@ def collect_script_execution_evidence(
                             "elapsed_s": _event_time(event), "path": str(path)})
             elif kind == "input.dispatched":
                 dispatches.append((_event_time(event), payload))
-            elif kind == "action.execution":
+            elif kind in {"action.execution", "action.execution_feedback"}:
                 execution_id = str(payload.get("execution_id") or "")
                 if execution_id:
                     native_by_id.setdefault(execution_id, []).append((_event_time(event), payload))
@@ -260,6 +260,9 @@ def collect_script_execution_evidence(
                 "elapsed_s": _event_time(event), "step_index": step_index,
                 "script_execution_id": str(payload.get("script_execution_id") or f"unidentified:{index}"),
                 "request_id": payload.get("request_id"), "dispatched_ms": payload.get("dispatched_ms"),
+                "step_duration_ms": payload.get("step_duration_ms"),
+                "requested_inputs": payload.get("requested_inputs"),
+                "script_step_final_chunk": payload.get("script_step_final_chunk"),
                 "viewport_width": payload.get("viewport_width"),
                 "viewport_height": payload.get("viewport_height")})
         invocations: dict[str, list[dict[str, Any]]] = {}
@@ -284,7 +287,13 @@ def collect_script_execution_evidence(
                     if row.get("viewport_width")), 1280)
                 height = next((row.get("viewport_height") for row in selected
                     if row.get("viewport_height")), 720)
-                requested_ms = sum(float(row.get("dispatched_ms") or 0) for row in selected)
+                # Verification is against the canonical library definition, not the
+                # amount dispatched in a possibly truncated invocation.
+                requested_ms = float(step.get("duration_ms", 0) or 0)
+                selected_ms = sum(float(row.get("dispatched_ms") or 0) for row in selected)
+                chunk_flags = [row.get("script_step_final_chunk") for row in selected
+                    if isinstance(row.get("script_step_final_chunk"), bool)]
+                final_chunk = any(chunk_flags) if chunk_flags else None
                 record = verify_script_step(script_id=candidate["script"].get("script_id"),
                     script_execution_id=invocation_id, step_index=step_index,
                     requested_inputs={"keys": step.get("keys", ()),
@@ -295,7 +304,7 @@ def collect_script_execution_evidence(
                     completion_events=[payload for _, payload in native_rows],
                     frame_duration_ms=max([float(payload.get("frame_duration_ms", 50.0))
                         for _, payload in native_rows] or [50.0]),
-                    viewport=(float(width), float(height)))
+                    viewport=(float(width), float(height)), final_chunk=final_chunk)
                 status = record.status
                 step_statuses.append(status)
                 steps_result.append({**record.to_dict(), "verification_status": status,
@@ -304,7 +313,8 @@ def collect_script_execution_evidence(
                     "dispatch_events": [payload.get("event") for _, payload in dispatch_rows],
                     "physical_dispatch_ids": [payload.get("physical_dispatch_id") for _, payload in dispatch_rows
                         if payload.get("physical_dispatch_id")],
-                    "dispatched_ms": requested_ms})
+                    "dispatched_ms": selected_ms,
+                    "canonical_duration_ms": requested_ms})
             selected_order = [row["step_index"] for row in segment]
             unique_order = list(dict.fromkeys(selected_order))
             ordered = unique_order == list(range(len(candidate["script"].get("steps", []))))
