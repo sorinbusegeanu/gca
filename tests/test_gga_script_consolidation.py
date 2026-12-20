@@ -24,6 +24,19 @@ def test_persistent_seed_library_matches_the_v2_cpu_seed_behaviours():
                 script["script_id"] for script in scripts}
 
 
+def test_library_loader_accepts_and_rederives_description_metadata(tmp_path):
+    script = {"script_id": "fire", "description": "old inaccurate text", "steps": [{
+        "keys": ["Space"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 250}]}
+    path = tmp_path / "script_library.json"
+    path.write_text(json.dumps([script]), encoding="utf-8")
+
+    loaded = load_script_library(path)
+
+    assert loaded == [{"script_id": "fire", "description": "hold Space for 250 ms",
+        "steps": script["steps"]}]
+
+
 def test_script_evidence_requires_confirmed_execution_and_selects_neighbor_screenshots(tmp_path):
     from PIL import Image
 

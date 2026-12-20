@@ -1450,6 +1450,31 @@ _VERSION_EXECUTION_PROFILES["V2.0.26-GCA-Starter"] = {
     "starter_version": "V2.0.26",
     "profile_description": "GCA Starter V2.0.26 adds concise step-derived script descriptions to the runtime library and strategic catalogue",
 }
+_VERSION_EXECUTION_PROFILES["V2.0.27-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.26-GCA-Starter"],
+    "starter_version": "V2.0.27",
+    "profile_description": "GCA Starter V2.0.27 requests low reasoning effort for Qwen4 through Strata",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.28-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.27-GCA-Starter"],
+    "starter_version": "V2.0.28",
+    "profile_description": "GCA Starter V2.0.28 fixes lifecycle recovery candidate retention, confirmed CPU feedback, native sequence continuation, standard gameplay pool reset and incomplete FastEval5 reporting",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.29-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.28-GCA-Starter"],
+    "starter_version": "V2.0.29",
+    "profile_description": "GCA Starter V2.0.29 exposes local inference reasoning effort through --reasoning while preserving Qwen4 low as its default",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.30-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.29-GCA-Starter"],
+    "starter_version": "V2.0.30",
+    "profile_description": "GCA Starter V2.0.30 aligns script consolidation validation with the executable library's optional derived description metadata and complete lifecycle seeds",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.31-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.30-GCA-Starter"],
+    "starter_version": "V2.0.31",
+    "profile_description": "GCA Starter V2.0.31 adds Qwen4 reasoning off and xhigh CLI options matching the Strata Qwen4 API contract",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1608,7 +1633,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.26"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.31"}
 
 
 def latest_registered_version(agent: str,
@@ -5742,6 +5767,8 @@ async def run_gga_benchmark(args) -> int:
         "agent": agent_kind,
         "gcastarter_backend": (getattr(args, "gcastarter_backend", "gamescaling")
                               if agent_kind == "gcastarter" else None),
+        "gcastarter_llm_frequency_s": getattr(args, "gcastarter_llm_frequency_s", 10.0)
+            if agent_kind == "gcastarter" else None,
         "gcastarter_architecture": (
             _version_execution_profile(benchmark_version).get("starter_architecture", "v1")
             if agent_kind == "gcastarter" else None),
@@ -5814,11 +5841,13 @@ async def run_gga_benchmark(args) -> int:
             "max_tokens": getattr(args, "gamescaling_max_tokens", 512),
             "timeout_s": getattr(args, "gamescaling_timeout_s", 30.0),
             "history_len": getattr(args, "gamescaling_history_len", 5),
+            "reasoning_effort": getattr(args, "gamescaling_reasoning_effort", None),
             "context_source": "confirmed GGA execution history",
         } if agent_kind in {"gamescaling", "gcastarter"} and not (
             agent_kind == "gcastarter" and
             getattr(args, "gcastarter_backend", "gamescaling") == "codex_app_server") else None),
-        "codex_app_server": ({"model": "gpt-6-luna", "effort": "medium",
+        "codex_app_server": ({"model": "gpt-6-luna",
+            "effort": getattr(args, "gcastarter_codex_effort", "medium"),
             "transport": "persistent codex app-server", "episode_isolation": "ephemeral thread"}
             if agent_kind == "gcastarter" and
             getattr(args, "gcastarter_backend", "gamescaling") == "codex_app_server" else None),
@@ -5992,6 +6021,8 @@ async def run_gga_benchmark(args) -> int:
             "lumine2_instruction": getattr(args, "lumine2_instruction", None),
             "gamescaling_model": getattr(args, "gamescaling_model", "gamescaling"),
             "gcastarter_backend": getattr(args, "gcastarter_backend", "gamescaling"),
+            "gcastarter_llm_frequency_s": getattr(args, "gcastarter_llm_frequency_s", 10.0),
+            "gcastarter_codex_effort": getattr(args, "gcastarter_codex_effort", "medium"),
             "gcastarter_architecture": _version_execution_profile(benchmark_version).get(
                 "starter_architecture", "v1"),
             "gcastarter_strategic_prompt_variant": getattr(
@@ -6014,6 +6045,7 @@ async def run_gga_benchmark(args) -> int:
             "gamescaling_timeout_s": getattr(args, "gamescaling_timeout_s", 30.0),
             "gamescaling_history_len": getattr(args, "gamescaling_history_len", 5),
             "gamescaling_reasoning": getattr(args, "gamescaling_reasoning", True),
+            "gamescaling_reasoning_effort": getattr(args, "gamescaling_reasoning_effort", None),
             "tactical_config": {
                 "enabled": tactical_enabled,
                 "model": tactical_profile.model,

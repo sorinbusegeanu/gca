@@ -42,7 +42,7 @@ converted movement once per action window and serializing confirmed actions with
 relative deltas. V1.4.8 gameplay score remains unvalidated until benchmarking.
 Historical global-version rows remain unchanged.
 
-The active GCA Starter code/profile is `V2.0.26-GCA-Starter`, which retains the
+The active GCA Starter code/profile is `V2.0.31-GCA-Starter`, which retains the
 V2.0.0 CPU script library and 30-second asynchronous strategic LLM cycle, fixes
 official-runtime P95 extraction for strategic script responses, and adds a
 trace-backed, GPT-6-Luna medium post-mortem after each evaluation. V2.0.0's two-game
@@ -51,6 +51,11 @@ trace-backed, GPT-6-Luna medium post-mortem after each evaluation. V2.0.0's two-
 no execution errors or decision timeouts. This is a short run, so it is excluded
 from the comparable four-game benchmark table below. See
 `docs/experiments/GCA-Starter-V2.0.0-strategic-script-fast-eval.md`.
+V2.0.28 contains targeted lifecycle, execution-feedback, standard script-pool
+and FastEval5 completeness corrections. V2.0.29 adds the reasoning-effort CLI
+option for the selected backend. V2.0.30 fixes script-consolidation validation for described library
+entries. V2.0.31 supports Qwen4 reasoning `off` and `xhigh`. Gameplay scores for
+these versions are unvalidated.
 V2.0.2's post-mortem integration was exercised in a two-game 100-second fast
 evaluation, which scored 0.059039 aggregate. V2.0.3 copies `results.md`, `sysout.md`
 and `postmortem.md` into the ABTI run mirror. V2.0.4 changes lifecycle stagnation
@@ -154,6 +159,11 @@ receives only script IDs and descriptions; the LLM's existing script response
 schema remains `script_id` plus `steps`. No gameplay benchmark was run for this
 catalogue change. See
 `docs/experiments/GCA-Starter-V2.0.26-script-descriptions.md`.
+V2.0.27 sends `reasoning_effort: low` on the `--qwen4` Strata request. The
+Qwen3.8 and Codex app-server paths retain their previous reasoning settings. The
+request trace records the effective value. Focused tests pass; no gameplay run
+was performed. See
+`docs/experiments/GCA-Starter-V2.0.27-qwen4-low-reasoning.md`.
 The V2.0.10 Off Line post-mortem's reported 31-second restart interval was not
 continuous: retained screenshots show multiple short active rounds separated by
 title/death frames. The earlier interval estimate was too coarse.

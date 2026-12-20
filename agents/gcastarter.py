@@ -472,11 +472,16 @@ class GcaStarterPolicy:
             raise ValueError("GCA Starter strategic prompt variant must be v1 or v2")
         if self.script_v2 and self.backend not in {"codex_app_server", "gamescaling"}:
             raise ValueError("GCA Starter V2 supports Codex app-server or OpenAI-compatible strategic inference")
+        self._strategic_interval_s = float(config.get(
+            "gcastarter_llm_frequency_s", STRATEGIC_INTERVAL_S))
+        if not np.isfinite(self._strategic_interval_s) or self._strategic_interval_s <= 0:
+            raise ValueError("GCA Starter LLM frequency must be a positive number of seconds")
         self.strategic_model_id = str(config.get("gamescaling_model") or
             ("gpt-6-luna" if self.backend == "codex_app_server" else "gamescaling"))
         if self.backend == "codex_app_server":
             from agents.codex_app_server import CodexAppServerClient
-            self.client = CodexAppServerClient(model="gpt-6-luna", effort="medium",
+            self.client = CodexAppServerClient(model="gpt-6-luna",
+                effort=str(config.get("gcastarter_codex_effort", "medium")),
                 timeout_s=float(config.get("gcastarter_codex_timeout_s", 120.0)))
         else:
             self.client = GameScalingProposalClient(
@@ -492,7 +497,8 @@ class GcaStarterPolicy:
             timeout_s=float(config.get("gamescaling_timeout_s", 30.0)),
             history_len=int(config.get("gamescaling_history_len", 5)),
             reasoning=bool(config.get("gamescaling_reasoning", True)),
-            json_action_prompt_variant=config.get("gcastarter_json_action_prompt_variant"))
+            json_action_prompt_variant=config.get("gcastarter_json_action_prompt_variant"),
+            reasoning_effort=config.get("gamescaling_reasoning_effort"))
         self.controller_id = self.backend
         self.explorer = NotebookExplorer(seed=int(config.get("gcastarter_explorer_seed", 7)))
         self._task: asyncio.Task | None = None
@@ -523,6 +529,7 @@ class GcaStarterPolicy:
         self._gameplay_confirmed = False
         self._last_successful_restart_script_id: str | None = None
         self._lifecycle_recovery: dict[str, Any] | None = None
+        self._lifecycle_attempted_by_kind: dict[str, set[str]] = {"start": set(), "restart": set()}
         self._lifecycle_blocked_until_non_title = False
         self._lifecycle_retry_cooldown_s = max(0.1, float(
             config.get("gcastarter_lifecycle_retry_cooldown_s", 2.0)))
@@ -536,7 +543,7 @@ class GcaStarterPolicy:
         self._strategic_completed: tuple[Any, ...] | None = None
         self._strategic_request_id: str | None = None
         self._strategic_request_started_at: float | None = None
-        self._next_strategic_at = STRATEGIC_INTERVAL_S
+        self._next_strategic_at = self._strategic_interval_s
         self._strategic_screenshots: deque[tuple[float, str, Path]] = deque(maxlen=32)
         self._strategic_history: deque[dict[str, Any]] = deque(maxlen=200)
         self._previous_script: dict[str, Any] | None = None
@@ -663,13 +670,14 @@ class GcaStarterPolicy:
         self._gameplay_confirmed = False
         self._last_successful_restart_script_id = None
         self._lifecycle_recovery = None
+        self._lifecycle_attempted_by_kind = {"start": set(), "restart": set()}
         self._lifecycle_blocked_until_non_title = False
         self._lifecycle_retry_after = 0.0
         self._lifecycle_recommendations = {"start": [], "restart": []}
         self._lifecycle_last_gray = None
         self._strategic_task = None
         self._strategic_completed = None
-        self._next_strategic_at = STRATEGIC_INTERVAL_S
+        self._next_strategic_at = self._strategic_interval_s
         self._strategic_screenshots = deque(maxlen=32)
         self._strategic_history = deque(maxlen=200)
         self._previous_script = None
@@ -709,7 +717,11 @@ class GcaStarterPolicy:
             self._register_v2_lifecycle_scripts(allowed, declared_start,
                                                  declared_restart,
                                                  any_key_starts=any_key_starts)
-            self.explorer.arms = self._v2_exploration_arms(script_arms)
+            standard_gameplay = [("script", script_id)
+                for script_id in self._script_library.scripts
+                if script_id not in self._lifecycle_script_ids]
+            self.explorer.arms = self._v2_exploration_arms(list(dict.fromkeys(
+                [*script_arms, *standard_gameplay])))
             self._v2_script_arms = set(self.explorer.arms)
             self.explorer.last_elapsed = -1.0
             if getattr(self, "_strategic_temp", None) is not None:
@@ -843,8 +855,7 @@ class GcaStarterPolicy:
                 "gcastarter_opener_script", "gcastarter_strategic_script"}:
             return False
         result = getattr(observation, "previous_result", None)
-        return (isinstance(result, Mapping) and bool(result.get("actions")) and
-                not result.get("errors"))
+        return self._action_succeeded(observation)
 
     def _reset_v2_explorer(self, info: Mapping[str, Any], elapsed_s: float) -> None:
         self.explorer.reset_game(info)
@@ -855,7 +866,11 @@ class GcaStarterPolicy:
             except ValueError:
                 continue
             arms.append(("script", script["script_id"]))
-        self.explorer.arms = self._v2_exploration_arms(arms)
+        standard_gameplay = [("script", script_id)
+            for script_id in (self._script_library.scripts if self._script_library else ())
+            if script_id not in getattr(self, "_lifecycle_script_ids", set())]
+        self.explorer.arms = self._v2_exploration_arms(list(dict.fromkeys(
+            [*arms, *standard_gameplay])))
         # NotebookExplorer normally resets once on its first screenshot.
         # V2 has already rebuilt the script arms from that screenshot's controls.
         self.explorer.last_elapsed = float(elapsed_s) - 0.001
@@ -973,6 +988,13 @@ class GcaStarterPolicy:
         title_match = self._title_matcher.matches(gray)
         now = float(observation.t)
         recovery = getattr(self, "_lifecycle_recovery", None)
+        attempted_by_kind = getattr(self, "_lifecycle_attempted_by_kind", None)
+        if not isinstance(attempted_by_kind, dict):
+            attempted_by_kind = {"start": set(), "restart": set()}
+            self._lifecycle_attempted_by_kind = attempted_by_kind
+        if recovery is not None:
+            attempted_by_kind.setdefault(str(recovery.get("kind", "start")), set()).update(
+                str(item) for item in recovery.get("attempted", ()) if item)
 
         if not title_match:
             self._lifecycle_blocked_until_non_title = False
@@ -991,6 +1013,10 @@ class GcaStarterPolicy:
 
         if recovery is not None and now - float(recovery.get(
                 "recovery_started_at", recovery["cycle_started_at"])) >= self._lifecycle_recovery_timeout_s:
+            attempted = attempted_by_kind.setdefault(str(recovery.get("kind", "start")), set())
+            attempted.update(str(item) for item in recovery.get("attempted", ()) if item)
+            if recovery.get("candidate"):
+                attempted.add(str(recovery["candidate"]))
             self._restore_suspended_script(recovery)
             self._lifecycle_recovery = None
             self._lifecycle_blocked_until_non_title = True
@@ -1040,7 +1066,8 @@ class GcaStarterPolicy:
             release_pending = (self._active_script is not None or
                 (previous is not None and previous.get("source") !=
                  "gcastarter_lifecycle_script"))
-            recovery = {"kind": kind, "attempted": [], "candidate": None,
+            recovery = {"kind": kind,
+                "attempted": list(attempted_by_kind.setdefault(kind, set())), "candidate": None,
                 "cycle_started_at": now, "recovery_started_at": now,
                 "release_pending": release_pending,
                 "away_observations": 0, "active_change_observations": 0,
@@ -1058,12 +1085,13 @@ class GcaStarterPolicy:
                 self._active_script is None and previous.get("script_id") == recovery.get("candidate")):
             if recovery["candidate"] not in recovery["attempted"]:
                 recovery["attempted"].append(recovery["candidate"])
+            attempted_by_kind.setdefault(kind, set()).add(recovery["candidate"])
             recovery["candidate"] = None
             recovery["release_pending"] = True
 
+        recommended = list(getattr(self, "_lifecycle_recommendations", {}).get(kind, ()))
         candidates = list(dict.fromkeys([
-            *getattr(self, "_lifecycle_scripts", {}).get(kind, ()),
-            *getattr(self, "_lifecycle_recommendations", {}).get(kind, ())]))
+            *recommended, *getattr(self, "_lifecycle_scripts", {}).get(kind, ())]))
         if (kind == "restart" and
                 self._last_successful_restart_script_id in candidates):
             successful = self._last_successful_restart_script_id
@@ -1076,9 +1104,9 @@ class GcaStarterPolicy:
             if selected_id is None:
                 if now - float(recovery["cycle_started_at"]) < 2.0:
                     return True, self._lifecycle_release_chunk()
-                recovery["attempted"] = []
                 recovery["cycle_started_at"] = now
-                selected_id = next(iter(candidates), None)
+                selected_id = next((item for item in recommended if item in candidates), None)
+                selected_id = selected_id or next(iter(candidates), None)
             if selected_id is None or self._script_library is None:
                 return True, self._lifecycle_release_chunk()
             self._active_script = self._script_library.scripts[selected_id]
@@ -1164,7 +1192,8 @@ class GcaStarterPolicy:
             script_library=json.dumps([{"script_id": script["script_id"],
                 "description": script["description"]} for script in library.values()],
                 ensure_ascii=False, separators=(",", ":")),
-            previous_findings=getattr(self, "_previous_strategic_findings", "") or "None yet")
+            previous_findings=getattr(self, "_previous_strategic_findings", "") or "None yet",
+            llm_frequency_s=float(getattr(self, "_strategic_interval_s", STRATEGIC_INTERVAL_S)))
         return prompt, [path for _, _, path in screenshots], [
             {"t": t, "observation_id": oid} for t, oid, _ in screenshots]
 
@@ -1182,6 +1211,9 @@ class GcaStarterPolicy:
         self._strategic_submission = {"request_id": request_id, "prompt": prompt,
             "system_prompt": self._strategic_system_prompt(),
             "strategic_prompt_variant": self.strategic_prompt_variant,
+            "reasoning_effort": (getattr(self.client, "effort", "medium")
+                if getattr(self, "backend", None) == "codex_app_server" else
+                getattr(self.client, "reasoning_effort", None)),
             "images": images, "image_index": image_index, "observation": observation,
             "source_observation_id": getattr(observation, "observation_id", None),
             "request_started_monotonic": self._strategic_request_started_at}
@@ -1190,7 +1222,7 @@ class GcaStarterPolicy:
             writer.emit("model.request.created", {"request_id": request_id,
                 "request_type": "strategic_scripts", "model": self.strategic_model_id,
                 "strategic_prompt_variant": self.strategic_prompt_variant,
-                "reasoning_effort": "medium" if self.backend == "codex_app_server" else None,
+                "reasoning_effort": self._strategic_submission["reasoning_effort"],
                 "source_observation_id":
                     getattr(observation, "observation_id", None),
                 "screenshot_observation_ids": [item["observation_id"] for item in image_index]},
@@ -1236,6 +1268,7 @@ class GcaStarterPolicy:
                 writer.emit("model.response", {"request_id": request_id,
                     "request_type": "strategic_scripts", "model": self.strategic_model_id,
                     "strategic_prompt_variant": submission.get("strategic_prompt_variant"),
+                    "reasoning_effort": submission.get("reasoning_effort"),
                     "status": "failed",
                     "error": error, "latency_s": latency}, elapsed_s=observation.t,
                     correlations={"request_id": request_id,
@@ -1251,6 +1284,7 @@ class GcaStarterPolicy:
                         "request_id": request_id, "request_type": "strategic_scripts",
                         "model": self.strategic_model_id,
                         "strategic_prompt_variant": submission.get("strategic_prompt_variant"),
+                        "reasoning_effort": submission.get("reasoning_effort"),
                         "status": "failed", "error": error,
                         "request_elapsed_s": latency,
                         "request_started_monotonic": submission.get("request_started_monotonic"),
@@ -1285,6 +1319,7 @@ class GcaStarterPolicy:
             event = {"request_id": request_id, "request_type": "strategic_scripts",
                 "model": self.strategic_model_id,
                 "strategic_prompt_variant": submission.get("strategic_prompt_variant"),
+                "reasoning_effort": submission.get("reasoning_effort"),
                 "status": "valid", "latency_s": latency,
                 "source_observation_id": submission.get("source_observation_id"),
                 "proposed_script_count": len(result.get("parsed", {}).get("new_scripts", [])),
@@ -1320,6 +1355,7 @@ class GcaStarterPolicy:
                         "request_id": request_id, "request_type": "strategic_scripts",
                         "model": self.strategic_model_id,
                         "strategic_prompt_variant": submission.get("strategic_prompt_variant"),
+                        "reasoning_effort": submission.get("reasoning_effort"),
                         "status": "valid",
                         "response_elapsed_s": observation.t, "request_elapsed_s": latency,
                         "request_started_monotonic": submission.get("request_started_monotonic"),
@@ -1333,6 +1369,7 @@ class GcaStarterPolicy:
                 writer.emit("model.response", {"request_id": request_id,
                     "request_type": "strategic_scripts", "model": self.strategic_model_id,
                     "strategic_prompt_variant": submission.get("strategic_prompt_variant"),
+                    "reasoning_effort": submission.get("reasoning_effort"),
                     "status": "invalid",
                     "error": f"{type(exc).__name__}: {exc}"[:240], "latency_s": latency},
                     elapsed_s=observation.t, correlations={"request_id": request_id,
@@ -1398,6 +1435,14 @@ class GcaStarterPolicy:
                     str(result.get("tool") or "").casefold() not in {"", "skip", "wait"} and
                     not result.get("notice"))
 
+    @staticmethod
+    def _action_continues_native_sequence(observation) -> bool:
+        """True when GGA's skip means a native sequence is still executing."""
+        result = getattr(observation, "previous_result", None)
+        return (isinstance(result, Mapping) and not result.get("errors") and
+                not result.get("error") and result.get("ok") is True and
+                str(result.get("tool") or "").casefold() == "skip")
+
     async def _decide_script_v2(self, observation):
         if getattr(self, "debug_dump_writer", None) is not None:
             self.debug_dump_writer.capture_observation(observation)
@@ -1418,6 +1463,7 @@ class GcaStarterPolicy:
             self._title_matcher = None
             self._gameplay_confirmed = False
             self._lifecycle_recovery = None
+            self._lifecycle_attempted_by_kind = {"start": set(), "restart": set()}
             self._lifecycle_last_gray = None
         cpu_action = self._cpu_action(self.explorer.step(cpu_observation,
             reward_eligible=self._previous_cpu_action_confirmed(observation)))
@@ -1443,14 +1489,14 @@ class GcaStarterPolicy:
                     else:
                         self._active_step_remaining_ms = int(
                             self._active_script["steps"][self._active_script_step]["duration_ms"])
-            else:
+            elif not self._action_continues_native_sequence(observation):
                 self._active_script = None
                 self._active_script_step = 0
         self._harvest_strategic_response(observation)
         now = float(observation.t)
         if now >= self._next_strategic_at:
             self._submit_strategic_request(observation)
-            self._next_strategic_at += STRATEGIC_INTERVAL_S
+            self._next_strategic_at += self._strategic_interval_s
 
         lifecycle_handled, chosen = self._lifecycle_decision(
             observation, gray, previous, succeeded)

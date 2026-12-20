@@ -82,6 +82,7 @@ def test_strategic_prompt_receives_compact_script_catalogue():
 
     policy = object.__new__(GcaStarterPolicy)
     policy.strategic_prompt_variant = "v1"
+    policy._strategic_interval_s = 4.5
     policy._context = SimpleNamespace(game=SimpleNamespace(game_id="test", game_name="Test",
         game_rules="Move to score.", description="", player=SimpleNamespace(
         controls=SimpleNamespace(), context=SimpleNamespace(control_notes="W moves."))))
@@ -100,6 +101,7 @@ def test_strategic_prompt_receives_compact_script_catalogue():
     assert catalogue == [{"script_id": "forward", "description": "hold w for 500 ms"}]
     assert "steps" not in catalogue[0]
     assert images == []
+    assert "strategic analysis runs every 4.5 seconds" in prompt
 
 
 @pytest.mark.parametrize("patch", [
@@ -421,6 +423,11 @@ def test_cpu_finishes_active_script_then_pops_next_priority_script():
     assert policy._active_script["script_id"] == "second"
     assert policy._strategic_history[0]["confirmed"] is True
 
+    continued = asyncio.run(policy.decide(obs(0.4, {"ok": True, "tool": "skip"})))
+    assert continued.decision.plan.actions[0]["steps"][0]["keys"] == ["Space"]
+    assert policy._active_script["script_id"] == "second"
+    assert policy._strategic_history[-1]["confirmed"] is False
+
 
 def _lifecycle_policy(title_image, play_image):
     import tempfile
@@ -632,6 +639,67 @@ def test_llm_recommended_generated_restart_is_used_after_cpu_candidates_fail():
     assert handled
     assert action["steps"][0]["keys"] == ["ArrowDown"]
     assert policy._previous_script["script_id"] == "llm-restart"
+
+
+def test_recovery_attempts_survive_timeout_and_prioritize_new_llm_recommendations():
+    import numpy as np
+    from agents.gcastarter import VisualTitleMatcher
+
+    title = np.zeros((60, 96), dtype=np.float32)
+    policy = _lifecycle_policy(_jpeg_image(title), _jpeg_image(title))
+    policy._title_matcher = VisualTitleMatcher(title)
+    policy._gameplay_confirmed = True
+    policy._lifecycle_recovery_timeout_s = 1.0
+    policy._lifecycle_recovery = {"kind": "restart", "attempted": ["restart-space"],
+        "candidate": None, "cycle_started_at": 0.0, "recovery_started_at": 0.0,
+        "release_pending": False, "away_observations": 0,
+        "action_correlated_change": False, "suspended_script": None}
+    policy._lifecycle_scripts = {"start": [], "restart": ["restart-space", "restart-enter"]}
+    policy._lifecycle_recommendations = {"start": [], "restart": ["llm-restart"]}
+    policy._script_library.register_cpu_script({"script_id": "restart-space", "steps": [{
+        "keys": ["Space"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 100}]})
+    policy._script_library.register_cpu_script({"script_id": "restart-enter", "steps": [{
+        "keys": ["Enter"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 100}]})
+    policy._script_library.register_cpu_script({"script_id": "llm-restart", "steps": [{
+        "keys": ["ArrowDown"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 100}]})
+
+    # Finish recovery window; the failed candidate remains remembered.
+    handled, _ = policy._lifecycle_decision(type("Observation", (), {"t": 1.1})(), title, None, False)
+    assert not handled
+    assert "restart-space" in policy._lifecycle_attempted_by_kind["restart"]
+
+    policy._lifecycle_blocked_until_non_title = False
+    policy._lifecycle_recovery = None
+    handled, action = policy._lifecycle_decision(
+        type("Observation", (), {"t": 1.2})(), title, None, False)
+    assert handled
+    assert action["steps"][0]["keys"] == ["ArrowDown"]
+    assert policy._previous_script["script_id"] == "llm-restart"
+
+
+def test_explorer_reset_reloads_compatible_standard_gameplay_scripts():
+    from agents.gcastarter import GcaStarterPolicy, NotebookExplorer
+    from agents._gcastarter.strategic_scripts import ScriptLibrary
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.explorer = NotebookExplorer(seed=1)
+    policy._script_library = ScriptLibrary(allowed_keys={"w", "a", "s", "d", "Space"},
+        allow_mouse=True)
+    policy._lifecycle_scripts = {"start": [], "restart": []}
+    policy._lifecycle_script_ids = set()
+    policy._load_standard_script_library()
+    gameplay_ids = {script_id for script_id in policy._script_library.scripts
+        if script_id not in policy._lifecycle_script_ids}
+    assert gameplay_ids
+
+    policy._reset_v2_explorer({"controls": "WASD and Space.", "width": 96, "height": 60}, 2.0)
+
+    pool_ids = {arm[1] for arm in policy.explorer.arms if arm[0] == "script"}
+    assert gameplay_ids <= pool_ids
+    assert not (pool_ids & policy._lifecycle_script_ids)
 
 
 def test_llm_generated_start_script_is_executable_during_start_recovery():
@@ -891,7 +959,8 @@ def test_strategic_call_uses_structured_schema_and_samples_screenshots():
     assert policy._metrics["gcastarter_strategic_requests"] == 1
 
 
-def test_strategic_schedule_starts_at_ten_seconds_and_uses_ten_second_interval():
+@pytest.mark.parametrize("frequency", [10.0, 3.5])
+def test_strategic_schedule_uses_configured_interval(frequency):
     import asyncio
     import io
     import numpy as np
@@ -899,7 +968,8 @@ def test_strategic_schedule_starts_at_ten_seconds_and_uses_ten_second_interval()
     from agents.gcastarter import GcaStarterPolicy, VisualTitleMatcher
 
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    policy._next_strategic_at = 10.0
+    policy._strategic_interval_s = frequency
+    policy._next_strategic_at = frequency
     policy._strategic_completed = None
     policy._strategic_task = None
     policy._strategic_temp = __import__("tempfile").TemporaryDirectory()
@@ -936,11 +1006,11 @@ def test_strategic_schedule_starts_at_ten_seconds_and_uses_ten_second_interval()
             "public_info": {"width": 96, "height": 60, "controls": "Press Space to start."},
             "previous_result": None})()
 
-    asyncio.run(policy._decide_script_v2(observation(9.9)))
+    asyncio.run(policy._decide_script_v2(observation(frequency - 0.1)))
     assert submissions == []
-    asyncio.run(policy._decide_script_v2(observation(10.0)))
-    assert submissions == [10.0]
-    assert policy._next_strategic_at == 20.0
+    asyncio.run(policy._decide_script_v2(observation(frequency)))
+    assert submissions == [frequency]
+    assert policy._next_strategic_at == 2 * frequency
 
 
 def test_screenshot_sampling_interval_is_one_second():

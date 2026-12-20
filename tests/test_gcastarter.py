@@ -216,6 +216,20 @@ def test_starter_reward_eligibility_requires_confirmed_previous_cpu_action():
     assert not policy._previous_cpu_action_confirmed(observation)
 
 
+def test_starter_reward_eligibility_accepts_official_gga_success_feedback():
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._last_action_source = "gcastarter_cpu_script"
+    observation = SimpleNamespace(previous_result={"ok": True, "tool": "sequence"})
+    assert policy._previous_cpu_action_confirmed(observation)
+
+    observation.previous_result = {"ok": True, "tool": "skip"}
+    assert not policy._previous_cpu_action_confirmed(observation)
+    observation.previous_result = {"ok": False, "tool": "sequence"}
+    assert not policy._previous_cpu_action_confirmed(observation)
+
+
 def test_restart_input_restarts_notebook_openers_without_resetting_episode():
     from agents.gcastarter import NotebookExplorer
 
@@ -669,7 +683,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert observed["model"] == expected_model
     assert observed["backend"] == "codex_app_server"
     assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
-    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V2.0.26")
+    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V2.0.31")
     assert observed["json_action_prompt"] is None
     assert observed["duration_s"] == expected_duration
     output = capsys.readouterr()
@@ -680,7 +694,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert all("postmortem_analysis=" not in line and "script_consolidation=" not in line
                for line in output.out.splitlines())
     from datetime import datetime
-    assert output.out.splitlines()[0] == "version=V2.0.26"
+    assert output.out.splitlines()[0] == "version=V2.0.31"
     start_lines = output.out.splitlines()[1:5]
     assert all(" starting " in line for line in start_lines)
     assert all(datetime.strptime(line.split(" starting ", 1)[0], "%H:%M:%S")
@@ -775,8 +789,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V2.0.26"
-    assert BENCHMARK_VERSION == "V2.0.26-GCA-Starter"
+    assert VERSION == "V2.0.31"
+    assert BENCHMARK_VERSION == "V2.0.31-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
     assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
@@ -808,7 +822,7 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     assert _VERSION_EXECUTION_PROFILES["V2.0.18-GCA-Starter"]["starter_version"] == "V2.0.18"
     assert _VERSION_EXECUTION_PROFILES["V2.0.19-GCA-Starter"]["starter_version"] == "V2.0.19"
     assert _VERSION_EXECUTION_PROFILES["V2.0.20-GCA-Starter"]["starter_version"] == "V2.0.20"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V2.0.26"
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V2.0.31"
     assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_architecture"] == "script_v2"
 
 
@@ -828,6 +842,41 @@ def test_gcastarter_accepts_second_strategic_prompt_variant():
     assert args.strategic_prompt == "v2"
 
 
+def test_gcastarter_llm_frequency_cli_defaults_to_ten_seconds_and_accepts_override():
+    from tools.gcastarter import _argument_parser
+
+    parser = _argument_parser()
+    assert parser.parse_args([]).llm_freq == 10.0
+    assert parser.parse_args(["--llm-freq", "3.5"]).llm_freq == 3.5
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--llm-freq", "0"])
+
+
+def test_gcastarter_runner_passes_llm_frequency_to_runtime(
+        monkeypatch, tmp_path, capsys):
+    import json
+    from pathlib import Path
+    import tools.gcastarter as runner
+
+    observed = {}
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+
+    async def fake_benchmark(args):
+        observed["frequency"] = args.gcastarter_llm_frequency_s
+        output = Path(args.output)
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "results.json").write_text(json.dumps({"aggregate_score": 0.5,
+            "runs": [{"games": [{"game_id": game, "raw_score": 1,
+                "normalized_score": 0.5, "status": "complete"}
+                for game in args.games.split(",")]}]}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
+    assert runner.main(["--llm-freq", "3.5", "--fasteval"]) == 0
+    assert observed["frequency"] == 3.5
+    assert "version=V2.0.31" in capsys.readouterr().out
+
+
 def test_strategic_prompt_v2_includes_gameplay_and_lifecycle_recommendations():
     import json
     from pathlib import Path
@@ -844,7 +893,7 @@ def test_strategic_prompt_v2_includes_gameplay_and_lifecycle_recommendations():
             "meaningful behavioural differences", "intended outcome", "several seconds",
             "longer merely", "lifecycle_recommendations.start",
             "lifecycle_recommendations.restart", "preceding 10 seconds",
-            "every second", "latest 10 screenshots", "every 10 seconds",
+            "every second", "latest 10 screenshots", "every {llm_frequency_s:g} seconds",
             "Current script catalogue", "script_id and a concise description",
             "Do not return descriptions for new scripts"):
         assert instruction in full_prompt
@@ -881,7 +930,8 @@ def test_gcastarter_qwen38_runner_uses_configured_local_endpoint(
     async def fake_benchmark(args):
         observed.update(model=args.gamescaling_model, backend=args.gcastarter_backend,
             endpoint=args.gamescaling_api_url, version=args.benchmark_version,
-            strategic_prompt=args.gcastarter_strategic_prompt_variant)
+            strategic_prompt=args.gcastarter_strategic_prompt_variant,
+            reasoning_effort=args.gamescaling_reasoning_effort)
         output = Path(args.output)
         output.mkdir(parents=True, exist_ok=True)
         (output / "results.json").write_text(json.dumps({"aggregate_score": 0.0,
@@ -897,8 +947,8 @@ def test_gcastarter_qwen38_runner_uses_configured_local_endpoint(
     assert observed == {"preflight": ("qwen3.8-27b-iq3-s", expected_endpoint),
         "model": "qwen3.8-27b-iq3-s", "backend": "gamescaling",
         "endpoint": expected_endpoint, "version": runner.BENCHMARK_VERSION,
-        "strategic_prompt": "v2"}
-    assert "version=V2.0.26" in capsys.readouterr().out
+        "strategic_prompt": "v2", "reasoning_effort": None}
+    assert "version=V2.0.31" in capsys.readouterr().out
 
 
 def test_gcastarter_qwen4_flag_selects_strata_model_and_endpoint():
@@ -906,6 +956,16 @@ def test_gcastarter_qwen4_flag_selects_strata_model_and_endpoint():
 
     args = _argument_parser().parse_args(["--qwen4"])
     assert args.qwen4 is True
+
+
+def test_gcastarter_reasoning_cli_accepts_supported_effort_values():
+    from tools.gcastarter import _argument_parser
+
+    assert _argument_parser().parse_args(["--qwen4"]).reasoning is None
+    assert _argument_parser().parse_args(["--qwen4", "--reasoning", "off"]).reasoning == "off"
+    assert _argument_parser().parse_args(["--qwen4", "--reasoning", "high"]).reasoning == "high"
+    with pytest.raises(SystemExit):
+        _argument_parser().parse_args(["--qwen4", "--reasoning", "extreme"])
 
 
 def test_gcastarter_qwen4_runner_uses_strata_endpoint(
@@ -922,7 +982,8 @@ def test_gcastarter_qwen4_runner_uses_strata_endpoint(
     async def fake_benchmark(args):
         observed.update(model=args.gamescaling_model, backend=args.gcastarter_backend,
             endpoint=args.gamescaling_api_url, version=args.benchmark_version,
-            strategic_prompt=args.gcastarter_strategic_prompt_variant)
+            strategic_prompt=args.gcastarter_strategic_prompt_variant,
+            reasoning_effort=args.gamescaling_reasoning_effort)
         output = Path(args.output)
         output.mkdir(parents=True, exist_ok=True)
         (output / "results.json").write_text(json.dumps({"aggregate_score": 0.0,
@@ -938,8 +999,90 @@ def test_gcastarter_qwen4_runner_uses_strata_endpoint(
     assert observed == {"preflight": ("qwen4-35b-a3b-compact", expected_endpoint),
         "model": "qwen4-35b-a3b-compact", "backend": "gamescaling",
         "endpoint": expected_endpoint, "version": runner.BENCHMARK_VERSION,
-        "strategic_prompt": "v2"}
-    assert "version=V2.0.26" in capsys.readouterr().out
+        "strategic_prompt": "v2", "reasoning_effort": "low"}
+    assert "version=V2.0.31" in capsys.readouterr().out
+
+
+def test_gcastarter_reasoning_cli_overrides_qwen4_default(
+        monkeypatch, tmp_path, capsys):
+    import json
+    from pathlib import Path
+    import tools.gcastarter as runner
+
+    observed = {}
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "_preflight_model", lambda *_args: (True, None))
+
+    async def fake_benchmark(args):
+        observed["reasoning"] = args.gamescaling_reasoning_effort
+        output = Path(args.output)
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "results.json").write_text(json.dumps({"runs": [{"games": [
+            {"game_id": game, "raw_score": 1, "normalized_score": 0.5,
+             "status": "complete"} for game in args.games.split(",")]}]}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
+    assert runner.main(["--qwen4", "--reasoning", "high", "--fasteval"]) == 0
+    assert observed["reasoning"] == "high"
+    assert "version=V2.0.31" in capsys.readouterr().out
+
+
+def test_gcastarter_qwen4_reasoning_off_reaches_local_api_configuration(
+        monkeypatch, tmp_path, capsys):
+    import json
+    from pathlib import Path
+    import tools.gcastarter as runner
+
+    observed = {}
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "_preflight_model", lambda *_args: (True, None))
+
+    async def fake_benchmark(args):
+        observed["reasoning"] = args.gamescaling_reasoning_effort
+        output = Path(args.output)
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "results.json").write_text(json.dumps({"runs": [{"games": [
+            {"game_id": game, "raw_score": 1, "normalized_score": 0.5,
+             "status": "complete"} for game in args.games.split(",")]}]}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
+    assert runner.main(["--qwen4", "--reasoning", "off", "--fasteval"]) == 0
+    assert observed["reasoning"] == "off"
+    assert "version=V2.0.31" in capsys.readouterr().out
+
+
+def test_gcastarter_reasoning_off_requires_qwen4_backend(capsys):
+    import tools.gcastarter as runner
+
+    assert runner.main(["--reasoning", "off"]) == 2
+    assert "only supported with --qwen4" in capsys.readouterr().err
+
+
+def test_gcastarter_reasoning_cli_overrides_codex_effort(
+        monkeypatch, tmp_path, capsys):
+    import json
+    from pathlib import Path
+    import tools.gcastarter as runner
+
+    observed = {}
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+
+    async def fake_benchmark(args):
+        observed["effort"] = args.gcastarter_codex_effort
+        output = Path(args.output)
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "results.json").write_text(json.dumps({"aggregate_score": 0.5,
+            "runs": [{"games": [{"game_id": game, "raw_score": 1,
+                "normalized_score": 0.5, "status": "complete"}
+                for game in args.games.split(",")]}]}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
+    assert runner.main(["--reasoning", "low", "--fasteval"]) == 0
+    assert observed["effort"] == "low"
+    assert "version=V2.0.31" in capsys.readouterr().out
 
 
 def test_gamescaling_structured_request_sends_schema_and_screenshots(tmp_path):
@@ -983,11 +1126,36 @@ def test_gamescaling_structured_request_sends_schema_and_screenshots(tmp_path):
     body = captured["body"]
     assert body["model"] == "qwen3.8-27b-iq3-s"
     assert body["max_tokens"] == 4096
+    assert "reasoning_effort" not in body
     assert body["response_format"]["json_schema"]["schema"] == schema
     assert body["messages"][0]["content"] == client.system_prompt
     image_url = body["messages"][1]["content"][1]["image_url"]["url"]
     assert image_url.startswith("data:image/jpeg;base64,")
     assert base64.b64decode(image_url.split(",", 1)[1])
+
+
+def test_gamescaling_structured_request_sets_strata_reasoning_effort():
+    import json
+    from agents.gamescaling import GameScalingProposalClient
+
+    captured = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": json.dumps({"findings": "ok"})}}]}
+
+    client = GameScalingProposalClient(base_url="http://127.0.0.1:8080/v1",
+        model="qwen4-35b-a3b-compact", reasoning_effort="low")
+    client.system_prompt = ""
+    client.session.post = lambda url, **kwargs: (captured.update(body=kwargs["json"])
+                                                  or Response())
+
+    client._run_structured("Return findings.", [], {"type": "object"})
+
+    assert captured["body"]["reasoning_effort"] == "low"
 
 
 def test_script_v2_accepts_gamescaling_client_for_qwen_strategic_inference(monkeypatch):
@@ -1154,6 +1322,39 @@ def test_gcastarter_fasteval5_runs_five_times_and_reports_per_game_averages(
     assert "model_response_time_p50=N/A" in output
     assert "model_response_time_p95=N/A" in output
     assert "raw=0 normalized=0.100000" not in output
+
+
+def test_fasteval5_fails_when_any_game_has_fewer_than_five_successful_runs(
+        monkeypatch, tmp_path, capsys):
+    import json
+    from pathlib import Path
+    import tools.gcastarter as runner
+
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    runs = [{"games": [
+        {"game_id": "asteroid_capitalist", "raw_score": 1,
+         "normalized_score": .5, "status": "complete"},
+        {"game_id": "off_line", "raw_score": 2,
+         "normalized_score": .4, "status": "complete"},
+    ]} for _ in range(4)]
+    runs.append({"games": [
+        {"game_id": "asteroid_capitalist", "raw_score": 1,
+         "normalized_score": .5, "status": "complete"},
+        {"game_id": "off_line", "raw_score": None,
+         "normalized_score": None, "status": "error", "error": "episode failed"},
+    ]})
+
+    async def fake_benchmark(args):
+        Path(args.output).mkdir(parents=True, exist_ok=True)
+        Path(args.output, "results.json").write_text(json.dumps({"runs": runs}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
+    assert runner.main(["--fasteval5"]) != 0
+    output = capsys.readouterr()
+    assert "off_line average raw=N/A normalized=N/A (4/5 runs)" in output.out
+    assert "FastEval5 incomplete; averages suppressed" in output.out
+    assert "only 4/5 successful repetitions" in output.err
 
 
 def test_fasteval_and_fasteval5_are_mutually_exclusive():

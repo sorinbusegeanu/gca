@@ -81,7 +81,8 @@ class GameScalingProposalClient:
                  model: str = "gamescaling", api_key: str | None = None,
                  max_tokens: int = 512, timeout_s: float = 30.0,
                  history_len: int = 5, reasoning: bool = True,
-                 json_action_prompt_variant: str | None = None):
+                 json_action_prompt_variant: str | None = None,
+                 reasoning_effort: str | None = None):
         if max_tokens <= 0 or timeout_s <= 0 or history_len < 0:
             raise ValueError("GameScaling token, timeout and history settings are invalid")
         self.url = _normalize_endpoint(base_url)
@@ -91,6 +92,8 @@ class GameScalingProposalClient:
         self.timeout_s = float(timeout_s)
         self.history_len = int(history_len)
         self.reasoning = bool(reasoning)
+        self.reasoning_effort = (str(reasoning_effort).lower()
+                                 if reasoning_effort is not None else None)
         self.json_action_prompt_variant = (str(json_action_prompt_variant).upper()
                                            if json_action_prompt_variant else None)
         self.json_action_schema: dict[str, Any] | None = None
@@ -183,6 +186,8 @@ class GameScalingProposalClient:
             "max_tokens": self.max_tokens, "response_format": {"type": "json_schema",
                 "json_schema": {"name": "gcastarter_strategic_scripts", "strict": True,
                                 "schema": schema}}}
+        if self.reasoning_effort is not None:
+            body["reasoning_effort"] = self.reasoning_effort
         started = time.perf_counter()
         self.metrics["http_requests"] = int(self.metrics.get("http_requests", 0)) + 1
         self.metrics["model_calls"] = int(self.metrics.get("model_calls", 0)) + 1

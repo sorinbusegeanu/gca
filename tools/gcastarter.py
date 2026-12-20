@@ -23,8 +23,8 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V2.0.26"
-BENCHMARK_VERSION = "V2.0.26-GCA-Starter"
+VERSION = "V2.0.31"
+BENCHMARK_VERSION = "V2.0.31-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -49,26 +49,32 @@ def _make_run_id(now: datetime | None = None) -> str:
     return f"{version_token}-{timestamp}-gcastarter"
 
 
-def _average_score_rows(runs: list[dict], game_order: tuple[str, ...]) -> list[dict]:
-    """Average finite raw and normalized scores for each game across repeats."""
+def _average_score_rows(runs: list[dict], game_order: tuple[str, ...], *,
+                        expected_runs: int = 5) -> list[dict]:
+    """Average only complete game repetitions; incomplete samples never form an average."""
     rows = []
     for game_id in game_order:
-        samples = [game for run in runs for game in (run.get("games") or [])
-                   if isinstance(game, dict) and game.get("game_id") == game_id]
+        matches = [[game for game in (run.get("games") or [])
+                    if isinstance(game, dict) and game.get("game_id") == game_id]
+                   for run in runs]
+        samples = [games[0] for games in matches if len(games) == 1 and
+            games[0].get("status") == "complete" and
+            all(isinstance(games[0].get(key), (int, float)) and
+                not isinstance(games[0].get(key), bool) and
+                math.isfinite(float(games[0][key]))
+                for key in ("raw_score", "normalized_score"))]
         averaged: dict[str, Any] = {"game_id": game_id, "status": "complete",
             "sample_count": 0}
         for key in ("raw_score", "normalized_score"):
-            values = [float(game[key]) for game in samples
-                if isinstance(game.get(key), (int, float)) and
-                not isinstance(game.get(key), bool) and math.isfinite(float(game[key]))]
-            averaged[key] = sum(values) / len(values) if values else None
+            values = [float(game[key]) for game in samples]
+            averaged[key] = (sum(values) / len(values)
+                if values and len(samples) == expected_runs else None)
             if key == "normalized_score":
                 averaged["sample_count"] = len(values)
-        errors = [game for game in samples
-                  if game.get("status") == "error" or game.get("error")]
-        if errors:
+        if len(samples) != expected_runs:
             averaged["status"] = "error"
-            averaged["error"] = errors[0].get("error") or errors[0].get("status")
+            averaged["error"] = (f"only {len(samples)}/{expected_runs} successful repetitions; "
+                "all runs must contain one complete result with finite raw and normalized scores")
         rows.append(averaged)
     return rows
 
@@ -102,6 +108,16 @@ def _positive_seconds(value: str) -> float:
         raise argparse.ArgumentTypeError("duration must be a positive number of seconds") from exc
     if not math.isfinite(seconds) or seconds <= 0:
         raise argparse.ArgumentTypeError("duration must be a positive number of seconds")
+    return seconds
+
+
+def _positive_frequency_seconds(value: str) -> float:
+    try:
+        seconds = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("LLM frequency must be a positive number of seconds") from exc
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError("LLM frequency must be a positive number of seconds")
     return seconds
 
 
@@ -146,6 +162,10 @@ def _argument_parser() -> argparse.ArgumentParser:
         help="use qwen3.8-27b-iq3-s through http://127.0.0.1:30002/v1")
     backend.add_argument("--qwen4", action="store_true",
         help="use qwen4-35b-a3b-compact through Strata at http://127.0.0.1:8080/v1")
+    parser.add_argument("--reasoning", choices=("off", "low", "medium", "high", "xhigh"),
+        default=None, help="reasoning effort (Qwen4: off/low/high/xhigh; Qwen3.8 and Codex: low/medium/high)")
+    parser.add_argument("--llm-freq", type=_positive_frequency_seconds, default=10.0,
+        metavar="SECONDS", help="seconds between strategic LLM requests (default: 10)")
     parser.add_argument("--debug", action="store_true",
         help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
     parser.add_argument("--strategic-prompt", choices=("v1", "v2"), default="v1",
@@ -254,6 +274,13 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     cli = _argument_parser().parse_args(argv)
+    if cli.reasoning in {"off", "xhigh"} and not cli.qwen4:
+        print("--reasoning off/xhigh is only supported with --qwen4", file=sys.stderr)
+        return 2
+    if cli.qwen4 and cli.reasoning == "medium":
+        print("Qwen4 does not support --reasoning medium; use off, low, high or xhigh",
+              file=sys.stderr)
+        return 2
     model_key = "qwen4" if cli.qwen4 else "qwen3.8" if cli.qwen3_8 else cli.model
     model_id = MODEL_NAMES[model_key]
     use_local_model_api = cli.qwen3_8 or cli.qwen4
@@ -289,10 +316,13 @@ def main(argv: list[str] | None = None) -> int:
     args.gcastarter_agent57_score_interval_s = 1.5
     output_stream = sys.stdout
     args.gcastarter_debug = cli.debug
+    args.gcastarter_llm_frequency_s = cli.llm_freq
+    args.gcastarter_codex_effort = cli.reasoning or "medium"
     if endpoint:
         args.gamescaling_api_url = endpoint
         args.gamescaling_max_tokens = 4096
         args.gamescaling_timeout_s = 120.0
+        args.gamescaling_reasoning_effort = cli.reasoning or ("low" if cli.qwen4 else None)
     stdout_lines: list[str] = []
     def emit_stdout(line: str) -> None:
         stdout_lines.append(line)
@@ -313,6 +343,10 @@ def main(argv: list[str] | None = None) -> int:
             print(detail, file=sys.stderr)
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
+    if cli.fasteval5 and status != 0:
+        print(f"FastEval5 incomplete; benchmark runner returned status {status}",
+              file=sys.stderr)
+        return 1
 
     results_path = output / "results.json"
     try:
@@ -320,7 +354,7 @@ def main(argv: list[str] | None = None) -> int:
         result_runs = result["runs"]
         if not isinstance(result_runs, list) or not result_runs:
             raise ValueError("benchmark results contain no runs")
-        games = (_average_score_rows(result_runs, game_order) if cli.fasteval5
+        games = (_average_score_rows(result_runs, game_order, expected_runs=run_count) if cli.fasteval5
                  else result_runs[0]["games"])
     except (OSError, KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
         print(f"Could not read benchmark scores from {results_path}: {exc}", file=sys.stderr)
@@ -351,6 +385,12 @@ def main(argv: list[str] | None = None) -> int:
         if row.get("status") == "error" or row.get("error"):
             print(f"{game_id}: {row.get('error') or row.get('status')}", file=sys.stderr)
     if cli.fasteval5:
+        incomplete = [row for row in games if row.get("status") == "error"]
+        if incomplete:
+            emit_stdout("FastEval5 incomplete; averages suppressed")
+            for row in incomplete:
+                print(f"{row['game_id']}: {row['error']}", file=sys.stderr)
+            return 1
         emit_stdout("average normalized score across games=N/A" if overall_score is None else
             f"average normalized score across games={float(overall_score):.6f}")
     else:

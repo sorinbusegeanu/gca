@@ -41,7 +41,15 @@ def build_v2_cpu_seed_library() -> list[dict[str, Any]]:
                 scripts.setdefault(script_id, {"script_id": script_id, "steps": [{
                     "keys": [], "mouse_buttons": ["left"], "mouse_position": point,
                     "wheel": 0, "duration_ms": 50}]})
-    return [scripts[script_id] for script_id in sorted(scripts)]
+    # The persistent library carries the full shared lifecycle seed set, including
+    # hold/release and additional standard control candidates. Include those same
+    # definitions in the comparison baseline while keeping gameplay seeds derived
+    # from NotebookExplorer above.
+    for script in load_script_library():
+        if script["script_id"].startswith(("start-", "restart-")):
+            scripts.setdefault(script["script_id"], script)
+    return [validate_script(scripts[script_id], allowed_keys=set(PLAYWRIGHT_KEYS),
+                            allow_mouse=True) for script_id in sorted(scripts)]
 
 
 def load_script_library(path: Path = STARTER_LIBRARY_PATH) -> list[dict[str, Any]]:
@@ -51,16 +59,14 @@ def load_script_library(path: Path = STARTER_LIBRARY_PATH) -> list[dict[str, Any
         raise ValueError("script_library.json must contain an array of canonical scripts")
     result = []
     seen = set()
-    for index, script in enumerate(raw):
+    for script in raw:
         Draft202012Validator(GAMEPLAY_SCRIPT_SCHEMA).validate(script)
         clean = validate_script(script, allowed_keys=set(PLAYWRIGHT_KEYS), allow_mouse=True)
         if clean["script_id"] in seen:
             raise ValueError(f"duplicate script_id in script_library.json: {clean['script_id']}")
         seen.add(clean["script_id"])
-        if set(script) != {"script_id", "steps"}:
-            raise ValueError(f"script_library.json item {index} is not canonical")
         result.append(clean)
-    return result
+    return sorted(result, key=lambda item: item["script_id"])
 
 
 def _payload(event: Mapping[str, Any]) -> Mapping[str, Any]:

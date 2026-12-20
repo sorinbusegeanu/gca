@@ -35,6 +35,7 @@ GAMEPLAY_SCRIPT_SCHEMA = {
     "properties": {
         "script_id": {"type": "string", "minLength": 1, "maxLength": 128,
                       "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
+        "description": {"type": "string", "minLength": 1},
         "steps": {"type": "array", "minItems": 1, "maxItems": 200,
                    "items": _STEP_SCHEMA},
     },
