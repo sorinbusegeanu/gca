@@ -47,10 +47,17 @@ STRATEGIC_RESPONSE_SCHEMA = {
     "properties": {
         "recommended_script_ids": {"type": "array", "items": {"type": "string",
             "minLength": 1}, "uniqueItems": True},
+        "lifecycle_recommendations": {"type": "object", "properties": {
+            "start": {"type": "array", "items": {"type": "string", "minLength": 1},
+                      "uniqueItems": True},
+            "restart": {"type": "array", "items": {"type": "string", "minLength": 1},
+                        "uniqueItems": True}}, "required": ["start", "restart"],
+            "additionalProperties": False},
         "new_scripts": {"type": "array", "items": GAMEPLAY_SCRIPT_SCHEMA},
         "findings": {"type": "string"},
     },
-    "required": ["recommended_script_ids", "new_scripts", "findings"],
+    "required": ["recommended_script_ids", "lifecycle_recommendations",
+                 "new_scripts", "findings"],
     "additionalProperties": False,
 }
 
@@ -116,6 +123,7 @@ def validate_script(script: Any, *, allowed_keys: set[str], allow_mouse: bool) -
 @dataclass
 class ResponseValidation:
     recommended_script_ids: list[str]
+    lifecycle_recommendations: dict[str, list[str]]
     registered_scripts: list[dict[str, Any]]
     rejected_scripts: dict[str, str]
     rejected_recommendations: list[str]
@@ -152,17 +160,21 @@ class ScriptLibrary:
 
 def validate_response(response: Any, library: ScriptLibrary) -> ResponseValidation:
     if not isinstance(response, Mapping) or set(response) != {
-            "recommended_script_ids", "new_scripts", "findings"}:
-        raise ValueError("strategic response must contain exactly recommended_script_ids, new_scripts and findings")
+            "recommended_script_ids", "lifecycle_recommendations", "new_scripts", "findings"}:
+        raise ValueError("strategic response must contain exactly recommended_script_ids, lifecycle_recommendations, new_scripts and findings")
     recommendations, new_scripts, findings = (response["recommended_script_ids"],
         response["new_scripts"], response["findings"])
+    lifecycle = response["lifecycle_recommendations"]
+    if (not isinstance(lifecycle, Mapping) or set(lifecycle) != {"start", "restart"} or
+            any(not isinstance(lifecycle[k], list) or
+                any(not isinstance(item, str) or not item for item in lifecycle[k]) or
+                len(set(lifecycle[k])) != len(lifecycle[k]) for k in ("start", "restart"))):
+        raise ValueError("lifecycle_recommendations must contain unique start and restart script ID arrays")
     if (not isinstance(recommendations, list) or any(not isinstance(item, str) or not item
             for item in recommendations) or len(set(recommendations)) != len(recommendations)):
         raise ValueError("recommended_script_ids must be unique non-empty strings")
     if not isinstance(new_scripts, list) or not isinstance(findings, str):
         raise ValueError("new_scripts must be an array and findings must be a string")
-    valid_recommendations = [item for item in recommendations if item in library.scripts]
-    rejected_recommendations = [item for item in recommendations if item not in library.scripts]
     registered, rejected = [], {}
     response_ids: set[str] = set()
     for index, candidate in enumerate(new_scripts):
@@ -181,7 +193,14 @@ def validate_response(response: Any, library: ScriptLibrary) -> ResponseValidati
             registered.append(valid)
         except (ValueError, TypeError) as exc:
             rejected[candidate_id] = str(exc)
-    return ResponseValidation(valid_recommendations, registered, rejected,
+    valid_recommendations = [item for item in recommendations if item in library.scripts]
+    rejected_recommendations = [item for item in recommendations if item not in library.scripts]
+    valid_lifecycle = {kind: [item for item in lifecycle[kind] if item in library.scripts]
+                       for kind in ("start", "restart")}
+    for kind in ("start", "restart"):
+        rejected_recommendations.extend(item for item in lifecycle[kind]
+                                        if item not in library.scripts)
+    return ResponseValidation(valid_recommendations, valid_lifecycle, registered, rejected,
                               rejected_recommendations, findings)
 
 

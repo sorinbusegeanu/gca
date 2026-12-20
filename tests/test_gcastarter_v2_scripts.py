@@ -15,7 +15,12 @@ def test_v2_response_validates_and_registers_scripts_independently():
     }]})
     response = {
         "recommended_script_ids": ["start"],
+        "lifecycle_recommendations": {"start": ["generated-start"], "restart": []},
         "new_scripts": [
+            {"script_id": "generated-start", "steps": [{
+                "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+                "wheel": 0, "duration_ms": 100,
+            }]},
             {"script_id": "try_w", "steps": [{
                 "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
                 "wheel": 0, "duration_ms": 250,
@@ -31,7 +36,8 @@ def test_v2_response_validates_and_registers_scripts_independently():
     result = validate_response(response, library)
 
     assert result.recommended_script_ids == ["start"]
-    assert [script["script_id"] for script in result.registered_scripts] == ["try_w"]
+    assert result.lifecycle_recommendations == {"start": ["generated-start"], "restart": []}
+    assert [script["script_id"] for script in result.registered_scripts] == ["generated-start", "try_w"]
     assert result.rejected_scripts == {"bad": "unsupported key: ArrowLeft"}
 
 
@@ -85,7 +91,7 @@ def test_v2_response_schema_is_strict_and_contains_script_contract():
 
     assert STRATEGIC_RESPONSE_SCHEMA["additionalProperties"] is False
     assert set(STRATEGIC_RESPONSE_SCHEMA["required"]) == {
-        "recommended_script_ids", "new_scripts", "findings"}
+        "recommended_script_ids", "lifecycle_recommendations", "new_scripts", "findings"}
     step = STRATEGIC_RESPONSE_SCHEMA["properties"]["new_scripts"]["items"]["properties"][
         "steps"]["items"]
     assert step["required"] == [
@@ -110,7 +116,11 @@ def test_strategic_response_replaces_pending_queue_and_adds_scripts_to_cpu_explo
     policy._metrics = {}
     policy._strategic_completed = ("request-1", {"text": "{}", "parsed": {
         "recommended_script_ids": ["existing"],
+        "lifecycle_recommendations": {"start": ["generated-start"], "restart": []},
         "new_scripts": [{"script_id": "generated", "steps": [{
+            "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+            "wheel": 0, "duration_ms": 250,
+        }]}, {"script_id": "generated-start", "steps": [{
             "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
             "wheel": 0, "duration_ms": 250,
         }]}], "findings": "Try forward movement."}}, 0.4, None, 30.0, 30.4)
@@ -124,6 +134,8 @@ def test_strategic_response_replaces_pending_queue_and_adds_scripts_to_cpu_explo
     assert policy._script_library.scripts["generated"]["steps"][0]["duration_ms"] == 250
     assert ("script", "generated") in policy.explorer.arms
     assert policy._queued_batch_request_id == "request-1"
+    assert policy._lifecycle_recommendations["start"] == ["generated-start"]
+    assert "generated-start" not in list(policy._script_queue)
 
 
 def test_v2_cpu_explorer_candidate_references_a_library_script():
@@ -242,6 +254,9 @@ def _lifecycle_policy(title_image, play_image):
     policy._title_matcher = VisualTitleMatcher(_gray(title_image))
     policy._gameplay_confirmed = False
     policy._lifecycle_recovery = None
+    policy._lifecycle_recovery_timeout_s = 10.0
+    policy._lifecycle_blocked_until_non_title = False
+    policy._lifecycle_recommendations = {"start": [], "restart": []}
     policy._active_script = policy._script_library.scripts["cpu-move"]
     policy._active_script_step = 0
     policy._active_step_remaining_ms = 100
@@ -336,12 +351,18 @@ def test_restart_screen_preempts_active_and_strategic_scripts_until_recovery():
     assert restart.decision.plan.actions[0]["steps"][0]["keys"] == []  # release first
     assert restart.decision.plan.actions[0]["steps"][1]["keys"] == ["Space"]
     assert policy._active_script["script_id"] == "restart-space"
-    assert list(policy._script_queue) == []
+    assert list(policy._script_queue) == ["strategic-move"]
 
     still_restart = asyncio.run(policy.decide(obs(2.2, title,
         {"actions": [{"action": "sequence"}], "errors": []})))
     assert all(step.get("keys") != ["ArrowDown"]
                for step in still_restart.decision.plan.actions[0]["steps"])
+    asyncio.run(policy.decide(obs(2.4, play1,
+        {"actions": [{"action": "sequence"}], "errors": []})))
+    recovered = asyncio.run(policy.decide(obs(2.6, play2,
+        {"actions": [{"action": "sequence"}], "errors": []})))
+    assert recovered.decision.plan.actions[0]["steps"][0]["keys"] == ["ArrowDown"]
+    assert policy._active_script["script_id"] == "strategic-move"
 
 
 def test_lifecycle_scripts_are_not_exploration_arms():
@@ -356,6 +377,118 @@ def test_lifecycle_scripts_are_not_exploration_arms():
         ("script", "start-space"), ("script", "restart-r")])
 
     assert arms == [("script", "cpu-forward")]
+
+
+def test_any_key_start_adds_supported_gameplay_key_fallbacks():
+    from agents._gcastarter.strategic_scripts import ScriptLibrary
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._script_library = ScriptLibrary(allowed_keys={"w", "ArrowLeft"}, allow_mouse=False)
+    policy._allow_mouse = False
+
+    policy._register_v2_lifecycle_scripts({"w", "ArrowLeft"}, ["w"], [], any_key_starts=True)
+
+    assert policy._lifecycle_scripts["start"] == ["start-w", "start-arrowleft"]
+    assert all(script_id in policy._script_library.scripts
+               for script_id in policy._lifecycle_scripts["start"])
+
+
+def _jpeg_image(gray):
+    import io
+    import numpy as np
+    from PIL import Image
+
+    stream = io.BytesIO()
+    Image.fromarray(np.asarray(gray, dtype=np.uint8)).save(stream, format="JPEG", quality=100)
+    return stream.getvalue()
+
+
+def test_llm_recommended_generated_restart_is_used_after_cpu_candidates_fail():
+    import numpy as np
+    from agents.gcastarter import VisualTitleMatcher
+
+    title = np.zeros((60, 96), dtype=np.float32)
+    policy = _lifecycle_policy(_jpeg_image(title), _jpeg_image(title))
+    policy._title_matcher = VisualTitleMatcher(title)
+    policy._gameplay_confirmed = True
+    policy._lifecycle_recovery = {"kind": "restart",
+        "attempted": ["restart-space", "restart-enter"], "candidate": None,
+        "cycle_started_at": 2.0, "release_pending": False, "away_observations": 0,
+        "action_correlated_change": False, "suspended_script": None}
+    policy._lifecycle_recommendations = {"start": [], "restart": ["llm-restart"]}
+    policy._script_library.register_cpu_script({"script_id": "llm-restart", "steps": [{
+        "keys": ["ArrowDown"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 100}]})
+
+    handled, action = policy._lifecycle_decision(
+        type("Observation", (), {"t": 2.1})(), title, None, True)
+
+    assert handled
+    assert action["steps"][0]["keys"] == ["ArrowDown"]
+    assert policy._previous_script["script_id"] == "llm-restart"
+
+
+def test_llm_generated_start_script_is_executable_during_start_recovery():
+    import numpy as np
+    from agents.gcastarter import VisualTitleMatcher
+
+    title = np.zeros((60, 96), dtype=np.float32)
+    policy = _lifecycle_policy(_jpeg_image(title), _jpeg_image(title))
+    policy._title_matcher = VisualTitleMatcher(title)
+    policy._lifecycle_recommendations = {"start": ["llm-start"], "restart": []}
+    policy._script_library.register_cpu_script({"script_id": "llm-start", "steps": [{
+        "keys": ["ArrowDown"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 100}]})
+    policy._lifecycle_recovery = {"kind": "start", "attempted": ["start-space"],
+        "candidate": None, "cycle_started_at": 0.0, "release_pending": False,
+        "away_observations": 0, "action_correlated_change": False,
+        "suspended_script": None}
+
+    handled, action = policy._lifecycle_decision(
+        type("Observation", (), {"t": 0.2})(), title, None, True)
+
+    assert handled and action["steps"][0]["keys"] == ["ArrowDown"]
+    assert policy._previous_script["script_id"] == "llm-start"
+
+
+def test_title_reappearance_resets_recovery_transition_evidence():
+    import numpy as np
+
+    title = np.zeros((60, 96), dtype=np.float32)
+    policy = _lifecycle_policy(_jpeg_image(title), _jpeg_image(title))
+    policy._lifecycle_recovery = {"kind": "start", "attempted": [], "candidate": None,
+        "cycle_started_at": 0.0, "release_pending": False, "away_observations": 1,
+        "action_correlated_change": True, "suspended_script": None}
+
+    handled, _ = policy._lifecycle_decision(
+        type("Observation", (), {"t": 0.2})(), title, None, True)
+
+    assert handled
+    assert policy._lifecycle_recovery["away_observations"] == 0
+    assert policy._lifecycle_recovery["action_correlated_change"] is False
+
+
+def test_failed_lifecycle_recovery_times_out_and_releases_queue():
+    import numpy as np
+
+    title = np.zeros((60, 96), dtype=np.float32)
+    policy = _lifecycle_policy(_jpeg_image(title), _jpeg_image(title))
+    policy._lifecycle_recovery_timeout_s = 10.0
+    policy._script_queue.replace(["strategic-move"])
+    handled, _ = policy._lifecycle_decision(
+        type("Observation", (), {"t": 0.0})(), title, None, False)
+    assert handled
+    assert list(policy._script_queue) == ["strategic-move"]
+    policy._lifecycle_recovery["cycle_started_at"] = 8.0
+
+    handled, action = policy._lifecycle_decision(
+        type("Observation", (), {"t": 10.1})(), title, None, False)
+
+    assert not handled and action is None
+    assert policy._lifecycle_recovery is None
+    assert policy._lifecycle_blocked_until_non_title
+    assert list(policy._script_queue) == ["strategic-move"]
 
 
 def test_explorer_opener_does_not_press_lifecycle_keys_during_gameplay():
@@ -470,7 +603,8 @@ def test_lifecycle_transition_confirms_after_official_skip_continuation():
         {"ok": True, "tool": "skip"})))
 
     assert first.decision.plan.actions
-    assert second.decision.note == "gcastarter_cpu_script"
+    assert second.decision.note == "gcastarter_strategic_script"
+    assert policy._previous_script["script_id"] == "strategic-move"
     assert policy._gameplay_confirmed is True
 
 
@@ -529,5 +663,5 @@ def test_strategic_call_uses_structured_schema_and_samples_screenshots():
 
     assert policy.client.call["image_paths"] == [image]
     assert policy.client.call["schema"]["required"] == [
-        "recommended_script_ids", "new_scripts", "findings"]
+        "recommended_script_ids", "lifecycle_recommendations", "new_scripts", "findings"]
     assert policy._metrics["gcastarter_strategic_requests"] == 1

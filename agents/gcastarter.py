@@ -517,6 +517,11 @@ class GcaStarterPolicy:
         self._title_matcher: VisualTitleMatcher | None = None
         self._gameplay_confirmed = False
         self._lifecycle_recovery: dict[str, Any] | None = None
+        self._lifecycle_blocked_until_non_title = False
+        self._lifecycle_recovery_timeout_s = max(0.1, float(
+            config.get("gcastarter_lifecycle_recovery_timeout_s", 10.0)))
+        self._lifecycle_recommendations: dict[str, list[str]] = {
+            "start": [], "restart": []}
         self._lifecycle_last_gray: np.ndarray | None = None
         self._strategic_task: asyncio.Task | None = None
         self._strategic_completed: tuple[Any, ...] | None = None
@@ -648,6 +653,8 @@ class GcaStarterPolicy:
         self._title_matcher = None
         self._gameplay_confirmed = False
         self._lifecycle_recovery = None
+        self._lifecycle_blocked_until_non_title = False
+        self._lifecycle_recommendations = {"start": [], "restart": []}
         self._lifecycle_last_gray = None
         self._strategic_task = None
         self._strategic_completed = None
@@ -681,8 +688,15 @@ class GcaStarterPolicy:
                                   self.explorer.brief.get("start_keys", ()))
             declared_restart = list(getattr(controls, "restart_keys", ()) or
                                     self.explorer.brief.get("restart_keys", ()))
+            instructions = " ".join((str(getattr(player_context, "control_notes", "") or ""),
+                str(getattr(game, "game_rules", None) or getattr(game, "description", "") or "")))
+            any_key_starts = bool(re.search(
+                r"\bany\s+(?:keyboard\s+)?key\b.{0,40}\b(start|begin|play)\b|"
+                r"\b(start|begin|play)\b.{0,40}\bany\s+(?:keyboard\s+)?key\b",
+                instructions, flags=re.IGNORECASE))
             self._register_v2_lifecycle_scripts(allowed, declared_start,
-                                                 declared_restart)
+                                                 declared_restart,
+                                                 any_key_starts=any_key_starts)
             self.explorer.arms = self._v2_exploration_arms(script_arms)
             self._v2_script_arms = set(self.explorer.arms)
             self.explorer.last_elapsed = -1.0
@@ -836,7 +850,8 @@ class GcaStarterPolicy:
 
     def _register_v2_lifecycle_scripts(self, allowed: set[str],
                                       start_keys: list[str],
-                                      restart_keys: list[str]) -> None:
+                                      restart_keys: list[str], *,
+                                      any_key_starts: bool = False) -> None:
         """Build an isolated, control-grounded set of lifecycle scripts."""
         self._lifecycle_scripts = {"start": [], "restart": []}
         self._lifecycle_script_ids = set()
@@ -845,7 +860,10 @@ class GcaStarterPolicy:
 
         # Existing documented lifecycle inputs lead. Common controls remain
         # fallbacks only when the public control set supports them.
-        start_order = list(dict.fromkeys([*start_keys, "Space", "Enter"]))
+        start_fallbacks = ([key for key in sorted(allowed)
+                            if key not in {"Space", "Enter"}]
+                           if any_key_starts else [])
+        start_order = list(dict.fromkeys([*start_keys, "Space", "Enter", *start_fallbacks]))
         restart_order = list(dict.fromkeys([*restart_keys, "r", "Space", "Enter"]))
         key_names = {"Space": "space", "Enter": "enter", "r": "r"}
 
@@ -886,6 +904,22 @@ class GcaStarterPolicy:
             {"keys": [], "buttons": [], "wheel": 0, "duration_ms": 33}
             for _ in range(6)], "release_at_end": False, "gamescaling_native": True}
 
+    def _suspend_active_script(self) -> dict[str, Any] | None:
+        if self._active_script is None or self._active_script_source == "gcastarter_lifecycle_script":
+            return None
+        return {"script": self._active_script, "step": self._active_script_step,
+            "remaining_ms": self._active_step_remaining_ms,
+            "source": self._active_script_source,
+            "request_id": self._active_script_request_id}
+
+    def _restore_suspended_script(self, recovery: Mapping[str, Any]) -> None:
+        suspended = recovery.get("suspended_script")
+        self._active_script = suspended.get("script") if isinstance(suspended, Mapping) else None
+        self._active_script_step = int(suspended.get("step", 0)) if isinstance(suspended, Mapping) else 0
+        self._active_step_remaining_ms = int(suspended.get("remaining_ms", 0)) if isinstance(suspended, Mapping) else 0
+        self._active_script_source = str(suspended.get("source", "gcastarter_cpu_script")) if isinstance(suspended, Mapping) else "gcastarter_cpu_script"
+        self._active_script_request_id = suspended.get("request_id") if isinstance(suspended, Mapping) else None
+
     def _lifecycle_decision(self, observation, gray: np.ndarray,
                             previous: Mapping[str, Any] | None,
                             previous_succeeded: bool) -> tuple[bool, dict[str, Any] | None]:
@@ -898,12 +932,29 @@ class GcaStarterPolicy:
         now = float(observation.t)
         recovery = getattr(self, "_lifecycle_recovery", None)
 
+        if not title_match:
+            self._lifecycle_blocked_until_non_title = False
+            if recovery is not None:
+                recovery["away_observations"] = int(recovery.get("away_observations", 0)) + 1
+        elif recovery is not None:
+            recovery["away_observations"] = 0
+            recovery["action_correlated_change"] = False
+
+        if self._lifecycle_blocked_until_non_title and title_match:
+            return False, None
+
+        if recovery is not None and now - float(recovery.get(
+                "recovery_started_at", recovery["cycle_started_at"])) >= self._lifecycle_recovery_timeout_s:
+            self._restore_suspended_script(recovery)
+            self._lifecycle_recovery = None
+            self._lifecycle_blocked_until_non_title = True
+            return False, None
+
         if recovery is not None and previous is not None and previous.get("source") == "gcastarter_lifecycle_script":
             if previous_succeeded:
                 recovery["confirmed_action_at"] = now
 
         if recovery is not None and not title_match:
-            recovery["away_observations"] += 1
             # GGA can return `skip` while an already-dispatched native
             # sequence continues. Correlate the title-screen transition with
             # the lifecycle command we issued; gameplay may be visually
@@ -919,8 +970,8 @@ class GcaStarterPolicy:
                 self._active_script = None
                 self._active_script_step = 0
                 self._active_step_remaining_ms = 0
+                self._restore_suspended_script(recovery)
                 return False, None
-            self._script_queue.replace([])
             self._active_script = None
             self._active_script_step = 0
             self._active_step_remaining_ms = 0
@@ -938,14 +989,15 @@ class GcaStarterPolicy:
                 (previous is not None and previous.get("source") !=
                  "gcastarter_lifecycle_script"))
             recovery = {"kind": kind, "attempted": [], "candidate": None,
-                "cycle_started_at": now, "release_pending": release_pending,
+                "cycle_started_at": now, "recovery_started_at": now,
+                "release_pending": release_pending,
                 "away_observations": 0, "active_change_observations": 0,
-                "action_correlated_change": False, "confirmed_action_at": None}
+                "action_correlated_change": False, "confirmed_action_at": None,
+                "suspended_script": self._suspend_active_script()}
             self._lifecycle_recovery = recovery
             self._active_script = None
             self._active_script_step = 0
             self._active_step_remaining_ms = 0
-        self._script_queue.replace([])
         self.explorer.arm = None
 
         # A previous lifecycle candidate only counts as attempted after its
@@ -957,7 +1009,9 @@ class GcaStarterPolicy:
             recovery["candidate"] = None
             recovery["release_pending"] = True
 
-        candidates = list(getattr(self, "_lifecycle_scripts", {}).get(kind, ()))
+        candidates = list(dict.fromkeys([
+            *getattr(self, "_lifecycle_scripts", {}).get(kind, ()),
+            *getattr(self, "_lifecycle_recommendations", {}).get(kind, ())]))
         if self._active_script is not None and self._active_script_source == "gcastarter_lifecycle_script":
             selected_id = self._active_script["script_id"]
         else:
@@ -1146,6 +1200,8 @@ class GcaStarterPolicy:
         try:
             validation = self._script_library.validate_response(result["parsed"])
             lifecycle_ids = set(getattr(self, "_lifecycle_script_ids", set()))
+            lifecycle_ids.update(validation.lifecycle_recommendations["start"])
+            lifecycle_ids.update(validation.lifecycle_recommendations["restart"])
             queue_ids = [script_id for script_id in validation.recommended_script_ids
                          if script_id not in lifecycle_ids]
             queue_ids.extend(item["script_id"] for item in validation.registered_scripts
@@ -1155,6 +1211,10 @@ class GcaStarterPolicy:
                 if script["script_id"] not in lifecycle_ids and arm not in self.explorer.arms:
                     self.explorer.arms.append(arm)
             self._script_queue.replace(queue_ids)
+            self._lifecycle_recommendations = {
+                kind: [script_id for script_id in validation.lifecycle_recommendations[kind]
+                       if script_id in self._script_library.scripts]
+                for kind in ("start", "restart")}
             self._queued_batch_request_id = request_id
             self._previous_strategic_findings = validation.findings
             self._metrics["gcastarter_strategic_registered_scripts"] = int(
@@ -1168,6 +1228,12 @@ class GcaStarterPolicy:
                 "proposed_script_count": len(result.get("parsed", {}).get("new_scripts", [])),
                 "recommended_script_ids": validation.recommended_script_ids,
                 "registered_script_ids": [item["script_id"] for item in validation.registered_scripts],
+                "lifecycle_recommendations": validation.lifecycle_recommendations,
+                "rejected_lifecycle_recommendations": {
+                    kind: [script_id for script_id in result.get("parsed", {}).get(
+                        "lifecycle_recommendations", {}).get(kind, [])
+                        if script_id not in self._script_library.scripts]
+                    for kind in ("start", "restart")},
                 "registered_scripts": validation.registered_scripts,
                 "rejected_scripts": validation.rejected_scripts,
                 "rejected_recommendations": validation.rejected_recommendations,

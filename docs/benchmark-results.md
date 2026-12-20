@@ -42,7 +42,7 @@ converted movement once per action window and serializing confirmed actions with
 relative deltas. V1.4.8 gameplay score remains unvalidated until benchmarking.
 Historical global-version rows remain unchanged.
 
-The active GCA Starter code/profile is `V2.0.14-GCA-Starter`, which retains the
+The active GCA Starter code/profile is `V2.0.16-GCA-Starter`, which retains the
 V2.0.0 CPU script library and 30-second asynchronous strategic LLM cycle, fixes
 official-runtime P95 extraction for strategic script responses, and adds a
 trace-backed, GPT-6-Luna medium post-mortem after each evaluation. V2.0.0's two-game
@@ -95,6 +95,16 @@ adds the script-arbitration evidence to ABTI lifecycle capability health. These
 single-game diagnostic scores do not establish a gameplay improvement; the
 standard benchmark was not run. See
 `docs/experiments/GCA-Starter-V2.0.14-lifecycle-recovery.md`.
+V2.0.15 adds the opt-in `--qwen4` strategic backend for Strata's local
+`qwen4-35b-a3b-ultra` endpoint at `http://127.0.0.1:8080/v1`. The existing
+`--qwen3.8` option remains available. The endpoint model-list preflight and CLI
+regressions pass; no gameplay benchmark was run, so score impact is unvalidated.
+See `docs/experiments/GCA-Starter-V2.0.15-qwen4-strata.md`.
+V2.0.16 preserves pending strategic scripts across lifecycle recovery and adds
+validated LLM start/restart recommendations. Recovery has a 10-second default
+bound and returns arbitration to script selection after timeout. Targeted
+regressions pass; no gameplay benchmark was run, so score impact is unvalidated.
+See `docs/experiments/GCA-Starter-V2.0.16-lifecycle-recovery.md`.
 The V2.0.10 Off Line post-mortem's reported 31-second restart interval was not
 continuous: retained screenshots show multiple short active rounds separated by
 title/death frames. The earlier interval estimate was too coarse.

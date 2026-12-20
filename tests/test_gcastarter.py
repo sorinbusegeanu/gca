@@ -669,7 +669,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert observed["model"] == expected_model
     assert observed["backend"] == "codex_app_server"
     assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
-    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V2.0.15")
+    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V2.0.16")
     assert observed["json_action_prompt"] is None
     assert observed["duration_s"] == expected_duration
     output = capsys.readouterr()
@@ -679,7 +679,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert output.out.splitlines()[-1] == "script_consolidation=unavailable; report=not available"
     assert len(output.out.splitlines()) == 13
     from datetime import datetime
-    assert output.out.splitlines()[0] == "version=V2.0.15"
+    assert output.out.splitlines()[0] == "version=V2.0.16"
     start_lines = output.out.splitlines()[1:5]
     assert all(" starting " in line for line in start_lines)
     assert all(datetime.strptime(line.split(" starting ", 1)[0], "%H:%M:%S")
@@ -766,8 +766,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V2.0.15"
-    assert BENCHMARK_VERSION == "V2.0.15-GCA-Starter"
+    assert VERSION == "V2.0.16"
+    assert BENCHMARK_VERSION == "V2.0.16-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
     assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
@@ -793,7 +793,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     assert _VERSION_EXECUTION_PROFILES["V2.0.8-GCA-Starter"]["starter_version"] == "V2.0.8"
     assert _VERSION_EXECUTION_PROFILES["V2.0.9-GCA-Starter"]["starter_version"] == "V2.0.9"
     assert _VERSION_EXECUTION_PROFILES["V2.0.14-GCA-Starter"]["starter_version"] == "V2.0.14"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V2.0.15"
+    assert _VERSION_EXECUTION_PROFILES["V2.0.15-GCA-Starter"]["starter_version"] == "V2.0.15"
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V2.0.16"
     assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_architecture"] == "script_v2"
 
 
@@ -813,7 +814,7 @@ def test_gcastarter_accepts_second_strategic_prompt_variant():
     assert args.strategic_prompt == "v2"
 
 
-def test_strategic_prompt_v2_adds_gameplay_strategy_guidance_without_schema_changes():
+def test_strategic_prompt_v2_includes_gameplay_and_lifecycle_recommendations():
     import json
     from pathlib import Path
     from agents._gcastarter.strategic_scripts import STRATEGIC_RESPONSE_SCHEMA
@@ -827,10 +828,11 @@ def test_strategic_prompt_v2_adds_gameplay_strategy_guidance_without_schema_chan
     for instruction in ("scoring objective", "controllable player", "threats",
             "concrete gameplay objective", "coordinated sequences", "observed game speed",
             "meaningful behavioural differences", "intended outcome", "several seconds",
-            "longer merely"):
+            "longer merely", "lifecycle_recommendations.start",
+            "lifecycle_recommendations.restart"):
         assert instruction in full_prompt
     assert STRATEGIC_RESPONSE_SCHEMA["required"] == [
-        "recommended_script_ids", "new_scripts", "findings"]
+        "recommended_script_ids", "lifecycle_recommendations", "new_scripts", "findings"]
     from agents.gcastarter import GcaStarterPolicy
     policy = object.__new__(GcaStarterPolicy)
     policy.strategic_prompt_variant = "v2"
@@ -877,7 +879,7 @@ def test_gcastarter_qwen38_runner_uses_configured_local_endpoint(
         "model": "qwen3.8-27b-iq3-s", "backend": "gamescaling",
         "endpoint": expected_endpoint, "version": runner.BENCHMARK_VERSION,
         "strategic_prompt": "v2"}
-    assert "version=V2.0.15" in capsys.readouterr().out
+    assert "version=V2.0.16" in capsys.readouterr().out
 
 
 def test_gcastarter_qwen4_flag_selects_strata_model_and_endpoint():
@@ -918,7 +920,7 @@ def test_gcastarter_qwen4_runner_uses_strata_endpoint(
         "model": "qwen4-35b-a3b-ultra", "backend": "gamescaling",
         "endpoint": expected_endpoint, "version": runner.BENCHMARK_VERSION,
         "strategic_prompt": "v2"}
-    assert "version=V2.0.15" in capsys.readouterr().out
+    assert "version=V2.0.16" in capsys.readouterr().out
 
 
 def test_gamescaling_structured_request_sends_schema_and_screenshots(tmp_path):
