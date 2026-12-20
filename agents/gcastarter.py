@@ -57,7 +57,9 @@ class VisualTitleMatcher:
     TILE_WIDTH = 8
     TILE_HEIGHT = 6
     TILE_MAE_LIMIT = 10.0
-    MATCH_FRACTION = 0.80
+    # A returned title screen can replace the initial instructions with a
+    # result message while retaining its title, Play control and layout.
+    MATCH_FRACTION = 0.76
 
     def __init__(self, reference: np.ndarray):
         self.reference = np.asarray(reference, dtype=np.float32).copy()
@@ -570,7 +572,9 @@ class GcaStarterPolicy:
         self._active_script_step = 0
         self._active_script_source = "gcastarter_cpu_script"
         self._active_script_request_id: str | None = None
+        self._active_script_execution_id: str | None = None
         self._queued_batch_request_id: str | None = None
+        self._script_origin_request_ids: dict[str, str] = {}
         if self.use_agent57:
             score_endpoint = str(config.get("gamescaling_api_url") or
                 config.get("model_endpoint") or os.environ.get("GAMESCALING_API_URL") or
@@ -708,7 +712,9 @@ class GcaStarterPolicy:
         self._active_script_step = 0
         self._active_script_source = "gcastarter_cpu_script"
         self._active_script_request_id = None
+        self._active_script_execution_id = None
         self._queued_batch_request_id = None
+        self._script_origin_request_ids = {}
         self._active_step_remaining_ms = 0
         self._strategic_submission: dict[str, Any] | None = None
         self._previous_script = None
@@ -1066,16 +1072,23 @@ class GcaStarterPolicy:
                                      recovery.get("candidate"))
                     if successful_id in self._script_library.scripts:
                         self._last_successful_restart_script_id = successful_id
+                        lifecycle_scripts = getattr(self, "_lifecycle_scripts", None)
+                        if isinstance(lifecycle_scripts, dict):
+                            restart_ids = lifecycle_scripts.setdefault("restart", [])
+                            if successful_id not in restart_ids:
+                                restart_ids.append(successful_id)
                 self._gameplay_confirmed = True
                 self._lifecycle_attempted_by_kind = {"start": set(), "restart": set()}
                 self._lifecycle_recovery = None
                 self._active_script = None
                 self._active_script_step = 0
+                self._active_script_execution_id = None
                 self._active_step_remaining_ms = 0
                 self._restore_suspended_script(recovery)
                 return False, None
             self._active_script = None
             self._active_script_step = 0
+            self._active_script_execution_id = None
             self._active_step_remaining_ms = 0
             self.explorer.arm = None
             return True, self._lifecycle_release_chunk()
@@ -1100,6 +1113,7 @@ class GcaStarterPolicy:
             self._lifecycle_recovery = recovery
             self._active_script = None
             self._active_script_step = 0
+            self._active_script_execution_id = None
             self._active_step_remaining_ms = 0
         self.explorer.arm = None
 
@@ -1116,9 +1130,9 @@ class GcaStarterPolicy:
         recommended = list(getattr(self, "_lifecycle_recommendations", {}).get(kind, ()))
         candidates = list(dict.fromkeys([
             *recommended, *getattr(self, "_lifecycle_scripts", {}).get(kind, ())]))
-        if (kind == "restart" and
-                self._last_successful_restart_script_id in candidates):
-            successful = self._last_successful_restart_script_id
+        successful_restart_id = getattr(self, "_last_successful_restart_script_id", None)
+        if kind == "restart" and successful_restart_id in candidates:
+            successful = successful_restart_id
             candidates = [successful, *(item for item in candidates if item != successful)]
         if self._active_script is not None and self._active_script_source == "gcastarter_lifecycle_script":
             selected_id = self._active_script["script_id"]
@@ -1137,9 +1151,10 @@ class GcaStarterPolicy:
                 return True, self._lifecycle_release_chunk()
             self._active_script = self._script_library.scripts[selected_id]
             self._active_script_step = 0
+            self._active_script_execution_id = uuid.uuid4().hex
             self._active_step_remaining_ms = int(self._active_script["steps"][0]["duration_ms"])
             self._active_script_source = "gcastarter_lifecycle_script"
-            self._active_script_request_id = None
+            self._active_script_request_id = getattr(self, "_script_origin_request_ids", {}).get(selected_id)
             recovery["candidate"] = selected_id
             recovery["last_candidate"] = selected_id
 
@@ -1156,7 +1171,9 @@ class GcaStarterPolicy:
             recovery["release_pending"] = False
         self._previous_script = {"t": now, "script_id": script_id,
             "step_index": self._active_script_step, "dispatched_ms": dispatched_ms,
-            "source": "gcastarter_lifecycle_script", "request_id": None}
+            "source": "gcastarter_lifecycle_script",
+            "request_id": self._active_script_request_id,
+            "script_execution_id": self._active_script_execution_id}
         recovery["last_action_issued_at"] = now
         return True, action
 
@@ -1383,7 +1400,12 @@ class GcaStarterPolicy:
                          if script_id not in lifecycle_ids]
             queue_ids.extend(item["script_id"] for item in validation.registered_scripts
                              if item["script_id"] not in lifecycle_ids)
+            origin_request_ids = getattr(self, "_script_origin_request_ids", None)
+            if not isinstance(origin_request_ids, dict):
+                origin_request_ids = {}
+                self._script_origin_request_ids = origin_request_ids
             for script in validation.registered_scripts:
+                origin_request_ids[script["script_id"]] = request_id
                 arm = ("script", script["script_id"])
                 if script["script_id"] not in lifecycle_ids and arm not in self.explorer.arms:
                     self.explorer.arms.append(arm)
@@ -1392,6 +1414,9 @@ class GcaStarterPolicy:
                 kind: [script_id for script_id in validation.lifecycle_recommendations[kind]
                        if script_id in self._script_library.scripts]
                 for kind in ("start", "restart")}
+            for kind in ("start", "restart"):
+                for script_id in self._lifecycle_recommendations[kind]:
+                    origin_request_ids[script_id] = request_id
             self._queued_batch_request_id = request_id
             self._previous_recommended_script_ids = list(validation.recommended_script_ids)
             self._newly_registered_script_ids = [item["script_id"]
@@ -1570,12 +1595,14 @@ class GcaStarterPolicy:
                     if self._active_script_step >= len(self._active_script["steps"]):
                         self._active_script = None
                         self._active_script_step = 0
+                        self._active_script_execution_id = None
                     else:
                         self._active_step_remaining_ms = int(
                             self._active_script["steps"][self._active_script_step]["duration_ms"])
             elif not self._action_continues_native_sequence(observation):
                 self._active_script = None
                 self._active_script_step = 0
+                self._active_script_execution_id = None
         self._harvest_strategic_response(observation)
         now = float(observation.t)
         self._schedule_strategic_request(observation)
@@ -1594,6 +1621,7 @@ class GcaStarterPolicy:
                 if next_id is not None and self._script_library is not None:
                     self._active_script = self._script_library.scripts[next_id]
                     self._active_script_step = 0
+                    self._active_script_execution_id = uuid.uuid4().hex
                     self._active_step_remaining_ms = int(self._active_script["steps"][0]["duration_ms"])
                     source = "gcastarter_strategic_script"
                     request_id = self._queued_batch_request_id
@@ -1602,6 +1630,7 @@ class GcaStarterPolicy:
                 elif cpu_action and cpu_action.get("action") == "script_ref":
                     self._active_script = self._script_library.scripts.get(str(cpu_action["script_id"]))
                     self._active_script_step = 0
+                    self._active_script_execution_id = uuid.uuid4().hex
                     self._active_step_remaining_ms = int(self._active_script["steps"][0]["duration_ms"])
                     source = "gcastarter_cpu_script"
                     self._active_script_source = source
@@ -1613,6 +1642,7 @@ class GcaStarterPolicy:
                     if script is not None:
                         self._active_script = self._script_library.register_cpu_script(script)
                         self._active_script_step = 0
+                        self._active_script_execution_id = uuid.uuid4().hex
                         self._active_step_remaining_ms = int(self._active_script["steps"][0]["duration_ms"])
                         source = ("gcastarter_opener_script" if self.explorer.last_kind == "opener"
                                   else "gcastarter_cpu_script")
@@ -1634,7 +1664,8 @@ class GcaStarterPolicy:
                     final_chunk=final_chunk)
                 self._previous_script = {"t": now, "script_id": script_id,
                     "step_index": self._active_script_step, "dispatched_ms": dispatched_ms,
-                    "source": source, "request_id": request_id}
+                    "source": source, "request_id": request_id,
+                    "script_execution_id": self._active_script_execution_id}
             else:
                 self.explorer.arm = None
                 chosen = None
@@ -1665,12 +1696,21 @@ class GcaStarterPolicy:
                     if self._active_script is not None else None),
                 "step_index": (self._previous_script.get("step_index")
                     if self._previous_script else None),
+                "dispatched_ms": (self._previous_script.get("dispatched_ms")
+                    if self._previous_script else None),
+                "request_id": (self._previous_script.get("request_id")
+                    if self._previous_script else None),
+                "script_execution_id": (self._previous_script.get("script_execution_id")
+                    if self._previous_script else None),
                 "queue_depth": len(list(self._script_queue)),
                 "lifecycle_state": (self._lifecycle_recovery.get("kind")
                     if self._lifecycle_recovery else "active"),
                 "lifecycle_owner": "cpu" if lifecycle_handled else "adaptive",
                 "observation_id": observation.observation_id}, elapsed_s=now,
-                correlations={"observation_id": observation.observation_id}, critical=False)
+                correlations={"observation_id": observation.observation_id,
+                    **({"request_id": self._previous_script["request_id"]}
+                       if self._previous_script and self._previous_script.get("request_id") else {})},
+                critical=False)
         self._lifecycle_last_gray = gray.copy()
         return SimpleNamespace(controller_id="gcastarter_cpu",
             decision=Decision(plan=ActionPlan(actions=[chosen] if chosen is not None else []),

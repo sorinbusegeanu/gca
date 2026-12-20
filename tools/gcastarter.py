@@ -23,8 +23,8 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V2.0.44"
-BENCHMARK_VERSION = "V2.0.44-GCA-Starter"
+VERSION = "V2.0.47"
+BENCHMARK_VERSION = "V2.0.47-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -201,6 +201,8 @@ def _argument_parser() -> argparse.ArgumentParser:
     fast_modes = parser.add_mutually_exclusive_group()
     fast_modes.add_argument("--fasteval", action="store_true",
         help="run Asteroid Capitalist and Off Line once for 100 seconds each (unless --duration overrides)")
+    fast_modes.add_argument("--fasteval3", action="store_true",
+        help="run the fast-eval games three times and report average scores")
     fast_modes.add_argument("--fasteval5", action="store_true",
         help="run the fast-eval games five times and report average scores")
     parser.add_argument("--duration", type=_positive_seconds, default=None, metavar="SECONDS",
@@ -342,10 +344,12 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     run_id = _make_run_id()
     output = ROOT / "data" / "experiments" / "GCA-Starter" / VERSION / run_id
-    is_fast_eval = cli.fasteval or cli.fasteval5
+    is_repeated_eval = cli.fasteval3 or cli.fasteval5
+    is_fast_eval = cli.fasteval or is_repeated_eval
     game_order = FASTEVAL_GAME_ORDER if is_fast_eval else OFFICIAL_GAME_ORDER
     duration_s = cli.duration if cli.duration is not None else (100.0 if is_fast_eval else 300.0)
-    run_count = 5 if cli.fasteval5 else 1
+    run_count = 3 if cli.fasteval3 else 5 if cli.fasteval5 else 1
+    eval_label = "FastEval3" if cli.fasteval3 else "FastEval5"
     args = benchmark_parser().parse_args([
         "--suite", "gga-practice", "--runtime", "official", "--agent", "gcastarter",
         "--games", ",".join(game_order), "--duration-s", str(duration_s), "--seed", "67",
@@ -395,8 +399,8 @@ def main(argv: list[str] | None = None) -> int:
             print(detail, file=sys.stderr)
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
-    if cli.fasteval5 and status != 0:
-        print(f"FastEval5 incomplete; benchmark runner returned status {status}",
+    if is_repeated_eval and status != 0:
+        print(f"{eval_label} incomplete; benchmark runner returned status {status}",
               file=sys.stderr)
         return 1
 
@@ -406,7 +410,7 @@ def main(argv: list[str] | None = None) -> int:
         result_runs = result["runs"]
         if not isinstance(result_runs, list) or not result_runs:
             raise ValueError("benchmark results contain no runs")
-        games = (_average_score_rows(result_runs, game_order, expected_runs=run_count) if cli.fasteval5
+        games = (_average_score_rows(result_runs, game_order, expected_runs=run_count) if is_repeated_eval
                  else result_runs[0]["games"])
     except (OSError, KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
         print(f"Could not read benchmark scores from {results_path}: {exc}", file=sys.stderr)
@@ -415,7 +419,7 @@ def main(argv: list[str] | None = None) -> int:
     overall_score = (aggregate_gga_scores({game_id:
         next((row.get("normalized_score") for row in games
               if row.get("game_id") == game_id), None)
-        for game_id in game_order}) if cli.fasteval5 else result.get("aggregate_score"))
+        for game_id in game_order}) if is_repeated_eval else result.get("aggregate_score"))
     if (not isinstance(overall_score, (int, float)) or isinstance(overall_score, bool) or
             not math.isfinite(float(overall_score))):
         overall_score = aggregate_gga_scores({game_id:
@@ -426,7 +430,7 @@ def main(argv: list[str] | None = None) -> int:
         row = by_id.get(game_id)
         if row is None:
             row = {"game_id": game_id, "raw_score": None, "normalized_score": None}
-        if cli.fasteval5:
+        if is_repeated_eval:
             raw_average = "N/A" if row.get("raw_score") is None else f"{row['raw_score']:.6f}"
             normalized_average = ("N/A" if row.get("normalized_score") is None else
                 f"{row['normalized_score']:.6f}")
@@ -436,10 +440,10 @@ def main(argv: list[str] | None = None) -> int:
             emit_stdout(score_line(row))
         if row.get("status") == "error" or row.get("error"):
             print(f"{game_id}: {row.get('error') or row.get('status')}", file=sys.stderr)
-    if cli.fasteval5:
+    if is_repeated_eval:
         incomplete = [row for row in games if row.get("status") == "error"]
         if incomplete:
-            emit_stdout("FastEval5 incomplete; averages suppressed")
+            emit_stdout(f"{eval_label} incomplete; averages suppressed")
             for row in incomplete:
                 print(f"{row['game_id']}: {row['error']}", file=sys.stderr)
             return 1

@@ -1,0 +1,474 @@
+"""Run the four-game notebook-derived GCA Starter baseline."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
+import io
+import json
+import math
+import os
+from pathlib import Path
+import sys
+import shutil
+import statistics
+import urllib.error
+import urllib.request
+
+from gca.benchmark import parser as benchmark_parser
+from gca.gga import OFFICIAL_GAME_ORDER, aggregate_gga_scores
+from gca.gga_benchmark import run_gga_benchmark
+
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = "V2.0.46"
+BENCHMARK_VERSION = "V2.0.46-GCA-Starter"
+FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
+MODEL_NAMES = {
+    "codex": "gpt-6-luna",
+    "qwen3.8": "qwen3.8-27b-iq3-s",
+    "qwen4": "qwen4-35b-a3b-compact",
+}
+QWEN38_ENDPOINT = "http://127.0.0.1:30002/v1"
+QWEN4_ENDPOINT = "http://127.0.0.1:8080/v1"
+
+
+def score_line(row: dict) -> str:
+    raw = row.get("raw_score")
+    normalized = row.get("normalized_score")
+    raw_text = "N/A" if raw is None else str(raw)
+    normalized_text = "N/A" if normalized is None else f"{float(normalized):.6f}"
+    return f"{row['game_id']} raw={raw_text} normalized={normalized_text}"
+
+
+def _make_run_id(now: datetime | None = None) -> str:
+    timestamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%d_%H%M%S")
+    version_token = "v" + VERSION.removeprefix("V").replace(".", "").lower()
+    return f"{version_token}-{timestamp}-gcastarter"
+
+
+def _average_score_rows(runs: list[dict], game_order: tuple[str, ...], *,
+                        expected_runs: int = 5) -> list[dict]:
+    """Average only complete game repetitions; incomplete samples never form an average."""
+    rows = []
+    for game_id in game_order:
+        matches = [[game for game in (run.get("games") or [])
+                    if isinstance(game, dict) and game.get("game_id") == game_id]
+                   for run in runs]
+        samples = [games[0] for games in matches if len(games) == 1 and
+            games[0].get("status") == "complete" and
+            all(isinstance(games[0].get(key), (int, float)) and
+                not isinstance(games[0].get(key), bool) and
+                math.isfinite(float(games[0][key]))
+                for key in ("raw_score", "normalized_score"))]
+        averaged: dict[str, Any] = {"game_id": game_id, "status": "complete",
+            "sample_count": 0}
+        for key in ("raw_score", "normalized_score"):
+            values = [float(game[key]) for game in samples]
+            averaged[key] = (sum(values) / len(values)
+                if values and len(samples) == expected_runs else None)
+            if key == "normalized_score":
+                averaged["sample_count"] = len(values)
+        if len(samples) != expected_runs:
+            averaged["status"] = "error"
+            averaged["error"] = (f"only {len(samples)}/{expected_runs} successful repetitions; "
+                "all runs must contain one complete result with finite raw and normalized scores")
+        rows.append(averaged)
+    return rows
+
+
+def response_time_p95(latencies: list[float]) -> float | None:
+    """Return nearest-rank P95 for successful model response round-trip samples."""
+    values = sorted(float(value) for value in latencies
+        if isinstance(value, (int, float)) and math.isfinite(value) and value >= 0)
+    if not values:
+        return None
+    return values[min(len(values) - 1, math.ceil(len(values) * 0.95) - 1)]
+
+
+def response_time_p50(latencies: list[float]) -> float | None:
+    """Return median successful model response round-trip latency."""
+    values = [float(value) for value in latencies
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and
+        math.isfinite(float(value)) and value >= 0]
+    return statistics.median(values) if values else None
+
+
+def game_start_line(game_name: str) -> str:
+    timestamp = datetime.now().astimezone().strftime("%H:%M:%S")
+    return f"{timestamp} starting {game_name}"
+
+
+def _positive_seconds(value: str) -> float:
+    try:
+        seconds = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("duration must be a positive number of seconds") from exc
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError("duration must be a positive number of seconds")
+    return seconds
+
+
+def _positive_frequency_seconds(value: str) -> float:
+    try:
+        seconds = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("LLM frequency must be a positive number of seconds") from exc
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError("LLM frequency must be a positive number of seconds")
+    return seconds
+
+
+def _non_negative_seconds(value: str) -> float:
+    try:
+        seconds = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("initial wait must be a non-negative number of seconds") from exc
+    if not math.isfinite(seconds) or seconds < 0:
+        raise argparse.ArgumentTypeError("initial wait must be a non-negative number of seconds")
+    return seconds
+
+
+def _non_negative_integer(value: str) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise argparse.ArgumentTypeError("value must be a non-negative integer") from exc
+    if number < 0:
+        raise argparse.ArgumentTypeError("value must be a non-negative integer")
+    return number
+
+
+def _models_endpoint(base_url: str | None = None) -> str:
+    base = (base_url or os.environ.get("GAMESCALING_API_URL") or
+        os.environ.get("MODEL_API_URL") or os.environ.get("MODEL_BASE_URL") or
+        "http://127.0.0.1:8000/v1").rstrip("/")
+    if base.endswith("/chat/completions"):
+        base = base[:-len("/chat/completions")]
+    return base + "/models" if base.endswith("/v1") else base + "/v1/models"
+
+
+def _preflight_model(model: str, base_url: str | None = None) -> tuple[bool, str | None]:
+    """Verify the OpenAI-compatible endpoint is up and advertises the requested model."""
+    request = urllib.request.Request(_models_endpoint(base_url), method="GET")
+    api_key = os.environ.get("GAMESCALING_API_KEY") or os.environ.get("MODEL_API_KEY")
+    if api_key:
+        request.add_header("Authorization", f"Bearer {api_key}")
+    try:
+        with urllib.request.urlopen(request, timeout=5.0) as response:
+            body = json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        return False, f"model endpoint preflight failed: HTTP {exc.code} from /v1/models"
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return False, f"model endpoint preflight failed: {type(exc).__name__}"
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        return False, f"model endpoint preflight failed: invalid /v1/models response ({type(exc).__name__})"
+    available = [item.get("id") for item in body.get("data", ())
+                 if isinstance(item, dict) and isinstance(item.get("id"), str)]
+    if model not in available:
+        offered = ", ".join(available) if available else "none"
+        return False, f"model endpoint does not advertise requested model {model!r}; available: {offered}"
+    return True, None
+
+
+def _argument_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    backend = parser.add_mutually_exclusive_group()
+    backend.add_argument("--model", choices=("codex",), default="codex",
+        help="strategic model: GPT-6-Luna through Codex App Server (default)")
+    backend.add_argument("--qwen3.8", dest="qwen3_8", action="store_true",
+        help="use qwen3.8-27b-iq3-s through http://127.0.0.1:30002/v1")
+    backend.add_argument("--qwen4", action="store_true",
+        help="use qwen4-35b-a3b-compact through Strata at http://127.0.0.1:8080/v1")
+    parser.add_argument("--reasoning", choices=("off", "low", "medium", "high", "xhigh"),
+        default=None, help="reasoning effort (Qwen4: off/low/high/xhigh; Qwen3.8 and Codex: low/medium/high)")
+    parser.add_argument("--llm-freq", type=_positive_frequency_seconds, default=10.0,
+        metavar="SECONDS", help="seconds between strategic LLM requests (default: 10)")
+    parser.add_argument("--wait-llm-call", type=_non_negative_seconds, default=10.0,
+        metavar="SECONDS", help="initial delay before the first strategic LLM request (default: 10)")
+    parser.add_argument("--max-scripts", type=_non_negative_integer, default=30,
+        metavar="COUNT", help="maximum new scripts per strategic response (default: 30)")
+    parser.add_argument("--max-words", type=_non_negative_integer, default=50,
+        metavar="COUNT", help="maximum cumulative findings words per strategic response (default: 50)")
+    parser.add_argument("--sample-freq", type=_positive_frequency_seconds, default=0.6,
+        metavar="SECONDS", help="seconds between strategic screenshots (default: 0.6)")
+    parser.add_argument("--debug", action="store_true",
+        help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
+    parser.add_argument("--strategic-prompt", choices=("v1", "v2"), default="v1",
+        help="V2 strategic prompt variant (default: v1)")
+    fast_modes = parser.add_mutually_exclusive_group()
+    fast_modes.add_argument("--fasteval", action="store_true",
+        help="run Asteroid Capitalist and Off Line once for 100 seconds each (unless --duration overrides)")
+    fast_modes.add_argument("--fasteval3", action="store_true",
+        help="run the fast-eval games three times and report average scores")
+    fast_modes.add_argument("--fasteval5", action="store_true",
+        help="run the fast-eval games five times and report average scores")
+    parser.add_argument("--duration", type=_positive_seconds, default=None, metavar="SECONDS",
+        help="gameplay duration for each game, in seconds (default: 300; --fasteval: 100)")
+    return parser
+
+
+def _publish_debug_artifacts(output: Path, run_id: str, stdout_lines: list[str]) -> None:
+    dump_root = output / "gcastarter_debug"
+    _import_debug_trace_events(output, dump_root)
+    sysout = "\n".join(stdout_lines) + ("\n" if stdout_lines else "")
+    sysout_path = output / "sysout.md"
+    sysout_path.write_text(sysout, encoding="utf-8")
+    abti_root = ROOT / "abti"
+    abti_root.mkdir(parents=True, exist_ok=True)
+    target = abti_root / run_id
+    suffix = 2
+    while target.exists() and any(target.iterdir()):
+        target = abti_root / f"{run_id}-{suffix}"
+        suffix += 1
+    target.mkdir(parents=True, exist_ok=True)
+    summary_files = {
+        path for path in output.glob("*.md")
+        if path.name in {"results.md", "sysout.md"} or "summary" in path.name.casefold()
+    }
+    for summary_path in sorted(summary_files):
+        shutil.copy2(summary_path, target / summary_path.name)
+    postmortem = output / "postmortem" / "postmortem.md"
+    if postmortem.is_file():
+        shutil.copy2(postmortem, target / "postmortem.md")
+    consolidation = output / "postmortem" / "script_consolidation.md"
+    if consolidation.is_file():
+        shutil.copy2(consolidation, target / "script_consolidation.md")
+
+
+def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
+    """Add authoritative execution and evaluator events to each debug timeline."""
+    wanted = {"action.execution", "action.execution_feedback", "evaluator.score",
+        "gamescaling.arbitration", "gcastarter.adaptive_strategy", "agent.decision",
+        "gcastarter.score_observation", "model.request.created", "model.response"}
+    wanted.update({"gcastarter.strategic_scripts", "gcastarter.script_arbitration"})
+    event_dirs: dict[tuple[str, str], Path] = {}
+    known_ids: dict[Path, set[str]] = {}
+    for trace_path in sorted((output / "episodes").rglob("trace.jsonl")):
+        for line in trace_path.read_text(encoding="utf-8").splitlines():
+            try:
+                source = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            event_type = source.get("event_type")
+            if event_type not in wanted:
+                continue
+            game_id = str(source.get("game_id") or "game")
+            run_id = str(source.get("run_id") or "")
+            episode_id = str(source.get("episode_id") or "")
+            key = (run_id, episode_id)
+            episode_dir = event_dirs.get(key)
+            if episode_dir is None:
+                candidates = [path for path in dump_root.iterdir() if path.is_dir() and
+                    (path.name.startswith(f"{run_id}_{game_id}") if run_id else
+                     game_id in path.name)] if dump_root.is_dir() else []
+                if episode_id:
+                    matching = []
+                    for candidate in candidates:
+                        event_path = candidate / "events.jsonl"
+                        if not event_path.is_file():
+                            continue
+                        for row in event_path.read_text(encoding="utf-8").splitlines():
+                            try:
+                                if str(json.loads(row).get("episode_id") or "") == episode_id:
+                                    matching.append(candidate)
+                                    break
+                            except json.JSONDecodeError:
+                                continue
+                    if matching:
+                        candidates = matching
+                # Older traces may not contain run IDs or debug event manifests.
+                # Use that compatibility path only when a single directory is unambiguous.
+                episode_dir = candidates[0] if len(candidates) == 1 else None
+            if episode_dir is None:
+                continue
+            event_dirs[key] = episode_dir
+            episode_dir.mkdir(parents=True, exist_ok=True)
+            payload = source.get("payload") if isinstance(source.get("payload"), dict) else {}
+            correlations = source.get("correlations") if isinstance(source.get("correlations"), dict) else {}
+            observation_id = (correlations.get("observation_id") or
+                correlations.get("pre_action_observation_id") or payload.get("observation_id") or
+                payload.get("pre_action_observation_id"))
+            action_id = payload.get("execution_id") or correlations.get("execution_id")
+            payload = dict(payload)
+            if action_id:
+                payload.setdefault("action_id", action_id)
+            if observation_id:
+                payload.setdefault("observation_id", observation_id)
+            payload["source_trace_event_id"] = source.get("event_id")
+            event = {"schema_version": 1, "event_id": source.get("event_id") or
+                __import__("uuid").uuid4().hex, "event_type": event_type,
+                "episode_id": source.get("episode_id"), "game_id": game_id,
+                "elapsed_s": source.get("elapsed_gameplay_s", source.get("elapsed_s")),
+                "timestamp_monotonic": source.get("timestamp_monotonic"),
+                "observation_id": observation_id, "action_id": action_id,
+                "request_id": correlations.get("request_id"), "payload": payload}
+            events_path = episode_dir / "events.jsonl"
+            if events_path not in known_ids:
+                known_ids[events_path] = set()
+                if events_path.exists():
+                    for existing in events_path.read_text(encoding="utf-8").splitlines():
+                        try:
+                            known_ids[events_path].add(json.loads(existing).get("event_id"))
+                        except json.JSONDecodeError:
+                            continue
+            if event["event_id"] in known_ids[events_path]:
+                continue
+            with events_path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(event, ensure_ascii=False, separators=(",", ":"),
+                                        default=str) + "\n")
+            known_ids[events_path].add(event["event_id"])
+
+
+def main(argv: list[str] | None = None) -> int:
+    cli = _argument_parser().parse_args(argv)
+    if cli.reasoning in {"off", "xhigh"} and not cli.qwen4:
+        print("--reasoning off/xhigh is only supported with --qwen4", file=sys.stderr)
+        return 2
+    if cli.qwen4 and cli.reasoning == "medium":
+        print("Qwen4 does not support --reasoning medium; use off, low, high or xhigh",
+              file=sys.stderr)
+        return 2
+    model_key = "qwen4" if cli.qwen4 else "qwen3.8" if cli.qwen3_8 else cli.model
+    model_id = MODEL_NAMES[model_key]
+    use_local_model_api = cli.qwen3_8 or cli.qwen4
+    backend = "gamescaling" if use_local_model_api else "codex_app_server"
+    endpoint = (QWEN4_ENDPOINT if cli.qwen4 else
+                QWEN38_ENDPOINT if cli.qwen3_8 else None)
+    if use_local_model_api:
+        ready, error = _preflight_model(model_id, endpoint)
+        if not ready:
+            print(error, file=sys.stderr)
+            return 2
+    run_id = _make_run_id()
+    output = ROOT / "data" / "experiments" / "GCA-Starter" / VERSION / run_id
+    is_repeated_eval = cli.fasteval3 or cli.fasteval5
+    is_fast_eval = cli.fasteval or is_repeated_eval
+    game_order = FASTEVAL_GAME_ORDER if is_fast_eval else OFFICIAL_GAME_ORDER
+    duration_s = cli.duration if cli.duration is not None else (100.0 if is_fast_eval else 300.0)
+    run_count = 3 if cli.fasteval3 else 5 if cli.fasteval5 else 1
+    eval_label = "FastEval3" if cli.fasteval3 else "FastEval5"
+    args = benchmark_parser().parse_args([
+        "--suite", "gga-practice", "--runtime", "official", "--agent", "gcastarter",
+        "--games", ",".join(game_order), "--duration-s", str(duration_s), "--seed", "67",
+        "--runs", str(run_count), "--benchmark-version", BENCHMARK_VERSION, "--artifact-profile", "lean",
+        "--gamescaling-model", model_id,
+        "--gcastarter-backend", backend,
+        "--run-id", run_id, "--output", str(output),
+    ])
+    args.use_agent57 = False
+    args.gcastarter_json_action_prompt_variant = None
+    args.gcastarter_strategic_prompt_variant = cli.strategic_prompt
+    args.gcastarter_score_prompt_variant = "B"
+    args.gcastarter_fasteval = is_fast_eval
+    args.gcastarter_agent57_window_s = 3.0 if is_fast_eval else 5.0
+    args.gcastarter_agent57_reward_history_s = 30.0 if is_fast_eval else 60.0
+    args.gcastarter_agent57_score_interval_s = 1.5
+    output_stream = sys.stdout
+    args.gcastarter_debug = cli.debug
+    args.gcastarter_llm_frequency_s = cli.llm_freq
+    args.gcastarter_initial_wait_s = cli.wait_llm_call
+    args.gcastarter_max_scripts = cli.max_scripts
+    args.gcastarter_max_words = cli.max_words
+    args.gcastarter_screenshot_frequency_s = cli.sample_freq
+    args.gcastarter_codex_effort = cli.reasoning or "medium"
+    if endpoint:
+        args.gamescaling_api_url = endpoint
+        args.gamescaling_max_tokens = 4096
+        args.gamescaling_timeout_s = 120.0
+        args.gamescaling_reasoning_effort = cli.reasoning or ("low" if cli.qwen4 else None)
+    stdout_lines: list[str] = []
+    def emit_stdout(line: str) -> None:
+        stdout_lines.append(line)
+        print(line, file=output_stream, flush=True)
+    args.gcastarter_game_started_callback = lambda game_name: emit_stdout(
+        game_start_line(str(game_name)))
+    emit_stdout(f"version={VERSION}")
+    captured_stdout, captured_stderr = io.StringIO(), io.StringIO()
+    try:
+        with redirect_stdout(captured_stdout), redirect_stderr(captured_stderr):
+            status = asyncio.run(run_gga_benchmark(args))
+    except KeyboardInterrupt:
+        print("GCA Starter run interrupted", file=sys.stderr)
+        return 130
+    except Exception as exc:
+        detail = captured_stderr.getvalue().strip()
+        if detail:
+            print(detail, file=sys.stderr)
+        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    if is_repeated_eval and status != 0:
+        print(f"{eval_label} incomplete; benchmark runner returned status {status}",
+              file=sys.stderr)
+        return 1
+
+    results_path = output / "results.json"
+    try:
+        result = json.loads(results_path.read_text(encoding="utf-8"))
+        result_runs = result["runs"]
+        if not isinstance(result_runs, list) or not result_runs:
+            raise ValueError("benchmark results contain no runs")
+        games = (_average_score_rows(result_runs, game_order, expected_runs=run_count) if is_repeated_eval
+                 else result_runs[0]["games"])
+    except (OSError, KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
+        print(f"Could not read benchmark scores from {results_path}: {exc}", file=sys.stderr)
+        return 1
+    by_id = {row.get("game_id"): row for row in games}
+    overall_score = (aggregate_gga_scores({game_id:
+        next((row.get("normalized_score") for row in games
+              if row.get("game_id") == game_id), None)
+        for game_id in game_order}) if is_repeated_eval else result.get("aggregate_score"))
+    if (not isinstance(overall_score, (int, float)) or isinstance(overall_score, bool) or
+            not math.isfinite(float(overall_score))):
+        overall_score = aggregate_gga_scores({game_id:
+            by_id.get(game_id, {}).get("normalized_score") for game_id in game_order})
+    response_latencies = [value for run in result_runs for row in (run.get("games") or [])
+        for value in (row.get("model_response_latency_s") or ())]
+    for game_id in game_order:
+        row = by_id.get(game_id)
+        if row is None:
+            row = {"game_id": game_id, "raw_score": None, "normalized_score": None}
+        if is_repeated_eval:
+            raw_average = "N/A" if row.get("raw_score") is None else f"{row['raw_score']:.6f}"
+            normalized_average = ("N/A" if row.get("normalized_score") is None else
+                f"{row['normalized_score']:.6f}")
+            emit_stdout(f"{game_id} average raw={raw_average} normalized={normalized_average} "
+                f"({row.get('sample_count', 0)}/{run_count} runs)")
+        else:
+            emit_stdout(score_line(row))
+        if row.get("status") == "error" or row.get("error"):
+            print(f"{game_id}: {row.get('error') or row.get('status')}", file=sys.stderr)
+    if is_repeated_eval:
+        incomplete = [row for row in games if row.get("status") == "error"]
+        if incomplete:
+            emit_stdout(f"{eval_label} incomplete; averages suppressed")
+            for row in incomplete:
+                print(f"{row['game_id']}: {row['error']}", file=sys.stderr)
+            return 1
+        emit_stdout("average normalized score across games=N/A" if overall_score is None else
+            f"average normalized score across games={float(overall_score):.6f}")
+    else:
+        emit_stdout("overall normalized score=N/A" if overall_score is None else
+            f"overall normalized score={float(overall_score):.6f}")
+    p50 = response_time_p50(response_latencies)
+    p95 = response_time_p95(response_latencies)
+    emit_stdout("model_response_time_p50=N/A" if p50 is None else
+        f"model_response_time_p50={p50:.6f}s")
+    emit_stdout("model_response_time_p95=N/A" if p95 is None else
+        f"model_response_time_p95={p95:.6f}s")
+    if cli.debug:
+        try:
+            _publish_debug_artifacts(output, run_id, stdout_lines)
+        except Exception as exc:
+            print(f"Could not publish GCA Starter debug artifacts: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
+            return 1
+    error_status = any(game.get("status") == "error" or game.get("error")
+        for run in result_runs for game in (run.get("games") or []))
+    return 1 if error_status or status != 0 else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

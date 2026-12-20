@@ -149,12 +149,6 @@ def collect_strategic_memory_evidence(events: Iterable[Mapping[str, Any]],
                     debug_references[str(request_id)] = (event_path.parent,
                         {**previous_ref[1], **sidecar_payload})
 
-    responses_in_order = sorted(responses.items(),
-        key=lambda item: _time(item[1]) if _time(item[1]) is not None else math.inf)
-    response_windows = {request_id: (
-        _time(event),
-        _time(responses_in_order[index + 1][1]) if index + 1 < len(responses_in_order) else math.inf)
-        for index, (request_id, event) in enumerate(responses_in_order)}
     execution_feedback: dict[str, list[Mapping[str, Any]]] = {}
     for event in rows:
         if event.get("event_type") != "action.execution_feedback":
@@ -167,6 +161,8 @@ def collect_strategic_memory_evidence(events: Iterable[Mapping[str, Any]],
 
     result = []
     prior_findings = ""
+    responses_in_order = sorted(responses.items(),
+        key=lambda item: _time(item[1]) if _time(item[1]) is not None else math.inf)
     for request_id, response_event in responses_in_order:
         response_payload = _payload(response_event)
         debug_directory, debug_payload = debug_references.get(request_id, (None, {}))
@@ -226,23 +222,26 @@ def collect_strategic_memory_evidence(events: Iterable[Mapping[str, Any]],
         if not request_screenshots:
             request_screenshots = [item.get("observation_id") for item in prompt_data.get("images", [])
                                    if isinstance(item, Mapping) and item.get("observation_id")]
-        response_time, next_response_time = response_windows.get(request_id, (None, math.inf))
         selected_scripts = []
         for arbitration in rows:
             if arbitration.get("event_type") != "gcastarter.script_arbitration":
                 continue
-            arbitration_time = _time(arbitration)
             payload = _payload(arbitration)
-            if (arbitration_time is None or response_time is None or
-                    not response_time <= arbitration_time < next_response_time or
-                    payload.get("selected_source") != "gcastarter_strategic_script"):
+            arbitration_request_id = (payload.get("request_id") or
+                _correlations(arbitration).get("request_id"))
+            if (str(arbitration_request_id or "") != str(request_id) or
+                    payload.get("selected_source") not in {
+                        "gcastarter_strategic_script", "gcastarter_lifecycle_script"}):
                 continue
+            arbitration_time = _time(arbitration)
             observation_id = (payload.get("observation_id") or
                               _correlations(arbitration).get("observation_id"))
             feedback = execution_feedback.get(str(observation_id), []) if observation_id else []
             confirmed = any(item.get("state") in {"completed", "complete", "succeeded"} and
                 item.get("actual_input") is True for item in feedback)
             selected_scripts.append({"script_id": payload.get("script_id"),
+                "request_id": arbitration_request_id,
+                "script_execution_id": payload.get("script_execution_id"),
                 "observation_id": observation_id, "elapsed_s": arbitration_time,
                 "physical_execution_confirmed": confirmed})
         result.append({"response_id": response_payload.get("response_id") or request_id,

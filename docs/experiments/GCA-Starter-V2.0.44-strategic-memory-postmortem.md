@@ -17,4 +17,22 @@ across all five FastEval5 repetitions and validating claims against raw evidence
 Validation:
 
 - `.venv/bin/pytest -q tests/test_gga_postmortem.py tests/test_gga_script_consolidation.py` — 25 passed.
-- No gameplay evaluation was run; score impact is unvalidated.
+
+## Qwen4 FastEval5 baseline
+
+Run `v2044-20261220_113459-gcastarter` completed all five repetitions for both
+games using Qwen4 35B A3B Compact with reasoning off, prompt V2, 10-second initial
+wait, 6-second request interval, 0.6-second screenshot sampling, 10-script output
+limit and 50-word findings limit. All 10 scores and all 10 per-episode post-mortem
+reviews completed.
+
+- Asteroid Capitalist: raw average 532.0; normalized average 0.092361.
+- Off Line: raw average 38.2; normalized average 0.048912.
+- Aggregate normalized average: 0.070636.
+- Model response latency: P50 2.877005s; P95 6.925007s.
+- Artifacts: `data/experiments/GCA-Starter/V2.0.44/v2044-20261220_113459-gcastarter/`.
+- Restorable source, prompt and script-library snapshot: the run's `source-snapshot/`.
+
+This establishes a Qwen4 baseline. The older V2.0.21 and V2.0.22 GPT Luna results
+are not comparable; score improvement against a Qwen4 predecessor remains
+unvalidated.

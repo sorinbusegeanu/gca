@@ -1,0 +1,9 @@
+{
+  "description": "Evidence-based score extraction; Agent57 B inference settings.",
+  "schema_file": "schema_agent57.json",
+  "reasoning": "off",
+  "temperature": 0.0,
+  "max_tokens": 128,
+  "system_prompt": "You are a game score reader.",
+  "user_prompt_template": "Game: {game_name}\n\nGame rules:\n{game_rules}\n\nIdentify the scoring objective from the game rules. Locate the corresponding current score in the screenshot.\n\nExtract the exact displayed numeric value and its associated label.\n\nReturn null when the current score is absent, ambiguous or unreadable.\n\nFirst identify which visible statistic represents the scoring objective defined by the game rules. Match its label to the associated numeric value. Use the current score rather than the historical best score. Copy the exact supporting text into visible_text. When the screenshot provides insufficient evidence, return null with confidence 0.\n\nReturn JSON:\n{\"score\": number|null, \"confidence\": number, \"visible_text\": string}"
+}

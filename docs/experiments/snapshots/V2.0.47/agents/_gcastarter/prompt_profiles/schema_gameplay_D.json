@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "properties": {
+    "steps": {
+      "type": "array", "minItems": 6, "maxItems": 6,
+      "items": {
+        "type": "object",
+        "properties": {
+          "keys": {"type": "array", "items": {"type": "string", "enum": []}},
+          "mouse_buttons": {"type": "array", "items": {"type": "string", "enum": ["left", "right", "middle"]}}
+        },
+        "required": ["keys", "mouse_buttons"],
+        "additionalProperties": false
+      }
+    },
+    "mouse_dx": {"type": "integer", "minimum": -10000, "maximum": 10000},
+    "mouse_dy": {"type": "integer", "minimum": -10000, "maximum": 10000},
+    "scroll": {"type": "integer", "minimum": -10000, "maximum": 10000}
+  },
+  "required": ["steps", "mouse_dx", "mouse_dy", "scroll"],
+  "additionalProperties": false
+}

@@ -2624,5 +2624,41 @@
       }
     ],
     "description": "hold left mouse at (0.5, 0.75) for 50 ms"
+  },
+  {
+    "script_id": "start-click-play-lower-center",
+    "steps": [
+      {
+        "keys": [],
+        "mouse_buttons": [
+          "left"
+        ],
+        "mouse_position": [
+          0.5,
+          0.7
+        ],
+        "wheel": 0,
+        "duration_ms": 50
+      }
+    ],
+    "description": "hold left mouse at (0.5, 0.7) for 50 ms"
+  },
+  {
+    "script_id": "restart-click-play-lower-center",
+    "steps": [
+      {
+        "keys": [],
+        "mouse_buttons": [
+          "left"
+        ],
+        "mouse_position": [
+          0.5,
+          0.7
+        ],
+        "wheel": 0,
+        "duration_ms": 50
+      }
+    ],
+    "description": "hold left mouse at (0.5, 0.7) for 50 ms"
   }
 ]

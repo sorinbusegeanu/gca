@@ -683,7 +683,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert observed["model"] == expected_model
     assert observed["backend"] == "codex_app_server"
     assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
-    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V2.0.44")
+    assert observed["output"].parts[-3:-1] == ("GCA-Starter", "V2.0.47")
     assert observed["json_action_prompt"] is None
     assert observed["duration_s"] == expected_duration
     output = capsys.readouterr()
@@ -694,7 +694,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert all("postmortem_analysis=" not in line and "script_consolidation=" not in line
                for line in output.out.splitlines())
     from datetime import datetime
-    assert output.out.splitlines()[0] == "version=V2.0.44"
+    assert output.out.splitlines()[0] == "version=V2.0.47"
     start_lines = output.out.splitlines()[1:5]
     assert all(" starting " in line for line in start_lines)
     assert all(datetime.strptime(line.split(" starting ", 1)[0], "%H:%M:%S")
@@ -789,8 +789,8 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V2.0.44"
-    assert BENCHMARK_VERSION == "V2.0.44-GCA-Starter"
+    assert VERSION == "V2.0.47"
+    assert BENCHMARK_VERSION == "V2.0.47-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
     assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
@@ -822,7 +822,7 @@ def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
     assert _VERSION_EXECUTION_PROFILES["V2.0.18-GCA-Starter"]["starter_version"] == "V2.0.18"
     assert _VERSION_EXECUTION_PROFILES["V2.0.19-GCA-Starter"]["starter_version"] == "V2.0.19"
     assert _VERSION_EXECUTION_PROFILES["V2.0.20-GCA-Starter"]["starter_version"] == "V2.0.20"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V2.0.44"
+    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V2.0.47"
     assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_architecture"] == "script_v2"
 
 
@@ -912,7 +912,7 @@ def test_gcastarter_runner_passes_llm_frequency_to_runtime(
     assert observed == {"frequency": 3.5, "initial_wait": 24.5,
         "max_scripts": 12, "max_words": 97,
         "sample_freq": 0.4}
-    assert "version=V2.0.44" in capsys.readouterr().out
+    assert "version=V2.0.47" in capsys.readouterr().out
 
 
 def test_strategic_prompt_v2_includes_gameplay_and_lifecycle_recommendations():
@@ -1004,7 +1004,7 @@ def test_gcastarter_qwen38_runner_uses_configured_local_endpoint(
         "model": "qwen3.8-27b-iq3-s", "backend": "gamescaling",
         "endpoint": expected_endpoint, "version": runner.BENCHMARK_VERSION,
         "strategic_prompt": "v2", "reasoning_effort": None}
-    assert "version=V2.0.44" in capsys.readouterr().out
+    assert "version=V2.0.47" in capsys.readouterr().out
 
 
 def test_gcastarter_qwen4_flag_selects_strata_model_and_endpoint():
@@ -1056,7 +1056,7 @@ def test_gcastarter_qwen4_runner_uses_strata_endpoint(
         "model": "qwen4-35b-a3b-compact", "backend": "gamescaling",
         "endpoint": expected_endpoint, "version": runner.BENCHMARK_VERSION,
         "strategic_prompt": "v2", "reasoning_effort": "low"}
-    assert "version=V2.0.44" in capsys.readouterr().out
+    assert "version=V2.0.47" in capsys.readouterr().out
 
 
 def test_gcastarter_reasoning_cli_overrides_qwen4_default(
@@ -1081,7 +1081,7 @@ def test_gcastarter_reasoning_cli_overrides_qwen4_default(
     monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
     assert runner.main(["--qwen4", "--reasoning", "high", "--fasteval"]) == 0
     assert observed["reasoning"] == "high"
-    assert "version=V2.0.44" in capsys.readouterr().out
+    assert "version=V2.0.47" in capsys.readouterr().out
 
 
 def test_gcastarter_qwen4_reasoning_off_reaches_local_api_configuration(
@@ -1106,7 +1106,7 @@ def test_gcastarter_qwen4_reasoning_off_reaches_local_api_configuration(
     monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
     assert runner.main(["--qwen4", "--reasoning", "off", "--fasteval"]) == 0
     assert observed["reasoning"] == "off"
-    assert "version=V2.0.44" in capsys.readouterr().out
+    assert "version=V2.0.47" in capsys.readouterr().out
 
 
 def test_gcastarter_reasoning_off_requires_qwen4_backend(capsys):
@@ -1138,7 +1138,7 @@ def test_gcastarter_reasoning_cli_overrides_codex_effort(
     monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
     assert runner.main(["--reasoning", "low", "--fasteval"]) == 0
     assert observed["effort"] == "low"
-    assert "version=V2.0.44" in capsys.readouterr().out
+    assert "version=V2.0.47" in capsys.readouterr().out
 
 
 def test_gamescaling_structured_request_sends_schema_and_screenshots(tmp_path):
@@ -1413,11 +1413,73 @@ def test_fasteval5_fails_when_any_game_has_fewer_than_five_successful_runs(
     assert "only 4/5 successful repetitions" in output.err
 
 
-def test_fasteval_and_fasteval5_are_mutually_exclusive():
+def test_fasteval3_runs_three_times_and_reports_per_game_averages(
+        monkeypatch, tmp_path, capsys):
+    import json
+    from pathlib import Path
+    import tools.gcastarter as runner
+
+    observed = {}
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    runs = [{"games": [
+        {"game_id": "asteroid_capitalist", "raw_score": index * 10,
+         "normalized_score": (index + 1) / 10, "status": "complete"},
+        {"game_id": "off_line", "raw_score": index * 20,
+         "normalized_score": (index + 2) / 10, "status": "complete"},
+    ]} for index in range(3)]
+
+    async def fake_benchmark(args):
+        observed.update(runs=args.runs, duration=args.duration_s,
+            games=args.games, fasteval=args.gcastarter_fasteval)
+        output = Path(args.output)
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "results.json").write_text(json.dumps({"runs": runs}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
+
+    assert runner.main(["--fasteval3"]) == 0
+    assert observed == {"runs": 3, "duration": 100.0,
+        "games": "asteroid_capitalist,off_line", "fasteval": True}
+    output = capsys.readouterr().out
+    assert "asteroid_capitalist average raw=10.000000 normalized=0.200000 (3/3 runs)" in output
+    assert "off_line average raw=20.000000 normalized=0.300000 (3/3 runs)" in output
+    assert "average normalized score across games=0.250000" in output
+
+
+def test_fasteval3_fails_when_repetition_is_missing(monkeypatch, tmp_path, capsys):
+    import json
+    from pathlib import Path
+    import tools.gcastarter as runner
+
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    runs = [{"games": [
+        {"game_id": "asteroid_capitalist", "raw_score": 1,
+         "normalized_score": .5, "status": "complete"},
+        {"game_id": "off_line", "raw_score": 2,
+         "normalized_score": .4, "status": "complete"},
+    ]} for _ in range(2)]
+
+    async def fake_benchmark(args):
+        Path(args.output).mkdir(parents=True, exist_ok=True)
+        Path(args.output, "results.json").write_text(json.dumps({"runs": runs}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
+    assert runner.main(["--fasteval3"]) != 0
+    output = capsys.readouterr()
+    assert "off_line average raw=N/A normalized=N/A (2/3 runs)" in output.out
+    assert "FastEval3 incomplete; averages suppressed" in output.out
+    assert "only 2/3 successful repetitions" in output.err
+
+
+def test_fasteval_modes_are_mutually_exclusive():
     from tools.gcastarter import _argument_parser
 
     with pytest.raises(SystemExit):
         _argument_parser().parse_args(["--fasteval", "--fasteval5"])
+    with pytest.raises(SystemExit):
+        _argument_parser().parse_args(["--fasteval3", "--fasteval5"])
 
 
 def test_v2_cli_excludes_tactical_and_agent57_prompt_overrides():

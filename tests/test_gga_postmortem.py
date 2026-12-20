@@ -234,6 +234,10 @@ def test_strategic_memory_evidence_pairs_findings_prompts_and_confirmed_executio
          "payload": {"prompt_ref": "prompt_1.json"}},
         {"event_type": "vlm.response", "episode_id": "episode-1", "request_id": "req-1",
          "payload": {"response_ref": "answer_1.json"}},
+        {"event_type": "vlm.request", "episode_id": "episode-1", "request_id": "req-2",
+         "payload": {"prompt_ref": "prompt_2.json"}},
+        {"event_type": "vlm.response", "episode_id": "episode-1", "request_id": "req-2",
+         "payload": {"response_ref": "answer_2.json"}},
     ]), encoding="utf-8")
     (debug / "prompt_1.json").write_text(json.dumps({"prompt":
         "Previous findings (max 50 words):\nSpace starts gameplay.\n\n"
@@ -244,6 +248,10 @@ def test_strategic_memory_evidence_pairs_findings_prompts_and_confirmed_executio
     (debug / "answer_1.json").write_text(json.dumps({"parsed": {
         "findings": "Space starts gameplay and the title screen disappeared.",
         "recommended_existing_scripts": ["start-space"], "new_scripts": []}}), encoding="utf-8")
+    (debug / "prompt_2.json").write_text(json.dumps({"prompt": "Previous findings:\nSpace starts gameplay."}), encoding="utf-8")
+    (debug / "answer_2.json").write_text(json.dumps({"parsed": {
+        "findings": "Space still starts gameplay.", "recommended_existing_scripts": [],
+        "new_scripts": []}}), encoding="utf-8")
     events = [
         {"event_type": "model.request.created", "elapsed_gameplay_s": 1,
          "episode_id": "episode-1", "correlations": {"request_id": "req-1"},
@@ -253,24 +261,36 @@ def test_strategic_memory_evidence_pairs_findings_prompts_and_confirmed_executio
          "episode_id": "episode-1", "correlations": {"request_id": "req-1"},
          "payload": {"request_type": "strategic_scripts", "status": "valid",
              "findings": "Space starts gameplay and the title screen disappeared."}},
+        {"event_type": "model.request.created", "elapsed_gameplay_s": 4,
+         "episode_id": "episode-1", "correlations": {"request_id": "req-2"},
+         "payload": {"request_type": "strategic_scripts", "source_observation_id": "obs-4"}},
+        {"event_type": "model.response", "elapsed_gameplay_s": 4.5,
+         "episode_id": "episode-1", "correlations": {"request_id": "req-2"},
+         "payload": {"request_type": "strategic_scripts", "status": "valid",
+             "findings": "Space still starts gameplay."}},
         {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": 3,
          "payload": {"selected_source": "gcastarter_strategic_script", "script_id": "start-space",
+             "request_id": "req-1", "script_execution_id": "script-run-1",
              "observation_id": "obs-2"}},
+        {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": 5,
+         "payload": {"selected_source": "gcastarter_lifecycle_script", "script_id": "late-script",
+             "request_id": "req-1", "observation_id": "obs-5"}},
         {"event_type": "action.execution_feedback", "elapsed_gameplay_s": 3.2,
          "payload": {"pre_action_observation_id": "obs-2", "state": "completed", "actual_input": True}},
     ]
 
     evidence = collect_strategic_memory_evidence(events, tmp_path, episode_id="episode-1")
 
-    assert len(evidence) == 1
+    assert len(evidence) == 2
     assert evidence[0]["response_id"] == "req-1"
     assert evidence[0]["previous_findings"] == "Space starts gameplay."
     assert evidence[0]["execution_history_submitted"] == "0.5s: cpu-start ×1 confirmed"
     assert evidence[0]["request_screenshot_ids"] == ["obs-1"]
     assert evidence[0]["current_findings"].startswith("Space starts gameplay")
-    assert evidence[0]["strategic_scripts_executed"] == [{
-        "script_id": "start-space", "observation_id": "obs-2", "elapsed_s": 3,
-        "physical_execution_confirmed": True}]
+    assert [item["script_id"] for item in evidence[0]["strategic_scripts_executed"]] == [
+        "start-space", "late-script"]
+    assert evidence[0]["strategic_scripts_executed"][1]["request_id"] == "req-1"
+    assert evidence[1]["strategic_scripts_executed"] == []
 
 
 def test_postmortem_counts_and_describes_registered_llm_scripts_and_execution(tmp_path):

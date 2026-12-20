@@ -344,7 +344,12 @@ def test_strategic_response_replaces_pending_queue_and_adds_scripts_to_cpu_explo
     policy._script_queue = ScriptPriorityQueue()
     policy._script_queue.replace(["stale"])
     policy.explorer = type("Explorer", (), {"arms": []})()
-    policy._trace_writer = None
+    class Trace:
+        def __init__(self):
+            self.events = []
+        def emit(self, event_type, payload, **kwargs):
+            self.events.append((event_type, dict(payload), kwargs))
+    policy._trace_writer = Trace()
     policy.debug_dump_writer = None
     policy._metrics = {}
     policy._strategic_completed = ("request-1", {"text": "{}", "parsed": {
@@ -359,6 +364,11 @@ def test_strategic_response_replaces_pending_queue_and_adds_scripts_to_cpu_explo
         }]}], "findings": "Try forward movement."}}, 0.4, None, 30.0, 30.4)
     policy._strategic_submission = {"source_observation_id": "obs-30"}
     policy._queued_batch_request_id = None
+    policy.strategic_model_id = "test-model"
+    policy._strategic_max_scripts = 30
+    policy._strategic_max_words = 50
+    policy._lifecycle_scripts = {"start": [], "restart": []}
+    policy._lifecycle_script_ids = set()
     observation = type("Observation", (), {"t": 30.0, "episode_id": "ep"})()
 
     policy._harvest_strategic_response(observation)
@@ -369,6 +379,89 @@ def test_strategic_response_replaces_pending_queue_and_adds_scripts_to_cpu_explo
     assert policy._queued_batch_request_id == "request-1"
     assert policy._lifecycle_recommendations["start"] == ["generated-start"]
     assert "generated-start" not in list(policy._script_queue)
+
+
+def test_llm_restart_script_is_retained_and_successful_candidate_keeps_priority():
+    import numpy as np
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, ScriptPriorityQueue
+    from agents.gcastarter import GcaStarterPolicy, VisualTitleMatcher
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._script_library = ScriptLibrary(allowed_keys={"r"}, allow_mouse=False)
+    policy._script_library.register_cpu_script({"script_id": "restart-r", "steps": [{
+        "keys": ["r"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 100}]})
+    policy._script_queue = ScriptPriorityQueue()
+    policy.explorer = type("Explorer", (), {"arms": []})()
+    policy._trace_writer = None
+    policy.debug_dump_writer = None
+    policy._metrics = {}
+    policy._lifecycle_scripts = {"start": [], "restart": ["restart-r"]}
+    policy._lifecycle_script_ids = {"restart-r"}
+    policy._lifecycle_recommendations = {"start": [], "restart": []}
+    policy._script_origin_request_ids = {}
+    policy._strategic_submission = {"source_observation_id": "obs-1"}
+
+    def harvest(request_id, recommendation):
+        policy._strategic_completed = (request_id, {"text": "{}", "parsed": {
+            "recommended_script_ids": [],
+            "lifecycle_recommendations": {"start": [], "restart": recommendation},
+            "new_scripts": ([{"script_id": "llm-restart", "steps": [{
+                "keys": ["r"], "mouse_buttons": [], "mouse_position": None,
+                "wheel": 0, "duration_ms": 100}]}] if recommendation else []),
+            "findings": "Keep the restart action."}}, 0.1, None, 1.0, 1.1)
+        policy._harvest_strategic_response(type("Observation", (), {
+            "t": 1.1, "episode_id": "episode"})())
+
+    harvest("request-restart", ["llm-restart"])
+    title = np.zeros((60, 96), dtype=np.float32)
+    active = np.full((60, 96), 255, dtype=np.float32)
+    policy._title_matcher = VisualTitleMatcher(title)
+    policy._gameplay_confirmed = True
+    policy._lifecycle_recovery = {"kind": "restart", "attempted": ["restart-r"],
+        "candidate": None, "cycle_started_at": 2.0, "release_pending": False,
+        "away_observations": 0, "action_correlated_change": False,
+        "suspended_script": None}
+    policy._lifecycle_attempted_by_kind = {"start": set(), "restart": {"restart-r"}}
+    policy._lifecycle_blocked_until_non_title = False
+    policy._lifecycle_retry_after = 0.0
+    policy._lifecycle_recovery_timeout_s = 10.0
+    policy._lifecycle_retry_cooldown_s = 2.0
+    policy._active_script = None
+    policy._active_script_source = "gcastarter_cpu_script"
+    policy._active_script_step = 0
+    policy._active_step_remaining_ms = 0
+    policy._active_script_request_id = None
+    policy._active_script_execution_id = None
+    handled, action = policy._lifecycle_decision(
+        type("Observation", (), {"t": 2.1})(), title, None, False)
+    assert handled
+    assert action["steps"][0]["keys"] == ["r"]
+    assert policy._previous_script["script_id"] == "llm-restart"
+    assert policy._previous_script["request_id"] == "request-restart"
+    previous = dict(policy._previous_script)
+    policy._lifecycle_recovery["last_action_issued_at"] = 2.1
+    policy._lifecycle_recovery["away_observations"] = 1
+    handled, _ = policy._lifecycle_decision(
+        type("Observation", (), {"t": 2.2})(), active, previous, True)
+    assert not handled
+    assert policy._last_successful_restart_script_id == "llm-restart"
+    assert "llm-restart" in policy._lifecycle_scripts["restart"]
+
+    harvest("request-omits-restart", [])
+    assert policy._lifecycle_recommendations["restart"] == []
+    assert policy._script_origin_request_ids["llm-restart"] == "request-restart"
+    policy._lifecycle_recovery = {"kind": "restart", "attempted": ["restart-r"],
+        "candidate": None, "cycle_started_at": 3.0, "release_pending": False,
+        "away_observations": 0, "action_correlated_change": False,
+        "suspended_script": None}
+    policy._active_script = None
+    policy._active_script_request_id = None
+    handled, action = policy._lifecycle_decision(
+        type("Observation", (), {"t": 3.1})(), title, None, False)
+    assert handled
+    assert policy._previous_script["script_id"] == "llm-restart"
+    assert policy._previous_script["request_id"] == "request-restart"
 
 
 def _activated_real_policy(monkeypatch, *, allowed_keys, control_notes):
@@ -549,12 +642,17 @@ def test_cpu_finishes_active_script_then_pops_next_priority_script():
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
     policy.script_v2 = True
     policy.debug_dump_writer = None
-    policy._trace_writer = None
+    class Trace:
+        def __init__(self):
+            self.events = []
+        def emit(self, event_type, payload, **kwargs):
+            self.events.append((event_type, dict(payload), kwargs))
+    policy._trace_writer = Trace()
     policy._script_library = ScriptLibrary(allowed_keys={"w", "Space"}, allow_mouse=False)
-    for script_id, key in (("first", "w"), ("second", "Space")):
+    for script_id, key, duration in (("first", "w", 100), ("second", "Space", 300)):
         policy._script_library.register_cpu_script({"script_id": script_id, "steps": [{
             "keys": [key], "mouse_buttons": [], "mouse_position": None,
-            "wheel": 0, "duration_ms": 100,
+            "wheel": 0, "duration_ms": duration,
         }]})
     policy._script_queue = ScriptPriorityQueue()
     policy._script_queue.replace(["first", "second"])
@@ -575,7 +673,15 @@ def test_cpu_finishes_active_script_then_pops_next_priority_script():
     policy._active_step_remaining_ms = 0
     policy._active_script_source = "gcastarter_cpu_script"
     policy._active_script_request_id = None
+    policy._active_script_execution_id = None
     policy._queued_batch_request_id = "request-1"
+    policy._script_origin_request_ids = {}
+    policy.strategic_model_id = "test-model"
+    policy._strategic_max_scripts = 30
+    policy._strategic_max_words = 50
+    policy._previous_recommended_script_ids = []
+    policy._newly_registered_script_ids = []
+    policy._previous_strategic_findings = ""
     policy._last_action_source = None
     policy._metrics = {}
     policy._viewport = (320, 200)
@@ -606,10 +712,20 @@ def test_cpu_finishes_active_script_then_pops_next_priority_script():
     assert policy._active_script["script_id"] == "second"
     assert policy._strategic_history[0]["confirmed"] is True
 
-    continued = asyncio.run(policy.decide(obs(0.4, {"ok": True, "tool": "skip"})))
+    policy._strategic_completed = ("request-2", {"text": "{}", "parsed": {
+        "recommended_script_ids": [], "new_scripts": [],
+        "lifecycle_recommendations": {"start": [], "restart": []},
+        "findings": "No changes."}}, 0.2, None, 0.4, 0.6)
+    policy._strategic_submission = {"source_observation_id": "obs-0.1"}
+    continued = asyncio.run(policy.decide(obs(0.4, {"actions": [{"action": "sequence"}]})) )
     assert continued.decision.plan.actions[0]["steps"][0]["keys"] == ["Space"]
     assert policy._active_script["script_id"] == "second"
-    assert policy._strategic_history[-1]["confirmed"] is False
+    assert policy._strategic_history[-1]["confirmed"] is True
+    arbitration = [payload for event_type, payload, _ in policy._trace_writer.events
+        if event_type == "gcastarter.script_arbitration" and
+        payload.get("observation_id") in {"obs-0.2", "obs-0.4"}]
+    assert [item["request_id"] for item in arbitration] == ["request-1", "request-1"]
+    assert arbitration[0]["script_execution_id"] == arbitration[1]["script_execution_id"]
 
 
 def _lifecycle_policy(title_image, play_image):
@@ -700,6 +816,47 @@ def test_animated_title_match_ignores_localized_visual_changes():
 
     assert matcher.matches(animated)
     assert not matcher.matches(play)
+
+
+def test_title_matcher_recognizes_returned_screen_with_changed_center_copy():
+    import numpy as np
+    from agents.gcastarter import VisualTitleMatcher
+
+    reference = np.zeros((60, 96), dtype=np.float32)
+    tiles = []
+    for row in range(10):
+        for column in range(12):
+            value = float(20 + ((row * 12 + column) * 31) % 200)
+            reference[row * 6:(row + 1) * 6,
+                      column * 8:(column + 1) * 8] = value
+            tiles.append((row, column))
+
+    returned = reference.copy()
+    # Animated scenery and changed result text account for twenty-eight tiles.
+    # The title, Play control and instructions still identify the same screen.
+    for row, column in tiles[:28]:
+        returned[row * 6:(row + 1) * 6,
+                 column * 8:(column + 1) * 8] = 255.0
+
+    assert VisualTitleMatcher(reference).matches(returned)
+
+    less_similar = reference.copy()
+    for row, column in tiles[:29]:
+        less_similar[row * 6:(row + 1) * 6,
+                     column * 8:(column + 1) * 8] = 255.0
+    assert not VisualTitleMatcher(reference).matches(less_similar)
+
+
+def test_lifecycle_library_includes_play_button_near_lower_center():
+    import json
+    from pathlib import Path
+
+    scripts = json.loads((Path(__file__).parents[1] /
+                          "agents/_gcastarter/script_library.json").read_text())
+    for role in ("start", "restart"):
+        script = next(item for item in scripts
+                      if item["script_id"] == f"{role}-click-play-lower-center")
+        assert script["steps"][0]["mouse_position"] == [0.5, 0.7]
 
 
 def test_restart_screen_preempts_active_and_strategic_scripts_until_recovery():

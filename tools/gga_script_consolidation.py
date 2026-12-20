@@ -211,7 +211,6 @@ def collect_script_execution_evidence(
                 captures.append({"observation_id": observation_id,
                     "elapsed_s": _event_time(event), "path": str(path)})
         captures.sort(key=lambda row: row["elapsed_s"])
-        screenshot_by_observation = {row["observation_id"]: row for row in captures}
 
         feedback_by_observation: dict[str, list[tuple[float, Mapping[str, Any]]]] = {}
         for event in events:
@@ -222,6 +221,17 @@ def collect_script_execution_evidence(
             if observation_id:
                 feedback_by_observation.setdefault(observation_id, []).append(
                     (_event_time(event), payload))
+        execution_duration_ms: dict[str, float] = {}
+        for event in events:
+            if event.get("event_type") != "action.execution":
+                continue
+            payload = _payload(event)
+            execution_id = str(payload.get("execution_id") or "")
+            started = payload.get("started_at_monotonic_s")
+            terminated = payload.get("terminated_at_monotonic_s")
+            if (execution_id and isinstance(started, (int, float)) and
+                    isinstance(terminated, (int, float)) and terminated >= started):
+                execution_duration_ms[execution_id] = (float(terminated) - float(started)) * 1000
 
         score_rows = []
         for event in events:
@@ -234,7 +244,7 @@ def collect_script_execution_evidence(
         score_rows.sort(key=lambda row: row["elapsed_s"])
 
         selections = []
-        for event in events:
+        for event_index, event in enumerate(events):
             if event.get("event_type") != "gcastarter.script_arbitration":
                 continue
             payload = _payload(event)
@@ -265,25 +275,33 @@ def collect_script_execution_evidence(
                 candidate_id = possible[0]
             selections.append({"candidate_id": candidate_id,
                 "observation_id": _observation_id(event), "elapsed_s": _event_time(event),
-                "step_index": payload.get("step_index")})
+                "step_index": payload.get("step_index"),
+                "script_execution_id": str(payload.get("script_execution_id") or
+                    f"unidentified:{event_index}"),
+                "request_id": payload.get("request_id"),
+                "dispatched_ms": payload.get("dispatched_ms")})
 
-        segments: list[list[dict[str, Any]]] = []
+        segments_by_invocation: dict[str, list[dict[str, Any]]] = {}
         for selection in selections:
-            if (segments and segments[-1][-1]["candidate_id"] == selection["candidate_id"] and
-                    0 <= selection["elapsed_s"] - segments[-1][-1]["elapsed_s"] <= 0.5):
-                segments[-1].append(selection)
-            else:
-                segments.append([selection])
+            key = selection["script_execution_id"]
+            segments_by_invocation.setdefault(key, []).append(selection)
 
-        for segment in segments:
+        for segment in segments_by_invocation.values():
             candidate_id = segment[0]["candidate_id"]
             candidate = collected[candidate_id]
             script = candidate["script"]
             actual_inputs = []
             confirmed_step_indices: list[int] = []
             last_step_index = -1
+            step_duration_totals: dict[int, dict[str, float]] = {}
+            feedback_seen = False
+            failed_feedback_seen = False
             for selection in segment:
                 feedback_rows = feedback_by_observation.get(selection["observation_id"], [])
+                feedback_seen = feedback_seen or bool(feedback_rows)
+                failed_feedback_seen = failed_feedback_seen or any(
+                    row.get("state") in {"failed", "interrupted", "cancelled", "rejected"} or
+                    bool(row.get("error")) for _, row in feedback_rows)
                 requested_index = selection.get("step_index")
                 if isinstance(requested_index, int) and not isinstance(requested_index, bool):
                     possible_indices = [requested_index]
@@ -328,10 +346,22 @@ def collect_script_execution_evidence(
                     str(feedback.get("controller_id") or "").startswith("gcastarter") and
                     not physical["keys"] and not physical["mouse_buttons"] and
                     not physical["wheel"] and not feedback.get("error"))
+                dispatched_ms = selection.get("dispatched_ms")
+                execution_id = str(feedback.get("execution_id") or "")
+                actual_duration = execution_duration_ms.get(execution_id)
+                if isinstance(dispatched_ms, (int, float)) and not isinstance(dispatched_ms, bool):
+                    totals = step_duration_totals.setdefault(selected_index,
+                        {"dispatched_ms": 0.0, "actual_ms": 0.0, "duration_evidence": 0.0})
+                    totals["dispatched_ms"] += max(0.0, float(dispatched_ms))
+                    if actual_duration is not None:
+                        totals["actual_ms"] += actual_duration
+                        totals["duration_evidence"] += 1.0
                 actual_inputs.append({"elapsed_s": feedback_t, "step_index": selected_index,
                     "confirmed_physical_input": confirmed_physical,
                     "confirmed_idle_execution": confirmed_idle,
-                    "actual_input": feedback.get("actual_input") is True, **physical})
+                    "actual_input": feedback.get("actual_input") is True,
+                    "dispatched_ms": dispatched_ms,
+                    "actual_duration_ms": actual_duration, **physical})
                 if selected_index < last_step_index or selected_index > last_step_index + 1:
                     continue
                 if not confirmed_step_indices or selected_index != confirmed_step_indices[-1]:
@@ -340,8 +370,28 @@ def collect_script_execution_evidence(
             confirmed_physical = any(row["confirmed_physical_input"] for row in actual_inputs)
             confirmed_idle = any(row["confirmed_idle_execution"] for row in actual_inputs)
             ordered_complete = confirmed_step_indices == list(range(len(script["steps"])))
-            verification_status = "complete" if ordered_complete else (
-                "partial" if confirmed_step_indices else "failed")
+            duration_complete = True
+            duration_missing = False
+            duration_mismatch = False
+            for step_index, step in enumerate(script["steps"]):
+                totals = step_duration_totals.get(step_index)
+                if not totals or totals["duration_evidence"] <= 0:
+                    duration_complete = False
+                    duration_missing = True
+                    continue
+                expected_ms = float(step.get("duration_ms", 0))
+                dispatched_ms = totals["dispatched_ms"]
+                actual_ms = totals["actual_ms"]
+                tolerance_ms = max(25.0, expected_ms * 0.15)
+                if (abs(dispatched_ms - expected_ms) > tolerance_ms or
+                        abs(actual_ms - dispatched_ms) > max(25.0, dispatched_ms * 0.15)):
+                    duration_complete = False
+                    duration_mismatch = True
+            verified_complete = ordered_complete and duration_complete
+            verification_status = ("complete" if verified_complete else
+                "unverified" if duration_missing and not duration_mismatch and ordered_complete else
+                "partial" if confirmed_step_indices else
+                "failed" if failed_feedback_seen or feedback_seen else "unverified")
             started_t = segment[0]["elapsed_s"]
             finished_t = max([segment[-1]["elapsed_s"], *(row["elapsed_s"]
                 for row in actual_inputs)])
@@ -362,9 +412,12 @@ def collect_script_execution_evidence(
             outcome = {"score_before": before_scores[-1] if before_scores else None,
                 "score_after": after_scores[0] if after_scores else None}
             candidate["executions"].append({"game_id": game_id,
+                "script_execution_id": segment[0]["script_execution_id"],
+                "request_id": next((item["request_id"] for item in segment
+                    if item.get("request_id")), None),
                 "start_s": started_t, "end_s": finished_t,
                 "verification_status": verification_status,
-                "confirmed_execution": ordered_complete,
+                "confirmed_execution": verified_complete,
                 "confirmed_physical_input": confirmed_physical,
                 "confirmed_idle_execution": confirmed_idle,
                 "actual_input": actual_inputs, "score": outcome,
