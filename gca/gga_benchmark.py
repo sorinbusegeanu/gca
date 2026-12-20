@@ -1550,6 +1550,31 @@ _VERSION_EXECUTION_PROFILES["V2.0.46-GCA-Starter"] = {
     "starter_version": "V2.0.46",
     "profile_description": "GCA Starter V2.0.46 retains successful LLM-generated restart scripts with priority, records originating request and script invocation IDs through continued execution, and verifies consolidation evidence by invocation, ordered steps, and confirmed durations",
 }
+_VERSION_EXECUTION_PROFILES["V2.0.48-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.46-GCA-Starter"],
+    "starter_version": "V2.0.48",
+    "profile_description": "GCA Starter V2.0.48 adds --cpu mode for CPU script selection without model initialization or inference requests",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.49-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.48-GCA-Starter"],
+    "starter_version": "V2.0.49",
+    "profile_description": "GCA Starter V2.0.49 writes each run directly under data/experiments/<run-id>",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.50-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.49-GCA-Starter"],
+    "starter_version": "V2.0.50",
+    "profile_description": "GCA Starter V2.0.50 verifies script steps from correlated physical dispatch and native completion events; separates accepted and verified history; invalidates stale gameplay recommendations and bounds strategic memory",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.51-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.50-GCA-Starter"],
+    "starter_version": "V2.0.51",
+    "profile_description": "GCA Starter V2.0.51 writes compact V2 trace headers and event records, consolidates screenshot retention and routine decision timing, and adapts trace consumers without changing gameplay behavior",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.52-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.51-GCA-Starter"],
+    "starter_version": "V2.0.52",
+    "profile_description": "GCA Starter V2.0.52 accepts CPU-only backend selection from --cpu and omits model endpoint configuration from CPU runs",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1708,7 +1733,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.46"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.52"}
 
 
 def latest_registered_version(agent: str,
@@ -5882,7 +5907,8 @@ async def run_gga_benchmark(args) -> int:
                    {"lumine2", "lumine2-cpu"} else
                    getattr(args, "gamescaling_model", "gamescaling")
                    if agent_kind in {"gamescaling", "gcastarter"} else None),
-        "backend": (("codex_app_server" if getattr(args, "gcastarter_backend", "gamescaling")
+        "backend": (("CPU-only" if getattr(args, "gcastarter_backend", "gamescaling") == "cpu"
+                     else "codex_app_server" if getattr(args, "gcastarter_backend", "gamescaling")
                      == "codex_app_server" else "OpenAI-compatible vLLM GameScaling API")
                     if agent_kind == "gcastarter" else
                     resolved_profile.backend if resolved_profile else
@@ -5901,7 +5927,8 @@ async def run_gga_benchmark(args) -> int:
             else ((getattr(args, "gamescaling_api_url", None) or
                    getattr(args, "model_endpoint", None) or
                    os.environ.get("GAMESCALING_API_URL") or
-                   os.environ.get("MODEL_API_URL")) if agent_kind in {"gamescaling", "gcastarter"}
+                   os.environ.get("MODEL_API_URL")) if agent_kind == "gamescaling" or
+                      (agent_kind == "gcastarter" and getattr(args, "gcastarter_backend", "gamescaling") == "gamescaling")
                   else getattr(args, "model_endpoint", None))),
         "lumine2": ({
             "model": getattr(args, "lumine2_model", "Lumine2"),
@@ -5927,9 +5954,8 @@ async def run_gga_benchmark(args) -> int:
             "history_len": getattr(args, "gamescaling_history_len", 5),
             "reasoning_effort": getattr(args, "gamescaling_reasoning_effort", None),
             "context_source": "confirmed GGA execution history",
-        } if agent_kind in {"gamescaling", "gcastarter"} and not (
-            agent_kind == "gcastarter" and
-            getattr(args, "gcastarter_backend", "gamescaling") == "codex_app_server") else None),
+        } if agent_kind == "gamescaling" or (agent_kind == "gcastarter" and
+            getattr(args, "gcastarter_backend", "gamescaling") == "gamescaling") else None),
         "codex_app_server": ({"model": "gpt-6-luna",
             "effort": getattr(args, "gcastarter_codex_effort", "medium"),
             "transport": "persistent codex app-server", "episode_isolation": "ephemeral thread"}

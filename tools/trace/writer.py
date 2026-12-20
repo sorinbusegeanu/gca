@@ -42,6 +42,33 @@ def redact_multimodal_request(serialized: str | None) -> tuple[Any, list[dict[st
     return payload, refs
 
 
+def read_trace_jsonl(path: Path) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Read a trace header and events; hydrate file identity for legacy consumers."""
+    header = None
+    events: list[dict[str, Any]] = []
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None, []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        if row.get("record_type") == "trace.header":
+            header = row
+            continue
+        if header:
+            row.setdefault("schema_version", header.get("schema_version", 1))
+            for key in ("run_id", "game_id", "episode_id"):
+                if header.get(key) is not None:
+                    row.setdefault(key, header[key])
+        events.append(row)
+    return header, events
+
+
 def _json_safe(value: Any) -> Any:
     """Replace non-finite numbers before they can poison an asynchronous batch."""
     if isinstance(value, float):
@@ -53,12 +80,50 @@ def _json_safe(value: Any) -> Any:
     return value
 
 
+def _compact_v2_value(value: Any) -> Any:
+    """Drop absent diagnostics while preserving zero, false and empty input arrays."""
+    if isinstance(value, dict):
+        result = {}
+        for key, item in value.items():
+            if "lumine" in str(key).casefold() or item is None:
+                continue
+            cleaned = _compact_v2_value(item)
+            if isinstance(cleaned, dict) and not cleaned:
+                continue
+            result[str(key)] = cleaned
+        return result
+    if isinstance(value, (list, tuple)):
+        return [_compact_v2_value(item) for item in value]
+    return _json_safe(value)
+
+
+def _compact_v2_payload(payload: dict[str, Any], correlations: dict[str, Any]) -> dict[str, Any]:
+    result = _compact_v2_value(payload)
+    if not isinstance(result, dict):
+        return {}
+    decision_latency = result.get("decision_latency_s")
+    if (isinstance(decision_latency, (int, float)) and
+            result.get("unattributed_latency_s") == decision_latency):
+        result.pop("unattributed_latency_s", None)
+    for key in ("decision_phase_latency_s", "decision_phase_monotonic_s",
+                "cpu_internal_stage_latency_s"):
+        if not result.get(key):
+            result.pop(key, None)
+    for key, value in correlations.items():
+        if key in result and result[key] == value:
+            result.pop(key, None)
+    return result
+
+
 class TraceWriter:
     """Bounded asynchronous writer for the episode's authoritative event trace."""
 
     def __init__(self, episode_dir: Path, *, run_id: str, game_id: str,
                  episode_id: str, capacity: int = 4096, batch_size: int = 64,
-                 artifact_profile: str = "diagnostic"):
+                 artifact_profile: str = "diagnostic",
+                 compact_gcastarter_v2: bool = False,
+                 episode_started_utc: str | None = None,
+                 trace_metadata: dict[str, Any] | None = None):
         if artifact_profile not in {"lean", "diagnostic"}:
             raise ValueError("artifact_profile must be 'lean' or 'diagnostic'")
         self.episode_dir = Path(episode_dir)
@@ -66,6 +131,9 @@ class TraceWriter:
         self.path = self.episode_dir / "trace.jsonl"
         self.run_id, self.game_id, self.episode_id = run_id, game_id, episode_id
         self.started = time.monotonic()
+        self.episode_started_utc = episode_started_utc or datetime.now(timezone.utc).isoformat()
+        self.compact_gcastarter_v2 = bool(compact_gcastarter_v2)
+        self._pending_routine_timing: tuple[dict[str, Any], dict[str, Any], float | None] | None = None
         self.capacity, self.batch_size = max(64, capacity), max(1, batch_size)
         self.artifact_profile = artifact_profile
         self._queue: deque[tuple[dict[str, Any], bool]] = deque()
@@ -85,12 +153,45 @@ class TraceWriter:
         self._bytes_written = 0
         self._queue_peak = 0
         self._event_keys: set[tuple[str, str]] = set()
+        if self.compact_gcastarter_v2:
+            header = {"record_type": "trace.header", "schema_version": 1,
+                "run_id": self.run_id, "game_id": self.game_id,
+                "episode_id": self.episode_id,
+                "episode_started_utc": self.episode_started_utc}
+            if trace_metadata:
+                header["metadata"] = trace_metadata
+            with self.path.open("w", encoding="utf-8") as stream:
+                stream.write(json.dumps(header, ensure_ascii=False, allow_nan=False) + "\n")
+            self._bytes_written = self.path.stat().st_size
 
     def emit(self, event_type: str, payload: dict[str, Any] | None = None, *,
              elapsed_s: float | None = None, correlations: dict[str, Any] | None = None,
              critical: bool = False) -> dict[str, Any]:
         before = time.perf_counter()
         now = time.monotonic()
+        if self.compact_gcastarter_v2:
+            kind = str(event_type)
+            source_payload = dict(payload or {})
+            raw_correlations = dict(correlations or {})
+            if kind == "runtime.decision_timing" and source_payload.get("status") in {
+                    "completed_within_budget", "completed_late"}:
+                timing = _compact_v2_payload(source_payload, raw_correlations)
+                self._pending_routine_timing = (timing, raw_correlations, elapsed_s)
+                return {"event_type": kind, "coalesced": True}
+            if kind == "gcastarter.script_arbitration" and self._pending_routine_timing:
+                timing, timing_correlations, timing_elapsed = self._pending_routine_timing
+                self._pending_routine_timing = None
+                source_payload["decision_timing"] = timing
+                raw_correlations = {**timing_correlations, **raw_correlations}
+                if elapsed_s is None:
+                    elapsed_s = timing_elapsed
+            elif self._pending_routine_timing:
+                timing, timing_correlations, timing_elapsed = self._pending_routine_timing
+                self._pending_routine_timing = None
+                self._emit_compact_v2("runtime.decision_timing", timing,
+                    elapsed_s=timing_elapsed, correlations=timing_correlations, critical=False)
+            return self._emit_compact_v2(kind, source_payload, elapsed_s=elapsed_s,
+                correlations=raw_correlations, critical=critical, now=now, before=before)
         # Project verbose payloads before copying them across the async boundary.
         # Producers often hold base64 images, full prompts and cumulative metrics.
         source_payload = payload or {}
@@ -152,6 +253,61 @@ class TraceWriter:
                         self._counts["dropped"] += 1
                         self._counts["dropped_essential"] += int(critical)
                         self._overhead_s += time.perf_counter() - before
+                        return event
+                self._queue.append((event, bool(critical)))
+                self._counts["events"] += 1
+                self._queue_peak = max(self._queue_peak, len(self._queue))
+                self._condition.notify()
+        self._overhead_s += time.perf_counter() - before
+        return event
+
+    def _emit_compact_v2(self, event_type: str, payload: dict[str, Any] | None, *,
+                         elapsed_s: float | None, correlations: dict[str, Any] | None,
+                         critical: bool, now: float | None = None,
+                         before: float | None = None) -> dict[str, Any]:
+        now = time.monotonic() if now is None else now
+        before = time.perf_counter() if before is None else before
+        if (event_type in {"episode.started", "gcastarter.debug_evidence"} or
+                "lumine" in event_type.casefold()):
+            return {"event_type": event_type, "omitted": True}
+        clean_payload = _compact_v2_payload(dict(payload or {}), dict(correlations or {}))
+        correlation_snapshot = dict(correlations or {})
+        for key in ("schema_version", "run_id", "game_id", "episode_id"):
+            correlation_snapshot.pop(key, None)
+        for key in ("run_id", "game_id", "episode_id"):
+            clean_payload.pop(key, None)
+        for key in ("observation_id", "request_id", "execution_id", "native_execution_id",
+                    "proposal_id", "candidate_id", "script_execution_id", "physical_dispatch_id"):
+            if key in clean_payload:
+                value = clean_payload.pop(key)
+                if value is not None:
+                    correlation_snapshot.setdefault(key, value)
+        event = {"sequence": 0, "event_id": uuid.uuid4().hex,
+            "event_type": str(event_type), "timestamp_monotonic": now,
+            "elapsed_gameplay_s": (elapsed_s if elapsed_s is not None else
+                                    max(0.0, now - self.started))}
+        if correlation_snapshot:
+            event["correlations"] = correlation_snapshot
+        if clean_payload:
+            event["payload"] = clean_payload
+        with self._condition:
+            self._sequence += 1
+            event["sequence"] = self._sequence
+            if self._closed:
+                self._counts["dropped"] += 1
+                self._counts["dropped_essential"] += int(critical)
+            else:
+                if len(self._queue) >= self.capacity:
+                    self._counts["saturation"] += 1
+                    replace_index = next((i for i, (_, essential) in enumerate(self._queue)
+                                          if not essential), None) if critical else None
+                    if replace_index is not None:
+                        del self._queue[replace_index]
+                        self._counts["dropped"] += 1
+                        self._counts["events"] -= 1
+                    else:
+                        self._counts["dropped"] += 1
+                        self._counts["dropped_essential"] += int(critical)
                         return event
                 self._queue.append((event, bool(critical)))
                 self._counts["events"] += 1
@@ -260,6 +416,11 @@ class TraceWriter:
                 "remaining_queue": len(self._queue)}
 
     def close(self, *, timeout_s: float = 10.0) -> dict[str, Any]:
+        if self.compact_gcastarter_v2 and self._pending_routine_timing:
+            timing, correlations, elapsed = self._pending_routine_timing
+            self._pending_routine_timing = None
+            self._emit_compact_v2("runtime.decision_timing", timing,
+                elapsed_s=elapsed, correlations=correlations, critical=False)
         flush_result = {"complete": not self._queue, "duration_s": 0.0}
         if not self._closed:
             flush_result = self.flush(timeout_s=max(0.0, timeout_s))

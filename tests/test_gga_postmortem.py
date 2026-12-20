@@ -34,7 +34,11 @@ def test_trace_metrics_report_latency_errors_scripts_and_execution_discrepancies
         {"event_type": "action.execution_feedback", "elapsed_gameplay_s": 3.2,
          "correlations": {"execution_id": "exec-1"},
          "payload": {"execution_id": "exec-1", "state": "completed", "actual_input": True,
-             "held_keys": ["ArrowUp"], "held_buttons": []}},
+             "held_keys": ["ArrowUp"], "held_buttons": ["left"]}},
+        {"event_type": "input.dispatched", "elapsed_gameplay_s": 3.1,
+         "correlations": {"execution_id": "exec-1", "physical_dispatch_id": "exec-1:0"},
+         "payload": {"execution_id": "exec-1", "physical_dispatch_id": "exec-1:0",
+             "event": "keydown", "key": "ArrowUp"}},
         {"event_type": "action.execution", "elapsed_gameplay_s": 5,
          "correlations": {"execution_id": "exec-2"},
          "payload": {"execution_id": "exec-2", "state": "failed", "error": "dispatch failed"}},
@@ -58,6 +62,7 @@ def test_trace_metrics_report_latency_errors_scripts_and_execution_discrepancies
     discrepancy = report["script_execution"]["requested_executed_discrepancies"][0]
     assert discrepancy["execution_id"] == "exec-1"
     assert discrepancy["missing_buttons"] == ["left"]
+    assert discrepancy["native_execution_status"] == "unverified"
 
 
 def test_trace_metrics_find_repeated_action_runs_and_input_gaps_for_visual_review():
@@ -92,12 +97,13 @@ def test_visual_evidence_pairs_sampled_screenshots_with_timestamped_action_ids(t
     screenshot = tmp_path / "frame.jpg"
     Image.new("RGB", (8, 8), "white").save(screenshot)
     events = [
-        {"event_type": "evidence.screenshot_retained", "elapsed_gameplay_s": 1.0,
+        {"event_type": "observation.available", "elapsed_gameplay_s": 1.0,
          "correlations": {"observation_id": "obs-1"},
-         "payload": {"observation_id": "obs-1", "path": "frame.jpg"}},
+         "payload": {"screenshot": "frame.jpg", "screenshot_retention_status": "retained",
+                     "screenshot_role": "observation"}},
         {"event_type": "action.execution", "elapsed_gameplay_s": 0.9,
          "correlations": {"execution_id": "exec-1"},
-         "payload": {"execution_id": "exec-1", "state": "started", "actions": [
+         "payload": {"state": "started", "actions": [
              {"action": "gamescaling_chunk", "steps": [
                  {"keys": ["Space"], "buttons": [], "wheel": 0, "duration_ms": 200}]}]}},
     ]

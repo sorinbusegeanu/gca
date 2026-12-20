@@ -23,14 +23,9 @@ def _events(root: Path) -> list[dict[str, Any]]:
                 if isinstance(value, dict):
                     rows.append(value)
     for path in sorted(root.rglob("trace.jsonl")):
-        with path.open(encoding="utf-8") as stream:
-            for line in stream:
-                try:
-                    value = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(value, dict):
-                    rows.append(value)
+        from tools.trace.writer import read_trace_jsonl
+        _header, values = read_trace_jsonl(path)
+        rows.extend(values)
     return rows
 
 

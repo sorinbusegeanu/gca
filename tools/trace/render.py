@@ -34,6 +34,13 @@ def _percentile(values: list[float], p: float) -> float | None:
 
 def _episode_events(episode: Path) -> list[dict[str, Any]]:
     trace = _read(episode / "trace.jsonl")
+    if trace and trace[0].get("record_type") == "trace.header":
+        header = trace.pop(0)
+        for event in trace:
+            event.setdefault("schema_version", header.get("schema_version", 1))
+            for key in ("run_id", "game_id", "episode_id"):
+                if header.get(key) is not None:
+                    event.setdefault(key, header[key])
     if trace:
         return sorted(trace, key=lambda e: int(e.get("sequence") or 0))
     legacy = {name: _read(episode / f"{name}.jsonl") for name in

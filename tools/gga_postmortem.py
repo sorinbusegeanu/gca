@@ -66,7 +66,9 @@ _SYSTEM_PROMPT = """You are a gameplay post-mortem analyst. Use only the supplie
 
 def _payload(event: Mapping[str, Any]) -> Mapping[str, Any]:
     value = event.get("payload")
-    return value if isinstance(value, Mapping) else {}
+    payload = value if isinstance(value, Mapping) else {}
+    correlations = event.get("correlations")
+    return {**(correlations if isinstance(correlations, Mapping) else {}), **payload}
 
 
 def _correlations(event: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -436,7 +438,9 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
                 "visual_result_check_required": True})
 
     execution_events: dict[str, Mapping[str, Any]] = {}
+    native_execution_status: dict[str, str] = {}
     feedback: dict[str, list[Mapping[str, Any]]] = {}
+    physical_dispatches: dict[str, list[Mapping[str, Any]]] = {}
     execution_failures: set[str] = set()
     for event in rows:
         event_type = str(event.get("event_type") or "")
@@ -444,6 +448,8 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
         execution_id = payload.get("execution_id") or _correlations(event).get("execution_id")
         state = str(payload.get("state") or "").casefold()
         if event_type == "action.execution" and execution_id:
+            if state in {"completed", "failed", "interrupted", "cancelled", "error", "timeout"}:
+                native_execution_status[str(execution_id)] = state
             if state == "started" or str(execution_id) not in execution_events:
                 execution_events[str(execution_id)] = event
             if state in {"failed", "error", "timeout"}:
@@ -452,24 +458,21 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
             feedback.setdefault(str(execution_id), []).append(event)
             if state in {"failed", "error", "timeout"}:
                 execution_failures.add(str(execution_id))
+        elif event_type == "input.dispatched" and execution_id:
+            physical_dispatches.setdefault(str(execution_id), []).append(payload)
         elif event_type in {"runtime.action_error", "action.execution_error"}:
             execution_failures.add(str(execution_id or event.get("event_id") or len(execution_failures)))
 
     discrepancies = []
     for execution_id, event in execution_events.items():
         sent_keys, sent_buttons, sent_wheel = _execution_inputs(event)
-        physical = [item for item in feedback.get(execution_id, [])
-                    if _payload(item).get("actual_input") is True]
-        if not physical:
+        physical = physical_dispatches.get(execution_id, [])
+        if not physical and not (sent_keys or sent_buttons or sent_wheel):
             continue
-        actual_keys: set[str] = set()
-        actual_buttons: set[str] = set()
-        actual_wheel = 0
-        for item in physical:
-            payload = _payload(item)
-            actual_keys.update(str(value) for value in payload.get("held_keys", []))
-            actual_buttons.update(str(value) for value in payload.get("held_buttons", []))
-            actual_wheel += int(payload.get("wheel", payload.get("scroll_delta", 0)) or 0)
+        actual_keys = {str(item.get("key")) for item in physical if item.get("event") == "keydown"}
+        actual_buttons = {str(item.get("button")) for item in physical if item.get("event") == "mousedown"}
+        actual_wheel = sum(int(item.get("delta_y", 0) or 0) for item in physical
+                           if item.get("event") == "wheel")
         missing_keys = sorted(sent_keys - actual_keys)
         missing_buttons = sorted(sent_buttons - actual_buttons)
         wheel_mismatch = bool(sent_wheel and sent_wheel != actual_wheel)
@@ -478,7 +481,10 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
                 "elapsed_s": _time(event), "missing_keys": missing_keys,
                 "missing_buttons": missing_buttons, "wheel_mismatch": wheel_mismatch,
                 "requested_wheel": sent_wheel, "observed_wheel": actual_wheel,
-                "actual_input_confirmed": True})
+                "actual_input_confirmed": bool(physical),
+                "native_execution_status": native_execution_status.get(execution_id, "unverified"),
+                "physical_dispatch_ids": [item.get("physical_dispatch_id") for item in physical
+                    if item.get("physical_dispatch_id")]})
 
     rejected_script_ids: set[str] = set()
     for event in responses.values():
@@ -524,11 +530,12 @@ def prepare_visual_evidence(events: Iterable[Mapping[str, Any]], artifact_root: 
     root = Path(artifact_root).resolve()
     captures = []
     for event in rows:
-        if event.get("event_type") not in {"evidence.screenshot_retained", "observation.captured"}:
+        if event.get("event_type") not in {"evidence.screenshot_retained", "observation.captured",
+                                            "observation.available"}:
             continue
         payload = _payload(event)
         screenshot_id = str(payload.get("observation_id") or _correlations(event).get("observation_id") or "")
-        raw_path = payload.get("path") or event.get("screenshot_ref")
+        raw_path = payload.get("path") or payload.get("screenshot") or event.get("screenshot_ref")
         if not screenshot_id or not raw_path:
             continue
         path = (root / str(raw_path)).resolve()
@@ -1003,14 +1010,8 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
     trace_paths = sorted((root / "episodes").glob("*/trace.jsonl"))
     grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for trace_path in trace_paths:
-        events = []
-        for line in trace_path.read_text(encoding="utf-8").splitlines():
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(event, dict):
-                events.append(event)
+        from tools.trace.writer import read_trace_jsonl
+        _header, events = read_trace_jsonl(trace_path)
         if not events:
             continue
         first = events[0]

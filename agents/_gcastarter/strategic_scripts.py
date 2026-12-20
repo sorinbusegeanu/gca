@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
+import re
 from typing import Any, Mapping
 
 from harnesses.actions import PLAYWRIGHT_KEYS, normalize_key
@@ -138,12 +139,14 @@ def format_execution_history(history: list[Mapping[str, Any]]) -> str:
     rendered = []
     for group in groups:
         times = ",".join(str(float(row.get("t", 0.0))) for row in group)
-        confirmations = ",".join("Y" if row.get("confirmed") is True else "N" for row in group)
+        accepted = ",".join("Y" if row.get("accepted") is True else "N" for row in group)
+        physical = ",".join(str(row.get("physical_execution_status") or "unverified")
+                            for row in group)
         changes = ",".join(
             f"{float(row['visual_response']):g}" if _is_number(row.get("visual_response")) else "-"
             for row in group)
         rendered.append(f"{group[0].get('script_id') or 'unknown'} n={len(group)} "
-            f"t={times} confirmed={confirmations} pixel_change={changes}")
+            f"t={times} accepted={accepted} physical={physical} pixel_change={changes}")
     return "\n".join(rendered) if rendered else "None"
 
 
@@ -155,6 +158,27 @@ def limit_findings_words(text: str, max_words: int = 50) -> str:
     if max_words <= 0:
         return ""
     return " ".join([*words[:max_words - 1], "…"])
+
+
+def expire_position_specific_findings(text: str, max_words: int = 50) -> str:
+    """Drop stale spatial statements while retaining durable gameplay knowledge."""
+    location_terms = re.compile(
+        r"\b(?:coordinates?|(?:x|y)\s*=\s*\d+|"
+        r"(?:at|near|toward|towards|target(?:ing)?)\s+(?:the\s+)?"
+        r"(?:(?:upper|lower)-)?(?:left|right|top|bottom|center|centre|corner)|"
+        r"(?:upper|lower)-(?:left|right))\b",
+        re.IGNORECASE)
+    durable = []
+    sections = re.split(r"(?=\b(?:OBSERVED|HYPOTHESIS|UNRESOLVED):)", str(text or ""),
+                        flags=re.IGNORECASE)
+    if len(sections) == 1 and not re.search(
+            r"\b(?:OBSERVED|HYPOTHESIS|UNRESOLVED):", str(text or ""), re.IGNORECASE):
+        sections = re.split(r"(?<=[.!?])\s+", str(text or ""))
+    for line in sections:
+        if not line.strip() or location_terms.search(line):
+            continue
+        durable.append(line.strip())
+    return limit_findings_words(" ".join(durable), max_words)
 
 
 def select_strategic_script_catalogue(

@@ -357,7 +357,7 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
         # frame, so retain the frame-clock provenance for downstream causal
         # attribution instead of marking every accepted action uncertain.
         dispatch_time_uncertain = dispatch_game_time is None
-        if action.get("action") in {"lumine_chunk", "gamescaling_chunk"} and source != "program_state":
+        if action.get("action") in {"lumine_chunk", "gamescaling_chunk"}:
             steps = [step for step in action.get("steps", ()) if isinstance(step, Mapping)]
             if execution.get("tool") == "scroll":
                 wheel = sum(int(step.get("wheel", 0) or 0) for step in steps)
@@ -381,7 +381,8 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
                     point = (step.get("x"), step.get("y"))
                     step_action = {**dict(action), "slice_index": slice_index,
                         "keys": sorted(keys), "buttons": sorted(buttons),
-                        "x": point[0], "y": point[1]}
+                        "x": point[0], "y": point[1],
+                        "wheel": int(step.get("wheel", 0) or 0)}
                     slice_time = dispatch_time + elapsed_slice_s
                     slice_game_time = (dispatch_game_time + elapsed_slice_s
                                        if dispatch_game_time is not None else None)
@@ -396,6 +397,18 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
                         if all(isinstance(value, (int, float)) for value in point):
                             event.update(client_x=int(point[0]), client_y=int(point[1]))
                         result.append({**_dispatch_provenance(event, step_action, execution,
+                            action_index, input_index, slice_time, slice_game_time, source),
+                            "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
+                        input_index += 1
+                    for key in sorted(previous_keys - keys):
+                        result.append({**_dispatch_provenance(
+                            {"event": "keyup", "key": key}, step_action, execution,
+                            action_index, input_index, slice_time, slice_game_time, source),
+                            "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
+                        input_index += 1
+                    for button in sorted(previous_buttons - buttons):
+                        result.append({**_dispatch_provenance(
+                            {"event": "mouseup", "button": button}, step_action, execution,
                             action_index, input_index, slice_time, slice_game_time, source),
                             "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
                         input_index += 1
@@ -472,8 +485,11 @@ def _dispatch_provenance(event: dict[str, Any], action: Mapping[str, Any],
                          dispatch_time: float, game_time: float | None, source: str) -> dict[str, Any]:
     execution_id = str(execution.get("execution_id") or "")
     physical_id = f"{execution_id}:{action_index}:{input_index}"
-    return {**event, "event_id": physical_id, "physical_dispatch_id": physical_id,
+    result = {**event, "event_id": physical_id, "physical_dispatch_id": physical_id,
         "execution_id": execution_id, "parent_execution_id": execution.get("parent_execution_id"),
+        "script_execution_id": execution.get("script_execution_id"),
+        "script_step_index": execution.get("script_step_index"),
+        "script_id": execution.get("script_id"),
         "request_id":execution.get("request_id"), "proposal_id":execution.get("proposal_id"),
         "controller_id": execution.get("controller_id"), "candidate_id": execution.get("candidate_id"),
         "candidate_trial_id": execution.get("candidate_trial_id"), "trial_id": execution.get("candidate_trial_id"),
@@ -497,6 +513,14 @@ def _dispatch_provenance(event: dict[str, Any], action: Mapping[str, Any],
         "input_dispatch_monotonic_s": dispatch_time, "input_dispatch_game_time_s": game_time,
         "input_dispatch_timestamp_source": source,
         "input_dispatch_confirmed_at_monotonic_s": execution.get("confirmed_at_monotonic_s")}
+    if "slice_index" in action:
+        state = {"keys": list(action.get("keys", ())),
+            "buttons": list(action.get("buttons", ())),
+            "wheel": int(action.get("wheel", 0) or 0)}
+        if isinstance(action.get("x"), (int, float)) and isinstance(action.get("y"), (int, float)):
+            state["x"], state["y"] = int(action["x"]), int(action["y"])
+        result["physical_input_state"] = state
+    return result
 
 
 def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | None,
@@ -526,11 +550,17 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
     if execution.get("program_owner"):
         execution_events.append({
             "execution_id": execution_id,
+            "script_execution_id": execution.get("script_execution_id"),
+            "script_step_index": execution.get("script_step_index"),
+            "script_id": execution.get("script_id"),
             "request_id": execution.get("request_id"), "proposal_id": execution.get("proposal_id"),
             "controller_id": execution.get("controller_id"),
             "state": program_state,
             "started_at_monotonic_s": execution.get("submitted_at_monotonic_s"),
             "observed_at_monotonic_s": observed_at,
+            "terminated_at_monotonic_s": observed_at if program_state in {
+                "completed", "failed", "interrupted"} else None,
+            "frame_duration_ms": 1000.0 / max(1.0, fps),
             "candidate_id": execution.get("candidate_id"),
             "candidate_trial_id": execution.get("candidate_trial_id"),
             "pre_action_observation_id": execution.get("observation_id"),
@@ -548,6 +578,9 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
     if accepted and dispatch and not execution.get("program_owner"):
         execution_event = {
             "execution_id": execution_id, "parent_execution_id": execution.get("parent_execution_id"),
+            "script_execution_id": execution.get("script_execution_id"),
+            "script_step_index": execution.get("script_step_index"),
+            "script_id": execution.get("script_id"),
             "request_id": execution.get("request_id"), "proposal_id": execution.get("proposal_id"),
             "controller_id": execution.get("controller_id"), "candidate_id": execution.get("candidate_id"),
             "candidate_trial_id": execution.get("candidate_trial_id"),
@@ -561,6 +594,9 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
             "observed_at_monotonic_s": observed_at,
             "completed_at_monotonic_s": observed_at if not execution.get("program_owner") or
                 program_state == "completed" else None,
+            "terminated_at_monotonic_s": observed_at if not execution.get("program_owner") or
+                program_state in {"completed", "failed", "interrupted"} else None,
+            "frame_duration_ms": 1000.0 / max(1.0, fps),
             "actual_input": bool(dispatch), "owner": execution.get("mode"),
             "held_keys": list((held_state or {}).get("keys", ())),
             "held_buttons": list((held_state or {}).get("buttons", ())),
@@ -1156,10 +1192,16 @@ class GGAAgentAdapter:
                 game_id=game_id,
                 episode_id=str(self.episode_id),
                 artifact_profile=self._artifact_profile,
+                compact_gcastarter_v2=bool(getattr(self.harness, "script_v2", False)),
+                trace_metadata=({"screenshot_capture": {"format": "jpeg",
+                    "selection_interval_s": 5.0, "pre_action_capture": True,
+                    "timestamp_source": "official_gga_frame_delivery"}}
+                    if bool(getattr(self.harness, "script_v2", False)) else None),
             )
             setattr(self.harness, "trace_writer", self._trace)
-            self._trace.emit("episode.started", {"agent": "gca",
-                "runtime": self.runtime.identity}, critical=True)
+            if not bool(getattr(self.harness, "script_v2", False)):
+                self._trace.emit("episode.started", {"agent": "gca",
+                    "runtime": self.runtime.identity}, critical=True)
             self._last_metrics_snapshot_elapsed = float("-inf")
             self._trace_error = None
         except Exception as exc:
@@ -1207,7 +1249,11 @@ class GGAAgentAdapter:
         """Persist and trace the exact frame used to choose an impending action."""
         screenshot_ref = self._selected_screenshot(observation, observation.t, force=True)
         self._current_screenshot_ref = screenshot_ref
-        if screenshot_ref and self._trace is not None:
+        already_on_observation = (
+            bool(getattr(self.harness, "script_v2", False)) and
+            getattr(self, "_last_traced_observation_id", None) == observation.observation_id and
+            getattr(self, "_last_traced_screenshot_ref", None) == screenshot_ref)
+        if screenshot_ref and self._trace is not None and not already_on_observation:
             self._trace.emit("evidence.screenshot_retained", {
                 "observation_id": observation.observation_id,
                 "frame_id": observation.frame_number,
@@ -1223,6 +1269,8 @@ class GGAAgentAdapter:
         writer = self._trace
         if writer is None:
             return
+        self._last_traced_observation_id = observation.observation_id
+        self._last_traced_screenshot_ref = screenshot_ref
         outcome = observation.action_outcome
         if outcome is not None:
             for input_event in outcome.input_events:
@@ -1230,13 +1278,15 @@ class GGAAgentAdapter:
                 writer.emit("input.dispatched", input_event,
                     elapsed_s=observation.t,
                     correlations={key: input_event[key] for key in
-                        ("execution_id", "physical_dispatch_id", "source_observation_id", "request_id", "proposal_id")
+                        ("execution_id", "physical_dispatch_id", "source_observation_id", "request_id", "proposal_id",
+                         "script_execution_id", "script_step_index")
                         if input_event.get(key)}, critical=True)
             for execution_event in outcome.execution_events:
                 writer.emit("action.execution_feedback", execution_event,
                     elapsed_s=observation.t,
                     correlations={key: execution_event[key] for key in
-                        ("execution_id", "candidate_id", "request_id", "proposal_id") if execution_event.get(key)},
+                        ("execution_id", "candidate_id", "request_id", "proposal_id",
+                         "script_execution_id", "script_step_index") if execution_event.get(key)},
                     critical=True)
         observation_event = {
             "observation_id": observation.observation_id,
@@ -1244,9 +1294,15 @@ class GGAAgentAdapter:
             "elapsed_s": observation.t,
             "screenshot": screenshot_ref,
             "capture_timestamp_uncertain": getattr(observation, "capture_timestamp_uncertain", False),
-            "capture_timestamp_source": "official_gga_frame_delivery",
             **dict(getattr(observation, "runtime_timings", None) or {}),
         }
+        if bool(getattr(self.harness, "script_v2", False)):
+            observation_event.update({
+                "screenshot_retention_status": "retained" if screenshot_ref else "not_selected",
+                "screenshot_role": "observation",
+            })
+        else:
+            observation_event["capture_timestamp_source"] = "official_gga_frame_delivery"
         if (screenshot_ref and paired_execution and observation.action_outcome and
                 observation.action_outcome.input_events):
             observation_event.update({
@@ -1858,6 +1914,9 @@ class GGAAgentAdapter:
             return action, {"tool": "skip", "canonical_action": None,
                             "canonical_actions": list(self._active_program.get("actions", ())),
                             "execution_id": self._active_program.get("execution_id"),
+                            "script_execution_id": self._active_program.get("script_execution_id"),
+                            "script_step_index": self._active_program.get("script_step_index"),
+                            "script_id": self._active_program.get("script_id"),
                             "program_owner": self._active_program.get("owner"),
                             "continued_program": True,
                             "controller_id": self._active_program.get("controller_id"),
@@ -1891,6 +1950,11 @@ class GGAAgentAdapter:
         provider_metadata = getattr(decision, "provider_metadata", None)
         if isinstance(provider_metadata, Mapping):
             meta["provider_metadata"] = dict(provider_metadata)
+        provider_meta = provider_metadata if isinstance(provider_metadata, Mapping) else {}
+        request_id = request_id or provider_meta.get("script_request_id")
+        script_execution_id = provider_meta.get("script_execution_id")
+        script_step_index = provider_meta.get("script_step_index")
+        script_id = provider_meta.get("script_id")
         if macro_proposal is not None:
             meta["proposal_id"] = str(getattr(macro_proposal, "proposal_id", ""))
         if not actions:
@@ -1934,6 +1998,9 @@ class GGAAgentAdapter:
             program_owner = f"{mode}:{execution_id}"
             self._active_program = {
                 "execution_id": execution_id,
+                "script_execution_id": script_execution_id,
+                "script_step_index": script_step_index,
+                "script_id": script_id,
                 "owner": program_owner,
                 "proposal_id": getattr(macro_proposal, "proposal_id", None),
                 "macro_id": getattr(macro_proposal, "macro_id", None),
@@ -1941,6 +2008,7 @@ class GGAAgentAdapter:
                 "source_observation_id": observation.observation_id,
                 "expected_duration_s": sum(float(step.get("duration_ms", 0)) / 1000
                                             for step in tool_action.params.get("steps", ())),
+                "frame_duration_ms": 1000.0 / max(1.0, float(info.get("fps") or 20)),
                 "actions": [dict(item) for item in actions],
                 "controller_id": getattr(proposal, "controller_id", None) or
                     getattr(self.harness, "controller_id", mode),
@@ -1981,6 +2049,9 @@ class GGAAgentAdapter:
                   "handoff_release_inserted": owner_transfer,
                   "wheel_action_deferred_for_handoff": deferred_wheel_action,
                   "execution_id": execution_id,
+                  "script_execution_id": script_execution_id,
+                  "script_step_index": script_step_index,
+                  "script_id": script_id,
                   "controller_id": getattr(proposal, "controller_id", None) or
                       getattr(self.harness, "controller_id", mode),
                   "candidate_id": candidate_id,
@@ -2153,31 +2224,47 @@ class GGAAgentAdapter:
                 except Exception as exc:
                     pending_latency = ((pending_completed or time.monotonic()) - pending_started
                         if pending_started is not None else None)
-                    self._emit_decision_timing(observation_id=pending_observation_id,
-                        latency_s=pending_latency, status="failed_late",
-                        started_monotonic_s=pending_started)
+                    is_v2 = bool(getattr(self.harness, "script_v2", False))
+                    timing_status = "initialization_failed" if pending_kind == "activate" else "failed_late"
+                    timing_event = ("runtime.initialization_timing" if pending_kind == "activate" and is_v2
+                                    else "runtime.decision_timing")
+                    if timing_event == "runtime.initialization_timing" and self._trace is not None:
+                        self._trace.emit(timing_event, {"status": timing_status,
+                            "latency_s": pending_latency, "error": f"{type(exc).__name__}: {exc}"},
+                            critical=True)
+                    else:
+                        self._emit_decision_timing(observation_id=pending_observation_id,
+                            latency_s=pending_latency,
+                            status="failed_late" if pending_kind == "activate" else timing_status,
+                            started_monotonic_s=pending_started)
                     self._pending_future = None
                     self._pending_kind = None
                     self._pending_started_monotonic_s = None
                     self._pending_completed_monotonic_s = None
                     self._pending_observation_id = None
                     if pending_kind == "activate":
-                        self._emit_decision_timing(observation_id=pending_observation_id,
-                            latency_s=pending_latency, status="initialization_failed",
-                            started_monotonic_s=pending_started)
+                        if not is_v2:
+                            self._emit_decision_timing(observation_id=pending_observation_id,
+                                latency_s=pending_latency, status="initialization_failed",
+                                started_monotonic_s=pending_started)
                         raise RuntimeError(f"GGA agent initialization failed before gameplay: {exc}") from exc
-                    self._emit_decision_timing(observation_id=pending_observation_id,
-                        latency_s=pending_latency, status="failed_late",
-                        started_monotonic_s=pending_started)
                     return self._skip(f"GCA {type(exc).__name__}: {exc}")
                 pending_latency = ((pending_completed or time.monotonic()) - pending_started
                     if pending_started is not None else None)
-                self._emit_decision_timing(observation_id=pending_observation_id,
-                    latency_s=pending_latency, status="completed_late",
-                    started_monotonic_s=pending_started)
                 if pending_kind == "activate":
+                    if self._trace is not None:
+                        if bool(getattr(self.harness, "script_v2", False)):
+                            self._trace.emit("runtime.initialization_timing", {
+                                "status": "completed", "latency_s": pending_latency}, critical=False)
+                        else:
+                            self._emit_decision_timing(observation_id=pending_observation_id,
+                                latency_s=pending_latency, status="completed_late",
+                                started_monotonic_s=pending_started)
                     self._gca_activated = True
                 elif pending_kind == "decision":
+                    self._emit_decision_timing(observation_id=pending_observation_id,
+                        latency_s=pending_latency, status="completed_late",
+                        started_monotonic_s=pending_started)
                     stale_after_cpu = bool((self._pending_lumine_state or {}).get("cpu_intervened"))
                     if (stale_after_cpu or (self._is_lumine2_controller() and pending_latency is not None and
                             (not self._lumine_late_result_allowed(pending_latency) or

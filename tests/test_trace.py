@@ -3,7 +3,7 @@ from pathlib import Path
 
 from tools.trace import TraceWriter
 from tools.trace.render import render_episode
-from tools.trace.writer import redact_multimodal_request
+from tools.trace.writer import read_trace_jsonl, redact_multimodal_request
 
 
 def test_trace_writer_persists_ordered_events_and_reconciles(tmp_path: Path):
@@ -159,3 +159,95 @@ def test_renderer_recovers_legacy_artifacts_and_generates_standalone_viewer(tmp_
     assert "__EVENTS__" not in html
     assert "DecompressionStream('gzip')" in html
     assert "reconstructed" in html
+
+
+def test_v2_trace_header_compacts_event_metadata_and_preserves_meaningful_empty_values(tmp_path: Path):
+    writer = TraceWriter(tmp_path, run_id="r2", game_id="g2", episode_id="e2",
+                         compact_gcastarter_v2=True,
+                         episode_started_utc="2026-12-20T10:00:00+00:00",
+                         trace_metadata={"screenshot_capture": {"format": "jpeg", "interval_s": 5}})
+    writer.emit("input.dispatched", {"observation_id": "obs-1", "execution_id": "exec-1",
+        "request_id": None, "diagnostics": {}, "keys": [], "buttons": [], "wheel": 0,
+        "confirmed": False, "lumine_http_latency_s": 3.0},
+        correlations={"observation_id": "obs-1", "execution_id": "exec-1"}, critical=True)
+    writer.emit("lumine.inference_attempt", {"latency_s": 1.0}, critical=True)
+    writer.close()
+    rows = [json.loads(line) for line in writer.path.read_text().splitlines()]
+    header, event = rows
+    assert header == {"record_type": "trace.header", "schema_version": 1,
+        "run_id": "r2", "game_id": "g2", "episode_id": "e2",
+        "episode_started_utc": "2026-12-20T10:00:00+00:00",
+        "metadata": {"screenshot_capture": {"format": "jpeg", "interval_s": 5}}}
+    assert set(event) == {"sequence", "event_id", "event_type", "timestamp_monotonic",
+                          "elapsed_gameplay_s", "correlations", "payload"}
+    assert event["correlations"] == {"observation_id": "obs-1", "execution_id": "exec-1"}
+    assert event["payload"] == {"keys": [], "buttons": [], "wheel": 0, "confirmed": False}
+    assert len(rows) == 2
+
+
+def test_v2_trace_coalesces_routine_timing_with_script_arbitration_but_keeps_failures(tmp_path: Path):
+    writer = TraceWriter(tmp_path, run_id="r", game_id="g", episode_id="e",
+                         compact_gcastarter_v2=True)
+    writer.emit("runtime.decision_timing", {"status": "completed_within_budget",
+        "decision_latency_s": 0.02, "unattributed_latency_s": 0.02,
+        "decision_phase_latency_s": {}, "cpu_internal_stage_latency_s": {},
+        "lumine_total_latency_s": 3.0}, correlations={"observation_id": "o1"})
+    writer.emit("gcastarter.script_arbitration", {"selected_source": "cpu",
+        "observation_id": "o1", "script_id": "s", "request_id": None})
+    writer.emit("runtime.decision_timing", {"status": "failed", "decision_latency_s": 0.5,
+        "unattributed_latency_s": 0.5}, correlations={"observation_id": "o2"})
+    writer.close()
+    rows = [json.loads(line) for line in writer.path.read_text().splitlines()][1:]
+    assert [row["event_type"] for row in rows] == [
+        "gcastarter.script_arbitration", "runtime.decision_timing"]
+    arbitration, failure = rows
+    assert arbitration["payload"]["decision_timing"] == {"status": "completed_within_budget",
+        "decision_latency_s": 0.02}
+    assert "observation_id" not in arbitration["payload"]
+    assert "lumine_total_latency_s" not in arbitration["payload"]["decision_timing"]
+    assert failure["payload"]["status"] == "failed"
+
+
+def test_v2_trace_reader_hydrates_file_identity_without_returning_header_as_event(tmp_path: Path):
+    writer = TraceWriter(tmp_path, run_id="run", game_id="game", episode_id="episode",
+                         compact_gcastarter_v2=True)
+    writer.emit("evaluator.score", {"score": 0})
+    writer.close()
+    header, events = read_trace_jsonl(writer.path)
+    assert header and header["record_type"] == "trace.header"
+    assert len(events) == 1
+    assert events[0]["game_id"] == "game"
+    assert events[0]["episode_id"] == "episode"
+    assert events[0]["payload"]["score"] == 0
+    report, _viewer = render_episode(tmp_path)
+    assert "trace.header" not in report.read_text(encoding="utf-8")
+
+
+def test_abti_reader_accepts_compact_v2_header_and_correlation_only_ids(tmp_path: Path):
+    from tools.abti.analysis import _read_jsonl
+
+    path = tmp_path / "trace.jsonl"
+    path.write_text("\n".join([
+        json.dumps({"record_type": "trace.header", "schema_version": 1,
+            "run_id": "r", "game_id": "g", "episode_id": "e"}),
+        json.dumps({"sequence": 1, "event_id": "evt", "event_type": "action.execution_feedback",
+            "timestamp_monotonic": 2.0, "elapsed_gameplay_s": 1.0,
+            "correlations": {"execution_id": "exec", "observation_id": "obs"},
+            "payload": {"actual_input": True}})]) + "\n", encoding="utf-8")
+    events, malformed = _read_jsonl(path)
+    assert not malformed and len(events) == 1
+    assert events[0]["episode_id"] == "e" and events[0]["game_id"] == "g"
+    assert events[0]["payload"]["execution_id"] == "exec"
+    assert events[0]["payload"]["observation_id"] == "obs"
+    assert events[0]["payload"]["actual_input"] is True
+
+
+def test_v2_trace_separates_initialization_timing_from_gameplay_late_decisions(tmp_path: Path):
+    writer = TraceWriter(tmp_path, run_id="run", game_id="game", episode_id="episode",
+                         compact_gcastarter_v2=True)
+    writer.emit("runtime.initialization_timing", {"status": "completed", "latency_s": 1.25})
+    writer.emit("runtime.decision_timing", {"status": "completed_late", "decision_latency_s": 2.0})
+    writer.close()
+    events = read_trace_jsonl(writer.path)[1]
+    assert [event["event_type"] for event in events] == [
+        "runtime.initialization_timing", "runtime.decision_timing"]

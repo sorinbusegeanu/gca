@@ -23,8 +23,8 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V2.0.46"
-BENCHMARK_VERSION = "V2.0.46-GCA-Starter"
+VERSION = "V2.0.52"
+BENCHMARK_VERSION = "V2.0.52-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -182,6 +182,8 @@ def _argument_parser() -> argparse.ArgumentParser:
         help="use qwen3.8-27b-iq3-s through http://127.0.0.1:30002/v1")
     backend.add_argument("--qwen4", action="store_true",
         help="use qwen4-35b-a3b-compact through Strata at http://127.0.0.1:8080/v1")
+    backend.add_argument("--cpu", action="store_true",
+        help="run CPU script selection only; do not initialize or call an LLM")
     parser.add_argument("--reasoning", choices=("off", "low", "medium", "high", "xhigh"),
         default=None, help="reasoning effort (Qwen4: off/low/high/xhigh; Qwen3.8 and Codex: low/medium/high)")
     parser.add_argument("--llm-freq", type=_positive_frequency_seconds, default=10.0,
@@ -247,11 +249,9 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
     event_dirs: dict[tuple[str, str], Path] = {}
     known_ids: dict[Path, set[str]] = {}
     for trace_path in sorted((output / "episodes").rglob("trace.jsonl")):
-        for line in trace_path.read_text(encoding="utf-8").splitlines():
-            try:
-                source = json.loads(line)
-            except json.JSONDecodeError:
-                continue
+        from tools.trace.writer import read_trace_jsonl
+        _header, trace_events = read_trace_jsonl(trace_path)
+        for source in trace_events:
             event_type = source.get("event_type")
             if event_type not in wanted:
                 continue
@@ -324,7 +324,7 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     cli = _argument_parser().parse_args(argv)
-    if cli.reasoning in {"off", "xhigh"} and not cli.qwen4:
+    if cli.reasoning in {"off", "xhigh"} and not (cli.qwen4 or cli.cpu):
         print("--reasoning off/xhigh is only supported with --qwen4", file=sys.stderr)
         return 2
     if cli.qwen4 and cli.reasoning == "medium":
@@ -332,9 +332,10 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
     model_key = "qwen4" if cli.qwen4 else "qwen3.8" if cli.qwen3_8 else cli.model
-    model_id = MODEL_NAMES[model_key]
+    model_id = "cpu-only" if cli.cpu else MODEL_NAMES[model_key]
     use_local_model_api = cli.qwen3_8 or cli.qwen4
-    backend = "gamescaling" if use_local_model_api else "codex_app_server"
+    backend = ("cpu" if cli.cpu else "gamescaling" if use_local_model_api
+               else "codex_app_server")
     endpoint = (QWEN4_ENDPOINT if cli.qwen4 else
                 QWEN38_ENDPOINT if cli.qwen3_8 else None)
     if use_local_model_api:
@@ -343,7 +344,7 @@ def main(argv: list[str] | None = None) -> int:
             print(error, file=sys.stderr)
             return 2
     run_id = _make_run_id()
-    output = ROOT / "data" / "experiments" / "GCA-Starter" / VERSION / run_id
+    output = ROOT / "data" / "experiments" / run_id
     is_repeated_eval = cli.fasteval3 or cli.fasteval5
     is_fast_eval = cli.fasteval or is_repeated_eval
     game_order = FASTEVAL_GAME_ORDER if is_fast_eval else OFFICIAL_GAME_ORDER

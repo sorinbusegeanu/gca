@@ -83,14 +83,17 @@ def test_execution_history_groups_adjacent_runs_and_preserves_evidence():
     from agents._gcastarter.strategic_scripts import format_execution_history
 
     rendered = format_execution_history([
-        {"t": 1.0, "script_id": "fire", "confirmed": True, "visual_response": 0.1},
-        {"t": 1.2, "script_id": "fire", "confirmed": False, "visual_response": 0.8},
-        {"t": 1.4, "script_id": "move", "confirmed": True, "visual_response": 0.0},
+        {"t": 1.0, "script_id": "fire", "accepted": True,
+         "physical_execution_status": "complete", "visual_response": 0.1},
+        {"t": 1.2, "script_id": "fire", "accepted": False,
+         "physical_execution_status": "unverified", "visual_response": 0.8},
+        {"t": 1.4, "script_id": "move", "accepted": True,
+         "physical_execution_status": "complete", "visual_response": 0.0},
     ])
 
     assert rendered == (
-        "fire n=2 t=1.0,1.2 confirmed=Y,N pixel_change=0.1,0.8\n"
-        "move n=1 t=1.4 confirmed=Y pixel_change=0")
+        "fire n=2 t=1.0,1.2 accepted=Y,N physical=complete,unverified pixel_change=0.1,0.8\n"
+        "move n=1 t=1.4 accepted=Y physical=complete pixel_change=0")
 
 
 def test_previous_findings_are_limited_to_fifty_words():
@@ -400,9 +403,12 @@ def test_llm_restart_script_is_retained_and_successful_candidate_keeps_priority(
     policy._lifecycle_script_ids = {"restart-r"}
     policy._lifecycle_recommendations = {"start": [], "restart": []}
     policy._script_origin_request_ids = {}
-    policy._strategic_submission = {"source_observation_id": "obs-1"}
+    policy._strategic_submission = {"source_observation_id": "obs-1",
+        "context_generation": getattr(policy, "_strategic_context_generation", 0)}
 
     def harvest(request_id, recommendation):
+        policy._strategic_submission = {"source_observation_id": "obs-1",
+            "context_generation": getattr(policy, "_strategic_context_generation", 0)}
         policy._strategic_completed = (request_id, {"text": "{}", "parsed": {
             "recommended_script_ids": [],
             "lifecycle_recommendations": {"start": [], "restart": recommendation},
@@ -710,7 +716,8 @@ def test_cpu_finishes_active_script_then_pops_next_priority_script():
     second = asyncio.run(policy.decide(obs(0.2, {"actions": [{"action": "sequence"}]})))
     assert second.decision.plan.actions[0]["steps"][0]["keys"] == ["Space"]
     assert policy._active_script["script_id"] == "second"
-    assert policy._strategic_history[0]["confirmed"] is True
+    assert policy._strategic_history[0]["accepted"] is True
+    assert policy._strategic_history[0]["physical_execution_status"] == "unverified"
 
     policy._strategic_completed = ("request-2", {"text": "{}", "parsed": {
         "recommended_script_ids": [], "new_scripts": [],
@@ -720,7 +727,8 @@ def test_cpu_finishes_active_script_then_pops_next_priority_script():
     continued = asyncio.run(policy.decide(obs(0.4, {"actions": [{"action": "sequence"}]})) )
     assert continued.decision.plan.actions[0]["steps"][0]["keys"] == ["Space"]
     assert policy._active_script["script_id"] == "second"
-    assert policy._strategic_history[-1]["confirmed"] is True
+    assert policy._strategic_history[-1]["accepted"] is True
+    assert policy._strategic_history[-1]["physical_execution_status"] == "unverified"
     arbitration = [payload for event_type, payload, _ in policy._trace_writer.events
         if event_type == "gcastarter.script_arbitration" and
         payload.get("observation_id") in {"obs-0.2", "obs-0.4"}]
@@ -862,7 +870,7 @@ def test_restart_screen_preempts_active_and_strategic_scripts_until_recovery():
     assert restart.decision.plan.actions[0]["steps"][0]["keys"] == []  # release first
     assert restart.decision.plan.actions[0]["steps"][1]["keys"] == ["Space"]
     assert policy._active_script["script_id"] == "restart-space"
-    assert list(policy._script_queue) == ["strategic-move"]
+    assert list(policy._script_queue) == []
 
     still_restart = asyncio.run(policy.decide(obs(2.2, title,
         {"actions": [{"action": "sequence"}], "errors": []})))
@@ -873,7 +881,7 @@ def test_restart_screen_preempts_active_and_strategic_scripts_until_recovery():
     recovered = asyncio.run(policy.decide(obs(2.6, play2,
         {"actions": [{"action": "sequence"}], "errors": []})))
     assert recovered.decision.plan.actions[0]["steps"][0]["keys"] == ["ArrowDown"]
-    assert policy._active_script["script_id"] == "strategic-move"
+    assert policy._active_script["script_id"] == "cpu-move"
 
 
 def test_lifecycle_scripts_are_not_exploration_arms():
@@ -1503,3 +1511,81 @@ def test_pending_strategic_request_does_not_advance_cadence_deadline():
     policy._schedule_strategic_request(type("Observation", (), {"t": 17.0})())
     assert submissions == [16.0, 17.0]
     assert policy._next_strategic_at == 22.0
+
+
+def test_execution_history_distinguishes_acceptance_from_physical_verification():
+    from agents._gcastarter.strategic_scripts import format_execution_history
+    rendered = format_execution_history([{"script_id": "move", "t": 1,
+        "accepted": True, "physical_execution_status": "unverified"}])
+    assert "accepted=Y" in rendered
+    assert "physical=unverified" in rendered
+    assert "confirmed=Y" not in rendered
+
+
+def test_findings_are_bounded_when_stored_and_prompt_has_required_memory_contract():
+    from agents._gcastarter.strategic_scripts import limit_findings_words
+    assert len(limit_findings_words("one two three four", 2).split()) <= 2
+    import json
+    from pathlib import Path
+    for name in ("strategic_scripts_v2_v1.json", "strategic_scripts_v2_v2.json"):
+        profile = json.loads((Path("agents/_gcastarter/prompt_profiles") / name).read_text())
+        assert "OBSERVED: Useful behaviour and its directly observed outcome." in profile["system_prompt"]
+        assert "Treat pixel changes and action acceptance as insufficient evidence of success." in profile["system_prompt"]
+
+
+def test_harvest_truncates_generated_findings_to_configured_limit():
+    from agents.gcastarter import GcaStarterPolicy
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, ScriptPriorityQueue
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._script_library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
+    policy._script_queue = ScriptPriorityQueue()
+    policy._script_queue.replace([])
+    policy.explorer = type("Explorer", (), {"arms": []})()
+    policy._strategic_completed = ("req", {"parsed": {
+        "recommended_script_ids": [], "lifecycle_recommendations": {"start": [], "restart": []},
+        "new_scripts": [], "findings": "one two three four five six seven"}},
+        .2, None, 1.0, 1.2)
+    policy._strategic_submission = {"context_generation": 0}
+    policy._strategic_context_generation = 0
+    policy._strategic_max_words = 4
+    policy._strategic_max_scripts = 0
+    policy._lifecycle_scripts = {"start": [], "restart": []}
+    policy._lifecycle_script_ids = set()
+    policy._script_origin_request_ids = {}
+    policy._metrics = {}
+    policy._trace_writer = None
+    policy.debug_dump_writer = None
+    policy._queued_batch_request_id = None
+    policy._previous_recommended_script_ids = []
+    policy._newly_registered_script_ids = []
+    policy._previous_strategic_findings = ""
+    policy._harvest_strategic_response(type("Observation", (), {"t": 2.0})())
+    assert len(policy._previous_strategic_findings.split()) == 4
+
+
+def test_lifecycle_change_expires_position_specific_findings_but_keeps_durable_memory():
+    from agents._gcastarter.strategic_scripts import expire_position_specific_findings
+    memory = ("OBSERVED: Short vertical movement coincided with a score increase. "
+        "HYPOTHESIS: Aim at the upper-left corner. UNRESOLVED: Identify the scoring rule.")
+    expired = expire_position_specific_findings(memory, 50)
+    assert "Short vertical movement coincided with a score increase." in expired
+    assert "Identify the scoring rule." in expired
+    assert "upper-left" not in expired
+
+
+def test_response_from_obsolete_gameplay_context_cannot_restore_recommendations():
+    from agents.gcastarter import GcaStarterPolicy
+    from agents._gcastarter.strategic_scripts import ScriptPriorityQueue
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._strategic_completed = ("request-old", {"recommended_script_ids": ["old-script"]},
+        0.5, None, 10.0, 11.0)
+    policy._strategic_submission = {"request_id": "request-old", "context_generation": 0}
+    policy._strategic_context_generation = 1
+    policy._trace_writer = None
+    policy.debug_dump_writer = None
+    policy._metrics = {}
+    policy._script_queue = ScriptPriorityQueue()
+    policy._script_queue.replace(["current-script"])
+    policy._harvest_strategic_response(type("Observation", (), {"t": 12.0, "episode_id": "ep"})())
+    assert list(policy._script_queue) == ["current-script"]
+    assert policy._metrics["gcastarter_strategic_invalidated_responses"] == 1

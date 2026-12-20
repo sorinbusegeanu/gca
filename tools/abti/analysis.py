@@ -675,6 +675,23 @@ def _read_jsonl(path: Path, *, errors: list[str] | None = None) -> tuple[list[di
         bad.append(f"{path.name}: {exc}")
         if errors is not None:
             errors.append(str(exc))
+    if path.name == "trace.jsonl" and rows:
+        header = next((row for row in rows if row.get("record_type") == "trace.header"), None)
+        rows = [row for row in rows if row.get("record_type") != "trace.header"]
+        if header is not None:
+            for row in rows:
+                row.setdefault("schema_version", header.get("schema_version", 1))
+                for key in ("run_id", "game_id", "episode_id"):
+                    if header.get(key) is not None:
+                        row.setdefault(key, header[key])
+        for row in rows:
+            correlations = row.get("correlations")
+            payload = row.get("payload")
+            if isinstance(correlations, dict) and isinstance(payload, dict):
+                for key in ("observation_id", "request_id", "execution_id", "native_execution_id",
+                            "proposal_id", "candidate_id", "script_execution_id", "physical_dispatch_id"):
+                    if correlations.get(key) is not None:
+                        payload.setdefault(key, correlations[key])
     return rows, bad
 
 

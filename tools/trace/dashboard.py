@@ -234,6 +234,8 @@ class TraceFileCursor:
             except (UnicodeDecodeError, json.JSONDecodeError):
                 continue
             if isinstance(event, dict):
+                if event.get("record_type") == "trace.header":
+                    continue
                 events.append((event, position))
         if len(self.pending) > _MAX_EVENT_BYTES:
             self.pending = b""

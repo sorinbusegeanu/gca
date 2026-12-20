@@ -75,6 +75,11 @@ def _payload(event: Mapping[str, Any]) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 
 
+def _correlations(event: Mapping[str, Any]) -> Mapping[str, Any]:
+    value = event.get("correlations")
+    return value if isinstance(value, Mapping) else {}
+
+
 def _event_time(event: Mapping[str, Any]) -> float:
     value = event.get("elapsed_gameplay_s", event.get("elapsed_s", 0.0))
     try:
@@ -98,7 +103,7 @@ def _scripts_from_events(events: Sequence[Mapping[str, Any]], artifact_root: Pat
     for event in events:
         if event.get("event_type") != "gcastarter.strategic_scripts":
             continue
-        payload = _payload(event)
+        payload = {**_correlations(event), **_payload(event)}
         request_id = str(payload.get("request_id") or "")
         registered_ids = {str(value) for value in payload.get("registered_script_ids") or []}
         registered_by_request.setdefault(request_id, set()).update(registered_ids)
@@ -181,259 +186,227 @@ def _inputs_match_step(actual: Mapping[str, Any], step: Mapping[str, Any]) -> bo
 def collect_script_execution_evidence(
         episodes: Sequence[Mapping[str, Any]], scripts: Mapping[str, Mapping[str, Any]],
         artifact_root: Path) -> dict[str, Any]:
-    """Join generated scripts to ordered, physically confirmed execution evidence."""
+    """Verify ordered script steps from correlated dispatch edges and native completions."""
     collected: dict[str, dict[str, Any]] = {}
-    candidates_by_script_id: dict[str, list[str]] = {}
+    by_script_id: dict[str, list[str]] = {}
     for candidate_id, value in scripts.items():
         script = dict(value.get("script") if isinstance(value.get("script"), Mapping) else value)
         identity = str(value.get("identity") or _script_identity(script))
-        original_id = str(script.get("script_id") or candidate_id)
         collected[str(candidate_id)] = {"script": script, "identity": identity,
-            "original_script_id": original_id, "executions": []}
-        source_ids = value.get("source_script_ids", (original_id,))
-        for source_id in source_ids:
-            candidates_by_script_id.setdefault(str(source_id), []).append(str(candidate_id))
+            "original_script_id": str(script.get("script_id") or candidate_id), "executions": []}
+        for source_id in value.get("source_script_ids", (script.get("script_id", candidate_id),)):
+            by_script_id.setdefault(str(source_id), []).append(str(candidate_id))
 
     for episode in episodes:
         game_id = str(episode.get("game_id") or "unknown")
         events = list(episode.get("events") or [])
         captures = []
+        dispatches = []
+        native_by_id: dict[str, list[tuple[float, Mapping[str, Any]]]] = {}
+        native_by_script_step: dict[tuple[str, int], list[tuple[float, Mapping[str, Any]]]] = {}
+        scores = []
         for event in events:
-            if event.get("event_type") != "evidence.screenshot_retained":
-                continue
-            payload = _payload(event)
-            observation_id = _observation_id(event)
-            raw_path = payload.get("path") or event.get("screenshot_ref")
-            if not observation_id or not raw_path:
-                continue
-            path = (Path(artifact_root) / str(raw_path)).resolve()
-            if path.is_file():
-                captures.append({"observation_id": observation_id,
-                    "elapsed_s": _event_time(event), "path": str(path)})
+            payload = {**_correlations(event), **_payload(event)}
+            kind = event.get("event_type")
+            if kind in {"evidence.screenshot_retained", "observation.available"}:
+                observation_id = _observation_id(event)
+                raw_path = payload.get("path") or payload.get("screenshot") or event.get("screenshot_ref")
+                if observation_id and raw_path:
+                    path = (Path(artifact_root) / str(raw_path)).resolve()
+                    if path.is_file():
+                        captures.append({"observation_id": observation_id,
+                            "elapsed_s": _event_time(event), "path": str(path)})
+            elif kind == "input.dispatched":
+                dispatches.append((_event_time(event), payload))
+            elif kind == "action.execution":
+                execution_id = str(payload.get("execution_id") or "")
+                if execution_id:
+                    native_by_id.setdefault(execution_id, []).append((_event_time(event), payload))
+                invocation = str(payload.get("script_execution_id") or "")
+                step_index = payload.get("script_step_index")
+                if invocation and isinstance(step_index, int) and not isinstance(step_index, bool):
+                    native_by_script_step.setdefault((invocation, step_index), []).append(
+                        (_event_time(event), payload))
+            elif kind == "evaluator.score":
+                score = payload.get("current_score", payload.get("score"))
+                if isinstance(score, (int, float)) and not isinstance(score, bool):
+                    scores.append({"elapsed_s": _event_time(event), "score": float(score)})
         captures.sort(key=lambda row: row["elapsed_s"])
-
-        feedback_by_observation: dict[str, list[tuple[float, Mapping[str, Any]]]] = {}
-        for event in events:
-            if event.get("event_type") != "action.execution_feedback":
-                continue
-            payload = _payload(event)
-            observation_id = str(payload.get("pre_action_observation_id") or "")
-            if observation_id:
-                feedback_by_observation.setdefault(observation_id, []).append(
-                    (_event_time(event), payload))
-        execution_duration_ms: dict[str, float] = {}
-        for event in events:
-            if event.get("event_type") != "action.execution":
-                continue
-            payload = _payload(event)
-            execution_id = str(payload.get("execution_id") or "")
-            started = payload.get("started_at_monotonic_s")
-            terminated = payload.get("terminated_at_monotonic_s")
-            if (execution_id and isinstance(started, (int, float)) and
-                    isinstance(terminated, (int, float)) and terminated >= started):
-                execution_duration_ms[execution_id] = (float(terminated) - float(started)) * 1000
-
-        score_rows = []
-        for event in events:
-            if event.get("event_type") != "evaluator.score":
-                continue
-            payload = _payload(event)
-            score = payload.get("current_score", payload.get("score"))
-            if isinstance(score, (int, float)) and not isinstance(score, bool):
-                score_rows.append({"elapsed_s": _event_time(event), "score": float(score)})
-        score_rows.sort(key=lambda row: row["elapsed_s"])
+        scores.sort(key=lambda row: row["elapsed_s"])
 
         selections = []
-        for event_index, event in enumerate(events):
+        for index, event in enumerate(events):
             if event.get("event_type") != "gcastarter.script_arbitration":
                 continue
-            payload = _payload(event)
+            payload = {**_correlations(event), **_payload(event)}
             script_id = str(payload.get("script_id") or "")
             if payload.get("selected_source") not in {
                     "gcastarter_strategic_script", "gcastarter_cpu_script",
                     "gcastarter_lifecycle_script"}:
                 continue
-            candidate_ids = candidates_by_script_id.get(script_id, [])
-            if not candidate_ids:
-                continue
+            candidate_ids = by_script_id.get(script_id, [])
             identity = str(payload.get("script_identity") or "")
-            matching = [candidate_id for candidate_id in candidate_ids
-                        if collected[candidate_id]["identity"] == identity] if identity else []
-            if matching:
-                candidate_id = matching[0]
-            elif len(candidate_ids) == 1:
-                candidate_id = candidate_ids[0]
-            else:
-                observation_id = _observation_id(event)
-                feedback = feedback_by_observation.get(observation_id, [])
-                possible = [candidate_id for candidate_id in candidate_ids
-                    if any(_inputs_match_step(_native_inputs(row), step)
-                        for _, row in feedback
-                        for step in collected[candidate_id]["script"].get("steps", []))]
-                if len(possible) != 1:
-                    continue
-                candidate_id = possible[0]
-            selections.append({"candidate_id": candidate_id,
-                "observation_id": _observation_id(event), "elapsed_s": _event_time(event),
-                "step_index": payload.get("step_index"),
-                "script_execution_id": str(payload.get("script_execution_id") or
-                    f"unidentified:{event_index}"),
-                "request_id": payload.get("request_id"),
-                "dispatched_ms": payload.get("dispatched_ms")})
-
-        segments_by_invocation: dict[str, list[dict[str, Any]]] = {}
+            matching = [key for key in candidate_ids if collected[key]["identity"] == identity]
+            if not matching and len(candidate_ids) == 1:
+                matching = candidate_ids
+            if len(matching) != 1:
+                continue
+            step_index = payload.get("step_index")
+            if not isinstance(step_index, int) or isinstance(step_index, bool):
+                continue
+            selections.append({"candidate_id": matching[0], "script_id": script_id,
+                "elapsed_s": _event_time(event), "step_index": step_index,
+                "script_execution_id": str(payload.get("script_execution_id") or f"unidentified:{index}"),
+                "request_id": payload.get("request_id"), "dispatched_ms": payload.get("dispatched_ms"),
+                "viewport_width": payload.get("viewport_width"),
+                "viewport_height": payload.get("viewport_height")})
+        invocations: dict[str, list[dict[str, Any]]] = {}
         for selection in selections:
-            key = selection["script_execution_id"]
-            segments_by_invocation.setdefault(key, []).append(selection)
-
-        for segment in segments_by_invocation.values():
-            candidate_id = segment[0]["candidate_id"]
-            candidate = collected[candidate_id]
-            script = candidate["script"]
-            actual_inputs = []
-            confirmed_step_indices: list[int] = []
-            last_step_index = -1
-            step_duration_totals: dict[int, dict[str, float]] = {}
-            feedback_seen = False
-            failed_feedback_seen = False
-            for selection in segment:
-                feedback_rows = feedback_by_observation.get(selection["observation_id"], [])
-                feedback_seen = feedback_seen or bool(feedback_rows)
-                failed_feedback_seen = failed_feedback_seen or any(
-                    row.get("state") in {"failed", "interrupted", "cancelled", "rejected"} or
-                    bool(row.get("error")) for _, row in feedback_rows)
-                requested_index = selection.get("step_index")
-                if isinstance(requested_index, int) and not isinstance(requested_index, bool):
-                    possible_indices = [requested_index]
+            invocations.setdefault(selection["script_execution_id"], []).append(selection)
+        for invocation_id, segment in invocations.items():
+            candidate = collected[segment[0]["candidate_id"]]
+            steps_result = []
+            step_statuses = []
+            for step_index, step in enumerate(candidate["script"].get("steps", [])):
+                selected = [row for row in segment if row["step_index"] == step_index]
+                dispatch_rows = [(t, payload) for t, payload in dispatches
+                    if str(payload.get("script_execution_id") or "") == invocation_id and
+                    payload.get("script_step_index") == step_index]
+                execution_ids = {str(payload.get("execution_id") or "")
+                    for _, payload in dispatch_rows if payload.get("execution_id")}
+                native_rows = [(t, payload) for execution_id in execution_ids
+                    for t, payload in native_by_id.get(execution_id, [])
+                    if str(payload.get("script_execution_id") or "") == invocation_id and
+                    payload.get("script_step_index") == step_index]
+                if not native_rows and not dispatch_rows:
+                    # Idle steps have no physical input event to carry the native ID.
+                    native_rows = list(native_by_script_step.get((invocation_id, step_index), []))
+                terminal = next((payload for _, payload in reversed(native_rows)
+                    if str(payload.get("state") or "").casefold() in {
+                        "completed", "failed", "error", "interrupted", "cancelled"}), None)
+                state = str(terminal.get("state") or "").casefold() if terminal else ""
+                keys = {str(value) for value in step.get("keys", [])}
+                buttons = {str(value) for value in step.get("mouse_buttons", [])}
+                expected_wheel = int(step.get("wheel") or 0)
+                state_rows = [payload["physical_input_state"] for _, payload in dispatch_rows
+                    if isinstance(payload.get("physical_input_state"), Mapping)]
+                down = {str(payload.get("key")) for _, payload in dispatch_rows if payload.get("event") == "keydown"}
+                up = {str(payload.get("key")) for _, payload in dispatch_rows if payload.get("event") == "keyup"}
+                pressed = {str(payload.get("button")) for _, payload in dispatch_rows if payload.get("event") == "mousedown"}
+                released = {str(payload.get("button")) for _, payload in dispatch_rows if payload.get("event") == "mouseup"}
+                wheel = sum(int(payload.get("delta_y", 0) or 0) for _, payload in dispatch_rows
+                    if payload.get("event") == "wheel")
+                idle = not (keys or buttons or expected_wheel or step.get("mouse_position") is not None)
+                physical_ok = (any(set(payload.get("keys", ())) == keys and
+                    set(payload.get("buttons", ())) == buttons and
+                    int(payload.get("wheel", 0) or 0) == expected_wheel for payload in state_rows)
+                    if state_rows else False)
+                position = step.get("mouse_position")
+                if position is not None and physical_ok:
+                    chosen = next(payload for payload in state_rows if
+                        set(payload.get("keys", ())) == keys and
+                        set(payload.get("buttons", ())) == buttons and
+                        int(payload.get("wheel", 0) or 0) == expected_wheel)
+                    width = next((row.get("viewport_width") for row in selected
+                        if row.get("viewport_width")), 1280)
+                    height = next((row.get("viewport_height") for row in selected
+                        if row.get("viewport_height")), 720)
+                    physical_ok = (abs(float(chosen.get("x", -10000)) -
+                        float(position[0]) * float(width)) <= 2 and
+                        abs(float(chosen.get("y", -10000)) -
+                        float(position[1]) * float(height)) <= 2)
+                if state in {"failed", "error"}:
+                    status = "failed"
+                elif state in {"interrupted", "cancelled"}:
+                    status = "interrupted"
+                elif not selected or not terminal:
+                    status = "partial" if dispatch_rows else "unverified"
+                elif state != "completed":
+                    status = "unverified"
+                elif not dispatch_rows and not idle:
+                    status = "unverified"
+                elif not physical_ok:
+                    wrong_key = bool(down and keys and not keys.intersection(down))
+                    wrong_button = bool(pressed and buttons and not buttons.intersection(pressed))
+                    status = ("failed" if wrong_key or wrong_button else
+                        "partial" if dispatch_rows else "unverified")
                 else:
-                    possible_indices = list(range(max(0, last_step_index), len(script["steps"])))
-                selected_index = None
-                selected_row = None
-                for step_index in possible_indices:
-                    if not 0 <= step_index < len(script["steps"]):
-                        continue
-                    step = script["steps"][step_index]
-                    is_idle = (not step.get("keys") and not step.get("mouse_buttons") and
-                        not int(step.get("wheel") or 0) and step.get("mouse_position") is None)
-                    for feedback_t, feedback in feedback_rows:
-                        physical = _native_inputs(feedback)
-                        confirmed_physical = (feedback.get("actual_input") is True and
-                            feedback.get("state") not in {"failed", "interrupted"} and
-                            not feedback.get("error") and
-                            _inputs_match_step(physical, step))
-                        confirmed_idle = (is_idle and feedback.get("actual_input") is False and
-                            feedback.get("state") == "completed" and
-                            str(feedback.get("controller_id") or "").startswith("gcastarter") and
-                            not physical["keys"] and not physical["mouse_buttons"] and
-                            not physical["wheel"] and not feedback.get("error"))
-                        if confirmed_physical or confirmed_idle:
-                            selected_index, selected_row = step_index, (feedback_t, feedback)
-                            break
-                    if selected_row is not None:
-                        break
-                if selected_row is None:
-                    continue
-                feedback_t, feedback = selected_row
-                physical = _native_inputs(feedback)
-                step = script["steps"][selected_index]
-                confirmed_physical = (feedback.get("actual_input") is True and
-                    feedback.get("state") not in {"failed", "interrupted"} and
-                    not feedback.get("error") and _inputs_match_step(physical, step))
-                is_idle = (not step.get("keys") and not step.get("mouse_buttons") and
-                    not int(step.get("wheel") or 0) and step.get("mouse_position") is None)
-                confirmed_idle = (is_idle and feedback.get("actual_input") is False and
-                    feedback.get("state") == "completed" and
-                    str(feedback.get("controller_id") or "").startswith("gcastarter") and
-                    not physical["keys"] and not physical["mouse_buttons"] and
-                    not physical["wheel"] and not feedback.get("error"))
-                dispatched_ms = selection.get("dispatched_ms")
-                execution_id = str(feedback.get("execution_id") or "")
-                actual_duration = execution_duration_ms.get(execution_id)
-                if isinstance(dispatched_ms, (int, float)) and not isinstance(dispatched_ms, bool):
-                    totals = step_duration_totals.setdefault(selected_index,
-                        {"dispatched_ms": 0.0, "actual_ms": 0.0, "duration_evidence": 0.0})
-                    totals["dispatched_ms"] += max(0.0, float(dispatched_ms))
-                    if actual_duration is not None:
-                        totals["actual_ms"] += actual_duration
-                        totals["duration_evidence"] += 1.0
-                actual_inputs.append({"elapsed_s": feedback_t, "step_index": selected_index,
-                    "confirmed_physical_input": confirmed_physical,
-                    "confirmed_idle_execution": confirmed_idle,
-                    "actual_input": feedback.get("actual_input") is True,
-                    "dispatched_ms": dispatched_ms,
-                    "actual_duration_ms": actual_duration, **physical})
-                if selected_index < last_step_index or selected_index > last_step_index + 1:
-                    continue
-                if not confirmed_step_indices or selected_index != confirmed_step_indices[-1]:
-                    confirmed_step_indices.append(selected_index)
-                last_step_index = selected_index
-            confirmed_physical = any(row["confirmed_physical_input"] for row in actual_inputs)
-            confirmed_idle = any(row["confirmed_idle_execution"] for row in actual_inputs)
-            ordered_complete = confirmed_step_indices == list(range(len(script["steps"])))
-            duration_complete = True
-            duration_missing = False
-            duration_mismatch = False
-            for step_index, step in enumerate(script["steps"]):
-                totals = step_duration_totals.get(step_index)
-                if not totals or totals["duration_evidence"] <= 0:
-                    duration_complete = False
-                    duration_missing = True
-                    continue
-                expected_ms = float(step.get("duration_ms", 0))
-                dispatched_ms = totals["dispatched_ms"]
-                actual_ms = totals["actual_ms"]
-                tolerance_ms = max(25.0, expected_ms * 0.15)
-                if (abs(dispatched_ms - expected_ms) > tolerance_ms or
-                        abs(actual_ms - dispatched_ms) > max(25.0, dispatched_ms * 0.15)):
-                    duration_complete = False
-                    duration_mismatch = True
-            verified_complete = ordered_complete and duration_complete
-            verification_status = ("complete" if verified_complete else
-                "unverified" if duration_missing and not duration_mismatch and ordered_complete else
-                "partial" if confirmed_step_indices else
-                "failed" if failed_feedback_seen or feedback_seen else "unverified")
-            started_t = segment[0]["elapsed_s"]
-            finished_t = max([segment[-1]["elapsed_s"], *(row["elapsed_s"]
-                for row in actual_inputs)])
-            before = [row for row in captures if row["elapsed_s"] <= started_t]
-            during = [row for row in captures if started_t < row["elapsed_s"] < finished_t]
-            after = [row for row in captures if row["elapsed_s"] >= finished_t]
-            selected_frames = []
-            for role, rows, choose_last in (("before", before, True),
-                                              ("during", during, False),
-                                              ("after", after, False)):
-                if rows:
-                    frame = rows[-1] if choose_last else rows[0]
-                    selected_frames.append({"role": role,
-                        "observation_id": frame["observation_id"],
-                        "elapsed_s": frame["elapsed_s"], "path": frame["path"]})
-            before_scores = [row for row in score_rows if row["elapsed_s"] <= started_t]
-            after_scores = [row for row in score_rows if row["elapsed_s"] >= finished_t]
-            outcome = {"score_before": before_scores[-1] if before_scores else None,
-                "score_after": after_scores[0] if after_scores else None}
-            candidate["executions"].append({"game_id": game_id,
-                "script_execution_id": segment[0]["script_execution_id"],
-                "request_id": next((item["request_id"] for item in segment
-                    if item.get("request_id")), None),
-                "start_s": started_t, "end_s": finished_t,
-                "verification_status": verification_status,
-                "confirmed_execution": verified_complete,
-                "confirmed_physical_input": confirmed_physical,
-                "confirmed_idle_execution": confirmed_idle,
-                "actual_input": actual_inputs, "score": outcome,
-                "screenshots": selected_frames,
-                "missing_screenshot_roles": [role for role in ("before", "during", "after")
-                    if role not in {item["role"] for item in selected_frames}]})
-
+                    requested_ms = sum(float(row.get("dispatched_ms") or 0) for row in selected)
+                    starts = [float(payload["started_at_monotonic_s"]) for _, payload in native_rows
+                        if isinstance(payload.get("started_at_monotonic_s"), (int, float))]
+                    ends = [float(payload.get("terminated_at_monotonic_s",
+                        payload.get("completed_at_monotonic_s"))) for _, payload in native_rows
+                        if isinstance(payload.get("terminated_at_monotonic_s",
+                            payload.get("completed_at_monotonic_s")), (int, float))]
+                    frame_ms = max([float(payload.get("frame_duration_ms", 50.0))
+                        for _, payload in native_rows] or [50.0])
+                    duration_ok = (starts and ends and requested_ms > 0 and
+                        abs((max(ends) - min(starts)) * 1000 - requested_ms) <=
+                        max(frame_ms, requested_ms * .1) + 1.0)
+                    status = "complete" if duration_ok else "partial"
+                step_statuses.append(status)
+                steps_result.append({"step_index": step_index, "verification_status": status,
+                    "confirmed_physical_input": status == "complete" and not idle,
+                    "keys": sorted(down), "mouse_buttons": sorted(pressed), "wheel": wheel,
+                    "dispatch_events": [payload.get("event") for _, payload in dispatch_rows],
+                    "physical_dispatch_ids": [payload.get("physical_dispatch_id") for _, payload in dispatch_rows
+                        if payload.get("physical_dispatch_id")],
+                    "native_execution_ids": sorted(execution_ids),
+                    "dispatched_ms": sum(float(row.get("dispatched_ms") or 0) for row in selected)})
+            selected_order = [row["step_index"] for row in segment]
+            unique_order = list(dict.fromkeys(selected_order))
+            ordered = unique_order == list(range(len(candidate["script"].get("steps", []))))
+            if not ordered and not any(value in {"failed", "interrupted"} for value in step_statuses):
+                status = "partial"
+            elif "interrupted" in step_statuses:
+                status = "interrupted"
+            elif "failed" in step_statuses:
+                status = "failed"
+            elif step_statuses and all(value == "complete" for value in step_statuses):
+                status = "complete"
+            elif any(value in {"complete", "partial"} for value in step_statuses):
+                status = "partial"
+            else:
+                status = "unverified"
+            start_s = min(row["elapsed_s"] for row in segment)
+            completion_times = [t for (native_invocation, step_index) in native_by_script_step
+                if native_invocation == invocation_id
+                for t, payload in native_by_script_step[(native_invocation, step_index)]
+                if str(payload.get("state") or "").casefold() in {
+                    "completed", "failed", "error", "interrupted", "cancelled"}]
+            end_s = max([*(row["elapsed_s"] for row in segment), *completion_times])
+            before = [row for row in captures if row["elapsed_s"] <= start_s]
+            during = [row for row in captures if start_s < row["elapsed_s"] < end_s]
+            after = [row for row in captures if row["elapsed_s"] >= end_s]
+            screenshots = []
+            if before: screenshots.append({"role": "before", **before[-1]})
+            if during: screenshots.append({"role": "during", **during[0]})
+            if after: screenshots.append({"role": "after", **after[0]})
+            prior_scores = [row for row in scores if row["elapsed_s"] <= start_s]
+            later_scores = [row for row in scores if row["elapsed_s"] >= end_s]
+            candidate["executions"].append({"game_id": game_id, "script_execution_id": invocation_id,
+                "request_id": next((row.get("request_id") for row in segment if row.get("request_id")), None),
+                "start_s": start_s, "end_s": end_s, "verification_status": status,
+                "confirmed_execution": status == "complete",
+                "confirmed_physical_input": any(row["confirmed_physical_input"] for row in steps_result),
+                "confirmed_idle_execution": bool(steps_result) and all(
+                    row["verification_status"] == "complete" and not row["confirmed_physical_input"]
+                    for row in steps_result), "steps": steps_result,
+                "actual_input": steps_result,
+                "score": {"score_before": prior_scores[-1] if prior_scores else None,
+                    "score_after": later_scores[0] if later_scores else None},
+                "screenshots": screenshots, "missing_screenshot_roles": [role for role in
+                    ("before", "during", "after") if role not in {row["role"] for row in screenshots}]})
     return {"scripts": [{"script_id": candidate_id, **value,
         "executed": any(row["confirmed_execution"] for row in value["executions"])}
         for candidate_id, value in sorted(collected.items())]}
 
-
 def _response_schema(candidate_ids: Iterable[str], library_ids: Iterable[str]) -> dict[str, Any]:
+    candidate_ids = sorted(set(candidate_ids))
     return {"type": "object", "properties": {"assessments": {"type": "array",
+        "minItems": len(candidate_ids), "maxItems": len(candidate_ids),
         "items": {"type": "object", "properties": {
-            "script_id": {"type": "string", "enum": sorted(set(candidate_ids))},
+            "script_id": {"type": "string", "enum": candidate_ids},
             "decision": {"type": "string", "enum": ["retain", "do_not_retain"]},
             "observed_outcome": {"type": "string"},
             "retention_reason": {"type": "string"},
@@ -453,6 +426,13 @@ def validate_consolidation_response(response: Any, candidates: Mapping[str, Any]
     eligible = {str(script_id) for script_id, item in candidates.items()
                 if bool(item.get("executed"))}
     library_ids = {str(script["script_id"]) for script in library}
+    if isinstance(response, Mapping) and isinstance(response.get("assessments"), list):
+        assessment_ids = [str(row.get("script_id")) for row in response["assessments"]
+            if isinstance(row, Mapping)]
+        if len(assessment_ids) != len(set(assessment_ids)):
+            raise ValueError("duplicate script_id in consolidation assessments")
+        if len(assessment_ids) != len(eligible) or set(assessment_ids) != eligible:
+            raise ValueError("consolidation must assess every eligible script exactly once")
     schema = _response_schema(eligible, library_ids)
     try:
         Draft202012Validator(schema).validate(response)
@@ -464,12 +444,15 @@ def validate_consolidation_response(response: Any, candidates: Mapping[str, Any]
         raise ValueError("duplicate script_id in consolidation assessments")
     if any(script_id not in eligible for script_id in ids):
         raise ValueError("assessment references a script without confirmed execution")
+    if set(ids) != eligible:
+        raise ValueError("consolidation must assess every eligible script exactly once")
     return [dict(row) for row in assessments]
 
 
 def render_script_consolidation(assessments: Sequence[Mapping[str, Any]],
                                 scripts: Mapping[str, Mapping[str, Any]], *,
-                                error: str | None = None) -> str:
+                                error: str | None = None,
+                                no_candidate_reason: str | None = None) -> str:
     lines = ["# Script Consolidation", "", "## Candidate assessments", "",
         "| Script ID | Decision | Observed outcome | Assessment | Confidence |",
         "|-----------|----------|------------------|------------|------------|"]
@@ -489,6 +472,8 @@ def render_script_consolidation(assessments: Sequence[Mapping[str, Any]],
     if not retained:
         lines.insert(lines.index("```json"), "No scripts recommended for retention.")
         lines.insert(lines.index("```json"), "")
+    if no_candidate_reason:
+        lines.insert(2, f"No eligible scripts: {no_candidate_reason}.")
     if error:
         lines += [f"Analysis status: unavailable ({error}).", ""]
     return "\n".join(lines)
@@ -585,8 +570,16 @@ def run_script_consolidation(episodes: Sequence[Mapping[str, Any]], artifact_roo
     evidence["games"] = episode_context
     evidence["scripts"] = [{**item, "executed": item["executed"]} for item in evidence["scripts"]]
     if not any(item["executed"] for item in evidence["scripts"]):
+        if not evidence["scripts"]:
+            reason = "no generated scripts"
+        elif any(execution["verification_status"] in {"partial", "unverified"}
+                 for item in evidence["scripts"] for execution in item["executions"]):
+            reason = "insufficient verification evidence"
+        else:
+            reason = "incomplete execution"
         report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(render_script_consolidation([], {}), encoding="utf-8")
+        report_path.write_text(render_script_consolidation([], {}, no_candidate_reason=reason),
+                               encoding="utf-8")
         return {"status": "no_executed_scripts", "report": "postmortem/script_consolidation.md",
                 "recommendation_count": 0, "assessment_count": 0, "latency_s": None}
 

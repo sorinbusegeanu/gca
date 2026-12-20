@@ -504,6 +504,33 @@ def test_sampled_action_retains_exact_post_action_screenshot(tmp_path, monkeypat
     adapter._close_trace(); adapter.close()
 
 
+def test_v2_adapter_records_screenshot_retention_on_observation_event(tmp_path, monkeypatch):
+    from agents.gga_adapter import GGAAgentAdapter
+    from tools.trace.writer import read_trace_jsonl
+
+    monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
+    monkeypatch.setenv("GCA_GGA_RUN_ID", "compact-v2")
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    adapter = GGAAgentAdapter(runtime=runtime,
+        harness=SimpleNamespace(script_v2=True, metrics={}))
+    adapter.episode_id = "episode-v2"
+    adapter.current_game_id = "game-v2"
+    adapter._open_trace("game-v2")
+    adapter._trace_observation(SimpleNamespace(observation_id="obs-v2", frame_number=9,
+        t=1.8, screenshot_path="unused.jpg", capture_timestamp_uncertain=False,
+        action_outcome=None), "screenshots/frame-9.jpg")
+    trace_path = adapter._trace.path
+    adapter._close_trace()
+    header, events = read_trace_jsonl(trace_path)
+    assert header["metadata"]["screenshot_capture"]["selection_interval_s"] == 5.0
+    observation = next(event for event in events if event["event_type"] == "observation.available")
+    assert observation["payload"]["screenshot"] == "screenshots/frame-9.jpg"
+    assert observation["payload"]["screenshot_retention_status"] == "retained"
+    assert observation["payload"]["screenshot_role"] == "observation"
+    assert not any(event["event_type"] == "evidence.screenshot_retained" for event in events)
+    assert adapter.close() is None
+
+
 def test_official_decision_trace_preserves_structured_lifecycle_state():
     harness = SimpleNamespace(last_trace={
         "lifecycle": {"state": "active", "transition": False, "confidence": .9,
@@ -1173,6 +1200,21 @@ def test_lumine_sequence_dispatch_attributes_each_native_input_slice():
         fps=20, frame=10)
 
     assert [event["event"] for event in events] == [
-        "keydown", "mousedown", "mousemove", "keydown", "mousemove"]
+        "keydown", "mousedown", "mousemove", "keydown", "keyup", "mouseup",
+        "mousemove", "keyup"]
     assert [event.get("key") for event in events if event["event"] == "keydown"] == [
         "Space", "ArrowLeft"]
+
+
+def test_physical_input_events_include_release_edges_and_script_correlation():
+    chunk = {"action": "lumine_chunk", "steps": [
+        {"keys": ["Space"], "buttons": [], "x": None, "y": None, "duration_ms": 100},
+        {"keys": [], "buttons": [], "x": None, "y": None, "duration_ms": 0}],
+        "release_at_end": False}
+    execution = {"execution_id": "native-1", "tool": "sequence", "script_execution_id": "script-1",
+        "script_step_index": 2}
+    events = _physical_input_events((chunk,), execution, {"frame": 10}, 1.0,
+        fps=20, frame=10)
+    assert [event["event"] for event in events] == ["keydown", "keyup"]
+    assert all(event["script_execution_id"] == "script-1" for event in events)
+    assert all(event["script_step_index"] == 2 for event in events)

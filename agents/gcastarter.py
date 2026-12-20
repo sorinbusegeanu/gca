@@ -28,7 +28,8 @@ from agents._gcastarter.adaptive_strategy import (AdaptiveStrategyController,
     VisibleScoreReader)
 from agents._gcastarter.strategic_scripts import (ScriptLibrary, ScriptPriorityQueue,
     action_to_script, cpu_arm_script_id,
-    cpu_arm_to_script, format_execution_history, limit_findings_words, script_step_to_action,
+    cpu_arm_to_script, expire_position_specific_findings, format_execution_history,
+    limit_findings_words, script_step_to_action,
     select_strategic_script_catalogue, strategic_response_schema)
 from agents._gcastarter.strategic_images import prepare_strategic_screenshot
 
@@ -36,6 +37,57 @@ from agents._gcastarter.strategic_images import prepare_strategic_screenshot
 STRATEGIC_INTERVAL_S = 10.0
 STRATEGIC_SCREENSHOT_INTERVAL_S = 0.6
 STRATEGIC_CONTEXT_WINDOW_S = 10.0
+
+
+def _verified_script_step_outcome(observation: Any, previous: Mapping[str, Any]) -> str:
+    """Verify a script step from physical dispatch edges and native completion."""
+    outcome = getattr(observation, "action_outcome", None)
+    if outcome is None and isinstance(getattr(observation, "previous_result", None), Mapping):
+        outcome = observation.previous_result.get("action_outcome")
+    if outcome is None:
+        return "unverified"
+    invocation_id = str(previous.get("script_execution_id") or "")
+    step_index = previous.get("step_index")
+    dispatches = [dict(row) for row in getattr(outcome, "input_events", ())
+        if isinstance(row, Mapping) and str(row.get("script_execution_id") or "") == invocation_id
+        and row.get("script_step_index") == step_index]
+    native_events = [dict(row) for row in getattr(outcome, "execution_events", ())
+        if isinstance(row, Mapping) and str(row.get("script_execution_id") or "") == invocation_id
+        and row.get("script_step_index") == step_index]
+    states = [str(row.get("state") or "").lower() for row in native_events]
+    if "interrupted" in states or "cancelled" in states:
+        return "interrupted"
+    if "failed" in states or "error" in states:
+        return "failed"
+    completed = next((row for row in reversed(native_events) if row.get("state") == "completed"), None)
+    if completed is None:
+        return "partial" if dispatches else "unverified"
+    if not dispatches:
+        return "complete" if previous.get("idle_step") is True else "unverified"
+    expected = previous.get("step") if isinstance(previous.get("step"), Mapping) else {}
+    expected_keys = {str(key) for key in expected.get("keys", ())}
+    expected_buttons = {str(button) for button in expected.get("mouse_buttons", ())}
+    expected_wheel = int(expected.get("wheel") or 0)
+    states = [row for row in dispatches if row.get("event") == "input_state"]
+    state_match = any(set(row.get("held_keys", ())) == expected_keys and
+        set(row.get("held_buttons", ())) == expected_buttons and
+        int(row.get("wheel", 0) or 0) == expected_wheel for row in states)
+    downs = {str(row.get("key")) for row in dispatches if row.get("event") == "keydown"}
+    clicks = {str(row.get("button")) for row in dispatches if row.get("event") == "mousedown"}
+    wheel = sum(int(row.get("delta_y", 0) or 0) for row in dispatches
+                if row.get("event") == "wheel")
+    if (not (state_match or (expected_keys.issubset(downs) and
+            expected_buttons.issubset(clicks))) or
+            expected_wheel and abs(wheel) != abs(expected_wheel)):
+        return "partial"
+    start, end = completed.get("started_at_monotonic_s"), completed.get("terminated_at_monotonic_s")
+    expected_ms = previous.get("dispatched_ms")
+    if all(isinstance(value, (int, float)) for value in (start, end, expected_ms)):
+        actual_ms = (float(end) - float(start)) * 1000
+        frame_ms = float(completed.get("frame_duration_ms", 50.0))
+        if abs(actual_ms - float(expected_ms)) > max(frame_ms, float(expected_ms) * 0.1):
+            return "partial"
+    return "complete"
 
 
 ARROWS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]
@@ -468,12 +520,13 @@ class GcaStarterPolicy:
     def __init__(self, config: Mapping[str, Any] | None = None):
         config = dict(config or {})
         self.backend = str(config.get("gcastarter_backend", "gamescaling"))
+        self.cpu_only = self.backend == "cpu"
         self.script_v2 = str(config.get("gcastarter_architecture", "v1")) == "script_v2"
         self.strategic_prompt_variant = str(
             config.get("gcastarter_strategic_prompt_variant", "v1")).lower()
         if self.strategic_prompt_variant not in {"v1", "v2"}:
             raise ValueError("GCA Starter strategic prompt variant must be v1 or v2")
-        if self.script_v2 and self.backend not in {"codex_app_server", "gamescaling"}:
+        if self.script_v2 and self.backend not in {"codex_app_server", "gamescaling", "cpu"}:
             raise ValueError("GCA Starter V2 supports Codex app-server or OpenAI-compatible strategic inference")
         self._strategic_interval_s = float(config.get(
             "gcastarter_llm_frequency_s", STRATEGIC_INTERVAL_S))
@@ -492,9 +545,12 @@ class GcaStarterPolicy:
         if (not np.isfinite(self._strategic_screenshot_frequency_s) or
                 self._strategic_screenshot_frequency_s <= 0):
             raise ValueError("GCA Starter screenshot frequency must be a positive number of seconds")
-        self.strategic_model_id = str(config.get("gamescaling_model") or
-            ("gpt-6-luna" if self.backend == "codex_app_server" else "gamescaling"))
-        if self.backend == "codex_app_server":
+        self.strategic_model_id = ("cpu-only" if self.cpu_only else str(
+            config.get("gamescaling_model") or
+            ("gpt-6-luna" if self.backend == "codex_app_server" else "gamescaling")))
+        if self.cpu_only:
+            self.client = None
+        elif self.backend == "codex_app_server":
             from agents.codex_app_server import CodexAppServerClient
             self.client = CodexAppServerClient(model="gpt-6-luna",
                 effort=str(config.get("gcastarter_codex_effort", "medium")),
@@ -530,10 +586,11 @@ class GcaStarterPolicy:
         self._trace_writer = None
         self.debug_dump_enabled = bool(config.get("gcastarter_debug", False))
         self.debug_dump_writer = None
-        tokenizer_model = ("gpt-6-luna" if self.script_v2 or self.backend == "codex_app_server"
+        tokenizer_model = ("gpt-6-luna" if self.cpu_only or self.script_v2 or
+                           self.backend == "codex_app_server"
                            else self.client.model)
         self.reasoning_memory = StarterReasoningMemory(model=tokenizer_model)
-        self.use_agent57 = bool(config.get("use_agent57", False))
+        self.use_agent57 = bool(config.get("use_agent57", False)) and not self.cpu_only
         self.adaptive_strategy = None
         self._adaptive_pending_action = None
         self._last_action_source: str | None = None
@@ -601,19 +658,21 @@ class GcaStarterPolicy:
     @trace_writer.setter
     def trace_writer(self, writer):
         self._trace_writer = writer
-        self.client.trace_writer = writer
+        if self.client is not None:
+            self.client.trace_writer = writer
         if getattr(self, "adaptive_strategy", None) is not None:
             self.adaptive_strategy.trace_writer = writer
 
     @property
     def metrics(self):
-        result = dict(self.client.metrics)
+        result = dict(self.client.metrics) if self.client is not None else {"model_calls": 0}
         result.update(self._metrics)
         return result
 
     @property
     def last_trace(self):
-        return {**dict(self.client.last_trace or {}), **self._last_trace}
+        client_trace = dict(self.client.last_trace or {}) if self.client is not None else {}
+        return {**client_trace, **self._last_trace}
 
     async def activate(self, context) -> None:
         debugging = getattr(self, "debug_dump_writer", None) is not None
@@ -625,7 +684,7 @@ class GcaStarterPolicy:
         self.reasoning_memory.clear()
         self._mute_until = -1.0
         self._last_action_source = None
-        if hasattr(self.client, "reasoning_memory"):
+        if self.client is not None and hasattr(self.client, "reasoning_memory"):
             self.client.reasoning_memory = ""
         self._context = context
         game = getattr(context, "game", None)
@@ -649,24 +708,26 @@ class GcaStarterPolicy:
             episode_id = str(getattr(context, "episode_id", None) or f"{run_id}:{game_id}")
             self.debug_dump_writer = AsyncDebugDumpWriter(
                 root / "gcastarter_debug" / f"{run_id}_{game_id}", episode_id=episode_id)
-            self.client.debug_writer = self.debug_dump_writer
+            if self.client is not None:
+                self.client.debug_writer = self.debug_dump_writer
             if getattr(self, "adaptive_strategy", None) is not None:
                 self.adaptive_strategy.debug_writer = self.debug_dump_writer
                 self.adaptive_strategy.score_reader.debug_writer = self.debug_dump_writer
-            if getattr(self, "_trace_writer", None) is not None:
+            if getattr(self, "_trace_writer", None) is not None and not getattr(self, "script_v2", False):
                 self._trace_writer.emit("gcastarter.debug_evidence", {
                     "state": "started", "episode_id": episode_id}, critical=False)
-            if self.backend == "codex_app_server":
+            if self.backend == "codex_app_server" and self.client is not None:
                 self.client.backend.debug_writer = self.debug_dump_writer
         elif getattr(self, "adaptive_strategy", None) is not None:
             self.adaptive_strategy.debug_writer = None
             score_reader = getattr(self.adaptive_strategy, "score_reader", None)
             if score_reader is not None:
                 score_reader.debug_writer = None
-        if getattr(self, "script_v2", False):
-            await self.client.activate(context, system_prompt=self._strategic_system_prompt())
-        else:
-            await self.client.activate(context)
+        if self.client is not None:
+            if getattr(self, "script_v2", False):
+                await self.client.activate(context, system_prompt=self._strategic_system_prompt())
+            else:
+                await self.client.activate(context)
         game = getattr(context, "game", None)
         player_context = getattr(getattr(game, "player", None), "context", None)
         explorer_info = {"controls": str(getattr(player_context, "control_notes", "") or ""),
@@ -715,6 +776,9 @@ class GcaStarterPolicy:
         self._script_origin_request_ids = {}
         self._active_step_remaining_ms = 0
         self._strategic_submission: dict[str, Any] | None = None
+        self._strategic_context_generation = 0
+        self._gameplay_title_invalidated = False
+        self._strategic_scene_id = None
         self._previous_script = None
         if getattr(self, "script_v2", False):
             controls = getattr(getattr(context.game, "player", None), "controls", None)
@@ -770,15 +834,16 @@ class GcaStarterPolicy:
             try:
                 writer.close()
             except Exception as exc:
-                if getattr(self, "_trace_writer", None) is not None:
+                if getattr(self, "_trace_writer", None) is not None and not getattr(self, "script_v2", False):
                     self._trace_writer.emit("gcastarter.debug_evidence", {
                         "state": "failed", "error": f"{type(exc).__name__}: {exc}"[:240]},
                         critical=True)
                 raise
-            if getattr(self, "_trace_writer", None) is not None:
+            if getattr(self, "_trace_writer", None) is not None and not getattr(self, "script_v2", False):
                 self._trace_writer.emit("gcastarter.debug_evidence", {
                     "state": "completed", **writer.summary}, critical=False)
-            self.client.debug_writer = None
+            if self.client is not None:
+                self.client.debug_writer = None
             if getattr(self, "adaptive_strategy", None) is not None:
                 self.adaptive_strategy.debug_writer = None
                 score_reader = getattr(self.adaptive_strategy, "score_reader", None)
@@ -787,7 +852,8 @@ class GcaStarterPolicy:
 
     def _invalidate_episode_requests(self) -> asyncio.Task | None:
         self._request_generation += 1
-        self.client.invalidate_pending()
+        if self.client is not None:
+            self.client.invalidate_pending()
         task, self._task = self._task, None
         if task is not None and not task.done():
             task.cancel()
@@ -800,7 +866,8 @@ class GcaStarterPolicy:
 
     async def close(self) -> None:
         await self.finish_episode()
-        await self.client.close()
+        if self.client is not None:
+            await self.client.close()
 
     def _ground_model_action(self, action: Mapping[str, Any]) -> bool:
         if getattr(self, "backend", "gamescaling") == "codex_app_server":
@@ -856,6 +923,8 @@ class GcaStarterPolicy:
             self._last_trace = {"gcastarter_inference_error": f"{type(exc).__name__}: {exc}"[:240]}
 
     def _submit(self, observation) -> None:
+        if getattr(self, "cpu_only", False) or self.client is None:
+            return
         if self._task is None:
             generation = self._request_generation
             memory = self.reasoning_memory.render()
@@ -1004,6 +1073,17 @@ class GcaStarterPolicy:
         self._active_script_source = str(suspended.get("source", "gcastarter_cpu_script")) if isinstance(suspended, Mapping) else "gcastarter_cpu_script"
         self._active_script_request_id = suspended.get("request_id") if isinstance(suspended, Mapping) else None
 
+    def _invalidate_stale_gameplay_recommendations(self) -> None:
+        self._strategic_context_generation = int(
+            getattr(self, "_strategic_context_generation", 0)) + 1
+        queue = getattr(self, "_script_queue", None)
+        if queue is not None:
+            queue.replace([])
+        self._previous_recommended_script_ids = []
+        self._previous_strategic_findings = expire_position_specific_findings(
+            getattr(self, "_previous_strategic_findings", ""),
+            int(getattr(self, "_strategic_max_words", 50)))
+
     def _lifecycle_decision(self, observation, gray: np.ndarray,
                             previous: Mapping[str, Any] | None,
                             previous_succeeded: bool) -> tuple[bool, dict[str, Any] | None]:
@@ -1026,11 +1106,19 @@ class GcaStarterPolicy:
         if not title_match:
             self._lifecycle_blocked_until_non_title = False
             self._lifecycle_retry_after = 0.0
+            self._gameplay_title_invalidated = False
             if recovery is not None:
                 recovery["away_observations"] = int(recovery.get("away_observations", 0)) + 1
         elif recovery is not None:
             recovery["away_observations"] = 0
             recovery["action_correlated_change"] = False
+
+        if (title_match and getattr(self, "_gameplay_confirmed", False) and
+                not getattr(self, "_gameplay_title_invalidated", False)):
+            # A recognized return to the title/restart context invalidates queued
+            # gameplay recommendations and any in-flight response from the old scene.
+            self._gameplay_title_invalidated = True
+            self._invalidate_stale_gameplay_recommendations()
 
         if self._lifecycle_blocked_until_non_title and title_match:
             if now < self._lifecycle_retry_after:
@@ -1169,6 +1257,9 @@ class GcaStarterPolicy:
             recovery["release_pending"] = False
         self._previous_script = {"t": now, "script_id": script_id,
             "step_index": self._active_script_step, "dispatched_ms": dispatched_ms,
+            "step": dict(step), "idle_step": not (step.get("keys") or
+                step.get("mouse_buttons") or step.get("wheel") or
+                step.get("mouse_position") is not None),
             "source": "gcastarter_lifecycle_script",
             "request_id": self._active_script_request_id,
             "script_execution_id": self._active_script_execution_id}
@@ -1291,6 +1382,7 @@ class GcaStarterPolicy:
                 getattr(self.client, "reasoning_effort", None)),
             "images": images, "image_index": image_index, "observation": observation,
             "source_observation_id": getattr(observation, "observation_id", None),
+            "context_generation": int(getattr(self, "_strategic_context_generation", 0)),
             "request_started_monotonic": self._strategic_request_started_at}
         writer = getattr(self, "_trace_writer", None)
         if writer is not None:
@@ -1323,6 +1415,9 @@ class GcaStarterPolicy:
         then placed on the first future cadence boundary to avoid request gaps
         and catch-up bursts.
         """
+        if (getattr(self, "cpu_only", False) or
+                hasattr(self, "client") and self.client is None):
+            return
         now = float(observation.t)
         if now < self._next_strategic_at:
             return
@@ -1387,8 +1482,25 @@ class GcaStarterPolicy:
                         "screenshot_observation_ids": [item["observation_id"]
                             for item in submission.get("image_index", [])]})
             return
+        if submission.get("context_generation", 0) != int(
+                getattr(self, "_strategic_context_generation", 0)):
+            self._metrics["gcastarter_strategic_invalidated_responses"] = int(
+                self._metrics.get("gcastarter_strategic_invalidated_responses", 0)) + 1
+            if writer is not None:
+                writer.emit("model.response", {"request_id": request_id,
+                    "request_type": "strategic_scripts", "model": self.strategic_model_id,
+                    "status": "invalidated", "reason": "gameplay lifecycle context changed",
+                    "latency_s": latency}, elapsed_s=observation.t,
+                    correlations={"request_id": request_id,
+                        "observation_id": submission.get("source_observation_id")}, critical=False)
+            return
         try:
-            validation = self._script_library.validate_response(result["parsed"],
+            parsed = dict(result["parsed"]) if isinstance(result, Mapping) and isinstance(
+                result.get("parsed"), Mapping) else result["parsed"]
+            if isinstance(parsed, dict) and isinstance(parsed.get("findings"), str):
+                parsed["findings"] = limit_findings_words(parsed["findings"],
+                    int(getattr(self, "_strategic_max_words", 50)))
+            validation = self._script_library.validate_response(parsed,
                 max_new_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
                 max_findings_words=int(getattr(self, "_strategic_max_words", 50)))
             lifecycle_ids = set(getattr(self, "_lifecycle_script_ids", set()))
@@ -1419,7 +1531,8 @@ class GcaStarterPolicy:
             self._previous_recommended_script_ids = list(validation.recommended_script_ids)
             self._newly_registered_script_ids = [item["script_id"]
                 for item in validation.registered_scripts]
-            self._previous_strategic_findings = validation.findings
+            self._previous_strategic_findings = limit_findings_words(validation.findings,
+                int(getattr(self, "_strategic_max_words", 50)))
             self._metrics["gcastarter_strategic_registered_scripts"] = int(
                 self._metrics.get("gcastarter_strategic_registered_scripts", 0)) + len(
                     validation.registered_scripts)
@@ -1572,13 +1685,26 @@ class GcaStarterPolicy:
             self._lifecycle_recovery = None
             self._lifecycle_attempted_by_kind = {"start": set(), "restart": set()}
             self._lifecycle_last_gray = None
+            self._gameplay_title_invalidated = False
+            self._strategic_context_generation = int(
+                getattr(self, "_strategic_context_generation", 0)) + 1
+        scene_id = getattr(observation, "scene_id", None)
+        previous_scene_id = getattr(self, "_strategic_scene_id", None)
+        if (not episode_restarted and previous_scene_id is not None and scene_id is not None and
+                str(previous_scene_id) != str(scene_id)):
+            self._invalidate_stale_gameplay_recommendations()
+            self._gameplay_title_invalidated = True
+        self._strategic_scene_id = scene_id
         cpu_action = self._cpu_action(self.explorer.step(cpu_observation,
             reward_eligible=self._previous_cpu_action_confirmed(observation)))
         succeeded = self._action_succeeded(observation)
         previous, self._previous_script = self._previous_script, None
         if previous is not None:
+            physical = _verified_script_step_outcome(observation, previous)
             record = {"t": previous["t"], "script_id": previous["script_id"],
-                "step_index": previous["step_index"], "confirmed": succeeded,
+                "step_index": previous["step_index"], "accepted": succeeded,
+                "physical_execution_status": physical,
+                "physical_execution_verified": physical == "complete",
                 "visual_response": round(float(self.explorer.diff), 4),
                 "source": previous["source"]}
             self._strategic_history.append(record)
@@ -1662,6 +1788,11 @@ class GcaStarterPolicy:
                     final_chunk=final_chunk)
                 self._previous_script = {"t": now, "script_id": script_id,
                     "step_index": self._active_script_step, "dispatched_ms": dispatched_ms,
+                    "step": dict(self._active_script["steps"][self._active_script_step]),
+                    "idle_step": not (self._active_script["steps"][self._active_script_step].get("keys") or
+                        self._active_script["steps"][self._active_script_step].get("mouse_buttons") or
+                        self._active_script["steps"][self._active_script_step].get("wheel") or
+                        self._active_script["steps"][self._active_script_step].get("mouse_position") is not None),
                     "source": source, "request_id": request_id,
                     "script_execution_id": self._active_script_execution_id}
             else:
@@ -1704,6 +1835,7 @@ class GcaStarterPolicy:
                 "lifecycle_state": (self._lifecycle_recovery.get("kind")
                     if self._lifecycle_recovery else "active"),
                 "lifecycle_owner": "cpu" if lifecycle_handled else "adaptive",
+                "viewport_width": self._viewport[0], "viewport_height": self._viewport[1],
                 "observation_id": observation.observation_id}, elapsed_s=now,
                 correlations={"observation_id": observation.observation_id,
                     **({"request_id": self._previous_script["request_id"]}
@@ -1712,7 +1844,13 @@ class GcaStarterPolicy:
         self._lifecycle_last_gray = gray.copy()
         return SimpleNamespace(controller_id="gcastarter_cpu",
             decision=Decision(plan=ActionPlan(actions=[chosen] if chosen is not None else []),
-                note=source, provider_metadata={"gcastarter_debug_action_id": action_id} if action_id else {}))
+                note=source, provider_metadata={
+                    **({"gcastarter_debug_action_id": action_id} if action_id else {}),
+                    **({"script_id": self._previous_script["script_id"],
+                        "script_execution_id": self._previous_script["script_execution_id"],
+                        "script_step_index": self._previous_script["step_index"],
+                        "script_request_id": self._previous_script.get("request_id")}
+                       if self._previous_script else {})}))
 
     async def _decide_standard(self, observation):
         if getattr(self, "debug_dump_writer", None) is not None:

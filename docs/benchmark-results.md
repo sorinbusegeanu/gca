@@ -12,8 +12,10 @@ shortens game-start timestamps to `HH:MM:SS`. `V1.2.0-GCA-Starter` adds the opti
 `V1.2.1-GCA-Starter` adds opt-in `--debug` asynchronous raw prompt/answer dumps,
 copied under the run's `abti/` directory with a plain stdout transcript.
 `V1.2.2-GCA-Starter` adds `--duration SECONDS`, applied separately to each game
-(default 300). Starter artifacts are written under matching
-`data/experiments/GCA-Starter/Vx.y[.z]/` paths.
+(default 300). Through V2.0.48, Starter artifacts used
+`data/experiments/GCA-Starter/Vx.y[.z]/<run-id>/`. Starting with V2.0.49,
+each run is written directly to `data/experiments/<run-id>/`; old run paths
+remain unchanged.
 `V1.3.0-GCA-Starter` extends opt-in `--debug` with asynchronous correlated
 screenshots, inference and score-extraction evidence, post-run execution/evaluator
 events, and the separate `python -m tools.gcastarter_analysis` offline analyzer.
