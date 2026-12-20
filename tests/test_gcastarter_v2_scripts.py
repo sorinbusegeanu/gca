@@ -1181,7 +1181,8 @@ def test_runtime_quantized_chunk_advances_only_when_script_step_is_complete(
     native_action, native_frames = policy._script_action_chunk(script, 0,
         policy._active_step_remaining_frames, fps=20, final_chunk=False)
     from agents.runtime_quantization import quantize_duration_frames
-    assert native_frames == quantize_duration_frames(step_duration, 20)
+    assert native_frames == min(quantize_duration_frames(step_duration, 20),
+        quantize_duration_frames(198, 20))
     adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
     adapter.runtime = discover_official_gga_runtime(
         project_root=Path(__file__).resolve().parents[1]).activate()

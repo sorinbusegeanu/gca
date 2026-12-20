@@ -550,8 +550,11 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
     # the preceding chunk; only terminal completion feedback may contradict the
     # requested release. For held steps, every terminal snapshot still matters.
     release_requested = not requested["keys"] and not requested["mouse_buttons"]
+    final_native_id = completed_native_ids[-1] if completed_native_ids else None
     terminal_completion_snapshots = [snapshot for row, snapshot in completion_snapshot_pairs
         if (final_chunk is not False and
+            (not release_requested or str(row.get("execution_id") or "") ==
+             str(final_native_id or "")) and
             str(row.get("state") or "").casefold() in {
                 "completed", "failed", "error", "interrupted", "cancelled"})]
     states_to_check = terminal_completion_snapshots if release_requested else completion_snapshots

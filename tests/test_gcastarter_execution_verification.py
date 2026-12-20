@@ -808,26 +808,30 @@ def test_idle_action_with_unexpected_keypress_is_a_physical_mismatch():
 
 def test_release_checks_terminal_held_state_but_ignores_intermediate_held_feedback():
     dispatch = [{"script_execution_id": "inv", "script_step_index": 0,
-        "execution_id": "native", "physical_dispatch_id": "release",
-        "event": "input_state", "input_dispatch_frame": 0,
-        "physical_input_state": {"keys": [], "buttons": [], "wheel": 0}}]
+        "execution_id": native, "physical_dispatch_id": f"{native}:release",
+        "event": "input_state", "input_dispatch_frame": frame,
+        "physical_input_state": {"keys": [], "buttons": [], "wheel": 0}}
+        for native, frame in (("chunk-1", 0), ("chunk-2", 1))]
     common = {"script_execution_id": "inv", "script_step_index": 0,
-        "execution_id": "native", "started_frame": 0, "frame_duration_ms": 50}
-    intermediate = {**common, "state": "running", "observed_frame": 1,
+        "started_frame": 0, "frame_duration_ms": 50}
+    intermediate = {**common, "execution_id": "chunk-1", "state": "completed",
+        "terminated_frame": 1,
         "held_keys": ["w"], "held_buttons": []}
+    terminal_empty = {**common, "execution_id": "chunk-2", "state": "completed",
+        "started_frame": 1, "terminated_frame": 2,
+        "held_keys": [], "held_buttons": []}
+    terminal_held = {**terminal_empty, "held_keys": ["w"]}
 
     released = verify_script_step(script_id="release", script_execution_id="inv",
         step_index=0, requested_inputs={"keys": [], "mouse_buttons": [],
             "mouse_position": None, "wheel": 0}, requested_duration_ms=100,
-        dispatch_events=dispatch, completion_events=[intermediate,
-            {**common, "state": "completed", "terminated_frame": 2,
-             "held_keys": [], "held_buttons": []}], frame_duration_ms=50)
+        dispatch_events=dispatch, completion_events=[intermediate, terminal_empty],
+        frame_duration_ms=50)
     still_held = verify_script_step(script_id="release", script_execution_id="inv",
         step_index=0, requested_inputs={"keys": [], "mouse_buttons": [],
             "mouse_position": None, "wheel": 0}, requested_duration_ms=100,
-        dispatch_events=dispatch, completion_events=[intermediate,
-            {**common, "state": "completed", "terminated_frame": 2,
-             "held_keys": ["w"], "held_buttons": []}], frame_duration_ms=50)
+        dispatch_events=dispatch, completion_events=[intermediate, terminal_held],
+        frame_duration_ms=50)
 
     assert released.status == "completed"
     assert still_held.status == "mismatch"
