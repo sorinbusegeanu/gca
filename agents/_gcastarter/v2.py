@@ -565,10 +565,11 @@ class GcaStarterV2Mixin:
             action["steps"] = [{"keys": [], "buttons": [], "wheel": 0,
                                 "duration_ms": 0}, *action.get("steps", [])]
             recovery["release_sent"] = True
+        step_frame_duration_ms = 1000.0 / max(1.0, self._active_step_fps)
         verification_previous = {"script_id": script_id,
             "script_execution_id": self._active_script_execution_id,
             "step_index": self._active_script_step, "step": dict(step),
-            "frame_duration_ms": frame_duration_ms,
+            "frame_duration_ms": step_frame_duration_ms,
             "viewport": getattr(self, "_viewport", (1280, 720))}
         previous_record = self._verification_accumulator(verification_previous).record()
         self._previous_script = {"t": now, "script_id": script_id,
@@ -581,7 +582,7 @@ class GcaStarterV2Mixin:
             "verified_before_frames": self._record_duration_frames(previous_record,
                 "actual_hold_duration_frames", "actual_hold_duration_ms", self._active_step_fps),
             "viewport": getattr(self, "_viewport", (1280, 720)),
-            "frame_duration_ms": frame_duration_ms,
+            "frame_duration_ms": step_frame_duration_ms,
             "source": "gcastarter_lifecycle_script",
             "request_id": self._active_script_request_id,
             "script_execution_id": getattr(self, "_active_script_execution_id", None)}
@@ -1211,7 +1212,7 @@ class GcaStarterV2Mixin:
                         "script_execution_id": self._active_script_execution_id,
                         "step_index": self._active_script_step, "step": canonical_step,
                         "step_duration_ms": canonical_step.get("duration_ms", 0),
-                        "frame_duration_ms": 1000.0 / max(1.0, float(info.get("fps") or 20)),
+                        "frame_duration_ms": 1000.0 / max(1.0, self._active_step_fps),
                         "viewport": self._viewport}
                     accumulator = self._verification_accumulator(verification_previous)
                     existing_record = accumulator.record()
@@ -1235,7 +1236,7 @@ class GcaStarterV2Mixin:
                         "final_chunk": step_final_chunk, "script_final_chunk": script_final_chunk,
                         "verified_before_frames": verified_before_frames,
                         "viewport": self._viewport,
-                        "frame_duration_ms": 1000.0 / max(1.0, float(info.get("fps") or 20)),
+                        "frame_duration_ms": 1000.0 / max(1.0, self._active_step_fps),
                         "idle_step": not (self._active_script["steps"][self._active_script_step].get("keys") or
                             self._active_script["steps"][self._active_script_step].get("mouse_buttons") or
                             self._active_script["steps"][self._active_script_step].get("wheel") or
