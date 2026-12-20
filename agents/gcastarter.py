@@ -484,7 +484,7 @@ class GcaStarterPolicy:
         if not np.isfinite(self._strategic_initial_wait_s) or self._strategic_initial_wait_s < 0:
             raise ValueError("GCA Starter initial LLM wait must be a non-negative number of seconds")
         self._strategic_max_scripts = int(config.get("gcastarter_max_scripts", 30))
-        self._strategic_max_words = int(config.get("gcastarter_max_words", 218))
+        self._strategic_max_words = int(config.get("gcastarter_max_words", 50))
         self._strategic_screenshot_frequency_s = float(config.get(
             "gcastarter_screenshot_frequency_s", STRATEGIC_SCREENSHOT_INTERVAL_S))
         if self._strategic_max_scripts < 0 or self._strategic_max_words < 0:
@@ -1171,7 +1171,7 @@ class GcaStarterPolicy:
         profile = self._strategic_prompt_profile()
         return str(profile["system_prompt"]).format(
             max_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
-            max_words=int(getattr(self, "_strategic_max_words", 218)))
+            max_words=int(getattr(self, "_strategic_max_words", 50)))
 
     def _strategic_prompt_profile(self) -> dict[str, Any]:
         path = (Path(__file__).parent / "_gcastarter" / "prompt_profiles" /
@@ -1237,7 +1237,8 @@ class GcaStarterPolicy:
             newly_registered_ids=getattr(self, "_newly_registered_script_ids", ()),
             limit=30)
         findings = limit_findings_words(
-            str(getattr(self, "_previous_strategic_findings", "") or ""), 100)
+            str(getattr(self, "_previous_strategic_findings", "") or ""),
+            min(50, int(getattr(self, "_strategic_max_words", 50))))
         profile = self._strategic_prompt_profile()
         prompt = str(profile["user_prompt"]).format(
             game_name=game_name, game_rules=game_rules, controls=controls,
@@ -1250,18 +1251,18 @@ class GcaStarterPolicy:
             screenshot_frequency_s=float(getattr(self, "_strategic_screenshot_frequency_s",
                 STRATEGIC_SCREENSHOT_INTERVAL_S)),
             max_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
-            max_words=int(getattr(self, "_strategic_max_words", 218)))
+            max_words=int(getattr(self, "_strategic_max_words", 50)))
         return prompt, [path for _, _, path in screenshots], [
             {"t": t, "observation_id": oid} for t, oid, _ in screenshots]
 
-    def _submit_strategic_request(self, observation) -> None:
+    def _submit_strategic_request(self, observation) -> bool:
         if self._strategic_task is not None or self._script_library is None:
-            return
+            return False
         prompt, images, image_index = self._strategic_prompt(float(observation.t))
         if not images:
             self._metrics["gcastarter_strategic_skipped_no_screenshots"] = int(
                 self._metrics.get("gcastarter_strategic_skipped_no_screenshots", 0)) + 1
-            return
+            return False
         llm_images = [prepare_strategic_screenshot(path, self._strategic_temp.name)
                       for path in images]
         request_id = uuid.uuid4().hex
@@ -1293,10 +1294,27 @@ class GcaStarterPolicy:
         self._strategic_task = asyncio.create_task(self.client.run_structured(
             prompt=prompt, image_paths=llm_images, schema=strategic_response_schema(
                 max_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
-                max_words=int(getattr(self, "_strategic_max_words", 218)))))
+                max_words=int(getattr(self, "_strategic_max_words", 50)))))
         task = self._strategic_task
         task.add_done_callback(lambda completed: self._strategic_request_finished(
             completed, request_id, float(observation.t)))
+        return True
+
+    def _schedule_strategic_request(self, observation) -> None:
+        """Submit an overdue request and advance only after a real submission.
+
+        If inference crosses one or more cadence boundaries, the next request
+        starts as soon as the prior response is harvested. The next deadline is
+        then placed on the first future cadence boundary to avoid request gaps
+        and catch-up bursts.
+        """
+        now = float(observation.t)
+        if now < self._next_strategic_at:
+            return
+        if not self._submit_strategic_request(observation):
+            return
+        while self._next_strategic_at <= now:
+            self._next_strategic_at += self._strategic_interval_s
 
     def _strategic_request_finished(self, task: asyncio.Task, request_id: str,
                                     source_elapsed: float) -> None:
@@ -1357,7 +1375,7 @@ class GcaStarterPolicy:
         try:
             validation = self._script_library.validate_response(result["parsed"],
                 max_new_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
-                max_findings_words=int(getattr(self, "_strategic_max_words", 218)))
+                max_findings_words=int(getattr(self, "_strategic_max_words", 50)))
             lifecycle_ids = set(getattr(self, "_lifecycle_script_ids", set()))
             lifecycle_ids.update(validation.lifecycle_recommendations["start"])
             lifecycle_ids.update(validation.lifecycle_recommendations["restart"])
@@ -1560,9 +1578,7 @@ class GcaStarterPolicy:
                 self._active_script_step = 0
         self._harvest_strategic_response(observation)
         now = float(observation.t)
-        if now >= self._next_strategic_at:
-            self._submit_strategic_request(observation)
-            self._next_strategic_at += self._strategic_interval_s
+        self._schedule_strategic_request(observation)
 
         lifecycle_handled, chosen = self._lifecycle_decision(
             observation, gray, previous, succeeded)

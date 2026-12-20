@@ -1520,6 +1520,26 @@ _VERSION_EXECUTION_PROFILES["V2.0.40-GCA-Starter"] = {
     "starter_version": "V2.0.40",
     "profile_description": "GCA Starter V2.0.40 adds a configurable initial wait before the first strategic LLM request, separate from the recurring --llm-freq cadence",
 }
+_VERSION_EXECUTION_PROFILES["V2.0.41-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.40-GCA-Starter"],
+    "starter_version": "V2.0.41",
+    "profile_description": "GCA Starter V2.0.41 preserves overdue strategic request deadlines while inference is pending and submits the latest observation immediately when the request slot is released",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.42-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.41-GCA-Starter"],
+    "starter_version": "V2.0.42",
+    "profile_description": "GCA Starter V2.0.42 changes strategic findings into cumulative game memory, raises its default word budget to 150 and preserves up to 150 words of prior findings",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.43-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.42-GCA-Starter"],
+    "starter_version": "V2.0.43",
+    "profile_description": "GCA Starter V2.0.43 uses cumulative evidence-grounded findings, distinguishes screenshot pixel change from score and caps prior memory and default findings at 50 words",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.44-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.43-GCA-Starter"],
+    "starter_version": "V2.0.44",
+    "profile_description": "GCA Starter V2.0.44 adds per-response strategic findings analysis to each post-mortem using the existing screenshot review, with exact prompt memory, request screenshots and subsequent execution evidence",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1678,7 +1698,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.40"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.44"}
 
 
 def latest_registered_version(agent: str,
@@ -5818,7 +5838,7 @@ async def run_gga_benchmark(args) -> int:
             if agent_kind == "gcastarter" else None,
         "gcastarter_max_scripts": getattr(args, "gcastarter_max_scripts", 30)
             if agent_kind == "gcastarter" else None,
-        "gcastarter_max_words": getattr(args, "gcastarter_max_words", 218)
+        "gcastarter_max_words": getattr(args, "gcastarter_max_words", 50)
             if agent_kind == "gcastarter" else None,
         "gcastarter_screenshot_frequency_s": getattr(
             args, "gcastarter_screenshot_frequency_s", 0.6)
@@ -6078,7 +6098,7 @@ async def run_gga_benchmark(args) -> int:
             "gcastarter_llm_frequency_s": getattr(args, "gcastarter_llm_frequency_s", 10.0),
             "gcastarter_initial_wait_s": getattr(args, "gcastarter_initial_wait_s", 10.0),
             "gcastarter_max_scripts": getattr(args, "gcastarter_max_scripts", 30),
-            "gcastarter_max_words": getattr(args, "gcastarter_max_words", 218),
+            "gcastarter_max_words": getattr(args, "gcastarter_max_words", 50),
             "gcastarter_screenshot_frequency_s": getattr(
                 args, "gcastarter_screenshot_frequency_s", 0.6),
             "gcastarter_codex_effort": getattr(args, "gcastarter_codex_effort", "medium"),

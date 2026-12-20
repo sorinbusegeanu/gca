@@ -14,7 +14,7 @@ from harnesses.actions import PLAYWRIGHT_KEYS, normalize_key
 
 
 DEFAULT_STRATEGIC_MAX_SCRIPTS = 30
-DEFAULT_STRATEGIC_MAX_WORDS = 218
+DEFAULT_STRATEGIC_MAX_WORDS = 50
 
 
 _STEP_SCHEMA = {
@@ -75,7 +75,7 @@ STRATEGIC_RESPONSE_SCHEMA = {
         "new_scripts": {"type": "array", "items": _STRATEGIC_NEW_SCRIPT_SCHEMA,
                         "maxItems": 30},
         "findings": {"type": "string",
-            "pattern": r"^\s*(?:\S+(?:\s+\S+){0,217})?\s*$"},
+            "pattern": r"^\s*(?:\S+(?:\s+\S+){0,49})?\s*$"},
     },
     "required": ["recommended_script_ids", "lifecycle_recommendations",
                  "new_scripts", "findings"],
@@ -143,11 +143,11 @@ def format_execution_history(history: list[Mapping[str, Any]]) -> str:
             f"{float(row['visual_response']):g}" if _is_number(row.get("visual_response")) else "-"
             for row in group)
         rendered.append(f"{group[0].get('script_id') or 'unknown'} n={len(group)} "
-            f"t={times} confirmed={confirmations} visual={changes}")
+            f"t={times} confirmed={confirmations} pixel_change={changes}")
     return "\n".join(rendered) if rendered else "None"
 
 
-def limit_findings_words(text: str, max_words: int = 100) -> str:
+def limit_findings_words(text: str, max_words: int = 50) -> str:
     """Keep prior findings bounded, marking truncation inside the word budget."""
     words = str(text or "").split()
     if len(words) <= max_words:

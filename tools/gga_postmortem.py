@@ -47,7 +47,17 @@ POSTMORTEM_SCHEMA: dict[str, Any] = {
             "additionalProperties": False,
         }},
         "overall_summary": {"type": "string"},
-    }, "required": ["state_assessments", "problems", "overall_summary"],
+        "strategic_memory_analysis": {"type": "object", "properties": {
+            "useful_discoveries": {"type": "string"},
+            "redundant_or_stale_information": {"type": "string"},
+            "incorrect_observations": {"type": "string"},
+            "useful_knowledge_retained": {"type": "string"},
+            "recommended_improvements": {"type": "string"},
+        }, "required": ["useful_discoveries", "redundant_or_stale_information",
+            "incorrect_observations", "useful_knowledge_retained",
+            "recommended_improvements"], "additionalProperties": False},
+    }, "required": ["state_assessments", "problems", "overall_summary",
+        "strategic_memory_analysis"],
     "additionalProperties": False,
 }
 
@@ -87,6 +97,174 @@ def _percentile95(values: list[float]) -> float | None:
         return None
     ordered = sorted(values)
     return ordered[max(0, math.ceil(len(ordered) * 0.95) - 1)]
+
+
+def _prompt_block(prompt: str, heading: str, next_heading: str) -> str:
+    start = prompt.find(heading)
+    if start < 0:
+        return ""
+    start += len(heading)
+    end = prompt.find(next_heading, start)
+    return prompt[start:end].strip() if end >= 0 else prompt[start:].strip()
+
+
+def collect_strategic_memory_evidence(events: Iterable[Mapping[str, Any]],
+                                      artifact_root: Path, *,
+                                      episode_id: str) -> list[dict[str, Any]]:
+    """Pair strategic findings with their exact prompt memory and later execution evidence."""
+    rows = [dict(event) for event in events]
+    requests: dict[str, Mapping[str, Any]] = {}
+    responses: dict[str, Mapping[str, Any]] = {}
+    strategic_events: dict[str, Mapping[str, Any]] = {}
+    for event in rows:
+        event_type = str(event.get("event_type") or "")
+        request_id = _request_id(event)
+        if not request_id:
+            continue
+        if event_type in {"model.request.created", "model.request", "vlm.request"} and _is_strategic_request(event):
+            requests[request_id] = event
+        elif event_type in {"model.response", "vlm.response", "gcastarter.codex.inference"} and _is_strategic_request(event):
+            responses[request_id] = event
+        elif event_type == "gcastarter.strategic_scripts":
+            strategic_events[request_id] = event
+
+    root = Path(artifact_root).resolve()
+    debug_references: dict[str, tuple[Path, Mapping[str, Any]]] = {}
+    debug_root = root / "gcastarter_debug"
+    if debug_root.is_dir():
+        for event_path in debug_root.glob("*/events.jsonl"):
+            for line in event_path.read_text(encoding="utf-8").splitlines():
+                try:
+                    sidecar_event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if (not isinstance(sidecar_event, Mapping) or
+                        sidecar_event.get("episode_id") != episode_id or
+                        sidecar_event.get("event_type") not in {"vlm.request", "vlm.response"}):
+                    continue
+                sidecar_payload = _payload(sidecar_event)
+                request_id = sidecar_event.get("request_id") or sidecar_payload.get("request_id")
+                if request_id:
+                    previous_ref = debug_references.get(str(request_id), (event_path.parent, {}))
+                    debug_references[str(request_id)] = (event_path.parent,
+                        {**previous_ref[1], **sidecar_payload})
+
+    responses_in_order = sorted(responses.items(),
+        key=lambda item: _time(item[1]) if _time(item[1]) is not None else math.inf)
+    response_windows = {request_id: (
+        _time(event),
+        _time(responses_in_order[index + 1][1]) if index + 1 < len(responses_in_order) else math.inf)
+        for index, (request_id, event) in enumerate(responses_in_order)}
+    execution_feedback: dict[str, list[Mapping[str, Any]]] = {}
+    for event in rows:
+        if event.get("event_type") != "action.execution_feedback":
+            continue
+        payload = _payload(event)
+        observation_id = (payload.get("pre_action_observation_id") or
+            payload.get("source_observation_id") or _correlations(event).get("observation_id"))
+        if observation_id:
+            execution_feedback.setdefault(str(observation_id), []).append(payload)
+
+    result = []
+    prior_findings = ""
+    for request_id, response_event in responses_in_order:
+        response_payload = _payload(response_event)
+        debug_directory, debug_payload = debug_references.get(request_id, (None, {}))
+        prompt_data: Mapping[str, Any] = {}
+        answer_data: Mapping[str, Any] = {}
+        if debug_directory is not None:
+            prompt_ref = Path(str(debug_payload.get("prompt_ref") or "")).name
+            response_ref = Path(str(debug_payload.get("response_ref") or "")).name
+            if prompt_ref:
+                candidate = debug_directory / prompt_ref
+                if candidate.is_file():
+                    try:
+                        value = json.loads(candidate.read_text(encoding="utf-8"))
+                        prompt_data = value if isinstance(value, Mapping) else {}
+                    except (json.JSONDecodeError, OSError):
+                        pass
+            if response_ref:
+                candidate = debug_directory / response_ref
+                if candidate.is_file():
+                    try:
+                        value = json.loads(candidate.read_text(encoding="utf-8"))
+                        answer_data = value if isinstance(value, Mapping) else {}
+                    except (json.JSONDecodeError, OSError):
+                        pass
+
+        findings = response_payload.get("findings")
+        parsed_answer = answer_data.get("parsed")
+        if not isinstance(findings, str) and isinstance(parsed_answer, Mapping):
+            findings = parsed_answer.get("findings")
+        if not isinstance(findings, str):
+            findings = _payload(strategic_events.get(request_id, {})).get("findings")
+        if not isinstance(findings, str) or not findings.strip():
+            continue
+        request_event = requests.get(request_id, {})
+        request_payload = _payload(request_event)
+        sidecar_prompt = str(prompt_data.get("prompt") or "")
+        previous_start = sidecar_prompt.find("Previous findings (max ")
+        previous = ""
+        if previous_start >= 0:
+            previous_start = sidecar_prompt.find("\n", previous_start)
+            if previous_start >= 0:
+                previous_end = sidecar_prompt.find("\n\n", previous_start + 1)
+                previous = sidecar_prompt[previous_start + 1:previous_end if previous_end >= 0 else None].strip()
+        if not previous:
+            previous = prior_findings or "None yet"
+        execution_history_start = sidecar_prompt.find("Execution history (")
+        execution_history = ""
+        if execution_history_start >= 0:
+            execution_history_start = sidecar_prompt.find("\n", execution_history_start)
+            if execution_history_start >= 0:
+                execution_history_end = sidecar_prompt.find(
+                    "\n\nCompatible script catalogue", execution_history_start + 1)
+                execution_history = sidecar_prompt[execution_history_start + 1:
+                    execution_history_end if execution_history_end >= 0 else None].strip()
+        strategic_payload = _payload(strategic_events.get(request_id, {}))
+        request_screenshots = request_payload.get("screenshot_observation_ids", [])
+        if not request_screenshots:
+            request_screenshots = [item.get("observation_id") for item in prompt_data.get("images", [])
+                                   if isinstance(item, Mapping) and item.get("observation_id")]
+        response_time, next_response_time = response_windows.get(request_id, (None, math.inf))
+        selected_scripts = []
+        for arbitration in rows:
+            if arbitration.get("event_type") != "gcastarter.script_arbitration":
+                continue
+            arbitration_time = _time(arbitration)
+            payload = _payload(arbitration)
+            if (arbitration_time is None or response_time is None or
+                    not response_time <= arbitration_time < next_response_time or
+                    payload.get("selected_source") != "gcastarter_strategic_script"):
+                continue
+            observation_id = (payload.get("observation_id") or
+                              _correlations(arbitration).get("observation_id"))
+            feedback = execution_feedback.get(str(observation_id), []) if observation_id else []
+            confirmed = any(item.get("state") in {"completed", "complete", "succeeded"} and
+                item.get("actual_input") is True for item in feedback)
+            selected_scripts.append({"script_id": payload.get("script_id"),
+                "observation_id": observation_id, "elapsed_s": arbitration_time,
+                "physical_execution_confirmed": confirmed})
+        result.append({"response_id": response_payload.get("response_id") or request_id,
+            "request_id": request_id,
+            "source_observation_id": response_payload.get("source_observation_id") or
+                request_payload.get("source_observation_id") or _correlations(request_event).get("observation_id"),
+            "source_time_s": _time(request_event), "response_time_s": _time(response_event),
+            "status": response_payload.get("status") or _payload(debug_references.get(request_id, (None, {}))[1]).get("status"),
+            "request_screenshot_ids": request_screenshots,
+            "previous_findings": previous[:4000],
+            "execution_history_submitted": execution_history[:5000],
+            "current_findings": findings[:6000],
+            "recommended_script_ids": response_payload.get("recommended_script_ids") or
+                strategic_payload.get("recommended_script_ids") or [],
+            "new_script_ids": [item.get("script_id") for item in
+                (parsed_answer.get("new_scripts", []) if isinstance(parsed_answer, Mapping) else [])
+                if isinstance(item, Mapping) and item.get("script_id")],
+            "registered_script_ids": response_payload.get("registered_script_ids") or
+                strategic_payload.get("registered_script_ids") or [],
+            "strategic_scripts_executed": selected_scripts})
+        prior_findings = findings
+    return result
 
 
 def _input_from_action(action: Mapping[str, Any]) -> tuple[set[str], set[str], int]:
@@ -173,6 +351,18 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
             requests[request_id] = event
         elif event_type in {"model.response", "vlm.response", "gcastarter.codex.inference"}:
             responses[request_id] = event
+
+    findings_by_request: dict[str, str] = {}
+    for event in rows:
+        if event.get("event_type") not in {
+                "model.response", "vlm.response", "gcastarter.codex.inference",
+                "gcastarter.strategic_scripts"}:
+            continue
+        request_id = _request_id(event)
+        findings = _payload(event).get("findings")
+        if request_id and isinstance(findings, str):
+            findings_by_request[str(request_id)] = findings
+    findings_word_counts = [len(value.split()) for value in findings_by_request.values()]
 
     latencies: list[float] = []
     failed: list[dict[str, Any]] = []
@@ -303,6 +493,9 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
             "failed_count": sum(item["status"] in {"failed", "error"} for item in failed),
             "timeout_count": timeouts, "invalid_response_count": invalid,
             "unanswered_count": sum(item["status"] == "unanswered" for item in failed),
+            "findings_count": len(findings_word_counts),
+            "average_findings_words": (statistics.fmean(findings_word_counts)
+                if findings_word_counts else None),
             "latency_s": {"count": len(durations),
                 "mean": statistics.fmean(durations) if durations else None,
                 "p95": _percentile95(durations), "max": max(durations) if durations else None},
@@ -673,7 +866,8 @@ def _action_label(row: Mapping[str, Any]) -> str:
     return " + ".join(parts) if parts else "idle"
 
 
-def _build_prompt(evidence: Mapping[str, Any], metrics: Mapping[str, Any]) -> str:
+def _build_prompt(evidence: Mapping[str, Any], metrics: Mapping[str, Any], *,
+                  strategic_memory: list[Mapping[str, Any]] | None = None) -> str:
     prompt_metrics = dict(metrics)
     input_activity = dict(metrics.get("input_activity", {}))
     input_activity["repeated_action_candidates_requiring_visual_result_check"] = [
@@ -704,8 +898,19 @@ def _build_prompt(evidence: Mapping[str, Any], metrics: Mapping[str, Any]) -> st
         "\nTrace-derived input gaps and repeated-action candidates that need visual confirmation:\n" +
         json.dumps(input_activity, ensure_ascii=False,
                    separators=(",", ":")) +
-        "\nReturn the required states and concrete gameplay problems. Every problem must cite at least "
-        "one supplied screenshot ID; cite action IDs when action evidence is relevant.")
+        "\nStrategic LLM findings, exact preceding memory and subsequent responses (chronological):\n" +
+        json.dumps({"reviewed_screenshot_ids": [row["screenshot_id"]
+            for row in evidence.get("screenshots", [])],
+            "responses": strategic_memory or []}, ensure_ascii=False, separators=(",", ":")) +
+        "\nAnalyze actual findings against their previous findings, request screenshot IDs, submitted execution "
+        "history, available screenshots and later findings. Distinguish supported observations from assumptions. "
+        "Identify useful discoveries, redundant or stale memory, incorrect interpretations, and whether useful "
+        "knowledge was retained into subsequent responses. Recommend prompt or memory improvements grounded in "
+        "these examples. Cite response_id values for concrete claims. Use only available screenshots; if a request "
+        "screenshot ID was not among reviewed_screenshot_ids, do not claim to have visually verified it. Use the "
+        "deterministic findings count and average above, not an estimate. If no findings were returned, state that.\n\n"
+        "Return the required states, concrete gameplay problems and strategic_memory_analysis. Every problem must "
+        "cite at least one supplied screenshot ID; cite action IDs when action evidence is relevant.")
 
 
 def _render_episode(report: Mapping[str, Any]) -> str:
@@ -789,6 +994,19 @@ def _render_episode(report: Mapping[str, Any]) -> str:
             lines.append("")
     else:
         lines += ["", "### Visual summary", "", report.get("visual_error", "Visual review unavailable."), ""]
+    memory = (visual.get("strategic_memory_analysis") if isinstance(visual, Mapping) else None) or {}
+    memory_words = llm.get("average_findings_words")
+    memory_word_label = "unavailable" if memory_words is None else f"{memory_words:.1f} words"
+    lines += ["### Strategic LLM Memory", "",
+        f"- **Average findings length:** {memory_word_label} across {llm.get('findings_count', 0)} response(s)."]
+    for key, label in (
+        ("useful_discoveries", "Useful discoveries"),
+        ("redundant_or_stale_information", "Redundant or stale information"),
+        ("incorrect_observations", "Incorrect observations"),
+        ("useful_knowledge_retained", "Useful knowledge retained across calls"),
+        ("recommended_improvements", "Recommended improvements")):
+        lines.append(f"- **{label}:** {memory.get(key, 'Unavailable.')}")
+    lines.append("")
     scripts_summary = report.get("llm_scripts") or {}
     lines += ["### LLM-generated scripts", "",
         f"Proposed: {scripts_summary.get('proposed_count', 0)}; registered: "
@@ -855,14 +1073,18 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
     reports = []
     client = None
     client_error = None
-    for (run_id, game_id, _episode_id), events in grouped.items():
+    for (run_id, game_id, episode_id), events in grouped.items():
         times = [_time(event) for event in events if _time(event) is not None]
         duration_s = max(times, default=0.0)
         metrics = calculate_trace_metrics(events, duration_s=duration_s)
         evidence = prepare_visual_evidence(events, root, game_id=game_id, duration_s=duration_s)
         evidence["input_activity"] = metrics["input_activity"]
+        strategic_memory = collect_strategic_memory_evidence(events, root,
+            episode_id=episode_id)
         report: dict[str, Any] = {"run_id": run_id, "game_id": game_id,
+            "episode_id": episode_id,
             "duration_s": duration_s, "trace_metrics": metrics,
+            "strategic_memory_evidence": strategic_memory,
             "visual_status": "unavailable", "visual_analysis": None,
             "visual_latency_s": None, "llm_scripts": summarize_llm_scripts(events, root)}
         if evidence["screenshots"]:
@@ -875,12 +1097,15 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
                 else:
                     client = client or client_factory()
                 client.start_episode(system_prompt=_SYSTEM_PROMPT)
-                prompt = _build_prompt(evidence, metrics)
+                prompt = _build_prompt(evidence, metrics, strategic_memory=strategic_memory)
                 result, latency = client.run_structured(prompt=prompt,
                     image_paths=[row["image_path"] for row in evidence["screenshots"]],
                     schema=POSTMORTEM_SCHEMA)
                 parsed = result.get("parsed") if isinstance(result, Mapping) else result
                 report["visual_analysis"] = analyze_visual_response(parsed, evidence)
+                if isinstance(parsed, Mapping):
+                    report["visual_analysis"]["strategic_memory_analysis"] = dict(
+                        parsed.get("strategic_memory_analysis") or {})
                 screenshot_evidence = {}
                 for row in evidence["screenshots"]:
                     try:

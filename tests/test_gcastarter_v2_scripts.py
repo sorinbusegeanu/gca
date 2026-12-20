@@ -89,16 +89,16 @@ def test_execution_history_groups_adjacent_runs_and_preserves_evidence():
     ])
 
     assert rendered == (
-        "fire n=2 t=1.0,1.2 confirmed=Y,N visual=0.1,0.8\n"
-        "move n=1 t=1.4 confirmed=Y visual=0")
+        "fire n=2 t=1.0,1.2 confirmed=Y,N pixel_change=0.1,0.8\n"
+        "move n=1 t=1.4 confirmed=Y pixel_change=0")
 
 
-def test_previous_findings_are_limited_to_one_hundred_words():
+def test_previous_findings_are_limited_to_fifty_words():
     from agents._gcastarter.strategic_scripts import limit_findings_words
 
-    result = limit_findings_words(" ".join(f"w{i}" for i in range(130)))
+    result = limit_findings_words(" ".join(f"w{i}" for i in range(80)))
 
-    assert len(result.split()) == 100
+    assert len(result.split()) == 50
     assert result.split()[-1] == "…"
 
 
@@ -215,8 +215,8 @@ def test_v2_response_schema_declares_strategic_output_limits_without_changing_li
     assert properties["new_scripts"]["maxItems"] == 30
     assert properties["new_scripts"]["items"]["properties"]["steps"]["maxItems"] == 4
     pattern = properties["findings"]["pattern"]
-    assert re.fullmatch(pattern, " ".join(f"word{i}" for i in range(218)))
-    assert not re.fullmatch(pattern, " ".join(f"word{i}" for i in range(219)))
+    assert re.fullmatch(pattern, " ".join(f"word{i}" for i in range(50)))
+    assert not re.fullmatch(pattern, " ".join(f"word{i}" for i in range(51)))
     assert GAMEPLAY_SCRIPT_SCHEMA["properties"]["steps"]["maxItems"] == 200
 
 
@@ -247,14 +247,14 @@ def test_v2_response_accepts_output_limits_and_zero_new_scripts():
             "restart": ["existing-2", "existing-3"],
         },
         "new_scripts": [],
-        "findings": " ".join(f"word{index}" for index in range(218)),
+        "findings": " ".join(f"word{index}" for index in range(50)),
     }
 
     result = validate_response(response, library)
 
     assert result.recommended_script_ids == response["recommended_script_ids"]
     assert result.registered_scripts == []
-    assert len(result.findings.split()) == 218
+    assert len(result.findings.split()) == 50
 
 
 def test_v2_response_accepts_thirty_new_scripts_with_four_steps_each():
@@ -311,8 +311,8 @@ def test_v2_response_validation_obeys_configured_cli_limits():
         "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
         "wheel": 0, "duration_ms": 100,
     } for _ in range(5)]}]), "at most 4 steps"),
-    ("findings", lambda r: r.update(findings=" ".join(f"word{i}" for i in range(219))),
-     "at most 218 words"),
+    ("findings", lambda r: r.update(findings=" ".join(f"word{i}" for i in range(51))),
+     "at most 50 words"),
 ])
 def test_v2_runtime_rejects_responses_over_strategic_limits(field, mutate, message):
     from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
@@ -1216,7 +1216,7 @@ def test_strategic_call_uses_structured_schema_and_samples_screenshots():
     prompt, _, screenshot_index = policy._strategic_prompt(30.0)
     assert "sampled every 0.6s" in prompt
     assert "new_scripts <= 30" in prompt
-    assert "findings <= 218 words" in prompt
+    assert "findings <= 50 words" in prompt
     assert [item["t"] for item in screenshot_index] == [float(t) for t in range(21, 31)]
     assert "19.9" not in prompt
     assert "20.0" in prompt and "29.9" in prompt
@@ -1335,7 +1335,8 @@ def test_strategic_schedule_uses_initial_wait_then_configured_interval(frequency
     policy._trace_writer = None
     policy._strategic_submission = None
     submissions = []
-    policy._submit_strategic_request = lambda observation: submissions.append(observation.t)
+    policy._submit_strategic_request = lambda observation: (
+        submissions.append(observation.t) or True)
 
     def observation(t):
         return type("Observation", (), {"t": t, "observation_id": f"obs-{t}",
@@ -1360,3 +1361,29 @@ def test_scheduled_strategic_submission_is_skipped_while_request_pending():
         AssertionError("pending request must prevent submission"))
 
     policy._submit_strategic_request(type("Observation", (), {"t": 10.0})())
+
+
+def test_pending_strategic_request_does_not_advance_cadence_deadline():
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._strategic_interval_s = 6.0
+    policy._next_strategic_at = 16.0
+    policy._strategic_task = object()
+    submissions = []
+
+    def submit(observation):
+        submissions.append(observation.t)
+        return policy._strategic_task is None
+
+    policy._submit_strategic_request = submit
+    policy._schedule_strategic_request(type("Observation", (), {"t": 16.0})())
+    assert policy._next_strategic_at == 16.0
+    assert submissions == [16.0]
+
+    # Once the prior request has completed, service the overdue boundary now
+    # and move the next deadline to the next future cadence point.
+    policy._strategic_task = None
+    policy._schedule_strategic_request(type("Observation", (), {"t": 17.0})())
+    assert submissions == [16.0, 17.0]
+    assert policy._next_strategic_at == 22.0

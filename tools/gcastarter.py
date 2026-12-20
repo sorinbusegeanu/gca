@@ -23,8 +23,8 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V2.0.40"
-BENCHMARK_VERSION = "V2.0.40-GCA-Starter"
+VERSION = "V2.0.44"
+BENCHMARK_VERSION = "V2.0.44-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -190,8 +190,8 @@ def _argument_parser() -> argparse.ArgumentParser:
         metavar="SECONDS", help="initial delay before the first strategic LLM request (default: 10)")
     parser.add_argument("--max-scripts", type=_non_negative_integer, default=30,
         metavar="COUNT", help="maximum new scripts per strategic response (default: 30)")
-    parser.add_argument("--max-words", type=_non_negative_integer, default=218,
-        metavar="COUNT", help="maximum findings words per strategic response (default: 218)")
+    parser.add_argument("--max-words", type=_non_negative_integer, default=50,
+        metavar="COUNT", help="maximum cumulative findings words per strategic response (default: 50)")
     parser.add_argument("--sample-freq", type=_positive_frequency_seconds, default=0.6,
         metavar="SECONDS", help="seconds between strategic screenshots (default: 0.6)")
     parser.add_argument("--debug", action="store_true",

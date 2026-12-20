@@ -30,6 +30,11 @@ screenshots, strategic requests and responses when a report finding could affect
 implementation or script retention. Compare against the most recent complete
 FastEval5 evaluation with matching settings.
 
+Review the `Strategic LLM Memory` chapter for every game and repetition. Compare its
+claims with that repetition's raw strategic requests, responses, submitted history,
+screenshots and later recommendations; identify recurring weaknesses across all
+five repetitions rather than acting on one isolated model-review claim.
+
 Keep these conditions fixed across comparable iterations:
 
 - Model and provider.
@@ -55,7 +60,15 @@ evidence:
 - Strategic recommendations that are irrelevant, redundant or not executed.
 - Mismatch between requested and physically executed script steps.
 - Excessive request latency, failures or oversized responses.
+- Strategic memory that repeats stale beliefs, misreads pixel change as success,
+  loses supported discoveries, or fails to update after new screenshot and action
+  evidence. Separate findings supported by raw evidence from post-mortem hypotheses.
 - Useful, generalizable scripts absent from the persistent library.
+
+Change findings instructions, memory retention or word limits only when recurring
+evidence shows a correctable weakness. Preserve prior supported discoveries while
+correcting claims contradicted by current observations, and evaluate prompt changes
+through the same score-based FastEval5 version selection as code changes.
 
 For each proposed correction, identify the evidence, affected code or library
 entry, expected gameplay effect and regression risk. Separate confirmed causes from
@@ -142,7 +155,9 @@ for diagnosis.
 For a complete evaluation, calculate each game's mean raw and normalized score
 across its five runs. Calculate aggregate normalized average as the unweighted mean
 of the two game-level normalized averages. Review every repetition's post-mortem
-and consolidation report, not just the aggregate.
+and consolidation report, including every `Strategic LLM Memory` chapter. Check
+memory-analysis examples against raw prompts, responses, screenshots and execution
+history before treating them as confirmed.
 
 ## 6. Track versions and scores
 
@@ -192,5 +207,6 @@ Read all five-run reports and evidence
 Stop when no actionable issue or useful candidate remains, or when a concrete
 blocker requires human input. Report the baseline and new average scores, settings,
 completion status, confirmed causes, changes, per-game effects, library additions
-or rejections, remaining problems and artifact paths. Distinguish code/test
+or rejections, recurring strategic-memory weaknesses and whether useful knowledge
+was retained, remaining problems and artifact paths. Distinguish code/test
 correctness from experimentally demonstrated score improvement.

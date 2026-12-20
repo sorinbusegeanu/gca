@@ -171,7 +171,7 @@ def test_generated_run_id_uses_compact_version_timestamp_and_agent_name():
 
     stamp = datetime(2026, 12, 19, 6, 18, 47, tzinfo=timezone.utc)
 
-    assert _make_run_id(stamp) == "v2040-20261219_061847-gcastarter"
+    assert _make_run_id(stamp) == "v2044-20261219_061847-gcastarter"
 
 
 def test_debug_artifacts_include_raw_dumps_locally_and_only_summary_markdown_in_abti(tmp_path, monkeypatch):
@@ -240,7 +240,7 @@ def test_debug_cli_enables_policy_capture_and_writes_sysout(tmp_path, monkeypatc
     import json
     monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
     assert runner.main(["--debug"]) == 0
-    run_dir = next((tmp_path / "data/experiments/GCA-Starter/V2.0.40").iterdir())
+    run_dir = next((tmp_path / "data/experiments/GCA-Starter/V2.0.44").iterdir())
     sysout = (run_dir / "sysout.md").read_text()
     assert "starting " in sysout
     assert f"overall normalized score=0.000000" in sysout

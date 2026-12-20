@@ -4,6 +4,7 @@ from tools.gga_postmortem import (
     POSTMORTEM_SCHEMA,
     analyze_visual_response,
     calculate_trace_metrics,
+    collect_strategic_memory_evidence,
     prepare_visual_evidence,
     render_postmortem,
     summarize_llm_scripts,
@@ -17,7 +18,8 @@ def test_trace_metrics_report_latency_errors_scripts_and_execution_discrepancies
          "payload": {"request_type": "strategic_scripts"}},
         {"event_type": "model.response", "elapsed_gameplay_s": 11,
          "correlations": {"request_id": "req-1"},
-         "payload": {"request_type": "strategic_scripts", "status": "valid", "latency_s": 1.0}},
+         "payload": {"request_type": "strategic_scripts", "status": "valid", "latency_s": 1.0,
+             "findings": "Space starts the game."}},
         {"event_type": "model.request.created", "elapsed_gameplay_s": 20,
          "correlations": {"request_id": "req-2"},
          "payload": {"request_type": "strategic_scripts"}},
@@ -47,6 +49,7 @@ def test_trace_metrics_report_latency_errors_scripts_and_execution_discrepancies
     assert report["strategic_llm"] == {
         "request_count": 2, "response_count": 1, "failed_count": 0,
         "timeout_count": 1, "invalid_response_count": 0, "unanswered_count": 0,
+        "findings_count": 1, "average_findings_words": 4.0,
         "latency_s": {"count": 1, "mean": 1.0, "p95": 1.0, "max": 1.0},
         "errors": [{"request_id": "req-2", "status": "timeout", "error": None}],
     }
@@ -118,7 +121,10 @@ def test_visual_response_requires_grounded_timestamps_and_evidence_ids():
             "duration_s": 5, "description": "Start was never confirmed.",
             "screenshot_ids": ["obs-1"], "execution_ids": ["exec-1"],
             "confirmed_cause": None, "cause_confidence": "unknown"}],
-        "overall_summary": "The episode remained on the title screen."}
+        "overall_summary": "The episode remained on the title screen.",
+        "strategic_memory_analysis": {"useful_discoveries": "None.",
+            "redundant_or_stale_information": "None.", "incorrect_observations": "None.",
+            "useful_knowledge_retained": "None.", "recommended_improvements": "None."}}
 
     result = analyze_visual_response(valid, evidence)
 
@@ -149,7 +155,10 @@ def test_no_input_problem_is_retained_only_where_trace_gap_overlaps_active_gamep
             "duration_s": 10, "description": "No input was observed.",
             "screenshot_ids": ["obs-1", "obs-2"], "execution_ids": [],
             "confirmed_cause": None, "cause_confidence": "unknown"}],
-        "overall_summary": "The game remained active."}
+        "overall_summary": "The game remained active.",
+        "strategic_memory_analysis": {"useful_discoveries": "None.",
+            "redundant_or_stale_information": "None.", "incorrect_observations": "None.",
+            "useful_knowledge_retained": "None.", "recommended_improvements": "None."}}
 
     report = analyze_visual_response(response, evidence)
 
@@ -179,7 +188,10 @@ def test_repeated_actions_are_not_reported_as_result_free_when_score_changes():
             "end_s": 4, "duration_s": 3, "description": "Repeated inputs showed no result.",
             "screenshot_ids": ["obs-1", "obs-2"], "execution_ids": ["exec-1"],
             "confirmed_cause": None, "cause_confidence": "unknown"}],
-        "overall_summary": "The score increased."}
+        "overall_summary": "The score increased.",
+        "strategic_memory_analysis": {"useful_discoveries": "None.",
+            "redundant_or_stale_information": "None.", "incorrect_observations": "None.",
+            "useful_knowledge_retained": "None.", "recommended_improvements": "None."}}
 
     report = analyze_visual_response(response, evidence)
 
@@ -194,17 +206,71 @@ def test_schema_and_render_include_all_requested_postmortem_categories():
         "run_id": "run", "visual_status": "complete",
         "trace_metrics": {"strategic_llm": {"request_count": 1, "response_count": 1,
             "failed_count": 0, "timeout_count": 0, "invalid_response_count": 0,
-            "unanswered_count": 0, "latency_s": {"mean": 1, "p95": 2, "max": 3}},
+            "unanswered_count": 0, "findings_count": 1, "average_findings_words": 49.0,
+            "latency_s": {"mean": 1, "p95": 2, "max": 3}},
             "script_execution": {"validation_failure_count": 0,
                 "execution_failure_count": 0, "requested_executed_discrepancies": []},
             "input_activity": {"no_input_intervals_requiring_visual_state_check": [],
                 "repeated_action_candidates_requiring_visual_result_check": []}},
         "visual_analysis": {"state_durations_approx_s": {}, "problems": [],
-            "overall_summary": "No issues."}}]})
+            "overall_summary": "No issues.", "strategic_memory_analysis": {
+                "useful_discoveries": "Space starts gameplay (response r1).",
+                "redundant_or_stale_information": "None.",
+                "incorrect_observations": "None confirmed.",
+                "useful_knowledge_retained": "The later response kept the start mechanic.",
+                "recommended_improvements": "Keep the finding evidence grounded."}}}]})
     for category in ("start screen", "death or restart", "menus",
                      "repeating actions", "without input", "Strategic LLM latency",
-                     "response errors", "Script execution errors"):
+                     "response errors", "Script execution errors", "Strategic LLM Memory",
+                     "49.0 words", "Useful discoveries", "response r1"):
         assert category.casefold() in markdown.casefold()
+
+
+def test_strategic_memory_evidence_pairs_findings_prompts_and_confirmed_execution(tmp_path):
+    debug = tmp_path / "gcastarter_debug" / "episode-1"
+    debug.mkdir(parents=True)
+    (debug / "events.jsonl").write_text("\n".join(json.dumps(row) for row in [
+        {"event_type": "vlm.request", "episode_id": "episode-1", "request_id": "req-1",
+         "payload": {"prompt_ref": "prompt_1.json"}},
+        {"event_type": "vlm.response", "episode_id": "episode-1", "request_id": "req-1",
+         "payload": {"response_ref": "answer_1.json"}},
+    ]), encoding="utf-8")
+    (debug / "prompt_1.json").write_text(json.dumps({"prompt":
+        "Previous findings (max 50 words):\nSpace starts gameplay.\n\n"
+        "Update the previous findings with current evidence.\n\n"
+        "Execution history (consecutive runs grouped; pixel_change is not score):\n"
+        "0.5s: cpu-start ×1 confirmed\n\nCompatible script catalogue: start-space",
+        "images": [{"observation_id": "obs-1"}]}), encoding="utf-8")
+    (debug / "answer_1.json").write_text(json.dumps({"parsed": {
+        "findings": "Space starts gameplay and the title screen disappeared.",
+        "recommended_existing_scripts": ["start-space"], "new_scripts": []}}), encoding="utf-8")
+    events = [
+        {"event_type": "model.request.created", "elapsed_gameplay_s": 1,
+         "episode_id": "episode-1", "correlations": {"request_id": "req-1"},
+         "payload": {"request_type": "strategic_scripts", "source_observation_id": "obs-1",
+             "screenshot_observation_ids": ["obs-1"]}},
+        {"event_type": "model.response", "elapsed_gameplay_s": 2,
+         "episode_id": "episode-1", "correlations": {"request_id": "req-1"},
+         "payload": {"request_type": "strategic_scripts", "status": "valid",
+             "findings": "Space starts gameplay and the title screen disappeared."}},
+        {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": 3,
+         "payload": {"selected_source": "gcastarter_strategic_script", "script_id": "start-space",
+             "observation_id": "obs-2"}},
+        {"event_type": "action.execution_feedback", "elapsed_gameplay_s": 3.2,
+         "payload": {"pre_action_observation_id": "obs-2", "state": "completed", "actual_input": True}},
+    ]
+
+    evidence = collect_strategic_memory_evidence(events, tmp_path, episode_id="episode-1")
+
+    assert len(evidence) == 1
+    assert evidence[0]["response_id"] == "req-1"
+    assert evidence[0]["previous_findings"] == "Space starts gameplay."
+    assert evidence[0]["execution_history_submitted"] == "0.5s: cpu-start ×1 confirmed"
+    assert evidence[0]["request_screenshot_ids"] == ["obs-1"]
+    assert evidence[0]["current_findings"].startswith("Space starts gameplay")
+    assert evidence[0]["strategic_scripts_executed"] == [{
+        "script_id": "start-space", "observation_id": "obs-2", "elapsed_s": 3,
+        "physical_execution_confirmed": True}]
 
 
 def test_postmortem_counts_and_describes_registered_llm_scripts_and_execution(tmp_path):
@@ -313,7 +379,12 @@ def test_run_postmortem_writes_per_evaluation_report_with_codex_visual_review(tm
                     "duration_s": 10, "description": "Start screen persisted until the end of the sample.",
                     "screenshot_ids": ["obs-1", "obs-2"], "execution_ids": [],
                     "confirmed_cause": None, "cause_confidence": "unknown"}],
-                "overall_summary": "The first sample shows a menu."}}, 0.5)
+                "overall_summary": "The first sample shows a menu.",
+                "strategic_memory_analysis": {"useful_discoveries": "No strategic findings were returned.",
+                    "redundant_or_stale_information": "None available.",
+                    "incorrect_observations": "None available.",
+                    "useful_knowledge_retained": "Cannot assess without findings.",
+                    "recommended_improvements": "Record findings with each response."}}}, 0.5)
 
         def close(self):
             pass
@@ -324,9 +395,11 @@ def test_run_postmortem_writes_per_evaluation_report_with_codex_visual_review(tm
     assert result["status"] == "complete"
     assert client.calls[0][2] == POSTMORTEM_SCHEMA
     assert "Trace-derived input gaps" in client.calls[0][0]
+    assert "Strategic LLM findings" in client.calls[0][0]
     report_path = tmp_path / "postmortem" / "postmortem.md"
     assert report_path.is_file()
     assert "start_screen ~10.0s" in report_path.read_text()
+    assert "### Strategic LLM Memory" in report_path.read_text()
     consolidation_path = tmp_path / "postmortem" / "script_consolidation.md"
     assert consolidation_path.is_file()
     assert "## Recommended scripts" in consolidation_path.read_text()

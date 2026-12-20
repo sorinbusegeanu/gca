@@ -347,7 +347,12 @@ def test_run_postmortem_calls_consolidation_after_visual_review_and_writes_repor
                     {"screenshot_id": key, "state": "active_gameplay",
                      "visible_progress": key == "obs-after", "action_correlated_change": key == "obs-after",
                      "summary": "Active gameplay"} for key in ("obs-before", "obs-during", "obs-after")],
-                    "problems": [], "overall_summary": "Score rises after the generated script."}}, 0.2)
+                    "problems": [], "overall_summary": "Score rises after the generated script.",
+                    "strategic_memory_analysis": {"useful_discoveries": "The later screenshot and score support a gain.",
+                        "redundant_or_stale_information": "No findings were included.",
+                        "incorrect_observations": "None established.",
+                        "useful_knowledge_retained": "Not assessable without findings.",
+                        "recommended_improvements": "Include findings evidence in the request."}}}, 0.2)
             return ({"parsed": {"assessments": [{"script_id": "exp-fire-move",
                 "decision": "retain",
                 "observed_outcome": "Score rose from 0 to 10.",
