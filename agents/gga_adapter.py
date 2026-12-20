@@ -433,6 +433,15 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
                             action_index, input_index, slice_time, slice_game_time, source),
                             "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
                         input_index += 1
+                    wheel = int(step.get("wheel", 0) or 0)
+                    if wheel:
+                        event = {"event": "wheel", "delta_x": 0, "delta_y": -wheel}
+                        if all(isinstance(value, (int, float)) for value in point):
+                            event.update(client_x=int(point[0]), client_y=int(point[1]))
+                        result.append({**_dispatch_provenance(event, step_action, execution,
+                            action_index, input_index, slice_time, slice_game_time, source),
+                            "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
+                        input_index += 1
                     previous_keys, previous_buttons = keys, buttons
                     previous_point = point
                     elapsed_slice_s += max(0, int(step.get("duration_ms", 33) or 0)) / 1000
@@ -1529,6 +1538,17 @@ class GGAAgentAdapter:
                 execution.get("tool") != "skip"):
             self._last_lumine_action = None
         timestamp = time.monotonic()
+        # Keep the official action frame as explicit runtime timing. It is the
+        # adapter's confirmed execution clock and may equal the observation frame.
+        action_frame = last.get("frame")
+        if (accepted and not execution.get("program_owner") and
+                isinstance(action_frame, (int, float))):
+            execution["terminated_frame"] = int(action_frame)
+            execution["termination_timing_source"] = "official_action_frame"
+            if (isinstance(self._active_program, dict) and
+                    self._active_program.get("execution_id") == execution.get("execution_id")):
+                self._active_program["terminated_frame"] = int(action_frame)
+                self._active_program["termination_timing_source"] = "official_action_frame"
         tactical_selection = execution.get("tactical_selection")
         if (accepted and execution.get("tool") != "skip" and
                 isinstance(tactical_selection, Mapping) and tactical_selection.get("selected") and
@@ -1569,6 +1589,12 @@ class GGAAgentAdapter:
             if replaced or dropped:
                 self._emit_program_terminal("interrupted", str(replaced or dropped[0].get("code") or "replaced"))
             elif float(getattr(obs, "program_left_s", 0.0) or 0.0) <= 0 and accepted:
+                confirmed_frame = getattr(obs, "frame", action_frame)
+                if isinstance(confirmed_frame, (int, float)):
+                    execution["terminated_frame"] = int(confirmed_frame)
+                    execution["termination_timing_source"] = "runtime_program_terminal_frame"
+                    active_program["terminated_frame"] = int(confirmed_frame)
+                    active_program["termination_timing_source"] = "runtime_program_terminal_frame"
                 self._emit_program_terminal("completed", "official program horizon completed")
             elif not accepted:
                 self._emit_program_terminal("failed", str(last.get("error") or last.get("notice") or
@@ -1721,8 +1747,12 @@ class GGAAgentAdapter:
     def _emit_program_terminal(self, state: str, reason: str) -> None:
         if self._active_program is None:
             return
-        record = {**self._active_program, "state": state, "reason": reason,
-                  "terminated_at_monotonic_s": time.monotonic()}
+        record = {**self._active_program, "state": state, "reason": reason}
+        if isinstance(record.get("terminated_frame"), (int, float)):
+            record["termination_timing_source"] = record.get(
+                "termination_timing_source") or "runtime_program_terminal_frame"
+        if isinstance(record.get("terminated_at_monotonic_s"), (int, float)):
+            record["terminated_at_monotonic_s"] = float(record["terminated_at_monotonic_s"])
         if self._trace is not None:
             trace_record = {key: value for key, value in record.items()
                             if key != "confirmed_action_indexes"}

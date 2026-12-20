@@ -86,12 +86,17 @@ def _native_durations(completions: Sequence[Mapping[str, Any]], frame_duration_m
     durations: dict[str, float] = {}
     states: dict[str, str] = {}
     dispatch_times: dict[str, list[float]] = {}
+    dispatch_frames: dict[str, list[float]] = {}
     for row in dispatches:
         native_id = row.get("execution_id")
         game_time = row.get("input_dispatch_game_time_s")
         if (native_id is not None and isinstance(game_time, (int, float)) and
                 row.get("input_dispatch_timestamp_uncertain") is not True):
             dispatch_times.setdefault(str(native_id), []).append(float(game_time))
+        frame = _frame(row, ("input_dispatch_frame", "frame"))
+        if (native_id is not None and frame is not None and
+                row.get("input_dispatch_timestamp_uncertain") is not True):
+            dispatch_frames.setdefault(str(native_id), []).append(frame)
     for native_id, rows in rows_by_id.items():
         terminal = next((row for row in reversed(rows) if str(row.get("state") or "").casefold()
             in {"completed", "failed", "error", "interrupted", "cancelled"}), None)
@@ -104,9 +109,9 @@ def _native_durations(completions: Sequence[Mapping[str, Any]], frame_duration_m
             continue
         start = next((_frame(row, ("started_frame", "start_frame", "frame_start"))
             for row in rows if _frame(row, ("started_frame", "start_frame", "frame_start")) is not None), None)
-        end = next((_frame(row, ("terminated_frame", "completed_frame", "end_frame", "frame"))
+        end = next((_frame(row, ("terminated_frame", "completed_frame", "end_frame"))
             for row in reversed(rows) if _frame(row, (
-                "terminated_frame", "completed_frame", "end_frame", "frame")) is not None), None)
+                "terminated_frame", "completed_frame", "end_frame")) is not None), None)
         start_time = next((row.get("started_at_monotonic_s") for row in rows
             if isinstance(row.get("started_at_monotonic_s"), (int, float))), None)
         end_time = terminal.get("terminated_at_monotonic_s")
@@ -116,19 +121,18 @@ def _native_durations(completions: Sequence[Mapping[str, Any]], frame_duration_m
             timing_source != "action_start_plus_scheduled_duration" and
             (not isinstance(observed_time, (int, float)) or
              abs(float(end_time) - float(observed_time)) > 1e-9))
-        end = next((_frame(row, ("terminated_frame", "completed_frame", "end_frame", "frame"))
+        end = next((_frame(row, ("terminated_frame", "completed_frame", "end_frame"))
             for row in reversed(rows) if _frame(row, (
-                "terminated_frame", "completed_frame", "end_frame", "frame")) is not None), None)
+                "terminated_frame", "completed_frame", "end_frame")) is not None), None)
         observed_frame = terminal.get("observed_frame")
         frame_is_termination = (end is not None and
             timing_source != "action_start_plus_scheduled_duration" and
-            (not isinstance(observed_frame, (int, float)) or
-             float(end) != float(observed_frame)))
+            (not isinstance(observed_frame, (int, float)) or float(end) <= float(observed_frame)))
         if (isinstance(start_time, (int, float)) and timestamp_is_termination):
             duration = max(0.0, float(end_time) - float(start_time)) * 1000.0
         elif start is not None and end is not None and frame_is_termination:
             quantum_row = next((row for row in reversed(rows)
-                if _frame(row, ("terminated_frame", "completed_frame", "end_frame", "frame")) is not None), terminal)
+                if _frame(row, ("terminated_frame", "completed_frame", "end_frame")) is not None), terminal)
             quantum = float(quantum_row.get("frame_duration_ms", frame_duration_ms) or frame_duration_ms)
             duration = max(0.0, end - start) * quantum
         else:
@@ -139,6 +143,9 @@ def _native_durations(completions: Sequence[Mapping[str, Any]], frame_duration_m
                 # provide the interval in which the input was actually held.
                 duration = max(game_times) - min(game_times)
                 duration = max(0.0, duration) * 1000.0
+            elif len(dispatch_frames.get(native_id, ())) >= 2:
+                frames = dispatch_frames[native_id]
+                duration = max(0.0, max(frames) - min(frames)) * frame_duration_ms
             elif isinstance(start_time, (int, float)) and timestamp_is_termination:
                 duration = max(0.0, float(end_time) - float(start_time)) * 1000.0
             else:
@@ -273,16 +280,27 @@ def _input_hold_evidence(native_id: str, requested: Mapping[str, Any],
             all(_frame(row, ("input_dispatch_frame", "frame")) is not None
                 for row in timed_rows)):
         clock_domain = "frame"
+    elif all(_frame(row, ("input_dispatch_frame", "frame")) is not None
+             for row in timed_rows) and any(str(row.get("event") or "").casefold() in {
+                 "keyup", "mouseup"} for row in relevant):
+        # Physical release edges close a confirmed hold interval even when the
+        # runtime omits a duplicate native termination timestamp.
+        clock_domain = "frame"
     else:
         return False, False, 0.0
     if clock_domain == "monotonic":
         terminal_time = float(terminal["terminated_at_monotonic_s"]) * 1000.0
     elif clock_domain == "game":
         terminal_time = float(terminal["terminated_game_time_s"]) * 1000.0
-    else:
-        terminal_time = float(_frame(terminal, (
-            "terminated_frame", "completed_frame", "end_frame"))) * float(
-                terminal.get("frame_duration_ms") or frame_duration_ms)
+    elif clock_domain == "frame":
+        release_frames = [_frame(row, ("input_dispatch_frame", "frame")) for row in relevant
+            if str(row.get("event") or "").casefold() in {"keyup", "mouseup"}]
+        terminal_frame = _frame(terminal, ("terminated_frame", "completed_frame", "end_frame"))
+        if terminal_frame is None and release_frames:
+            terminal_frame = max(float(value) for value in release_frames if value is not None)
+        if terminal_frame is None:
+            return False, False, 0.0
+        terminal_time = terminal_frame * float(terminal.get("frame_duration_ms") or frame_duration_ms)
     input_verified = True
     timed_snapshots = []
     for event, snapshot in snapshots:
@@ -331,6 +349,12 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         and (row.get("script_step_index") is None or row.get("script_step_index") == step_index)]
     unique_dispatches = list({_event_key(row, dispatch=True): row for row in dispatches}.values())
     unique_completions = list({_event_key(row, dispatch=False): row for row in completions}.values())
+    if unique_dispatches:
+        for timestamp_key in ("input_dispatch_game_time_s", "input_dispatch_frame",
+                              "input_dispatch_monotonic_s"):
+            if all(isinstance(row.get(timestamp_key), (int, float)) for row in unique_dispatches):
+                unique_dispatches.sort(key=lambda row: float(row[timestamp_key]))
+                break
     completion_native_ids = tuple(dict.fromkeys(str(row.get("execution_id"))
         for row in unique_completions if row.get("execution_id") is not None))
     dispatch_native_ids = tuple(dict.fromkeys(str(row.get("execution_id"))
@@ -402,7 +426,9 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
     matching = next((row for row in snapshots if matches(row)), None)
     unexpected_input = any(
         not set(snapshot.get("keys", ())).issubset(set(requested["keys"])) or
-        not set(snapshot.get("mouse_buttons", ())).issubset(set(requested["mouse_buttons"]))
+        not set(snapshot.get("mouse_buttons", ())).issubset(set(requested["mouse_buttons"])) or
+        (int(snapshot.get("wheel", 0) or 0) != requested["wheel"] and
+         int(snapshot.get("wheel", 0) or 0) != 0)
         for snapshot in snapshots)
     # A requested action must be evidenced within each native chunk that contributes
     # physical duration; a matching key and button from separate snapshots is not enough.
@@ -429,12 +455,8 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
     interrupted = any(state in {"interrupted", "cancelled"} for state in states)
     active = any(state not in {"completed", "failed", "error", "interrupted", "cancelled"}
         for state in states)
-    requested_native_without_completion = False
-    for native_id in set(dispatch_native_ids) - set(completion_native_ids):
-        orphan_snapshots = _matched_snapshots(unique_dispatches, (native_id,))
-        if any(matches(snapshot) for _, snapshot in orphan_snapshots):
-            requested_native_without_completion = True
-            break
+    requested_native_without_completion = bool(
+        set(dispatch_native_ids) - set(completion_native_ids))
     tolerance = max(float(frame_duration_ms) + 1.0, float(requested_duration_ms) * 0.1 + 1.0)
     has_requested_holds = bool(requested["keys"] or requested["mouse_buttons"])
     duration_ok = (actual_ms is not None and all_completed_chunks_timed and
@@ -546,12 +568,6 @@ def verify_trace_script_steps(events: Sequence[Mapping[str, Any]]) -> list[Scrip
             continue
         key = (invocation, step)
         kind = str(event.get("event_type") or "")
-        if kind == "input.dispatched" and not any(
-                key in value for key in ("input_dispatch_monotonic_s", "input_dispatch_game_time_s",
-                                         "input_dispatch_frame")):
-            elapsed = event.get("elapsed_gameplay_s")
-            if isinstance(elapsed, (int, float)):
-                value["input_dispatch_game_time_s"] = float(elapsed)
         if kind == "gcastarter.script_arbitration" and value.get("script_id"):
             selections.setdefault(key, []).append(value)
         elif kind == "input.dispatched":

@@ -195,6 +195,141 @@ def test_dispatch_without_matching_native_completion_keeps_step_unverified():
     assert record.status == "unverified"
 
 
+def test_press_release_interval_is_sufficient_without_redundant_terminal_timestamp():
+    dispatches = [
+        {"script_execution_id": "inv", "script_step_index": 0, "execution_id": "n",
+         "physical_dispatch_id": "press", "event": "keydown", "key": "w",
+         "input_dispatch_frame": 10,
+         "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}},
+        {"script_execution_id": "inv", "script_step_index": 0, "execution_id": "n",
+         "physical_dispatch_id": "release", "event": "keyup", "key": "w",
+         "input_dispatch_frame": 12,
+         "physical_input_state": {"keys": [], "buttons": [], "wheel": 0}},
+    ]
+    record = verify_script_step(script_id="hold", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=100,
+        dispatch_events=dispatches, completion_events=[{"script_execution_id": "inv",
+            "script_step_index": 0, "execution_id": "n", "state": "completed",
+            "started_frame": 10, "frame_duration_ms": 50,
+            "held_keys": [], "held_buttons": []}], frame_duration_ms=50)
+    assert record.status == "completed"
+    assert record.actual_duration_ms == pytest.approx(100)
+
+
+def test_explicit_termination_frame_equal_to_observation_frame_is_accepted():
+    record = verify_script_step(script_id="idle", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": [], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=100,
+        dispatch_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "n", "physical_dispatch_id": "idle", "event": "input_state",
+            "input_dispatch_frame": 10,
+            "physical_input_state": {"keys": [], "buttons": [], "wheel": 0}}],
+        completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "n", "state": "completed", "started_frame": 8,
+            "terminated_frame": 10, "observed_frame": 10,
+            "termination_timing_source": "runtime_confirmed",
+            "frame_duration_ms": 50, "held_keys": [], "held_buttons": []}],
+        frame_duration_ms=50)
+    assert record.status == "completed"
+
+
+@pytest.mark.parametrize("requested", [
+    {"keys": ["w"], "mouse_buttons": [], "mouse_position": None, "wheel": 0},
+    {"keys": [], "mouse_buttons": ["left"], "mouse_position": None, "wheel": 0},
+])
+def test_unexpected_scroll_during_hold_is_mismatch(requested):
+    dispatches = [{"script_execution_id": "inv", "script_step_index": 0,
+        "execution_id": "n", "physical_dispatch_id": "hold", "event": "input_state",
+        "input_dispatch_frame": 0, "physical_input_state": {
+            "keys": requested["keys"], "buttons": requested["mouse_buttons"], "wheel": 0}},
+        {"script_execution_id": "inv", "script_step_index": 0,
+        "execution_id": "n", "physical_dispatch_id": "scroll", "event": "wheel",
+        "input_dispatch_frame": 1, "delta_y": -1,
+        "physical_input_state": {"keys": requested["keys"],
+            "buttons": requested["mouse_buttons"], "wheel": 1}},
+        {"script_execution_id": "inv", "script_step_index": 0,
+        "execution_id": "n", "physical_dispatch_id": "release", "event": "input_state",
+        "input_dispatch_frame": 2, "physical_input_state": {
+            "keys": [], "buttons": [], "wheel": 0}}]
+    record = verify_script_step(script_id="hold", script_execution_id="inv",
+        step_index=0, requested_inputs=requested, requested_duration_ms=100,
+        dispatch_events=dispatches, completion_events=[{"script_execution_id": "inv",
+            "script_step_index": 0, "execution_id": "n", "state": "completed",
+            "started_frame": 0, "terminated_frame": 2, "frame_duration_ms": 50,
+            "held_keys": [], "held_buttons": []}], frame_duration_ms=50)
+    assert record.status == "mismatch"
+
+
+def test_unexpected_dispatch_still_requires_its_native_completion():
+    record = verify_script_step(script_id="w-only", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=100,
+        dispatch_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "n", "physical_dispatch_id": "extra", "event": "wheel",
+            "input_dispatch_frame": 0, "delta_y": -1,
+            "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 1}}],
+        completion_events=[], frame_duration_ms=50)
+    assert record.status == "unverified"
+
+
+def test_trace_verification_does_not_replace_missing_dispatch_time_with_observation_time():
+    record = verify_trace_script_steps([
+        {"event_type": "gcastarter.script_arbitration", "payload": {
+            "script_execution_id": "inv", "step_index": 0, "script_id": "w",
+            "requested_duration_ms": 100, "requested_inputs": {"keys": ["w"],
+                "mouse_buttons": [], "mouse_position": None, "wheel": 0}}},
+        {"event_type": "input.dispatched", "elapsed_gameplay_s": 1.0, "payload": {
+            "script_execution_id": "inv", "script_step_index": 0, "execution_id": "n",
+            "physical_dispatch_id": "w", "physical_input_state": {
+                "keys": ["w"], "buttons": [], "wheel": 0}}},
+        {"event_type": "action.execution", "payload": {
+            "script_execution_id": "inv", "script_step_index": 0, "execution_id": "n",
+            "state": "completed", "started_frame": 0, "terminated_frame": 2,
+            "observed_frame": 2, "termination_timing_source": "runtime_confirmed",
+            "frame_duration_ms": 50}}])
+    assert record[0].status == "unverified"
+
+
+def test_adapter_evidence_has_identical_online_and_offline_verification():
+    from types import SimpleNamespace
+    from agents.gga_adapter import GGAAgentAdapter, _action_outcome
+
+    invocation = "adapter-inv"
+    execution = {"execution_id": "native-adapter", "tool": "sequence",
+        "program_owner": "gcastarter:test", "script_execution_id": invocation,
+        "script_step_index": 0, "script_id": "press-release", "started_frame": 20,
+        "canonical_actions": ({"action": "gamescaling_chunk", "steps": [
+            {"keys": ["w"], "buttons": [], "wheel": 0, "duration_ms": 100},
+            {"keys": [], "buttons": [], "wheel": 0, "duration_ms": 0}]} ,)}
+    adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
+    adapter._previous_execution = execution
+    adapter._active_program = execution
+    adapter._last_lumine_action = None
+    adapter._trace = None
+    adapter.harness = SimpleNamespace()
+    adapter._confirm_previous(SimpleNamespace(last_action={"ok": True, "frame": 20},
+        frame=22, program_left_s=0, held={"keys": [], "buttons": []}))
+    outcome = _action_outcome({"ok": True, "tool": "sequence", "frame": 20}, execution,
+        2.0, fps=20, frame=22, held_state={"keys": [], "buttons": []})
+    requested = {"keys": ["w"], "mouse_buttons": [], "mouse_position": None, "wheel": 0}
+    online = verify_script_step(script_id="press-release", script_execution_id=invocation,
+        step_index=0, requested_inputs=requested, requested_duration_ms=100,
+        dispatch_events=list(outcome.input_events), completion_events=list(outcome.execution_events),
+        frame_duration_ms=50)
+    offline_events = [{"event_type": "gcastarter.script_arbitration", "payload": {
+        "script_execution_id": invocation, "step_index": 0, "script_id": "press-release",
+        "step_duration_ms": 100, "requested_inputs": requested}}]
+    offline_events.extend({"event_type": "input.dispatched", "payload": dict(item)}
+        for item in outcome.input_events)
+    offline_events.extend({"event_type": "action.execution", "payload": dict(item)}
+        for item in outcome.execution_events)
+    offline = verify_trace_script_steps(offline_events)[0]
+
+    assert online.to_dict() == offline.to_dict()
+    assert online.status == "completed"
+
+
 def test_running_native_evidence_remains_pending_until_later_terminal_observation():
     accumulator = ScriptStepEvidenceAccumulator(script_id="move", script_execution_id="inv",
         step_index=0, requested_inputs={"keys": ["d"], "mouse_buttons": [],

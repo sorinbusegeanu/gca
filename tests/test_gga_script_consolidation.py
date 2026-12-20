@@ -579,6 +579,17 @@ def test_execution_verification_uses_dispatch_edges_after_input_release(tmp_path
     assert {"keydown", "keyup"} <= set(execution["actual_input"][0]["dispatch_events"])
 
 
+def test_consolidation_does_not_use_observation_arrival_as_dispatch_time(tmp_path):
+    script = {"script_id": "missing-time", "steps": [_step(["Space"], 100)]}
+    events = _verified_dispatch_events(script)
+    for event in events:
+        if event["event_type"] == "input.dispatched":
+            event["payload"].pop("input_dispatch_monotonic_s", None)
+    result = collect_script_execution_evidence([{"game_id": "sample", "events": events}],
+        {script["script_id"]: script}, tmp_path)
+    assert result["scripts"][0]["executions"][0]["verification_status"] == "unverified"
+
+
 def test_execution_verification_accepts_frame_quantized_duration(tmp_path):
     script = {"script_id": "quantized", "steps": [_step(["Space"], 100)]}
     events = _verified_dispatch_events(script, actual_ms=150)

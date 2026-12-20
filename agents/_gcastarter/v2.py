@@ -129,6 +129,7 @@ class GcaStarterV2Mixin:
         self._script_queue = ScriptPriorityQueue()
         self._lifecycle_scripts = {"start": [], "restart": []}
         self._lifecycle_script_ids = set()
+        self._declared_lifecycle_keys = set()
         self._title_matcher = None
         self._lifecycle_start_indicated = False
         self._lifecycle_detection_enabled = False
@@ -222,16 +223,13 @@ class GcaStarterV2Mixin:
     def _cpu_action_is_lifecycle_control(self, action: Mapping[str, Any]) -> bool:
         if action.get("action") == "script_ref":
             return str(action.get("script_id") or "") in self._lifecycle_script_ids
+        lifecycle_keys = {str(value).casefold() for value in
+            getattr(self, "_declared_lifecycle_keys", ())}
         context = getattr(self, "_context", None)
         game = getattr(context, "game", None)
         controls = getattr(getattr(game, "player", None), "controls", None)
-        lifecycle_keys = {str(value).casefold() for value in
-            (getattr(controls, "lifecycle_keys", ()) or ())}
-        library = getattr(self, "_script_library", None)
-        for script_id in getattr(self, "_lifecycle_script_ids", ()):
-            script = getattr(library, "scripts", {}).get(script_id, {})
-            for step in script.get("steps", ()) if isinstance(script, Mapping) else ():
-                lifecycle_keys.update(str(value).casefold() for value in step.get("keys", ()))
+        lifecycle_keys.update(str(value).casefold() for value in
+            (getattr(controls, "lifecycle_keys", ()) or ()))
         keys = list(action.get("keys", ()) or ())
         if action.get("key") is not None:
             keys.append(action["key"])
@@ -302,6 +300,8 @@ class GcaStarterV2Mixin:
         self._lifecycle_scripts = getattr(self, "_lifecycle_scripts", {
             "start": [], "restart": []})
         self._lifecycle_script_ids = set(getattr(self, "_lifecycle_script_ids", set()))
+        self._declared_lifecycle_keys = {str(key).casefold()
+            for key in (*start_keys, *restart_keys)}
         if self._script_library is None:
             return
 
@@ -1080,10 +1080,29 @@ class GcaStarterV2Mixin:
                 elif cpu_action and not (self.explorer.last_kind == "opener" and
                         self._cpu_action_is_lifecycle_control(cpu_action)):
                     script_id = f"cpu-opener-{uuid.uuid4().hex[:12]}"
-                    script = action_to_script(cpu_action, script_id=script_id,
-                                              viewport=self._viewport)
+                    try:
+                        keys = set(str(key) for key in cpu_action.get("keys", ()) or ())
+                        if cpu_action.get("key") is not None:
+                            keys.add(str(cpu_action["key"]))
+                        context = getattr(self, "_context", None)
+                        game = getattr(context, "game", None)
+                        player = getattr(game, "player", None)
+                        controls = getattr(player, "controls", None)
+                        allowed = set(getattr(controls, "allowed_keys", ()) or ())
+                        if not allowed:
+                            allowed = set(getattr(self._script_library, "allowed_keys", ()) or ())
+                        if allowed and any(key not in allowed for key in keys):
+                            raise ValueError("CPU recovery candidate uses unsupported keys")
+                        script = action_to_script(cpu_action, script_id=script_id,
+                                                  viewport=self._viewport)
+                    except (TypeError, ValueError):
+                        script = None
                     if script is not None:
-                        self._active_script = self._script_library.register_cpu_script(script)
+                        try:
+                            self._active_script = self._script_library.register_cpu_script(script)
+                        except (TypeError, ValueError):
+                            self._active_script = None
+                    if self._active_script is not None:
                         self._active_script_step = 0
                         self._active_script_execution_id = uuid.uuid4().hex
                         self._active_step_remaining_ms = int(self._active_script["steps"][0]["duration_ms"])

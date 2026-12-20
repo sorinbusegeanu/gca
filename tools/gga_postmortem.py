@@ -395,18 +395,44 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
 
     episode_end = (max((_time(event) or 0.0 for event in rows), default=0.0)
                    if duration_s is None else max(0.0, float(duration_s)))
-    activity_events = sorted((event for event in rows
-        if event.get("event_type") in {"input.dispatched", "action.execution_feedback"}
-        and _time(event) is not None), key=lambda event: _time(event) or 0.0)
+    def _physical_dispatch_time(event: Mapping[str, Any]) -> float | None:
+        payload = _payload(event)
+        game_time = payload.get("input_dispatch_game_time_s")
+        if isinstance(game_time, (int, float)) and not isinstance(game_time, bool):
+            return float(game_time)
+        frame = payload.get("input_dispatch_frame")
+        frame_ms = payload.get("frame_duration_ms")
+        if (isinstance(frame, (int, float)) and isinstance(frame_ms, (int, float)) and
+                not isinstance(frame, bool) and not isinstance(frame_ms, bool)):
+            return float(frame) * float(frame_ms) / 1000.0
+        return None
+
+    activity_events = []
+    for event in rows:
+        kind = event.get("event_type")
+        if kind == "input.dispatched":
+            physical_time = _physical_dispatch_time(event)
+            if physical_time is not None:
+                activity_events.append((physical_time, event))
+        elif kind == "action.execution_feedback" and _payload(event).get("actual_input") is True:
+            # Feedback confirms that input occurred, but does not define a hold
+            # interval. Keep it as a point of activity at its observation time.
+            observed_time = _time(event)
+            if observed_time is not None:
+                activity_events.append((float(observed_time), event))
+    activity_events.sort(key=lambda pair: pair[0])
     held_keys: set[str] = set()
     held_buttons: set[str] = set()
     hold_start: float | None = None
     active_ranges: list[tuple[float, float]] = []
     activity_points: list[float] = []
-    for event in activity_events:
-        at = float(_time(event) or 0.0)
+    for at, event in activity_events:
+        at = float(at)
         payload = _payload(event)
         event_type = str(event.get("event_type") or "")
+        if event_type == "action.execution_feedback":
+            activity_points.append(at)
+            continue
         name = str(payload.get("event") or "").casefold()
         prior_active = bool(held_keys or held_buttons)
         state = payload.get("physical_input_state")
@@ -434,16 +460,9 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
         elif prior_active and not current_active and hold_start is not None:
             active_ranges.append((hold_start, at))
             hold_start = None
-        if (event_type == "action.execution_feedback" and
-                payload.get("actual_input") is True and not current_active):
+        if event_type == "input.dispatched" and name in {"mousemove", "wheel"}:
             activity_points.append(at)
-        elif event_type == "input.dispatched" and name in {"mousemove", "wheel"}:
-            activity_points.append(at)
-    if hold_start is not None:
-        active_ranges.append((hold_start, episode_end))
-    input_times = sorted(set(float(_time(event) or 0.0) for event in activity_events
-        if (event.get("event_type") == "input.dispatched" or
-            _payload(event).get("actual_input") is True)))
+    input_times = sorted(set(at for at, _ in activity_events))
     activity = sorted([*active_ranges, *((point, point) for point in activity_points)])
     merged_activity: list[list[float]] = []
     for start, end in activity:

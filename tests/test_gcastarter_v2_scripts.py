@@ -1074,6 +1074,112 @@ def test_v2_executes_cpu_recovery_action_when_explorer_marks_it_as_opener(monkey
     assert policy._previous_script["source"] == "gcastarter_opener_script"
 
 
+@pytest.mark.parametrize(("name", "step", "native_steps"), [
+    ("keyboard", {"keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 100}, [
+        {"keys": ["w"], "buttons": [], "wheel": 0, "duration_ms": 100},
+        {"keys": [], "buttons": [], "wheel": 0, "duration_ms": 0}]),
+    ("click", {"keys": [], "mouse_buttons": ["left"],
+        "mouse_position": [0.5, 0.5], "wheel": 0, "duration_ms": 100}, [
+        {"keys": [], "buttons": ["left"], "x": 48, "y": 30, "wheel": 0,
+         "duration_ms": 100},
+        {"keys": [], "buttons": [], "x": 48, "y": 30, "wheel": 0,
+         "duration_ms": 0}]),
+    ("idle", {"keys": [], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 200}, [
+        {"keys": [], "buttons": [], "wheel": 0, "duration_ms": 200}]),
+    ("mouse_move", {"keys": [], "mouse_buttons": [],
+        "mouse_position": [0.5, 0.5], "wheel": 0, "duration_ms": 100}, [
+        {"keys": [], "buttons": [], "x": 48, "y": 30, "wheel": 0,
+         "duration_ms": 100}]),
+    ("scroll", {"keys": [], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 1, "duration_ms": 100}, [
+        {"keys": [], "buttons": [], "wheel": 1, "duration_ms": 100}]),
+    ("combined", {"keys": ["w"], "mouse_buttons": ["left"],
+        "mouse_position": [0.5, 0.5], "wheel": 0, "duration_ms": 100}, [
+        {"keys": ["w"], "buttons": ["left"], "x": 48, "y": 30, "wheel": 0,
+         "duration_ms": 100},
+        {"keys": [], "buttons": [], "x": 48, "y": 30, "wheel": 0,
+         "duration_ms": 0}]),
+])
+def test_actual_adapter_output_verifies_through_standalone_v2_policy(
+        monkeypatch, name, step, native_steps):
+    from types import SimpleNamespace
+    from agents.gga_adapter import _action_outcome
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"w"}, control_notes="")
+    policy.cpu_only = True
+    policy._script_verification_accumulators = {}
+    duration_ms = step["duration_ms"]
+    start_frame = 10
+    end_frame = start_frame + round(duration_ms / 50)
+    action_tool = "scroll" if name == "scroll" else "sequence"
+    execution = {"execution_id": f"native-{name}", "tool": action_tool,
+        "program_owner": "gcastarter:test", "script_execution_id": f"inv-{name}",
+        "script_step_index": 0, "script_id": name, "started_frame": start_frame,
+        "canonical_actions": ({"action": "gamescaling_chunk", "steps": native_steps},)}
+    from agents.gga_adapter import GGAAgentAdapter
+    adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
+    adapter._previous_execution = execution
+    adapter._active_program = execution
+    adapter._last_lumine_action = None
+    adapter._trace = None
+    adapter.harness = SimpleNamespace()
+    adapter._confirm_previous(SimpleNamespace(last_action={"ok": True, "frame": start_frame},
+        frame=end_frame, program_left_s=0.0, held={"keys": [], "buttons": []}))
+    action_outcome = _action_outcome({"ok": True, "tool": action_tool, "frame": start_frame},
+        execution, 1.0 + duration_ms / 1000, fps=20, frame=end_frame,
+        held_state={"keys": [], "buttons": []})
+    observation = SimpleNamespace(previous_result={"ok": True, "tool": "sequence"},
+        action_outcome=action_outcome)
+    previous = {"script_id": name, "script_execution_id": f"inv-{name}",
+        "step_index": 0, "step": step, "frame_duration_ms": 50,
+        "viewport": (96, 60), "final_chunk": True}
+
+    record = policy._verified_record_for_previous(observation, previous)
+
+    assert record["status"] == "completed", name
+
+
+def test_cpu_recovery_rejects_unsupported_explorer_input_without_error(monkeypatch):
+    import asyncio
+    import numpy as np
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"w"}, control_notes="")
+    policy.cpu_only = True
+    policy.explorer.last_kind = "arm"
+    policy.explorer.step = lambda _obs, reward_eligible=True: {
+        "action": "press_key", "key": "z", "duration": 0.12}
+    observation = _production_observation(.2,
+        _jpeg_image(np.zeros((60, 96), dtype=np.float32)))
+
+    result = asyncio.run(policy._decide_script_v2(observation))
+
+    assert result.decision.plan.actions == []
+    assert policy._active_script is None
+
+
+def test_generic_any_key_lifecycle_fallback_does_not_suppress_movement_recovery(monkeypatch):
+    import asyncio
+    import numpy as np
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"w", "a"},
+        control_notes="Press any key to start. Use W and A to move.")
+    policy.cpu_only = True
+    policy._lifecycle_state = "active"
+    policy._gameplay_confirmed = True
+    policy.explorer.last_kind = "opener"
+    policy.explorer.step = lambda _obs, reward_eligible=True: {
+        "action": "press_key", "key": "w", "duration": 0.12}
+    observation = _production_observation(.2,
+        _jpeg_image(np.zeros((60, 96), dtype=np.float32)))
+
+    result = asyncio.run(policy._decide_script_v2(observation))
+
+    assert result.decision.plan.actions
+    assert result.decision.plan.actions[0]["steps"][0]["keys"] == ["w"]
+
+
 def test_unverified_nonfinal_native_chunk_does_not_replay_same_script_chunk():
     import asyncio
     import numpy as np
