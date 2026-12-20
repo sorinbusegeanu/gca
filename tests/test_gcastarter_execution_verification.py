@@ -806,6 +806,33 @@ def test_idle_action_with_unexpected_keypress_is_a_physical_mismatch():
     assert record.status == "mismatch"
 
 
+def test_release_checks_terminal_held_state_but_ignores_intermediate_held_feedback():
+    dispatch = [{"script_execution_id": "inv", "script_step_index": 0,
+        "execution_id": "native", "physical_dispatch_id": "release",
+        "event": "input_state", "input_dispatch_frame": 0,
+        "physical_input_state": {"keys": [], "buttons": [], "wheel": 0}}]
+    common = {"script_execution_id": "inv", "script_step_index": 0,
+        "execution_id": "native", "started_frame": 0, "frame_duration_ms": 50}
+    intermediate = {**common, "state": "running", "observed_frame": 1,
+        "held_keys": ["w"], "held_buttons": []}
+
+    released = verify_script_step(script_id="release", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": [], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=100,
+        dispatch_events=dispatch, completion_events=[intermediate,
+            {**common, "state": "completed", "terminated_frame": 2,
+             "held_keys": [], "held_buttons": []}], frame_duration_ms=50)
+    still_held = verify_script_step(script_id="release", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": [], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=100,
+        dispatch_events=dispatch, completion_events=[intermediate,
+            {**common, "state": "completed", "terminated_frame": 2,
+             "held_keys": ["w"], "held_buttons": []}], frame_duration_ms=50)
+
+    assert released.status == "completed"
+    assert still_held.status == "mismatch"
+
+
 def test_one_millisecond_hold_is_partial_for_a_hundred_millisecond_request():
     record = verify_script_step(script_id="hold", script_execution_id="inv",
         step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],

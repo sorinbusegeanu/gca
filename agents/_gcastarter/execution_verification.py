@@ -18,6 +18,9 @@ class ScriptExecutionRecord:
     requested_duration_ms: float
     actual_duration_ms: float | None
     actual_hold_duration_ms: float | None
+    requested_duration_frames: int
+    actual_duration_frames: int | None
+    actual_hold_duration_frames: int | None
     status: str
     native_execution_pending: bool = False
 
@@ -86,7 +89,7 @@ def _frame(row: Mapping[str, Any], names: Sequence[str]) -> float | None:
 
 
 def _quantized_duration_ms(requested_ms: float, frame_duration_ms: float) -> float:
-    fps = max(1, int(round(1000.0 / max(float(frame_duration_ms), 1e-6))) )
+    fps = 1000.0 / max(float(frame_duration_ms), 1e-6)
     return quantize_duration_frames(requested_ms, fps) * 1000.0 / fps
 
 
@@ -459,6 +462,10 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
     durations, native_states = _native_durations(unique_completions, frame_duration_ms,
         unique_dispatches)
     actual_ms = sum(durations.values()) if durations else None
+    fps = 1000.0 / max(float(frame_duration_ms), 1e-6)
+    requested_frames = quantize_duration_frames(requested_duration_ms, fps)
+    actual_frames = (int(round(actual_ms / frame_duration_ms))
+        if actual_ms is not None else None)
     completed_native_ids = [native_id for native_id, state in native_states.items()
         if state == "completed"]
     all_completed_chunks_timed = bool(completed_native_ids) and all(
@@ -499,6 +506,7 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
     idle = not (requested["keys"] or requested["mouse_buttons"] or requested["wheel"] or
         requested_position is not None)
     completion_snapshots = []
+    completion_snapshot_pairs = []
     completion_input_evidence = False
     completion_has_held_state = False
     for row in unique_completions:
@@ -522,12 +530,14 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
             point = row.get("pointer")
         if isinstance(point, Mapping):
             point = [point.get("x"), point.get("y")]
-        completion_snapshots.append({"keys": sorted(str(value) for value in keys),
+        snapshot = {"keys": sorted(str(value) for value in keys),
             "mouse_buttons": sorted(_button_name(value) for value in buttons),
             "mouse_position": point, "mouse_coordinate_space": str(
                 (state.get("coordinate_space") if isinstance(state, Mapping) else
                  row.get("coordinate_space", "pixels")) or "pixels").casefold(),
-            "wheel": int(wheel or 0)})
+            "wheel": int(wheel or 0)}
+        completion_snapshots.append(snapshot)
+        completion_snapshot_pairs.append((row, snapshot))
     matching = next((row for row in snapshots if matches(row)), None)
     unexpected_input = any(
         not set(snapshot.get("keys", ())).issubset(set(requested["keys"])) or
@@ -535,18 +545,28 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         (int(snapshot.get("wheel", 0) or 0) != requested["wheel"] and
          int(snapshot.get("wheel", 0) or 0) != 0)
         for snapshot in snapshots)
+    # A no-input step is an explicit terminal release target. Runtime feedback
+    # during an intermediate running chunk may still report the inputs held by
+    # the preceding chunk; only terminal completion feedback may contradict the
+    # requested release. For held steps, every terminal snapshot still matters.
+    release_requested = not requested["keys"] and not requested["mouse_buttons"]
+    terminal_completion_snapshots = [snapshot for row, snapshot in completion_snapshot_pairs
+        if (final_chunk is not False and
+            str(row.get("state") or "").casefold() in {
+                "completed", "failed", "error", "interrupted", "cancelled"})]
+    states_to_check = terminal_completion_snapshots if release_requested else completion_snapshots
     runtime_held_mismatch = any(
         not set(snapshot.get("keys", ())).issubset(set(requested["keys"])) or
         not set(snapshot.get("mouse_buttons", ())).issubset(set(requested["mouse_buttons"]))
-        for snapshot in completion_snapshots)
+        for snapshot in states_to_check)
     # A requested action must be evidenced within each native chunk that contributes
     # physical duration; a matching key and button from separate snapshots is not enough.
     idle_unexpected_event = any(str(row.get("event") or "").casefold() in {
         "keydown", "mousedown", "mousemove", "wheel"} for row in unique_dispatches)
     if idle:
         input_ok = (completion_input_evidence and not idle_unexpected_event and
-            bool(completion_snapshots) and all(matches(snapshot)
-                for snapshot in completion_snapshots))
+            (final_chunk is False or bool(terminal_completion_snapshots) and
+             all(matches(snapshot) for snapshot in terminal_completion_snapshots)))
     else:
         input_ok = matching is not None and all(
             any(str(row.get("execution_id") or "") == native_id and matches(snapshot)
@@ -559,6 +579,8 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
     hold_verified = all(row[0] for row in hold_evidence) if requested["keys"] or requested["mouse_buttons"] else True
     hold_matched = all(row[1] for row in hold_evidence) if requested["keys"] or requested["mouse_buttons"] else True
     held_ms = sum(row[2] for row in hold_evidence) if hold_evidence else (actual_ms or 0.0)
+    has_requested_holds = bool(requested["keys"] or requested["mouse_buttons"])
+    held_frames = (int(round(held_ms / frame_duration_ms)) if has_requested_holds else actual_frames)
     states = list(native_states.values())
     failure = any(state in {"failed", "error"} for state in states)
     interrupted = any(state in {"interrupted", "cancelled"} for state in states)
@@ -566,18 +588,16 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         for state in states)
     requested_native_without_completion = bool(
         set(dispatch_native_ids) - set(completion_native_ids))
-    has_requested_holds = bool(requested["keys"] or requested["mouse_buttons"])
     # Wheel movement is an impulse even when the same native action positions
     # the pointer. Pointer coordinates are independently checked by matches().
     wheel_impulse_only = bool(requested["wheel"] and not requested["keys"] and
         not requested["mouse_buttons"])
     duration_applicable = requested_duration_ms > 0 and not wheel_impulse_only
-    expected_duration_ms = _quantized_duration_ms(requested_duration_ms, frame_duration_ms)
-    hold_duration_satisfied = (not has_requested_holds or held_ms > 1e-6 and
-        (expected_duration_ms <= 0 or held_ms + 1e-6 >= expected_duration_ms))
+    hold_duration_satisfied = (not has_requested_holds or held_frames is not None and
+        held_frames > 0 and held_frames >= requested_frames)
     duration_ok = (all_completed_chunks_timed and
-        (not duration_applicable or actual_ms is not None and
-         abs(actual_ms - expected_duration_ms) <= 1e-6) and
+        (not duration_applicable or actual_frames is not None and
+         actual_frames == requested_frames) and
         hold_duration_satisfied)
     if failure:
         status = "failed"
@@ -605,12 +625,12 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         # to claim that canonical script time has elapsed. Adapter timing is
         # frame-quantized already (e.g. 198 ms at 20 FPS is measured as 200 ms).
         # Continue until measured frames cover the full requested step.
-        quantized_duration_reached = (actual_ms is not None and
-            actual_ms + 1e-6 >= expected_duration_ms)
+        quantized_duration_reached = (actual_frames is not None and
+            actual_frames >= requested_frames)
         status = ("completed" if input_ok and duration_ok and quantized_duration_reached
             else "pending")
-    elif (not wheel_impulse_only and actual_ms is not None and expected_duration_ms > 0 and
-          actual_ms + 1e-6 < expected_duration_ms) or (
+    elif (not wheel_impulse_only and actual_frames is not None and requested_frames > 0 and
+          actual_frames < requested_frames) or (
           hold_verified and has_requested_holds and
           not hold_duration_satisfied):
         status = "partial"
@@ -629,6 +649,9 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         confirmed_physical_inputs=confirmed if unique_dispatches else None,
         requested_duration_ms=float(requested_duration_ms), actual_duration_ms=actual_ms,
         actual_hold_duration_ms=(held_ms if has_requested_holds else actual_ms),
+        requested_duration_frames=requested_frames,
+        actual_duration_frames=actual_frames,
+        actual_hold_duration_frames=held_frames,
         status=status, native_execution_pending=active)
 
 

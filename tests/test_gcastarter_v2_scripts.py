@@ -543,7 +543,7 @@ def _lifecycle_policy(title_image, play_image):
     policy._lifecycle_recommendations = {"start": [], "restart": []}
     policy._active_script = policy._script_library.scripts["cpu-move"]
     policy._active_script_step = 0
-    policy._active_step_remaining_ms = 100
+    policy._set_active_step_duration(100, 20)
     policy._active_script_source = "gcastarter_cpu_script"
     policy._active_script_request_id = None
     policy._script_queue = ScriptPriorityQueue()
@@ -876,7 +876,7 @@ def test_v2_arbitrates_an_active_multichunk_script_step():
             "mouse_position": None, "wheel": 0, "duration_ms": 396}]}})
     policy._active_script = policy._script_library.scripts["long-step"]
     policy._active_script_step = 0
-    policy._active_step_remaining_ms = 396
+    policy._set_active_step_duration(396, 30)
     policy._active_script_execution_id = "inv"
     policy._active_script_source = "gcastarter_cpu_script"
     policy._active_script_request_id = None
@@ -934,14 +934,14 @@ def test_tolerance_completed_120ms_step_advances_without_replaying_it():
              "wheel": 0, "duration_ms": 100}]}})
     policy._active_script = policy._script_library.scripts["two-step"]
     policy._active_script_step = 0
-    policy._active_step_remaining_ms = 120
+    policy._set_active_step_duration(120, 20)
     policy._active_script_execution_id = "inv"
     policy._active_script_source = "gcastarter_cpu_script"
     policy._active_script_request_id = None
     policy._previous_script = {"t": .5, "script_id": "two-step", "step_index": 0,
         "step": policy._active_script["steps"][0], "step_duration_ms": 120,
         "final_chunk": True, "script_execution_id": "inv", "source": "gcastarter_cpu_script",
-        "verified_before_ms": 0}
+        "verified_before_frames": 0}
     policy._verified_record_for_previous = lambda *_args: {
         "status": "completed", "actual_duration_ms": 100,
         "native_execution_pending": False}
@@ -1023,14 +1023,14 @@ def test_v2_pending_execution_branch_returns_without_unbound_action_id():
             "wheel": 0, "duration_ms": 198}]}})
     policy._active_script = policy._script_library.scripts["long"]
     policy._active_script_step = 0
-    policy._active_step_remaining_ms = 198
+    policy._set_active_step_duration(198, 20)
     policy._active_script_execution_id = "inv"
     policy._active_script_source = "gcastarter_cpu_script"
     policy._active_script_request_id = None
     policy._previous_script = {"t": .5, "script_id": "long", "step_index": 0,
         "step": policy._active_script["steps"][0], "step_duration_ms": 198,
         "final_chunk": True, "script_execution_id": "inv",
-        "source": "gcastarter_cpu_script", "verified_before_ms": 0}
+        "source": "gcastarter_cpu_script", "verified_before_frames": 0}
     policy._verified_record_for_previous = lambda *_args: {
         "status": "pending", "actual_duration_ms": None,
         "native_execution_pending": True}
@@ -1167,7 +1167,7 @@ def test_runtime_quantized_chunk_advances_only_when_script_step_is_complete(
                 "wheel": 0, "duration_ms": 300}]})
     policy._active_script = script
     policy._active_script_step = 0
-    policy._active_step_remaining_ms = step_duration
+    policy._set_active_step_duration(step_duration, 20)
     policy._active_script_execution_id = "short-inv"
     policy._active_script_source = "gcastarter_cpu_script"
     policy._active_script_request_id = None
@@ -1175,12 +1175,13 @@ def test_runtime_quantized_chunk_advances_only_when_script_step_is_complete(
     policy._previous_script = {"t": .5, "script_id": script["script_id"],
         "step_index": 0, "step": script["steps"][0], "step_duration_ms": step_duration,
         "final_chunk": False, "script_execution_id": "short-inv",
-        "source": "gcastarter_cpu_script", "verified_before_ms": 0,
+        "source": "gcastarter_cpu_script", "verified_before_frames": 0,
         "frame_duration_ms": 50, "viewport": (96, 60)}
 
-    native_action, native_duration = policy._script_action_chunk(script, 0, step_duration,
-        final_chunk=False)
-    assert native_duration == 198
+    native_action, native_frames = policy._script_action_chunk(script, 0,
+        policy._active_step_remaining_frames, fps=20, final_chunk=False)
+    from agents.runtime_quantization import quantize_duration_frames
+    assert native_frames == quantize_duration_frames(step_duration, 20)
     adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
     adapter.runtime = discover_official_gga_runtime(
         project_root=Path(__file__).resolve().parents[1]).activate()
@@ -1213,7 +1214,7 @@ def test_runtime_quantized_chunk_advances_only_when_script_step_is_complete(
     result = asyncio.run(policy._decide_script_v2(observation))
 
     assert policy._active_script_step == expected_step
-    assert policy._active_step_remaining_ms == 300
+    assert policy._active_step_remaining_frames == 6
     assert result.decision.plan.actions[0]["steps"][0]["keys"] == [expected_key]
     assert all(step["duration_ms"] > 0 for step in result.decision.plan.actions[0]["steps"])
 
@@ -1228,6 +1229,31 @@ def test_script_chunk_rejects_zero_remaining_duration():
         "mouse_position": None, "wheel": 0, "duration_ms": 100}]}
     with pytest.raises(ValueError, match="no remaining duration"):
         policy._script_action_chunk(script, 0, 0, final_chunk=False)
+
+
+@pytest.mark.parametrize(("duration_ms", "fps", "expected_frames"), [
+    (260, 25, 6), (300, 15, 4)])
+def test_script_chunks_sum_to_canonical_quantized_frames(duration_ms, fps, expected_frames):
+    from agents.gcastarter import GcaStarterPolicy
+    from agents.runtime_quantization import quantize_duration_frames
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._viewport = (1280, 720)
+    script = {"steps": [{"keys": ["w"], "mouse_buttons": [],
+        "mouse_position": None, "wheel": 0, "duration_ms": duration_ms}]}
+    remaining_frames = quantize_duration_frames(duration_ms, fps)
+    assert remaining_frames == expected_frames
+    executed_frames = 0
+    while remaining_frames:
+        action, chunk_frames = policy._script_action_chunk(script, 0,
+            remaining_frames, fps=fps, final_chunk=remaining_frames <=
+            quantize_duration_frames(198, fps))
+        chunk_duration_ms = sum(step["duration_ms"] for step in action["steps"])
+        assert chunk_frames > 0
+        assert quantize_duration_frames(chunk_duration_ms, fps) == chunk_frames
+        executed_frames += chunk_frames
+        remaining_frames -= chunk_frames
+    assert executed_frames == expected_frames
 
 
 def test_cpu_recovery_rejects_unsupported_explorer_input_without_error(monkeypatch):
@@ -1299,14 +1325,14 @@ def test_unverified_nonfinal_native_chunk_does_not_replay_same_script_chunk():
         "steps": [{"keys": ["d"], "mouse_buttons": [], "mouse_position": None,
             "wheel": 0, "duration_ms": 500}]})
     policy._active_script_step = 0
-    policy._active_step_remaining_ms = 500
+    policy._set_active_step_duration(500, 20)
     policy._active_script_execution_id = "old-inv"
     policy._active_script_source = "gcastarter_cpu_script"
     policy._active_script_request_id = None
     policy._previous_script = {"t": .5, "script_id": "long", "step_index": 0,
         "step": policy._active_script["steps"][0], "step_duration_ms": 500,
         "final_chunk": False, "script_execution_id": "old-inv",
-        "source": "gcastarter_cpu_script", "verified_before_ms": 0}
+        "source": "gcastarter_cpu_script", "verified_before_frames": 0}
     policy._script_verification_accumulators = {}
     policy._verified_record_for_previous = lambda *_args: {
         "status": "unverified", "actual_duration_ms": None,
@@ -1385,7 +1411,8 @@ def test_declared_restart_controls_reenter_recovery_after_title_returns():
     policy._active_script = None
     policy._active_script_step = 0
     policy._active_script_execution_id = None
-    policy._active_step_remaining_ms = 0
+    policy._active_step_remaining_frames = 0
+    policy._active_step_total_frames = 0
     policy._active_script_source = "gcastarter_lifecycle_script"
     policy._active_script_request_id = None
     policy._previous_script = None
