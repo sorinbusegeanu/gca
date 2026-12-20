@@ -1,4 +1,5 @@
-from agents._gcastarter.execution_verification import verify_script_step, verify_trace_script_steps
+from agents._gcastarter.execution_verification import (
+    ScriptStepEvidenceAccumulator, verify_script_step, verify_trace_script_steps)
 import pytest
 
 
@@ -72,3 +73,106 @@ def test_trace_assembler_uses_the_same_record_for_arbitration_dispatch_and_compl
     assert records[0].script_id == "fire-right"
     assert records[0].status == "completed"
     assert records[0].native_execution_ids == ("native",)
+
+
+def test_press_then_release_and_simultaneous_input_are_verified_across_interval():
+    invocation = "inv"
+    dispatches = [
+        {"script_execution_id": invocation, "script_step_index": 0,
+         "execution_id": "native", "physical_dispatch_id": "press",
+         "event": "input_state", "physical_input_state": {
+             "keys": ["d"], "buttons": ["right"], "client_x": 640,
+             "client_y": 360, "wheel": 0}},
+        {"script_execution_id": invocation, "script_step_index": 0,
+         "execution_id": "native", "physical_dispatch_id": "release",
+         "event": "input_state", "physical_input_state": {
+             "keys": [], "buttons": [], "client_x": 640,
+             "client_y": 360, "wheel": 0}},
+    ]
+    record = verify_script_step(script_id="combo", script_execution_id=invocation,
+        step_index=0, requested_inputs={"keys": ["d"], "mouse_buttons": ["right"],
+            "mouse_position": [0.5, 0.5], "wheel": 0}, requested_duration_ms=200,
+        dispatch_events=dispatches, completion_events=[{
+            "script_execution_id": invocation, "script_step_index": 0,
+            "execution_id": "native", "state": "completed",
+            "started_frame": 10, "terminated_frame": 14, "frame_duration_ms": 50}],
+        frame_duration_ms=50, viewport=(1280, 720))
+    assert record.status == "completed"
+    assert record.confirmed_physical_inputs["keys"] == ["d"]
+    assert record.actual_duration_ms == pytest.approx(200)
+
+
+def test_sequential_nonconcurrent_inputs_do_not_confirm_a_simultaneous_request():
+    record = verify_script_step(script_id="combo", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["d"], "mouse_buttons": ["left"],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=200,
+        dispatch_events=[
+            {"script_execution_id": "inv", "script_step_index": 0, "execution_id": "n",
+             "physical_dispatch_id": "key", "physical_input_state": {
+                 "keys": ["d"], "buttons": [], "wheel": 0}},
+            {"script_execution_id": "inv", "script_step_index": 0, "execution_id": "n",
+             "physical_dispatch_id": "button", "physical_input_state": {
+                 "keys": [], "buttons": ["left"], "wheel": 0}}],
+        completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "n", "state": "completed", "started_frame": 0,
+            "terminated_frame": 4, "frame_duration_ms": 50}], frame_duration_ms=50)
+    assert record.status == "partial"
+
+
+def test_native_chunks_accumulate_across_observations_and_use_runtime_frames():
+    accumulator = ScriptStepEvidenceAccumulator(script_id="move", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["d"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=396,
+        frame_duration_ms=33, viewport=(1280, 720))
+    for native_id, start_frame, end_frame in (("n1", 0, 6), ("n2", 6, 12)):
+        accumulator.add(dispatch_events=[{"script_execution_id": "inv",
+            "script_step_index": 0, "execution_id": native_id,
+            "physical_dispatch_id": f"{native_id}:key", "event": "input_state",
+            "physical_input_state": {"keys": ["d"], "buttons": [], "wheel": 0}}],
+            completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+                "execution_id": native_id, "state": "completed",
+                "started_frame": start_frame, "terminated_frame": end_frame,
+                "frame_duration_ms": 33}], final_chunk=(native_id == "n2"))
+    record = accumulator.record()
+    assert record.status == "completed"
+    assert record.actual_duration_ms == pytest.approx(396)
+    assert record.native_execution_ids == ("n1", "n2")
+
+
+def test_running_native_evidence_remains_pending_until_later_terminal_observation():
+    accumulator = ScriptStepEvidenceAccumulator(script_id="move", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["d"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=198,
+        frame_duration_ms=33)
+    dispatch = {"script_execution_id": "inv", "script_step_index": 0,
+        "execution_id": "native", "physical_dispatch_id": "native:key",
+        "physical_input_state": {"keys": ["d"], "buttons": [], "wheel": 0}}
+    accumulator.add(dispatch_events=[dispatch], completion_events=[{
+        "script_execution_id": "inv", "script_step_index": 0, "execution_id": "native",
+        "state": "running", "started_frame": 0, "observed_frame": 3,
+        "frame_duration_ms": 33}], final_chunk=True)
+    assert accumulator.record().status == "pending"
+    accumulator.add(completion_events=[{"script_execution_id": "inv",
+        "script_step_index": 0, "execution_id": "native", "state": "completed",
+        "started_frame": 0, "terminated_frame": 6, "frame_duration_ms": 33}])
+    assert accumulator.record().status == "completed"
+
+
+def test_trace_assembler_requires_canonical_full_script_step_durations():
+    events = [{"event_type": "gcastarter.script_arbitration", "payload": {
+        "script_id": "multi", "script_execution_id": "inv", "step_index": 0,
+        "step_count": 2, "step_duration_ms": 200,
+        "requested_inputs": {"keys": ["d"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, "script_step_final_chunk": True}},
+        {"event_type": "input.dispatched", "payload": {
+            "script_execution_id": "inv", "script_step_index": 0, "execution_id": "n",
+            "physical_dispatch_id": "n:key", "physical_input_state": {
+                "keys": ["d"], "buttons": [], "wheel": 0}}},
+        {"event_type": "action.execution_feedback", "payload": {
+            "script_execution_id": "inv", "script_step_index": 0, "execution_id": "n",
+            "state": "completed", "started_frame": 0, "terminated_frame": 4,
+            "frame_duration_ms": 50}}]
+    records = verify_trace_script_steps(events)
+    assert len(records) == 1
+    assert records[0].requested_duration_ms == 200
+    assert records[0].status == "partial"
