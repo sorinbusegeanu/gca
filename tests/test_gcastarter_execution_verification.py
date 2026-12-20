@@ -806,7 +806,11 @@ def test_idle_action_with_unexpected_keypress_is_a_physical_mismatch():
     assert record.status == "mismatch"
 
 
-def test_release_checks_terminal_held_state_but_ignores_intermediate_held_feedback():
+@pytest.mark.parametrize(("terminal_keys", "terminal_buttons"), [
+    (["w"], []), ([], ["left"]),
+])
+def test_release_checks_terminal_held_state_but_ignores_intermediate_held_feedback(
+        terminal_keys, terminal_buttons):
     dispatch = [{"script_execution_id": "inv", "script_step_index": 0,
         "execution_id": native, "physical_dispatch_id": f"{native}:release",
         "event": "input_state", "input_dispatch_frame": frame,
@@ -820,7 +824,8 @@ def test_release_checks_terminal_held_state_but_ignores_intermediate_held_feedba
     terminal_empty = {**common, "execution_id": "chunk-2", "state": "completed",
         "started_frame": 1, "terminated_frame": 2,
         "held_keys": [], "held_buttons": []}
-    terminal_held = {**terminal_empty, "held_keys": ["w"]}
+    terminal_held = {**terminal_empty, "held_keys": terminal_keys,
+        "held_buttons": terminal_buttons}
 
     released = verify_script_step(script_id="release", script_execution_id="inv",
         step_index=0, requested_inputs={"keys": [], "mouse_buttons": [],

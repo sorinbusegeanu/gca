@@ -590,12 +590,12 @@ def test_consolidation_does_not_use_observation_arrival_as_dispatch_time(tmp_pat
     assert result["scripts"][0]["executions"][0]["verification_status"] == "unverified"
 
 
-def test_execution_verification_accepts_frame_quantized_duration(tmp_path):
+def test_execution_verification_rejects_duration_one_frame_over_canonical(tmp_path):
     script = {"script_id": "quantized", "steps": [_step(["Space"], 100)]}
     events = _verified_dispatch_events(script, actual_ms=150)
     result = collect_script_execution_evidence([{"game_id": "sample", "events": events}],
         {script["script_id"]: script}, tmp_path)
-    assert result["scripts"][0]["executions"][0]["verification_status"] == "completed"
+    assert result["scripts"][0]["executions"][0]["verification_status"] == "unverified"
 
 
 def test_consolidation_sums_native_chunks_against_canonical_step_duration(tmp_path):
