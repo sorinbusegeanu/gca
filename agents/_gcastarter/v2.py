@@ -130,6 +130,7 @@ class GcaStarterV2Mixin:
         self._lifecycle_scripts = {"start": [], "restart": []}
         self._lifecycle_script_ids = set()
         self._title_matcher = None
+        self._lifecycle_start_indicated = False
         self._lifecycle_state = "start"
         self._gameplay_confirmed = False
         self._previous_strategic_findings = ""
@@ -185,6 +186,18 @@ class GcaStarterV2Mixin:
             r"\bany\s+(?:keyboard\s+)?key\b.{0,40}\b(start|begin|play)\b|"
             r"\b(start|begin|play)\b.{0,40}\bany\s+(?:keyboard\s+)?key\b",
             instructions, flags=re.IGNORECASE))
+        start_indicated = bool(declared_start or any_key_starts or re.search(
+            r"\b(?:press|hit|tap|click|use)\b.{0,45}\b(?:start|begin|play)\b|"
+            r"\b(?:start|begin|play)\b.{0,45}\b(?:button|key|to start|to begin)\b",
+            instructions, flags=re.IGNORECASE))
+        self._lifecycle_start_indicated = start_indicated
+        if not start_indicated:
+            # The first screenshot is not evidence of a title screen. When the
+            # public game description has no start cue, let the CPU explore from
+            # the initial observation instead of pressing a lifecycle key in
+            # possibly active gameplay.
+            self._lifecycle_state = "active"
+            self._gameplay_confirmed = True
         self._register_v2_lifecycle_scripts(allowed, declared_start, declared_restart,
                                              any_key_starts=any_key_starts)
         standard_gameplay = [("script", script_id)
@@ -358,9 +371,14 @@ class GcaStarterV2Mixin:
 
     def _lifecycle_decision(self, observation, gray: np.ndarray,
                             previous: Mapping[str, Any] | None,
-                            physical_status: str) -> tuple[bool, dict[str, Any] | None]:
+                            physical_status: str, *,
+                            native_execution_pending: bool = False
+                            ) -> tuple[bool, dict[str, Any] | None]:
         """Run one sequential, verified start/active/restart recovery flow."""
         if self._title_matcher is None:
+            if (self._lifecycle_state == "active" and
+                    not getattr(self, "_lifecycle_start_indicated", False)):
+                return False, None
             self._title_matcher = VisualTitleMatcher(gray)
         title_match = self._title_matcher.matches(gray)
         now = float(observation.t)
@@ -429,13 +447,28 @@ class GcaStarterV2Mixin:
         recovery["last_active_observation"] = None
         self.explorer.arm = None
 
+        if native_execution_pending:
+            return True, None
+
         if recovery.get("candidate_verified"):
+            observation_id = getattr(observation, "observation_id", None)
+            observation_key = (str(observation_id) if observation_id is not None
+                else ("elapsed", now))
+            if observation_key != recovery.get("last_transition_observation"):
+                recovery["last_transition_observation"] = observation_key
+                recovery["transition_wait_observations"] = int(
+                    recovery.get("transition_wait_observations", 0)) + 1
+            if recovery["transition_wait_observations"] < 2:
+                self._previous_script = None
+                return True, None
             failed_candidate = recovery.get("candidate")
             if failed_candidate:
                 recovery["attempted"].append(str(failed_candidate))
             recovery["candidate"] = None
             recovery["candidate_verified"] = False
             recovery["verified_steps"] = set()
+            recovery["transition_wait_observations"] = 0
+            recovery["last_transition_observation"] = None
 
         if self._active_script is None:
             recommendations = list(getattr(self, "_lifecycle_recommendations", {}).get(kind, ()))
@@ -912,7 +945,9 @@ class GcaStarterV2Mixin:
             self._title_matcher = None
             self._gameplay_confirmed = False
             self._lifecycle_recovery = None
-            self._lifecycle_state = "start"
+            self._lifecycle_state = ("start" if getattr(
+                self, "_lifecycle_start_indicated", False) else "active")
+            self._gameplay_confirmed = self._lifecycle_state == "active"
             self._script_verification_accumulators = {}
             self._gameplay_title_invalidated = False
             self._strategic_context_generation = int(
@@ -929,9 +964,11 @@ class GcaStarterV2Mixin:
         succeeded = self._action_succeeded(observation)
         previous, self._previous_script = self._previous_script, None
         physical = "unverified"
+        native_execution_pending = False
         if previous is not None:
             execution_record = self._verified_record_for_previous(observation, previous)
             physical = str(execution_record["status"])
+            native_execution_pending = bool(execution_record.get("native_execution_pending", False))
             record = {"t": previous["t"], "script_id": previous["script_id"],
                 "step_index": previous["step_index"], "accepted": succeeded,
                 "physical_execution_status": physical,
@@ -949,7 +986,7 @@ class GcaStarterV2Mixin:
                 if increase_ms:
                     self._active_step_remaining_ms = max(0,
                         self._active_step_remaining_ms - round(increase_ms))
-                if physical == "completed" and self._active_step_remaining_ms == 0:
+                if physical == "completed":
                     self._active_script_step += 1
                     if self._active_script_step >= len(self._active_script["steps"]):
                         self._active_script = None
@@ -958,7 +995,7 @@ class GcaStarterV2Mixin:
                     else:
                         self._active_step_remaining_ms = int(
                             self._active_script["steps"][self._active_script_step]["duration_ms"])
-                elif physical in {"failed", "interrupted"} or (
+                elif physical in {"failed", "mismatch", "interrupted"} or (
                         physical in {"partial", "unverified"} and previous.get("final_chunk")):
                     self._active_script = None
                     self._active_script_step = 0
@@ -974,11 +1011,19 @@ class GcaStarterV2Mixin:
             self._schedule_strategic_request(observation)
 
         lifecycle_handled, chosen = self._lifecycle_decision(
-            observation, gray, previous, physical)
+            observation, gray, previous, physical,
+            native_execution_pending=native_execution_pending)
         if lifecycle_handled:
             source = ("gcastarter_lifecycle_script" if self._previous_script is not None
                       else "gcastarter_lifecycle_wait")
             request_id = None
+            if native_execution_pending and previous is not None:
+                self._previous_script = previous
+        elif native_execution_pending and self._active_script is not None:
+            source = self._active_script_source
+            request_id = self._active_script_request_id
+            chosen = None
+            self._previous_script = previous
         else:
             source = self._active_script_source if self._active_script is not None else "gcastarter_cpu_script"
             request_id = self._active_script_request_id if self._active_script is not None else None
@@ -1060,7 +1105,8 @@ class GcaStarterV2Mixin:
         if lifecycle_handled:
             action_id = self._debug_selected_action(observation, chosen, source,
                 "visual_title_screen_lifecycle_recovery")
-        self._last_action_source = source if chosen is not None else None
+        self._last_action_source = (source if chosen is not None else
+            previous.get("source") if native_execution_pending and previous is not None else None)
         self._last_trace = {"gcastarter_selected_source": source,
             "gcastarter_script_queue_depth": len(list(self._script_queue)),
             "gcastarter_lifecycle_state": self._lifecycle_state,

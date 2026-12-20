@@ -171,7 +171,7 @@ def test_generated_run_id_uses_compact_version_timestamp_and_agent_name():
 
     stamp = datetime(2026, 12, 19, 6, 18, 47, tzinfo=timezone.utc)
 
-    assert _make_run_id(stamp) == "v211-20261219_061847-gcastarter"
+    assert _make_run_id(stamp) == "v213-20261219_061847-gcastarter"
 
 
 def test_debug_artifacts_include_raw_dumps_locally_and_only_summary_markdown_in_abti(tmp_path, monkeypatch):

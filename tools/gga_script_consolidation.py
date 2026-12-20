@@ -318,11 +318,12 @@ def collect_script_execution_evidence(
             selected_order = [row["step_index"] for row in segment]
             unique_order = list(dict.fromkeys(selected_order))
             ordered = unique_order == list(range(len(candidate["script"].get("steps", []))))
-            if not ordered and not any(value in {"failed", "interrupted"} for value in step_statuses):
+            if not ordered and not any(value in {"mismatch", "failed", "interrupted"}
+                                       for value in step_statuses):
                 status = "partial"
             elif "interrupted" in step_statuses:
                 status = "interrupted"
-            elif "failed" in step_statuses:
+            elif any(value in {"mismatch", "failed"} for value in step_statuses):
                 status = "failed"
             elif step_statuses and all(value == "completed" for value in step_statuses):
                 status = "completed"

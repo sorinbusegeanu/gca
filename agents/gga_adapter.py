@@ -525,6 +525,55 @@ def _dispatch_provenance(event: dict[str, Any], action: Mapping[str, Any],
     return result
 
 
+def _canonical_execution_duration_ms(actions: tuple[dict[str, Any], ...],
+                                    execution: Mapping[str, Any]) -> float | None:
+    expected_s = execution.get("expected_duration_s")
+    if isinstance(expected_s, (int, float)) and math.isfinite(float(expected_s)):
+        return max(0.0, float(expected_s) * 1000.0)
+    total_ms = 0.0
+    for action in actions:
+        kind = str(action.get("action") or "")
+        if kind in {"gamescaling_chunk", "lumine_chunk"}:
+            steps = action.get("steps", ())
+            if not isinstance(steps, (tuple, list)):
+                return None
+            total_ms += sum(max(0.0, float(step.get("duration_ms", 0) or 0))
+                for step in steps if isinstance(step, Mapping))
+        else:
+            default = 50 if kind in {"click", "press_key"} else 200
+            total_ms += _duration_ms(action, default=default)
+    return total_ms if actions else None
+
+
+def _confirmed_execution_timing(execution: Mapping[str, Any],
+                                actions: tuple[dict[str, Any], ...], observed_at: float,
+                                *, fps: float, frame: int | None
+                                ) -> dict[str, Any]:
+    start_frame = execution.get("started_frame", execution.get("submitted_frame"))
+    if not isinstance(start_frame, (int, float)):
+        start_frame = None
+    duration_ms = _canonical_execution_duration_ms(actions, execution)
+    start_time = execution.get("started_at_monotonic_s",
+        execution.get("submitted_at_monotonic_s"))
+    if (start_frame is not None and isinstance(frame, (int, float)) and
+            isinstance(fps, (int, float)) and float(fps) > 0):
+        start_time = float(observed_at) - max(0.0, float(frame) - float(start_frame)) / float(fps)
+    if not isinstance(start_time, (int, float)):
+        start_time = None
+    frame_ms = 1000.0 / max(1.0, float(fps))
+    end_frame = (int(round(float(start_frame) + float(duration_ms) / frame_ms))
+        if start_frame is not None and duration_ms is not None else None)
+    end_time = (float(start_time) + float(duration_ms) / 1000.0
+        if start_time is not None and duration_ms is not None else None)
+    return {"started_frame": int(start_frame) if start_frame is not None else None,
+        "terminated_frame": end_frame,
+        "started_at_monotonic_s": float(start_time) if start_time is not None else None,
+        "terminated_at_monotonic_s": end_time,
+        "expected_duration_ms": duration_ms,
+        "termination_timing_source": ("action_start_plus_scheduled_duration"
+            if end_time is not None else None)}
+
+
 def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | None,
                     observed_at: float, *, program_left_s: float = 0.0,
                     fps: float = 20.0, frame: int | None = None,
@@ -542,6 +591,8 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
     errors = () if accepted else (str(last_action.get("error") or last_action.get("notice") or
                                       "official GGA runtime declined or skipped the action"),)
     execution_id = str(execution.get("execution_id") or "")
+    timing = _confirmed_execution_timing(execution, actions, observed_at,
+        fps=fps, frame=frame)
     dispatch = (_physical_input_events(actions, execution, last_action, observed_at,
         fps=fps, frame=frame, program=program) if accepted and
         (tool in _PHYSICAL_TOOLS or execution.get("program_owner")) else [])
@@ -561,14 +612,16 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
             "request_id": execution.get("request_id"), "proposal_id": execution.get("proposal_id"),
             "controller_id": execution.get("controller_id"),
             "state": program_state,
-            "started_at_monotonic_s": execution.get("submitted_at_monotonic_s"),
-            "started_frame": execution.get("started_frame", execution.get("submitted_frame")),
+            "started_at_monotonic_s": timing["started_at_monotonic_s"],
+            "started_frame": timing["started_frame"],
             "observed_frame": frame,
             "observed_at_monotonic_s": observed_at,
-            "terminated_at_monotonic_s": observed_at if program_state in {
-                "completed", "failed", "interrupted"} else None,
-            "terminated_frame": frame if program_state in {
-                "completed", "failed", "interrupted"} else None,
+            "terminated_at_monotonic_s": (timing["terminated_at_monotonic_s"]
+                if program_state == "completed" else None),
+            "terminated_frame": (timing["terminated_frame"]
+                if program_state == "completed" else None),
+            "termination_timing_source": (timing["termination_timing_source"]
+                if program_state == "completed" else None),
             "frame_duration_ms": 1000.0 / max(1.0, fps),
             "candidate_id": execution.get("candidate_id"),
             "candidate_trial_id": execution.get("candidate_trial_id"),
@@ -599,16 +652,18 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
                 if isinstance(execution.get("component_influence"), Mapping) else {},
             "context_key": execution.get("candidate_context_key"),
             "state": program_state if execution.get("program_owner") else "completed",
-            "started_at_monotonic_s": execution.get("submitted_at_monotonic_s"),
-            "started_frame": execution.get("started_frame", execution.get("submitted_frame", frame)),
+            "started_at_monotonic_s": timing["started_at_monotonic_s"],
+            "started_frame": timing["started_frame"],
             "observed_frame": frame,
             "observed_at_monotonic_s": observed_at,
             "completed_at_monotonic_s": observed_at if not execution.get("program_owner") or
                 program_state == "completed" else None,
-            "terminated_at_monotonic_s": observed_at if not execution.get("program_owner") or
-                program_state in {"completed", "failed", "interrupted"} else None,
-            "terminated_frame": frame if not execution.get("program_owner") or
-                program_state in {"completed", "failed", "interrupted"} else None,
+            "terminated_at_monotonic_s": (timing["terminated_at_monotonic_s"]
+                if program_state == "completed" else None),
+            "terminated_frame": (timing["terminated_frame"]
+                if program_state == "completed" else None),
+            "termination_timing_source": (timing["termination_timing_source"]
+                if program_state == "completed" else None),
             "frame_duration_ms": 1000.0 / max(1.0, fps),
             "actual_input": bool(dispatch), "owner": execution.get("mode"),
             "held_keys": list((held_state or {}).get("keys", ())),
@@ -628,6 +683,12 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
             "pre_action_observation_id": execution.get("observation_id"),
             "candidate_id": execution.get("candidate_id"),
             "state": "completed", "actual_input": bool(dispatch),
+            "started_at_monotonic_s": timing["started_at_monotonic_s"],
+            "started_frame": timing["started_frame"],
+            "terminated_at_monotonic_s": timing["terminated_at_monotonic_s"],
+            "terminated_frame": timing["terminated_frame"],
+            "termination_timing_source": timing["termination_timing_source"],
+            "observed_at_monotonic_s": observed_at, "observed_frame": frame,
             "held_keys": list((held_state or {}).get("keys", ())),
             "held_buttons": list((held_state or {}).get("buttons", ())),
             "pointer": _confirmed_pointer(held_state, execution),
@@ -1942,6 +2003,8 @@ class GGAAgentAdapter:
                             "candidate_trial_id": self._active_program.get("candidate_trial_id"),
                             "observation_id": self._active_program.get("source_observation_id"),
                             "scene_id": observation.scene_id,
+                            "started_frame": self._active_program.get("started_frame"),
+                            "expected_duration_s": self._active_program.get("expected_duration_s"),
                             "submitted_at_monotonic_s": self._active_program.get("started_at_monotonic_s"),
                             "mode": self._active_program.get("mode"),
                             "confirmed_action_indexes": self._active_program.setdefault(
@@ -2093,6 +2156,8 @@ class GGAAgentAdapter:
                   "submitted_frame": int(getattr(observation, "step_index", 0) or 0),
                   "started_frame": (self._active_program.get("started_frame")
                       if self._active_program else int(getattr(observation, "step_index", 0) or 0)),
+                  "expected_duration_s": (self._active_program.get("expected_duration_s")
+                      if self._active_program else None),
                   "program_owner": program_owner,
                   "mode": mode,
                   "scene_id": observation.scene_id,
@@ -2158,6 +2223,9 @@ class GGAAgentAdapter:
                 not active_program.get("start_frame_confirmed") and last_action.get("ok") is True and
                 isinstance(last_action.get("frame"), (int, float))):
             active_program["started_frame"] = int(last_action["frame"])
+            last_execution["started_frame"] = int(last_action["frame"])
+        elif (isinstance(last_execution, dict) and not last_execution.get("program_owner") and
+                last_action.get("ok") is True and isinstance(last_action.get("frame"), (int, float))):
             last_execution["started_frame"] = int(last_action["frame"])
             active_program["start_frame_confirmed"] = True
         lumine_mode = self._is_lumine2_controller()

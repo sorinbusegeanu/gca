@@ -1242,3 +1242,28 @@ def test_action_outcome_keeps_native_frame_progress_across_continuation():
     assert completed.execution_events[0]["state"] == "completed"
     assert completed.execution_events[0]["terminated_frame"] == 16
     assert completed.execution_events[0]["execution_id"] == "native-step"
+
+
+def test_click_termination_uses_action_end_not_later_observation_frame():
+    from agents.gga_adapter import _action_outcome
+
+    outcome = _action_outcome({"ok": True, "frame": 10}, {
+        "execution_id": "click-1", "tool": "click", "canonical_action": {
+            "action": "click", "x": 20, "y": 30, "duration_ms": 50},
+        "started_frame": 10, "submitted_frame": 10,
+        "submitted_at_monotonic_s": 100.0,
+    }, 100.2, fps=20, frame=14)
+
+    event = outcome.execution_events[0]
+    assert event["started_frame"] == 10
+    assert event["terminated_frame"] == 11
+    assert event["observed_frame"] == 14
+    assert event["terminated_at_monotonic_s"] == pytest.approx(100.05)
+    from agents._gcastarter.execution_verification import verify_script_step
+    record = verify_script_step(script_id="start-click", script_execution_id="",
+        step_index=0, requested_inputs={"keys": [], "mouse_buttons": ["left"],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=50,
+        dispatch_events=outcome.input_events, completion_events=outcome.execution_events,
+        frame_duration_ms=50, viewport=(1280, 720))
+    assert record.status == "completed"
+    assert record.actual_duration_ms == pytest.approx(50)

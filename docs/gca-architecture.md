@@ -2,7 +2,7 @@
 
 GCA plays unfamiliar browser games from screenshots and public instructions. Its job is to improve gameplay score, not to maximize model calls, action counts, or enabled capabilities.
 
-**Architecture status:** Sections 1–5 describe the established V1 runtime. Section 6 documents the implemented V2 script-based strategic gameplay architecture. The current GCA Starter release is **V2.1.1**; its lifecycle and CPU resumption corrections are recorded in [the V2.1.1 experiment](experiments/GCA-Starter-V2.1.1-lifecycle-resumption.md). Its two-game fast evaluation is recorded separately; the standard four-game benchmark remains unrun.
+**Architecture status:** Sections 1–5 describe the established V1 runtime. Section 6 documents the implemented V2 script-based strategic gameplay architecture. The current GCA Starter release is **V2.1.3**; execution timing, verification and script progression corrections are recorded in [the V2.1.3 experiment](experiments/GCA-Starter-V2.1.3-execution-verification.md). Its two-game fast evaluation is recorded separately; the standard four-game benchmark remains unrun.
 
 ## 1. Runtime boundary
 

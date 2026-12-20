@@ -115,7 +115,7 @@ def test_sequential_nonconcurrent_inputs_do_not_confirm_a_simultaneous_request()
         completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
             "execution_id": "n", "state": "completed", "started_frame": 0,
             "terminated_frame": 4, "frame_duration_ms": 50}], frame_duration_ms=50)
-    assert record.status == "failed"
+    assert record.status == "mismatch"
 
 
 def test_native_chunks_accumulate_across_observations_and_use_runtime_frames():
@@ -151,10 +151,12 @@ def test_running_native_evidence_remains_pending_until_later_terminal_observatio
         "state": "running", "started_frame": 0, "observed_frame": 3,
         "frame_duration_ms": 33}], final_chunk=True)
     assert accumulator.record().status == "pending"
+    assert accumulator.record().native_execution_pending is True
     accumulator.add(completion_events=[{"script_execution_id": "inv",
         "script_step_index": 0, "execution_id": "native", "state": "completed",
         "started_frame": 0, "terminated_frame": 6, "frame_duration_ms": 33}])
     assert accumulator.record().status == "completed"
+    assert accumulator.record().native_execution_pending is False
 
 
 def test_trace_assembler_requires_canonical_full_script_step_durations():
@@ -198,7 +200,76 @@ def test_runtime_game_clock_dispatch_interval_beats_slow_completion_polling():
             "script_execution_id": invocation, "script_step_index": 0,
             "execution_id": "native-click", "state": "completed",
             "started_at_monotonic_s": 10.0, "terminated_at_monotonic_s": 10.376,
+            "observed_at_monotonic_s": 10.376, "observed_frame": 14,
             "frame_duration_ms": 50}], frame_duration_ms=50, viewport=(1600, 1000))
 
     assert record.status == "completed"
     assert record.actual_duration_ms == pytest.approx(50)
+
+
+def test_irrelevant_uncompleted_dispatch_does_not_misalign_verified_input():
+    record = verify_script_step(script_id="move", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=100,
+        dispatch_events=[
+            {"script_execution_id": "inv", "script_step_index": 0,
+             "execution_id": "chunk-without-terminal", "physical_dispatch_id": "old",
+             "event": "keydown", "key": "x",
+             "physical_input_state": {"keys": ["x"], "buttons": [], "wheel": 0}},
+            {"script_execution_id": "inv", "script_step_index": 0,
+             "execution_id": "chunk-completed", "physical_dispatch_id": "current",
+             "event": "keydown", "key": "w",
+             "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}},
+        ], completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "chunk-completed", "state": "completed",
+            "started_frame": 10, "terminated_frame": 12, "frame_duration_ms": 50}])
+
+    assert record.status == "completed"
+
+
+def test_idle_action_with_unexpected_keypress_is_a_physical_mismatch():
+    record = verify_script_step(script_id="wait", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": [], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=100,
+        dispatch_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "native", "physical_dispatch_id": "w-down",
+            "event": "keydown", "key": "w",
+            "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}}],
+        completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "native", "state": "completed", "started_frame": 1,
+            "terminated_frame": 3, "frame_duration_ms": 50,
+            "held_keys": ["w"], "held_buttons": [], "wheel": 0}])
+
+    assert record.status == "mismatch"
+
+
+def test_one_millisecond_hold_is_partial_for_a_hundred_millisecond_request():
+    record = verify_script_step(script_id="hold", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=100,
+        dispatch_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "native", "physical_dispatch_id": "w-down",
+            "event": "keydown", "key": "w",
+            "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}}],
+        completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "native", "state": "completed", "started_frame": 10,
+            "terminated_frame": 10, "started_at_monotonic_s": 5.0,
+            "terminated_at_monotonic_s": 5.001, "frame_duration_ms": 50}])
+
+    assert record.status == "partial"
+    assert record.actual_duration_ms == pytest.approx(1)
+
+
+def test_completed_action_without_execution_timing_is_unverified():
+    record = verify_script_step(script_id="hold", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=100,
+        dispatch_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "native", "physical_dispatch_id": "w-down",
+            "event": "keydown", "key": "w",
+            "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}}],
+        completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "native", "state": "completed"}])
+
+    assert record.status == "unverified"
+    assert record.actual_duration_ms is None

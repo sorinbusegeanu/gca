@@ -522,7 +522,7 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
             "verified_steps": verified_script_steps,
             "step_status_counts": {status: sum(row["status"] == status
                 for row in verified_script_steps)
-                for status in ("completed", "partial", "failed", "interrupted", "unverified")},
+                for status in ("completed", "partial", "mismatch", "failed", "interrupted", "unverified")},
             "requested_executed_discrepancies": discrepancies,
         },
         "input_activity": {"confirmed_input_observation_count": len(input_times),

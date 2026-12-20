@@ -16,6 +16,7 @@ class ScriptExecutionRecord:
     requested_duration_ms: float
     actual_duration_ms: float | None
     status: str
+    native_execution_pending: bool = False
 
     @property
     def confirmed(self) -> bool:
@@ -105,7 +106,27 @@ def _native_durations(completions: Sequence[Mapping[str, Any]], frame_duration_m
         end = next((_frame(row, ("terminated_frame", "completed_frame", "end_frame", "frame"))
             for row in reversed(rows) if _frame(row, (
                 "terminated_frame", "completed_frame", "end_frame", "frame")) is not None), None)
-        if start is not None and end is not None:
+        start_time = next((row.get("started_at_monotonic_s") for row in rows
+            if isinstance(row.get("started_at_monotonic_s"), (int, float))), None)
+        end_time = terminal.get("terminated_at_monotonic_s",
+            terminal.get("completed_at_monotonic_s"))
+        observed_time = terminal.get("observed_at_monotonic_s")
+        timing_source = terminal.get("termination_timing_source")
+        timestamp_is_termination = (isinstance(end_time, (int, float)) and
+            (timing_source == "action_start_plus_scheduled_duration" or
+             not isinstance(observed_time, (int, float)) or
+             abs(float(end_time) - float(observed_time)) > 1e-9))
+        end = next((_frame(row, ("terminated_frame", "completed_frame", "end_frame", "frame"))
+            for row in reversed(rows) if _frame(row, (
+                "terminated_frame", "completed_frame", "end_frame", "frame")) is not None), None)
+        observed_frame = terminal.get("observed_frame")
+        frame_is_termination = (end is not None and
+            (timing_source == "action_start_plus_scheduled_duration" or
+             not isinstance(observed_frame, (int, float)) or
+             float(end) != float(observed_frame)))
+        if (isinstance(start_time, (int, float)) and timestamp_is_termination):
+            duration = max(0.0, float(end_time) - float(start_time)) * 1000.0
+        elif start is not None and end is not None and frame_is_termination:
             quantum_row = next((row for row in reversed(rows)
                 if _frame(row, ("terminated_frame", "completed_frame", "end_frame", "frame")) is not None), terminal)
             quantum = float(quantum_row.get("frame_duration_ms", frame_duration_ms) or frame_duration_ms)
@@ -118,21 +139,17 @@ def _native_durations(completions: Sequence[Mapping[str, Any]], frame_duration_m
                 # provide the interval in which the input was actually held.
                 duration = max(game_times) - min(game_times)
                 duration = max(0.0, duration) * 1000.0
+            elif isinstance(start_time, (int, float)) and timestamp_is_termination:
+                duration = max(0.0, float(end_time) - float(start_time)) * 1000.0
             else:
-                start_time = next((row.get("started_at_monotonic_s") for row in rows
-                    if isinstance(row.get("started_at_monotonic_s"), (int, float))), None)
-                end_time = terminal.get("terminated_at_monotonic_s",
-                    terminal.get("completed_at_monotonic_s"))
-                duration = (max(0.0, float(end_time) - float(start_time)) * 1000.0
-                    if isinstance(start_time, (int, float)) and isinstance(end_time, (int, float))
-                    else 0.0)
+                continue
         durations[native_id] = duration
     return durations, states
 
 
 def _matched_snapshots(dispatches: Sequence[Mapping[str, Any]], native_ids: Sequence[str]
-                       ) -> list[dict[str, Any]]:
-    snapshots: list[dict[str, Any]] = []
+                       ) -> list[tuple[Mapping[str, Any], dict[str, Any]]]:
+    snapshots: list[tuple[Mapping[str, Any], dict[str, Any]]] = []
     current_keys: set[str] = set()
     current_buttons: set[str] = set()
     current_position = None
@@ -151,8 +168,9 @@ def _matched_snapshots(dispatches: Sequence[Mapping[str, Any]], native_ids: Sequ
             if point is not None:
                 current_position = point
             current_wheel = int(state.get("wheel", 0) or 0)
-            snapshots.append({"keys": sorted(current_keys), "mouse_buttons": sorted(current_buttons),
-                "mouse_position": current_position, "wheel": current_wheel})
+            snapshots.append((row, {"keys": sorted(current_keys),
+                "mouse_buttons": sorted(current_buttons), "mouse_position": current_position,
+                "wheel": current_wheel}))
             continue
         name = str(row.get("event") or "").casefold()
         key, button = row.get("key"), _button_name(row.get("button"))
@@ -169,8 +187,9 @@ def _matched_snapshots(dispatches: Sequence[Mapping[str, Any]], native_ids: Sequ
             current_position = point
         if name == "wheel":
             current_wheel = -int(row.get("delta_y", row.get("deltaY", 0)) or 0)
-        snapshots.append({"keys": sorted(current_keys), "mouse_buttons": sorted(current_buttons),
-            "mouse_position": current_position, "wheel": current_wheel})
+        snapshots.append((row, {"keys": sorted(current_keys),
+            "mouse_buttons": sorted(current_buttons), "mouse_position": current_position,
+            "wheel": current_wheel}))
     return snapshots
 
 
@@ -200,7 +219,8 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         "mouse_buttons": sorted(_button_name(value) for value in requested_inputs.get("mouse_buttons", ())),
         "mouse_position": requested_position,
         "wheel": int(requested_inputs.get("wheel", 0) or 0)}
-    snapshots = _matched_snapshots(unique_dispatches, native_ids)
+    snapshot_pairs = _matched_snapshots(unique_dispatches, native_ids)
+    snapshots = [snapshot for _, snapshot in snapshot_pairs]
     width, height = viewport
     expected_position = ([float(requested_position[0]) * width,
         float(requested_position[1]) * height] if requested_position is not None else None)
@@ -220,13 +240,44 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         return all(abs(float(a) - float(b)) <= 2.0 for a, b in zip(actual_position, expected_position))
     idle = not (requested["keys"] or requested["mouse_buttons"] or requested["wheel"] or
         requested_position is not None)
+    completion_snapshots = []
+    completion_input_evidence = False
+    for row in unique_completions:
+        has_input_state = any(key in row for key in (
+            "held_keys", "held_buttons", "pointer", "wheel", "physical_input_state"))
+        if not has_input_state:
+            continue
+        completion_input_evidence = True
+        state = row.get("physical_input_state")
+        if isinstance(state, Mapping):
+            keys = state.get("keys", ()) or ()
+            buttons = state.get("buttons", state.get("mouse_buttons", ())) or ()
+            wheel = state.get("wheel", 0)
+            point = _coordinate(row)
+        else:
+            keys = row.get("held_keys", ()) or ()
+            buttons = row.get("held_buttons", ()) or ()
+            wheel = row.get("wheel", 0)
+            point = row.get("pointer")
+        if isinstance(point, Mapping):
+            point = [point.get("x"), point.get("y")]
+        completion_snapshots.append({"keys": sorted(str(value) for value in keys),
+            "mouse_buttons": sorted(_button_name(value) for value in buttons),
+            "mouse_position": point, "wheel": int(wheel or 0)})
     matching = next((row for row in snapshots if matches(row)), None)
     # A requested action must be evidenced within each native chunk that contributes
     # physical duration; a matching key and button from separate snapshots is not enough.
-    input_ok = idle or (matching is not None and all(
-        any(str(row.get("execution_id") or "") == native_id and matches(snapshot)
-            for row, snapshot in zip(unique_dispatches, snapshots))
-        for native_id in durations))
+    idle_unexpected_event = any(str(row.get("event") or "").casefold() in {
+        "keydown", "mousedown", "mousemove", "wheel"} for row in unique_dispatches)
+    if idle:
+        input_ok = (completion_input_evidence and not idle_unexpected_event and
+            bool(completion_snapshots) and all(matches(snapshot)
+                for snapshot in completion_snapshots))
+    else:
+        input_ok = matching is not None and all(
+            any(str(row.get("execution_id") or "") == native_id and matches(snapshot)
+                for row, snapshot in snapshot_pairs)
+            for native_id in durations)
     states = list(native_states.values())
     failure = any(state in {"failed", "error"} for state in states)
     interrupted = any(state in {"interrupted", "cancelled"} for state in states)
@@ -245,10 +296,12 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         status = "partial" if unique_dispatches else "unverified"
     elif not durations:
         status = "unverified"
+    elif idle and not completion_input_evidence:
+        status = "unverified"
     elif not idle and not unique_dispatches:
         status = "unverified"
-    elif not input_ok and snapshots:
-        status = "failed"
+    elif not input_ok and (snapshots or completion_snapshots or idle_unexpected_event):
+        status = "mismatch"
     elif final_chunk is False:
         status = "pending"
     elif not input_ok:
@@ -263,7 +316,7 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         native_execution_ids=native_ids, requested_inputs=requested,
         confirmed_physical_inputs=confirmed if unique_dispatches else None,
         requested_duration_ms=float(requested_duration_ms), actual_duration_ms=actual_ms,
-        status=status)
+        status=status, native_execution_pending=active)
 
 
 class ScriptStepEvidenceAccumulator:

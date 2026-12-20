@@ -716,6 +716,65 @@ def test_lifecycle_candidate_failure_advances_without_timeout_or_queue_ownership
     assert "restart-space" in policy._lifecycle_recovery["attempted"]
 
 
+def test_verified_restart_waits_for_transition_before_trying_another_candidate():
+    import numpy as np
+    from agents.gcastarter import VisualTitleMatcher
+
+    title = np.zeros((60, 96), dtype=np.float32)
+    policy = _lifecycle_policy(_jpeg_image(title), _jpeg_image(title))
+    policy._title_matcher = VisualTitleMatcher(title)
+    policy._lifecycle_state = "restart"
+    policy._gameplay_confirmed = True
+    policy._lifecycle_decision(type("Obs", (), {"t": 1.0, "observation_id": "title-1"})(),
+        title, None, "unverified")
+    completed = dict(policy._previous_script)
+    policy._active_script = None
+
+    handled, wait_action = policy._lifecycle_decision(
+        type("Obs", (), {"t": 1.2, "observation_id": "title-2"})(),
+        title, completed, "completed")
+
+    assert handled
+    assert wait_action is None
+    assert policy._previous_script is None
+    assert policy._lifecycle_recovery["candidate"] == "restart-space"
+    assert "restart-space" not in policy._lifecycle_recovery["attempted"]
+
+
+def test_initial_gameplay_without_public_start_cue_is_not_sent_lifecycle_input(monkeypatch):
+    import asyncio
+    from PIL import Image
+
+    active = Image.new("RGB", (96, 60), "#808080")
+    stream = __import__("io").BytesIO()
+    active.save(stream, format="JPEG", quality=100)
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"w", "Space"},
+        control_notes="Use W to move and Space to fire.")
+
+    asyncio.run(policy.decide(_production_observation(0.0, stream.getvalue())))
+
+    assert policy._lifecycle_state == "active"
+    assert policy._last_action_source != "gcastarter_lifecycle_script"
+
+
+def test_episode_clock_reset_preserves_active_startup_without_public_start_cue(monkeypatch):
+    import asyncio
+    from PIL import Image
+
+    active = Image.new("RGB", (96, 60), "#808080")
+    stream = __import__("io").BytesIO()
+    active.save(stream, format="JPEG", quality=100)
+    image = stream.getvalue()
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"w", "Space"},
+        control_notes="Use W to move and Space to fire.")
+
+    asyncio.run(policy.decide(_production_observation(0.0, image)))
+    asyncio.run(policy.decide(_production_observation(0.0, image)))
+
+    assert policy._lifecycle_state == "active"
+    assert policy._last_action_source != "gcastarter_lifecycle_script"
+
+
 def test_restart_transition_resumes_gameplay_even_when_candidate_execution_is_unverified():
     import numpy as np
     from agents.gcastarter import VisualTitleMatcher
@@ -836,6 +895,97 @@ def test_v2_arbitrates_an_active_multichunk_script_step():
     assert result.decision.plan.actions
     assert policy._previous_script["step_duration_ms"] == 396
     assert policy._previous_script["final_chunk"] is False
+
+
+def test_tolerance_completed_120ms_step_advances_without_replaying_it():
+    import asyncio
+    import numpy as np
+    from types import SimpleNamespace
+    from agents._gcastarter.strategic_scripts import ScriptPriorityQueue
+    from agents.gcastarter import GcaStarterPolicy
+
+    class Explorer:
+        last_elapsed = 0.5
+        last_kind = "script"
+        arms = []
+        arm = None
+        arm_age = 0
+        diff = 0.0
+        def step(self, _observation, *, reward_eligible=False):
+            self.last_elapsed = 0.6
+            return {}
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.cpu_only = True
+    policy.explorer = Explorer()
+    policy._viewport = (1280, 720)
+    policy._strategic_scene_id = None
+    policy._strategic_history = deque()
+    policy._script_queue = ScriptPriorityQueue()
+    policy._script_library = SimpleNamespace(scripts={"two-step": {
+        "script_id": "two-step", "steps": [
+            {"keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+             "wheel": 0, "duration_ms": 120},
+            {"keys": ["d"], "mouse_buttons": [], "mouse_position": None,
+             "wheel": 0, "duration_ms": 100}]}})
+    policy._active_script = policy._script_library.scripts["two-step"]
+    policy._active_script_step = 0
+    policy._active_step_remaining_ms = 120
+    policy._active_script_execution_id = "inv"
+    policy._active_script_source = "gcastarter_cpu_script"
+    policy._active_script_request_id = None
+    policy._previous_script = {"t": .5, "script_id": "two-step", "step_index": 0,
+        "step": policy._active_script["steps"][0], "step_duration_ms": 120,
+        "final_chunk": True, "script_execution_id": "inv", "source": "gcastarter_cpu_script",
+        "verified_before_ms": 0}
+    policy._verified_record_for_previous = lambda *_args: {
+        "status": "completed", "actual_duration_ms": 100,
+        "native_execution_pending": False}
+    policy._previous_cpu_action_confirmed = lambda _observation: False
+    policy._lifecycle_state = "active"
+    policy._gameplay_confirmed = True
+    policy._lifecycle_script_ids = set()
+    policy._title_matcher = SimpleNamespace(matches=lambda _image: False)
+    policy._trace_writer = None
+    policy.debug_dump_writer = None
+    policy._debug_selected_action = lambda *_args, **_kwargs: None
+
+    observation = SimpleNamespace(t=.6, observation_id="obs-2", episode_id="ep",
+        image_bytes=_jpeg_image(np.zeros((60, 96), dtype=np.float32)),
+        screenshot_path=None, public_info={"width": 1280, "height": 720, "fps": 20},
+        previous_result={"ok": True, "tool": "skip"}, scene_id=None)
+    result = asyncio.run(policy._decide_script_v2(observation))
+
+    assert policy._active_script_step == 1
+    assert policy._previous_script["step_index"] == 1
+    assert policy._previous_script["step"]["keys"] == ["d"]
+    assert result.decision.plan.actions
+
+
+def test_pending_execution_does_not_emit_another_native_action():
+    from pathlib import Path
+    from types import SimpleNamespace
+    from agents.gga_adapter import GGAAgentAdapter
+    from tools.gga_runtime import discover_official_gga_runtime
+    from harnesses.actions import ActionPlan
+    from harnesses.base import Decision
+
+    adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
+    adapter.runtime = discover_official_gga_runtime(
+        project_root=Path(__file__).resolve().parents[1]).activate()
+    adapter._active_program = {"execution_id": "native", "owner": "cpu:1",
+        "actions": [{"action": "gamescaling_chunk", "steps": [
+            {"keys": ["w"], "buttons": [], "duration_ms": 198}]}],
+        "started_at_monotonic_s": 1.0, "started_frame": 20}
+    proposal = SimpleNamespace(controller_id="gcastarter_cpu",
+        decision=Decision(plan=ActionPlan(actions=[]), note="continue pending script"))
+
+    action, execution = adapter._tool_action([], observation=SimpleNamespace(
+        public_info={"width": 1280, "height": 720}, scene_id=None),
+        proposal=proposal, mode="cpu", macro_proposal=None, tools=None)
+
+    assert action.tool == "skip"
+    assert execution["continued_program"] is True
 
 
 def test_v2_cpu_policy_initializes_v2_components_without_legacy_agent57():
