@@ -195,6 +195,91 @@ def test_dispatch_without_matching_native_completion_keeps_step_unverified():
     assert record.status == "unverified"
 
 
+@pytest.mark.parametrize(("requested_ms", "held_ms"), [(60, 50), (120, 100)])
+def test_hold_duration_accepts_one_frame_quantization(requested_ms, held_ms):
+    held_frames = held_ms // 50
+    record = verify_script_step(script_id="quantized", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=requested_ms,
+        dispatch_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "n", "physical_dispatch_id": "press", "event": "keydown",
+            "key": "w", "input_dispatch_frame": 10,
+            "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}},
+            {"script_execution_id": "inv", "script_step_index": 0,
+             "execution_id": "n", "physical_dispatch_id": "release", "event": "keyup",
+             "key": "w", "input_dispatch_frame": 10 + held_frames,
+             "physical_input_state": {"keys": [], "buttons": [], "wheel": 0}}],
+        completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "n", "state": "completed", "started_frame": 10,
+            "terminated_frame": 10 + held_frames, "frame_duration_ms": 50,
+            "held_keys": [], "held_buttons": []}], frame_duration_ms=50)
+    assert record.status == "completed"
+    assert record.actual_hold_duration_ms == pytest.approx(held_ms)
+
+
+def test_hold_duration_still_rejects_more_than_one_frame_short():
+    record = verify_script_step(script_id="short", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=200,
+        dispatch_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "n", "physical_dispatch_id": "press", "event": "keydown",
+            "key": "w", "input_dispatch_frame": 0,
+            "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}},
+            {"script_execution_id": "inv", "script_step_index": 0,
+             "execution_id": "n", "physical_dispatch_id": "release", "event": "keyup",
+             "key": "w", "input_dispatch_frame": 2,
+             "physical_input_state": {"keys": [], "buttons": [], "wheel": 0}}],
+        completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "n", "state": "completed", "started_frame": 0,
+            "terminated_frame": 2, "frame_duration_ms": 50,
+            "held_keys": [], "held_buttons": []}], frame_duration_ms=50)
+    assert record.status == "partial"
+
+
+def test_runtime_held_state_contradiction_is_mismatch():
+    record = verify_script_step(script_id="hold-w", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=100,
+        dispatch_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "n", "physical_dispatch_id": "press", "event": "keydown",
+            "key": "w", "input_dispatch_frame": 0,
+            "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}},
+            {"script_execution_id": "inv", "script_step_index": 0,
+             "execution_id": "n", "physical_dispatch_id": "release", "event": "keyup",
+             "key": "w", "input_dispatch_frame": 2,
+             "physical_input_state": {"keys": [], "buttons": [], "wheel": 0}}],
+        completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "n", "state": "completed", "started_frame": 0,
+            "terminated_frame": 2, "frame_duration_ms": 50,
+            "held_keys": ["x"], "held_buttons": []}], frame_duration_ms=50)
+    assert record.status == "mismatch"
+
+
+@pytest.mark.parametrize(("actual_position", "coordinate_space"), [
+    ([1, 1], "pixels"), ([0, 0], "normalized")])
+def test_mouse_coordinate_space_is_explicit(actual_position, coordinate_space):
+    record = verify_script_step(script_id="click", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": [], "mouse_buttons": ["left"],
+            "mouse_position": [0, 0], "mouse_coordinate_space": "normalized", "wheel": 0},
+        requested_duration_ms=50, dispatch_events=[{"script_execution_id": "inv",
+            "script_step_index": 0, "execution_id": "n", "physical_dispatch_id": "click",
+            "event": "input_state", "coordinate_space": coordinate_space,
+            "input_dispatch_frame": 0, "physical_input_state": {
+                "keys": [], "buttons": ["left"], "x": actual_position[0],
+                "y": actual_position[1], "coordinate_space": coordinate_space, "wheel": 0}},
+            {"script_execution_id": "inv", "script_step_index": 0, "execution_id": "n",
+             "physical_dispatch_id": "release", "event": "input_state",
+             "coordinate_space": coordinate_space, "input_dispatch_frame": 1,
+             "physical_input_state": {"keys": [], "buttons": [], "x": actual_position[0],
+                 "y": actual_position[1], "coordinate_space": coordinate_space, "wheel": 0}}],
+        completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "n", "state": "completed", "started_frame": 0,
+            "terminated_frame": 1, "frame_duration_ms": 50,
+            "held_keys": [], "held_buttons": []}], frame_duration_ms=50,
+        viewport=(1280, 720))
+    assert record.status == "completed"
+
+
 def test_press_release_interval_is_sufficient_without_redundant_terminal_timestamp():
     dispatches = [
         {"script_execution_id": "inv", "script_step_index": 0, "execution_id": "n",

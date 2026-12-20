@@ -531,8 +531,20 @@ class GcaStarterV2Mixin:
             recovery["verified_steps"] = set()
             recovery["candidate_verified"] = False
 
-        script_id = self._active_script["script_id"]
         step = self._active_script["steps"][self._active_script_step]
+        if self._active_step_remaining_ms <= 0 and not step.get("wheel"):
+            failed_id = str(self._active_script.get("script_id") or "")
+            if failed_id:
+                recovery["attempted"].append(failed_id)
+            recovery["candidate"] = None
+            recovery["candidate_verified"] = False
+            recovery["verified_steps"] = set()
+            self._active_script = None
+            self._active_script_step = 0
+            self._active_script_execution_id = None
+            self._previous_script = None
+            return True, None
+        script_id = self._active_script["script_id"]
         step_final_chunk = bool(step.get("wheel")) or self._active_step_remaining_ms <= 198
         script_final_chunk = (step_final_chunk and
             self._active_script_step == len(self._active_script["steps"]) - 1)
@@ -548,8 +560,10 @@ class GcaStarterV2Mixin:
             "step_index": self._active_script_step, "step": dict(step),
             "frame_duration_ms": 1000.0 / max(1.0, float(getattr(observation, "fps", 20) or 20)),
             "viewport": getattr(self, "_viewport", (1280, 720))}
-        verified_before = float(self._verification_accumulator(
-            verification_previous).record().actual_duration_ms or 0)
+        previous_record = self._verification_accumulator(verification_previous).record()
+        verified_before = float(previous_record.actual_hold_duration_ms
+            if previous_record.actual_hold_duration_ms is not None else
+            previous_record.actual_duration_ms or 0)
         self._previous_script = {"t": now, "script_id": script_id,
             "step_index": self._active_script_step, "step_count": len(self._active_script["steps"]),
             "dispatched_ms": dispatched_ms, "step": dict(step),
@@ -910,6 +924,8 @@ class GcaStarterV2Mixin:
         if int(step["wheel"]):
             action = script_step_to_action(step, viewport=self._viewport)
             return action, int(step["duration_ms"])
+        if int(remaining_ms) <= 0:
+            raise ValueError("cannot dispatch a script continuation with no remaining duration")
         duration = min(int(remaining_ms), 198)
         slices, rest = [], duration
         position = step.get("mouse_position")
@@ -1010,7 +1026,9 @@ class GcaStarterV2Mixin:
                 record["request_id"] = previous["request_id"]
         if self._active_script is not None and previous is not None:
             if previous.get("script_execution_id") == getattr(self, "_active_script_execution_id", None):
-                verified_ms = float(execution_record.get("actual_duration_ms") or 0)
+                actual_hold = execution_record.get("actual_hold_duration_ms")
+                verified_ms = float(actual_hold if actual_hold is not None else
+                    execution_record.get("actual_duration_ms") or 0)
                 increase_ms = max(0.0, verified_ms - float(previous.get("verified_before_ms", 0)))
                 if increase_ms:
                     self._active_step_remaining_ms = max(0,
@@ -1027,6 +1045,12 @@ class GcaStarterV2Mixin:
                 elif physical in {"failed", "mismatch", "interrupted"} or (
                         physical in {"partial", "unverified"} and
                         not execution_record.get("native_execution_pending")):
+                    self._active_script = None
+                    self._active_script_step = 0
+                    self._active_script_execution_id = None
+                elif self._active_step_remaining_ms <= 0:
+                    # Physical evidence cannot justify another zero-duration
+                    # continuation. End this invocation as incomplete.
                     self._active_script = None
                     self._active_script_step = 0
                     self._active_script_execution_id = None
@@ -1120,33 +1144,45 @@ class GcaStarterV2Mixin:
                 self.explorer.arm = arm
                 self.explorer.arm_age = 0
                 canonical_step = dict(self._active_script["steps"][self._active_script_step])
-                step_final_chunk = bool(canonical_step.get("wheel")) or self._active_step_remaining_ms <= 198
-                script_final_chunk = (step_final_chunk and
-                    self._active_script_step == len(self._active_script["steps"]) - 1)
-                verification_previous = {"script_id": script_id,
-                    "script_execution_id": self._active_script_execution_id,
-                    "step_index": self._active_script_step, "step": canonical_step,
-                    "step_duration_ms": canonical_step.get("duration_ms", 0),
-                    "frame_duration_ms": 1000.0 / max(1.0, float(info.get("fps") or 20)),
-                    "viewport": self._viewport}
-                accumulator = self._verification_accumulator(verification_previous)
-                verified_before = float(accumulator.record().actual_duration_ms or 0)
-                chosen, dispatched_ms = self._script_action_chunk(self._active_script,
-                    self._active_script_step, self._active_step_remaining_ms,
-                    final_chunk=script_final_chunk)
-                self._previous_script = {"t": now, "script_id": script_id,
-                    "step_index": self._active_script_step, "dispatched_ms": dispatched_ms,
-                    "step": canonical_step, "step_duration_ms": canonical_step.get("duration_ms", 0),
-                    "final_chunk": step_final_chunk, "script_final_chunk": script_final_chunk,
-                    "verified_before_ms": verified_before,
-                    "viewport": self._viewport,
-                    "frame_duration_ms": 1000.0 / max(1.0, float(info.get("fps") or 20)),
-                    "idle_step": not (self._active_script["steps"][self._active_script_step].get("keys") or
-                        self._active_script["steps"][self._active_script_step].get("mouse_buttons") or
-                        self._active_script["steps"][self._active_script_step].get("wheel") or
-                        self._active_script["steps"][self._active_script_step].get("mouse_position") is not None),
-                    "source": source, "request_id": request_id,
-                    "script_execution_id": self._active_script_execution_id}
+                if self._active_step_remaining_ms <= 0 and not canonical_step.get("wheel"):
+                    self._active_script = None
+                    self._active_script_step = 0
+                    self._active_script_execution_id = None
+                    self._previous_script = None
+                    chosen = None
+                    action_id = None
+                    self.explorer.arm = None
+                else:
+                    step_final_chunk = bool(canonical_step.get("wheel")) or self._active_step_remaining_ms <= 198
+                    script_final_chunk = (step_final_chunk and
+                        self._active_script_step == len(self._active_script["steps"]) - 1)
+                    verification_previous = {"script_id": script_id,
+                        "script_execution_id": self._active_script_execution_id,
+                        "step_index": self._active_script_step, "step": canonical_step,
+                        "step_duration_ms": canonical_step.get("duration_ms", 0),
+                        "frame_duration_ms": 1000.0 / max(1.0, float(info.get("fps") or 20)),
+                        "viewport": self._viewport}
+                    accumulator = self._verification_accumulator(verification_previous)
+                    existing_record = accumulator.record()
+                    verified_before = float(existing_record.actual_hold_duration_ms
+                        if existing_record.actual_hold_duration_ms is not None else
+                        existing_record.actual_duration_ms or 0)
+                    chosen, dispatched_ms = self._script_action_chunk(self._active_script,
+                        self._active_script_step, self._active_step_remaining_ms,
+                        final_chunk=script_final_chunk)
+                    self._previous_script = {"t": now, "script_id": script_id,
+                        "step_index": self._active_script_step, "dispatched_ms": dispatched_ms,
+                        "step": canonical_step, "step_duration_ms": canonical_step.get("duration_ms", 0),
+                        "final_chunk": step_final_chunk, "script_final_chunk": script_final_chunk,
+                        "verified_before_ms": verified_before,
+                        "viewport": self._viewport,
+                        "frame_duration_ms": 1000.0 / max(1.0, float(info.get("fps") or 20)),
+                        "idle_step": not (self._active_script["steps"][self._active_script_step].get("keys") or
+                            self._active_script["steps"][self._active_script_step].get("mouse_buttons") or
+                            self._active_script["steps"][self._active_script_step].get("wheel") or
+                            self._active_script["steps"][self._active_script_step].get("mouse_position") is not None),
+                        "source": source, "request_id": request_id,
+                        "script_execution_id": self._active_script_execution_id}
             else:
                 self.explorer.arm = None
                 chosen = None

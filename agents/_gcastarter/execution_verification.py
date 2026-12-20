@@ -15,6 +15,7 @@ class ScriptExecutionRecord:
     confirmed_physical_inputs: dict[str, Any] | None
     requested_duration_ms: float
     actual_duration_ms: float | None
+    actual_hold_duration_ms: float | None
     status: str
     native_execution_pending: bool = False
 
@@ -29,21 +30,27 @@ class ScriptExecutionRecord:
         return value
 
 
-def _coordinate(event: Mapping[str, Any]) -> list[float] | None:
+def _coordinate_details(event: Mapping[str, Any]) -> tuple[list[float] | None, str]:
     state = event.get("physical_input_state")
     sources = [state, event, event.get("action")]
     for source in sources:
         if not isinstance(source, Mapping):
             continue
+        coordinate_space = str(source.get("coordinate_space",
+            event.get("coordinate_space", "pixels"))).casefold()
         x = source.get("client_x", source.get("x"))
         y = source.get("client_y", source.get("y"))
         if isinstance(x, (int, float)) and isinstance(y, (int, float)):
-            return [float(x), float(y)]
+            return [float(x), float(y)], coordinate_space
         point = source.get("mouse_position", source.get("position"))
         if isinstance(point, (tuple, list)) and len(point) >= 2 and all(
                 isinstance(item, (int, float)) for item in point[:2]):
-            return [float(point[0]), float(point[1])]
-    return None
+            return [float(point[0]), float(point[1])], coordinate_space
+    return None, "pixels"
+
+
+def _coordinate(event: Mapping[str, Any]) -> list[float] | None:
+    return _coordinate_details(event)[0]
 
 
 def _button_name(value: Any) -> str:
@@ -197,12 +204,12 @@ def _matched_snapshots(dispatches: Sequence[Mapping[str, Any]], native_ids: Sequ
                 current_buttons.discard(_button_name(row.get("button")))
             elif event_name == "mousedown":
                 current_buttons.add(_button_name(row.get("button")))
-            point = _coordinate(row)
+            point, coordinate_space = _coordinate_details(row)
             current_position = point
             current_wheel = int(state.get("wheel", 0) or 0)
             snapshots.append((row, {"keys": sorted(current_keys),
                 "mouse_buttons": sorted(current_buttons), "mouse_position": current_position,
-                "wheel": current_wheel}))
+                "mouse_coordinate_space": coordinate_space, "wheel": current_wheel}))
             continue
         name = str(row.get("event") or "").casefold()
         key, button = row.get("key"), _button_name(row.get("button"))
@@ -214,13 +221,13 @@ def _matched_snapshots(dispatches: Sequence[Mapping[str, Any]], native_ids: Sequ
             current_buttons.add(button)
         elif name == "mouseup":
             current_buttons.discard(button)
-        point = _coordinate(row)
+        point, coordinate_space = _coordinate_details(row)
         current_position = point
         if name == "wheel":
             current_wheel = -int(row.get("delta_y", row.get("deltaY", 0)) or 0)
         snapshots.append((row, {"keys": sorted(current_keys),
             "mouse_buttons": sorted(current_buttons), "mouse_position": current_position,
-            "wheel": current_wheel}))
+            "mouse_coordinate_space": coordinate_space, "wheel": current_wheel}))
     return snapshots
 
 
@@ -385,9 +392,12 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
     all_completed_chunks_timed = bool(completed_native_ids) and all(
         native_id in durations for native_id in completed_native_ids)
     requested_position = requested_inputs.get("mouse_position")
+    requested_coordinate_space = str(requested_inputs.get("mouse_coordinate_space",
+        requested_inputs.get("coordinate_space", "normalized"))).casefold()
     requested = {"keys": sorted(str(value) for value in requested_inputs.get("keys", ())),
         "mouse_buttons": sorted(_button_name(value) for value in requested_inputs.get("mouse_buttons", ())),
         "mouse_position": requested_position,
+        "mouse_coordinate_space": requested_coordinate_space,
         "wheel": int(requested_inputs.get("wheel", 0) or 0)}
     # Inputs from an execution that has no completion record are not confirmation
     # evidence. They still matter when they match the requested input, below, so
@@ -396,7 +406,10 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
     snapshots = [snapshot for _, snapshot in snapshot_pairs]
     width, height = viewport
     expected_position = ([float(requested_position[0]) * width,
-        float(requested_position[1]) * height] if requested_position is not None else None)
+        float(requested_position[1]) * height]
+        if requested_position is not None and requested_coordinate_space == "normalized"
+        else [float(value) for value in requested_position]
+        if requested_position is not None else None)
     def matches(snapshot: Mapping[str, Any]) -> bool:
         if (set(snapshot.get("keys", ())) != set(requested["keys"]) or
                 set(snapshot.get("mouse_buttons", ())) != set(requested["mouse_buttons"])):
@@ -408,7 +421,7 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
             return True
         if actual_position is None:
             return False
-        if max(abs(float(actual_position[0])), abs(float(actual_position[1]))) <= 1.0:
+        if str(snapshot.get("mouse_coordinate_space", "pixels")).casefold() == "normalized":
             actual_position = [float(actual_position[0]) * width, float(actual_position[1]) * height]
         return all(abs(float(a) - float(b)) <= 2.0 for a, b in zip(actual_position, expected_position))
     idle = not (requested["keys"] or requested["mouse_buttons"] or requested["wheel"] or
@@ -439,7 +452,10 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
             point = [point.get("x"), point.get("y")]
         completion_snapshots.append({"keys": sorted(str(value) for value in keys),
             "mouse_buttons": sorted(_button_name(value) for value in buttons),
-            "mouse_position": point, "wheel": int(wheel or 0)})
+            "mouse_position": point, "mouse_coordinate_space": str(
+                (state.get("coordinate_space") if isinstance(state, Mapping) else
+                 row.get("coordinate_space", "pixels")) or "pixels").casefold(),
+            "wheel": int(wheel or 0)})
     matching = next((row for row in snapshots if matches(row)), None)
     unexpected_input = any(
         not set(snapshot.get("keys", ())).issubset(set(requested["keys"])) or
@@ -447,6 +463,10 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         (int(snapshot.get("wheel", 0) or 0) != requested["wheel"] and
          int(snapshot.get("wheel", 0) or 0) != 0)
         for snapshot in snapshots)
+    runtime_held_mismatch = any(
+        not set(snapshot.get("keys", ())).issubset(set(requested["keys"])) or
+        not set(snapshot.get("mouse_buttons", ())).issubset(set(requested["mouse_buttons"]))
+        for snapshot in completion_snapshots)
     # A requested action must be evidenced within each native chunk that contributes
     # physical duration; a matching key and button from separate snapshots is not enough.
     idle_unexpected_event = any(str(row.get("event") or "").casefold() in {
@@ -482,7 +502,7 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         not requested["mouse_buttons"])
     duration_applicable = requested_duration_ms > 0 and not wheel_impulse_only
     hold_duration_satisfied = (not has_requested_holds or requested_duration_ms <= 0 or
-        held_ms + 1e-6 >= float(requested_duration_ms))
+        held_ms + float(frame_duration_ms) > float(requested_duration_ms) + 1e-6)
     duration_ok = (all_completed_chunks_timed and
         (not duration_applicable or actual_ms is not None and
          abs(actual_ms - float(requested_duration_ms)) <= tolerance) and
@@ -503,7 +523,7 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         status = "unverified"
     elif not idle and not unique_dispatches:
         status = "unverified"
-    elif unexpected_input:
+    elif unexpected_input or runtime_held_mismatch:
         status = "mismatch"
     elif (not input_ok or (hold_verified and not hold_matched)) and (
             snapshots or completion_snapshots or idle_unexpected_event):
@@ -513,12 +533,14 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         # to claim that canonical script time has elapsed. Adapter timing is
         # frame-quantized already (e.g. 198 ms at 20 FPS is measured as 200 ms).
         # Continue until measured frames cover the full requested step.
-        status = ("completed" if input_ok and duration_ok and actual_ms is not None and
-            actual_ms + 1e-6 >= float(requested_duration_ms) else "pending")
+        quantized_duration_reached = (actual_ms is not None and
+            actual_ms + float(frame_duration_ms) > float(requested_duration_ms) + 1e-6)
+        status = ("completed" if input_ok and duration_ok and quantized_duration_reached
+            else "pending")
     elif (not wheel_impulse_only and actual_ms is not None and requested_duration_ms > 0 and
           actual_ms < float(requested_duration_ms) - tolerance) or (
           hold_verified and has_requested_holds and
-          held_ms + 1e-6 < float(requested_duration_ms)):
+          not hold_duration_satisfied):
         status = "partial"
     elif not hold_verified:
         status = "unverified"
@@ -534,6 +556,7 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         native_execution_ids=native_ids, requested_inputs=requested,
         confirmed_physical_inputs=confirmed if unique_dispatches else None,
         requested_duration_ms=float(requested_duration_ms), actual_duration_ms=actual_ms,
+        actual_hold_duration_ms=(held_ms if has_requested_holds else actual_ms),
         status=status, native_execution_pending=active)
 
 

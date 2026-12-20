@@ -1218,6 +1218,18 @@ def test_runtime_quantized_chunk_advances_only_when_script_step_is_complete(
     assert all(step["duration_ms"] > 0 for step in result.decision.plan.actions[0]["steps"])
 
 
+def test_script_chunk_rejects_zero_remaining_duration():
+    import pytest
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._viewport = (1280, 720)
+    script = {"steps": [{"keys": ["w"], "mouse_buttons": [],
+        "mouse_position": None, "wheel": 0, "duration_ms": 100}]}
+    with pytest.raises(ValueError, match="no remaining duration"):
+        policy._script_action_chunk(script, 0, 0, final_chunk=False)
+
+
 def test_cpu_recovery_rejects_unsupported_explorer_input_without_error(monkeypatch):
     import asyncio
     import numpy as np

@@ -2,7 +2,7 @@
 
 GCA plays unfamiliar browser games from screenshots and public instructions. Its job is to improve gameplay score, not to maximize model calls, action counts, or enabled capabilities.
 
-**Architecture status:** Sections 1–5 describe the established V1 runtime. Section 6 documents the implemented V2 script-based strategic gameplay architecture. The current GCA Starter release is **V2.1.10**; stable canonical sequence timing, strict physical hold verification, runtime-confirmed start precedence and continuous postmortem inactivity intervals are recorded in [the V2.1.10 experiment](experiments/GCA-Starter-V2.1.10-canonical-verification.md). No gameplay benchmark was run for this correction; the standard four-game benchmark remains unrun.
+**Architecture status:** Sections 1–5 describe the established V1 runtime. Section 6 documents the implemented V2 script-based strategic gameplay architecture. The current GCA Starter release is **V2.1.11**; one-frame hold quantization, physical-hold-based continuation, runtime held-state contradiction checks and explicit mouse coordinate spaces are recorded in [the V2.1.11 experiment](experiments/GCA-Starter-V2.1.11-quantized-holds.md). No gameplay benchmark was run for this correction; the standard four-game benchmark remains unrun.
 
 ## 1. Runtime boundary
 
