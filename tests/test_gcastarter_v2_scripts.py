@@ -825,7 +825,7 @@ def test_v2_accumulates_dispatch_and_native_completion_across_observations():
         "step": {"keys": ["d"], "mouse_buttons": [], "mouse_position": None,
             "wheel": 0, "duration_ms": 198}, "step_duration_ms": 198,
         "dispatched_ms": 198, "final_chunk": True, "viewport": (1280, 720),
-        "frame_duration_ms": 33.0}
+        "frame_duration_ms": 1000 / 30}
     dispatch = {"script_execution_id": "inv", "script_step_index": 0,
         "execution_id": "native", "physical_dispatch_id": "native:key",
         "input_dispatch_frame": 0,
@@ -833,16 +833,16 @@ def test_v2_accumulates_dispatch_and_native_completion_across_observations():
     running = SimpleNamespace(action_outcome=SimpleNamespace(input_events=[dispatch],
         execution_events=[{"script_execution_id": "inv", "script_step_index": 0,
             "execution_id": "native", "state": "running", "started_frame": 0,
-            "observed_frame": 3, "frame_duration_ms": 33}]))
+            "observed_frame": 3, "frame_duration_ms": 1000 / 30}]))
     assert policy._verified_record_for_previous(running, previous)["status"] == "pending"
     complete = SimpleNamespace(action_outcome=SimpleNamespace(input_events=[],
         execution_events=[{"script_execution_id": "inv", "script_step_index": 0,
             "execution_id": "native", "state": "completed", "started_frame": 0,
-            "terminated_frame": 6, "frame_duration_ms": 33,
+            "terminated_frame": 6, "frame_duration_ms": 1000 / 30,
             "held_keys": ["d"], "held_buttons": []}]))
     result = policy._verified_record_for_previous(complete, previous)
     assert result["status"] == "completed"
-    assert result["actual_duration_ms"] == 198
+    assert result["actual_duration_ms"] == 200
 
 
 def test_v2_arbitrates_an_active_multichunk_script_step():

@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-import math
 from typing import Any, Mapping, Sequence
+
+from agents.runtime_quantization import quantize_duration_frames
 
 
 @dataclass(frozen=True)
@@ -85,10 +86,8 @@ def _frame(row: Mapping[str, Any], names: Sequence[str]) -> float | None:
 
 
 def _quantized_duration_ms(requested_ms: float, frame_duration_ms: float) -> float:
-    """Match the runtime's nearest-whole-frame action duration quantization."""
-    frame_ms = max(float(frame_duration_ms), 1e-6)
-    frames = max(0, math.floor(max(0.0, float(requested_ms)) / frame_ms + 0.5))
-    return frames * frame_ms
+    fps = max(1, int(round(1000.0 / max(float(frame_duration_ms), 1e-6))) )
+    return quantize_duration_frames(requested_ms, fps) * 1000.0 / fps
 
 
 def _native_durations(completions: Sequence[Mapping[str, Any]], frame_duration_ms: float,
@@ -273,6 +272,20 @@ def _native_terminal_time_ms(rows: Sequence[Mapping[str, Any]],
         if end_frame is not None else None
 
 
+def _feedback_time_ms(row: Mapping[str, Any], frame_duration_ms: float,
+                      domain: str) -> float | None:
+    if domain == "frame":
+        frame = _frame(row, ("observed_frame", "frame"))
+        return frame * frame_duration_ms if frame is not None else None
+    if domain == "monotonic":
+        value = row.get("observed_at_monotonic_s")
+        return float(value) * 1000.0 if isinstance(value, (int, float)) else None
+    if domain == "game":
+        value = row.get("observed_game_time_s")
+        return float(value) * 1000.0 if isinstance(value, (int, float)) else None
+    return None
+
+
 def _input_hold_evidence(native_id: str, requested: Mapping[str, Any],
                          dispatches: Sequence[Mapping[str, Any]],
                          completions: Sequence[Mapping[str, Any]],
@@ -291,6 +304,17 @@ def _input_hold_evidence(native_id: str, requested: Mapping[str, Any],
     relevant = [row for row in dispatches
         if str(row.get("execution_id") or "") == native_id]
     snapshots = _matched_snapshots(relevant, (native_id,))
+    feedback_rows = [row for row in rows
+        if str(row.get("state") or "").casefold() not in {
+            "completed", "failed", "error", "interrupted", "cancelled"} and
+        (("held_keys" in row and "held_buttons" in row) or
+         isinstance(row.get("physical_input_state"), Mapping) and
+         "keys" in row["physical_input_state"] and
+         ("buttons" in row["physical_input_state"] or
+          "mouse_buttons" in row["physical_input_state"])) and
+        any(isinstance(row.get(name), (int, float)) for name in (
+            "observed_frame", "frame", "observed_at_monotonic_s",
+            "observed_game_time_s"))]
     terminal_has_keys = "held_keys" in terminal or isinstance(
         terminal.get("physical_input_state"), Mapping)
     terminal_has_buttons = "held_buttons" in terminal or isinstance(
@@ -302,16 +326,22 @@ def _input_hold_evidence(native_id: str, requested: Mapping[str, Any],
     if (terminal.get("termination_timing_source") != "action_start_plus_scheduled_duration" and
             isinstance(terminal.get("terminated_at_monotonic_s"), (int, float)) and
             all(isinstance(row.get("input_dispatch_monotonic_s"), (int, float))
-                for row in timed_rows)):
+                for row in timed_rows) and
+            all(isinstance(row.get("observed_at_monotonic_s"), (int, float))
+                for row in feedback_rows)):
         clock_domain = "monotonic"
     elif (isinstance(terminal.get("terminated_game_time_s"), (int, float)) and
             all(isinstance(row.get("input_dispatch_game_time_s"), (int, float))
-                for row in timed_rows)):
+                for row in timed_rows) and
+            all(isinstance(row.get("observed_game_time_s"), (int, float))
+                for row in feedback_rows)):
         clock_domain = "game"
     elif (terminal.get("termination_timing_source") != "action_start_plus_scheduled_duration" and
             _frame(terminal, ("terminated_frame", "completed_frame", "end_frame")) is not None and
             all(_frame(row, ("input_dispatch_frame", "frame")) is not None
-                for row in timed_rows)):
+                for row in timed_rows) and
+            all(_frame(row, ("observed_frame", "frame")) is not None
+                for row in feedback_rows)):
         clock_domain = "frame"
     elif all(_frame(row, ("input_dispatch_frame", "frame")) is not None
              for row in timed_rows) and any(str(row.get("event") or "").casefold() in {
@@ -341,6 +371,22 @@ def _input_hold_evidence(native_id: str, requested: Mapping[str, Any],
         if at_ms is None:
             return False, False, 0.0
         timed_snapshots.append((at_ms, event, snapshot))
+    for event in feedback_rows:
+        at_ms = _feedback_time_ms(event, frame_duration_ms, clock_domain)
+        if at_ms is None:
+            return False, False, 0.0
+        state = event.get("physical_input_state")
+        if isinstance(state, Mapping):
+            keys = state.get("keys", ()) or ()
+            buttons = state.get("buttons", state.get("mouse_buttons", ())) or ()
+        else:
+            keys = event.get("held_keys", ()) or ()
+            buttons = event.get("held_buttons", ()) or ()
+        timed_snapshots.append((at_ms, {"event": "runtime_held_state"}, {
+            "keys": sorted(str(value) for value in keys),
+            "mouse_buttons": sorted(_button_name(value) for value in buttons),
+            "mouse_position": None, "mouse_coordinate_space": "pixels",
+            "wheel": 0}))
     timed_snapshots.sort(key=lambda item: item[0])
     seen: set[str] = set()
     held_ms = 0.0

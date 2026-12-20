@@ -127,7 +127,7 @@ def test_native_chunks_accumulate_across_observations_and_use_runtime_frames():
     accumulator = ScriptStepEvidenceAccumulator(script_id="move", script_execution_id="inv",
         step_index=0, requested_inputs={"keys": ["d"], "mouse_buttons": [],
             "mouse_position": None, "wheel": 0}, requested_duration_ms=396,
-        frame_duration_ms=33, viewport=(1280, 720))
+        frame_duration_ms=1000 / 30, viewport=(1280, 720))
     for native_id, start_frame, end_frame in (("n1", 0, 6), ("n2", 6, 12)):
         accumulator.add(dispatch_events=[{"script_execution_id": "inv",
             "script_step_index": 0, "execution_id": native_id,
@@ -137,11 +137,11 @@ def test_native_chunks_accumulate_across_observations_and_use_runtime_frames():
             completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
                 "execution_id": native_id, "state": "completed",
                 "started_frame": start_frame, "terminated_frame": end_frame,
-                "frame_duration_ms": 33, "held_keys": ["d"], "held_buttons": []}],
+                "frame_duration_ms": 1000 / 30, "held_keys": ["d"], "held_buttons": []}],
                 final_chunk=(native_id == "n2"))
     record = accumulator.record()
     assert record.status == "completed"
-    assert record.actual_duration_ms == pytest.approx(396)
+    assert record.actual_duration_ms == pytest.approx(400)
     assert record.native_execution_ids == ("n1", "n2")
 
 
@@ -254,6 +254,49 @@ def test_hold_duration_uses_nearest_frame_quantization_not_one_frame_tolerance()
             "held_keys": [], "held_buttons": []}], frame_duration_ms=50)
     assert record.actual_hold_duration_ms == pytest.approx(50)
     assert record.status == "partial"
+
+
+def test_225_ms_multi_chunk_hold_uses_cumulative_runtime_rounding():
+    chunks = [("n1", 0, 2), ("n2", 2, 3), ("n3", 3, 4)]
+    dispatches = [{"script_execution_id": "inv", "script_step_index": 0,
+        "execution_id": native_id, "physical_dispatch_id": f"{native_id}:w",
+        "event": "input_state", "input_dispatch_frame": start,
+        "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}}
+        for native_id, start, _ in chunks]
+    completions = [{"script_execution_id": "inv", "script_step_index": 0,
+        "execution_id": native_id, "state": "completed", "started_frame": start,
+        "terminated_frame": end, "frame_duration_ms": 50,
+        "held_keys": ["w"] if index < 2 else [], "held_buttons": []}
+        for index, (native_id, start, end) in enumerate(chunks)]
+    record = verify_script_step(script_id="quarter-second", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=225,
+        dispatch_events=dispatches, completion_events=completions,
+        frame_duration_ms=50, final_chunk=True)
+    assert record.actual_duration_ms == pytest.approx(200)
+    assert record.actual_hold_duration_ms == pytest.approx(200)
+    assert record.status == "completed"
+
+
+def test_empty_runtime_feedback_held_state_during_requested_hold_is_mismatch():
+    dispatches = [{"script_execution_id": "inv", "script_step_index": 0,
+        "execution_id": "n", "physical_dispatch_id": "press", "event": "keydown",
+        "key": "w", "input_dispatch_frame": 0,
+        "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}}]
+    completions = [
+        {"script_execution_id": "inv", "script_step_index": 0,
+         "execution_id": "n", "state": "running", "observed_frame": 1,
+         "frame_duration_ms": 50, "held_keys": [], "held_buttons": []},
+        {"script_execution_id": "inv", "script_step_index": 0,
+         "execution_id": "n", "state": "completed", "started_frame": 0,
+         "terminated_frame": 4, "observed_frame": 4, "frame_duration_ms": 50,
+         "held_keys": [], "held_buttons": []}]
+    record = verify_script_step(script_id="hold-w", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=200,
+        dispatch_events=dispatches, completion_events=completions,
+        frame_duration_ms=50, final_chunk=True)
+    assert record.status == "mismatch"
 
 
 def test_requested_hold_requires_positive_physical_hold_time():
@@ -676,7 +719,7 @@ def test_running_native_evidence_remains_pending_until_later_terminal_observatio
     accumulator = ScriptStepEvidenceAccumulator(script_id="move", script_execution_id="inv",
         step_index=0, requested_inputs={"keys": ["d"], "mouse_buttons": [],
             "mouse_position": None, "wheel": 0}, requested_duration_ms=198,
-        frame_duration_ms=33)
+        frame_duration_ms=1000 / 30)
     dispatch = {"script_execution_id": "inv", "script_step_index": 0,
         "execution_id": "native", "physical_dispatch_id": "native:key",
         "input_dispatch_frame": 0,
@@ -684,12 +727,12 @@ def test_running_native_evidence_remains_pending_until_later_terminal_observatio
     accumulator.add(dispatch_events=[dispatch], completion_events=[{
         "script_execution_id": "inv", "script_step_index": 0, "execution_id": "native",
         "state": "running", "started_frame": 0, "observed_frame": 3,
-        "frame_duration_ms": 33}], final_chunk=True)
+        "frame_duration_ms": 1000 / 30}], final_chunk=True)
     assert accumulator.record().status == "pending"
     assert accumulator.record().native_execution_pending is True
     accumulator.add(completion_events=[{"script_execution_id": "inv",
         "script_step_index": 0, "execution_id": "native", "state": "completed",
-        "started_frame": 0, "terminated_frame": 6, "frame_duration_ms": 33,
+        "started_frame": 0, "terminated_frame": 6, "frame_duration_ms": 1000 / 30,
         "held_keys": ["d"], "held_buttons": []}])
     assert accumulator.record().status == "completed"
     assert accumulator.record().native_execution_pending is False

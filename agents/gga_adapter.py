@@ -20,6 +20,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as Futur
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from agents.runtime_quantization import quantize_duration_frames
 from catalog.games._base import GameDefinition, PlayerRole, RoleContext, RoleControls
 from harnesses.actions import ActionContract, normalize_key
 from harnesses.base import ActionOutcome, HarnessContext, HarnessObservation, ObservationFrame
@@ -366,14 +367,14 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
                     keys = sorted(str(value) for value in step.get("keys", ()) or ())
                     buttons = sorted(str(value) for value in step.get("buttons", ()) or ())
                     point = (step.get("x"), step.get("y"))
-                    offset_s = elapsed_ms / 1000.0
+                    offset_frames = quantize_duration_frames(elapsed_ms, fps)
                     canonical_slices.append({**step, "keys": keys, "buttons": buttons,
                         "wheel": int(step.get("wheel", 0) or 0),
                         "duration_ms": max(0, int(step.get("duration_ms", 0) or 0)),
                         "canonical_action_index": action_index,
                         "canonical_action_slice_index": action_slice_index,
                         "canonical_slice_index": len(canonical_slices),
-                        "scheduled_start_frame": start_frame + offset_s * max(1.0, fps)})
+                        "scheduled_start_frame": start_frame + offset_frames})
                     elapsed_ms += max(0, int(step.get("duration_ms", 0) or 0))
             if canonical_slices:
                 combined = {"action": "gamescaling_chunk", "steps": canonical_slices,
@@ -393,7 +394,7 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
             runtime_keys = sorted(str(value) for value in runtime_slice.get("keys", ()) or ())
             runtime_buttons = sorted(str(value) for value in runtime_slice.get("buttons", ()) or ())
             match = next((item for item in canonical_slices
-                if round(float(item["scheduled_start_frame"])) == int(runtime_start)
+                if int(item["scheduled_start_frame"]) == int(runtime_start)
                 and item["keys"] == runtime_keys and item["buttons"] == runtime_buttons), None)
             if match is not None:
                 correlation_id = f"{int(runtime_start)}:{runtime_index}"
@@ -450,7 +451,7 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
                 previous_keys: set[str] = set()
                 previous_buttons: set[str] = set()
                 previous_point = None
-                elapsed_slice_s = 0.0
+                elapsed_slice_ms = 0.0
                 for slice_index, step in enumerate(steps):
                     keys = {str(key) for key in step.get("keys", ()) or ()}
                     buttons = {str(button) for button in step.get("buttons", ()) or ()}
@@ -463,6 +464,8 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
                         "canonical_action_slice_index": int(step.get(
                             "canonical_action_slice_index", slice_index)),
                         "canonical_slice_index": int(step.get("canonical_slice_index", slice_index))}
+                    elapsed_slice_frames = quantize_duration_frames(elapsed_slice_ms, fps)
+                    elapsed_slice_s = elapsed_slice_frames / max(1.0, fps)
                     slice_time = dispatch_time + elapsed_slice_s
                     slice_game_time = (dispatch_game_time + elapsed_slice_s
                                        if dispatch_game_time is not None else None)
@@ -511,7 +514,7 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
                         input_index += 1
                     previous_keys, previous_buttons = keys, buttons
                     previous_point = point
-                    elapsed_slice_s += max(0, int(step.get("duration_ms", 33) or 0)) / 1000
+                    elapsed_slice_ms += max(0, int(step.get("duration_ms", 33) or 0))
                 continue
         for key in _action_keys(action):
             event = {"event": "keydown", "key": key}
@@ -650,10 +653,16 @@ def _dispatch_provenance(event: dict[str, Any], action: Mapping[str, Any],
 
 
 def _canonical_execution_duration_ms(actions: tuple[dict[str, Any], ...],
-                                    execution: Mapping[str, Any]) -> float | None:
+                                    execution: Mapping[str, Any], *,
+                                    fps: float = 20.0) -> float | None:
+    rate = float(execution.get("fps") or fps or 20.0)
+    expected_frames = execution.get("expected_duration_frames")
+    if isinstance(expected_frames, (int, float)):
+        return max(0.0, float(expected_frames)) * 1000.0 / rate
     expected_s = execution.get("expected_duration_s")
     if isinstance(expected_s, (int, float)) and math.isfinite(float(expected_s)):
-        return max(0.0, float(expected_s) * 1000.0)
+        frames = quantize_duration_frames(max(0.0, float(expected_s) * 1000.0), rate)
+        return frames * 1000.0 / rate
     total_ms = 0.0
     for action in actions:
         kind = str(action.get("action") or "")
@@ -666,7 +675,10 @@ def _canonical_execution_duration_ms(actions: tuple[dict[str, Any], ...],
         else:
             default = 50 if kind in {"click", "press_key"} else 200
             total_ms += _duration_ms(action, default=default)
-    return total_ms if actions else None
+    if not actions:
+        return None
+    frames = quantize_duration_frames(total_ms, rate)
+    return frames * 1000.0 / rate
 
 
 def _confirmed_execution_timing(execution: Mapping[str, Any],
@@ -680,7 +692,7 @@ def _confirmed_execution_timing(execution: Mapping[str, Any],
         start_frame = None
     if not isinstance(end_frame, (int, float)):
         end_frame = None
-    duration_ms = _canonical_execution_duration_ms(actions, execution)
+    duration_ms = _canonical_execution_duration_ms(actions, execution, fps=fps)
     start_time = execution.get("started_at_monotonic_s")
     end_time = execution.get("terminated_at_monotonic_s")
     if not isinstance(start_time, (int, float)):
@@ -1709,7 +1721,11 @@ class GGAAgentAdapter:
                     # native horizon finished. Anchor its terminal frame to the
                     # confirmed start frame and native horizon, not to when a
                     # delayed observation happened to arrive.
-                    confirmed_frame = round(float(start_frame) + float(duration_s) * float(fps))
+                    expected_frames = active_program.get("expected_duration_frames")
+                    if not isinstance(expected_frames, (int, float)):
+                        expected_frames = quantize_duration_frames(
+                            float(duration_s) * 1000.0, float(fps))
+                    confirmed_frame = int(start_frame) + int(expected_frames)
                     execution["terminated_frame"] = int(confirmed_frame)
                     execution["input_confirmation_frame"] = int(confirmed_frame)
                     execution["termination_timing_source"] = "runtime_program_horizon_confirmed"
@@ -2260,6 +2276,12 @@ class GGAAgentAdapter:
         execution_id = uuid.uuid4().hex
         if tool_action.tool == "sequence":
             program_owner = f"{mode}:{execution_id}"
+            program_fps = float(info.get("fps") or 20)
+            raw_program_duration_ms = sum(float(step.get("duration_ms", 0) or 0)
+                for step in tool_action.params.get("steps", ())
+                if isinstance(step, Mapping))
+            expected_duration_frames = quantize_duration_frames(
+                raw_program_duration_ms, program_fps)
             self._active_program = {
                 "execution_id": execution_id,
                 "script_execution_id": script_execution_id,
@@ -2273,11 +2295,11 @@ class GGAAgentAdapter:
                 "start_frame_confirmed": False,
                 "start_frame_timing_source": "submission_observation",
                 "source_observation_id": observation.observation_id,
-                "expected_duration_s": sum(float(step.get("duration_ms", 0)) / 1000
-                                            for step in tool_action.params.get("steps", ())),
-                "fps": float(info.get("fps") or 20),
+                "expected_duration_frames": expected_duration_frames,
+                "expected_duration_s": expected_duration_frames / max(1.0, program_fps),
+                "fps": program_fps,
                 "input_event_state": {"confirmed": set(), "pending": {}},
-                "frame_duration_ms": 1000.0 / max(1.0, float(info.get("fps") or 20)),
+                "frame_duration_ms": 1000.0 / max(1.0, program_fps),
                 "actions": [dict(item) for item in actions],
                 "controller_id": getattr(proposal, "controller_id", None) or
                     getattr(self.harness, "controller_id", mode),

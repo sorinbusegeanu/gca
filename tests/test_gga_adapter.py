@@ -1353,6 +1353,50 @@ def test_running_program_does_not_use_delayed_observation_frame_as_termination()
     assert adapter._active_program is execution
 
 
+@pytest.mark.parametrize(("start_frame", "expected_end"), [(10, 12), (11, 13)])
+def test_program_termination_quantizes_duration_relative_to_start_frame(start_frame, expected_end):
+    from types import SimpleNamespace
+    from agents.gga_adapter import GGAAgentAdapter
+
+    execution = {"execution_id": f"native-{start_frame}", "tool": "sequence",
+        "program_owner": f"cpu:native-{start_frame}", "started_frame": start_frame,
+        "expected_duration_s": .075, "fps": 20, "actions": [],
+        "input_event_state": {"confirmed": set(), "pending": {}}}
+    adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
+    adapter._previous_execution = execution
+    adapter._active_program = execution
+    adapter._last_lumine_action = None
+    adapter._trace = None
+    adapter.harness = SimpleNamespace()
+
+    adapter._confirm_previous(SimpleNamespace(last_action={"ok": True, "frame": start_frame},
+        frame=expected_end + 1, program_left_s=0.0, held={"keys": [], "buttons": []}))
+
+    assert execution["terminated_frame"] == expected_end
+
+
+@pytest.mark.parametrize("start_frame", [10, 11])
+def test_sequence_dispatch_offsets_quantize_relative_to_program_start(start_frame):
+    from agents.gga_adapter import _physical_input_events
+
+    action = {"action": "gamescaling_chunk", "steps": [
+        {"keys": ["w"], "buttons": [], "duration_ms": 75},
+        {"keys": ["d"], "buttons": [], "duration_ms": 75},
+        {"keys": [], "buttons": [], "duration_ms": 0}]}
+    execution = {"execution_id": f"seq-{start_frame}", "tool": "sequence",
+        "program_owner": f"cpu:seq-{start_frame}", "started_frame": start_frame,
+        "fps": 20, "input_confirmation_frame": start_frame,
+        "input_event_state": {"confirmed": set(), "pending": {}}}
+
+    _physical_input_events((action,), execution, {"frame": start_frame}, 1.0,
+        fps=20, frame=start_frame, program=[])
+
+    future = list(execution["input_event_state"]["pending"].values())
+    second_key_down = next(event for event in future
+        if event.get("event") == "keydown" and event.get("key") == "d")
+    assert second_key_down["input_dispatch_frame"] == start_frame + 2
+
+
 def test_runtime_program_initialization_preserves_fps_for_terminal_timing():
     from types import SimpleNamespace
     from agents.gga_adapter import GGAAgentAdapter

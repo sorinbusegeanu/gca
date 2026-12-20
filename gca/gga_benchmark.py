@@ -1660,6 +1660,11 @@ _VERSION_EXECUTION_PROFILES["V2.1.12-GCA-Starter"] = {
     "starter_version": "V2.1.12",
     "profile_description": "GCA Starter V2.1.12 calculates expected script duration using nearest whole-frame runtime quantization, retains unexecuted duration across intermediate chunks, checks requested inputs against confirmed held state through the combined hold interval while allowing release at the quantized endpoint, and reads lifecycle FPS from observation public information consistently with gameplay execution",
 }
+_VERSION_EXECUTION_PROFILES["V2.1.13-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.1.12-GCA-Starter"],
+    "starter_version": "V2.1.13",
+    "profile_description": "GCA Starter V2.1.13 shares exact ties-to-even runtime frame quantization across GGA dispatch timestamps, canonical sequence timing, native termination frames and execution verification; cumulative durations quantize from program start independent of starting frame; feedback held-key/button snapshots are checked during the expected physical hold interval, with valid release boundaries preserved",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1818,7 +1823,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.1.12"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.1.13"}
 
 
 def latest_registered_version(agent: str,
