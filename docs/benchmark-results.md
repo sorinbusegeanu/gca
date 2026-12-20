@@ -42,7 +42,7 @@ converted movement once per action window and serializing confirmed actions with
 relative deltas. V1.4.8 gameplay score remains unvalidated until benchmarking.
 Historical global-version rows remain unchanged.
 
-The active GCA Starter code/profile is `V2.0.23-GCA-Starter`, which retains the
+The active GCA Starter code/profile is `V2.0.25-GCA-Starter`, which retains the
 V2.0.0 CPU script library and 30-second asynchronous strategic LLM cycle, fixes
 official-runtime P95 extraction for strategic script responses, and adds a
 trace-backed, GPT-6-Luna medium post-mortem after each evaluation. V2.0.0's two-game
@@ -140,6 +140,14 @@ V2.0.22 CLI had reported correct five-run averages, but `results.json` and
 now average the run-level aggregates. The regression and 101 affected tests pass;
 no gameplay rerun was needed because this change affects reporting only. See
 `docs/experiments/GCA-Starter-V2.0.23-run-aggregate.md`.
+V2.0.24 updates the current `--qwen4` model ID to
+`qwen4-35b-a3b-compact`. The earlier V2.0.15 model ID remains in its historical
+record; no gameplay or live endpoint preflight was run for this correction. See
+`docs/experiments/GCA-Starter-V2.0.24-qwen4-compact.md`.
+V2.0.25 adds the median (`P50`) successful model response latency beside P95 in
+standard and five-run CLI evaluation output. Missing latency samples are reported
+as `N/A`; no gameplay benchmark was run for this reporting-only change. See
+`docs/experiments/GCA-Starter-V2.0.25-response-p50.md`.
 The V2.0.10 Off Line post-mortem's reported 31-second restart interval was not
 continuous: retained screenshots show multiple short active rounds separated by
 title/death frames. The earlier interval estimate was too coarse.

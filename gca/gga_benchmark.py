@@ -1435,6 +1435,16 @@ _VERSION_EXECUTION_PROFILES["V2.0.23-GCA-Starter"] = {
     "starter_version": "V2.0.23",
     "profile_description": "GCA Starter V2.0.23 reports the mean of repeated official-run aggregates",
 }
+_VERSION_EXECUTION_PROFILES["V2.0.24-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.23-GCA-Starter"],
+    "starter_version": "V2.0.24",
+    "profile_description": "GCA Starter V2.0.24 updates the --qwen4 model ID to qwen4-35b-a3b-compact",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.25-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.24-GCA-Starter"],
+    "starter_version": "V2.0.25",
+    "profile_description": "GCA Starter V2.0.25 reports P50 median and P95 strategic model response latency",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1593,7 +1603,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.23"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.25"}
 
 
 def latest_registered_version(agent: str,

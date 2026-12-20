@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import sys
 import shutil
+import statistics
 import urllib.error
 import urllib.request
 
@@ -22,13 +23,13 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V2.0.23"
-BENCHMARK_VERSION = "V2.0.23-GCA-Starter"
+VERSION = "V2.0.25"
+BENCHMARK_VERSION = "V2.0.25-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
     "qwen3.8": "qwen3.8-27b-iq3-s",
-    "qwen4": "qwen4-35b-a3b-ultra",
+    "qwen4": "qwen4-35b-a3b-compact",
 }
 QWEN38_ENDPOINT = "http://127.0.0.1:30002/v1"
 QWEN4_ENDPOINT = "http://127.0.0.1:8080/v1"
@@ -79,6 +80,14 @@ def response_time_p95(latencies: list[float]) -> float | None:
     if not values:
         return None
     return values[min(len(values) - 1, math.ceil(len(values) * 0.95) - 1)]
+
+
+def response_time_p50(latencies: list[float]) -> float | None:
+    """Return median successful model response round-trip latency."""
+    values = [float(value) for value in latencies
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and
+        math.isfinite(float(value)) and value >= 0]
+    return statistics.median(values) if values else None
 
 
 def game_start_line(game_name: str) -> str:
@@ -136,7 +145,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     backend.add_argument("--qwen3.8", dest="qwen3_8", action="store_true",
         help="use qwen3.8-27b-iq3-s through http://127.0.0.1:30002/v1")
     backend.add_argument("--qwen4", action="store_true",
-        help="use qwen4-35b-a3b-ultra through Strata at http://127.0.0.1:8080/v1")
+        help="use qwen4-35b-a3b-compact through Strata at http://127.0.0.1:8080/v1")
     parser.add_argument("--debug", action="store_true",
         help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
     parser.add_argument("--strategic-prompt", choices=("v1", "v2"), default="v1",
@@ -347,9 +356,12 @@ def main(argv: list[str] | None = None) -> int:
     else:
         emit_stdout("overall normalized score=N/A" if overall_score is None else
             f"overall normalized score={float(overall_score):.6f}")
-        p95 = response_time_p95(response_latencies)
-        emit_stdout("model_response_time_p95=N/A" if p95 is None else
-            f"model_response_time_p95={p95:.6f}s")
+    p50 = response_time_p50(response_latencies)
+    p95 = response_time_p95(response_latencies)
+    emit_stdout("model_response_time_p50=N/A" if p50 is None else
+        f"model_response_time_p50={p50:.6f}s")
+    emit_stdout("model_response_time_p95=N/A" if p95 is None else
+        f"model_response_time_p95={p95:.6f}s")
     if cli.debug:
         try:
             _publish_debug_artifacts(output, run_id, stdout_lines)

@@ -1161,8 +1161,9 @@ class GcaStarterPolicy:
             game_name=game_name, game_rules=game_rules, controls=controls,
             screenshot_index=json.dumps([{"t": t, "observation_id": oid} for t, oid, _ in screenshots]),
             execution_history=json.dumps(history, ensure_ascii=False, separators=(",", ":")),
-            script_library=json.dumps(list(library.values()), ensure_ascii=False,
-                                      separators=(",", ":")),
+            script_library=json.dumps([{"script_id": script["script_id"],
+                "description": script["description"]} for script in library.values()],
+                ensure_ascii=False, separators=(",", ":")),
             previous_findings=getattr(self, "_previous_strategic_findings", "") or "None yet")
         return prompt, [path for _, _, path in screenshots], [
             {"t": t, "observation_id": oid} for t, oid, _ in screenshots]

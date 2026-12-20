@@ -56,6 +56,52 @@ def test_v2_script_conversion_preserves_inputs_and_converts_normalized_position(
         "gamescaling_native": True}
 
 
+def test_script_library_derives_description_from_executable_steps():
+    from agents._gcastarter.strategic_scripts import ScriptLibrary
+
+    library = ScriptLibrary(allowed_keys={"a", "d", "Space"}, allow_mouse=True)
+    script = library.register_cpu_script({"script_id": "fire-dodge", "description":
+        "incorrect stale text", "steps": [
+        {"keys": ["Space", "a"], "mouse_buttons": [], "mouse_position": None,
+         "wheel": 0, "duration_ms": 500},
+        {"keys": ["d"], "mouse_buttons": ["left"], "mouse_position": [0.5, 0.25],
+         "wheel": 0, "duration_ms": 250},
+    ]})
+
+    assert script["description"] == (
+        "hold Space + a for 500 ms; then hold d and hold left mouse at (0.5, 0.25) for 250 ms")
+    assert script["steps"][0]["keys"] == ["Space", "a"]
+
+
+def test_strategic_prompt_receives_compact_script_catalogue():
+    import json
+    from collections import deque
+    from types import SimpleNamespace
+    from agents._gcastarter.strategic_scripts import ScriptLibrary
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = object.__new__(GcaStarterPolicy)
+    policy.strategic_prompt_variant = "v1"
+    policy._context = SimpleNamespace(game=SimpleNamespace(game_id="test", game_name="Test",
+        game_rules="Move to score.", description="", player=SimpleNamespace(
+        controls=SimpleNamespace(), context=SimpleNamespace(control_notes="W moves."))))
+    policy._script_library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
+    policy._script_library.register_cpu_script({"script_id": "forward", "steps": [{
+        "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 500}]})
+    policy._strategic_screenshots = deque()
+    policy._strategic_history = deque()
+    policy._previous_strategic_findings = ""
+
+    prompt, images, _ = policy._strategic_prompt(10.0)
+
+    marker = "Current script catalogue (each entry contains script_id and a concise description derived from its executable steps):\n"
+    catalogue = json.loads(prompt.split(marker, 1)[1].split("\n\nPrevious strategic findings:", 1)[0])
+    assert catalogue == [{"script_id": "forward", "description": "hold w for 500 ms"}]
+    assert "steps" not in catalogue[0]
+    assert images == []
+
+
 @pytest.mark.parametrize("patch", [
     {"duration_ms": 0},
     {"duration_ms": 10001},
@@ -184,6 +230,8 @@ def test_actual_standard_library_loads_into_runtime_policy(monkeypatch):
         control_notes="Press Space to start.")
 
     assert all(script["script_id"] in policy._script_library.scripts for script in scripts)
+    assert all(policy._script_library.scripts[script["script_id"]]["description"]
+               for script in scripts)
     assert set(policy._lifecycle_scripts["start"]) >= {"start-space", "start-enter"}
     assert "restart-r" in policy._lifecycle_scripts["restart"]
 

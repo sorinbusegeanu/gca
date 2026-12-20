@@ -124,8 +124,9 @@ issues or useful script candidates remain.
 
 For each iteration:
 
-1. Read the latest evaluation results, `postmortem.md` and
-   `script_consolidation.md` from all five runs.
+1. Read per-run results, `postmortem.md` and `script_consolidation.md` for all
+   five repetitions and every evaluated game. When reports combine runs, verify
+   findings against the evidence and run IDs for each repetition.
 2. Identify and prioritize:
    - Confirmed bugs.
    - Incorrect gameplay behaviours.
@@ -133,6 +134,85 @@ For each iteration:
    - Useful, non-duplicate scripts recommended for retention.
 3. Verify findings against source code and debug evidence.
 4. Implement targeted corrections and evaluate eligible script library additions.
+
+#### Autonomous script library improvement
+
+- Read `script_consolidation.md` from all five evaluation repetitions.
+- Identify recommended scripts with useful observed outcomes and potential
+  generalisability.
+- Validate candidates against the formal script schema, supported controls and
+  `agents/_gcastarter/script_library.json`.
+- Deduplicate candidates against existing scripts using their executable behavior
+  and applicability, not just their identifiers.
+- Maintain a concise `description` for every persistent script, including existing
+  entries and newly retained candidates. Derive each description from the ordered
+  timed steps; verify that it accurately states simultaneous inputs, mouse target
+  or position behavior, and durations. Keep the description synchronized whenever
+  executable steps change.
+- Compare descriptions alongside normalized executable steps to identify duplicate
+  behaviours. Descriptions support catalogue review but do not replace step-level
+  validation or deduplication.
+- In self-optimization mode, qualifying additions to the persistent script library
+  are authorized. Preserve a restorable version snapshot before each change.
+- Evaluate additions with `--fasteval5`, keeping model, prompt, games, duration,
+  seed and other scoring conditions matched to the baseline.
+- Retain additions that improve mean normalized score without an unacceptable
+  per-game regression. Restore the prior library when additions fail to improve
+  performance or introduce a regression.
+
+#### Version and score tracking
+
+Create and maintain `docs/fasteval5-results.md`. Append one row after every
+evaluated version using this table:
+
+| Iteration | Version | Change | Asteroid Capitalist avg. | Off Line avg. | Aggregate normalized avg. |
+|---|---|---|---:|---:|---:|
+
+Compute per-game raw-score and normalized-score means across all five runs. The
+aggregate normalized average is the unweighted mean of the two game-level
+normalized averages. Link each row to its run artifacts and preserve the exact
+implementation, prompt configuration and script library associated with each
+version in a restorable snapshot under its experiment artifacts. Do not rewrite
+historical rows or version identities.
+
+#### Five-iteration version analysis
+
+After every five completed optimization iterations:
+
+- Analyse score evolution across the five evaluated versions.
+- Identify which changes improved or degraded performance and select the
+  highest-scoring version using aggregate normalized average.
+- If the latest version has not established a new best score within the window,
+  restore the best-performing version's implementation, prompts and script
+  library as the next baseline.
+- Preserve monotonic version history: register the restored contents as a new
+  patch version and retain all historical version identities and result rows.
+
+#### Continuous optimization cycle
+
+```text
+Analyse post-mortem and script consolidation
+    ↓
+Fix issues / add useful scripts
+    ↓
+Increment version
+    ↓
+Run unit tests
+    ↓
+Run --fasteval5 --debug
+    ↓
+Record aggregated scores
+    ↓
+Every fifth iteration: version analysis and rollback if needed
+    ↓
+Repeat
+```
+
+Continue autonomously while confirmed fixable issues or useful script candidates
+remain. Stop when neither remains, or when a concrete blocker requires human
+intervention. Normalized gameplay score remains the primary optimization
+criterion; functional improvements, script quality and regression tests support
+the optimization process.
 
 ## 7. Confirm performance
 

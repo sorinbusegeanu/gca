@@ -66,9 +66,36 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
 
 
+def describe_script_steps(steps: list[dict[str, Any]]) -> str:
+    """Build a concise, exact catalogue description from validated timed steps."""
+    descriptions = []
+    for step in steps:
+        parts = []
+        keys = step["keys"]
+        if keys:
+            parts.append("hold " + " + ".join(keys))
+        buttons = step["mouse_buttons"]
+        position = step["mouse_position"]
+        if buttons:
+            location = (" at current position" if position is None else
+                f" at ({position[0]:g}, {position[1]:g})")
+            parts.append("hold " + " + ".join(buttons) + " mouse" + location)
+        elif position is not None:
+            parts.append(f"move mouse to ({position[0]:g}, {position[1]:g})")
+        if step["wheel"]:
+            parts.append(f"scroll {step['wheel']:+d}")
+        action = " and ".join(parts) if parts else "wait"
+        descriptions.append(f"{action} for {step['duration_ms']} ms")
+    return "; then ".join(descriptions)
+
+
 def validate_script(script: Any, *, allowed_keys: set[str], allow_mouse: bool) -> dict[str, Any]:
-    if not isinstance(script, Mapping) or set(script) != {"script_id", "steps"}:
-        raise ValueError("script must contain exactly script_id and steps")
+    if (not isinstance(script, Mapping) or
+            set(script) not in ({"script_id", "steps"}, {"script_id", "description", "steps"})):
+        raise ValueError("script must contain script_id and steps, with optional description")
+    if "description" in script and (not isinstance(script["description"], str) or
+            not script["description"].strip()):
+        raise ValueError("description must be a non-empty string")
     script_id = script["script_id"]
     if (not isinstance(script_id, str) or not script_id or len(script_id) > 128 or
             not script_id[0].isalnum() or any(not (c.isalnum() or c in "_.:-") for c in script_id)):
@@ -117,7 +144,10 @@ def validate_script(script: Any, *, allowed_keys: set[str], allow_mouse: bool) -
         clean_steps.append({"keys": normalized, "mouse_buttons": list(buttons),
             "mouse_position": (None if position is None else [float(position[0]), float(position[1])]),
             "wheel": wheel, "duration_ms": duration})
-    return {"script_id": script_id, "steps": clean_steps}
+    # Always derive catalogue text from the normalized executable steps. A supplied
+    # description is metadata only and is replaced if it no longer matches them.
+    return {"script_id": script_id, "description": describe_script_steps(clean_steps),
+            "steps": clean_steps}
 
 
 @dataclass

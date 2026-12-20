@@ -14,7 +14,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.625, 0.2) for 50 ms"
   },
   {
     "script_id": "cpu-click-0574b66dd0d5",
@@ -31,7 +32,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.125, 0.8) for 50 ms"
   },
   {
     "script_id": "cpu-click-084ba08a9e15",
@@ -48,7 +50,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.375, 0.2) for 50 ms"
   },
   {
     "script_id": "cpu-click-091175f2c67e",
@@ -65,7 +68,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.25, 0.4) for 50 ms"
   },
   {
     "script_id": "cpu-click-1a1418380a36",
@@ -82,7 +86,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.25, 0.8) for 50 ms"
   },
   {
     "script_id": "cpu-click-23bc049fffd1",
@@ -99,7 +104,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.625, 0.625) for 50 ms"
   },
   {
     "script_id": "cpu-click-246014526946",
@@ -116,7 +122,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.75, 0.8) for 50 ms"
   },
   {
     "script_id": "cpu-click-29b760d76390",
@@ -133,7 +140,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.5, 0.8) for 50 ms"
   },
   {
     "script_id": "cpu-click-31b7165619b8",
@@ -150,7 +158,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.75, 0.6) for 50 ms"
   },
   {
     "script_id": "cpu-click-361397528186",
@@ -167,7 +176,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.75, 0.2) for 50 ms"
   },
   {
     "script_id": "cpu-click-46f0f5839a95",
@@ -184,7 +194,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.125, 0.6) for 50 ms"
   },
   {
     "script_id": "cpu-click-4a394fc30004",
@@ -201,7 +212,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.375, 0.8) for 50 ms"
   },
   {
     "script_id": "cpu-click-511782e89a46",
@@ -218,7 +230,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.5, 0.6) for 50 ms"
   },
   {
     "script_id": "cpu-click-5adca2af703f",
@@ -235,7 +248,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.75, 0.625) for 50 ms"
   },
   {
     "script_id": "cpu-click-5d26b9b18e59",
@@ -252,7 +266,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.625, 0.6) for 50 ms"
   },
   {
     "script_id": "cpu-click-5f5de4bbd4d9",
@@ -269,7 +284,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.875, 0.6) for 50 ms"
   },
   {
     "script_id": "cpu-click-6093ce958c91",
@@ -286,7 +302,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.875, 0.2) for 50 ms"
   },
   {
     "script_id": "cpu-click-61131884714e",
@@ -303,7 +320,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.125, 0.4) for 50 ms"
   },
   {
     "script_id": "cpu-click-7d913f8a47d2",
@@ -320,7 +338,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.125, 0.625) for 50 ms"
   },
   {
     "script_id": "cpu-click-873e5eafc76e",
@@ -337,7 +356,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.5, 0.2) for 50 ms"
   },
   {
     "script_id": "cpu-click-8ce9fb1d5489",
@@ -354,7 +374,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.625, 0.4) for 50 ms"
   },
   {
     "script_id": "cpu-click-8fa558513cf2",
@@ -371,7 +392,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.375, 0.625) for 50 ms"
   },
   {
     "script_id": "cpu-click-92935f92d1d5",
@@ -388,7 +410,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.25, 0.2) for 50 ms"
   },
   {
     "script_id": "cpu-click-a123052cec20",
@@ -405,7 +428,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.875, 0.8) for 50 ms"
   },
   {
     "script_id": "cpu-click-a7cd31e645f4",
@@ -422,7 +446,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.375, 0.4) for 50 ms"
   },
   {
     "script_id": "cpu-click-b2c693d38aa3",
@@ -439,7 +464,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.25, 0.6) for 50 ms"
   },
   {
     "script_id": "cpu-click-c631554b74e7",
@@ -456,7 +482,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.75, 0.4) for 50 ms"
   },
   {
     "script_id": "cpu-click-d4c21339efa9",
@@ -473,7 +500,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.875, 0.625) for 50 ms"
   },
   {
     "script_id": "cpu-click-d5cc3f155439",
@@ -490,7 +518,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.625, 0.8) for 50 ms"
   },
   {
     "script_id": "cpu-click-daa1ca2e9c87",
@@ -507,7 +536,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.5, 0.4) for 50 ms"
   },
   {
     "script_id": "cpu-click-e1577a04c3e3",
@@ -524,7 +554,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.25, 0.625) for 50 ms"
   },
   {
     "script_id": "cpu-click-e7a6b1a4b0d8",
@@ -541,7 +572,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.375, 0.6) for 50 ms"
   },
   {
     "script_id": "cpu-click-ea8638926cbc",
@@ -558,7 +590,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.875, 0.4) for 50 ms"
   },
   {
     "script_id": "cpu-click-ec54e7664e8f",
@@ -575,7 +608,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.5, 0.625) for 50 ms"
   },
   {
     "script_id": "cpu-click-f569cb9f91ba",
@@ -592,7 +626,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.125, 0.2) for 50 ms"
   },
   {
     "script_id": "cpu-fire-16d6a7a93f57",
@@ -609,7 +644,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.8, 0.25) for 200 ms"
   },
   {
     "script_id": "cpu-fire-2760c3f9c837",
@@ -626,7 +662,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.5, 0.25) for 200 ms"
   },
   {
     "script_id": "cpu-fire-2b1f2caa1d38",
@@ -643,7 +680,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.5, 0.75) for 200 ms"
   },
   {
     "script_id": "cpu-fire-45b914f57b24",
@@ -660,7 +698,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.8, 0.5) for 200 ms"
   },
   {
     "script_id": "cpu-fire-88ff33c7c076",
@@ -677,7 +716,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.5, 0.5) for 200 ms"
   },
   {
     "script_id": "cpu-fire-8c8f1004d1dc",
@@ -694,7 +734,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.2, 0.5) for 200 ms"
   },
   {
     "script_id": "cpu-fire-ecbfe04897e2",
@@ -711,7 +752,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.8, 0.75) for 200 ms"
   },
   {
     "script_id": "cpu-fire-f7c23f45d82d",
@@ -728,7 +770,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.2, 0.25) for 200 ms"
   },
   {
     "script_id": "cpu-fire-fae35c8d8632",
@@ -745,7 +788,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.2, 0.75) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-0354f8884c88",
@@ -764,7 +808,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold s and hold left mouse at (0.5, 0.25) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-0498628ea3c9",
@@ -783,7 +828,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold d and hold left mouse at (0.5, 0.25) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-07699405de06",
@@ -802,7 +848,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold w and hold left mouse at (0.2, 0.75) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-093da8824ac0",
@@ -821,7 +868,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold w and hold left mouse at (0.5, 0.5) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-12424cbee024",
@@ -840,7 +888,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold w and hold left mouse at (0.5, 0.25) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-1a196cca51cd",
@@ -859,7 +908,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold d and hold left mouse at (0.2, 0.75) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-2a25e77a3119",
@@ -878,7 +928,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold d and hold left mouse at (0.5, 0.5) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-2d7ee03bc4b0",
@@ -897,7 +948,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold s and hold left mouse at (0.2, 0.5) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-36de099c7c99",
@@ -916,7 +968,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold s and hold left mouse at (0.8, 0.5) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-3a845853297f",
@@ -935,7 +988,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold d and hold left mouse at (0.2, 0.5) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-3e7d9f51e494",
@@ -954,7 +1008,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold d and hold left mouse at (0.2, 0.25) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-42d8c4a325a5",
@@ -973,7 +1028,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold s and hold left mouse at (0.2, 0.25) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-4d9fe0859878",
@@ -992,7 +1048,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold w and hold left mouse at (0.5, 0.75) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-547782cf5a6c",
@@ -1011,7 +1068,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold a and hold left mouse at (0.8, 0.75) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-62b15370b4fc",
@@ -1030,7 +1088,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold a and hold left mouse at (0.2, 0.5) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-68889bd8ae4b",
@@ -1049,7 +1108,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold s and hold left mouse at (0.8, 0.25) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-6ad09a111d98",
@@ -1068,7 +1128,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold d and hold left mouse at (0.8, 0.25) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-74615bc8619a",
@@ -1087,7 +1148,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold a and hold left mouse at (0.5, 0.75) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-772a5102a79c",
@@ -1106,7 +1168,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold a and hold left mouse at (0.8, 0.25) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-7c9a9c3eb7c3",
@@ -1125,7 +1188,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold a and hold left mouse at (0.2, 0.25) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-93a2ee005ab2",
@@ -1144,7 +1208,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold d and hold left mouse at (0.5, 0.75) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-a79863ae9373",
@@ -1163,7 +1228,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold a and hold left mouse at (0.5, 0.25) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-ac334dad7127",
@@ -1182,7 +1248,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold w and hold left mouse at (0.8, 0.25) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-b09824ed2dec",
@@ -1201,7 +1268,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold w and hold left mouse at (0.8, 0.75) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-b22ea4b0e3a4",
@@ -1220,7 +1288,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold s and hold left mouse at (0.5, 0.5) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-b820a9f33ca2",
@@ -1239,7 +1308,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold d and hold left mouse at (0.8, 0.75) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-c9bef3386178",
@@ -1258,7 +1328,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold w and hold left mouse at (0.2, 0.5) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-d097c38b478f",
@@ -1277,7 +1348,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold d and hold left mouse at (0.8, 0.5) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-d3e829536726",
@@ -1296,7 +1368,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold s and hold left mouse at (0.8, 0.75) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-d69ac8b8f536",
@@ -1315,7 +1388,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold s and hold left mouse at (0.2, 0.75) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-d6d5f209e38c",
@@ -1334,7 +1408,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold s and hold left mouse at (0.5, 0.75) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-d823129119bd",
@@ -1353,7 +1428,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold a and hold left mouse at (0.2, 0.75) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-e0d839eee59e",
@@ -1372,7 +1448,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold a and hold left mouse at (0.5, 0.5) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-e50c283d3e6a",
@@ -1391,7 +1468,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold w and hold left mouse at (0.2, 0.25) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-ef90c9b33ef4",
@@ -1410,7 +1488,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold a and hold left mouse at (0.8, 0.5) for 200 ms"
   },
   {
     "script_id": "cpu-firekey-f07b0c543ea1",
@@ -1429,7 +1508,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold w and hold left mouse at (0.8, 0.5) for 200 ms"
   },
   {
     "script_id": "cpu-idle-a77f8b3e4821",
@@ -1441,7 +1521,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "wait for 200 ms"
   },
   {
     "script_id": "cpu-keys-01d93dc6c1a4",
@@ -1456,7 +1537,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowDown + s for 200 ms"
   },
   {
     "script_id": "cpu-keys-02369bfcb21c",
@@ -1470,7 +1552,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold 0 for 200 ms"
   },
   {
     "script_id": "cpu-keys-0ca56a046e34",
@@ -1485,7 +1568,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowUp + Space for 200 ms"
   },
   {
     "script_id": "cpu-keys-0e60627d8caf",
@@ -1499,7 +1583,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold 6 for 200 ms"
   },
   {
     "script_id": "cpu-keys-0f4d0e7a1642",
@@ -1513,7 +1598,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold s for 200 ms"
   },
   {
     "script_id": "cpu-keys-17818b4cdbfb",
@@ -1528,7 +1614,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowUp + a for 200 ms"
   },
   {
     "script_id": "cpu-keys-18f966f97b72",
@@ -1543,7 +1630,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowRight + Space for 200 ms"
   },
   {
     "script_id": "cpu-keys-302d3d756707",
@@ -1558,7 +1646,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowUp + d for 200 ms"
   },
   {
     "script_id": "cpu-keys-3312c30d2cb9",
@@ -1573,7 +1662,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowRight + a for 200 ms"
   },
   {
     "script_id": "cpu-keys-335a901aff28",
@@ -1588,7 +1678,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowLeft + w for 200 ms"
   },
   {
     "script_id": "cpu-keys-389211b43dac",
@@ -1603,7 +1694,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowRight + d for 200 ms"
   },
   {
     "script_id": "cpu-keys-38f430d16499",
@@ -1617,7 +1709,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold a for 200 ms"
   },
   {
     "script_id": "cpu-keys-44980bf9ca18",
@@ -1632,7 +1725,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowDown + a for 200 ms"
   },
   {
     "script_id": "cpu-keys-48d81aec1d7b",
@@ -1647,7 +1741,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold a + w for 200 ms"
   },
   {
     "script_id": "cpu-keys-52bb9db5f18d",
@@ -1661,7 +1756,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold Space for 200 ms"
   },
   {
     "script_id": "cpu-keys-5622c60d06d1",
@@ -1676,7 +1772,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold d + s for 200 ms"
   },
   {
     "script_id": "cpu-keys-5bd2143e7c80",
@@ -1691,7 +1788,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowDown + ArrowLeft for 200 ms"
   },
   {
     "script_id": "cpu-keys-5c6589ba9f42",
@@ -1705,7 +1803,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold e for 200 ms"
   },
   {
     "script_id": "cpu-keys-5dd4a69d33b5",
@@ -1720,7 +1819,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowRight + ArrowUp for 200 ms"
   },
   {
     "script_id": "cpu-keys-60ad2e8680f4",
@@ -1734,7 +1834,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowLeft for 200 ms"
   },
   {
     "script_id": "cpu-keys-63779fc5954c",
@@ -1748,7 +1849,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowUp for 200 ms"
   },
   {
     "script_id": "cpu-keys-67d2d00f306c",
@@ -1762,7 +1864,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold w for 200 ms"
   },
   {
     "script_id": "cpu-keys-705038074807",
@@ -1776,7 +1879,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold 1 for 200 ms"
   },
   {
     "script_id": "cpu-keys-81cb5401ce80",
@@ -1791,7 +1895,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowUp + w for 200 ms"
   },
   {
     "script_id": "cpu-keys-90b738bb6df7",
@@ -1805,7 +1910,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold q for 200 ms"
   },
   {
     "script_id": "cpu-keys-918bc3cd3352",
@@ -1820,7 +1926,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowLeft + Space for 200 ms"
   },
   {
     "script_id": "cpu-keys-967211a9c368",
@@ -1834,7 +1941,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowRight for 200 ms"
   },
   {
     "script_id": "cpu-keys-9ae8860a1337",
@@ -1848,7 +1956,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowDown for 200 ms"
   },
   {
     "script_id": "cpu-keys-9c61682da732",
@@ -1862,7 +1971,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold r for 200 ms"
   },
   {
     "script_id": "cpu-keys-a07d1ef64328",
@@ -1877,7 +1987,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowRight + s for 200 ms"
   },
   {
     "script_id": "cpu-keys-a49cf5cd95bd",
@@ -1892,7 +2003,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowDown + d for 200 ms"
   },
   {
     "script_id": "cpu-keys-a6cefd2124f0",
@@ -1907,7 +2019,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold d + w for 200 ms"
   },
   {
     "script_id": "cpu-keys-b405e7bd9417",
@@ -1922,7 +2035,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowUp + s for 200 ms"
   },
   {
     "script_id": "cpu-keys-b972b43a62a0",
@@ -1937,7 +2051,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowLeft + a for 200 ms"
   },
   {
     "script_id": "cpu-keys-c1b4df05961f",
@@ -1952,7 +2067,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold a + s for 200 ms"
   },
   {
     "script_id": "cpu-keys-c59acf010781",
@@ -1967,7 +2083,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowLeft + s for 200 ms"
   },
   {
     "script_id": "cpu-keys-c6506b7cda53",
@@ -1982,7 +2099,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowDown + Space for 200 ms"
   },
   {
     "script_id": "cpu-keys-c869fb265f03",
@@ -1997,7 +2115,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowDown + w for 200 ms"
   },
   {
     "script_id": "cpu-keys-db20766a9d8a",
@@ -2012,7 +2131,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowDown + ArrowRight for 200 ms"
   },
   {
     "script_id": "cpu-keys-e0b0290de225",
@@ -2026,7 +2146,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold d for 200 ms"
   },
   {
     "script_id": "cpu-keys-f2003685377b",
@@ -2041,7 +2162,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowLeft + d for 200 ms"
   },
   {
     "script_id": "cpu-keys-f74ef074e994",
@@ -2056,7 +2178,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowLeft + ArrowUp for 200 ms"
   },
   {
     "script_id": "cpu-keys-fab5fa0a69eb",
@@ -2071,7 +2194,8 @@
         "wheel": 0,
         "duration_ms": 200
       }
-    ]
+    ],
+    "description": "hold ArrowRight + w for 200 ms"
   },
   {
     "script_id": "restart-r",
@@ -2085,7 +2209,8 @@
         "wheel": 0,
         "duration_ms": 100
       }
-    ]
+    ],
+    "description": "hold r for 100 ms"
   },
   {
     "script_id": "start-click-center",
@@ -2102,7 +2227,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.5, 0.5) for 50 ms"
   },
   {
     "script_id": "start-click-lower-center",
@@ -2119,7 +2245,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.5, 0.625) for 50 ms"
   },
   {
     "script_id": "start-enter",
@@ -2133,7 +2260,8 @@
         "wheel": 0,
         "duration_ms": 100
       }
-    ]
+    ],
+    "description": "hold Enter for 100 ms"
   },
   {
     "script_id": "start-space",
@@ -2147,7 +2275,8 @@
         "wheel": 0,
         "duration_ms": 100
       }
-    ]
+    ],
+    "description": "hold Space for 100 ms"
   },
   {
     "script_id": "start-r",
@@ -2161,7 +2290,8 @@
         "wheel": 0,
         "duration_ms": 100
       }
-    ]
+    ],
+    "description": "hold r for 100 ms"
   },
   {
     "script_id": "start-escape",
@@ -2175,7 +2305,8 @@
         "wheel": 0,
         "duration_ms": 100
       }
-    ]
+    ],
+    "description": "hold Escape for 100 ms"
   },
   {
     "script_id": "start-arrow-up",
@@ -2189,7 +2320,8 @@
         "wheel": 0,
         "duration_ms": 100
       }
-    ]
+    ],
+    "description": "hold ArrowUp for 100 ms"
   },
   {
     "script_id": "start-arrow-down",
@@ -2203,7 +2335,8 @@
         "wheel": 0,
         "duration_ms": 100
       }
-    ]
+    ],
+    "description": "hold ArrowDown for 100 ms"
   },
   {
     "script_id": "start-arrow-left",
@@ -2217,7 +2350,8 @@
         "wheel": 0,
         "duration_ms": 100
       }
-    ]
+    ],
+    "description": "hold ArrowLeft for 100 ms"
   },
   {
     "script_id": "start-arrow-right",
@@ -2231,7 +2365,8 @@
         "wheel": 0,
         "duration_ms": 100
       }
-    ]
+    ],
+    "description": "hold ArrowRight for 100 ms"
   },
   {
     "script_id": "start-space-hold-500ms",
@@ -2245,7 +2380,8 @@
         "wheel": 0,
         "duration_ms": 500
       }
-    ]
+    ],
+    "description": "hold Space for 500 ms"
   },
   {
     "script_id": "start-release-space",
@@ -2266,7 +2402,8 @@
         "wheel": 0,
         "duration_ms": 100
       }
-    ]
+    ],
+    "description": "wait for 50 ms; then hold Space for 100 ms"
   },
   {
     "script_id": "start-click-top-center",
@@ -2283,7 +2420,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.5, 0.35) for 50 ms"
   },
   {
     "script_id": "start-click-middle-center",
@@ -2300,7 +2438,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.5, 0.5) for 50 ms"
   },
   {
     "script_id": "start-click-bottom-center",
@@ -2317,7 +2456,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.5, 0.75) for 50 ms"
   },
   {
     "script_id": "restart-escape",
@@ -2331,7 +2471,8 @@
         "wheel": 0,
         "duration_ms": 100
       }
-    ]
+    ],
+    "description": "hold Escape for 100 ms"
   },
   {
     "script_id": "restart-arrow-up",
@@ -2345,7 +2486,8 @@
         "wheel": 0,
         "duration_ms": 100
       }
-    ]
+    ],
+    "description": "hold ArrowUp for 100 ms"
   },
   {
     "script_id": "restart-arrow-down",
@@ -2359,7 +2501,8 @@
         "wheel": 0,
         "duration_ms": 100
       }
-    ]
+    ],
+    "description": "hold ArrowDown for 100 ms"
   },
   {
     "script_id": "restart-arrow-left",
@@ -2373,7 +2516,8 @@
         "wheel": 0,
         "duration_ms": 100
       }
-    ]
+    ],
+    "description": "hold ArrowLeft for 100 ms"
   },
   {
     "script_id": "restart-arrow-right",
@@ -2387,7 +2531,8 @@
         "wheel": 0,
         "duration_ms": 100
       }
-    ]
+    ],
+    "description": "hold ArrowRight for 100 ms"
   },
   {
     "script_id": "restart-space-hold-500ms",
@@ -2401,7 +2546,8 @@
         "wheel": 0,
         "duration_ms": 500
       }
-    ]
+    ],
+    "description": "hold Space for 500 ms"
   },
   {
     "script_id": "restart-release-space",
@@ -2422,7 +2568,8 @@
         "wheel": 0,
         "duration_ms": 100
       }
-    ]
+    ],
+    "description": "wait for 50 ms; then hold Space for 100 ms"
   },
   {
     "script_id": "restart-click-top-center",
@@ -2439,7 +2586,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.5, 0.35) for 50 ms"
   },
   {
     "script_id": "restart-click-middle-center",
@@ -2456,7 +2604,8 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.5, 0.5) for 50 ms"
   },
   {
     "script_id": "restart-click-bottom-center",
@@ -2473,6 +2622,7 @@
         "wheel": 0,
         "duration_ms": 50
       }
-    ]
+    ],
+    "description": "hold left mouse at (0.5, 0.75) for 50 ms"
   }
 ]

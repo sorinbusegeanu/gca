@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 6.47
+# GCA Development Roadmap — Revision 6.49
 
 **Revision date:** 2026-12-20
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,8 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 6.49 | 2026-12-20 | Registers GCA Starter V2.0.25. The evaluation CLI reports median successful model response latency (`model_response_time_p50`) alongside P95 for standard and five-run evaluations, with `N/A` when no successful latency samples are available. Focused reporting tests pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V2.0.25-response-p50.md`. |
+| 6.48 | 2026-12-20 | Registers GCA Starter V2.0.24. Updates the current `--qwen4` model ID and help text to `qwen4-35b-a3b-compact`; the selection regression now verifies the compact ID. Historical V2.0.15 records are preserved. Focused CLI tests pass; no live model preflight or gameplay run was performed. See `docs/experiments/GCA-Starter-V2.0.24-qwen4-compact.md`. |
 | 6.47 | 2026-12-20 | Registers GCA Starter V2.0.23. Fixes official benchmark aggregation so repeated-run aggregate scores use the mean of run-level aggregates instead of overwriting earlier runs with the last result for each repeated game ID. The V2.0.22 fast-eval output already reported its mean correctly, but its `results.json` and `results.md` aggregate fields showed only the final repetition. A deterministic regression and the 101 affected tests pass; no gameplay rerun was needed because gameplay code is unchanged. See `docs/experiments/GCA-Starter-V2.0.23-run-aggregate.md`. |
 | 6.46 | 2026-12-20 | Registers GCA Starter V2.0.22. Lifecycle recovery now retries after a two-second cooldown when its 10-second recovery window expires while the title screen remains visible. This fixes the permanent title-state block reproduced from the V2.0.21 Off Line traces. The targeted lifecycle regression and 100 GCA Starter tests pass. A matched five-run fast evaluation completed; aggregate normalized average was 0.056867 versus 0.057262 in V2.0.21, so gameplay score improvement is not demonstrated. One of ten visual post-mortems failed schema validation due duplicate execution IDs. See `docs/experiments/GCA-Starter-V2.0.22-lifecycle-retry.md`. |
 | 6.45 | 2026-12-20 | Registers GCA Starter V2.0.21. Adds mutually exclusive `--fasteval5`, which runs Asteroid Capitalist and Off Line five times each (100 seconds per game by default, overridable with `--duration`) and reports per-game mean raw/normalized scores plus the mean normalized score across the games. Existing `--fasteval` and standard modes are unchanged. Mocked CLI regressions pass; no gameplay run was started. See `docs/experiments/GCA-Starter-V2.0.21-fasteval5.md`. |
