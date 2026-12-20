@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import asyncio
 import math
 import os
 import shutil
@@ -1023,4 +1024,78 @@ def _notify_gcastarter_game_started(args: Any, config: Mapping[str, Any], title:
         callback(title)
 
 
-__all__ = ["run_official_gga_benchmark"]
+async def run_gcastarter_v2_benchmark(v2_config, *, game_started=None) -> int:
+    """Execute Starter V2 through the shared official runtime and evaluator.
+
+    This is the explicit V2-to-official-GGA boundary. It does not parse or
+    construct the generic benchmark CLI namespace, and its persisted
+    configuration contains only V2 evaluation, strategic, script and debug
+    settings.
+    """
+    from types import SimpleNamespace
+    evaluation = v2_config.evaluation
+    model = v2_config.strategic_model
+    prompt = v2_config.strategic_prompt
+    output = Path(evaluation.output)
+    config: dict[str, Any] = {
+        "suite": "GGA public practice",
+        "run_id": evaluation.run_id,
+        "benchmark_version": evaluation.benchmark_version,
+        "games": list(evaluation.game_ids),
+        "duration_s_per_game": float(evaluation.duration_s),
+        "runs": int(evaluation.repetitions),
+        "seed": int(evaluation.seed),
+        "artifact_profile": evaluation.artifact_profile,
+        "evaluation": {"scope": ("standard_four_game" if
+            tuple(evaluation.game_ids) == OFFICIAL_GAME_ORDER else "selected_games"),
+            "repeat_seed_policy": "increment base seed per repetition"},
+        "strategic_model": (None if model is None else {
+            "backend": model.backend, "model_id": model.model_id,
+            "endpoint": model.endpoint, "reasoning_effort": model.reasoning_effort,
+            "max_tokens": model.max_tokens, "timeout_s": model.timeout_s}),
+        "strategic_prompt": (None if prompt is None else {
+            "variant": prompt.variant, "call_interval_s": prompt.call_interval_s,
+            "initial_wait_s": prompt.initial_wait_s,
+            "screenshot_interval_s": prompt.screenshot_interval_s,
+            "max_scripts": prompt.max_scripts, "max_words": prompt.max_words}),
+        "script_execution": {"explorer_seed": v2_config.script_execution.explorer_seed},
+        "debug": {"enabled": v2_config.debug.enabled},
+        "agent": "gcastarter",
+        "model": "CPU explorer" if model is None else model.model_id,
+        "reasoning_effort": None if model is None else model.reasoning_effort,
+    }
+    agent_config: dict[str, Any] = {
+        "agent_kind": "gcastarter",
+        "seed": int(v2_config.script_execution.explorer_seed),
+        "gcastarter_architecture": "script_v2",
+        "gcastarter_cpu_only": model is None,
+        "gcastarter_explorer_seed": int(v2_config.script_execution.explorer_seed),
+        "gcastarter_debug": bool(v2_config.debug.enabled),
+    }
+    if model is not None and prompt is not None:
+        agent_config.update({
+            "gcastarter_strategic_backend": model.backend,
+            "gamescaling_model": model.model_id,
+            "gamescaling_api_url": model.endpoint,
+            "gamescaling_max_tokens": model.max_tokens,
+            "gamescaling_timeout_s": model.timeout_s,
+            "gamescaling_reasoning_effort": model.reasoning_effort,
+            "gcastarter_codex_effort": model.reasoning_effort,
+            "gcastarter_codex_timeout_s": model.timeout_s,
+            "gcastarter_strategic_prompt_variant": prompt.variant,
+            "gcastarter_llm_frequency_s": prompt.call_interval_s,
+            "gcastarter_initial_wait_s": prompt.initial_wait_s,
+            "gcastarter_screenshot_frequency_s": prompt.screenshot_interval_s,
+            "gcastarter_max_scripts": prompt.max_scripts,
+            "gcastarter_max_words": prompt.max_words,
+        })
+    runtime_args = SimpleNamespace(workers=1,
+        gcastarter_game_started_callback=game_started)
+    return await asyncio.to_thread(run_official_gga_benchmark,
+        args=runtime_args, config=config, agent_config=agent_config, output=output,
+        run_id=evaluation.run_id, run_count=int(evaluation.repetitions),
+        base_seed=int(evaluation.seed), duration_s=float(evaluation.duration_s),
+        selected_ids=tuple(evaluation.game_ids), repeat_same_seed=False)
+
+
+__all__ = ["run_gcastarter_v2_benchmark", "run_official_gga_benchmark"]

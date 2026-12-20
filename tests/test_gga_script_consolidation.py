@@ -88,7 +88,7 @@ def test_script_evidence_requires_confirmed_execution_and_selects_neighbor_scree
     assert len(evidence["scripts"]) == 1
     execution = evidence["scripts"][0]["executions"][0]
     assert execution["confirmed_physical_input"] is True
-    assert execution["actual_input"][0]["keys"] == ["ArrowRight"]
+    assert execution["actual_input"][0]["confirmed_physical_inputs"]["keys"] == ["ArrowRight"]
     assert [item["role"] for item in execution["screenshots"]] == ["before", "during", "after"]
     assert [item["path"] for item in execution["screenshots"]] == [
         str(image_paths[key]) for key in ("before", "during", "after")]
@@ -166,7 +166,7 @@ def test_generated_scripts_are_collected_when_executed_by_each_v2_source(tmp_pat
         [{"game_id": "sample", "events": events}], {"exp-shift": script}, tmp_path)
 
     assert result["scripts"][0]["executed"] is True
-    assert result["scripts"][0]["executions"][0]["verification_status"] == "complete"
+    assert result["scripts"][0]["executions"][0]["verification_status"] == "completed"
 
 
 def test_script_execution_requires_all_steps_confirmed_in_order(tmp_path):
@@ -190,7 +190,7 @@ def test_script_execution_requires_all_steps_confirmed_in_order(tmp_path):
     reversed_steps = collect_script_execution_evidence(
         [{"game_id": "reversed", "events": reversed_events}], {"exp-two-step": script}, tmp_path)
 
-    assert complete["scripts"][0]["executions"][0]["verification_status"] == "complete"
+    assert complete["scripts"][0]["executions"][0]["verification_status"] == "completed"
     assert complete["scripts"][0]["executed"] is True
     assert partial["scripts"][0]["executions"][0]["verification_status"] == "partial"
     assert partial["scripts"][0]["executed"] is False
@@ -254,7 +254,7 @@ def test_same_script_invocations_are_separate_and_duration_must_be_confirmed(tmp
     assert [execution["script_execution_id"] for execution in executions] == [
         "invocation-0", "invocation-1"]
     assert all(execution["request_id"] == "request-origin" for execution in executions)
-    assert executions[0]["verification_status"] == "complete"
+    assert executions[0]["verification_status"] == "completed"
     assert executions[0]["confirmed_execution"] is True
     assert executions[1]["verification_status"] in {"partial", "unverified"}
     assert executions[1]["confirmed_execution"] is False
@@ -325,7 +325,7 @@ def test_equivalent_normalized_steps_merge_evidence_across_script_ids(tmp_path):
 
     assert len(result["scripts"]) == 1
     assert len(result["scripts"][0]["executions"]) == 2
-    assert all(execution["verification_status"] == "complete"
+    assert all(execution["verification_status"] == "completed"
         for execution in result["scripts"][0]["executions"])
 
 
@@ -529,8 +529,8 @@ def test_execution_verification_uses_dispatch_edges_after_input_release(tmp_path
     result = collect_script_execution_evidence([{"game_id": "sample",
         "events": _verified_dispatch_events(script)}], {script["script_id"]: script}, tmp_path)
     execution = result["scripts"][0]["executions"][0]
-    assert execution["verification_status"] == "complete"
-    assert execution["actual_input"][0]["keys"] == ["Space"]
+    assert execution["verification_status"] == "completed"
+    assert execution["actual_input"][0]["confirmed_physical_inputs"]["keys"] == ["Space"]
     assert {"keydown", "keyup"} <= set(execution["actual_input"][0]["dispatch_events"])
 
 
@@ -539,7 +539,7 @@ def test_execution_verification_accepts_frame_quantized_duration(tmp_path):
     events = _verified_dispatch_events(script, actual_ms=150)
     result = collect_script_execution_evidence([{"game_id": "sample", "events": events}],
         {script["script_id"]: script}, tmp_path)
-    assert result["scripts"][0]["executions"][0]["verification_status"] == "complete"
+    assert result["scripts"][0]["executions"][0]["verification_status"] == "completed"
 
 
 def test_native_failure_and_interruption_are_distinguished_from_partial_and_unverified(tmp_path):
@@ -550,7 +550,7 @@ def test_native_failure_and_interruption_are_distinguished_from_partial_and_unve
         result = collect_script_execution_evidence([{"game_id": state, "events": events}],
             {script["script_id"]: script}, tmp_path)
         statuses[state] = result["scripts"][0]["executions"][0]["verification_status"]
-    assert statuses == {"failed": "failed", "interrupted": "interrupted", "completed": "complete"}
+    assert statuses == {"failed": "failed", "interrupted": "interrupted", "completed": "completed"}
 
 
 def test_consolidation_requires_exactly_one_assessment_for_every_eligible_script():

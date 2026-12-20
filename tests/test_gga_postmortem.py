@@ -117,6 +117,28 @@ def test_visual_evidence_pairs_sampled_screenshots_with_timestamped_action_ids(t
     assert evidence["timeline"][0]["actions_since_previous_screenshot"][0]["execution_ids"] == ["exec-1"]
 
 
+def test_postmortem_uses_shared_script_step_verification_records():
+    events = [
+        {"event_type": "gcastarter.script_arbitration", "correlations": {
+            "script_execution_id": "inv", "observation_id": "obs"},
+         "payload": {"script_id": "move", "selected_source": "gcastarter_cpu_script",
+             "step_index": 0, "dispatched_ms": 100}},
+        {"event_type": "input.dispatched", "correlations": {"script_execution_id": "inv",
+            "script_step_index": 0, "execution_id": "native"}, "payload": {
+            "event": "input_state", "physical_input_state": {"keys": ["d"],
+                "buttons": [], "wheel": 0}}},
+        {"event_type": "action.execution", "correlations": {"script_execution_id": "inv",
+            "script_step_index": 0, "execution_id": "native"}, "payload": {
+            "script_id": "move", "state": "completed", "started_at_monotonic_s": 2,
+            "terminated_at_monotonic_s": 2.1, "frame_duration_ms": 50,
+            "actions": [{"keys": ["d"], "duration_ms": 100}]}}]
+    report = calculate_trace_metrics(events)
+    step = report["script_execution"]["verified_steps"][0]
+    assert step["status"] == "completed"
+    assert step["script_execution_id"] == "inv"
+    assert step["native_execution_ids"] == ["native"]
+
+
 def test_visual_response_requires_grounded_timestamps_and_evidence_ids():
     evidence = {"duration_s": 10, "screenshots": [{"screenshot_id": "obs-1", "elapsed_s": 0}],
                 "action_ids": ["exec-1"]}

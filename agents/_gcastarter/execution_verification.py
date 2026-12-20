@@ -116,6 +116,11 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         status = "unverified"
     elif not idle and not dispatches:
         status = "unverified"
+    elif ((requested["keys"] and confirmed["keys"] and
+            not set(requested["keys"]).intersection(confirmed["keys"])) or
+          (requested["mouse_buttons"] and confirmed["mouse_buttons"] and
+            not set(requested["mouse_buttons"]).intersection(confirmed["mouse_buttons"]))):
+        status = "failed"
     elif not inputs_ok or not duration_ok:
         status = "partial"
     else:
@@ -126,3 +131,71 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         confirmed_physical_inputs=confirmed if dispatches else None,
         requested_duration_ms=float(requested_duration_ms), actual_duration_ms=actual_ms,
         status=status)
+
+
+def verify_trace_script_steps(events: Sequence[Mapping[str, Any]]) -> list[ScriptExecutionRecord]:
+    """Assemble V2 arbitration, dispatch and native events into shared step records."""
+    selections: dict[tuple[str, int], list[Mapping[str, Any]]] = {}
+    dispatches: dict[tuple[str, int], list[Mapping[str, Any]]] = {}
+    completions: dict[tuple[str, int], list[Mapping[str, Any]]] = {}
+    for event in events:
+        payload = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
+        correlations = event.get("correlations") if isinstance(event.get("correlations"), Mapping) else {}
+        value = {**correlations, **payload}
+        invocation = str(value.get("script_execution_id") or "")
+        step = value.get("script_step_index", value.get("step_index"))
+        if not invocation or not isinstance(step, int) or isinstance(step, bool):
+            continue
+        key = (invocation, step)
+        kind = str(event.get("event_type") or "")
+        if kind == "gcastarter.script_arbitration" and value.get("script_id"):
+            selections.setdefault(key, []).append(value)
+        elif kind == "input.dispatched":
+            dispatches.setdefault(key, []).append(value)
+        elif kind == "action.execution":
+            completions.setdefault(key, []).append(value)
+    records = []
+    for key in sorted(set(selections) | set(dispatches) | set(completions)):
+        invocation, step_index = key
+        selected = selections.get(key, [])
+        native = completions.get(key, [])
+        physical = dispatches.get(key, [])
+        exemplar = (selected[0] if selected else native[0] if native else physical[0])
+        action_rows = [action for row in native for action in row.get("actions", ())
+                       if isinstance(action, Mapping)]
+        keys: set[str] = set()
+        buttons: set[str] = set()
+        wheel = 0
+        mouse_position = None
+        for action in action_rows:
+            keys.update(str(value) for value in action.get("keys", ()) or ())
+            buttons.update(str(value) for value in action.get("mouse_buttons", ()) or ())
+            buttons.update(str(value) for value in action.get("buttons", ()) or ())
+            wheel += int(action.get("wheel", 0) or 0)
+            mouse_position = (action.get("mouse_position", action.get("position"))
+                if action.get("mouse_position", action.get("position")) is not None
+                else mouse_position)
+            for step in action.get("steps", ()) or ():
+                if isinstance(step, Mapping):
+                    keys.update(str(value) for value in step.get("keys", ()) or ())
+                    buttons.update(str(value) for value in step.get("mouse_buttons", ()) or ())
+                    buttons.update(str(value) for value in step.get("buttons", ()) or ())
+                    wheel += int(step.get("wheel", 0) or 0)
+                    if step.get("mouse_position", step.get("position")) is not None:
+                        mouse_position = step.get("mouse_position", step.get("position"))
+        duration_ms = sum(float(row.get("dispatched_ms") or 0) for row in selected)
+        if duration_ms <= 0:
+            duration_ms = sum(float(row.get("expected_duration_s") or 0) * 1000 for row in native)
+        width = next((float(row["viewport_width"]) for row in selected
+                      if isinstance(row.get("viewport_width"), (int, float))), 1280.0)
+        height = next((float(row["viewport_height"]) for row in selected
+                       if isinstance(row.get("viewport_height"), (int, float))), 720.0)
+        frame_ms = max([float(row.get("frame_duration_ms", 50.0)) for row in native] or [50.0])
+        records.append(verify_script_step(script_id=exemplar.get("script_id"),
+            script_execution_id=invocation, step_index=step_index,
+            requested_inputs={"keys": sorted(keys), "mouse_buttons": sorted(buttons),
+                "mouse_position": mouse_position, "wheel": wheel},
+            requested_duration_ms=duration_ms, dispatch_events=physical,
+            completion_events=native, frame_duration_ms=frame_ms,
+            viewport=(width, height)))
+    return records

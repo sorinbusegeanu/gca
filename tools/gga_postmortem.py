@@ -340,6 +340,8 @@ def _without_timing(value: Any) -> Any:
 def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
                             duration_s: float | None = None) -> dict[str, Any]:
     """Calculate model and execution metrics without visual/model inference."""
+    from agents._gcastarter.execution_verification import verify_trace_script_steps
+
     rows = [dict(event) for event in events]
     requests: dict[str, Mapping[str, Any]] = {}
     responses: dict[str, Mapping[str, Any]] = {}
@@ -465,6 +467,8 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
 
     discrepancies = []
     for execution_id, event in execution_events.items():
+        if _payload(event).get("script_execution_id"):
+            continue
         sent_keys, sent_buttons, sent_wheel = _execution_inputs(event)
         physical = physical_dispatches.get(execution_id, [])
         if not physical and not (sent_keys or sent_buttons or sent_wheel):
@@ -492,6 +496,7 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
         if isinstance(rejected, Mapping):
             rejected_script_ids.update(str(key) for key in rejected)
     durations = [float(value) for value in latencies]
+    verified_script_steps = [record.to_dict() for record in verify_trace_script_steps(rows)]
     return {
         "strategic_llm": {
             "request_count": len(requests), "response_count": response_count,
@@ -514,6 +519,10 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
                 in {"invalid", "rejected"}),
             "execution_failure_count": len(execution_failures),
             "execution_failure_ids": sorted(execution_failures),
+            "verified_steps": verified_script_steps,
+            "step_status_counts": {status: sum(row["status"] == status
+                for row in verified_script_steps)
+                for status in ("completed", "partial", "failed", "interrupted", "unverified")},
             "requested_executed_discrepancies": discrepancies,
         },
         "input_activity": {"confirmed_input_observation_count": len(input_times),
@@ -1029,6 +1038,7 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
         metrics = calculate_trace_metrics(events, duration_s=duration_s)
         evidence = prepare_visual_evidence(events, root, game_id=game_id, duration_s=duration_s)
         evidence["input_activity"] = metrics["input_activity"]
+        evidence["verified_script_steps"] = metrics["script_execution"]["verified_steps"]
         strategic_memory = collect_strategic_memory_evidence(events, root,
             episode_id=episode_id)
         report: dict[str, Any] = {"run_id": run_id, "game_id": game_id,

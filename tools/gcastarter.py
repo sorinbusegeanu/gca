@@ -1,4 +1,4 @@
-"""Run the four-game notebook-derived GCA Starter baseline."""
+"""Run GCA Starter V2 through the official GGA runtime and evaluator."""
 
 from __future__ import annotations
 
@@ -17,14 +17,16 @@ import statistics
 import urllib.error
 import urllib.request
 
-from gca.benchmark import parser as benchmark_parser
 from gca.gga import OFFICIAL_GAME_ORDER, aggregate_gga_scores
-from gca.gga_benchmark import run_gga_benchmark
+from gca.gga_official_benchmark import run_gcastarter_v2_benchmark
+from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
+    GcaStarterV2Config, ScriptExecutionSettings, StrategicModelSettings,
+    StrategicPromptSettings)
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V2.0.52"
-BENCHMARK_VERSION = "V2.0.52-GCA-Starter"
+VERSION = "V2.0.54"
+BENCHMARK_VERSION = "V2.0.54-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -182,8 +184,8 @@ def _argument_parser() -> argparse.ArgumentParser:
         help="use qwen3.8-27b-iq3-s through http://127.0.0.1:30002/v1")
     backend.add_argument("--qwen4", action="store_true",
         help="use qwen4-35b-a3b-compact through Strata at http://127.0.0.1:8080/v1")
-    backend.add_argument("--cpu", action="store_true",
-        help="run CPU script selection only; do not initialize or call an LLM")
+    parser.add_argument("--cpu", action="store_true",
+        help="run CPU script selection only; strategic model settings are inactive")
     parser.add_argument("--reasoning", choices=("off", "low", "medium", "high", "xhigh"),
         default=None, help="reasoning effort (Qwen4: off/low/high/xhigh; Qwen3.8 and Codex: low/medium/high)")
     parser.add_argument("--llm-freq", type=_positive_frequency_seconds, default=10.0,
@@ -323,26 +325,21 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    cli = _argument_parser().parse_args(argv)
+    parser = _argument_parser()
+    cli = parser.parse_args(argv)
     if cli.reasoning in {"off", "xhigh"} and not (cli.qwen4 or cli.cpu):
-        print("--reasoning off/xhigh is only supported with --qwen4", file=sys.stderr)
-        return 2
-    if cli.qwen4 and cli.reasoning == "medium":
-        print("Qwen4 does not support --reasoning medium; use off, low, high or xhigh",
-              file=sys.stderr)
-        return 2
+        parser.error("--reasoning off/xhigh is only supported with --qwen4")
+    if not cli.cpu and cli.qwen4 and cli.reasoning == "medium":
+        parser.error("Qwen4 does not support --reasoning medium; use off, low, high or xhigh")
     model_key = "qwen4" if cli.qwen4 else "qwen3.8" if cli.qwen3_8 else cli.model
-    model_id = "cpu-only" if cli.cpu else MODEL_NAMES[model_key]
+    model_id = MODEL_NAMES[model_key]
     use_local_model_api = cli.qwen3_8 or cli.qwen4
-    backend = ("cpu" if cli.cpu else "gamescaling" if use_local_model_api
-               else "codex_app_server")
     endpoint = (QWEN4_ENDPOINT if cli.qwen4 else
                 QWEN38_ENDPOINT if cli.qwen3_8 else None)
-    if use_local_model_api:
+    if use_local_model_api and not cli.cpu:
         ready, error = _preflight_model(model_id, endpoint)
         if not ready:
-            print(error, file=sys.stderr)
-            return 2
+            parser.error(error or "model endpoint preflight failed")
     run_id = _make_run_id()
     output = ROOT / "data" / "experiments" / run_id
     is_repeated_eval = cli.fasteval3 or cli.fasteval5
@@ -351,46 +348,35 @@ def main(argv: list[str] | None = None) -> int:
     duration_s = cli.duration if cli.duration is not None else (100.0 if is_fast_eval else 300.0)
     run_count = 3 if cli.fasteval3 else 5 if cli.fasteval5 else 1
     eval_label = "FastEval3" if cli.fasteval3 else "FastEval5"
-    args = benchmark_parser().parse_args([
-        "--suite", "gga-practice", "--runtime", "official", "--agent", "gcastarter",
-        "--games", ",".join(game_order), "--duration-s", str(duration_s), "--seed", "67",
-        "--runs", str(run_count), "--benchmark-version", BENCHMARK_VERSION, "--artifact-profile", "lean",
-        "--gamescaling-model", model_id,
-        "--gcastarter-backend", backend,
-        "--run-id", run_id, "--output", str(output),
-    ])
-    args.use_agent57 = False
-    args.gcastarter_json_action_prompt_variant = None
-    args.gcastarter_strategic_prompt_variant = cli.strategic_prompt
-    args.gcastarter_score_prompt_variant = "B"
-    args.gcastarter_fasteval = is_fast_eval
-    args.gcastarter_agent57_window_s = 3.0 if is_fast_eval else 5.0
-    args.gcastarter_agent57_reward_history_s = 30.0 if is_fast_eval else 60.0
-    args.gcastarter_agent57_score_interval_s = 1.5
+    model_settings = None if cli.cpu else StrategicModelSettings(
+        backend="gamescaling" if use_local_model_api else "codex_app_server",
+        model_id=model_id, endpoint=endpoint,
+        reasoning_effort=(cli.reasoning if cli.reasoning is not None else
+            "low" if cli.qwen4 else "medium" if not use_local_model_api else None),
+        max_tokens=4096 if use_local_model_api else None,
+        timeout_s=120.0)
+    prompt_settings = None if cli.cpu else StrategicPromptSettings(
+        variant=cli.strategic_prompt, call_interval_s=cli.llm_freq,
+        initial_wait_s=cli.wait_llm_call,
+        screenshot_interval_s=cli.sample_freq,
+        max_scripts=cli.max_scripts, max_words=cli.max_words)
+    v2_config = GcaStarterV2Config(
+        evaluation=EvaluationSettings(game_ids=tuple(game_order), duration_s=duration_s,
+            repetitions=run_count, seed=67, benchmark_version=BENCHMARK_VERSION,
+            run_id=run_id, output=output),
+        strategic_model=model_settings, strategic_prompt=prompt_settings,
+        script_execution=ScriptExecutionSettings(), debug=DebugSettings(cli.debug))
     output_stream = sys.stdout
-    args.gcastarter_debug = cli.debug
-    args.gcastarter_llm_frequency_s = cli.llm_freq
-    args.gcastarter_initial_wait_s = cli.wait_llm_call
-    args.gcastarter_max_scripts = cli.max_scripts
-    args.gcastarter_max_words = cli.max_words
-    args.gcastarter_screenshot_frequency_s = cli.sample_freq
-    args.gcastarter_codex_effort = cli.reasoning or "medium"
-    if endpoint:
-        args.gamescaling_api_url = endpoint
-        args.gamescaling_max_tokens = 4096
-        args.gamescaling_timeout_s = 120.0
-        args.gamescaling_reasoning_effort = cli.reasoning or ("low" if cli.qwen4 else None)
     stdout_lines: list[str] = []
     def emit_stdout(line: str) -> None:
         stdout_lines.append(line)
         print(line, file=output_stream, flush=True)
-    args.gcastarter_game_started_callback = lambda game_name: emit_stdout(
-        game_start_line(str(game_name)))
     emit_stdout(f"version={VERSION}")
     captured_stdout, captured_stderr = io.StringIO(), io.StringIO()
     try:
         with redirect_stdout(captured_stdout), redirect_stderr(captured_stderr):
-            status = asyncio.run(run_gga_benchmark(args))
+            status = asyncio.run(run_gcastarter_v2_benchmark(v2_config,
+                game_started=lambda game_name: emit_stdout(game_start_line(str(game_name)))))
     except KeyboardInterrupt:
         print("GCA Starter run interrupted", file=sys.stderr)
         return 130

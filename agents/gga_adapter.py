@@ -976,6 +976,9 @@ def _default_harness_factory(config: Mapping[str, Any]) -> Any:
         from agents.gamescaling import make_gamescaling_policy
         return make_gamescaling_policy(dict(config))
     if kind == "gcastarter":
+        if str(config.get("gcastarter_architecture", "v1")) == "script_v2":
+            from agents._gcastarter.agent import GcaStarterV2Policy
+            return GcaStarterV2Policy(dict(config))
         from agents.gcastarter import make_gcastarter_policy
         return make_gcastarter_policy(dict(config))
     if kind == "cpu-explorer":

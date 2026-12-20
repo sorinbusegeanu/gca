@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+from agents._gcastarter.execution_verification import verify_script_step
+
 from jsonschema import Draft202012Validator
 
 from agents._gcastarter.strategic_scripts import SCRIPT_LIBRARY_SCHEMA, validate_script
@@ -274,85 +276,35 @@ def collect_script_execution_evidence(
                     payload.get("script_step_index") == step_index]
                 execution_ids = {str(payload.get("execution_id") or "")
                     for _, payload in dispatch_rows if payload.get("execution_id")}
-                native_rows = [(t, payload) for execution_id in execution_ids
-                    for t, payload in native_by_id.get(execution_id, [])
-                    if str(payload.get("script_execution_id") or "") == invocation_id and
-                    payload.get("script_step_index") == step_index]
-                if not native_rows and not dispatch_rows:
-                    # Idle steps have no physical input event to carry the native ID.
-                    native_rows = list(native_by_script_step.get((invocation_id, step_index), []))
-                terminal = next((payload for _, payload in reversed(native_rows)
-                    if str(payload.get("state") or "").casefold() in {
-                        "completed", "failed", "error", "interrupted", "cancelled"}), None)
-                state = str(terminal.get("state") or "").casefold() if terminal else ""
-                keys = {str(value) for value in step.get("keys", [])}
-                buttons = {str(value) for value in step.get("mouse_buttons", [])}
-                expected_wheel = int(step.get("wheel") or 0)
-                state_rows = [payload["physical_input_state"] for _, payload in dispatch_rows
-                    if isinstance(payload.get("physical_input_state"), Mapping)]
-                down = {str(payload.get("key")) for _, payload in dispatch_rows if payload.get("event") == "keydown"}
-                up = {str(payload.get("key")) for _, payload in dispatch_rows if payload.get("event") == "keyup"}
-                pressed = {str(payload.get("button")) for _, payload in dispatch_rows if payload.get("event") == "mousedown"}
-                released = {str(payload.get("button")) for _, payload in dispatch_rows if payload.get("event") == "mouseup"}
-                wheel = sum(int(payload.get("delta_y", 0) or 0) for _, payload in dispatch_rows
-                    if payload.get("event") == "wheel")
-                idle = not (keys or buttons or expected_wheel or step.get("mouse_position") is not None)
-                physical_ok = (any(set(payload.get("keys", ())) == keys and
-                    set(payload.get("buttons", ())) == buttons and
-                    int(payload.get("wheel", 0) or 0) == expected_wheel for payload in state_rows)
-                    if state_rows else False)
-                position = step.get("mouse_position")
-                if position is not None and physical_ok:
-                    chosen = next(payload for payload in state_rows if
-                        set(payload.get("keys", ())) == keys and
-                        set(payload.get("buttons", ())) == buttons and
-                        int(payload.get("wheel", 0) or 0) == expected_wheel)
-                    width = next((row.get("viewport_width") for row in selected
-                        if row.get("viewport_width")), 1280)
-                    height = next((row.get("viewport_height") for row in selected
-                        if row.get("viewport_height")), 720)
-                    physical_ok = (abs(float(chosen.get("x", -10000)) -
-                        float(position[0]) * float(width)) <= 2 and
-                        abs(float(chosen.get("y", -10000)) -
-                        float(position[1]) * float(height)) <= 2)
-                if state in {"failed", "error"}:
-                    status = "failed"
-                elif state in {"interrupted", "cancelled"}:
-                    status = "interrupted"
-                elif not selected or not terminal:
-                    status = "partial" if dispatch_rows else "unverified"
-                elif state != "completed":
-                    status = "unverified"
-                elif not dispatch_rows and not idle:
-                    status = "unverified"
-                elif not physical_ok:
-                    wrong_key = bool(down and keys and not keys.intersection(down))
-                    wrong_button = bool(pressed and buttons and not buttons.intersection(pressed))
-                    status = ("failed" if wrong_key or wrong_button else
-                        "partial" if dispatch_rows else "unverified")
-                else:
-                    requested_ms = sum(float(row.get("dispatched_ms") or 0) for row in selected)
-                    starts = [float(payload["started_at_monotonic_s"]) for _, payload in native_rows
-                        if isinstance(payload.get("started_at_monotonic_s"), (int, float))]
-                    ends = [float(payload.get("terminated_at_monotonic_s",
-                        payload.get("completed_at_monotonic_s"))) for _, payload in native_rows
-                        if isinstance(payload.get("terminated_at_monotonic_s",
-                            payload.get("completed_at_monotonic_s")), (int, float))]
-                    frame_ms = max([float(payload.get("frame_duration_ms", 50.0))
-                        for _, payload in native_rows] or [50.0])
-                    duration_ok = (starts and ends and requested_ms > 0 and
-                        abs((max(ends) - min(starts)) * 1000 - requested_ms) <=
-                        max(frame_ms, requested_ms * .1) + 1.0)
-                    status = "complete" if duration_ok else "partial"
+                native_rows = list(native_by_script_step.get((invocation_id, step_index), []))
+                if not native_rows and execution_ids:
+                    native_rows = [(t, payload) for execution_id in execution_ids
+                        for t, payload in native_by_id.get(execution_id, [])]
+                width = next((row.get("viewport_width") for row in selected
+                    if row.get("viewport_width")), 1280)
+                height = next((row.get("viewport_height") for row in selected
+                    if row.get("viewport_height")), 720)
+                requested_ms = sum(float(row.get("dispatched_ms") or 0) for row in selected)
+                record = verify_script_step(script_id=candidate["script"].get("script_id"),
+                    script_execution_id=invocation_id, step_index=step_index,
+                    requested_inputs={"keys": step.get("keys", ()),
+                        "mouse_buttons": step.get("mouse_buttons", ()),
+                        "mouse_position": step.get("mouse_position"),
+                        "wheel": step.get("wheel", 0)}, requested_duration_ms=requested_ms,
+                    dispatch_events=[payload for _, payload in dispatch_rows],
+                    completion_events=[payload for _, payload in native_rows],
+                    frame_duration_ms=max([float(payload.get("frame_duration_ms", 50.0))
+                        for _, payload in native_rows] or [50.0]),
+                    viewport=(float(width), float(height)))
+                status = record.status
                 step_statuses.append(status)
-                steps_result.append({"step_index": step_index, "verification_status": status,
-                    "confirmed_physical_input": status == "complete" and not idle,
-                    "keys": sorted(down), "mouse_buttons": sorted(pressed), "wheel": wheel,
+                steps_result.append({**record.to_dict(), "verification_status": status,
+                    "confirmed_physical_input": bool(record.confirmed_physical_inputs) and
+                        status == "completed",
                     "dispatch_events": [payload.get("event") for _, payload in dispatch_rows],
                     "physical_dispatch_ids": [payload.get("physical_dispatch_id") for _, payload in dispatch_rows
                         if payload.get("physical_dispatch_id")],
-                    "native_execution_ids": sorted(execution_ids),
-                    "dispatched_ms": sum(float(row.get("dispatched_ms") or 0) for row in selected)})
+                    "dispatched_ms": requested_ms})
             selected_order = [row["step_index"] for row in segment]
             unique_order = list(dict.fromkeys(selected_order))
             ordered = unique_order == list(range(len(candidate["script"].get("steps", []))))
@@ -362,9 +314,9 @@ def collect_script_execution_evidence(
                 status = "interrupted"
             elif "failed" in step_statuses:
                 status = "failed"
-            elif step_statuses and all(value == "complete" for value in step_statuses):
-                status = "complete"
-            elif any(value in {"complete", "partial"} for value in step_statuses):
+            elif step_statuses and all(value == "completed" for value in step_statuses):
+                status = "completed"
+            elif any(value in {"completed", "partial"} for value in step_statuses):
                 status = "partial"
             else:
                 status = "unverified"
@@ -387,10 +339,10 @@ def collect_script_execution_evidence(
             candidate["executions"].append({"game_id": game_id, "script_execution_id": invocation_id,
                 "request_id": next((row.get("request_id") for row in segment if row.get("request_id")), None),
                 "start_s": start_s, "end_s": end_s, "verification_status": status,
-                "confirmed_execution": status == "complete",
+                "confirmed_execution": status == "completed",
                 "confirmed_physical_input": any(row["confirmed_physical_input"] for row in steps_result),
                 "confirmed_idle_execution": bool(steps_result) and all(
-                    row["verification_status"] == "complete" and not row["confirmed_physical_input"]
+                    row["verification_status"] == "completed" and not row["confirmed_physical_input"]
                     for row in steps_result), "steps": steps_result,
                 "actual_input": steps_result,
                 "score": {"score_before": prior_scores[-1] if prior_scores else None,

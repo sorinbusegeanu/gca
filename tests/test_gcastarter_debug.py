@@ -171,7 +171,7 @@ def test_generated_run_id_uses_compact_version_timestamp_and_agent_name():
 
     stamp = datetime(2026, 12, 19, 6, 18, 47, tzinfo=timezone.utc)
 
-    assert _make_run_id(stamp) == "v2052-20261219_061847-gcastarter"
+    assert _make_run_id(stamp) == "v2054-20261219_061847-gcastarter"
 
 
 def test_debug_artifacts_include_raw_dumps_locally_and_only_summary_markdown_in_abti(tmp_path, monkeypatch):
@@ -225,11 +225,11 @@ def test_debug_cli_enables_policy_capture_and_writes_sysout(tmp_path, monkeypatc
 
     monkeypatch.setattr(runner, "ROOT", tmp_path)
 
-    async def fake_benchmark(args):
-        assert args.gcastarter_debug is True
+    async def fake_benchmark(args, *, game_started=None):
+        assert args.debug.enabled is True
         for game in OFFICIAL_GAME_ORDER:
-            args.gcastarter_game_started_callback(game)
-        output = __import__("pathlib").Path(args.output)
+            game_started(game)
+        output = __import__("pathlib").Path(args.evaluation.output)
         output.mkdir(parents=True, exist_ok=True)
         (output / "results.json").write_text(json.dumps({"aggregate_score": 0.0,
             "runs": [{"games": [{"game_id": game, "raw_score": 0,
@@ -238,7 +238,7 @@ def test_debug_cli_enables_policy_capture_and_writes_sysout(tmp_path, monkeypatc
         return 0
 
     import json
-    monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
     assert runner.main(["--debug"]) == 0
     run_dir = next((tmp_path / "data/experiments").iterdir())
     sysout = (run_dir / "sysout.md").read_text()

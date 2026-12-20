@@ -1575,6 +1575,16 @@ _VERSION_EXECUTION_PROFILES["V2.0.52-GCA-Starter"] = {
     "starter_version": "V2.0.52",
     "profile_description": "GCA Starter V2.0.52 accepts CPU-only backend selection from --cpu and omits model endpoint configuration from CPU runs",
 }
+_VERSION_EXECUTION_PROFILES["V2.0.53-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.52-GCA-Starter"],
+    "starter_version": "V2.0.53",
+    "profile_description": "GCA Starter V2.0.53 isolates V2 gameplay in its own module, uses a continuous start/active/restart lifecycle flow, and shares one physical execution verifier across learning, strategic history, post-mortem and consolidation",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.54-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.53-GCA-Starter"],
+    "starter_version": "V2.0.54",
+    "profile_description": "GCA Starter V2.0.54 uses a dedicated V2 CLI and configuration, invokes the official GGA runtime directly, and keeps CPU-only gameplay independent of strategic inference configuration",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1733,7 +1743,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.52"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.54"}
 
 
 def latest_registered_version(agent: str,

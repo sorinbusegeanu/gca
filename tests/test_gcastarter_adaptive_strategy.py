@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 
 def test_agent57_ucb_explores_each_strategy_then_uses_rewards():
     from agents._gcastarter.adaptive_strategy import AdaptiveStrategyController
@@ -278,35 +280,17 @@ def test_gcastarter_agent57_flag_is_optional_and_disabled_by_default():
     enabled = parser().parse_args(["--use-agent57"])
     assert enabled.use_agent57 is True
     from tools.gcastarter import _argument_parser
-    assert _argument_parser().parse_args([]).use_agent57 is False
-    assert _argument_parser().parse_args(["--use-agent57"]).use_agent57 is True
+    assert not hasattr(_argument_parser().parse_args([]), "use_agent57")
+    with pytest.raises(SystemExit):
+        _argument_parser().parse_args(["--use-agent57"])
 
 
-def test_gcastarter_runner_passes_agent57_option_into_benchmark_config(
-        monkeypatch, tmp_path, capsys):
-    import asyncio
-    import json
-    from pathlib import Path
-    import tools.gcastarter as runner
-    from gca.gga import OFFICIAL_GAME_ORDER
+def test_gcastarter_v2_cli_rejects_agent57_configuration():
+    from tools.gcastarter import _argument_parser
 
-    observed = {}
-    monkeypatch.setattr(runner, "ROOT", tmp_path)
-
-    async def fake_benchmark(args):
-        observed["enabled"] = args.use_agent57
-        output = Path(args.output)
-        output.mkdir(parents=True, exist_ok=True)
-        (output / "results.json").write_text(json.dumps({"aggregate_score": 0,
-            "runs": [{"games": [{"game_id": game, "raw_score": 0,
-                "normalized_score": 0, "status": "complete"}
-                for game in OFFICIAL_GAME_ORDER]}]}), encoding="utf-8")
-        return 0
-
-    monkeypatch.setattr(runner, "run_gga_benchmark", fake_benchmark)
-    assert runner.main(["--use-agent57"]) == 0
-    assert observed["enabled"] is True
-    capsys.readouterr()
+    with pytest.raises(SystemExit) as raised:
+        _argument_parser().parse_args(["--use-agent57"])
+    assert raised.value.code == 2
 
 
 def test_gcastarter_policy_keeps_standard_path_unmodified_when_agent57_disabled():
