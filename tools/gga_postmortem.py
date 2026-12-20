@@ -414,12 +414,15 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
             physical_time = _physical_dispatch_time(event)
             if physical_time is not None:
                 activity_events.append((physical_time, event))
-        elif kind == "action.execution_feedback" and _payload(event).get("actual_input") is True:
-            # Feedback confirms that input occurred, but does not define a hold
-            # interval. Keep it as a point of activity at its observation time.
-            observed_time = _time(event)
-            if observed_time is not None:
-                activity_events.append((float(observed_time), event))
+        elif kind == "action.execution_feedback":
+            payload = _payload(event)
+            has_held_state = "held_keys" in payload or "held_buttons" in payload
+            if payload.get("actual_input") is True or has_held_state:
+                # Held-state snapshots include authoritative release states even
+                # when the release command itself carries no new input event.
+                observed_time = _time(event)
+                if observed_time is not None:
+                    activity_events.append((float(observed_time), event))
     activity_events.sort(key=lambda pair: pair[0])
     held_keys: set[str] = set()
     held_buttons: set[str] = set()

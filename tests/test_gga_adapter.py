@@ -1258,7 +1258,7 @@ def test_lumine_sequence_dispatch_attributes_each_native_input_slice():
 
     events = _physical_input_events((chunk,), {"execution_id": "sequence-exec",
         "tool": "sequence", "observation_id": "ep:1"}, {"frame": 10}, 1.0,
-        fps=20, frame=10)
+        fps=20, frame=16)
 
     assert [event["event"] for event in events] == [
         "keydown", "mousedown", "mousemove", "keydown", "keyup", "mouseup",
@@ -1275,7 +1275,7 @@ def test_physical_input_events_include_release_edges_and_script_correlation():
     execution = {"execution_id": "native-1", "tool": "sequence", "script_execution_id": "script-1",
         "script_step_index": 2}
     events = _physical_input_events((chunk,), execution, {"frame": 10}, 1.0,
-        fps=20, frame=10)
+        fps=20, frame=12)
     assert [event["event"] for event in events] == ["keydown", "keyup"]
     assert all(event["script_execution_id"] == "script-1" for event in events)
     assert all(event["script_step_index"] == 2 for event in events)
@@ -1349,3 +1349,84 @@ def test_running_program_does_not_use_delayed_observation_frame_as_termination()
 
     assert "terminated_frame" not in execution
     assert adapter._active_program is execution
+
+
+def test_runtime_program_initialization_preserves_fps_for_terminal_timing():
+    from types import SimpleNamespace
+    from agents.gga_adapter import GGAAgentAdapter
+
+    adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
+    adapter.runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    adapter._active_program = None
+    adapter._trace = None
+    adapter.harness = SimpleNamespace(controller_id="cpu")
+    observation = SimpleNamespace(public_info={"width": 96, "height": 60, "fps": 20},
+        observation_id="obs-1", step_index=10, scene_id="scene")
+    proposal = SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(actions=[])),
+        controller_id="cpu", request_id=None, proposal_id=None, candidate_id=None,
+        candidate_trial_id=None, candidate_context_key=None, release_inputs=False)
+    actions = [{"action": "gamescaling_chunk", "steps": [
+        {"keys": ["w"], "buttons": [], "wheel": 0, "duration_ms": 198}]}]
+    _, execution = adapter._tool_action(actions, observation=observation,
+        proposal=proposal, mode="cpu", macro_proposal=None,
+        tools=[SimpleNamespace(name="sequence")])
+    assert execution["fps"] == 20
+    assert adapter._active_program["fps"] == 20
+    shared_state = execution["input_event_state"]
+    continuation_action, continuation = adapter._tool_action([], observation=observation,
+        proposal=proposal, mode="cpu", macro_proposal=None,
+        tools=[SimpleNamespace(name="sequence")])
+    assert continuation["tool"] == "skip"
+    assert continuation["fps"] == 20
+    assert continuation["input_event_state"] is shared_state
+
+
+def test_sequence_input_edges_are_emitted_only_after_their_runtime_frame():
+    from agents.gga_adapter import _physical_input_events
+
+    action = {"action": "gamescaling_chunk", "steps": [
+        {"keys": ["w"], "buttons": [], "duration_ms": 100},
+        {"keys": [], "buttons": [], "duration_ms": 0}]}
+    execution = {"execution_id": "native-pending", "tool": "sequence",
+        "program_owner": "cpu:native-pending", "fps": 20, "started_frame": 10,
+        "input_confirmation_frame": 11, "input_event_state": {"confirmed": set(),
+            "pending": {}}}
+    program = [{"keys": ["w"], "buttons": [], "start_frame": 10,
+        "x": None, "y": None, "duration_ms": 100}]
+    first = _physical_input_events((action,), execution, {"frame": 10}, 1.0,
+        fps=20, frame=11, program=program)
+    assert [event["event"] for event in first] == ["keydown"]
+    assert execution["input_event_state"]["pending"]
+
+    execution["input_confirmation_frame"] = 12
+    second = _physical_input_events((action,), execution, {"frame": 10}, 1.1,
+        fps=20, frame=12, program=program)
+    assert [event["event"] for event in second] == ["keyup"]
+    assert not _physical_input_events((action,), execution, {"frame": 10}, 1.2,
+        fps=20, frame=12, program=program)
+
+
+def test_interrupted_program_discards_unexecuted_input_edges():
+    from agents.gga_adapter import GGAAgentAdapter, _physical_input_events
+
+    future = {"event": "keyup", "physical_dispatch_id": "native:0:1",
+        "input_dispatch_frame": 12, "execution_id": "native"}
+    execution = {"execution_id": "native", "tool": "sequence",
+        "program_owner": "cpu:native", "fps": 20, "started_frame": 10,
+        "input_event_state": {"confirmed": {"native:0:0"},
+            "pending": {"native:0:1": future}}}
+    adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
+    adapter._previous_execution = execution
+    adapter._active_program = execution
+    adapter._last_lumine_action = None
+    adapter._trace = None
+    adapter.harness = SimpleNamespace()
+    adapter._confirm_previous(SimpleNamespace(last_action={"ok": True,
+        "frame": 10, "replaced": True}, frame=11, program_left_s=.1,
+        held={"keys": ["w"], "buttons": []}))
+
+    emitted = _physical_input_events((), execution, {"frame": 10}, 1.0,
+        fps=20, frame=11)
+    assert emitted == []
+    assert execution["discard_unexecuted_input_events"] is True
+    assert execution["input_event_state"]["pending"] == {}

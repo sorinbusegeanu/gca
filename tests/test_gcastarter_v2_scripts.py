@@ -1143,11 +1143,17 @@ def test_actual_adapter_output_verifies_through_standalone_v2_policy(
     assert record["status"] == "completed", name
 
 
-def test_runtime_quantized_200ms_step_advances_instead_of_emitting_empty_release(monkeypatch):
+@pytest.mark.parametrize("step_duration,expected_step,expected_key", [
+    (200, 1, "d"), (500, 0, "w"),
+])
+def test_runtime_quantized_chunk_advances_only_when_script_step_is_complete(
+        monkeypatch, step_duration, expected_step, expected_key):
     import asyncio
     import numpy as np
     from types import SimpleNamespace
+    from pathlib import Path
     from agents.gga_adapter import GGAAgentAdapter, _action_outcome
+    from tools.gga_runtime import discover_official_gga_runtime
 
     policy = _activated_real_policy(monkeypatch, allowed_keys={"w", "d"}, control_notes="")
     policy.cpu_only = True
@@ -1156,35 +1162,44 @@ def test_runtime_quantized_200ms_step_advances_instead_of_emitting_empty_release
     script = policy._script_library.register_cpu_script({"script_id": "two-step",
         "steps": [
             {"keys": ["w"], "mouse_buttons": [], "mouse_position": None,
-                "wheel": 0, "duration_ms": 200},
+                "wheel": 0, "duration_ms": step_duration},
             {"keys": ["d"], "mouse_buttons": [], "mouse_position": None,
                 "wheel": 0, "duration_ms": 300}]})
     policy._active_script = script
     policy._active_script_step = 0
-    policy._active_step_remaining_ms = 200
+    policy._active_step_remaining_ms = step_duration
     policy._active_script_execution_id = "short-inv"
     policy._active_script_source = "gcastarter_cpu_script"
     policy._active_script_request_id = None
     policy._script_verification_accumulators = {}
     policy._previous_script = {"t": .5, "script_id": script["script_id"],
-        "step_index": 0, "step": script["steps"][0], "step_duration_ms": 200,
+        "step_index": 0, "step": script["steps"][0], "step_duration_ms": step_duration,
         "final_chunk": False, "script_execution_id": "short-inv",
         "source": "gcastarter_cpu_script", "verified_before_ms": 0,
         "frame_duration_ms": 50, "viewport": (96, 60)}
 
-    native_steps = [
-        {"keys": ["w"], "buttons": [], "wheel": 0, "duration_ms": 198}]
-    execution = {"execution_id": "short-native", "tool": "sequence",
-        "program_owner": "gcastarter:test", "script_execution_id": "short-inv",
-        "script_step_index": 0, "script_id": script["script_id"],
-        "started_frame": 10, "expected_duration_s": .198, "fps": 20,
-        "canonical_actions": ({"action": "gamescaling_chunk", "steps": native_steps},)}
+    native_action, native_duration = policy._script_action_chunk(script, 0, step_duration,
+        final_chunk=False)
+    assert native_duration == 198
     adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
-    adapter._previous_execution = execution
-    adapter._active_program = execution
+    adapter.runtime = discover_official_gga_runtime(
+        project_root=Path(__file__).resolve().parents[1]).activate()
+    adapter._active_program = None
     adapter._last_lumine_action = None
     adapter._trace = None
-    adapter.harness = SimpleNamespace()
+    adapter.harness = SimpleNamespace(controller_id="gcastarter")
+    adapter_observation = SimpleNamespace(public_info={"width": 96, "height": 60, "fps": 20},
+        observation_id="obs-0.5", step_index=10, scene_id=None)
+    proposal = SimpleNamespace(controller_id="gcastarter",
+        decision=SimpleNamespace(plan=SimpleNamespace(actions=[]),
+            provider_metadata={"script_execution_id": "short-inv", "script_step_index": 0,
+                "script_id": script["script_id"]}),
+        request_id=None, proposal_id=None, candidate_id=None, candidate_trial_id=None,
+        candidate_context_key=None, release_inputs=False)
+    _, execution = adapter._tool_action([native_action], observation=adapter_observation,
+        proposal=proposal, mode="cpu", macro_proposal=None,
+        tools=[SimpleNamespace(name="sequence")])
+    adapter._previous_execution = execution
     adapter._confirm_previous(SimpleNamespace(last_action={"ok": True, "frame": 10},
         frame=18, program_left_s=0.0, held={"keys": ["w"], "buttons": []}))
     outcome = _action_outcome({"ok": True, "tool": "sequence", "frame": 10}, execution,
@@ -1197,8 +1212,9 @@ def test_runtime_quantized_200ms_step_advances_instead_of_emitting_empty_release
 
     result = asyncio.run(policy._decide_script_v2(observation))
 
-    assert policy._active_script_step == 1
-    assert result.decision.plan.actions[0]["steps"][0]["keys"] == ["d"]
+    assert policy._active_script_step == expected_step
+    assert policy._active_step_remaining_ms == 300
+    assert result.decision.plan.actions[0]["steps"][0]["keys"] == [expected_key]
     assert all(step["duration_ms"] > 0 for step in result.decision.plan.actions[0]["steps"])
 
 

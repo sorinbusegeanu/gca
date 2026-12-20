@@ -475,7 +475,42 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
             confirmed = execution.setdefault("confirmed_action_indexes", set())
             if isinstance(confirmed, set):
                 confirmed.add(action_index)
-    return result
+    # A native sequence may contain future input edges that have not reached the
+    # runtime yet. Keep them with the execution and publish each edge only after
+    # the runtime frame confirms it. Continuations share this state by reference.
+    state = execution.get("input_event_state")
+    if not isinstance(state, dict):
+        state = {"confirmed": set(), "pending": {}}
+        if isinstance(execution, dict):
+            execution["input_event_state"] = state
+    confirmed = state.setdefault("confirmed", set())
+    pending = state.setdefault("pending", {})
+    if not isinstance(confirmed, set) or not isinstance(pending, dict):
+        return result
+    cutoff = execution.get("input_confirmation_frame", frame)
+    if cutoff is None:
+        cutoff = last_action.get("frame")
+    cutoff = float(cutoff) if isinstance(cutoff, (int, float)) else None
+    discard_future = bool(execution.get("discard_unexecuted_input_events"))
+    by_id = {str(row.get("physical_dispatch_id")): row for row in pending.values()
+        if isinstance(row, Mapping) and row.get("physical_dispatch_id")}
+    by_id.update({str(row.get("physical_dispatch_id")): row for row in result
+        if row.get("physical_dispatch_id")})
+    emitted: list[dict[str, Any]] = []
+    for event_id, row in by_id.items():
+        if event_id in confirmed:
+            pending.pop(event_id, None)
+            continue
+        event_frame = row.get("input_dispatch_frame")
+        if cutoff is not None and isinstance(event_frame, (int, float)) and event_frame <= cutoff:
+            emitted.append(dict(row))
+            confirmed.add(event_id)
+            pending.pop(event_id, None)
+        elif not discard_future:
+            pending[event_id] = dict(row)
+        else:
+            pending.pop(event_id, None)
+    return emitted
 
 
 def _action_keys(action: Mapping[str, Any]) -> list[str]:
@@ -1534,6 +1569,11 @@ class GGAAgentAdapter:
             return
         last = dict(getattr(obs, "last_action", {}) or {})
         accepted = bool(last.get("ok")) and not last.get("notice")
+        observation_frame = getattr(obs, "frame", None)
+        if not isinstance(observation_frame, (int, float)):
+            observation_frame = getattr(obs, "step_index", None)
+        if isinstance(observation_frame, (int, float)):
+            execution["input_confirmation_frame"] = int(observation_frame)
         if (execution.get("mode") == "lumine2" and not accepted and
                 execution.get("tool") != "skip"):
             self._last_lumine_action = None
@@ -1576,6 +1616,7 @@ class GGAAgentAdapter:
             replaced = last.get("replaced")
             dropped = list(last.get("dropped") or ())
             if replaced or dropped:
+                execution["discard_unexecuted_input_events"] = True
                 self._emit_program_terminal("interrupted", str(replaced or dropped[0].get("code") or "replaced"))
             elif float(getattr(obs, "program_left_s", 0.0) or 0.0) <= 0 and accepted:
                 start_frame = active_program.get("started_frame")
@@ -1590,11 +1631,13 @@ class GGAAgentAdapter:
                     # delayed observation happened to arrive.
                     confirmed_frame = round(float(start_frame) + float(duration_s) * float(fps))
                     execution["terminated_frame"] = int(confirmed_frame)
+                    execution["input_confirmation_frame"] = int(confirmed_frame)
                     execution["termination_timing_source"] = "runtime_program_horizon_confirmed"
                     active_program["terminated_frame"] = int(confirmed_frame)
                     active_program["termination_timing_source"] = "runtime_program_horizon_confirmed"
                 self._emit_program_terminal("completed", "official program horizon completed")
             elif not accepted:
+                execution["discard_unexecuted_input_events"] = True
                 self._emit_program_terminal("failed", str(last.get("error") or last.get("notice") or
                                                             "official runtime rejected the program"))
         self._previous_execution = None
@@ -1753,7 +1796,7 @@ class GGAAgentAdapter:
             record["terminated_at_monotonic_s"] = float(record["terminated_at_monotonic_s"])
         if self._trace is not None:
             trace_record = {key: value for key, value in record.items()
-                            if key != "confirmed_action_indexes"}
+                            if key not in {"confirmed_action_indexes", "input_event_state"}}
             self._trace.emit("action.execution", trace_record,
                 correlations={"execution_id": record.get("execution_id"),
                               "proposal_id": record.get("proposal_id")}, critical=True)
@@ -2060,6 +2103,9 @@ class GGAAgentAdapter:
                             "scene_id": observation.scene_id,
                             "started_frame": self._active_program.get("started_frame"),
                             "expected_duration_s": self._active_program.get("expected_duration_s"),
+                            "fps": self._active_program.get("fps"),
+                            "input_event_state": self._active_program.setdefault(
+                                "input_event_state", {"confirmed": set(), "pending": {}}),
                             "submitted_at_monotonic_s": self._active_program.get("started_at_monotonic_s"),
                             "mode": self._active_program.get("mode"),
                             "confirmed_action_indexes": self._active_program.setdefault(
@@ -2144,6 +2190,8 @@ class GGAAgentAdapter:
                 "source_observation_id": observation.observation_id,
                 "expected_duration_s": sum(float(step.get("duration_ms", 0)) / 1000
                                             for step in tool_action.params.get("steps", ())),
+                "fps": float(info.get("fps") or 20),
+                "input_event_state": {"confirmed": set(), "pending": {}},
                 "frame_duration_ms": 1000.0 / max(1.0, float(info.get("fps") or 20)),
                 "actions": [dict(item) for item in actions],
                 "controller_id": getattr(proposal, "controller_id", None) or
@@ -2169,7 +2217,8 @@ class GGAAgentAdapter:
             }
             if self._trace is not None:
                 trace_program = {key: value for key, value in self._active_program.items()
-                                 if key not in {"confirmed_action_indexes", "start_frame_confirmed"}}
+                                 if key not in {"confirmed_action_indexes", "start_frame_confirmed",
+                                                "input_event_state"}}
                 self._trace.emit("action.execution", {**trace_program, "state": "started",
                     "action_count": len(actions), "actions": actions},
                     correlations={"execution_id": execution_id,
@@ -2195,6 +2244,11 @@ class GGAAgentAdapter:
                   "candidate_context_key": getattr(proposal, "candidate_context_key", None),
                   "request_id": request_id,
                   "proposal_id": proposal_id,
+                  "fps": float(info.get("fps") or 20),
+                  "input_event_state": (self._active_program.get("input_event_state")
+                      if self._active_program is not None and
+                      self._active_program.get("execution_id") == execution_id else
+                      {"confirmed": set(), "pending": {}}),
                   "proposal_source_observation_id":getattr(proposal, "source_observation_id", None),
                   "proposal_source_capture_monotonic_s":getattr(proposal,
                       "source_screenshot_capture_monotonic_s", None),

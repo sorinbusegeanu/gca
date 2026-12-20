@@ -469,8 +469,10 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         set(dispatch_native_ids) - set(completion_native_ids))
     tolerance = max(float(frame_duration_ms) + 1.0, float(requested_duration_ms) * 0.1 + 1.0)
     has_requested_holds = bool(requested["keys"] or requested["mouse_buttons"])
+    # Wheel movement is an impulse even when the same native action positions
+    # the pointer. Pointer coordinates are independently checked by matches().
     wheel_impulse_only = bool(requested["wheel"] and not requested["keys"] and
-        not requested["mouse_buttons"] and requested_position is None)
+        not requested["mouse_buttons"])
     duration_applicable = requested_duration_ms > 0 and not wheel_impulse_only
     duration_ok = (all_completed_chunks_timed and
         (not duration_applicable or actual_ms is not None and
@@ -499,7 +501,12 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
             snapshots or completion_snapshots or idle_unexpected_event):
         status = "mismatch"
     elif final_chunk is False:
-        status = "completed" if duration_ok and input_ok else "pending"
+        # A non-final native chunk must never consume frame-rounding tolerance
+        # to claim that canonical script time has elapsed. Adapter timing is
+        # frame-quantized already (e.g. 198 ms at 20 FPS is measured as 200 ms).
+        # Continue until measured frames cover the full requested step.
+        status = ("completed" if input_ok and actual_ms is not None and
+            actual_ms + 1e-6 >= float(requested_duration_ms) else "pending")
     elif (not wheel_impulse_only and actual_ms is not None and requested_duration_ms > 0 and
           actual_ms < float(requested_duration_ms) - tolerance) or (
           hold_verified and has_requested_holds and

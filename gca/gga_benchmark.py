@@ -1640,6 +1640,11 @@ _VERSION_EXECUTION_PROFILES["V2.1.8-GCA-Starter"] = {
     "starter_version": "V2.1.8",
     "profile_description": "GCA Starter V2.1.8 anchors terminal frames to runtime-confirmed native program horizons rather than delayed observation arrival, retains pending classification for intermediate chunks, advances frame-quantized completed steps without zero-length follow-ups, treats native wheel input as a completed impulse, and includes confirmed persistent held inputs in postmortem activity intervals",
 }
+_VERSION_EXECUTION_PROFILES["V2.1.9-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.1.8-GCA-Starter"],
+    "starter_version": "V2.1.9",
+    "profile_description": "GCA Starter V2.1.9 stores runtime FPS for initial and continued native programs, publishes scheduled physical input edges only after their runtime frames are confirmed and drops pending future edges on interruption, separates non-final step completion from frame-rounding tolerance, verifies wheel impulses independently of target pointer coordinates, and closes postmortem held-input intervals from confirmed release feedback",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1798,7 +1803,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.1.8"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.1.9"}
 
 
 def latest_registered_version(agent: str,
