@@ -23,8 +23,8 @@ from gca.gga_benchmark import run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V2.0.33"
-BENCHMARK_VERSION = "V2.0.33-GCA-Starter"
+VERSION = "V2.0.38"
+BENCHMARK_VERSION = "V2.0.38-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -121,6 +121,16 @@ def _positive_frequency_seconds(value: str) -> float:
     return seconds
 
 
+def _non_negative_integer(value: str) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise argparse.ArgumentTypeError("value must be a non-negative integer") from exc
+    if number < 0:
+        raise argparse.ArgumentTypeError("value must be a non-negative integer")
+    return number
+
+
 def _models_endpoint(base_url: str | None = None) -> str:
     base = (base_url or os.environ.get("GAMESCALING_API_URL") or
         os.environ.get("MODEL_API_URL") or os.environ.get("MODEL_BASE_URL") or
@@ -166,6 +176,12 @@ def _argument_parser() -> argparse.ArgumentParser:
         default=None, help="reasoning effort (Qwen4: off/low/high/xhigh; Qwen3.8 and Codex: low/medium/high)")
     parser.add_argument("--llm-freq", type=_positive_frequency_seconds, default=10.0,
         metavar="SECONDS", help="seconds between strategic LLM requests (default: 10)")
+    parser.add_argument("--max-scripts", type=_non_negative_integer, default=30,
+        metavar="COUNT", help="maximum new scripts per strategic response (default: 30)")
+    parser.add_argument("--max-words", type=_non_negative_integer, default=218,
+        metavar="COUNT", help="maximum findings words per strategic response (default: 218)")
+    parser.add_argument("--sample-freq", type=_positive_frequency_seconds, default=0.6,
+        metavar="SECONDS", help="seconds between strategic screenshots (default: 0.6)")
     parser.add_argument("--debug", action="store_true",
         help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
     parser.add_argument("--strategic-prompt", choices=("v1", "v2"), default="v1",
@@ -317,6 +333,9 @@ def main(argv: list[str] | None = None) -> int:
     output_stream = sys.stdout
     args.gcastarter_debug = cli.debug
     args.gcastarter_llm_frequency_s = cli.llm_freq
+    args.gcastarter_max_scripts = cli.max_scripts
+    args.gcastarter_max_words = cli.max_words
+    args.gcastarter_screenshot_frequency_s = cli.sample_freq
     args.gcastarter_codex_effort = cli.reasoning or "medium"
     if endpoint:
         args.gamescaling_api_url = endpoint

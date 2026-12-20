@@ -1485,6 +1485,31 @@ _VERSION_EXECUTION_PROFILES["V2.0.33-GCA-Starter"] = {
     "starter_version": "V2.0.33",
     "profile_description": "GCA Starter V2.0.33 compresses the strategic prompt catalogue and execution history while preserving gameplay context and schema",
 }
+_VERSION_EXECUTION_PROFILES["V2.0.34-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.33-GCA-Starter"],
+    "starter_version": "V2.0.34",
+    "profile_description": "GCA Starter V2.0.34 bounds strategic response size in the prompt, response schema and runtime validator",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.35-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.34-GCA-Starter"],
+    "starter_version": "V2.0.35",
+    "profile_description": "GCA Starter V2.0.35 proportionally resizes only strategic LLM screenshots above 800,000 pixels",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.36-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.35-GCA-Starter"],
+    "starter_version": "V2.0.36",
+    "profile_description": "GCA Starter V2.0.36 samples every third game observation and allows four new strategic scripts with 100-word findings",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.37-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.36-GCA-Starter"],
+    "starter_version": "V2.0.37",
+    "profile_description": "GCA Starter V2.0.37 allows 30 new scripts and 218 findings words per strategic response, matching V2.0.33 observed output headroom",
+}
+_VERSION_EXECUTION_PROFILES["V2.0.38-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.0.37-GCA-Starter"],
+    "starter_version": "V2.0.38",
+    "profile_description": "GCA Starter V2.0.38 exposes CLI limits for new scripts, findings words and screenshot sample frequency",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1643,7 +1668,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.33"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.0.38"}
 
 
 def latest_registered_version(agent: str,
@@ -5779,6 +5804,13 @@ async def run_gga_benchmark(args) -> int:
                               if agent_kind == "gcastarter" else None),
         "gcastarter_llm_frequency_s": getattr(args, "gcastarter_llm_frequency_s", 10.0)
             if agent_kind == "gcastarter" else None,
+        "gcastarter_max_scripts": getattr(args, "gcastarter_max_scripts", 30)
+            if agent_kind == "gcastarter" else None,
+        "gcastarter_max_words": getattr(args, "gcastarter_max_words", 218)
+            if agent_kind == "gcastarter" else None,
+        "gcastarter_screenshot_frequency_s": getattr(
+            args, "gcastarter_screenshot_frequency_s", 0.6)
+            if agent_kind == "gcastarter" else None,
         "gcastarter_architecture": (
             _version_execution_profile(benchmark_version).get("starter_architecture", "v1")
             if agent_kind == "gcastarter" else None),
@@ -6032,6 +6064,10 @@ async def run_gga_benchmark(args) -> int:
             "gamescaling_model": getattr(args, "gamescaling_model", "gamescaling"),
             "gcastarter_backend": getattr(args, "gcastarter_backend", "gamescaling"),
             "gcastarter_llm_frequency_s": getattr(args, "gcastarter_llm_frequency_s", 10.0),
+            "gcastarter_max_scripts": getattr(args, "gcastarter_max_scripts", 30),
+            "gcastarter_max_words": getattr(args, "gcastarter_max_words", 218),
+            "gcastarter_screenshot_frequency_s": getattr(
+                args, "gcastarter_screenshot_frequency_s", 0.6),
             "gcastarter_codex_effort": getattr(args, "gcastarter_codex_effort", "medium"),
             "gcastarter_architecture": _version_execution_profile(benchmark_version).get(
                 "starter_architecture", "v1"),

@@ -26,13 +26,14 @@ from agents.gamescaling import GameScalingProposalClient, gamescaling_action_to_
 from agents._gcastarter.adaptive_strategy import (AdaptiveStrategyController,
     VisibleScoreReader)
 from agents._gcastarter.strategic_scripts import (ScriptLibrary, ScriptPriorityQueue,
-    STRATEGIC_RESPONSE_SCHEMA, action_to_script, cpu_arm_script_id,
+    action_to_script, cpu_arm_script_id,
     cpu_arm_to_script, format_execution_history, limit_findings_words, script_step_to_action,
-    select_strategic_script_catalogue)
+    select_strategic_script_catalogue, strategic_response_schema)
+from agents._gcastarter.strategic_images import prepare_strategic_screenshot
 
 
 STRATEGIC_INTERVAL_S = 10.0
-STRATEGIC_SCREENSHOT_INTERVAL_S = 1.0
+STRATEGIC_SCREENSHOT_INTERVAL_S = 0.6
 STRATEGIC_CONTEXT_WINDOW_S = 10.0
 
 
@@ -477,6 +478,15 @@ class GcaStarterPolicy:
             "gcastarter_llm_frequency_s", STRATEGIC_INTERVAL_S))
         if not np.isfinite(self._strategic_interval_s) or self._strategic_interval_s <= 0:
             raise ValueError("GCA Starter LLM frequency must be a positive number of seconds")
+        self._strategic_max_scripts = int(config.get("gcastarter_max_scripts", 30))
+        self._strategic_max_words = int(config.get("gcastarter_max_words", 218))
+        self._strategic_screenshot_frequency_s = float(config.get(
+            "gcastarter_screenshot_frequency_s", STRATEGIC_SCREENSHOT_INTERVAL_S))
+        if self._strategic_max_scripts < 0 or self._strategic_max_words < 0:
+            raise ValueError("GCA Starter strategic output limits must be non-negative")
+        if (not np.isfinite(self._strategic_screenshot_frequency_s) or
+                self._strategic_screenshot_frequency_s <= 0):
+            raise ValueError("GCA Starter screenshot frequency must be a positive number of seconds")
         self.strategic_model_id = str(config.get("gamescaling_model") or
             ("gpt-6-luna" if self.backend == "codex_app_server" else "gamescaling"))
         if self.backend == "codex_app_server":
@@ -684,6 +694,7 @@ class GcaStarterPolicy:
         self._next_strategic_at = float(getattr(
             self, "_strategic_interval_s", STRATEGIC_INTERVAL_S))
         self._strategic_screenshots = deque(maxlen=32)
+        self._strategic_capture_counter = 0
         self._strategic_history = deque(maxlen=200)
         self._previous_recommended_script_ids = []
         self._newly_registered_script_ids = []
@@ -1150,7 +1161,9 @@ class GcaStarterPolicy:
 
     def _strategic_system_prompt(self) -> str:
         profile = self._strategic_prompt_profile()
-        return str(profile["system_prompt"])
+        return str(profile["system_prompt"]).format(
+            max_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
+            max_words=int(getattr(self, "_strategic_max_words", 218)))
 
     def _strategic_prompt_profile(self) -> dict[str, Any]:
         path = (Path(__file__).parent / "_gcastarter" / "prompt_profiles" /
@@ -1159,8 +1172,10 @@ class GcaStarterPolicy:
 
     def _record_strategic_screenshot(self, observation) -> None:
         elapsed = float(observation.t)
+        screenshot_frequency = float(getattr(self, "_strategic_screenshot_frequency_s",
+            STRATEGIC_SCREENSHOT_INTERVAL_S))
         if (self._strategic_screenshots and
-                elapsed - self._strategic_screenshots[-1][0] < STRATEGIC_SCREENSHOT_INTERVAL_S):
+                elapsed - self._strategic_screenshots[-1][0] + 1e-9 < screenshot_frequency):
             return
         path = getattr(observation, "screenshot_path", None)
         if path is not None and Path(path).is_file():
@@ -1169,8 +1184,12 @@ class GcaStarterPolicy:
             image = getattr(observation, "image_bytes", None)
             if not isinstance(image, (bytes, bytearray)):
                 return
+            sample_index = getattr(observation, "observation_index", None)
+            if sample_index is None:
+                sample_index = int(getattr(self, "_strategic_capture_counter", 0))
+                self._strategic_capture_counter = sample_index + 1
             screenshot = Path(self._strategic_temp.name) / (
-                f"observation-{getattr(observation, 'observation_index', len(self._strategic_screenshots))}.jpg")
+                f"observation-{sample_index}.jpg")
             screenshot.write_bytes(bytes(image))
         self._strategic_screenshots.append((elapsed,
             str(getattr(observation, "observation_id", "")), screenshot))
@@ -1219,7 +1238,11 @@ class GcaStarterPolicy:
             script_library="\n".join(f"{script['script_id']}: {script['description']}"
                                      for script in catalogue),
             previous_findings=findings or "None yet",
-            llm_frequency_s=float(getattr(self, "_strategic_interval_s", STRATEGIC_INTERVAL_S)))
+            llm_frequency_s=float(getattr(self, "_strategic_interval_s", STRATEGIC_INTERVAL_S)),
+            screenshot_frequency_s=float(getattr(self, "_strategic_screenshot_frequency_s",
+                STRATEGIC_SCREENSHOT_INTERVAL_S)),
+            max_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
+            max_words=int(getattr(self, "_strategic_max_words", 218)))
         return prompt, [path for _, _, path in screenshots], [
             {"t": t, "observation_id": oid} for t, oid, _ in screenshots]
 
@@ -1231,6 +1254,8 @@ class GcaStarterPolicy:
             self._metrics["gcastarter_strategic_skipped_no_screenshots"] = int(
                 self._metrics.get("gcastarter_strategic_skipped_no_screenshots", 0)) + 1
             return
+        llm_images = [prepare_strategic_screenshot(path, self._strategic_temp.name)
+                      for path in images]
         request_id = uuid.uuid4().hex
         self._strategic_request_id = request_id
         self._strategic_request_started_at = time.monotonic()
@@ -1258,7 +1283,9 @@ class GcaStarterPolicy:
         self._metrics["gcastarter_strategic_requests"] = int(
             self._metrics.get("gcastarter_strategic_requests", 0)) + 1
         self._strategic_task = asyncio.create_task(self.client.run_structured(
-            prompt=prompt, image_paths=images, schema=STRATEGIC_RESPONSE_SCHEMA))
+            prompt=prompt, image_paths=llm_images, schema=strategic_response_schema(
+                max_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
+                max_words=int(getattr(self, "_strategic_max_words", 218)))))
         task = self._strategic_task
         task.add_done_callback(lambda completed: self._strategic_request_finished(
             completed, request_id, float(observation.t)))
@@ -1320,7 +1347,9 @@ class GcaStarterPolicy:
                             for item in submission.get("image_index", [])]})
             return
         try:
-            validation = self._script_library.validate_response(result["parsed"])
+            validation = self._script_library.validate_response(result["parsed"],
+                max_new_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
+                max_findings_words=int(getattr(self, "_strategic_max_words", 218)))
             lifecycle_ids = set(getattr(self, "_lifecycle_script_ids", set()))
             lifecycle_ids.update(validation.lifecycle_recommendations["start"])
             lifecycle_ids.update(validation.lifecycle_recommendations["restart"])

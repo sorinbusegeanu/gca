@@ -21,10 +21,6 @@ def test_v2_response_validates_and_registers_scripts_independently():
                 "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
                 "wheel": 0, "duration_ms": 100,
             }]},
-            {"script_id": "try_w", "steps": [{
-                "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
-                "wheel": 0, "duration_ms": 250,
-            }]},
             {"script_id": "bad", "steps": [{
                 "keys": ["ArrowLeft"], "mouse_buttons": [], "mouse_position": None,
                 "wheel": 0, "duration_ms": 250,
@@ -37,7 +33,7 @@ def test_v2_response_validates_and_registers_scripts_independently():
 
     assert result.recommended_script_ids == ["start"]
     assert result.lifecycle_recommendations == {"start": ["generated-start"], "restart": []}
-    assert [script["script_id"] for script in result.registered_scripts] == ["generated-start", "try_w"]
+    assert [script["script_id"] for script in result.registered_scripts] == ["generated-start"]
     assert result.rejected_scripts == {"bad": "unsupported key: ArrowLeft"}
 
 
@@ -205,6 +201,134 @@ def test_v2_response_schema_is_strict_and_contains_script_contract():
     assert step["required"] == [
         "keys", "mouse_buttons", "mouse_position", "wheel", "duration_ms"]
     assert set(GAMEPLAY_SCRIPT_SCHEMA["properties"]) == {"script_id", "steps"}
+
+
+def test_v2_response_schema_declares_strategic_output_limits_without_changing_library_schema():
+    import re
+    from agents._gcastarter.strategic_scripts import (
+        GAMEPLAY_SCRIPT_SCHEMA, STRATEGIC_RESPONSE_SCHEMA)
+
+    properties = STRATEGIC_RESPONSE_SCHEMA["properties"]
+    assert properties["recommended_script_ids"]["maxItems"] == 5
+    assert properties["lifecycle_recommendations"]["properties"]["start"]["maxItems"] == 2
+    assert properties["lifecycle_recommendations"]["properties"]["restart"]["maxItems"] == 2
+    assert properties["new_scripts"]["maxItems"] == 30
+    assert properties["new_scripts"]["items"]["properties"]["steps"]["maxItems"] == 4
+    pattern = properties["findings"]["pattern"]
+    assert re.fullmatch(pattern, " ".join(f"word{i}" for i in range(218)))
+    assert not re.fullmatch(pattern, " ".join(f"word{i}" for i in range(219)))
+    assert GAMEPLAY_SCRIPT_SCHEMA["properties"]["steps"]["maxItems"] == 200
+
+
+def test_strategic_response_schema_can_apply_cli_script_and_word_limits():
+    import re
+    from agents._gcastarter.strategic_scripts import strategic_response_schema
+
+    schema = strategic_response_schema(max_scripts=7, max_words=31)
+    assert schema["properties"]["new_scripts"]["maxItems"] == 7
+    pattern = schema["properties"]["findings"]["pattern"]
+    assert re.fullmatch(pattern, " ".join(f"word{i}" for i in range(31)))
+    assert not re.fullmatch(pattern, " ".join(f"word{i}" for i in range(32)))
+
+
+def test_v2_response_accepts_output_limits_and_zero_new_scripts():
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
+
+    library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
+    for index in range(5):
+        library.register_cpu_script({"script_id": f"existing-{index}", "steps": [{
+            "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+            "wheel": 0, "duration_ms": 100,
+        }]})
+    response = {
+        "recommended_script_ids": [f"existing-{index}" for index in range(5)],
+        "lifecycle_recommendations": {
+            "start": ["existing-0", "existing-1"],
+            "restart": ["existing-2", "existing-3"],
+        },
+        "new_scripts": [],
+        "findings": " ".join(f"word{index}" for index in range(218)),
+    }
+
+    result = validate_response(response, library)
+
+    assert result.recommended_script_ids == response["recommended_script_ids"]
+    assert result.registered_scripts == []
+    assert len(result.findings.split()) == 218
+
+
+def test_v2_response_accepts_thirty_new_scripts_with_four_steps_each():
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
+
+    library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
+    step = {"keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+            "wheel": 0, "duration_ms": 100}
+    response = {
+        "recommended_script_ids": [],
+        "lifecycle_recommendations": {"start": [], "restart": []},
+        "new_scripts": [{"script_id": f"new-{index}", "steps": [dict(step) for _ in range(4)]}
+                        for index in range(30)],
+        "findings": "A bounded set of four candidate scripts.",
+    }
+
+    result = validate_response(response, library)
+
+    assert len(result.registered_scripts) == 30
+    assert all(len(script["steps"]) == 4 for script in result.registered_scripts)
+
+
+def test_v2_response_validation_obeys_configured_cli_limits():
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
+
+    library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
+    response = {"recommended_script_ids": [],
+        "lifecycle_recommendations": {"start": [], "restart": []},
+        "new_scripts": [{"script_id": "one", "steps": [{
+            "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+            "wheel": 0, "duration_ms": 100}]}], "findings": "one two three"}
+
+    with pytest.raises(ValueError, match="at most 0 new scripts"):
+        validate_response(response, library, max_new_scripts=0, max_findings_words=3)
+    response["new_scripts"] = []
+    with pytest.raises(ValueError, match="at most 2 words"):
+        validate_response(response, library, max_new_scripts=1, max_findings_words=2)
+    result = validate_response(response, library, max_new_scripts=1, max_findings_words=3)
+    assert result.findings == "one two three"
+
+
+@pytest.mark.parametrize(("field", "mutate", "message"), [
+    ("recommended_script_ids", lambda r: r.update(recommended_script_ids=[f"x{i}" for i in range(6)]),
+     "at most 5"),
+    ("lifecycle start", lambda r: r["lifecycle_recommendations"].update(start=["a", "b", "c"]),
+     "at most 2 start"),
+    ("lifecycle restart", lambda r: r["lifecycle_recommendations"].update(restart=["a", "b", "c"]),
+     "at most 2 restart"),
+    ("new_scripts", lambda r: r.update(new_scripts=[{"script_id": f"new-{i}", "steps": [{
+        "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 100,
+    }]} for i in range(31)]), "at most 30 new scripts"),
+    ("script steps", lambda r: r.update(new_scripts=[{"script_id": "too-long", "steps": [{
+        "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 100,
+    } for _ in range(5)]}]), "at most 4 steps"),
+    ("findings", lambda r: r.update(findings=" ".join(f"word{i}" for i in range(219))),
+     "at most 218 words"),
+])
+def test_v2_runtime_rejects_responses_over_strategic_limits(field, mutate, message):
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
+
+    library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
+    response = {
+        "recommended_script_ids": [],
+        "lifecycle_recommendations": {"start": [], "restart": []},
+        "new_scripts": [],
+        "findings": "valid",
+    }
+    mutate(response)
+
+    with pytest.raises(ValueError, match=message):
+        validate_response(response, library)
+    assert library.scripts == {}
 
 
 def test_strategic_response_replaces_pending_queue_and_adds_scripts_to_cpu_exploration():
@@ -962,7 +1086,17 @@ def test_strategic_call_uses_structured_schema_and_samples_screenshots():
 
         async def run_structured(self, **kwargs):
             self.call = kwargs
-            return {"text": "{}", "parsed": {}}, 0.25
+            return {"text": "{}", "parsed": {
+                "recommended_script_ids": [],
+                "lifecycle_recommendations": {"start": [], "restart": []},
+                "new_scripts": [], "findings": "No change recommended."}}, 0.25
+
+    class DebugWriter:
+        def __init__(self):
+            self.submission = None
+
+        def submit(self, request, response, *, metadata):
+            self.submission = request, response, metadata
 
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
     policy.client = Client()
@@ -990,10 +1124,12 @@ def test_strategic_call_uses_structured_schema_and_samples_screenshots():
     policy._strategic_request_id = None
     policy._strategic_submission = None
     policy._strategic_request_started_at = None
-    policy.debug_dump_writer = None
+    policy.debug_dump_writer = DebugWriter()
+    policy.strategic_model_id = "test-model"
     policy.explorer = type("Explorer", (), {"arms": []})()
+    from PIL import Image
     image = __import__("pathlib").Path(policy._strategic_temp.name) / "frame.jpg"
-    image.write_bytes(b"image")
+    Image.new("RGB", (1600, 1000), color=(40, 80, 120)).save(image)
     policy._strategic_screenshots.extend((float(t), f"obs-{t}", image)
         for t in range(19, 31))
     policy._strategic_history = deque([{"t": 19.9}, {"t": 20.0}, {"t": 29.9}])
@@ -1003,19 +1139,108 @@ def test_strategic_call_uses_structured_schema_and_samples_screenshots():
     async def submit_and_drain():
         policy._submit_strategic_request(observation)
         await asyncio.sleep(0)
+        await asyncio.sleep(0)
 
     asyncio.run(submit_and_drain())
+    original_submission_images = list(policy._strategic_submission["images"])
+    original_submission_index = list(policy._strategic_submission["image_index"])
+    policy._harvest_strategic_response(observation)
 
-    assert policy.client.call["image_paths"] == [image] * 10
-    assert policy._strategic_submission["image_index"] == [
+    sent_images = policy.client.call["image_paths"]
+    assert len(sent_images) == 10
+    assert len(set(sent_images)) == 1
+    assert sent_images[0] != image
+    with Image.open(sent_images[0]) as resized:
+        assert resized.width * resized.height <= 800_000
+        assert 740_000 <= resized.width * resized.height <= 755_000
+        assert abs(resized.width / resized.height - 1.6) < 0.002
+    with Image.open(image) as original:
+        assert original.size == (1600, 1000)
+    assert original_submission_images == [image] * 10
+    assert [item["path"] for item in policy.debug_dump_writer.submission[0]["images"]] == [
+        str(image)] * 10
+    assert original_submission_index == [
         {"t": float(t), "observation_id": f"obs-{t}"} for t in range(21, 31)]
     prompt, _, screenshot_index = policy._strategic_prompt(30.0)
+    assert "sampled every 0.6s" in prompt
+    assert "new_scripts <= 30" in prompt
+    assert "findings <= 218 words" in prompt
     assert [item["t"] for item in screenshot_index] == [float(t) for t in range(21, 31)]
     assert "19.9" not in prompt
     assert "20.0" in prompt and "29.9" in prompt
     assert policy.client.call["schema"]["required"] == [
         "recommended_script_ids", "lifecycle_recommendations", "new_scripts", "findings"]
     assert policy._metrics["gcastarter_strategic_requests"] == 1
+
+
+def test_screenshot_at_pixel_threshold_keeps_original_path_and_resolution(tmp_path):
+    from PIL import Image
+    from agents._gcastarter.strategic_images import prepare_strategic_screenshot
+
+    original = tmp_path / "small.jpg"
+    Image.new("RGB", (1000, 800), color=(10, 20, 30)).save(original)
+    original_bytes = original.read_bytes()
+
+    prepared = prepare_strategic_screenshot(original, tmp_path)
+
+    assert prepared == original
+    assert original.read_bytes() == original_bytes
+    with Image.open(original) as image:
+        assert image.size == (1000, 800)
+
+
+def test_strategic_screenshot_sampling_keeps_every_third_observation():
+    import tempfile
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._strategic_temp = tempfile.TemporaryDirectory()
+    policy._strategic_screenshots = deque()
+    observations = [type("Observation", (), {"t": index * 0.2,
+        "observation_id": f"obs-{index}", "observation_index": index,
+        "image_bytes": b"image", "screenshot_path": None})()
+        for index in range(10)]
+
+    for observation in observations:
+        policy._record_strategic_screenshot(observation)
+
+    assert [item[1] for item in policy._strategic_screenshots] == [
+        "obs-0", "obs-3", "obs-6", "obs-9"]
+
+
+def test_strategic_screenshot_sampling_falls_back_to_observation_counter():
+    import tempfile
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._strategic_temp = tempfile.TemporaryDirectory()
+    policy._strategic_screenshots = deque()
+    for index in range(7):
+        observation = type("Observation", (), {"t": index * 0.2,
+            "observation_id": f"obs-{index}", "image_bytes": b"image",
+            "screenshot_path": None})()
+        policy._record_strategic_screenshot(observation)
+
+    assert [item[1] for item in policy._strategic_screenshots] == [
+        "obs-0", "obs-3", "obs-6"]
+
+
+def test_strategic_screenshot_sampling_uses_configured_seconds():
+    import tempfile
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._strategic_screenshot_frequency_s = 0.4
+    policy._strategic_temp = tempfile.TemporaryDirectory()
+    policy._strategic_screenshots = deque()
+    for index in range(6):
+        observation = type("Observation", (), {"t": index * 0.2,
+            "observation_id": f"obs-{index}", "image_bytes": b"image",
+            "screenshot_path": None})()
+        policy._record_strategic_screenshot(observation)
+
+    assert [item[1] for item in policy._strategic_screenshots] == [
+        "obs-0", "obs-2", "obs-4"]
 
 
 @pytest.mark.parametrize("frequency", [10.0, 3.5])
@@ -1070,24 +1295,6 @@ def test_strategic_schedule_uses_configured_interval(frequency):
     asyncio.run(policy._decide_script_v2(observation(frequency)))
     assert submissions == [frequency]
     assert policy._next_strategic_at == 2 * frequency
-
-
-def test_screenshot_sampling_interval_is_one_second():
-    import tempfile
-    from agents.gcastarter import GcaStarterPolicy
-
-    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    policy._strategic_temp = tempfile.TemporaryDirectory()
-    policy._strategic_screenshots = deque()
-    observation = lambda t: type("Observation", (), {"t": t,
-        "observation_id": f"obs-{t}", "image_bytes": b"image",
-        "screenshot_path": None})()
-
-    policy._record_strategic_screenshot(observation(0.0))
-    policy._record_strategic_screenshot(observation(0.999))
-    policy._record_strategic_screenshot(observation(1.0))
-
-    assert [item[0] for item in policy._strategic_screenshots] == [0.0, 1.0]
 
 
 def test_scheduled_strategic_submission_is_skipped_while_request_pending():

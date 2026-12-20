@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
 import json
@@ -10,6 +11,10 @@ import math
 from typing import Any, Mapping
 
 from harnesses.actions import PLAYWRIGHT_KEYS, normalize_key
+
+
+DEFAULT_STRATEGIC_MAX_SCRIPTS = 30
+DEFAULT_STRATEGIC_MAX_WORDS = 218
 
 
 _STEP_SCHEMA = {
@@ -42,6 +47,14 @@ GAMEPLAY_SCRIPT_SCHEMA = {
     "additionalProperties": False,
 }
 
+_STRATEGIC_NEW_SCRIPT_SCHEMA = {
+    **GAMEPLAY_SCRIPT_SCHEMA,
+    "properties": {
+        **GAMEPLAY_SCRIPT_SCHEMA["properties"],
+        "steps": {**GAMEPLAY_SCRIPT_SCHEMA["properties"]["steps"], "maxItems": 4},
+    },
+}
+
 SCRIPT_LIBRARY_SCHEMA = {
     **GAMEPLAY_SCRIPT_SCHEMA,
     "properties": {**GAMEPLAY_SCRIPT_SCHEMA["properties"],
@@ -52,15 +65,17 @@ STRATEGIC_RESPONSE_SCHEMA = {
     "type": "object",
     "properties": {
         "recommended_script_ids": {"type": "array", "items": {"type": "string",
-            "minLength": 1}, "uniqueItems": True},
+            "minLength": 1}, "uniqueItems": True, "maxItems": 5},
         "lifecycle_recommendations": {"type": "object", "properties": {
             "start": {"type": "array", "items": {"type": "string", "minLength": 1},
-                      "uniqueItems": True},
+                      "uniqueItems": True, "maxItems": 2},
             "restart": {"type": "array", "items": {"type": "string", "minLength": 1},
-                        "uniqueItems": True}}, "required": ["start", "restart"],
+                        "uniqueItems": True, "maxItems": 2}}, "required": ["start", "restart"],
             "additionalProperties": False},
-        "new_scripts": {"type": "array", "items": GAMEPLAY_SCRIPT_SCHEMA},
-        "findings": {"type": "string"},
+        "new_scripts": {"type": "array", "items": _STRATEGIC_NEW_SCRIPT_SCHEMA,
+                        "maxItems": 30},
+        "findings": {"type": "string",
+            "pattern": r"^\s*(?:\S+(?:\s+\S+){0,217})?\s*$"},
     },
     "required": ["recommended_script_ids", "lifecycle_recommendations",
                  "new_scripts", "findings"],
@@ -70,6 +85,20 @@ STRATEGIC_RESPONSE_SCHEMA = {
 
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
+def strategic_response_schema(*, max_scripts: int = DEFAULT_STRATEGIC_MAX_SCRIPTS,
+                              max_words: int = DEFAULT_STRATEGIC_MAX_WORDS) -> dict[str, Any]:
+    """Return a response schema bounded by the active CLI output limits."""
+    if (not isinstance(max_scripts, int) or isinstance(max_scripts, bool) or max_scripts < 0 or
+            not isinstance(max_words, int) or isinstance(max_words, bool) or max_words < 0):
+        raise ValueError("strategic response limits must be non-negative integers")
+    schema = deepcopy(STRATEGIC_RESPONSE_SCHEMA)
+    schema["properties"]["new_scripts"]["maxItems"] = max_scripts
+    schema["properties"]["findings"]["pattern"] = (
+        r"^\s*$" if max_words == 0 else
+        rf"^\s*(?:\S+(?:\s+\S+){{0,{max_words - 1}}})?\s*$")
+    return schema
 
 
 def describe_script_steps(steps: list[dict[str, Any]]) -> str:
@@ -288,11 +317,18 @@ class ScriptLibrary:
         self.scripts[valid["script_id"]] = valid
         return valid
 
-    def validate_response(self, response: Any) -> ResponseValidation:
-        return validate_response(response, self)
+    def validate_response(self, response: Any, *,
+                          max_new_scripts: int = DEFAULT_STRATEGIC_MAX_SCRIPTS,
+                          max_findings_words: int = DEFAULT_STRATEGIC_MAX_WORDS
+                          ) -> ResponseValidation:
+        return validate_response(response, self, max_new_scripts=max_new_scripts,
+                                 max_findings_words=max_findings_words)
 
 
-def validate_response(response: Any, library: ScriptLibrary) -> ResponseValidation:
+def validate_response(response: Any, library: ScriptLibrary, *,
+                      max_new_scripts: int = DEFAULT_STRATEGIC_MAX_SCRIPTS,
+                      max_findings_words: int = DEFAULT_STRATEGIC_MAX_WORDS
+                      ) -> ResponseValidation:
     if not isinstance(response, Mapping) or set(response) != {
             "recommended_script_ids", "lifecycle_recommendations", "new_scripts", "findings"}:
         raise ValueError("strategic response must contain exactly recommended_script_ids, lifecycle_recommendations, new_scripts and findings")
@@ -309,6 +345,24 @@ def validate_response(response: Any, library: ScriptLibrary) -> ResponseValidati
         raise ValueError("recommended_script_ids must be unique non-empty strings")
     if not isinstance(new_scripts, list) or not isinstance(findings, str):
         raise ValueError("new_scripts must be an array and findings must be a string")
+    if len(recommendations) > 5:
+        raise ValueError("recommended_script_ids may contain at most 5 existing gameplay scripts")
+    if len(lifecycle["start"]) > 2:
+        raise ValueError("lifecycle_recommendations.start may contain at most 2 start scripts")
+    if len(lifecycle["restart"]) > 2:
+        raise ValueError("lifecycle_recommendations.restart may contain at most 2 restart scripts")
+    if (not isinstance(max_new_scripts, int) or isinstance(max_new_scripts, bool) or
+            max_new_scripts < 0 or not isinstance(max_findings_words, int) or
+            isinstance(max_findings_words, bool) or max_findings_words < 0):
+        raise ValueError("strategic response limits must be non-negative integers")
+    if len(new_scripts) > max_new_scripts:
+        raise ValueError(f"new_scripts may contain at most {max_new_scripts} new scripts")
+    if len(findings.split()) > max_findings_words:
+        raise ValueError(f"findings may contain at most {max_findings_words} words")
+    for index, candidate in enumerate(new_scripts):
+        if isinstance(candidate, Mapping) and isinstance(candidate.get("steps"), list) and len(
+                candidate["steps"]) > 4:
+            raise ValueError(f"new_scripts item {index} may contain at most 4 steps")
     registered, rejected = [], {}
     response_ids: set[str] = set()
     for index, candidate in enumerate(new_scripts):
