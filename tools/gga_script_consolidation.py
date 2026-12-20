@@ -226,10 +226,6 @@ def collect_script_execution_evidence(
                         payload["input_dispatch_game_time_s"] = float(event_time)
                 dispatches.append((_event_time(event), payload))
             elif kind in {"action.execution", "action.execution_feedback"}:
-                if "terminated_game_time_s" not in payload:
-                    event_time = event.get("elapsed_gameplay_s", event.get("elapsed_s"))
-                    if isinstance(event_time, (int, float)):
-                        payload["terminated_game_time_s"] = float(event_time)
                 execution_id = str(payload.get("execution_id") or "")
                 if execution_id:
                     native_by_id.setdefault(execution_id, []).append((_event_time(event), payload))

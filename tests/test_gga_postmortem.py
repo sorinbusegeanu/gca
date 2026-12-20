@@ -91,6 +91,25 @@ def test_trace_metrics_find_repeated_action_runs_and_input_gaps_for_visual_revie
         "classification": "visual_review_required_active_state"}
 
 
+def test_held_input_interval_is_not_reported_as_inactivity():
+    events = [
+        {"event_type": "input.dispatched", "elapsed_gameplay_s": 0.0,
+         "payload": {"event": "keydown", "key": "w",
+             "physical_input_state": {"keys": ["w"], "buttons": []}}},
+        {"event_type": "action.execution_feedback", "elapsed_gameplay_s": 0.0,
+         "payload": {"actual_input": True, "held_keys": ["w"], "held_buttons": []}},
+        {"event_type": "input.dispatched", "elapsed_gameplay_s": 4.0,
+         "payload": {"event": "keyup", "key": "w",
+             "physical_input_state": {"keys": [], "buttons": []}}},
+    ]
+
+    intervals = calculate_trace_metrics(events, duration_s=5)["input_activity"][
+        "no_input_intervals_requiring_visual_state_check"]
+
+    assert intervals == [{"start_s": 4.0, "end_s": 5.0, "duration_s": 1.0,
+        "classification": "visual_review_required_active_state"}]
+
+
 def test_visual_evidence_pairs_sampled_screenshots_with_timestamped_action_ids(tmp_path):
     from PIL import Image
 

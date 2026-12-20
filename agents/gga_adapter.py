@@ -303,6 +303,16 @@ def observation_to_harness(
     )
 
 
+def _action_has_pointer_motion(action: Mapping[str, Any]) -> bool:
+    if action.get("action") in {"mouse_move", "move"}:
+        return True
+    if action.get("action") not in {"lumine_chunk", "gamescaling_chunk"}:
+        return False
+    return any(isinstance(step, Mapping) and
+        isinstance(step.get("x"), (int, float)) and isinstance(step.get("y"), (int, float))
+        for step in action.get("steps", ()))
+
+
 def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mapping[str, Any],
                            last_action: Mapping[str, Any], observed_at: float,
                            *, fps: float, frame: int | None,
@@ -317,13 +327,16 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
         for item in active_program:
             keys = [str(key) for key in item.get("keys", ())]
             buttons = [str(button) for button in item.get("buttons", ())]
-            if not keys and not buttons:
+            has_point = isinstance(item.get("x"), (int, float)) and isinstance(
+                item.get("y"), (int, float))
+            if not keys and not buttons and not has_point:
                 continue
             start_frame = item.get("start_frame")
             action_index = next((index for index, action in enumerate(actions)
                 if index not in execution.get("confirmed_action_indexes", set()) and
                 ((bool(keys) and set(keys).issubset(_action_keys(action))) or
-                 (bool(buttons) and set(buttons).issubset(_action_buttons(action))))), None)
+                 (bool(buttons) and set(buttons).issubset(_action_buttons(action))) or
+                 (has_point and _action_has_pointer_motion(action)))), None)
             if action_index is not None:
                 action = actions[action_index]
                 rows.append((action_index, "program_state", {**dict(action),
@@ -334,7 +347,7 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
     if not rows and execution.get("tool") != "skip" and not execution.get("continued_program"):
         for index, action in enumerate(actions):
             if (_action_keys(action) or _action_buttons(action) or
-                    action.get("action") in {"mouse_move", "move"} or
+                    _action_has_pointer_motion(action) or
                     action.get("action") in {"lumine_chunk", "gamescaling_chunk"} and
                     any(int(step.get("wheel", 0)) for step in action.get("steps", ()))):
                 rows.append((index, "accepted_action", dict(action)))
@@ -549,29 +562,26 @@ def _confirmed_execution_timing(execution: Mapping[str, Any],
                                 actions: tuple[dict[str, Any], ...], observed_at: float,
                                 *, fps: float, frame: int | None
                                 ) -> dict[str, Any]:
-    start_frame = execution.get("started_frame", execution.get("submitted_frame"))
+    """Copy runtime-confirmed timing without deriving completion from a schedule."""
+    start_frame = execution.get("started_frame")
+    end_frame = execution.get("terminated_frame", execution.get("completed_frame"))
     if not isinstance(start_frame, (int, float)):
         start_frame = None
+    if not isinstance(end_frame, (int, float)):
+        end_frame = None
     duration_ms = _canonical_execution_duration_ms(actions, execution)
-    start_time = execution.get("started_at_monotonic_s",
-        execution.get("submitted_at_monotonic_s"))
-    if (start_frame is not None and isinstance(frame, (int, float)) and
-            isinstance(fps, (int, float)) and float(fps) > 0):
-        start_time = float(observed_at) - max(0.0, float(frame) - float(start_frame)) / float(fps)
+    start_time = execution.get("started_at_monotonic_s")
+    end_time = execution.get("terminated_at_monotonic_s")
     if not isinstance(start_time, (int, float)):
         start_time = None
-    frame_ms = 1000.0 / max(1.0, float(fps))
-    end_frame = (int(round(float(start_frame) + float(duration_ms) / frame_ms))
-        if start_frame is not None and duration_ms is not None else None)
-    end_time = (float(start_time) + float(duration_ms) / 1000.0
-        if start_time is not None and duration_ms is not None else None)
+    if not isinstance(end_time, (int, float)):
+        end_time = None
     return {"started_frame": int(start_frame) if start_frame is not None else None,
-        "terminated_frame": end_frame,
+        "terminated_frame": int(end_frame) if end_frame is not None else None,
         "started_at_monotonic_s": float(start_time) if start_time is not None else None,
-        "terminated_at_monotonic_s": end_time,
+        "terminated_at_monotonic_s": float(end_time) if end_time is not None else None,
         "expected_duration_ms": duration_ms,
-        "termination_timing_source": ("action_start_plus_scheduled_duration"
-            if end_time is not None else None)}
+        "termination_timing_source": execution.get("termination_timing_source")}
 
 
 def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | None,
@@ -599,9 +609,9 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
     execution_events = []
     continuation_skip = tool == "skip" and bool(execution.get("continued_program"))
     program_state = ("interrupted" if last_action.get("replaced") or last_action.get("dropped") else
+                     "failed" if not accepted else
                      "running" if continuation_skip and program_left_s > 0 else
                      "completed" if continuation_skip else
-                     "failed" if not accepted else
                      "completed" if program_left_s <= 0 else "running")
     if execution.get("program_owner"):
         execution_events.append({

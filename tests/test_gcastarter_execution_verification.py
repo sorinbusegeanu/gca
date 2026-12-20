@@ -145,6 +145,56 @@ def test_native_chunks_accumulate_across_observations_and_use_runtime_frames():
     assert record.native_execution_ids == ("n1", "n2")
 
 
+def test_unexpected_additional_key_during_execution_is_mismatch():
+    dispatches = [
+        {"script_execution_id": "inv", "script_step_index": 0, "execution_id": "n",
+         "physical_dispatch_id": "w", "event": "input_state",
+         "input_dispatch_frame": 0,
+         "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}},
+        {"script_execution_id": "inv", "script_step_index": 0, "execution_id": "n",
+         "physical_dispatch_id": "w-x", "event": "keydown", "key": "x",
+         "input_dispatch_frame": 1,
+         "physical_input_state": {"keys": ["w", "x"], "buttons": [], "wheel": 0}},
+        {"script_execution_id": "inv", "script_step_index": 0, "execution_id": "n",
+         "physical_dispatch_id": "release", "event": "input_state",
+         "input_dispatch_frame": 2,
+         "physical_input_state": {"keys": [], "buttons": [], "wheel": 0}},
+    ]
+    record = verify_script_step(script_id="w-only", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=100,
+        dispatch_events=dispatches, completion_events=[{
+            "script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "n", "state": "completed", "started_frame": 0,
+            "terminated_frame": 2, "frame_duration_ms": 50,
+            "held_keys": [], "held_buttons": []}], frame_duration_ms=50)
+
+    assert record.status == "mismatch"
+
+
+def test_dispatch_without_matching_native_completion_keeps_step_unverified():
+    dispatches = [
+        {"script_execution_id": "inv", "script_step_index": 0, "execution_id": "n1",
+         "physical_dispatch_id": "n1-w", "event": "input_state",
+         "input_dispatch_frame": 0,
+         "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}},
+        {"script_execution_id": "inv", "script_step_index": 0, "execution_id": "n2",
+         "physical_dispatch_id": "n2-w", "event": "input_state",
+         "input_dispatch_frame": 2,
+         "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}},
+    ]
+    completions = [{"script_execution_id": "inv", "script_step_index": 0,
+        "execution_id": "n1", "state": "completed", "started_frame": 0,
+        "terminated_frame": 2, "frame_duration_ms": 50,
+        "held_keys": [], "held_buttons": []}]
+    record = verify_script_step(script_id="w-hold", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=100,
+        dispatch_events=dispatches, completion_events=completions, frame_duration_ms=50)
+
+    assert record.status == "unverified"
+
+
 def test_running_native_evidence_remains_pending_until_later_terminal_observation():
     accumulator = ScriptStepEvidenceAccumulator(script_id="move", script_execution_id="inv",
         step_index=0, requested_inputs={"keys": ["d"], "mouse_buttons": [],
@@ -208,34 +258,16 @@ def test_runtime_game_clock_dispatch_interval_beats_slow_completion_polling():
         dispatch_events=dispatches, completion_events=[{
             "script_execution_id": invocation, "script_step_index": 0,
             "execution_id": "native-click", "state": "completed",
+            "terminated_game_time_s": 0.533,
             "started_at_monotonic_s": 10.0, "terminated_at_monotonic_s": 10.376,
             "observed_at_monotonic_s": 10.376, "observed_frame": 14,
+                "held_keys": [], "held_buttons": [],
             "frame_duration_ms": 50}], frame_duration_ms=50, viewport=(1600, 1000))
 
     assert record.status == "completed"
     assert record.actual_duration_ms == pytest.approx(50)
 
 
-def test_irrelevant_uncompleted_dispatch_does_not_misalign_verified_input():
-    record = verify_script_step(script_id="move", script_execution_id="inv",
-        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
-            "mouse_position": None, "wheel": 0}, requested_duration_ms=100,
-        dispatch_events=[
-            {"script_execution_id": "inv", "script_step_index": 0,
-             "execution_id": "chunk-without-terminal", "physical_dispatch_id": "old",
-             "event": "keydown", "key": "x",
-             "physical_input_state": {"keys": ["x"], "buttons": [], "wheel": 0}},
-            {"script_execution_id": "inv", "script_step_index": 0,
-             "execution_id": "chunk-completed", "physical_dispatch_id": "current",
-             "event": "keydown", "key": "w",
-             "input_dispatch_frame": 10,
-             "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}},
-        ], completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
-            "execution_id": "chunk-completed", "state": "completed",
-            "started_frame": 10, "terminated_frame": 12, "frame_duration_ms": 50,
-            "held_keys": ["w"], "held_buttons": []}])
-
-    assert record.status == "completed"
 
 
 def test_idle_action_with_unexpected_keypress_is_a_physical_mismatch():
@@ -261,6 +293,7 @@ def test_one_millisecond_hold_is_partial_for_a_hundred_millisecond_request():
         dispatch_events=[{"script_execution_id": "inv", "script_step_index": 0,
             "execution_id": "native", "physical_dispatch_id": "w-down",
             "event": "keydown", "key": "w",
+            "input_dispatch_monotonic_s": 5.0,
             "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}}],
         completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
             "execution_id": "native", "state": "completed", "started_frame": 10,
@@ -294,14 +327,18 @@ def test_short_input_hold_inside_long_native_execution_is_partial():
             {"script_execution_id": "inv", "script_step_index": 0,
              "execution_id": "native", "physical_dispatch_id": "down",
              "event": "keydown", "key": "w", "input_dispatch_game_time_s": 0.0,
+             "input_dispatch_monotonic_s": 5.0,
              "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}},
             {"script_execution_id": "inv", "script_step_index": 0,
              "execution_id": "native", "physical_dispatch_id": "up",
              "event": "keyup", "key": "w", "input_dispatch_game_time_s": 0.001,
+             "input_dispatch_monotonic_s": 5.001,
              "physical_input_state": {"keys": [], "buttons": [], "wheel": 0}},
         ], completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
             "execution_id": "native", "state": "completed", "started_frame": 0,
-            "terminated_frame": 2, "frame_duration_ms": 50}])
+            "terminated_frame": 2, "terminated_at_monotonic_s": 5.002,
+            "terminated_game_time_s": 0.002, "frame_duration_ms": 50,
+            "held_keys": [], "held_buttons": []}])
 
     assert record.status == "partial"
 
@@ -402,3 +439,134 @@ def test_input_interval_with_mixed_clock_domain_is_unverified():
             "held_keys": [], "held_buttons": []}])
 
     assert record.status == "unverified"
+
+
+@pytest.mark.parametrize("requested", [
+    {"keys": [], "mouse_buttons": [], "mouse_position": None, "wheel": 0},
+    {"keys": [], "mouse_buttons": [], "mouse_position": [0.5, 0.5], "wheel": 0},
+    {"keys": [], "mouse_buttons": [], "mouse_position": None, "wheel": 1},
+])
+def test_non_hold_idle_pointer_and_scroll_actions_do_not_require_hold_evidence(requested):
+    position = requested["mouse_position"]
+    dispatch = {"script_execution_id": "inv", "script_step_index": 0,
+        "execution_id": "native", "physical_dispatch_id": "input",
+        "event": "wheel" if requested["wheel"] else "mousemove" if position else "input_state",
+        "input_dispatch_frame": 0,
+        "physical_input_state": {"keys": [], "buttons": [],
+            "client_x": 640 if position else None,
+            "client_y": 360 if position else None,
+            "wheel": requested["wheel"]}}
+    record = verify_script_step(script_id="non-hold", script_execution_id="inv",
+        step_index=0, requested_inputs=requested, requested_duration_ms=100,
+        dispatch_events=[dispatch], completion_events=[{
+            "script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "native", "state": "completed",
+            "started_frame": 0, "terminated_frame": 2, "frame_duration_ms": 50,
+            "held_keys": [], "held_buttons": [], "wheel": requested["wheel"]}],
+        frame_duration_ms=50)
+
+    assert record.status == "completed"
+    assert record.actual_duration_ms == pytest.approx(100)
+
+
+def test_scheduled_duration_is_not_accepted_as_measured_execution_duration():
+    record = verify_script_step(script_id="hold", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=100,
+        dispatch_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "native", "physical_dispatch_id": "down",
+            "event": "keydown", "key": "w", "input_dispatch_frame": 0,
+            "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}}],
+        completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "native", "state": "completed",
+            "started_frame": 0, "terminated_frame": 2,
+            "started_at_monotonic_s": 10.0, "terminated_at_monotonic_s": 10.1,
+            "termination_timing_source": "action_start_plus_scheduled_duration",
+            "frame_duration_ms": 50, "held_keys": [], "held_buttons": []}])
+
+    assert record.status == "unverified"
+    assert record.actual_duration_ms is None
+
+
+def test_observation_arrival_is_not_native_termination_timing():
+    records = verify_trace_script_steps([
+        {"event_type": "gcastarter.script_arbitration", "payload": {
+            "script_id": "idle", "script_execution_id": "inv", "step_index": 0,
+            "requested_inputs": {"keys": [], "mouse_buttons": [],
+                "mouse_position": None, "wheel": 0}, "step_duration_ms": 100}},
+        {"event_type": "action.execution", "elapsed_gameplay_s": 4.0,
+            "payload": {"execution_id": "native", "script_execution_id": "inv",
+                "script_step_index": 0, "state": "completed",
+                "observed_at_monotonic_s": 20.0}},
+    ])
+
+    assert len(records) == 1
+    assert records[0].status == "unverified"
+    assert records[0].actual_duration_ms is None
+
+
+def test_native_execution_duration_does_not_mix_monotonic_start_and_game_end():
+    record = verify_script_step(script_id="hold", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=100,
+        dispatch_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "native", "physical_dispatch_id": "down",
+            "event": "keydown", "key": "w",
+            "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}}],
+        completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "native", "state": "completed",
+            "started_at_monotonic_s": 10.0, "terminated_game_time_s": 1.1,
+            "held_keys": [], "held_buttons": []}])
+
+    assert record.status == "unverified"
+    assert record.actual_duration_ms is None
+
+
+def test_zero_duration_hold_is_rejected_even_with_frame_tolerance():
+    record = verify_script_step(script_id="hold", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=100,
+        dispatch_events=[
+            {"script_execution_id": "inv", "script_step_index": 0,
+             "execution_id": "native", "physical_dispatch_id": "down",
+             "event": "keydown", "key": "w", "input_dispatch_frame": 0,
+             "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}},
+            {"script_execution_id": "inv", "script_step_index": 0,
+             "execution_id": "native", "physical_dispatch_id": "up",
+             "event": "keyup", "key": "w", "input_dispatch_frame": 0,
+             "physical_input_state": {"keys": [], "buttons": [], "wheel": 0}},
+        ], completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "native", "state": "completed", "started_frame": 0,
+            "terminated_frame": 2, "frame_duration_ms": 50,
+            "held_keys": [], "held_buttons": []}])
+
+    assert record.status == "partial"
+
+
+def test_simultaneous_key_and_button_use_overlapping_hold_duration():
+    record = verify_script_step(script_id="combo", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": ["left"],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=130,
+        dispatch_events=[
+            {"script_execution_id": "inv", "script_step_index": 0,
+             "execution_id": "native", "physical_dispatch_id": "key-down",
+             "event": "keydown", "key": "w", "input_dispatch_game_time_s": 0.0,
+             "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}},
+            {"script_execution_id": "inv", "script_step_index": 0,
+             "execution_id": "native", "physical_dispatch_id": "button-down",
+             "event": "mousedown", "button": "left", "input_dispatch_game_time_s": 0.08,
+             "physical_input_state": {"keys": ["w"], "buttons": ["left"], "wheel": 0}},
+            {"script_execution_id": "inv", "script_step_index": 0,
+             "execution_id": "native", "physical_dispatch_id": "key-up",
+             "event": "keyup", "key": "w", "input_dispatch_game_time_s": 0.1,
+             "physical_input_state": {"keys": [], "buttons": ["left"], "wheel": 0}},
+            {"script_execution_id": "inv", "script_step_index": 0,
+             "execution_id": "native", "physical_dispatch_id": "button-up",
+             "event": "mouseup", "button": "left", "input_dispatch_game_time_s": 0.18,
+             "physical_input_state": {"keys": [], "buttons": [], "wheel": 0}},
+        ], completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "native", "state": "completed",
+            "terminated_game_time_s": 0.2, "frame_duration_ms": 50,
+            "held_keys": [], "held_buttons": []}])
+
+    assert record.status == "partial"

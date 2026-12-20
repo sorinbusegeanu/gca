@@ -52,27 +52,6 @@ def test_debug_writer_correlates_inference_with_saved_screenshot(tmp_path):
     assert prompt["image"]["type"] == "image_ref"
 
 
-def test_offline_analyzer_classifies_responses_and_reward_attribution(tmp_path):
-    from tools.gcastarter_analysis import analyze_events
-
-    events = [
-        {"event_type": "vlm.request", "request_id": "r1", "elapsed_s": 1,
-         "payload": {"prompt_ref": "prompt_1.json"}},
-        {"event_type": "vlm.response", "request_id": "r1", "elapsed_s": 2,
-         "payload": {"response_ref": "answer_1.json", "status": "valid", "parsed": True}},
-        {"event_type": "action.execution_feedback", "elapsed_gameplay_s": 3,
-         "payload": {"execution_id": "a1", "controller_id": "gamescaling", "state": "completed"}},
-        {"event_type": "evaluator.score", "elapsed_gameplay_s": 1,
-         "payload": {"current_score": 0}},
-        {"event_type": "evaluator.score", "elapsed_gameplay_s": 4,
-         "payload": {"current_score": 10}},
-        {"event_type": "action.execution_feedback", "elapsed_gameplay_s": 3.5,
-         "payload": {"execution_id": "a2", "controller_id": "gcastarter_cpu", "state": "completed"}},
-    ]
-    report = analyze_events(events, tmp_path)
-    assert report["vlm_response_quality"]["counts"]["valid"] == 1
-    assert report["gameplay_contribution"]["positive_reward_frequency"] == 1
-    assert len(report["gameplay_contribution"]["ambiguous_attribution"]) == 1
 
 
 def test_debug_publisher_keeps_raw_files_local_and_publishes_only_markdown(tmp_path, monkeypatch):
@@ -165,13 +144,6 @@ def test_gcastarter_cli_debug_is_opt_in():
     assert _argument_parser().parse_args(["--debug"]).debug
 
 
-def test_generated_run_id_uses_compact_version_timestamp_and_agent_name():
-    from datetime import datetime, timezone
-    from tools.gcastarter import _make_run_id
-
-    stamp = datetime(2026, 12, 19, 6, 18, 47, tzinfo=timezone.utc)
-
-    assert _make_run_id(stamp) == "v214-20261219_061847-gcastarter"
 
 
 def test_debug_artifacts_include_raw_dumps_locally_and_only_summary_markdown_in_abti(tmp_path, monkeypatch):

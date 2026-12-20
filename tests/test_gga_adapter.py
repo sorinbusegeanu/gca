@@ -43,6 +43,44 @@ def test_replaced_direct_execution_is_not_reported_as_completed():
     assert outcome.execution_events[0]["terminated_at_monotonic_s"] is None
 
 
+def test_execution_timing_does_not_infer_termination_from_requested_duration():
+    from agents.gga_adapter import _confirmed_execution_timing
+
+    timing = _confirmed_execution_timing({
+        "submitted_frame": 10, "submitted_at_monotonic_s": 5.0,
+    }, ({"action": "press_key", "key": "w", "duration_ms": 100},),
+        5.1, fps=20, frame=12)
+
+    assert timing["expected_duration_ms"] == 100
+    assert timing["started_frame"] is None
+    assert timing["terminated_frame"] is None
+    assert timing["started_at_monotonic_s"] is None
+    assert timing["terminated_at_monotonic_s"] is None
+
+
+def test_mouse_only_native_chunk_emits_physical_mousemove_dispatch():
+    action = {"action": "gamescaling_chunk", "steps": [{
+        "keys": [], "buttons": [], "x": 44, "y": 27, "wheel": 0,
+        "duration_ms": 100}]}
+    events = _physical_input_events((action,), {"execution_id": "mouse-1",
+        "tool": "sequence"}, {"frame": 12}, 1.0, fps=20, frame=20)
+
+    assert [event["event"] for event in events] == ["mousemove"]
+    assert events[0]["client_x"] == 44
+    assert events[0]["client_y"] == 27
+
+
+def test_rejected_native_continuation_is_failed_not_completed():
+    from agents.gga_adapter import _action_outcome
+
+    outcome = _action_outcome({"ok": False, "error": "continuation rejected"}, {
+        "execution_id": "native-continue", "tool": "skip",
+        "continued_program": True, "program_owner": "cpu",
+    }, 2.0, program_left_s=0.0, fps=20, frame=40)
+
+    assert outcome.execution_events[0]["state"] == "failed"
+
+
 def _jpeg(color: str = "black", size: tuple[int, int] = (320, 200)) -> bytes:
     buffer = io.BytesIO()
     Image.new("RGB", size, color).save(buffer, format="JPEG")
@@ -1263,11 +1301,11 @@ def test_action_outcome_keeps_native_frame_progress_across_continuation():
         program_left_s=0.0, fps=30, frame=16,
         program=[{"keys": ["d"], "buttons": [], "start_frame": 10}])
     assert completed.execution_events[0]["state"] == "completed"
-    assert completed.execution_events[0]["terminated_frame"] == 16
+    assert completed.execution_events[0]["terminated_frame"] is None
     assert completed.execution_events[0]["execution_id"] == "native-step"
 
 
-def test_click_termination_uses_action_end_not_later_observation_frame():
+def test_click_termination_is_not_inferred_from_scheduled_duration():
     from agents.gga_adapter import _action_outcome
 
     outcome = _action_outcome({"ok": True, "frame": 10}, {
@@ -1279,14 +1317,14 @@ def test_click_termination_uses_action_end_not_later_observation_frame():
 
     event = outcome.execution_events[0]
     assert event["started_frame"] == 10
-    assert event["terminated_frame"] == 11
+    assert event["terminated_frame"] is None
     assert event["observed_frame"] == 14
-    assert event["terminated_at_monotonic_s"] == pytest.approx(100.05)
+    assert event["terminated_at_monotonic_s"] is None
     from agents._gcastarter.execution_verification import verify_script_step
     record = verify_script_step(script_id="start-click", script_execution_id="",
         step_index=0, requested_inputs={"keys": [], "mouse_buttons": ["left"],
             "mouse_position": None, "wheel": 0}, requested_duration_ms=50,
         dispatch_events=outcome.input_events, completion_events=outcome.execution_events,
         frame_duration_ms=50, viewport=(1280, 720))
-    assert record.status == "completed"
-    assert record.actual_duration_ms == pytest.approx(50)
+    assert record.status == "unverified"
+    assert record.actual_duration_ms is None

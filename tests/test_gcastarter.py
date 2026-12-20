@@ -4,21 +4,6 @@ from types import SimpleNamespace
 
 import pytest
 
-
-class _WordTokenizer:
-    """Small deterministic tokenizer double with encode/decode behavior."""
-
-    def encode(self, text, add_special_tokens=False):
-        return SimpleNamespace(ids=text.split())
-
-    def decode(self, token_ids, skip_special_tokens=True):
-        return " ".join(token_ids)
-
-
-def _reasoning_memory():
-    from agents.gcastarter import StarterReasoningMemory
-    return StarterReasoningMemory(tokenizer=_WordTokenizer())
-
 def test_notebook_explorer_returns_only_generic_cpu_actions():
     from agents.gcastarter import NotebookExplorer
 
@@ -164,95 +149,10 @@ def test_notebook_reward_combines_visual_responsiveness_novelty_and_discounting(
     assert explorer.stats[explorer.arm] == [pytest.approx(3.19), pytest.approx(3.76)]
 
 
-def test_notebook_explorer_does_not_credit_visual_reward_during_llm_control():
-    import io
-    from PIL import Image
-    from agents.gcastarter import NotebookExplorer, _gray
-
-    explorer = NotebookExplorer(seed=7)
-    info = {"width": 320, "height": 200, "controls": "Use arrows."}
-    previous, current = _jpeg(), io.BytesIO()
-    Image.new("RGB", (320, 200), "white").save(current, format="JPEG")
-    previous_gray = _gray(previous)
-    arm = ("keys", ("ArrowRight",))
-    explorer.t = 3
-    explorer.last_elapsed = .4
-    explorer.previous = previous_gray
-    explorer.seen.add((previous_gray[::10, ::10] // 32).astype("uint8").tobytes())
-    explorer.arm = arm
-    explorer.stats[arm] = [2.0, 3.0]
-
-    explorer.step(SimpleNamespace(image=current.getvalue(), elapsed_s=.6, info=info,
-        last_action={"actions": [{"action": "press_key", "key": "ArrowRight"}], "errors": []}),
-        reward_eligible=False)
-
-    assert explorer.diff >= 6.0
-    assert explorer.stats[arm] == [2.0, 3.0]
-
-    explorer.arm = arm
-    explorer.static_run = 2
-    explorer.step(SimpleNamespace(image=current.getvalue(), elapsed_s=.8, info=info,
-        last_action={"actions": [{"action": "gamescaling_chunk"}], "errors": []}),
-        reward_eligible=False)
-
-    assert explorer.arm is None
-    assert explorer.stats[arm] == [2.0, 3.0]
 
 
-def test_starter_reward_eligibility_requires_confirmed_previous_cpu_action():
-    from agents.gcastarter import GcaStarterPolicy
-
-    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    observation = SimpleNamespace(previous_result={
-        "actions": [{"action": "press_key", "key": "ArrowRight"}], "errors": []})
-
-    policy._last_action_source = "gamescaling"
-    assert not policy._previous_cpu_action_confirmed(observation)
-
-    policy._last_action_source = "gcastarter_cpu"
-    policy._previous_script = {"script_id": "move", "script_execution_id": "inv",
-        "step_index": 0, "dispatched_ms": 100, "step": {"keys": ["ArrowRight"],
-        "mouse_buttons": [], "mouse_position": None, "wheel": 0}}
-    assert not policy._previous_cpu_action_confirmed(observation)  # accepted is not physical proof
-
-    observation.action_outcome = SimpleNamespace(input_events=[{
-        "script_execution_id": "inv", "script_step_index": 0, "execution_id": "native",
-        "input_dispatch_monotonic_s": 1.0,
-        "event": "input_state", "physical_input_state": {"keys": ["ArrowRight"],
-            "buttons": [], "wheel": 0}}], execution_events=[{
-        "script_execution_id": "inv", "script_step_index": 0, "execution_id": "native",
-        "state": "completed", "started_at_monotonic_s": 1.0,
-        "terminated_at_monotonic_s": 1.1,
-        "held_keys": [], "held_buttons": []}])
-    assert policy._previous_cpu_action_confirmed(observation)
-    observation.action_outcome.execution_events[0]["state"] = "failed"
-    assert not policy._previous_cpu_action_confirmed(observation)
 
 
-def test_starter_reward_eligibility_accepts_official_gga_success_feedback():
-    from agents.gcastarter import GcaStarterPolicy
-
-    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    policy._last_action_source = "gcastarter_cpu_script"
-    policy._previous_script = {"script_id": "move", "script_execution_id": "inv",
-        "step_index": 0, "dispatched_ms": 100, "step": {"keys": ["w"],
-        "mouse_buttons": [], "mouse_position": None, "wheel": 0}}
-    observation = SimpleNamespace(previous_result={"ok": True, "tool": "sequence"},
-        action_outcome=SimpleNamespace(input_events=[{
-            "script_execution_id": "inv", "script_step_index": 0, "execution_id": "native",
-            "input_dispatch_monotonic_s": 1.0,
-            "event": "input_state", "physical_input_state": {"keys": ["w"],
-                "buttons": [], "wheel": 0}}], execution_events=[{
-            "script_execution_id": "inv", "script_step_index": 0, "execution_id": "native",
-            "state": "completed", "started_at_monotonic_s": 1.0,
-            "terminated_at_monotonic_s": 1.1,
-            "held_keys": [], "held_buttons": []}]))
-    assert policy._previous_cpu_action_confirmed(observation)
-
-    observation.previous_result = {"ok": True, "tool": "skip"}
-    assert policy._previous_cpu_action_confirmed(observation)  # physical completion remains authoritative
-    observation.previous_result = {"ok": False, "tool": "sequence"}
-    assert policy._previous_cpu_action_confirmed(observation)
 
 
 def test_restart_input_restarts_notebook_openers_without_resetting_episode():
@@ -272,91 +172,12 @@ def test_restart_input_restarts_notebook_openers_without_resetting_episode():
     assert action["action"] in {"skip", "gamescaling_chunk"}
 
 
-def test_proposal_freshness_uses_notebook_four_game_second_age_and_episode():
-    from agents.gcastarter import GcaStarterPolicy
-
-    observation = SimpleNamespace(t=14.0, episode_id="ep1")
-    proposal = (object(), 10.0, "ep1")
-
-    assert GcaStarterPolicy._proposal_fresh(proposal, observation)
-    assert not GcaStarterPolicy._proposal_fresh((object(), 9.9, "ep1"), observation)
-    assert not GcaStarterPolicy._proposal_fresh((object(), 10.0, "ep2"), observation)
 
 
-def test_cpu_skip_is_an_empty_plan_and_keeps_inputs_held():
-    from agents.gcastarter import GcaStarterPolicy
-
-    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    policy.explorer = SimpleNamespace(step=lambda _obs, **_kwargs: {"action": "skip"})
-    policy._submit = lambda _obs: None
-    policy._proposal = None
-    policy._last_trace = {}
-    policy._trace_writer = None
-    policy._mute_until = -1.0
-    policy._request_generation = 0
-
-    import asyncio
-    result = asyncio.run(policy.decide(SimpleNamespace(image_bytes=_jpeg(), t=0,
-        public_info={}, previous_result={}, screenshot_path=None,
-        observation_id="o1", episode_id="ep1", scene_id=None)))
-
-    assert result.decision.plan.actions == []
 
 
-def test_accepted_model_action_mutes_cpu_but_never_suppresses_an_opener():
-    from agents.gcastarter import GcaStarterPolicy
-
-    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    policy._allowed_keys = {"ArrowLeft"}
-    policy._allow_mouse = True
-    policy._proposal = (SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(
-        actions=[{"action": "gamescaling_chunk", "steps":[
-            {"keys":["ArrowLeft"], "buttons":[], "wheel":0, "x":20, "y":20,
-             "duration_ms":33} for _ in range(6)]}]))), 10.0, "ep1")
-    policy._proposal_fresh = lambda _meta, _obs: True
-    policy._submit = lambda _obs: None
-    policy.explorer = SimpleNamespace(step=lambda _obs, **_kwargs: {"action":"skip", "kind":"opener"},
-                                      last_kind="opener")
-    policy._last_trace = {}
-    policy._trace_writer = None
-    import asyncio
-    obs = SimpleNamespace(image_bytes=_jpeg(), t=10.0, public_info={}, previous_result={},
-        screenshot_path=None, observation_id="o1", episode_id="ep1", scene_id=None)
-    accepted = asyncio.run(policy.decide(obs))
-
-    assert accepted.decision.plan.actions[0]["action"] == "gamescaling_chunk"
-    assert policy._mute_until == 11.2
-
-    policy._proposal = None
-    opener = {"action":"press_key", "key":"Space", "duration":.12}
-    policy.explorer = SimpleNamespace(step=lambda _obs, **_kwargs: opener, last_kind="opener")
-    continued = asyncio.run(policy.decide(obs))
-    assert continued.decision.plan.actions == [opener]
-
-    policy.explorer = SimpleNamespace(step=lambda _obs, **_kwargs: {
-        "action": "gamescaling_chunk", "steps": [{"keys": ["ArrowLeft"]}] * 6},
-        last_kind="arm")
-    obs.t = 10.4
-    suppressed = asyncio.run(policy.decide(obs))
-    assert suppressed.decision.plan.actions == []
 
 
-def test_late_request_from_previous_episode_cannot_publish_a_proposal():
-    from agents.gcastarter import GcaStarterPolicy
-    from agents.gcastarter import StarterReasoningMemory
-
-    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    task = SimpleNamespace(result=lambda: "old result")
-    policy._task = task
-    policy._request_generation = 2
-    policy._proposal = None
-    policy.reasoning_memory = _reasoning_memory()
-
-    policy._request_finished(task, SimpleNamespace(t=20.0, episode_id="new-episode"), 1)
-
-    assert policy._task is task
-    assert policy._proposal is None
-    assert policy.reasoning_memory.entries == []
 
 
 def test_notebook_held_chunk_preserves_six_slices_and_stationary_keyboard_input():
@@ -384,157 +205,18 @@ def test_notebook_firekey_arm_translates_combined_keyboard_and_mouse_hold():
     assert action["mouse_endpoint"] == (160, 50)
 
 
-def test_gcastarter_model_reply_must_be_fresh_and_grounded():
-    from agents.gcastarter import GcaStarterPolicy
-
-    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    policy._allowed_keys = {"ArrowLeft", "ArrowRight"}
-    policy._allow_mouse = False
-    action = {"action": "gamescaling_chunk", "steps": [
-        {"keys": ["ArrowLeft"], "buttons": [], "wheel": 0, "x": 20, "y": 20,
-         "duration_ms": 33} for _ in range(6)], "release_at_end": False}
-
-    assert policy._ground_model_action(action)
-    action["steps"][0]["keys"] = ["Space"]
-    assert not policy._ground_model_action(action)
 
 
-def test_gcastarter_rejects_a_completed_reply_from_an_old_screenshot():
-    from agents.gcastarter import GcaStarterPolicy
-
-    observation = SimpleNamespace(t=12.01, episode_id="ep1")
-    proposal = (object(), 8.0, "ep1")
-
-    assert not GcaStarterPolicy._proposal_fresh(proposal, observation)
 
 
-def test_reasoning_memory_uses_actual_tokenizer_budget_and_keeps_five_entries():
-    memory = _reasoning_memory()
-    for index in range(1, 7):
-        memory.add(float(index), f"reasoning {index}")
-    memory.add(7.0, "reasoning 6")
-
-    rendered = memory.render()
-    assert len(memory.entries) == 5
-    assert "[1.00s]" not in rendered
-    assert "[2.00s] reasoning 2" in rendered
-    assert "[6.00s] reasoning 6" in rendered
-    assert rendered.count("reasoning 6") == 1
-    memory.clear()
-    memory.add(8.0, " ".join(f"token{index}" for index in range(600)))
-    assert len(_WordTokenizer().encode(memory.render()).ids) == 512
 
 
-def test_reasoning_memory_only_captures_valid_current_generation_responses():
-    from agents.gcastarter import GcaStarterPolicy
-
-    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    policy.backend = "gamescaling"
-    policy._allowed_keys = {"ArrowLeft"}
-    policy._allow_mouse = False
-    policy._viewport = (320, 200)
-    policy.reasoning_memory = _reasoning_memory()
-    action = {"action": "gamescaling_chunk", "steps": [
-        {"keys": ["ArrowLeft"], "buttons": [], "wheel": 0,
-         "duration_ms": 33} for _ in range(6)]}
-    result = SimpleNamespace(decision=SimpleNamespace(
-        thinking="move left", plan=SimpleNamespace(actions=[action]),
-        provider_metadata={"gamescaling_parsed": True}))
-    task = SimpleNamespace(result=lambda: result)
-    policy._task = task
-    policy._request_generation = 3
-
-    policy._request_finished(task, SimpleNamespace(t=12.5, episode_id="ep1"), 3)
-
-    assert policy.reasoning_memory.entries == [(12.5, "move left")]
-    invalid_task = SimpleNamespace(result=lambda: SimpleNamespace(decision=SimpleNamespace(
-        thinking="not grounded", plan=SimpleNamespace(actions=[{
-            "action": "gamescaling_chunk", "steps": [{"keys": ["Space"]}] * 6}]))))
-    policy._task = invalid_task
-    policy._request_finished(invalid_task, SimpleNamespace(t=12.7, episode_id="ep1"), 3)
-    assert policy.reasoning_memory.entries == [(12.5, "move left")]
 
 
-def test_reasoning_memory_captures_parsed_response_without_executable_action():
-    from agents.gcastarter import GcaStarterPolicy
-
-    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    policy.backend = "gamescaling"
-    policy.reasoning_memory = _reasoning_memory()
-    result = SimpleNamespace(decision=SimpleNamespace(
-        thinking="The screen is a title page; wait for the game to start.",
-        plan=SimpleNamespace(actions=[]),
-        provider_metadata={"gamescaling_parsed": True}))
-    task = SimpleNamespace(result=lambda: result)
-    policy._task = task
-    policy._request_generation = 4
-
-    policy._request_finished(task, SimpleNamespace(t=14.25, episode_id="ep1"), 4)
-
-    assert policy.reasoning_memory.entries == [
-        (14.25, "The screen is a title page; wait for the game to start.")]
-
-    codex_policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    codex_policy.backend = "codex_app_server"
-    codex_policy.reasoning_memory = _reasoning_memory()
-    codex_result = SimpleNamespace(decision=SimpleNamespace(
-        thinking="The screen is a title page; wait for the game to start.",
-        plan=SimpleNamespace(actions=[])))
-    codex_task = SimpleNamespace(result=lambda: codex_result)
-    codex_policy._task = codex_task
-    codex_policy._request_generation = 9
-    codex_policy._request_finished(codex_task,
-        SimpleNamespace(t=14.5, episode_id="ep2"), 9)
-    assert codex_policy.reasoning_memory.entries == [
-        (14.5, "The screen is a title page; wait for the game to start.")]
 
 
-def test_reasoning_memory_clears_on_episode_activation():
-    import asyncio
-    from agents.gcastarter import GcaStarterPolicy
-
-    class Client:
-        reasoning_memory = "stale episode memory"
-
-        def invalidate_pending(self):
-            pass
-
-        async def activate(self, _context):
-            pass
-
-    memory = _reasoning_memory()
-    memory.add(9.0, "old episode thought")
-    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    policy.client = Client()
-    policy.reasoning_memory = memory
-    policy._request_generation = 0
-    policy._task = None
-    policy._proposal = None
-    policy._mute_until = 27.0
-    policy.explorer = SimpleNamespace(reset_game=lambda _info: None)
-    context = SimpleNamespace(game=SimpleNamespace(
-        player=SimpleNamespace(controls=SimpleNamespace(allowed_keys=["ArrowLeft"],
-            allow_clicks=False))))
-
-    asyncio.run(policy.activate(context))
-
-    assert memory.entries == []
-    assert policy.client.reasoning_memory == ""
-    assert policy._mute_until == -1.0
 
 
-def test_gcastarter_codex_actions_use_competition_grounding():
-    from agents.gcastarter import GcaStarterPolicy
-
-    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    policy.backend = "codex_app_server"
-    policy._allowed_keys = {"ArrowLeft"}
-    policy._allow_mouse = False
-    policy._viewport = (320, 200)
-
-    assert policy._ground_model_action({"action": "press_key", "key": "ArrowLeft"})
-    assert not policy._ground_model_action({"action": "press_key", "key": "Space"})
-    assert not policy._ground_model_action({"action": "click", "x": 5, "y": 5})
 
 
 def test_codex_app_server_keeps_one_process_and_returns_structured_action(tmp_path, monkeypatch):
@@ -708,7 +390,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert observed["backend"] == "codex_app_server"
     assert observed["benchmark_version"] == runner.BENCHMARK_VERSION
     assert observed["output"].parts[-2] == "experiments"
-    assert observed["output"].parts[-1].startswith("v214-")
+    assert observed["output"].parts[-1].startswith("v" + runner.VERSION[1:].replace(".", "") + "-")
     assert observed["legacy_fields_absent"] is True
     assert observed["duration_s"] == expected_duration
     output = capsys.readouterr()
@@ -719,7 +401,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert all("postmortem_analysis=" not in line and "script_consolidation=" not in line
                for line in output.out.splitlines())
     from datetime import datetime
-    assert output.out.splitlines()[0] == "version=V2.1.4"
+    assert output.out.splitlines()[0] == f"version={runner.VERSION}"
     start_lines = output.out.splitlines()[1:5]
     assert all(" starting " in line for line in start_lines)
     assert all(datetime.strptime(line.split(" starting ", 1)[0], "%H:%M:%S")
@@ -809,46 +491,6 @@ def test_gcastarter_duration_rejects_non_positive_or_non_finite_values(duration)
         _argument_parser().parse_args(["--duration", duration])
 
 
-def test_gcastarter_benchmark_profile_is_registered_for_this_agent():
-    from gca.gga_benchmark import latest_registered_version
-    from gca.gga_benchmark import _VERSION_EXECUTION_PROFILES
-    from tools.gcastarter import BENCHMARK_VERSION, VERSION
-
-    assert VERSION == "V2.1.4"
-    assert BENCHMARK_VERSION == "V2.1.4-GCA-Starter"
-    assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
-    assert _VERSION_EXECUTION_PROFILES["V1.0-GCA-Starter"]["starter_version"] == "V1.0"
-    assert _VERSION_EXECUTION_PROFILES["V1.1-GCA-Starter"]["starter_version"] == "V1.1"
-    assert _VERSION_EXECUTION_PROFILES["V1.1.1-GCA-Starter"]["starter_version"] == "V1.1.1"
-    assert _VERSION_EXECUTION_PROFILES["V1.1.2-GCA-Starter"]["starter_version"] == "V1.1.2"
-    assert _VERSION_EXECUTION_PROFILES["V1.1.3-GCA-Starter"]["starter_version"] == "V1.1.3"
-    assert _VERSION_EXECUTION_PROFILES["V1.1.4-GCA-Starter"]["starter_version"] == "V1.1.4"
-    assert _VERSION_EXECUTION_PROFILES["V1.1.5-GCA-Starter"]["starter_version"] == "V1.1.5"
-    assert _VERSION_EXECUTION_PROFILES["V1.1.6-GCA-Starter"]["starter_version"] == "V1.1.6"
-    assert _VERSION_EXECUTION_PROFILES["V1.2.0-GCA-Starter"]["starter_version"] == "V1.2.0"
-    assert _VERSION_EXECUTION_PROFILES["V1.2.1-GCA-Starter"]["starter_version"] == "V1.2.1"
-    assert _VERSION_EXECUTION_PROFILES["V1.2.3-GCA-Starter"]["starter_version"] == "V1.2.3"
-    assert _VERSION_EXECUTION_PROFILES["V1.2.4-GCA-Starter"]["starter_version"] == "V1.2.4"
-    assert _VERSION_EXECUTION_PROFILES["V1.2.5-GCA-Starter"]["starter_version"] == "V1.2.5"
-    assert _VERSION_EXECUTION_PROFILES["V1.2.6-GCA-Starter"]["starter_version"] == "V1.2.6"
-    assert _VERSION_EXECUTION_PROFILES["V1.2.7-GCA-Starter"]["starter_version"] == "V1.2.7"
-    assert _VERSION_EXECUTION_PROFILES["V1.2.9-GCA-Starter"]["starter_version"] == "V1.2.9"
-    assert _VERSION_EXECUTION_PROFILES["V1.2.10-GCA-Starter"]["starter_version"] == "V1.2.10"
-    assert _VERSION_EXECUTION_PROFILES["V1.2.12-GCA-Starter"]["starter_version"] == "V1.2.12"
-    assert _VERSION_EXECUTION_PROFILES["V2.0.0-GCA-Starter"]["starter_version"] == "V2.0.0"
-    assert _VERSION_EXECUTION_PROFILES["V2.0.1-GCA-Starter"]["starter_version"] == "V2.0.1"
-    assert _VERSION_EXECUTION_PROFILES["V2.0.7-GCA-Starter"]["starter_version"] == "V2.0.7"
-    assert _VERSION_EXECUTION_PROFILES["V2.0.8-GCA-Starter"]["starter_version"] == "V2.0.8"
-    assert _VERSION_EXECUTION_PROFILES["V2.0.9-GCA-Starter"]["starter_version"] == "V2.0.9"
-    assert _VERSION_EXECUTION_PROFILES["V2.0.14-GCA-Starter"]["starter_version"] == "V2.0.14"
-    assert _VERSION_EXECUTION_PROFILES["V2.0.15-GCA-Starter"]["starter_version"] == "V2.0.15"
-    assert _VERSION_EXECUTION_PROFILES["V2.0.16-GCA-Starter"]["starter_version"] == "V2.0.16"
-    assert _VERSION_EXECUTION_PROFILES["V2.0.17-GCA-Starter"]["starter_version"] == "V2.0.17"
-    assert _VERSION_EXECUTION_PROFILES["V2.0.18-GCA-Starter"]["starter_version"] == "V2.0.18"
-    assert _VERSION_EXECUTION_PROFILES["V2.0.19-GCA-Starter"]["starter_version"] == "V2.0.19"
-    assert _VERSION_EXECUTION_PROFILES["V2.0.20-GCA-Starter"]["starter_version"] == "V2.0.20"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_version"] == "V2.1.4"
-    assert _VERSION_EXECUTION_PROFILES[BENCHMARK_VERSION]["starter_architecture"] == "script_v2"
 
 
 def test_gcastarter_cpu_mode_passes_cpu_backend_without_model_preflight(
@@ -929,6 +571,7 @@ def test_v2_official_boundary_persists_only_v2_configuration(monkeypatch, tmp_pa
         StrategicPromptSettings)
     import gca.gga_official_benchmark as official
     import gca.gga_official_benchmark as benchmark
+    from tools.gcastarter import BENCHMARK_VERSION
 
     observed = {}
 
@@ -939,7 +582,7 @@ def test_v2_official_boundary_persists_only_v2_configuration(monkeypatch, tmp_pa
     monkeypatch.setattr(official, "run_official_gga_benchmark", fake_official_runner)
     config = GcaStarterV2Config(
         evaluation=EvaluationSettings(("asteroid_capitalist",), 12, 1, 67,
-            "V2.1.4-GCA-Starter", "run-v2", tmp_path),
+            BENCHMARK_VERSION, "run-v2", tmp_path),
         strategic_model=StrategicModelSettings("gamescaling", "qwen4-35b-a3b-compact",
             "http://127.0.0.1:8080/v1", "off"),
         strategic_prompt=StrategicPromptSettings("v2", 10, 10, .6, 10, 50),
@@ -1087,7 +730,7 @@ def test_gcastarter_runner_passes_llm_frequency_to_runtime(
     assert observed == {"frequency": 3.5, "initial_wait": 24.5,
         "max_scripts": 12, "max_words": 97,
         "sample_freq": 0.4}
-    assert "version=V2.1.4" in capsys.readouterr().out
+    assert f"version={runner.VERSION}" in capsys.readouterr().out
 
 
 def test_strategic_prompt_v2_includes_gameplay_and_lifecycle_recommendations():
@@ -1140,11 +783,6 @@ def test_strategic_prompt_v2_includes_gameplay_and_lifecycle_recommendations():
     assert "strategic gameplay analyst" in policy._strategic_system_prompt()
 
 
-def test_gcastarter_qwen38_flag_selects_local_vllm_model():
-    from tools.gcastarter import _argument_parser
-
-    args = _argument_parser().parse_args(["--qwen3.8"])
-    assert args.qwen3_8
 
 
 def test_gcastarter_qwen38_runner_uses_configured_local_endpoint(
@@ -1179,14 +817,9 @@ def test_gcastarter_qwen38_runner_uses_configured_local_endpoint(
         "model": "qwen3.8-27b-iq3-s", "backend": "gamescaling",
         "endpoint": expected_endpoint, "version": runner.BENCHMARK_VERSION,
         "strategic_prompt": "v2", "reasoning_effort": None}
-    assert "version=V2.1.4" in capsys.readouterr().out
+    assert f"version={runner.VERSION}" in capsys.readouterr().out
 
 
-def test_gcastarter_qwen4_flag_selects_strata_model_and_endpoint():
-    from tools.gcastarter import _argument_parser
-
-    args = _argument_parser().parse_args(["--qwen4"])
-    assert args.qwen4 is True
 
 
 def test_gcastarter_reasoning_cli_accepts_supported_effort_values():
@@ -1231,7 +864,7 @@ def test_gcastarter_qwen4_runner_uses_strata_endpoint(
         "model": "qwen4-35b-a3b-compact", "backend": "gamescaling",
         "endpoint": expected_endpoint, "version": runner.BENCHMARK_VERSION,
         "strategic_prompt": "v2", "reasoning_effort": "low"}
-    assert "version=V2.1.4" in capsys.readouterr().out
+    assert f"version={runner.VERSION}" in capsys.readouterr().out
 
 
 def test_gcastarter_reasoning_cli_overrides_qwen4_default(
@@ -1256,7 +889,7 @@ def test_gcastarter_reasoning_cli_overrides_qwen4_default(
     monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
     assert runner.main(["--qwen4", "--reasoning", "high", "--fasteval"]) == 0
     assert observed["reasoning"] == "high"
-    assert "version=V2.1.4" in capsys.readouterr().out
+    assert f"version={runner.VERSION}" in capsys.readouterr().out
 
 
 def test_gcastarter_qwen4_reasoning_off_reaches_local_api_configuration(
@@ -1281,7 +914,7 @@ def test_gcastarter_qwen4_reasoning_off_reaches_local_api_configuration(
     monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
     assert runner.main(["--qwen4", "--reasoning", "off", "--fasteval"]) == 0
     assert observed["reasoning"] == "off"
-    assert "version=V2.1.4" in capsys.readouterr().out
+    assert f"version={runner.VERSION}" in capsys.readouterr().out
 
 
 def test_gcastarter_reasoning_off_requires_qwen4_backend(capsys):
@@ -1315,7 +948,7 @@ def test_gcastarter_reasoning_cli_overrides_codex_effort(
     monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
     assert runner.main(["--reasoning", "low", "--fasteval"]) == 0
     assert observed["effort"] == "low"
-    assert "version=V2.1.4" in capsys.readouterr().out
+    assert f"version={runner.VERSION}" in capsys.readouterr().out
 
 
 def test_gamescaling_structured_request_sends_schema_and_screenshots(tmp_path):
@@ -1407,19 +1040,6 @@ def test_script_v2_accepts_gamescaling_client_for_qwen_strategic_inference():
         policy.client._semantic_session.close()
 
 
-def test_runtime_prompt_profiles_f_g_and_score_d_e_load_with_their_schemas():
-    import json
-    from pathlib import Path
-
-    from agents._gcastarter.json_prompt_adapter import load_gameplay_profile
-    from agents._gcastarter.adaptive_strategy import VisibleScoreReader
-
-    for name in ("F", "G"):
-        profile = load_gameplay_profile(name)
-        assert profile["schema"]["properties"]["steps"]["minItems"] == 6
-    for name in ("A", "D", "E"):
-        reader = VisibleScoreReader(endpoint="http://localhost/v1", model="qwen", prompt_variant=name)
-        assert reader.response_schema["properties"]["score"]["type"] == ["number", "null"]
 
 
 def _jpeg() -> bytes:

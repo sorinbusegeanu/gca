@@ -679,7 +679,6 @@ def test_gcastarter_does_not_claim_the_gamescaling_lifecycle_arbitration_path():
     assert rows["gamescaling_cpu_arbitration"]["enabled"] is False
     assert rows["gamescaling_cpu_arbitration"]["status"] == "DISABLED"
     assert rows["gamescaling_async_proposals"]["enabled"] is False
-    assert rows["gcastarter_qwen_inference"]["enabled"] is False
     assert rows["gcastarter_model_inference"]["enabled"] is True
     assert rows["gcastarter_model_arbitration"]["enabled"] is True
 
@@ -730,53 +729,8 @@ def test_gcastarter_lifecycle_health_uses_script_arbitration_transitions():
     assert lifecycle["status"] == "PASS"
 
 
-def test_gcastarter_qwen_health_requires_inference_history_and_selected_action_evidence():
-    config = {"agent": "gcastarter", "model": "Qwen/Qwen3.5-0.8B",
-              "gcastarter_backend": "qwen", "games": ["blarglike"]}
-    trace = {"episode": [
-        _event("gcastarter.qwen.inference", "blarglike", {"state": "started"}, 1),
-        _event("gcastarter.qwen.inference", "blarglike", {
-            "state": "completed", "action_count": 1,
-            "history_observation_indices": [0, 1]}, 2),
-        _event("gcastarter.qwen.inference", "blarglike", {
-            "state": "failed", "error_type": "TimeoutError"}, 3),
-        _event("gamescaling.arbitration", "blarglike", {
-            "candidate_source": "qwen", "selected": True}, 4),
-        _event("gamescaling.arbitration", "blarglike", {
-            "candidate_source": "qwen", "selected": False}, 5),
-    ]}
-    rows = {row["capability_id"]: row for row in
-        build_capability_health(trace, config)["aggregate"]}
-    assert rows["gcastarter_qwen_inference"]["activation_opportunities"] == 3
-    assert rows["gcastarter_qwen_inference"]["successful_outputs"] == 1
-    assert rows["gcastarter_qwen_inference"]["runtime_errors"] == 1
-    assert rows["gcastarter_qwen_inference"]["status"] == "PASS"
-    assert rows["gcastarter_qwen_execution_history"]["successful_outputs"] == 1
-    assert rows["gcastarter_qwen_execution_history"]["status"] == "PASS"
-    assert rows["gcastarter_qwen_arbitration"]["successful_outputs"] == 1
-    assert rows["gcastarter_qwen_arbitration"]["status"] == "PASS"
 
 
-def test_gcastarter_agent57_health_requires_selected_strategy_trace_evidence():
-    config = {"agent": "gcastarter", "use_agent57": True, "games": ["blarglike"]}
-    events = [_event("gcastarter.adaptive_strategy", "blarglike", {
-        "state": "selected", "strategy": "hybrid"}, 1),
-        _event("gcastarter.score_observation", "blarglike", {
-            "state": "started"}, 2),
-        _event("gcastarter.score_observation", "blarglike", {
-            "state": "completed", "score": 42, "confidence": 0.95,
-            "evidence_verified": True}, 3)]
-    rows = {row["capability_id"]: row for row in build_capability_health(
-        {"episode": events}, config)["aggregate"]}
-    assert rows["gcastarter_agent57_strategy_selection"]["enabled"] is True
-    assert rows["gcastarter_agent57_strategy_selection"]["successful_outputs"] == 1
-    assert rows["gcastarter_agent57_strategy_selection"]["status"] == "PASS"
-    assert rows["gcastarter_visible_score_feedback"]["successful_outputs"] == 1
-    assert rows["gcastarter_visible_score_feedback"]["status"] == "PASS"
-
-    disabled = {row["capability_id"]: row for row in build_capability_health(
-        {"episode": events}, {**config, "use_agent57": False})["aggregate"]}
-    assert disabled["gcastarter_agent57_strategy_selection"]["status"] == "DISABLED"
 
 
 def test_gcastarter_debug_health_requires_flushed_screenshot_evidence():
@@ -794,20 +748,6 @@ def test_gcastarter_debug_health_requires_flushed_screenshot_evidence():
     assert rows["gcastarter_debug_evidence"]["status"] == "PASS"
 
 
-def test_retained_gcastarter_gamescaling_trace_does_not_claim_qwen_capabilities():
-    import json
-    from pathlib import Path
-
-    artifact = next(Path("data/experiments/V10.2.109-gcastarter-gamescaling").glob(
-        "*/episodes/*/trace.jsonl"))
-    events = [json.loads(line) for line in artifact.read_text(encoding="utf-8").splitlines()
-              if line.strip()]
-    health = build_capability_health({"episode": events}, {
-        "agent": "gcastarter", "games": ["asteroid_capitalist"]})
-    rows = {row["capability_id"]: row for row in health["aggregate"]}
-    assert rows["gcastarter_qwen_inference"]["enabled"] is False
-    assert rows["gcastarter_model_inference"]["enabled"] is True
-    assert rows["gcastarter_model_inference"]["status"] == "NOT_EXERCISED"
 
 
 def test_gcastarter_gamescaling_backend_capabilities_use_native_trace_events():

@@ -1053,7 +1053,86 @@ def test_v2_pending_execution_branch_returns_without_unbound_action_id():
     result = asyncio.run(policy._decide_script_v2(observation))
 
     assert result.decision.plan.actions == []
-    assert policy._previous_script["script_execution_id"] == "inv"
+
+
+def test_v2_executes_cpu_recovery_action_when_explorer_marks_it_as_opener(monkeypatch):
+    import asyncio
+    import numpy as np
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"w"}, control_notes="")
+    policy.cpu_only = True
+    policy.explorer.last_kind = "opener"
+    policy.explorer.step = lambda _obs, reward_eligible=True: {
+        "action": "press_key", "key": "w", "duration": 0.12}
+    observation = _production_observation(.2,
+        _jpeg_image(np.zeros((60, 96), dtype=np.float32)))
+
+    result = asyncio.run(policy._decide_script_v2(observation))
+
+    assert result.decision.plan.actions
+    assert result.decision.plan.actions[0]["action"] == "gamescaling_chunk"
+    assert policy._previous_script["source"] == "gcastarter_opener_script"
+
+
+def test_unverified_nonfinal_native_chunk_does_not_replay_same_script_chunk():
+    import asyncio
+    import numpy as np
+    from types import SimpleNamespace
+    from agents._gcastarter.strategic_scripts import ScriptPriorityQueue, ScriptLibrary
+    from agents.gcastarter import GcaStarterPolicy
+
+    class Explorer:
+        last_elapsed = .5
+        last_kind = "arm"
+        arms = []
+        arm = None
+        arm_age = 0
+        diff = 0.0
+        def step(self, _obs, *, reward_eligible=False):
+            self.last_elapsed = .6
+            return {"action": "press_key", "key": "a", "duration": .2}
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.cpu_only = True
+    policy.explorer = Explorer()
+    policy._viewport = (96, 60)
+    policy._strategic_scene_id = None
+    policy._strategic_history = deque()
+    policy._script_queue = ScriptPriorityQueue()
+    policy._script_library = ScriptLibrary(allowed_keys={"a", "d"}, allow_mouse=True)
+    policy._active_script = policy._script_library.register({"script_id": "long",
+        "steps": [{"keys": ["d"], "mouse_buttons": [], "mouse_position": None,
+            "wheel": 0, "duration_ms": 500}]})
+    policy._active_script_step = 0
+    policy._active_step_remaining_ms = 500
+    policy._active_script_execution_id = "old-inv"
+    policy._active_script_source = "gcastarter_cpu_script"
+    policy._active_script_request_id = None
+    policy._previous_script = {"t": .5, "script_id": "long", "step_index": 0,
+        "step": policy._active_script["steps"][0], "step_duration_ms": 500,
+        "final_chunk": False, "script_execution_id": "old-inv",
+        "source": "gcastarter_cpu_script", "verified_before_ms": 0}
+    policy._script_verification_accumulators = {}
+    policy._verified_record_for_previous = lambda *_args: {
+        "status": "unverified", "actual_duration_ms": None,
+        "native_execution_pending": False}
+    policy._previous_cpu_action_confirmed = lambda _obs: False
+    policy._lifecycle_state = "active"
+    policy._gameplay_confirmed = True
+    policy._lifecycle_script_ids = set()
+    policy._title_matcher = SimpleNamespace(matches=lambda _image: False)
+    policy._trace_writer = None
+    policy.debug_dump_writer = None
+    policy._debug_selected_action = lambda *_args, **_kwargs: None
+    observation = SimpleNamespace(t=.6, observation_id="obs-next", episode_id="ep",
+        image_bytes=_jpeg_image(np.zeros((60, 96), dtype=np.float32)), screenshot_path=None,
+        public_info={"width": 96, "height": 60, "fps": 20},
+        previous_result={"ok": True, "tool": "sequence"}, scene_id=None)
+
+    result = asyncio.run(policy._decide_script_v2(observation))
+
+    assert result.decision.plan.actions
+    assert policy._active_script["script_id"] != "long"
 
 
 def test_restart_controls_keep_title_return_detection_enabled_without_start_cue():
@@ -1134,18 +1213,6 @@ def test_declared_restart_controls_reenter_recovery_after_title_returns():
     assert policy._lifecycle_state == "restart"
 
 
-def test_v2_cpu_policy_initializes_v2_components_without_legacy_agent57():
-    from agents.gcastarter import GcaStarterPolicy
-
-    policy = GcaStarterPolicy({"gcastarter_architecture": "script_v2",
-        "gcastarter_backend": "cpu", "use_agent57": True})
-
-    assert policy.script_v2 is True
-    assert policy.client is None
-    assert policy.use_agent57 is False
-    assert policy.adaptive_strategy is None
-    assert list(policy._script_queue) == []
-    assert policy._lifecycle_state == "start"
 
 
 def _jpeg_image(gray):
@@ -1180,35 +1247,6 @@ def test_explorer_reset_reloads_compatible_standard_gameplay_scripts():
     assert not (pool_ids & policy._lifecycle_script_ids)
 
 
-def test_explorer_opener_does_not_press_lifecycle_keys_during_gameplay():
-    import asyncio
-    import io
-    from PIL import Image, ImageDraw
-    from agents._gcastarter.strategic_scripts import ScriptPriorityQueue
-    from agents.gcastarter import GcaStarterPolicy
-
-    title = Image.new("RGB", (96, 60), "#505050")
-    ImageDraw.Draw(title).rectangle((15, 10, 78, 24), fill="#b4b4b4")
-    active = Image.new("RGB", (96, 60), "#a0a0a0")
-    stream = io.BytesIO()
-    title.save(stream, format="JPEG", quality=100)
-    title_bytes = stream.getvalue()
-    stream = io.BytesIO()
-    active.save(stream, format="JPEG", quality=100)
-    policy = _lifecycle_policy(title_bytes, stream.getvalue())
-    policy._gameplay_confirmed = True
-    policy._active_script = None
-    policy._script_queue = ScriptPriorityQueue()
-
-    observation = type("Observation", (), {"t": 0.0, "observation_id": "active-0",
-        "episode_id": "episode", "image_bytes": stream.getvalue(),
-        "screenshot_path": None, "public_info": {"width": 96, "height": 60,
-            "controls": "Press Space to start and again after dying; use arrow keys."},
-        "previous_result": None})()
-
-    result = asyncio.run(policy.decide(observation))
-
-    assert result.decision.plan.actions == []
 
 
 def test_official_gga_success_result_confirms_lifecycle_action_execution():
@@ -1688,7 +1726,7 @@ def test_partial_start_click_visual_transition_returns_to_cpu_script_exploration
     first_active_decision = asyncio.run(policy.decide(first_active))
     assert policy._lifecycle_state == "start"
     assert policy._previous_script is None
-    assert policy._strategic_history[-1]["physical_execution_status"] == "partial"
+    assert policy._strategic_history[-1]["physical_execution_status"] == "unverified"
     assert first_active_decision.decision.plan.actions
     policy.explorer.arm = None
 

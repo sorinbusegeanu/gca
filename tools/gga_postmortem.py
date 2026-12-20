@@ -395,17 +395,70 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
 
     episode_end = (max((_time(event) or 0.0 for event in rows), default=0.0)
                    if duration_s is None else max(0.0, float(duration_s)))
-    input_times = sorted(set(_time(event) for event in rows
-        if event.get("event_type") == "action.execution_feedback" and
-        _payload(event).get("actual_input") is True and _time(event) is not None))
+    activity_events = sorted((event for event in rows
+        if event.get("event_type") in {"input.dispatched", "action.execution_feedback"}
+        and _time(event) is not None), key=lambda event: _time(event) or 0.0)
+    held_keys: set[str] = set()
+    held_buttons: set[str] = set()
+    hold_start: float | None = None
+    active_ranges: list[tuple[float, float]] = []
+    activity_points: list[float] = []
+    for event in activity_events:
+        at = float(_time(event) or 0.0)
+        payload = _payload(event)
+        event_type = str(event.get("event_type") or "")
+        name = str(payload.get("event") or "").casefold()
+        prior_active = bool(held_keys or held_buttons)
+        state = payload.get("physical_input_state")
+        if isinstance(state, Mapping):
+            held_keys = {str(value) for value in state.get("keys", ()) or ()}
+            held_buttons = {str(value) for value in state.get(
+                "buttons", state.get("mouse_buttons", ())) or ()}
+        else:
+            if event_type == "action.execution_feedback":
+                if "held_keys" in payload:
+                    held_keys = {str(value) for value in payload.get("held_keys", ()) or ()}
+                if "held_buttons" in payload:
+                    held_buttons = {str(value) for value in payload.get("held_buttons", ()) or ()}
+            elif name == "keydown" and payload.get("key"):
+                held_keys.add(str(payload["key"]))
+            elif name == "keyup" and payload.get("key"):
+                held_keys.discard(str(payload["key"]))
+            elif name == "mousedown":
+                held_buttons.add(str(payload.get("button") or "left"))
+            elif name == "mouseup":
+                held_buttons.discard(str(payload.get("button") or "left"))
+        current_active = bool(held_keys or held_buttons)
+        if not prior_active and current_active:
+            hold_start = at
+        elif prior_active and not current_active and hold_start is not None:
+            active_ranges.append((hold_start, at))
+            hold_start = None
+        if (event_type == "action.execution_feedback" and
+                payload.get("actual_input") is True and not current_active):
+            activity_points.append(at)
+        elif event_type == "input.dispatched" and name in {"mousemove", "wheel"}:
+            activity_points.append(at)
+    if hold_start is not None:
+        active_ranges.append((hold_start, episode_end))
+    input_times = sorted(set(float(_time(event) or 0.0) for event in activity_events
+        if (event.get("event_type") == "input.dispatched" or
+            _payload(event).get("actual_input") is True)))
+    activity = sorted([*active_ranges, *((point, point) for point in activity_points)])
+    merged_activity: list[list[float]] = []
+    for start, end in activity:
+        if merged_activity and start <= merged_activity[-1][1]:
+            merged_activity[-1][1] = max(merged_activity[-1][1], end)
+        else:
+            merged_activity.append([start, end])
     no_input_intervals = []
     previous_input = 0.0
-    for current_input in [*input_times, episode_end]:
-        if current_input - previous_input >= 1.0:
-            no_input_intervals.append({"start_s": previous_input, "end_s": current_input,
-                "duration_s": current_input - previous_input,
+    for start, end in [*merged_activity, [episode_end, episode_end]]:
+        if start - previous_input >= 1.0:
+            no_input_intervals.append({"start_s": previous_input, "end_s": start,
+                "duration_s": start - previous_input,
                 "classification": "visual_review_required_active_state"})
-        previous_input = current_input
+        previous_input = max(previous_input, end)
 
     repeated_groups: dict[str, list[Mapping[str, Any]]] = {}
     for event in rows:

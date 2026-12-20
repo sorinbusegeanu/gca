@@ -219,6 +219,24 @@ class GcaStarterV2Mixin:
     def _cpu_action(action: Mapping[str, Any]) -> dict[str, Any]:
         return dict(action)
 
+    def _cpu_action_is_lifecycle_control(self, action: Mapping[str, Any]) -> bool:
+        if action.get("action") == "script_ref":
+            return str(action.get("script_id") or "") in self._lifecycle_script_ids
+        context = getattr(self, "_context", None)
+        game = getattr(context, "game", None)
+        controls = getattr(getattr(game, "player", None), "controls", None)
+        lifecycle_keys = {str(value).casefold() for value in
+            (getattr(controls, "lifecycle_keys", ()) or ())}
+        library = getattr(self, "_script_library", None)
+        for script_id in getattr(self, "_lifecycle_script_ids", ()):
+            script = getattr(library, "scripts", {}).get(script_id, {})
+            for step in script.get("steps", ()) if isinstance(script, Mapping) else ():
+                lifecycle_keys.update(str(value).casefold() for value in step.get("keys", ()))
+        keys = list(action.get("keys", ()) or ())
+        if action.get("key") is not None:
+            keys.append(action["key"])
+        return bool(lifecycle_keys & {str(value).casefold() for value in keys})
+
     def _previous_cpu_action_confirmed(self, observation) -> bool:
         """Whether the preceding visual interval followed an executed explorer action."""
         if getattr(self, "_last_action_source", None) not in {
@@ -1007,7 +1025,8 @@ class GcaStarterV2Mixin:
                         self._active_step_remaining_ms = int(
                             self._active_script["steps"][self._active_script_step]["duration_ms"])
                 elif physical in {"failed", "mismatch", "interrupted"} or (
-                        physical in {"partial", "unverified"} and previous.get("final_chunk")):
+                        physical in {"partial", "unverified"} and
+                        not execution_record.get("native_execution_pending")):
                     self._active_script = None
                     self._active_script_step = 0
                     self._active_script_execution_id = None
@@ -1058,7 +1077,8 @@ class GcaStarterV2Mixin:
                     source = "gcastarter_cpu_script"
                     self._active_script_source = source
                     self._active_script_request_id = None
-                elif cpu_action and self.explorer.last_kind != "opener":
+                elif cpu_action and not (self.explorer.last_kind == "opener" and
+                        self._cpu_action_is_lifecycle_control(cpu_action)):
                     script_id = f"cpu-opener-{uuid.uuid4().hex[:12]}"
                     script = action_to_script(cpu_action, script_id=script_id,
                                               viewport=self._viewport)

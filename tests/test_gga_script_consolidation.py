@@ -60,11 +60,13 @@ def test_script_evidence_requires_confirmed_execution_and_selects_neighbor_scree
                      "dispatched_ms": 300}},
         {"event_type": "input.dispatched", "elapsed_gameplay_s": 2.1,
          "payload": {"event": "keydown", "key": "ArrowRight", "execution_id": "exec-confirmed",
+                     "input_dispatch_monotonic_s": 4.0,
                      "physical_input_state": {"keys": ["ArrowRight"], "buttons": [], "wheel": 0},
                      "physical_dispatch_id": "physical-down", "script_execution_id": "invocation",
                      "script_step_index": 0}},
         {"event_type": "input.dispatched", "elapsed_gameplay_s": 2.4,
          "payload": {"event": "keyup", "key": "ArrowRight", "execution_id": "exec-confirmed",
+                     "input_dispatch_monotonic_s": 4.3,
                      "physical_dispatch_id": "physical-up", "script_execution_id": "invocation",
                      "script_step_index": 0}},
         {"event_type": "action.execution_feedback", "elapsed_gameplay_s": 2.5,
@@ -138,6 +140,9 @@ def _generated_execution_events(script, source, observations):
                 "elapsed_gameplay_s": float(observation_number) + input_index *
                     float(step.get("duration_ms", 0)) / 1000,
                 "payload": {"event": event_name, **fields, "execution_id": execution_id,
+                    "input_dispatch_monotonic_s": float(observation_number) + (
+                        float(step.get("duration_ms", 0)) / 1000
+                        if event_name in {"keyup", "mouseup"} else 0.0),
                     "physical_input_state": {"keys": event_keys,
                         "buttons": event_buttons,
                         "wheel": int(step.get("wheel", 0) or 0),
@@ -217,6 +222,33 @@ def test_feedback_marked_failed_cannot_confirm_a_script_step(tmp_path):
         [{"game_id": "sample", "events": events}], {"exp-failed-step": script}, tmp_path)
 
     assert result["scripts"][0]["executions"][0]["verification_status"] == "failed"
+    assert result["scripts"][0]["executed"] is False
+
+
+def test_consolidation_does_not_use_observation_arrival_as_execution_termination(tmp_path):
+    script = {"script_id": "exp-unverified", "steps": [_step(["ArrowLeft"])]}
+    events = [
+        {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": 0.5,
+         "payload": {"script_id": "exp-unverified", "script_execution_id": "inv",
+             "script_identity": _script_identity(script),
+             "selected_source": "gcastarter_cpu_script",
+             "step_index": 0, "step_duration_ms": 200,
+             "requested_inputs": {"keys": ["ArrowLeft"], "mouse_buttons": [],
+                 "mouse_position": None, "wheel": 0}}},
+        {"event_type": "input.dispatched", "elapsed_gameplay_s": 1.0,
+         "correlations": {"script_execution_id": "inv", "script_step_index": 0,
+             "execution_id": "native"}, "payload": {"event": "keydown",
+             "key": "ArrowLeft", "physical_dispatch_id": "native-down",
+             "physical_input_state": {"keys": ["ArrowLeft"], "buttons": [], "wheel": 0}}},
+        {"event_type": "action.execution", "elapsed_gameplay_s": 2.0,
+         "correlations": {"script_execution_id": "inv", "script_step_index": 0,
+             "execution_id": "native"}, "payload": {"state": "completed"}},
+    ]
+
+    result = collect_script_execution_evidence(
+        [{"game_id": "sample", "events": events}], {"exp-unverified": script}, tmp_path)
+
+    assert result["scripts"][0]["executions"][0]["verification_status"] == "unverified"
     assert result["scripts"][0]["executed"] is False
 
 
@@ -437,11 +469,11 @@ def test_run_postmortem_calls_consolidation_after_visual_review_and_writes_repor
                  "input_dispatch_monotonic_s": (10.5 if event_name in {"keyup", "mouseup"} else 10.0),
                  "physical_dispatch_id": f"exec-1:{event_name}",
                  "script_execution_id": "script-run-1", "script_step_index": 0}}
-          for event_name, fields in (("keydown", {"key": "d", "physical_input_state": {
+              for event_name, fields in (("keydown", {"key": "d", "physical_input_state": {
                   "keys": ["d"], "buttons": ["left"], "wheel": 0, "x": 640, "y": 360}}),
-              ("keyup", {"key": "d"}),
-              ("mousedown", {"button": "left"}), ("mouseup", {"button": "left"}),
-              ("mousemove", {"client_x": 640, "client_y": 360}))],
+                  ("mousedown", {"button": "left"}),
+                  ("mousemove", {"client_x": 640, "client_y": 360}),
+                  ("keyup", {"key": "d"}), ("mouseup", {"button": "left"}))],
         {"event_type": "action.execution_feedback", "game_id": "asteroid_capitalist",
          "run_id": "run-1", "episode_id": "episode-1", "elapsed_gameplay_s": 2.0,
          "payload": {"execution_id": "exec-1", "pre_action_observation_id": "obs-during",
