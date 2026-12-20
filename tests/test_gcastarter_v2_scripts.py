@@ -1400,12 +1400,14 @@ def test_declared_restart_controls_reenter_recovery_after_title_returns():
     policy._invalidate_stale_gameplay_recommendations = lambda: None
 
     handled, action = policy._lifecycle_decision(
-        SimpleNamespace(t=4.0, observation_id="returned-title", public_info={}),
+        SimpleNamespace(t=4.0, observation_id="returned-title",
+            public_info={"fps": 40}),
         np.zeros((60, 96), dtype=np.float32), None, "unverified")
 
     assert handled is True
     assert action["action"] == "press_key"
     assert policy._lifecycle_state == "restart"
+    assert policy._previous_script["frame_duration_ms"] == 25
 
 
 

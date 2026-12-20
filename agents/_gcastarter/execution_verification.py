@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import math
 from typing import Any, Mapping, Sequence
 
 
@@ -81,6 +82,13 @@ def _frame(row: Mapping[str, Any], names: Sequence[str]) -> float | None:
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return float(value)
     return None
+
+
+def _quantized_duration_ms(requested_ms: float, frame_duration_ms: float) -> float:
+    """Match the runtime's nearest-whole-frame action duration quantization."""
+    frame_ms = max(float(frame_duration_ms), 1e-6)
+    frames = max(0, math.floor(max(0.0, float(requested_ms)) / frame_ms + 0.5))
+    return frames * frame_ms
 
 
 def _native_durations(completions: Sequence[Mapping[str, Any]], frame_duration_ms: float,
@@ -268,6 +276,7 @@ def _native_terminal_time_ms(rows: Sequence[Mapping[str, Any]],
 def _input_hold_evidence(native_id: str, requested: Mapping[str, Any],
                          dispatches: Sequence[Mapping[str, Any]],
                          completions: Sequence[Mapping[str, Any]],
+                         requested_duration_ms: float,
                          frame_duration_ms: float) -> tuple[bool, bool, float]:
     """Return (verified, matched, held_ms) for one native execution chunk."""
     rows = [row for row in completions if str(row.get("execution_id") or "") == native_id]
@@ -331,12 +340,13 @@ def _input_hold_evidence(native_id: str, requested: Mapping[str, Any],
         at_ms = _event_time_ms(event, frame_duration_ms, clock_domain)
         if at_ms is None:
             return False, False, 0.0
-        timed_snapshots.append((at_ms, snapshot))
+        timed_snapshots.append((at_ms, event, snapshot))
     timed_snapshots.sort(key=lambda item: item[0])
     seen: set[str] = set()
     held_ms = 0.0
-    all_match = False
-    for index, (at_ms, snapshot) in enumerate(timed_snapshots):
+    hold_start_ms = None
+    all_match = True
+    for index, (at_ms, event, snapshot) in enumerate(timed_snapshots):
         next_ms = timed_snapshots[index + 1][0] if index + 1 < len(timed_snapshots) else terminal_time
         held_keys = set(snapshot.get("keys", ()))
         held_buttons = set(snapshot.get("mouse_buttons", ()))
@@ -344,8 +354,24 @@ def _input_hold_evidence(native_id: str, requested: Mapping[str, Any],
         seen.update(f"mouse_buttons:{value}" for value in requested_buttons & held_buttons)
         concurrent = requested_keys.issubset(held_keys) and requested_buttons.issubset(held_buttons)
         if concurrent:
-            all_match = True
+            if hold_start_ms is None:
+                hold_start_ms = at_ms
             held_ms += max(0.0, min(next_ms, terminal_time) - at_ms)
+        if hold_start_ms is not None:
+            quantized_hold_ms = _quantized_duration_ms(requested_duration_ms,
+                frame_duration_ms)
+            hold_end_ms = hold_start_ms + quantized_hold_ms
+            segment_end = min(next_ms, hold_end_ms)
+            event_name = str(event.get("event") or "").casefold()
+            explicit_release = event_name in {"keyup", "mouseup"}
+            unexpected = (not held_keys.issubset(requested_keys) or
+                not held_buttons.issubset(requested_buttons))
+            missing_without_release = (not concurrent and not explicit_release)
+            if at_ms < hold_end_ms and segment_end > at_ms and (
+                    unexpected or missing_without_release):
+                all_match = False
+    if hold_start_ms is None:
+        all_match = False
     expected = {f"keys:{value}" for value in requested_keys} | {
         f"mouse_buttons:{value}" for value in requested_buttons}
     if not expected.issubset(seen):
@@ -482,7 +508,7 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
             for native_id in durations)
     hold_evidence = [
         _input_hold_evidence(native_id, requested, unique_dispatches,
-            unique_completions, frame_duration_ms)
+            unique_completions, requested_duration_ms, frame_duration_ms)
         for native_id in completed_native_ids]
     hold_verified = all(row[0] for row in hold_evidence) if requested["keys"] or requested["mouse_buttons"] else True
     hold_matched = all(row[1] for row in hold_evidence) if requested["keys"] or requested["mouse_buttons"] else True
@@ -494,18 +520,18 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         for state in states)
     requested_native_without_completion = bool(
         set(dispatch_native_ids) - set(completion_native_ids))
-    tolerance = max(float(frame_duration_ms) + 1.0, float(requested_duration_ms) * 0.1 + 1.0)
     has_requested_holds = bool(requested["keys"] or requested["mouse_buttons"])
     # Wheel movement is an impulse even when the same native action positions
     # the pointer. Pointer coordinates are independently checked by matches().
     wheel_impulse_only = bool(requested["wheel"] and not requested["keys"] and
         not requested["mouse_buttons"])
     duration_applicable = requested_duration_ms > 0 and not wheel_impulse_only
-    hold_duration_satisfied = (not has_requested_holds or requested_duration_ms <= 0 or
-        held_ms + float(frame_duration_ms) > float(requested_duration_ms) + 1e-6)
+    expected_duration_ms = _quantized_duration_ms(requested_duration_ms, frame_duration_ms)
+    hold_duration_satisfied = (not has_requested_holds or held_ms > 1e-6 and
+        (expected_duration_ms <= 0 or held_ms + 1e-6 >= expected_duration_ms))
     duration_ok = (all_completed_chunks_timed and
         (not duration_applicable or actual_ms is not None and
-         abs(actual_ms - float(requested_duration_ms)) <= tolerance) and
+         abs(actual_ms - expected_duration_ms) <= 1e-6) and
         hold_duration_satisfied)
     if failure:
         status = "failed"
@@ -534,11 +560,11 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         # frame-quantized already (e.g. 198 ms at 20 FPS is measured as 200 ms).
         # Continue until measured frames cover the full requested step.
         quantized_duration_reached = (actual_ms is not None and
-            actual_ms + float(frame_duration_ms) > float(requested_duration_ms) + 1e-6)
+            actual_ms + 1e-6 >= expected_duration_ms)
         status = ("completed" if input_ok and duration_ok and quantized_duration_reached
             else "pending")
-    elif (not wheel_impulse_only and actual_ms is not None and requested_duration_ms > 0 and
-          actual_ms < float(requested_duration_ms) - tolerance) or (
+    elif (not wheel_impulse_only and actual_ms is not None and expected_duration_ms > 0 and
+          actual_ms + 1e-6 < expected_duration_ms) or (
           hold_verified and has_requested_holds and
           not hold_duration_satisfied):
         status = "partial"

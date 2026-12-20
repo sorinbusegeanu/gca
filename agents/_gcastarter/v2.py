@@ -408,6 +408,9 @@ class GcaStarterV2Mixin:
         else:
             title_match = self._title_matcher.matches(gray)
         now = float(observation.t)
+        public_info = getattr(observation, "public_info", {})
+        public_info = public_info if isinstance(public_info, Mapping) else {}
+        frame_duration_ms = 1000.0 / max(1.0, float(public_info.get("fps") or 20))
         if getattr(self, "_lifecycle_state", None) not in {"start", "active", "restart"}:
             self._lifecycle_state = "active" if getattr(self, "_gameplay_confirmed", False) else "start"
         if title_match and self._lifecycle_state == "active" and getattr(
@@ -558,7 +561,7 @@ class GcaStarterV2Mixin:
         verification_previous = {"script_id": script_id,
             "script_execution_id": self._active_script_execution_id,
             "step_index": self._active_script_step, "step": dict(step),
-            "frame_duration_ms": 1000.0 / max(1.0, float(getattr(observation, "fps", 20) or 20)),
+            "frame_duration_ms": frame_duration_ms,
             "viewport": getattr(self, "_viewport", (1280, 720))}
         previous_record = self._verification_accumulator(verification_previous).record()
         verified_before = float(previous_record.actual_hold_duration_ms
@@ -571,7 +574,7 @@ class GcaStarterV2Mixin:
             "final_chunk": step_final_chunk, "script_final_chunk": script_final_chunk,
             "verified_before_ms": verified_before,
             "viewport": getattr(self, "_viewport", (1280, 720)),
-            "frame_duration_ms": 1000.0 / max(1.0, float(getattr(observation, "fps", 20) or 20)),
+            "frame_duration_ms": frame_duration_ms,
             "source": "gcastarter_lifecycle_script",
             "request_id": self._active_script_request_id,
             "script_execution_id": getattr(self, "_active_script_execution_id", None)}
