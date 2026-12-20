@@ -291,6 +291,87 @@ def test_trace_verification_does_not_replace_missing_dispatch_time_with_observat
     assert record[0].status == "unverified"
 
 
+def test_delayed_observation_does_not_extend_confirmed_press_release_duration():
+    dispatches = [
+        {"script_execution_id": "inv", "script_step_index": 0, "execution_id": "n",
+         "physical_dispatch_id": "press", "event": "keydown", "key": "w",
+         "input_dispatch_frame": 10,
+         "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}},
+        {"script_execution_id": "inv", "script_step_index": 0, "execution_id": "n",
+         "physical_dispatch_id": "release", "event": "keyup", "key": "w",
+         "input_dispatch_frame": 12,
+         "physical_input_state": {"keys": [], "buttons": [], "wheel": 0}},
+    ]
+    record = verify_script_step(script_id="hold", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=100,
+        dispatch_events=dispatches, completion_events=[{"script_execution_id": "inv",
+            "script_step_index": 0, "execution_id": "n", "state": "completed",
+            "started_frame": 10, "observed_frame": 16,
+            "frame_duration_ms": 50, "held_keys": [], "held_buttons": []}],
+        frame_duration_ms=50)
+    assert record.status == "completed"
+    assert record.actual_duration_ms == pytest.approx(100)
+
+
+def test_intermediate_script_chunk_is_pending_until_canonical_step_finishes():
+    record = verify_script_step(script_id="long", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=500,
+        dispatch_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "n", "physical_dispatch_id": "press", "event": "keydown",
+            "key": "w", "input_dispatch_frame": 0,
+            "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}}],
+        completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "n", "state": "completed", "started_frame": 0,
+            "terminated_frame": 4, "observed_frame": 4,
+            "termination_timing_source": "runtime_program_horizon_confirmed",
+            "frame_duration_ms": 50, "held_keys": ["w"], "held_buttons": []}],
+        frame_duration_ms=50, final_chunk=False)
+    assert record.status == "pending"
+    assert record.actual_duration_ms == pytest.approx(200)
+
+
+def test_quantized_full_short_step_completes_without_release_only_followup():
+    record = verify_script_step(script_id="short", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}, requested_duration_ms=200,
+        dispatch_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "n", "physical_dispatch_id": "press", "event": "keydown",
+            "key": "w", "input_dispatch_frame": 0,
+            "physical_input_state": {"keys": ["w"], "buttons": [], "wheel": 0}},
+            {"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "n", "physical_dispatch_id": "release", "event": "keyup",
+            "key": "w", "input_dispatch_frame": 4,
+            "physical_input_state": {"keys": [], "buttons": [], "wheel": 0}}],
+        completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "n", "state": "completed", "started_frame": 0,
+            "terminated_frame": 4, "observed_frame": 4,
+            "termination_timing_source": "runtime_program_horizon_confirmed",
+            "frame_duration_ms": 50, "held_keys": [], "held_buttons": []}],
+        frame_duration_ms=50, final_chunk=False)
+    assert record.status == "completed"
+    assert record.actual_duration_ms == pytest.approx(200)
+
+
+def test_native_scroll_impulse_completes_without_inventing_a_duration():
+    record = verify_script_step(script_id="scroll", script_execution_id="inv",
+        step_index=0, requested_inputs={"keys": [], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 1}, requested_duration_ms=100,
+        dispatch_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "n", "physical_dispatch_id": "wheel", "event": "wheel",
+            "delta_y": -1, "input_dispatch_frame": 10,
+            "physical_input_state": {"keys": [], "buttons": [], "wheel": 1}}],
+        completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "n", "state": "completed", "started_frame": 10,
+            "terminated_frame": 10, "observed_frame": 14,
+            "termination_timing_source": "official_scroll_action",
+            "frame_duration_ms": 50, "held_keys": [], "held_buttons": []}],
+        frame_duration_ms=50, final_chunk=True)
+    assert record.status == "completed"
+    assert record.actual_duration_ms == pytest.approx(0)
+
+
 def test_adapter_evidence_has_identical_online_and_offline_verification():
     from types import SimpleNamespace
     from agents.gga_adapter import GGAAgentAdapter, _action_outcome

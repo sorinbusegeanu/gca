@@ -136,6 +136,20 @@ def test_missing_physical_dispatch_time_is_not_replaced_by_observation_arrival()
     assert activity["confirmed_input_observation_count"] == 0
 
 
+def test_confirmed_persistent_held_input_covers_episode_end_without_release_event():
+    events = [
+        {"event_type": "input.dispatched", "elapsed_gameplay_s": 1.0, "payload": {
+            "event": "keydown", "key": "w", "input_dispatch_game_time_s": 1.0,
+            "physical_input_state": {"keys": ["w"], "buttons": []}}},
+        {"event_type": "action.execution_feedback", "elapsed_gameplay_s": 2.0, "payload": {
+            "actual_input": True, "held_keys": ["w"], "held_buttons": []}},
+    ]
+    intervals = calculate_trace_metrics(events, duration_s=5)["input_activity"][
+        "no_input_intervals_requiring_visual_state_check"]
+    assert intervals == [{"start_s": 0.0, "end_s": 1.0, "duration_s": 1.0,
+        "classification": "visual_review_required_active_state"}]
+
+
 def test_visual_evidence_pairs_sampled_screenshots_with_timestamped_action_ids(tmp_path):
     from PIL import Image
 

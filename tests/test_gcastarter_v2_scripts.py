@@ -1115,20 +1115,22 @@ def test_actual_adapter_output_verifies_through_standalone_v2_policy(
     end_frame = start_frame + round(duration_ms / 50)
     action_tool = "scroll" if name == "scroll" else "sequence"
     execution = {"execution_id": f"native-{name}", "tool": action_tool,
-        "program_owner": "gcastarter:test", "script_execution_id": f"inv-{name}",
+        "program_owner": (None if name == "scroll" else "gcastarter:test"),
+        "expected_duration_s": duration_ms / 1000, "fps": 20,
+        "script_execution_id": f"inv-{name}",
         "script_step_index": 0, "script_id": name, "started_frame": start_frame,
         "canonical_actions": ({"action": "gamescaling_chunk", "steps": native_steps},)}
     from agents.gga_adapter import GGAAgentAdapter
     adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
     adapter._previous_execution = execution
-    adapter._active_program = execution
+    adapter._active_program = execution if execution["program_owner"] else None
     adapter._last_lumine_action = None
     adapter._trace = None
     adapter.harness = SimpleNamespace()
     adapter._confirm_previous(SimpleNamespace(last_action={"ok": True, "frame": start_frame},
-        frame=end_frame, program_left_s=0.0, held={"keys": [], "buttons": []}))
+        frame=end_frame + 4, program_left_s=0.0, held={"keys": [], "buttons": []}))
     action_outcome = _action_outcome({"ok": True, "tool": action_tool, "frame": start_frame},
-        execution, 1.0 + duration_ms / 1000, fps=20, frame=end_frame,
+        execution, 1.0 + duration_ms / 1000, fps=20, frame=end_frame + 4,
         held_state={"keys": [], "buttons": []})
     observation = SimpleNamespace(previous_result={"ok": True, "tool": "sequence"},
         action_outcome=action_outcome)
@@ -1139,6 +1141,65 @@ def test_actual_adapter_output_verifies_through_standalone_v2_policy(
     record = policy._verified_record_for_previous(observation, previous)
 
     assert record["status"] == "completed", name
+
+
+def test_runtime_quantized_200ms_step_advances_instead_of_emitting_empty_release(monkeypatch):
+    import asyncio
+    import numpy as np
+    from types import SimpleNamespace
+    from agents.gga_adapter import GGAAgentAdapter, _action_outcome
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"w", "d"}, control_notes="")
+    policy.cpu_only = True
+    policy._lifecycle_state = "active"
+    policy._gameplay_confirmed = True
+    script = policy._script_library.register_cpu_script({"script_id": "two-step",
+        "steps": [
+            {"keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+                "wheel": 0, "duration_ms": 200},
+            {"keys": ["d"], "mouse_buttons": [], "mouse_position": None,
+                "wheel": 0, "duration_ms": 300}]})
+    policy._active_script = script
+    policy._active_script_step = 0
+    policy._active_step_remaining_ms = 200
+    policy._active_script_execution_id = "short-inv"
+    policy._active_script_source = "gcastarter_cpu_script"
+    policy._active_script_request_id = None
+    policy._script_verification_accumulators = {}
+    policy._previous_script = {"t": .5, "script_id": script["script_id"],
+        "step_index": 0, "step": script["steps"][0], "step_duration_ms": 200,
+        "final_chunk": False, "script_execution_id": "short-inv",
+        "source": "gcastarter_cpu_script", "verified_before_ms": 0,
+        "frame_duration_ms": 50, "viewport": (96, 60)}
+
+    native_steps = [
+        {"keys": ["w"], "buttons": [], "wheel": 0, "duration_ms": 198}]
+    execution = {"execution_id": "short-native", "tool": "sequence",
+        "program_owner": "gcastarter:test", "script_execution_id": "short-inv",
+        "script_step_index": 0, "script_id": script["script_id"],
+        "started_frame": 10, "expected_duration_s": .198, "fps": 20,
+        "canonical_actions": ({"action": "gamescaling_chunk", "steps": native_steps},)}
+    adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
+    adapter._previous_execution = execution
+    adapter._active_program = execution
+    adapter._last_lumine_action = None
+    adapter._trace = None
+    adapter.harness = SimpleNamespace()
+    adapter._confirm_previous(SimpleNamespace(last_action={"ok": True, "frame": 10},
+        frame=18, program_left_s=0.0, held={"keys": ["w"], "buttons": []}))
+    outcome = _action_outcome({"ok": True, "tool": "sequence", "frame": 10}, execution,
+        1.0, fps=20, frame=18, held_state={"keys": ["w"], "buttons": []})
+    observation = _production_observation(.6,
+        _jpeg_image(np.zeros((60, 96), dtype=np.float32)),
+        previous_result={"ok": True, "tool": "sequence"})
+    observation.action_outcome = outcome
+    observation.scene_id = None
+
+    result = asyncio.run(policy._decide_script_v2(observation))
+
+    assert policy._active_script_step == 1
+    assert result.decision.plan.actions[0]["steps"][0]["keys"] == ["d"]
+    assert all(step["duration_ms"] > 0 for step in result.decision.plan.actions[0]["steps"])
 
 
 def test_cpu_recovery_rejects_unsupported_explorer_input_without_error(monkeypatch):

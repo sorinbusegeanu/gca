@@ -1538,17 +1538,6 @@ class GGAAgentAdapter:
                 execution.get("tool") != "skip"):
             self._last_lumine_action = None
         timestamp = time.monotonic()
-        # Keep the official action frame as explicit runtime timing. It is the
-        # adapter's confirmed execution clock and may equal the observation frame.
-        action_frame = last.get("frame")
-        if (accepted and not execution.get("program_owner") and
-                isinstance(action_frame, (int, float))):
-            execution["terminated_frame"] = int(action_frame)
-            execution["termination_timing_source"] = "official_action_frame"
-            if (isinstance(self._active_program, dict) and
-                    self._active_program.get("execution_id") == execution.get("execution_id")):
-                self._active_program["terminated_frame"] = int(action_frame)
-                self._active_program["termination_timing_source"] = "official_action_frame"
         tactical_selection = execution.get("tactical_selection")
         if (accepted and execution.get("tool") != "skip" and
                 isinstance(tactical_selection, Mapping) and tactical_selection.get("selected") and
@@ -1589,12 +1578,21 @@ class GGAAgentAdapter:
             if replaced or dropped:
                 self._emit_program_terminal("interrupted", str(replaced or dropped[0].get("code") or "replaced"))
             elif float(getattr(obs, "program_left_s", 0.0) or 0.0) <= 0 and accepted:
-                confirmed_frame = getattr(obs, "frame", action_frame)
-                if isinstance(confirmed_frame, (int, float)):
+                start_frame = active_program.get("started_frame")
+                duration_s = active_program.get("expected_duration_s")
+                fps = active_program.get("fps")
+                if (isinstance(start_frame, (int, float)) and
+                        isinstance(duration_s, (int, float)) and
+                        isinstance(fps, (int, float)) and float(fps) > 0):
+                    # program_left_s == 0 is runtime evidence that the accepted
+                    # native horizon finished. Anchor its terminal frame to the
+                    # confirmed start frame and native horizon, not to when a
+                    # delayed observation happened to arrive.
+                    confirmed_frame = round(float(start_frame) + float(duration_s) * float(fps))
                     execution["terminated_frame"] = int(confirmed_frame)
-                    execution["termination_timing_source"] = "runtime_program_terminal_frame"
+                    execution["termination_timing_source"] = "runtime_program_horizon_confirmed"
                     active_program["terminated_frame"] = int(confirmed_frame)
-                    active_program["termination_timing_source"] = "runtime_program_terminal_frame"
+                    active_program["termination_timing_source"] = "runtime_program_horizon_confirmed"
                 self._emit_program_terminal("completed", "official program horizon completed")
             elif not accepted:
                 self._emit_program_terminal("failed", str(last.get("error") or last.get("notice") or

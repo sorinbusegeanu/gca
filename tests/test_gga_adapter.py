@@ -1328,3 +1328,24 @@ def test_click_termination_is_not_inferred_from_scheduled_duration():
         frame_duration_ms=50, viewport=(1280, 720))
     assert record.status == "unverified"
     assert record.actual_duration_ms is None
+
+
+def test_running_program_does_not_use_delayed_observation_frame_as_termination():
+    from types import SimpleNamespace
+    from agents.gga_adapter import GGAAgentAdapter
+
+    execution = {"execution_id": "native-running", "tool": "sequence",
+        "program_owner": "gcastarter:native-running", "started_frame": 10,
+        "expected_duration_s": .2, "fps": 20}
+    adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
+    adapter._previous_execution = execution
+    adapter._active_program = execution
+    adapter._last_lumine_action = None
+    adapter._trace = None
+    adapter.harness = SimpleNamespace()
+
+    adapter._confirm_previous(SimpleNamespace(last_action={"ok": True, "frame": 10},
+        frame=16, program_left_s=.1, held={"keys": ["w"], "buttons": []}))
+
+    assert "terminated_frame" not in execution
+    assert adapter._active_program is execution

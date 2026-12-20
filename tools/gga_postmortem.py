@@ -431,7 +431,19 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
         payload = _payload(event)
         event_type = str(event.get("event_type") or "")
         if event_type == "action.execution_feedback":
-            activity_points.append(at)
+            prior_active = bool(held_keys or held_buttons)
+            if "held_keys" in payload:
+                held_keys = {str(value) for value in payload.get("held_keys", ()) or ()}
+            if "held_buttons" in payload:
+                held_buttons = {str(value) for value in payload.get("held_buttons", ()) or ()}
+            current_active = bool(held_keys or held_buttons)
+            if not prior_active and current_active:
+                hold_start = at
+            elif prior_active and not current_active and hold_start is not None:
+                active_ranges.append((hold_start, at))
+                hold_start = None
+            if not current_active:
+                activity_points.append(at)
             continue
         name = str(payload.get("event") or "").casefold()
         prior_active = bool(held_keys or held_buttons)
@@ -462,6 +474,8 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
             hold_start = None
         if event_type == "input.dispatched" and name in {"mousemove", "wheel"}:
             activity_points.append(at)
+    if bool(held_keys or held_buttons) and hold_start is not None:
+        active_ranges.append((hold_start, episode_end))
     input_times = sorted(set(at for at, _ in activity_events))
     activity = sorted([*active_ranges, *((point, point) for point in activity_points)])
     merged_activity: list[list[float]] = []

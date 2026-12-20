@@ -87,6 +87,7 @@ def _native_durations(completions: Sequence[Mapping[str, Any]], frame_duration_m
     states: dict[str, str] = {}
     dispatch_times: dict[str, list[float]] = {}
     dispatch_frames: dict[str, list[float]] = {}
+    wheel_dispatches: set[str] = set()
     for row in dispatches:
         native_id = row.get("execution_id")
         game_time = row.get("input_dispatch_game_time_s")
@@ -97,6 +98,11 @@ def _native_durations(completions: Sequence[Mapping[str, Any]], frame_duration_m
         if (native_id is not None and frame is not None and
                 row.get("input_dispatch_timestamp_uncertain") is not True):
             dispatch_frames.setdefault(str(native_id), []).append(frame)
+        if (native_id is not None and str(row.get("event") or "").casefold() == "wheel" and
+                (int(row.get("delta_y", row.get("deltaY", 0)) or 0) != 0 or
+                 isinstance(row.get("physical_input_state"), Mapping) and
+                 int(row["physical_input_state"].get("wheel", 0) or 0) != 0)):
+            wheel_dispatches.add(str(native_id))
     for native_id, rows in rows_by_id.items():
         terminal = next((row for row in reversed(rows) if str(row.get("state") or "").casefold()
             in {"completed", "failed", "error", "interrupted", "cancelled"}), None)
@@ -146,6 +152,10 @@ def _native_durations(completions: Sequence[Mapping[str, Any]], frame_duration_m
             elif len(dispatch_frames.get(native_id, ())) >= 2:
                 frames = dispatch_frames[native_id]
                 duration = max(0.0, max(frames) - min(frames)) * frame_duration_ms
+            elif native_id in wheel_dispatches:
+                # Wheel input is a discrete native impulse. Its accepted dispatch
+                # has no held interval to measure, so its verified duration is zero.
+                duration = 0.0
             elif isinstance(start_time, (int, float)) and timestamp_is_termination:
                 duration = max(0.0, float(end_time) - float(start_time)) * 1000.0
             else:
@@ -459,8 +469,12 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         set(dispatch_native_ids) - set(completion_native_ids))
     tolerance = max(float(frame_duration_ms) + 1.0, float(requested_duration_ms) * 0.1 + 1.0)
     has_requested_holds = bool(requested["keys"] or requested["mouse_buttons"])
-    duration_ok = (actual_ms is not None and all_completed_chunks_timed and
-        (requested_duration_ms == 0 or abs(actual_ms - float(requested_duration_ms)) <= tolerance) and
+    wheel_impulse_only = bool(requested["wheel"] and not requested["keys"] and
+        not requested["mouse_buttons"] and requested_position is None)
+    duration_applicable = requested_duration_ms > 0 and not wheel_impulse_only
+    duration_ok = (all_completed_chunks_timed and
+        (not duration_applicable or actual_ms is not None and
+         abs(actual_ms - float(requested_duration_ms)) <= tolerance) and
         (not has_requested_holds or requested_duration_ms == 0 or
          (held_ms > 0 and held_ms + tolerance >= float(requested_duration_ms))))
     if failure:
@@ -479,22 +493,24 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         status = "unverified"
     elif not idle and not unique_dispatches:
         status = "unverified"
-    elif actual_ms is not None and requested_duration_ms > 0 and actual_ms < (
-            float(requested_duration_ms) - tolerance):
-        status = "partial"
     elif unexpected_input:
         status = "mismatch"
     elif (not input_ok or (hold_verified and not hold_matched)) and (
             snapshots or completion_snapshots or idle_unexpected_event):
         status = "mismatch"
+    elif final_chunk is False:
+        status = "completed" if duration_ok and input_ok else "pending"
+    elif (not wheel_impulse_only and actual_ms is not None and requested_duration_ms > 0 and
+          actual_ms < float(requested_duration_ms) - tolerance) or (
+          hold_verified and has_requested_holds and
+          held_ms + tolerance < float(requested_duration_ms)):
+        status = "partial"
     elif not hold_verified:
         status = "unverified"
-    elif final_chunk is False:
-        status = "pending"
     elif not input_ok:
         status = "partial"
     elif not duration_ok:
-        status = "partial" if final_chunk is not False else "pending"
+        status = "unverified"
     else:
         status = "completed"
     confirmed = matching if matching is not None else (snapshots[-1] if snapshots else None)
