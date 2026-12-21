@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import uuid
 from typing import Any, Mapping, Sequence
 
 from PIL import Image, ImageChops, ImageEnhance, ImageOps, ImageStat
@@ -54,6 +55,7 @@ class StartRestartDecision:
     action: Mapping[str, Any] | None = None
     reason: str = ""
     transition_confirmed: bool = False
+    attempt_id: str | None = None
 
 
 class StartRestartEvaluationMonitor:
@@ -93,19 +95,24 @@ class StartRestartEvaluationMonitor:
     def observe(self, image_bytes: bytes, *, elapsed_s: float,
                 observation_id: str | None, feature_action: Mapping[str, Any] | None,
                 previous_execution_status: str | None,
-                previous_execution_record: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
-        recognition = recognize_lifecycle(image_bytes)
+                previous_execution_record: Mapping[str, Any] | None = None,
+                feature_attempt_id: str | None = None,
+                previous_execution_attempt_id: str | None = None) -> list[dict[str, Any]]:
+        recognition = evaluate_lifecycle_evidence(image_bytes)
         state = recognition.state
         emitted: list[dict[str, Any]] = []
         screenshot_path = (self._retain_screenshot(image_bytes, observation_id)
             if state in {"start", "restart"} or self.pending is not None or
                 feature_action is not None else None)
-        if previous_execution_status == "completed":
-            self._action_confirmed = True
-        if self.pending is not None and previous_execution_status and self.pending["attempts"]:
-            self.pending["attempts"][-1]["physical_execution_status"] = previous_execution_status
-            if previous_execution_record is not None:
-                self.pending["attempts"][-1]["execution_record"] = dict(previous_execution_record)
+        if self.pending is not None and previous_execution_status and previous_execution_attempt_id:
+            matched = next((attempt for attempt in reversed(self.pending["attempts"])
+                if attempt.get("attempt_id") == previous_execution_attempt_id), None)
+            if matched is not None:
+                matched["physical_execution_status"] = previous_execution_status
+                if previous_execution_record is not None:
+                    matched["execution_record"] = dict(previous_execution_record)
+                if previous_execution_status == "completed":
+                    self._action_confirmed = True
         if state == "active":
             if feature_action is not None and not self._false_active:
                 self.false_activations += 1
@@ -130,6 +137,7 @@ class StartRestartEvaluationMonitor:
             self.pending["attempts"].append({"observation_id": observation_id,
                 "screenshot_path": screenshot_path,
                 "elapsed_s": float(elapsed_s), "action": dict(feature_action),
+                "attempt_id": feature_attempt_id,
                 "physical_execution_status": "pending"})
         elif state == "active" and self.pending is not None:
             duration = max(0.0, float(elapsed_s) - float(self.pending["started_at_s"]))
@@ -210,7 +218,7 @@ def recognize_lifecycle(image_bytes: bytes) -> LifecycleRecognition:
     elif _ACTIVE_HUD.search(text):
         state = "active"
     else:
-        state = "active"
+        state = "unknown"
     button = None
     width, height = Image.open(BytesIO(image_bytes)).size
     for token, box in boxes:
@@ -222,6 +230,28 @@ def recognize_lifecycle(image_bytes: bytes) -> LifecycleRecognition:
         restart_key=_normalize_key(restart_match.group(1)) if restart_match else None,
         start_key=_normalize_key(start_match.group(1)) if start_match and
             start_match.group(1).casefold() != "any key" else None)
+
+
+def evaluate_lifecycle_evidence(image_bytes: bytes) -> LifecycleRecognition:
+    """Independent, conservative assessor used by start/restart evaluation."""
+    text, boxes = _ocr(bytes(image_bytes))
+    restart = _RESTART_TEXT.search(text)
+    start = _START_TEXT.search(text) or _START_KEY.search(text)
+    active = _ACTIVE_HUD.search(text)
+    state = "restart" if restart else "start" if start else "active" if active else "unknown"
+    button = None
+    try:
+        width, height = Image.open(BytesIO(image_bytes)).size
+        for token, box in boxes:
+            if _BUTTON.fullmatch(token.strip(".,:;!?()[]{}")):
+                button = ((box[0] + box[2]) / (2 * width),
+                    (box[1] + box[3]) / (2 * height))
+                break
+    except (OSError, ValueError):
+        pass
+    return LifecycleRecognition(state, text, button,
+        _normalize_key(restart.group(1)) if restart and restart.lastindex else None,
+        None)
 
 
 def _screen_similarity(first: Image.Image, second: Image.Image) -> float:
@@ -333,7 +363,10 @@ class StartRestart:
         else:
             keys.extend(["Space", "Enter"])
         candidates: list[dict[str, Any]] = []
-        allowed = set(map(str.casefold, allowed_keys))
+        # Lifecycle controls may intentionally be absent from ordinary gameplay
+        # controls (Off Line declares arrows for play and Space for start).
+        permitted = [*allowed_keys, *lifecycle_keys, *start_keys, *restart_keys]
+        allowed = {str(value).casefold() for value in permitted if value}
         if role == "restart" and preferred_action is not None:
             preferred_keys = [str(value) for value in preferred_action.get("keys", ()) or ()]
             preferred_buttons = [str(value) for value in preferred_action.get("buttons", ()) or ()]

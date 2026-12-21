@@ -71,6 +71,16 @@ def test_death_screen_uses_supported_restart_control(monkeypatch):
     assert decision.action["keys"] == ["Enter"]
 
 
+def test_off_line_lifecycle_space_is_accepted_alongside_allowed_arrow_controls(monkeypatch):
+    _recognition(monkeypatch, feature.LifecycleRecognition("start", "PRESS SPACE TO START"))
+    controller = feature.StartRestart()
+    decision = controller.observe(_frame(), elapsed_s=0, observation_id="offline-start",
+        allowed_keys=("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"),
+        lifecycle_keys=("Space",))
+    assert decision.action is not None
+    assert decision.action["keys"] == ["Space"]
+
+
 def test_successful_restart_transition_retains_confirmed_script_identity(monkeypatch):
     _recognition(monkeypatch,
         feature.LifecycleRecognition("restart", "GAME OVER"),
@@ -92,6 +102,61 @@ def test_successful_restart_transition_retains_confirmed_script_identity(monkeyp
     assert result.transition_confirmed
     assert controller.last_successful_script_id == "restart-r"
     assert controller.last_successful_action["keys"] == ["r"]
+
+
+def test_active_gameplay_recognizes_different_restart_screen_without_title_match(monkeypatch):
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition("active", "SCORE 2"),
+        feature.LifecycleRecognition("restart", "GAME OVER"))
+    controller = feature.StartRestart()
+    controller.observe(_frame(), elapsed_s=0, observation_id="in-game")
+    result = controller.observe(_frame((100, 10, 10)), elapsed_s=.2,
+        observation_id="terminal", allowed_keys=("r",), restart_keys=("r",))
+    assert result.state == "restart"
+    assert result.action["keys"] == ["r"]
+
+
+def test_recovery_checks_fresh_active_frames_without_waiting_for_stability(monkeypatch):
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition("restart", "GAME OVER"),
+        feature.LifecycleRecognition("active", "SCORE 1"),
+        feature.LifecycleRecognition("active", "SCORE 2"))
+    controller = feature.StartRestart()
+    controller.observe(_frame(), elapsed_s=0, observation_id="dead",
+        allowed_keys=("r",), restart_keys=("r",))
+    first = controller.observe(_frame((100, 0, 0)), elapsed_s=.2,
+        observation_id="new-game-1", allowed_keys=("r",), restart_keys=("r",),
+        previous_execution_status="completed")
+    second = controller.observe(_frame((0, 100, 0)), elapsed_s=.4,
+        observation_id="new-game-2", allowed_keys=("r",), restart_keys=("r",))
+    assert first.owns_input
+    assert second.state == "active" and second.transition_confirmed
+
+
+def test_recovery_cycle_resets_confirmation_and_associates_current_attempt(monkeypatch):
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition("restart", "GAME OVER"),
+        feature.LifecycleRecognition("active", "SCORE 1"),
+        feature.LifecycleRecognition("active", "SCORE 2"),
+        feature.LifecycleRecognition("restart", "MISSION FAILED"))
+    controller = feature.StartRestart()
+    first = controller.observe(_frame(), elapsed_s=0, observation_id="dead-1",
+        allowed_keys=("r",), restart_keys=("r",))
+    controller.observe(_frame((80, 0, 0)), elapsed_s=.2, observation_id="active-1",
+        allowed_keys=("r",), restart_keys=("r",),
+        previous_execution_status="completed", previous_attempt_id=first.attempt_id)
+    active = controller.observe(_frame((0, 80, 0)), elapsed_s=.4, observation_id="active-2",
+        allowed_keys=("r",), restart_keys=("r",))
+    assert active.transition_confirmed
+    second = controller.observe(_frame((0, 0, 80)), elapsed_s=.6, observation_id="dead-2",
+        allowed_keys=("r",), restart_keys=("r",))
+    assert second.state == "restart"
+    assert second.attempt_id != first.attempt_id
+    stale = controller.observe(_frame((10, 0, 80)), elapsed_s=.8, observation_id="dead-2b",
+        allowed_keys=("r",), restart_keys=("r",),
+        previous_execution_status="completed", previous_attempt_id=first.attempt_id)
+    assert not stale.transition_confirmed
+    assert controller.last_successful_action is None
 
 
 def test_unsupported_or_unverified_recovery_candidate_does_not_raise(monkeypatch):
@@ -218,6 +283,47 @@ def test_retained_asteroid_and_off_line_lifecycle_screens_are_recognized():
     assert asteroid.state == "start" and asteroid.button is not None
     assert offline.state == "start" and offline.start_key == "Space"
     assert active.state == "active"
+
+
+def test_failed_or_insufficient_ocr_is_unknown_not_active(monkeypatch):
+    monkeypatch.setattr(feature, "_ocr", lambda _image: ("", []))
+    result = feature.recognize_lifecycle(_frame())
+    assert result.state == "unknown"
+
+
+def test_start_restart_evaluation_uses_independent_visual_assessor(monkeypatch):
+    monitor_states = iter((feature.LifecycleRecognition("restart", "GAME OVER"),
+        feature.LifecycleRecognition("active", "SCORE 5")))
+    monkeypatch.setattr(feature, "recognize_lifecycle", lambda _image:
+        feature.LifecycleRecognition("unknown", "feature result intentionally different"))
+    monkeypatch.setattr(feature, "evaluate_lifecycle_evidence", lambda _image:
+        next(monitor_states))
+    monitor = feature.StartRestartEvaluationMonitor()
+    started = monitor.observe(_frame(), elapsed_s=1, observation_id="independent-dead",
+        feature_action={"keys": ["r"]}, previous_execution_status=None,
+        feature_attempt_id="attempt-1")
+    evaluated = monitor.observe(_frame((10, 10, 100)), elapsed_s=2,
+        observation_id="independent-active", feature_action=None,
+        previous_execution_status="completed", previous_execution_attempt_id="attempt-1")
+    outcome = next(event for event in evaluated if event["phase"] == "opportunity_evaluated")
+    assert started[0]["phase"] == "opportunity_started"
+    assert outcome["success"] is True
+
+
+def test_evaluation_rejects_mismatched_recovery_attempt_execution(monkeypatch):
+    states = iter((feature.LifecycleRecognition("restart", "GAME OVER"),
+        feature.LifecycleRecognition("active", "SCORE 3")))
+    monkeypatch.setattr(feature, "evaluate_lifecycle_evidence", lambda _image: next(states))
+    monitor = feature.StartRestartEvaluationMonitor()
+    monitor.observe(_frame(), elapsed_s=1, observation_id="eval-dead",
+        feature_action={"keys": ["r"]}, feature_attempt_id="attempt-current",
+        previous_execution_status=None)
+    events = monitor.observe(_frame((0, 100, 0)), elapsed_s=2,
+        observation_id="eval-active", feature_action=None,
+        previous_execution_status="completed", previous_execution_attempt_id="attempt-stale")
+    outcome = next(event for event in events if event["phase"] == "opportunity_evaluated")
+    assert outcome["success"] is False
+    assert outcome["attempts"][0]["physical_execution_status"] == "unverified"
 
 
 def test_postmortem_reports_per_game_verified_start_restart_average():
