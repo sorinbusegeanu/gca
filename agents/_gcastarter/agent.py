@@ -124,7 +124,9 @@ class GcaStarterV2Policy(GcaStarterV2Mixin):
         controls = getattr(player, "controls", None)
         self._allowed_keys = {str(key) for key in (
             *(getattr(controls, "allowed_keys", ()) or ()),
-            *(getattr(controls, "lifecycle_keys", ()) or ()),)}
+            *(getattr(controls, "lifecycle_keys", ()) or ()),
+            *(getattr(controls, "start_keys", ()) or ()),
+            *(getattr(controls, "restart_keys", ()) or ()),)}
         self._allow_mouse = bool(getattr(controls, "allow_clicks", True))
         explorer_info = {"controls": str(getattr(player_context, "control_notes", "") or ""),
             "description": str(getattr(game, "game_rules", None) or

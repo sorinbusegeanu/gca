@@ -32,14 +32,14 @@ def test_initial_start_uses_ocr_grounded_button_and_confirms_active_transition(m
 
     _recognition(monkeypatch, feature.LifecycleRecognition("active", "SCORE 10"))
     a = controller.observe(_frame((80, 10, 20)), elapsed_s=.2, observation_id="o1",
-        previous_execution_status="completed")
+        previous_execution_status="completed", previous_execution_attempt_id=first.attempt_id)
     b = controller.observe(_frame((80, 10, 20)), elapsed_s=.4, observation_id="o2")
     c = controller.observe(_frame((80, 10, 20)), elapsed_s=.6, observation_id="o3")
     d = controller.observe(_frame((80, 10, 20)), elapsed_s=.8, observation_id="o4")
     assert a.owns_input
-    assert b.owns_input
-    assert c.owns_input
-    assert d.state == "active" and d.transition_confirmed
+    assert b.state == "active" and b.transition_confirmed
+    assert not c.owns_input
+    assert not d.owns_input
 
 
 def test_restart_key_quotes_and_retries_until_screen_transition(monkeypatch):
@@ -52,13 +52,10 @@ def test_restart_key_quotes_and_retries_until_screen_transition(monkeypatch):
     assert decision.action["keys"] == ["r"]
 
     # A failed physical attempt advances to a supported public fallback.
-    controller.observe(_frame(), elapsed_s=.2, observation_id="r1",
+    second_attempt = controller.observe(_frame(), elapsed_s=.2, observation_id="r1",
         allowed_keys=("r", "Space"), restart_keys=("Space",),
-        previous_execution_status="failed")
-    nxt = controller.observe(_frame(), elapsed_s=.4, observation_id="r2",
-        allowed_keys=("r", "Space"), restart_keys=("Space",),
-        previous_execution_status="failed")
-    assert nxt.action["keys"] == ["Space"]
+        previous_execution_status="failed", previous_execution_attempt_id=decision.attempt_id)
+    assert second_attempt.action["keys"] == ["Space"]
 
 
 def test_death_screen_uses_supported_restart_control(monkeypatch):
@@ -81,6 +78,33 @@ def test_off_line_lifecycle_space_is_accepted_alongside_allowed_arrow_controls(m
     assert decision.action["keys"] == ["Space"]
 
 
+def test_off_line_v2_runtime_executes_start_key_outside_gameplay_control_list(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import numpy as np
+    from agents._gcastarter.agent import GcaStarterV2Policy
+
+    controls = SimpleNamespace(allowed_keys=("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"),
+        lifecycle_keys=(), start_keys=("Space",), restart_keys=(), allow_clicks=False)
+    player = SimpleNamespace(controls=controls, context=SimpleNamespace(
+        control_notes="Move around with Arrow Keys. Press Space to start."))
+    game = SimpleNamespace(game_id="off_line", game_name="Off Line", player=player,
+        game_rules="Stay on the green line.", description="", width=640, height=640)
+    context = SimpleNamespace(game=game, episode_id="offline-test")
+    policy = GcaStarterV2Policy({"gcastarter_cpu_only": True})
+    asyncio.run(policy.activate(context))
+    policy._start_restart = feature.StartRestart(asynchronous_ocr=False)
+    _recognition(monkeypatch, feature.LifecycleRecognition("start", "PRESS SPACE TO START"))
+    observation = SimpleNamespace(t=0.0, observation_id="offline-title", image_bytes=_frame(),
+        public_info={"controls": "Arrow keys move; Space starts"})
+    handled, action = policy._lifecycle_decision(observation,
+        np.zeros((90, 160), dtype=np.uint8), None, "unverified")
+
+    assert handled
+    assert action is not None
+    assert action["steps"][1]["keys"] == ["Space"]
+
+
 def test_successful_restart_transition_retains_confirmed_script_identity(monkeypatch):
     _recognition(monkeypatch,
         feature.LifecycleRecognition("restart", "GAME OVER"),
@@ -91,13 +115,10 @@ def test_successful_restart_transition_retains_confirmed_script_identity(monkeyp
     assert start.action is not None
     active_image = _frame((100, 20, 20))
     controller.observe(active_image, elapsed_s=.2, observation_id="x1",
-        allowed_keys=("r",), restart_keys=("r",))
-    controller.observe(active_image, elapsed_s=.4, observation_id="x2",
-        allowed_keys=("r",), restart_keys=("r",))
-    controller.observe(active_image, elapsed_s=.6, observation_id="x3",
         allowed_keys=("r",), restart_keys=("r",),
-        previous_execution_status="completed", previous_script_id="restart-r")
-    result = controller.observe(active_image, elapsed_s=.8, observation_id="x4",
+        previous_execution_status="completed", previous_script_id="restart-r",
+        previous_execution_attempt_id=start.attempt_id)
+    result = controller.observe(active_image, elapsed_s=.4, observation_id="x2",
         allowed_keys=("r",), restart_keys=("r",))
     assert result.transition_confirmed
     assert controller.last_successful_script_id == "restart-r"
@@ -110,8 +131,12 @@ def test_active_gameplay_recognizes_different_restart_screen_without_title_match
         feature.LifecycleRecognition("restart", "GAME OVER"))
     controller = feature.StartRestart()
     controller.observe(_frame(), elapsed_s=0, observation_id="in-game")
-    result = controller.observe(_frame((100, 10, 10)), elapsed_s=.2,
-        observation_id="terminal", allowed_keys=("r",), restart_keys=("r",))
+    controller.observe(_frame((100, 10, 10)), elapsed_s=.2,
+        observation_id="terminal-1", allowed_keys=("r",), restart_keys=("r",))
+    controller.observe(_frame((100, 10, 10)), elapsed_s=.4,
+        observation_id="terminal-2", allowed_keys=("r",), restart_keys=("r",))
+    result = controller.observe(_frame((100, 10, 10)), elapsed_s=.6,
+        observation_id="terminal-3", allowed_keys=("r",), restart_keys=("r",))
     assert result.state == "restart"
     assert result.action["keys"] == ["r"]
 
@@ -122,11 +147,11 @@ def test_recovery_checks_fresh_active_frames_without_waiting_for_stability(monke
         feature.LifecycleRecognition("active", "SCORE 1"),
         feature.LifecycleRecognition("active", "SCORE 2"))
     controller = feature.StartRestart()
-    controller.observe(_frame(), elapsed_s=0, observation_id="dead",
+    attempt = controller.observe(_frame(), elapsed_s=0, observation_id="dead",
         allowed_keys=("r",), restart_keys=("r",))
     first = controller.observe(_frame((100, 0, 0)), elapsed_s=.2,
         observation_id="new-game-1", allowed_keys=("r",), restart_keys=("r",),
-        previous_execution_status="completed")
+        previous_execution_status="completed", previous_execution_attempt_id=attempt.attempt_id)
     second = controller.observe(_frame((0, 100, 0)), elapsed_s=.4,
         observation_id="new-game-2", allowed_keys=("r",), restart_keys=("r",))
     assert first.owns_input
@@ -138,23 +163,31 @@ def test_recovery_cycle_resets_confirmation_and_associates_current_attempt(monke
         feature.LifecycleRecognition("restart", "GAME OVER"),
         feature.LifecycleRecognition("active", "SCORE 1"),
         feature.LifecycleRecognition("active", "SCORE 2"),
+        feature.LifecycleRecognition("restart", "MISSION FAILED"),
+        feature.LifecycleRecognition("restart", "MISSION FAILED"),
         feature.LifecycleRecognition("restart", "MISSION FAILED"))
     controller = feature.StartRestart()
     first = controller.observe(_frame(), elapsed_s=0, observation_id="dead-1",
         allowed_keys=("r",), restart_keys=("r",))
     controller.observe(_frame((80, 0, 0)), elapsed_s=.2, observation_id="active-1",
         allowed_keys=("r",), restart_keys=("r",),
-        previous_execution_status="completed", previous_attempt_id=first.attempt_id)
+        previous_execution_status="completed",
+        previous_execution_attempt_id=first.attempt_id)
     active = controller.observe(_frame((0, 80, 0)), elapsed_s=.4, observation_id="active-2",
         allowed_keys=("r",), restart_keys=("r",))
     assert active.transition_confirmed
-    second = controller.observe(_frame((0, 0, 80)), elapsed_s=.6, observation_id="dead-2",
+    controller.observe(_frame((0, 0, 80)), elapsed_s=.6, observation_id="dead-2a",
+        allowed_keys=("r",), restart_keys=("r",))
+    controller.observe(_frame((0, 0, 80)), elapsed_s=.8, observation_id="dead-2b",
+        allowed_keys=("r",), restart_keys=("r",))
+    second = controller.observe(_frame((0, 0, 80)), elapsed_s=1.0, observation_id="dead-2c",
         allowed_keys=("r",), restart_keys=("r",))
     assert second.state == "restart"
     assert second.attempt_id != first.attempt_id
     stale = controller.observe(_frame((10, 0, 80)), elapsed_s=.8, observation_id="dead-2b",
         allowed_keys=("r",), restart_keys=("r",),
-        previous_execution_status="completed", previous_attempt_id=first.attempt_id)
+        previous_execution_status="completed",
+        previous_execution_attempt_id=first.attempt_id)
     assert not stale.transition_confirmed
     assert controller.last_successful_action is None
 
@@ -163,8 +196,10 @@ def test_unsupported_or_unverified_recovery_candidate_does_not_raise(monkeypatch
     _recognition(monkeypatch,
         feature.LifecycleRecognition("start", "Press Q to start"))
     controller = feature.StartRestart()
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition("start", "Press Q to start", start_key="q"))
     decision = controller.observe(_frame(), elapsed_s=0, observation_id="u0",
-        allowed_keys=(), start_keys=("q",))
+        allowed_keys=())
     assert decision.owns_input and decision.action is None
     assert decision.reason == "no supported recovery control"
 
@@ -178,15 +213,18 @@ def test_pending_native_recovery_does_not_advance_candidate_or_retry(monkeypatch
     assert first.action["keys"] == ["r"]
     controller.observe(_frame(), elapsed_s=.2, observation_id="pending-1",
         allowed_keys=("r", "Space"), restart_keys=("r", "Space"),
-        previous_execution_status="unverified", previous_execution_pending=True)
+        previous_execution_status="unverified", previous_execution_attempt_id=first.attempt_id,
+        previous_execution_pending=True)
     pending = controller.observe(_frame(), elapsed_s=.4, observation_id="pending-2",
         allowed_keys=("r", "Space"), restart_keys=("r", "Space"),
-        previous_execution_status="unverified", previous_execution_pending=True)
+        previous_execution_status="unverified", previous_execution_attempt_id=first.attempt_id,
+        previous_execution_pending=True)
     assert pending.action is None
     assert pending.reason == "waiting for native execution completion"
     completed = controller.observe(_frame(), elapsed_s=.6, observation_id="pending-3",
         allowed_keys=("r", "Space"), restart_keys=("r", "Space"),
-        previous_execution_status="completed", previous_script_id="restart-r")
+        previous_execution_status="completed", previous_script_id="restart-r",
+        previous_execution_attempt_id=first.attempt_id)
     assert completed.action is None or completed.action["keys"] == ["r"]
     assert controller._candidate_index == 0
 
@@ -234,11 +272,32 @@ def test_async_ocr_keeps_start_ownership_until_fresh_assessment(monkeypatch):
     future.set_result(feature.LifecycleRecognition("start", "PRESS SPACE TO PLAY"))
     waiting = controller.observe(_frame(), elapsed_s=.2, observation_id="async-1",
         allowed_keys=("Space",), start_keys=("Space",))
-    assert waiting.state == "unknown" and waiting.owns_input
+    assert waiting.state == "start" and waiting.owns_input
+    assert waiting.action["keys"] == ["Space"]
     second = controller.observe(_frame(), elapsed_s=.4, observation_id="async-2",
         allowed_keys=("Space",), start_keys=("Space",))
     assert second.state == "start" and second.owns_input
-    assert second.action["keys"] == ["Space"]
+    assert second.action is None
+
+
+def test_initial_async_lifecycle_assessment_survives_animated_screen_change(monkeypatch):
+    from concurrent.futures import Future
+
+    future = Future()
+    class Pool:
+        def submit(self, _function, _image):
+            return future
+
+    monkeypatch.setattr(feature, "_OCR_POOL", Pool())
+    controller = feature.StartRestart(asynchronous_ocr=True)
+    first = controller.observe(_frame(), elapsed_s=0, observation_id="moving-title-0",
+        allowed_keys=("Space",), start_keys=("Space",))
+    assert first.state == "unknown" and first.action is None
+    future.set_result(feature.LifecycleRecognition("start", "PRESS SPACE TO START"))
+    current = controller.observe(_frame((100, 0, 0)), elapsed_s=.2,
+        observation_id="moving-title-1", allowed_keys=("Space",), start_keys=("Space",))
+    assert current.state == "start"
+    assert current.action["keys"] == ["Space"]
 
 
 def test_three_similar_samples_are_required_before_later_detection(monkeypatch):
@@ -281,13 +340,67 @@ def test_retained_asteroid_and_off_line_lifecycle_screens_are_recognized():
     offline = feature.recognize_lifecycle((root / "offline_title_after_death.jpg").read_bytes())
     active = feature.recognize_lifecycle((root / "offline_active.jpg").read_bytes())
     assert asteroid.state == "start" and asteroid.button is not None
+    assert abs(asteroid.button[0] - .5) < .1
+    assert abs(asteroid.button[1] - .63) < .1
     assert offline.state == "start" and offline.start_key == "Space"
-    assert active.state == "active"
+    assert active.state == "unknown"
 
 
 def test_failed_or_insufficient_ocr_is_unknown_not_active(monkeypatch):
     monkeypatch.setattr(feature, "_ocr", lambda _image: ("", []))
     result = feature.recognize_lifecycle(_frame())
+    assert result.state == "unknown"
+
+
+def test_fuzzy_lifecycle_instruction_and_completion_cues(monkeypatch):
+    monkeypatch.setattr(feature, "_ocr", lambda _image: ("PRESS 5PACE TO START", []))
+    start = feature.recognize_lifecycle(_frame())
+    assert start.state == "start"
+    assert start.start_key == "Space"
+    assert feature._lifecycle_cues("Congratulations, you earned a reward") == (True, False)
+    assert feature._lifecycle_cues("Play") == (False, False)
+
+
+def test_button_localization_rejects_similar_word_outside_button_context():
+    assert feature._button_from_boxes([("PAY", (10, 10, 30, 20))], (100, 100)) is None
+    assert feature._button_from_boxes([("PLAY", (40, 40, 60, 50))], (100, 100)) == (.5, .45)
+
+
+def test_visual_reference_matching_tolerates_localized_animated_regions():
+    reference = Image.new("RGB", (160, 90), (30, 30, 30))
+    changed = reference.copy()
+    # A localized score/animation region changes while most of the screen stays.
+    for x in range(0, 16):
+        for y in range(0, 12):
+            changed.putpixel((x, y), (240, 240, 240))
+    assert feature._localized_similarity(reference, changed) >= .94
+
+
+def test_learned_recovery_reference_restores_its_successful_action(monkeypatch):
+    reference = Image.new("RGB", (160, 90), (30, 30, 30))
+    changed = reference.copy()
+    for x in range(0, 16):
+        for y in range(0, 12):
+            changed.putpixel((x, y), (240, 240, 240))
+    stream = BytesIO()
+    changed.save(stream, format="PNG")
+    monkeypatch.setattr(feature, "recognize_lifecycle", lambda _image:
+        feature.LifecycleRecognition("unknown", ""))
+    controller = feature.StartRestart()
+    controller._learned_recovery_references.append({"image": reference,
+        "state": "restart", "action": {"keys": ["r"], "buttons": [],
+        "wheel": 0, "duration_ms": 100}, "script_id": "restart-r"})
+    decision = controller.observe(stream.getvalue(), elapsed_s=0,
+        observation_id="matching-restart", allowed_keys=("r", "Space"),
+        restart_keys=("Space",))
+
+    assert decision.state == "restart"
+    assert decision.action["keys"] == ["r"]
+
+
+def test_independent_evaluator_keeps_failed_ocr_unknown(monkeypatch):
+    monkeypatch.setattr(feature, "_ocr", lambda _image: ("", []))
+    result = feature.evaluate_lifecycle_evidence(_frame())
     assert result.state == "unknown"
 
 

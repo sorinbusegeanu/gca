@@ -14,14 +14,16 @@ def test_eval_monitor_independently_confirms_success_and_retains_evidence(monkey
 
     recognitions = iter((start_restart.LifecycleRecognition("restart", "GAME OVER"),
         start_restart.LifecycleRecognition("active", "SCORE 4")))
-    monkeypatch.setattr(start_restart, "recognize_lifecycle", lambda _image: next(recognitions))
+    monkeypatch.setattr(start_restart, "evaluate_lifecycle_evidence", lambda _image: next(recognitions))
     monitor = start_restart.StartRestartEvaluationMonitor(5, tmp_path)
     started = monitor.observe(_image(), elapsed_s=5, observation_id="obs-start",
-        feature_action={"keys": ["r"]}, previous_execution_status=None)
+        feature_action={"keys": ["r"]}, feature_attempt_id="attempt-1",
+        previous_execution_status=None)
     assert started[0]["phase"] == "opportunity_started"
     complete = monitor.observe(_image((25, 20, 20)), elapsed_s=7,
         observation_id="obs-active", feature_action=None,
-        previous_execution_status="completed")
+        previous_execution_status="completed",
+        previous_execution_attempt_id="attempt-1")
     outcome = next(event for event in complete if event["phase"] == "opportunity_evaluated")
     assert outcome["success"] is True
     assert outcome["duration_s"] == 2
@@ -34,7 +36,7 @@ def test_eval_monitor_marks_timeout_and_counts_false_activation(monkeypatch):
     from agents._gcastarter import start_restart
 
     recognition = start_restart.LifecycleRecognition("restart", "TRY AGAIN")
-    monkeypatch.setattr(start_restart, "recognize_lifecycle", lambda _image: recognition)
+    monkeypatch.setattr(start_restart, "evaluate_lifecycle_evidence", lambda _image: recognition)
     monitor = start_restart.StartRestartEvaluationMonitor(5)
     monitor.observe(_image(), elapsed_s=1, observation_id="r0",
         feature_action={"keys": ["r"]}, previous_execution_status=None)
@@ -42,7 +44,7 @@ def test_eval_monitor_marks_timeout_and_counts_false_activation(monkeypatch):
     assert timeout["success"] is False
     assert timeout["reason"] == "duration_expired"
 
-    monkeypatch.setattr(start_restart, "recognize_lifecycle", lambda _image:
+    monkeypatch.setattr(start_restart, "evaluate_lifecycle_evidence", lambda _image:
         start_restart.LifecycleRecognition("active", "SCORE 5"))
     false_event = monitor.observe(_image(), elapsed_s=13, observation_id="active0",
         feature_action={"keys": ["r"]}, previous_execution_status="completed")
@@ -55,13 +57,18 @@ def test_start_and_restart_causes_share_the_five_opportunity_limit(monkeypatch):
 
     states = iter(("start", "active", "restart", "active", "start", "active",
         "restart", "active", "start", "active"))
-    monkeypatch.setattr(start_restart, "recognize_lifecycle", lambda _image:
-        start_restart.LifecycleRecognition(next(states), "visible screen evidence"))
+    def assess(_image):
+        state = next(states)
+        return start_restart.LifecycleRecognition(state,
+            "GAME OVER" if state in {"start", "restart"} else "SCORE 4")
+    monkeypatch.setattr(start_restart, "evaluate_lifecycle_evidence", assess)
     monitor = start_restart.StartRestartEvaluationMonitor(5)
     for index in range(10):
         monitor.observe(_image(), elapsed_s=index, observation_id=f"obs-{index}",
-            feature_action=( {"keys": ["Space"]} if index % 2 == 0 else None),
-            previous_execution_status=("completed" if index % 2 else None))
+            feature_action=({"keys": ["Space"]} if index % 2 == 0 else None),
+            feature_attempt_id=(f"attempt-{index}" if index % 2 == 0 else None),
+            previous_execution_status=("completed" if index % 2 else None),
+            previous_execution_attempt_id=(f"attempt-{index - 1}" if index % 2 else None))
     assert monitor.complete
     assert [item["kind"] for item in monitor.opportunities] == [
         "start", "restart", "start", "restart", "start"]

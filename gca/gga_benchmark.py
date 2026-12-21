@@ -1690,6 +1690,11 @@ _VERSION_EXECUTION_PROFILES["V2.4.0-GCA-Starter"] = {
     "starter_version": "V2.4.0",
     "profile_description": "GCA Starter V2.4.0 adds --eval-start-restart, a CPU-only evaluation mode that independently assesses screenshot-grounded start/restart opportunities, verifies physical actions and active-screen transitions, retains relevant screenshots and evidence, reports per-game success and recovery latency, and skips strategic post-game analysis",
 }
+_VERSION_EXECUTION_PROFILES["V2.4.1-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.4.0-GCA-Starter"],
+    "starter_version": "V2.4.1",
+    "profile_description": "GCA Starter V2.4.1 improves generic Start_Restart OCR with scaled and thresholded Tesseract passes, fuzzy lifecycle phrases, and OCR inside visually detected button contours; it adds localized visual recovery references, evaluates fresh active screenshots during recovery, recognizes non-title terminal transitions, and correlates each recovery result with its current action",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1848,7 +1853,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.4.0"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.4.1"}
 
 
 def latest_registered_version(agent: str,

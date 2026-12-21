@@ -157,6 +157,8 @@ class GcaStarterV2Mixin:
         controls = getattr(getattr(context.game, "player", None), "controls", None)
         allowed = set(self._allowed_keys)
         allowed.update(str(key) for key in (getattr(controls, "lifecycle_keys", ()) or ()))
+        allowed.update(str(key) for key in (getattr(controls, "start_keys", ()) or ()))
+        allowed.update(str(key) for key in (getattr(controls, "restart_keys", ()) or ()))
         self._script_library = ScriptLibrary(allowed_keys=allowed,
             allow_mouse=self._allow_mouse)
         self._load_standard_script_library()
@@ -415,14 +417,20 @@ class GcaStarterV2Mixin:
         result = controller.observe(bytes(image_bytes or b""), elapsed_s=float(observation.t),
             observation_id=getattr(observation, "observation_id", None),
             instructions=instructions,
-            allowed_keys=tuple(getattr(controls, "allowed_keys", ()) or
-                getattr(self, "_allowed_keys", ())),
+            allowed_keys=tuple(dict.fromkeys((
+                *(getattr(controls, "allowed_keys", ()) or ()),
+                *getattr(self, "_allowed_keys", ()),
+                *(getattr(controls, "lifecycle_keys", ()) or ()),
+                *(getattr(controls, "start_keys", ()) or ()),
+                *(getattr(controls, "restart_keys", ()) or ())))),
             lifecycle_keys=tuple(getattr(controls, "lifecycle_keys", ()) or ()),
             start_keys=tuple(getattr(controls, "start_keys", ()) or ()),
             restart_keys=tuple(getattr(controls, "restart_keys", ()) or ()),
             allow_mouse=bool(getattr(controls, "allow_mouse", getattr(self, "_allow_mouse", True))),
             previous_execution_status=status,
             previous_script_id=(previous.get("script_id") if previous else None),
+            previous_execution_attempt_id=(previous.get("start_restart_attempt_id")
+                if previous else None),
             previous_execution_pending=native_execution_pending)
         evaluator = getattr(self, "_start_restart_eval", None)
         if evaluator is not None:
@@ -432,7 +440,10 @@ class GcaStarterV2Mixin:
                 observation_id=getattr(observation, "observation_id", None),
                 feature_action=result.action,
                 previous_execution_status=status,
-                previous_execution_record=physical_execution_record)
+                previous_execution_record=physical_execution_record,
+                feature_attempt_id=result.attempt_id,
+                previous_execution_attempt_id=(previous.get("start_restart_attempt_id")
+                    if previous else None))
             if writer := getattr(self, "_trace_writer", None):
                 for payload in independent_events:
                     writer.emit("gcastarter.start_restart_eval", payload,
@@ -447,6 +458,10 @@ class GcaStarterV2Mixin:
                     self._start_restart_eval_complete_emitted = True
         self._lifecycle_state = result.state
         self._gameplay_confirmed = result.state == "active"
+        if result.state == "unknown":
+            # Unclear OCR is not active-game evidence. It is also not a
+            # recognized lifecycle screen, so normal CPU exploration proceeds.
+            return False, None
         writer = getattr(self, "_trace_writer", None)
         if writer is not None and result.state in {"start", "restart"} and (
                 not isinstance(prior_recovery, dict) or prior_recovery.get("kind") != result.state):
@@ -466,7 +481,7 @@ class GcaStarterV2Mixin:
                 self._last_successful_restart_script_id = controller.last_successful_script_id
             self._lifecycle_recovery = None
             return False, None
-        recovery = self._lifecycle_recovery
+        recovery = getattr(self, "_lifecycle_recovery", None)
         if not isinstance(recovery, dict) or recovery.get("kind") != result.state:
             recovery = {"kind": result.state, "started_at": float(observation.t)}
             self._lifecycle_recovery = recovery
@@ -530,7 +545,8 @@ class GcaStarterV2Mixin:
             "final_chunk": True, "script_final_chunk": True,
             "viewport": self._viewport, "frame_duration_ms": 1000.0 / fps,
             "source": "gcastarter_lifecycle_script",
-            "script_execution_id": self._active_script_execution_id}
+            "script_execution_id": self._active_script_execution_id,
+            "start_restart_attempt_id": result.attempt_id}
         return True, action
 
     def _strategic_system_prompt(self) -> str:

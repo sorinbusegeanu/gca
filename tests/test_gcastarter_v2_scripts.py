@@ -634,7 +634,7 @@ def test_initial_gameplay_without_public_start_cue_is_not_sent_lifecycle_input(m
 
     asyncio.run(policy.decide(_production_observation(0.0, stream.getvalue())))
 
-    assert policy._lifecycle_state == "active"
+    assert policy._lifecycle_state == "unknown"
     assert policy._last_action_source != "gcastarter_lifecycle_script"
 
 
@@ -652,7 +652,7 @@ def test_episode_clock_reset_preserves_active_startup_without_public_start_cue(m
     asyncio.run(policy.decide(_production_observation(0.0, image)))
     asyncio.run(policy.decide(_production_observation(0.0, image)))
 
-    assert policy._lifecycle_state == "active"
+    assert policy._lifecycle_state == "unknown"
     assert policy._last_action_source != "gcastarter_lifecycle_script"
 
 
@@ -1747,12 +1747,17 @@ def test_configured_findings_limit_is_used_in_prompt_schema_and_retained_memory(
 def test_partial_start_click_visual_transition_returns_to_cpu_script_exploration(monkeypatch):
     import asyncio
     from pathlib import Path
+    from agents._gcastarter import start_restart
     fixtures = Path("tests/fixtures/lifecycle")
     title_bytes = (fixtures / "asteroid_capitalist_play_menu_v10_2_80.jpg").read_bytes()
     active_bytes = (fixtures / "offline_active.jpg").read_bytes()
 
     policy = _activated_real_policy(monkeypatch, allowed_keys={"w"},
         control_notes="Click Play to start. Use W to move.")
+    monkeypatch.setattr(start_restart, "recognize_lifecycle", lambda image:
+        start_restart.LifecycleRecognition("start", "PLAY", button=(.5, .5))
+        if image == title_bytes else start_restart.LifecycleRecognition("active", "SCORE 2"))
+    policy._start_restart.asynchronous_ocr = False
     initial = _production_observation(0.0, title_bytes)
     start_decision = asyncio.run(policy.decide(initial))
     assert policy._previous_script["source"] == "gcastarter_lifecycle_script"
