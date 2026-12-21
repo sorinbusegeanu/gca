@@ -192,6 +192,46 @@ def test_retries_preserve_the_original_lifecycle_screen_reference(monkeypatch):
     assert feature._screen_similarity(controller._recovery_from, original_reference) == 1.0
 
 
+def test_new_recovery_opportunity_refreshes_reference_before_pending_execution_return(monkeypatch):
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition("start", "PRESS SPACE TO START"),
+        feature.LifecycleRecognition("unknown", ""),
+        feature.LifecycleRecognition("unknown", ""),
+        feature.LifecycleRecognition("restart", "GAME OVER"),
+        feature.LifecycleRecognition("restart", "GAME OVER"))
+    controller = feature.StartRestart()
+    initial_screen = _frame()
+    active_screen = _frame((20, 80, 30))
+    restart_screen = _frame((0, 0, 255))
+
+    start = controller.observe(initial_screen, elapsed_s=0, observation_id="start",
+        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
+    first_active = controller.observe(active_screen, elapsed_s=.2,
+        observation_id="active-1", previous_execution_status="completed",
+        previous_script_id="start-space", previous_execution_attempt_id=start.attempt_id,
+        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
+    assert first_active.reason == "awaiting fresh active-game confirmation"
+    active = controller.observe(active_screen, elapsed_s=.4, observation_id="active-2",
+        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
+    assert active.transition_confirmed
+
+    controller.observe(restart_screen, elapsed_s=.6, observation_id="new-restart-sample-1",
+        allowed_keys=("Space",), restart_keys=("Space",), allow_mouse=False)
+    controller.observe(restart_screen, elapsed_s=.8, observation_id="new-restart-sample-2",
+        allowed_keys=("Space",), restart_keys=("Space",), allow_mouse=False)
+    waiting = controller.observe(restart_screen, elapsed_s=1.0,
+        observation_id="new-restart-pending", previous_execution_pending=True,
+        allowed_keys=("Space",), restart_keys=("Space",), allow_mouse=False)
+    assert waiting.reason == "waiting for prior native execution"
+    assert feature._screen_similarity(controller._recovery_from,
+        Image.open(BytesIO(restart_screen)).convert("RGB")) == 1.0
+
+    controller.observe(restart_screen, elapsed_s=1.2, observation_id="new-restart-ready",
+        allowed_keys=("Space",), restart_keys=("Space",), allow_mouse=False)
+    assert feature._screen_similarity(controller._recovery_from,
+        Image.open(BytesIO(restart_screen)).convert("RGB")) == 1.0
+
+
 def test_restart_key_quotes_and_retries_until_screen_transition(monkeypatch):
     _recognition(monkeypatch,
         feature.LifecycleRecognition("restart", "MISSION SUCCESS Press ‘'R' to restart!",

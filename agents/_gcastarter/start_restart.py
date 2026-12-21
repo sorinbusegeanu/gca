@@ -856,6 +856,12 @@ class StartRestart:
                 _screen_similarity(self._reference_start, image) >= self.similarity_threshold)
             if recognition.state in {"restart", "start"} or returned_to_start:
                 self.state = recognition.state if recognition.state in {"restart", "start"} else "restart"
+                # Capture the new opportunity before the pending-native-action
+                # gate below can return. On the next observation prior_state
+                # already equals this lifecycle state, so deferred candidate
+                # initialization cannot reliably detect the context change.
+                self._recovery_from = image.copy()
+                self._recovery_started_at = float(elapsed_s)
         elif self.state in {"start", "restart"}:
             active_evidence = (recognition.state == "active" and
                 bool(_ACTIVE_HUD.search(recognition.text)))

@@ -1720,6 +1720,11 @@ _VERSION_EXECUTION_PROFILES["V2.4.6-GCA-Starter"] = {
     "starter_version": "V2.4.6",
     "profile_description": "GCA Starter V2.4.6 binds asynchronous lifecycle OCR results to their submitted source screenshots, retains matched deferred execution feedback until its recovery attempt is processed, and keeps the original lifecycle reference through retries and inconclusive transition observations",
 }
+_VERSION_EXECUTION_PROFILES["V2.4.7-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.4.6-GCA-Starter"],
+    "starter_version": "V2.4.7",
+    "profile_description": "GCA Starter V2.4.7 captures a newly recognized start or restart screen as the recovery reference before returning for an in-flight native action, so the next observation cannot mistake a previous opportunity's reference for the current one",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1878,7 +1883,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.4.6"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.4.7"}
 
 
 def latest_registered_version(agent: str,

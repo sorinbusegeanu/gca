@@ -96,13 +96,101 @@ experiment but do not substitute for current-model ground truth.
 
 ## Conclusion
 
-The run demonstrates that the pretrained CPU models can produce region boxes,
-per-crop text and confidence across all 285 screenshot files at 258.0 ms mean
-and 343.8 ms P95. It does not validate the five requested capabilities against
-complete independent ground truth. GetScore has useful prior localized
-recognition evidence, GetHealth and ReadInstructions have only the prior
-screenshot-level parser evidence, and GetTextRegions and StartRestart remain
-unvalidated. No capability is approved for harness integration by this
-experiment. Complete per-capability precision/recall/exactness requires
-manually annotated boxes and expected values/text for each relevant screenshot,
-plus StartRestart and graphical-health labels.
+The run demonstrates region boxes, per-crop text and confidence across all 285
+files at 258.0 ms mean and 343.8 ms P95. The visual audit and available labels
+support the additional screenshot-level results below. Complete
+GetTextRegions box precision/recall and exact health/instruction text still
+require per-region transcriptions that are absent from retained annotations.
+
+## Visual audit and capability scoring of the saved run
+
+All 285 screenshots were visually reviewed in 15 game-ordered contact sheets.
+This established the StartRestart positive set (Asteroid Capitalist 4,
+Blarglike 3, Cavebots 0, Off Line 87), confirmed the visible layouts, and
+identified Asteroid Capitalist's graphical life-icon row. Existing independent
+CSV labels provide screenshot-level GetScore, GetHealth and ReadInstructions
+presence. The verified score file provides values and manual score crop
+coordinates for 200 screenshot instances.
+
+Screenshot-level semantic candidates were extracted from saved crop strings.
+Because detector regions can split one line, boxes were grouped by visual line
+and read left to right before applying generic field and instruction cues. A
+hit means at least one relevant candidate was returned. Precision and recall
+below are screenshot-level, not field-level exactness.
+
+| Capability | Game | Screenshots | Relevant | Candidate hits | False positives | Missed | Precision | Recall | Exact value/text |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| GetScore | Asteroid Capitalist | 50 | 46 | 0 | 0 | 46 | N/A | 0.0% | 0/46 |
+| GetScore | Blarglike | 57 | 54 | 0 | 0 | 54 | N/A | 0.0% | 0/54 |
+| GetScore | Cavebots | 78 | 0 | 0 | 0 | 0 | N/A | N/A | N/A |
+| GetScore | Off Line | 100 | 100 | 87 | 0 | 13 | 100.0% | 87.0% | 97/100 verified values |
+| **GetScore** | **Overall** | **285** | **200** | **87** | **0** | **113** | **100.0%** | **43.5%** | **97/200 (48.5%)** |
+| GetHealth numeric | Asteroid Capitalist | 50 | 0 | 0 | 0 | 0 | N/A | N/A | N/A |
+| GetHealth numeric | Blarglike | 57 | 54 | 52 | 0 | 2 | 100.0% | 96.3% | N/A: full expected values unavailable |
+| GetHealth numeric | Cavebots | 78 | 78 | 78 | 0 | 0 | 100.0% | 100.0% | N/A: complete field values not independently transcribed |
+| GetHealth numeric | Off Line | 100 | 0 | 0 | 0 | 0 | N/A | N/A | N/A |
+| **GetHealth numeric** | **Overall** | **285** | **132** | **130** | **0** | **2** | **100.0%** | **98.5%** | **N/A** |
+| StartRestart | Asteroid Capitalist | 50 | 4 | 4 | 0 | 0 | 100.0% | 100.0% | 4/4 prompts; button boxes not scored |
+| StartRestart | Blarglike | 57 | 3 | 0 | 0 | 3 | N/A | 0.0% | 0/3 prompts |
+| StartRestart | Cavebots | 78 | 0 | 0 | 0 | 0 | N/A | N/A | N/A |
+| StartRestart | Off Line | 100 | 87 | 3 | 0 | 84 | 100.0% | 3.4% | 3/87 prompts |
+| **StartRestart** | **Overall** | **285** | **94** | **7** | **0** | **87** | **100.0%** | **7.4%** | **7/94 prompts** |
+| ReadInstructions | Asteroid Capitalist | 50 | 4 | 4 | 0 | 0 | 100.0% | 100.0% | N/A: no complete transcript set |
+| ReadInstructions | Blarglike | 57 | 0 | 0 | 0 | 0 | N/A | N/A | N/A |
+| ReadInstructions | Cavebots | 78 | 78 | 46 | 0 | 32 | 100.0% | 59.0% | N/A: partial hint transcripts |
+| ReadInstructions | Off Line | 100 | 87 | 87 | 0 | 0 | 100.0% | 100.0% | N/A: no per-crop transcript audit |
+| **ReadInstructions** | **Overall** | **285** | **169** | **137** | **0** | **32** | **100.0%** | **81.1%** | **N/A** |
+
+StartRestart expected controls from visual inspection are Play-button click for
+Asteroid Capitalist, any key for Blarglike, and Space for Off Line. Only
+Asteroid Capitalist has a visible button box. All 50 Asteroid Capitalist
+gameplay screens show graphical life icons and no readable numeric life value.
+The icon row is separate from numeric health availability.
+
+### Score localization and exact recognition
+
+The detector boxes were compared against retained manual score crops on 200
+score-relevant instances. A localization hit means the union of predicted
+boxes intersecting the manual field has IoU >= 0.30, allowing for the detector
+to split adjacent text crops. The previous Blarglike ROI covered a merged HUD
+row; visual review narrowed its score field to `[530, 6, 625, 29]` in native
+screenshot coordinates. Recall is over relevant fields. Score-field false
+detections cannot be counted because complete non-score text GT boxes are not
+available.
+
+| Game | Relevant | Localized | Localization recall | Exact numeric | Exact accuracy | Exact given localization |
+|---|---:|---:|---:|---:|---:|---:|
+| Asteroid Capitalist | 46 | 44 | 95.7% | 0 | 0.0% | 0.0% |
+| Blarglike | 54 | 0 | 0.0% | 0 | 0.0% | N/A |
+| Cavebots | 0 | 0 | N/A | N/A | N/A | N/A |
+| Off Line | 100 | 97 | 97.0% | 97 | 97.0% | 100.0% |
+| **Overall** | **200** | **141** | **70.5%** | **97** | **48.5%** | **68.8%** |
+
+The region-first score exactness (48.5%) is below the previous full-screen
+result of 68.5% (137/200). It misses all Blarglike score fields. Asteroid
+Capitalist's score area is usually localized but `$0` is not recognized
+numerically. Off Line reads correctly when localized. Prior manually localized
+recognition remains 385/387 (99.5%), conditional on an externally supplied
+score crop; it does not validate automatic localization.
+
+### Latency and per-screenshot evidence
+
+Semantic extraction took 0.037 ms mean / 0.057 ms P95. Including extraction,
+end-to-end mean / P95 was 258.064 / 343.829 ms. Detection and crop-recognition
+latencies per game are in the earlier table. These are one CPU run.
+
+`text_regions/manual_visual_audit_and_predictions.jsonl` contains all 285
+source screenshots, current boxes/text/confidences, independent presence
+labels, StartRestart prompts/controls, and verified score values/ROIs where
+available. `text_regions/score_per_screenshot.jsonl` includes each verified
+score value, manual ROI, current prediction and exact-match result.
+The 15 visual audit sheets are retained under
+`text_regions/manual_review_sheets/`.
+
+GetTextRegions still has no complete independently transcribed box set, so its
+localization precision/recall and exact text accuracy are N/A. Full numeric
+health values, complete instruction transcripts, and point-level StartRestart
+button localization are also not fully scored. The available evidence supports
+Off Line score recognition and Asteroid Capitalist StartRestart only as narrow
+screenshot-family candidates; it does not justify authoritative general
+harness integration.
