@@ -635,6 +635,7 @@ class StartRestart:
         self._last_recognition = LifecycleRecognition("unknown", "")
         self._last_raw_recognition: LifecycleRecognition | None = None
         self._last_raw_recognition_observation_id: str | None = None
+        self._last_raw_recognition_source_observation_id: str | None = None
         self._recovery_started_at: float | None = None
         self.last_successful_script_id: str | None = None
         self.last_successful_action: dict[str, Any] | None = None
@@ -645,6 +646,7 @@ class StartRestart:
         self._ocr_future_observation_id: str | None = None
         self._ocr_future_initial = False
         self._recognized_image: Image.Image | None = None
+        self._recognition_cached_source_observation_id: str | None = None
         self._recognition_cached: LifecycleRecognition | None = None
         self._learned_recovery_references: list[dict[str, Any]] = []
         self._matched_recovery_reference: dict[str, Any] | None = None
@@ -773,6 +775,7 @@ class StartRestart:
                 reason="awaiting stable screenshots")
         raw_recognition = None
         raw_observation_id = observation_key
+        raw_source_observation_id = observation_key
         if self.asynchronous_ocr:
             if (self._recognition_cached is not None and self._recognized_image is not None and
                     _screen_similarity(self._recognized_image, image) >= self.similarity_threshold):
@@ -780,6 +783,7 @@ class StartRestart:
                 # The cached OCR is accepted for this frame only because the
                 # controller has just confirmed visual similarity.
                 raw_observation_id = observation_key
+                raw_source_observation_id = self._recognition_cached_source_observation_id
             elif self._ocr_future is None:
                 self._ocr_future_image = image.copy()
                 self._ocr_future_initial = initial
@@ -794,26 +798,27 @@ class StartRestart:
                 except Exception:
                     recognition = LifecycleRecognition("unknown", "")
                 source_image = self._ocr_future_image
-                source_was_initial = self._ocr_future_initial
-                raw_observation_id = getattr(self, "_ocr_future_observation_id", None)
+                source_observation_id = self._ocr_future_observation_id
                 self._ocr_future = None
                 self._ocr_future_image = None
                 self._ocr_future_observation_id = None
                 self._ocr_future_initial = False
-                if (not was_recovering and not source_was_initial and source_image is not None and _screen_similarity(source_image, image) <
-                        self.similarity_threshold):
+                source_matches_current = (source_image is not None and
+                    _screen_similarity(source_image, image) >= self.similarity_threshold)
+                if not source_matches_current and not source_was_initial:
                     return StartRestartDecision(self.state, True, reason="OCR source screenshot is stale")
                 self._recognition_cached = recognition
-                self._recognized_image = image.copy()
-                raw_observation_id = (observation_key if source_image is not None and
-                    _screen_similarity(source_image, image) >= self.similarity_threshold
-                    else None)
+                self._recognized_image = source_image.copy()
+                self._recognition_cached_source_observation_id = source_observation_id
+                raw_observation_id = observation_key if source_matches_current else None
+                raw_source_observation_id = source_observation_id
             raw_recognition = recognition
         else:
             raw_recognition = recognize_lifecycle(bytes(image_bytes))
             recognition = self._apply_visual_reference(raw_recognition, image)
         self._last_raw_recognition = raw_recognition
         self._last_raw_recognition_observation_id = raw_observation_id
+        self._last_raw_recognition_source_observation_id = raw_source_observation_id
         if self.asynchronous_ocr:
             recognition = self._apply_visual_reference(recognition, image)
         start_instruction = bool(re.search(
@@ -828,12 +833,13 @@ class StartRestart:
         self._samples = self._samples[-SAMPLES_REQUIRED:]
         self._last_recognition = recognition
         deferred = self._deferred_execution_feedback
+        deferred_attempt_id = None
         if (deferred is not None and self._previous_attempt is not None and
                 deferred.get("attempt_id") == self._previous_attempt.get("attempt_id")):
             previous_execution_attempt_id = str(deferred["attempt_id"])
             previous_execution_status = str(deferred["status"])
             previous_script_id = deferred.get("script_id")
-            self._deferred_execution_feedback = None
+            deferred_attempt_id = str(deferred["attempt_id"])
         matched_attempt = (self._previous_attempt is not None and
             previous_execution_attempt_id == self._previous_attempt.get("attempt_id"))
         if matched_attempt and previous_execution_status == "completed" and previous_script_id:
@@ -875,6 +881,7 @@ class StartRestart:
                         self._learned_recovery_references = self._learned_recovery_references[-16:]
                     self.state = "active"
                     self._previous_attempt = None
+                    self._deferred_execution_feedback = None
                     self._candidates = []
                     self._candidate_index = 0
                     self.last_successful_action = self._last_confirmed_action
@@ -906,6 +913,9 @@ class StartRestart:
                 reason="waiting for prior native execution")
 
         if prior_state != self.state or not self._candidates:
+            recovery_context_changed = prior_state != self.state
+            if recovery_context_changed:
+                self._deferred_execution_feedback = None
             self._candidates = self._candidates_for_current(recognition, allowed_keys,
                 lifecycle_keys, start_keys, restart_keys, allow_mouse, instructions)
             self._candidate_index = 0
@@ -917,8 +927,9 @@ class StartRestart:
             self._last_recovery_observation_id = observation_key
             self._last_confirmed_script_id = None
             self._last_confirmed_action = None
-            self._recovery_from = image.copy()
-            self._recovery_started_at = float(elapsed_s)
+            if recovery_context_changed or self._recovery_from is None:
+                self._recovery_from = image.copy()
+                self._recovery_started_at = float(elapsed_s)
 
         if self._previous_attempt is not None:
             matched_attempt = (previous_execution_attempt_id ==
@@ -933,16 +944,10 @@ class StartRestart:
                 self._candidate_failures += 1
                 if self._candidate_failures < 2:
                     self._previous_attempt = None
-                    # Keep the original recovery-screen reference if the
-                    # execution-completion observation already supplied the
-                    # first active-screen confirmation. Replacing it with that
-                    # active frame would make the next identical active frame
-                    # look like no transition and strand ownership in recovery.
-                    if self._active_confirmations == 0:
-                        self._recovery_from = image.copy()
-                        self._awaiting_transition = 2
-                    else:
-                        self._awaiting_transition = 0
+                    self._awaiting_transition = 2 if self._active_confirmations == 0 else 0
+                    if (self._deferred_execution_feedback is not None and
+                            self._deferred_execution_feedback.get("attempt_id") == deferred_attempt_id):
+                        self._deferred_execution_feedback = None
                     return StartRestartDecision(self.state, True, reason="waiting for recovery transition")
             elif previous_execution_status in {
                     "failed", "partial", "mismatch", "interrupted", "unverified"}:
@@ -954,6 +959,9 @@ class StartRestart:
                 self._candidate_index = (self._candidate_index + 1) % max(1, len(self._candidates))
                 self._candidate_failures = 0
             self._previous_attempt = None
+            if (self._deferred_execution_feedback is not None and
+                    self._deferred_execution_feedback.get("attempt_id") == deferred_attempt_id):
+                self._deferred_execution_feedback = None
 
         if self._awaiting_transition > 0:
             self._awaiting_transition -= 1
@@ -962,6 +970,10 @@ class StartRestart:
 
         if not self._candidates:
             return StartRestartDecision(self.state, True, reason="no supported recovery control")
+        if (self._deferred_execution_feedback is not None and
+                self._deferred_execution_feedback.get("attempt_id") !=
+                (self._previous_attempt or {}).get("attempt_id")):
+            self._deferred_execution_feedback = None
         action = self._candidates[self._candidate_index]
         attempt_id = uuid.uuid4().hex
         self._previous_attempt = {"action": action, "elapsed_s": float(elapsed_s),

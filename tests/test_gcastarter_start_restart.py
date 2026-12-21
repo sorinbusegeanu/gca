@@ -97,12 +97,84 @@ def test_terminal_execution_is_retained_while_async_ocr_is_pending(monkeypatch):
     active_ocr.set_result(feature.LifecycleRecognition("unknown", ""))
     confirmed = controller.observe(active, elapsed_s=.6, observation_id="active-2",
         allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
+    assert controller._deferred_execution_feedback is not None
+    assert controller._deferred_execution_feedback["attempt_id"] == start.attempt_id
     resumed = controller.observe(active, elapsed_s=.8, observation_id="active-3",
         allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
 
     assert confirmed.reason == "awaiting fresh active-game confirmation"
     assert resumed.state == "active"
     assert resumed.transition_confirmed
+    assert controller._deferred_execution_feedback is None
+
+
+def test_recovery_ocr_cache_stays_bound_to_its_source_screenshot(monkeypatch):
+    from concurrent.futures import Future
+    from PIL import ImageChops
+
+    title_ocr = Future()
+    title_ocr.set_result(feature.LifecycleRecognition("start", "PRESS SPACE TO START"))
+    stale_recovery_ocr = Future()
+    stale_recovery_ocr.set_result(feature.LifecycleRecognition("start", "PRESS SPACE TO START"))
+    newest_recovery_ocr = Future()
+
+    class ControlledOcrPool:
+        def __init__(self):
+            self.futures = iter((title_ocr, stale_recovery_ocr, newest_recovery_ocr))
+            self.submit_count = 0
+
+        def submit(self, _function, _image):
+            self.submit_count += 1
+            return next(self.futures)
+
+    pool = ControlledOcrPool()
+    monkeypatch.setattr(feature, "_OCR_POOL", pool)
+    controller = feature.StartRestart(asynchronous_ocr=True)
+    title, source, newer = _frame(), _frame((30, 90, 20)), _frame((180, 20, 30))
+    controls = {"allowed_keys": ("Space",), "start_keys": ("Space",),
+        "allow_mouse": False}
+
+    controller.observe(title, elapsed_s=0, observation_id="title-source", **controls)
+    start = controller.observe(title, elapsed_s=.2, observation_id="title-read",
+        **controls)
+    assert start.action is not None
+    assert controller._recognition_cached_source_observation_id == "title-source"
+
+    pending = controller.observe(source, elapsed_s=.4, observation_id="recovery-source",
+        **controls)
+    assert pending.reason == "OCR assessment pending"
+    stale = controller.observe(newer, elapsed_s=.6, observation_id="new-recovery-frame",
+        **controls)
+    assert stale.reason == "OCR source screenshot is stale"
+    assert controller._recognized_image is not None
+    assert ImageChops.difference(controller._recognized_image,
+        Image.open(BytesIO(title)).convert("RGB")).getbbox() is None
+
+    retry = controller.observe(newer, elapsed_s=.8, observation_id="new-recovery-frame-2",
+        **controls)
+    assert retry.reason == "OCR assessment pending"
+    assert pool.submit_count == 3
+    assert controller._ocr_future_observation_id == "new-recovery-frame-2"
+
+
+def test_retries_preserve_the_original_lifecycle_screen_reference(monkeypatch):
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition("start", "PRESS SPACE TO START"),
+        feature.LifecycleRecognition("start", "PRESS SPACE TO START"))
+    controller = feature.StartRestart()
+    original = _frame()
+    changed_lifecycle_frame = _frame((50, 10, 10))
+    start = controller.observe(original, elapsed_s=0, observation_id="title-original",
+        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
+    original_reference = controller._recovery_from.copy()
+    retry_wait = controller.observe(changed_lifecycle_frame, elapsed_s=.2,
+        observation_id="title-updated", previous_execution_status="completed",
+        previous_script_id="start-space",
+        previous_execution_attempt_id=start.attempt_id,
+        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
+
+    assert retry_wait.reason == "waiting for recovery transition"
+    assert feature._screen_similarity(controller._recovery_from, original_reference) == 1.0
 
 
 def test_restart_key_quotes_and_retries_until_screen_transition(monkeypatch):
