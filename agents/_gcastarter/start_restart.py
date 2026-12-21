@@ -362,12 +362,20 @@ def recognize_lifecycle(image_bytes: bytes) -> LifecycleRecognition:
 
 
 def evaluate_lifecycle_evidence(image_bytes: bytes) -> LifecycleRecognition:
-    """Independent, conservative assessor used by start/restart evaluation."""
+    """Independent conservative assessment for start/restart evaluation.
+
+    This uses the OCR evidence and its own rule set; it never reads the policy
+    recognizer's classification or visual-reference cache.
+    """
     text, boxes = _ocr(bytes(image_bytes))
-    restart_cue, start_cue = _lifecycle_cues(text)
-    active = _ACTIVE_HUD.search(text)
-    state = ("restart" if restart_cue else "start" if start_cue else
-        "active" if active else "unknown")
+    terminal = re.search(r"\b(game\s+over|you\s+died|try\s+again|restart|play\s+again|"
+        r"congratulations?|you\s+win|mission\s+complete|level\s+complete|victory|"
+        r"earned\s+(?:a\s+)?reward)\b", text, re.I)
+    start_message = re.search(r"\b(title\s+screen|start\s+game|new\s+game|"
+        r"click\s+to\s+start|press\s+[a-z0-9 ]{1,12}\s+to\s+(?:start|begin|play))\b",
+        text, re.I)
+    active = re.search(r"\b(?:score|health|lives?|energy|level|time)\s*[:#]?\s*\d+", text, re.I)
+    state = "restart" if terminal else "start" if start_message else "active" if active else "unknown"
     button = None
     try:
         width, height = Image.open(BytesIO(image_bytes)).size
