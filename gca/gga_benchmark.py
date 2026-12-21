@@ -1760,6 +1760,11 @@ _VERSION_EXECUTION_PROFILES["V2.7.3-GCA-Starter"] = {
     "starter_version": "V2.7.3",
     "profile_description": "GCA Starter V2.7.3 returns a gameplay action on every CPU selection, repeats the current UCB arm between reselections, ages arms across actual selections, and measures held-step progress only from verified hold duration; it retains Start_Restart lifecycle ownership, PP-OCR shadow mode, exponential CPU decay, and V2.7.2 always-published run summaries",
 }
+_VERSION_EXECUTION_PROFILES["V2.7.4-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.7.3-GCA-Starter"],
+    "starter_version": "V2.7.4",
+    "profile_description": "GCA Starter V2.7.4 counts Start_Restart recovery only after input ownership is acquired, correlates each opportunity with a unique recovery ID, invalidates stale gameplay recommendations once per recovery transition, and content-addresses lifecycle scripts so current selected coordinates cannot be replaced by older registrations; it retains V2.7.3 CPU selection and verified duration behavior",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1918,7 +1923,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.7.3"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.7.4"}
 
 
 def latest_registered_version(agent: str,

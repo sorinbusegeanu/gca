@@ -1100,7 +1100,9 @@ def _render_episode(report: Mapping[str, Any]) -> str:
 def calculate_start_restart_metrics(events: list[Mapping[str, Any]]) -> dict[str, Any]:
     """Summarize verified lifecycle recovery durations emitted by GCA Starter."""
     durations: dict[str, list[float]] = {"start": [], "restart": []}
-    started: dict[str, list[float]] = {"start": [], "restart": []}
+    opportunities: dict[str, dict[str, Any]] = {}
+    legacy_pending: dict[str, str | None] = {"start": None, "restart": None}
+    legacy_counter = 0
     for event in events:
         if str(event.get("event_type") or "") != "gcastarter.start_restart":
             continue
@@ -1109,12 +1111,47 @@ def calculate_start_restart_metrics(events: list[Mapping[str, Any]]) -> dict[str
         if kind not in durations:
             continue
         if payload.get("phase") == "recovery_started":
-            started[kind].append(float(event.get("elapsed_gameplay_s") or 0.0))
+            if payload.get("owns_input") is False:
+                continue
+            recovery_id = payload.get("recovery_id")
+            if recovery_id is None:
+                # Older traces lack a stable opportunity ID. Keep repeated
+                # start markers for the same unresolved lifecycle state in one
+                # opportunity until a terminal event closes it.
+                if legacy_pending[kind] is not None:
+                    continue
+                legacy_counter += 1
+                recovery_id = f"legacy-{legacy_counter}"
+                legacy_pending[kind] = str(recovery_id)
+            recovery_id = str(recovery_id)
+            opportunities.setdefault(recovery_id, {"kind": kind, "status": "started"})
         elif payload.get("phase") == "recovery_succeeded":
             value = payload.get("duration_s")
-            if isinstance(value, (int, float)) and math.isfinite(float(value)) and value >= 0:
+            recovery_id = payload.get("recovery_id")
+            if recovery_id is None:
+                recovery_id = legacy_pending[kind]
+            opportunity = opportunities.get(str(recovery_id)) if recovery_id is not None else None
+            if (opportunity is not None and opportunity["kind"] == kind and
+                    opportunity["status"] == "started" and isinstance(value, (int, float)) and
+                    math.isfinite(float(value)) and value >= 0):
+                opportunity["status"] = "confirmed"
                 durations[kind].append(float(value))
+                if str(recovery_id).startswith("legacy-"):
+                    legacy_pending[kind] = None
+        elif payload.get("phase") == "recovery_unconfirmed":
+            recovery_id = payload.get("recovery_id")
+            if recovery_id is None:
+                recovery_id = legacy_pending[kind]
+            opportunity = opportunities.get(str(recovery_id)) if recovery_id is not None else None
+            if opportunity is not None and opportunity["status"] == "started":
+                opportunity["status"] = "unconfirmed"
+                if str(recovery_id).startswith("legacy-"):
+                    legacy_pending[kind] = None
+    started = {kind: [opportunity for opportunity in opportunities.values()
+        if opportunity["kind"] == kind] for kind in durations}
     all_durations = durations["start"] + durations["restart"]
+    confirmed_count = sum(1 for opportunity in opportunities.values()
+        if opportunity["status"] == "confirmed")
     return {"start_count": len(durations["start"]),
         "restart_count": len(durations["restart"]),
         "start_average_s": (statistics.mean(durations["start"]) if durations["start"] else None),
@@ -1124,7 +1161,8 @@ def calculate_start_restart_metrics(events: list[Mapping[str, Any]]) -> dict[str
         "restart_durations_s": list(durations["restart"]),
         "durations_s": list(all_durations),
         "started_count": sum(len(values) for values in started.values()),
-        "unconfirmed_count": sum(len(values) for values in started.values()) - len(all_durations)}
+        "confirmed_count": confirmed_count,
+        "unconfirmed_count": sum(len(values) for values in started.values()) - confirmed_count}
 
 
 def render_postmortem(report: Mapping[str, Any]) -> str:
@@ -1147,10 +1185,19 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
             return f"{statistics.mean(values):.2f}s" if values else "N/A"
         starts = sum(len(row.get("start_durations_s", ())) for row in metrics if isinstance(row, Mapping))
         restarts = sum(len(row.get("restart_durations_s", ())) for row in metrics if isinstance(row, Mapping))
-        attempts = sum(int(row.get("started_count", 0)) for row in metrics if isinstance(row, Mapping))
+        confirmed = unconfirmed = 0
+        for row in metrics:
+            if not isinstance(row, Mapping):
+                continue
+            row_confirmed = int(row.get("confirmed_count",
+                len(row.get("start_durations_s", ())) +
+                len(row.get("restart_durations_s", ()))))
+            confirmed += row_confirmed
+            unconfirmed += int(row.get("unconfirmed_count",
+                max(0, int(row.get("started_count", 0)) - row_confirmed)))
         lines.append(f"| {game_id} | {average('start_durations_s')} | "
             f"{average('restart_durations_s')} | {average('durations_s')} | "
-            f"{starts + restarts} | {max(0, attempts - starts - restarts)} |")
+            f"{confirmed} | {unconfirmed} |")
     if not by_game:
         lines.append("| No lifecycle timing events | N/A | N/A | N/A | 0 | 0 |")
     lines.append("")

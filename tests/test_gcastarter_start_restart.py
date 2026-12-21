@@ -908,3 +908,83 @@ def test_postmortem_reports_per_game_verified_start_restart_average():
         "start_restart_metrics": metrics}]})
     assert "## Start_Restart timing" in report
     assert "| example | 2.00s | 4.00s | 3.00s | 2 | 0 |" in report
+
+
+def test_start_restart_metrics_deduplicate_and_pair_recovery_ids():
+    from tools.gga_postmortem import calculate_start_restart_metrics
+
+    events = [
+        {"event_type": "gcastarter.start_restart", "elapsed_gameplay_s": 1.0,
+         "payload": {"phase": "recovery_started", "kind": "start",
+                     "recovery_id": "owned-1", "owns_input": True}},
+        # Repeated trace delivery for the same opportunity must not count twice.
+        {"event_type": "gcastarter.start_restart", "elapsed_gameplay_s": 1.0,
+         "payload": {"phase": "recovery_started", "kind": "start",
+                     "recovery_id": "owned-1", "owns_input": True}},
+        {"event_type": "gcastarter.start_restart", "elapsed_gameplay_s": 2.5,
+         "payload": {"phase": "recovery_succeeded", "kind": "start",
+                     "recovery_id": "owned-1", "duration_s": 1.5}},
+        # A screen that never acquired ownership is not a recovery opportunity.
+        {"event_type": "gcastarter.start_restart", "elapsed_gameplay_s": 3.0,
+         "payload": {"phase": "recovery_started", "kind": "restart",
+                     "recovery_id": "not-owned", "owns_input": False}},
+        {"event_type": "gcastarter.start_restart", "elapsed_gameplay_s": 4.0,
+         "payload": {"phase": "recovery_started", "kind": "restart",
+                     "recovery_id": "owned-2", "owns_input": True}},
+    ]
+
+    metrics = calculate_start_restart_metrics(events)
+
+    assert metrics["started_count"] == 2
+    assert metrics["confirmed_count"] == 1
+    assert metrics["unconfirmed_count"] == 1
+
+
+def test_start_restart_metrics_do_not_confirm_an_unmatched_success():
+    from tools.gga_postmortem import calculate_start_restart_metrics
+
+    events = [{"event_type": "gcastarter.start_restart", "elapsed_gameplay_s": 2.0,
+               "payload": {"phase": "recovery_succeeded", "kind": "restart",
+                           "recovery_id": "orphan", "duration_s": 1.0}}]
+
+    metrics = calculate_start_restart_metrics(events)
+
+    assert metrics["confirmed_count"] == 0
+    assert metrics["unconfirmed_count"] == 0
+
+
+def test_start_restart_metrics_keep_terminal_unconfirmed_outcome():
+    from tools.gga_postmortem import calculate_start_restart_metrics
+
+    events = [
+        {"event_type": "gcastarter.start_restart", "elapsed_gameplay_s": 1.0,
+         "payload": {"phase": "recovery_started", "kind": "restart",
+                     "recovery_id": "recovery-1", "owns_input": True}},
+        {"event_type": "gcastarter.start_restart", "elapsed_gameplay_s": 2.0,
+         "payload": {"phase": "recovery_unconfirmed", "kind": "restart",
+                     "recovery_id": "recovery-1"}},
+        # A duplicate or late success cannot rewrite a terminal outcome.
+        {"event_type": "gcastarter.start_restart", "elapsed_gameplay_s": 2.1,
+         "payload": {"phase": "recovery_succeeded", "kind": "restart",
+                     "recovery_id": "recovery-1", "duration_s": 1.0}},
+    ]
+
+    metrics = calculate_start_restart_metrics(events)
+
+    assert metrics["started_count"] == 1
+    assert metrics["confirmed_count"] == 0
+    assert metrics["unconfirmed_count"] == 1
+
+
+def test_start_restart_metrics_collapse_repeated_legacy_markers_until_resolution():
+    from tools.gga_postmortem import calculate_start_restart_metrics
+
+    events = [{"event_type": "gcastarter.start_restart", "elapsed_gameplay_s": t,
+               "payload": {"phase": "recovery_started", "kind": "start"}}
+              for t in (1.0, 1.2, 1.4, 1.6)]
+
+    metrics = calculate_start_restart_metrics(events)
+
+    assert metrics["started_count"] == 1
+    assert metrics["confirmed_count"] == 0
+    assert metrics["unconfirmed_count"] == 1

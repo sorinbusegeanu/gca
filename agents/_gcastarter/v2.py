@@ -475,17 +475,20 @@ class GcaStarterV2Mixin:
                 elapsed_s=float(observation.t),
                 correlations={"observation_id": getattr(observation, "observation_id", None)})
         if result.state == "unknown":
+            if isinstance(prior_recovery, dict) and not result.owns_input:
+                if writer is not None:
+                    writer.emit("gcastarter.start_restart", {
+                        "phase": "recovery_unconfirmed", "kind": prior_recovery.get("kind"),
+                        "recovery_id": prior_recovery.get("recovery_id"),
+                        "reason": result.reason}, elapsed_s=float(observation.t))
+                self._lifecycle_recovery = None
             return result.owns_input, None
-        if writer is not None and result.state in {"start", "restart"} and (
-                not isinstance(prior_recovery, dict) or prior_recovery.get("kind") != result.state):
-            writer.emit("gcastarter.start_restart", {
-                "phase": "recovery_started", "kind": result.state,
-                "source": "initial_observation" if prior_lifecycle_state == "start" else "stable_lifecycle_screen"},
-                elapsed_s=float(observation.t))
         if result.state == "active":
             if isinstance(prior_recovery, dict) and writer is not None:
+                phase = "recovery_succeeded" if result.transition_confirmed else "recovery_unconfirmed"
                 writer.emit("gcastarter.start_restart", {
-                    "phase": "recovery_succeeded", "kind": prior_recovery.get("kind"),
+                    "phase": phase, "kind": prior_recovery.get("kind"),
+                    "recovery_id": prior_recovery.get("recovery_id"),
                     "duration_s": max(0.0, float(observation.t) -
                         float(prior_recovery.get("started_at", observation.t)))},
                     elapsed_s=float(observation.t))
@@ -495,16 +498,34 @@ class GcaStarterV2Mixin:
             self._lifecycle_recovery = None
             return result.owns_input, None
         if not result.owns_input:
+            if isinstance(prior_recovery, dict) and writer is not None:
+                writer.emit("gcastarter.start_restart", {
+                    "phase": "recovery_unconfirmed", "kind": prior_recovery.get("kind"),
+                    "recovery_id": prior_recovery.get("recovery_id"),
+                    "reason": result.reason}, elapsed_s=float(observation.t))
             self._lifecycle_recovery = None
             return False, None
         recovery = getattr(self, "_lifecycle_recovery", None)
         if not isinstance(recovery, dict) or recovery.get("kind") != result.state:
-            recovery = {"kind": result.state, "started_at": float(observation.t)}
+            if isinstance(recovery, dict) and writer is not None:
+                writer.emit("gcastarter.start_restart", {
+                    "phase": "recovery_unconfirmed", "kind": recovery.get("kind"),
+                    "recovery_id": recovery.get("recovery_id"),
+                    "reason": "lifecycle recovery state changed"}, elapsed_s=float(observation.t))
+            recovery = {"kind": result.state, "started_at": float(observation.t),
+                "recovery_id": uuid.uuid4().hex}
             self._lifecycle_recovery = recovery
             self._active_script = None
             self._active_script_step = 0
             self._active_script_execution_id = None
             self._active_step_total_frames = self._active_step_remaining_frames = 0
+            self._invalidate_stale_gameplay_recommendations()
+            if writer is not None:
+                writer.emit("gcastarter.start_restart", {
+                    "phase": "recovery_started", "kind": result.state,
+                    "recovery_id": recovery["recovery_id"], "owns_input": True,
+                    "source": "initial_observation" if prior_lifecycle_state == "start"
+                        else "stable_lifecycle_screen"}, elapsed_s=float(observation.t))
         self.explorer.arm = None
         if native_execution_pending:
             return result.owns_input, None
@@ -514,27 +535,25 @@ class GcaStarterV2Mixin:
             self._active_script_execution_id = None
             return result.owns_input, None
 
-        if writer is not None:
-            writer.emit("gcastarter.start_restart", {
-                "phase": "recovery_action_selected", "kind": result.state,
-                "reason": result.reason, "candidate_index": controller._candidate_index,
-                "input_kind": "mouse" if result.action.get("buttons") else "keyboard"},
-                elapsed_s=float(observation.t))
-
         keys = list(result.action.get("keys", ()) or ())
         buttons = list(result.action.get("buttons", ()) or ())
         position = result.action.get("mouse_position")
+        wheel = int(result.action.get("wheel", 0))
+        duration_ms = int(result.action.get("duration_ms", 100))
+        action_identity = hashlib.sha256(json.dumps({
+            "state": result.state, "keys": keys, "buttons": buttons,
+            "mouse_position": position, "wheel": wheel, "duration_ms": duration_ms,
+        }, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:12]
         if keys:
             key = str(keys[0]).casefold()
             token = {"space": "space", "enter": "enter", "r": "r"}.get(key,
                 re.sub(r"[^a-z0-9]+", "-", key).strip("-"))
-            script_id = f"{result.state}-{token}"
+            script_id = f"{result.state}-{token}-{action_identity}"
         else:
-            script_id = f"{result.state}-click-play"
+            script_id = f"{result.state}-click-play-{action_identity}"
         script = {"script_id": script_id, "steps": [{"keys": keys,
             "mouse_buttons": buttons, "mouse_position": position,
-            "wheel": int(result.action.get("wheel", 0)),
-            "duration_ms": int(result.action.get("duration_ms", 100))}]}
+            "wheel": wheel, "duration_ms": duration_ms}]}
         try:
             self._active_script = self._script_library.register_cpu_script(script)
         except (TypeError, ValueError):
@@ -543,6 +562,14 @@ class GcaStarterV2Mixin:
             if callable(report_failure):
                 report_failure(result.attempt_id, "failed", script_id)
             return result.owns_input, None
+        if writer is not None:
+            writer.emit("gcastarter.start_restart", {
+                "phase": "recovery_action_selected", "kind": result.state,
+                "reason": result.reason, "candidate_index": controller._candidate_index,
+                "recovery_id": recovery.get("recovery_id"), "attempt_id": result.attempt_id,
+                "script_id": script_id,
+                "input_kind": "mouse" if result.action.get("buttons") else "keyboard"},
+                elapsed_s=float(observation.t))
         self._active_script_step = 0
         self._active_script_execution_id = uuid.uuid4().hex
         fps = float((getattr(observation, "public_info", {}) or {}).get("fps") or 20)

@@ -454,7 +454,7 @@ def test_v2_cpu_selection_receives_recommendations_without_queue_short_circuit(m
     assert result.decision.plan.actions
 
 
-def test_lifecycle_recovery_interrupts_gameplay_but_preserves_valid_recommendations(monkeypatch):
+def test_lifecycle_recovery_interrupts_gameplay_and_invalidates_recommendations(monkeypatch):
     import numpy as np
     from agents._gcastarter.start_restart import StartRestartDecision
     from agents._gcastarter.strategic_scripts import ScriptPriorityQueue
@@ -487,7 +487,7 @@ def test_lifecycle_recovery_interrupts_gameplay_but_preserves_valid_recommendati
     assert handled and action is not None
     assert policy._active_script is not None
     assert policy._active_script_source == "gcastarter_lifecycle_script"
-    assert list(policy._script_queue) == ["recommended-choice"]
+    assert list(policy._script_queue) == []
 
 
 def test_lifecycle_without_supported_recovery_candidate_returns_input_to_cpu(monkeypatch):
@@ -618,7 +618,7 @@ def test_actual_policy_starts_with_standard_script_without_llm(monkeypatch):
 
     assert policy._strategic_task is None
     assert decision.decision.plan.actions[0]["steps"][1]["keys"] == ["Space"]
-    assert policy._previous_script["script_id"] == "start-space"
+    assert policy._previous_script["script_id"].startswith("start-space-")
 
 
 def test_actual_policy_uses_directional_any_key_start_fallback(monkeypatch):
@@ -635,7 +635,7 @@ def test_actual_policy_uses_directional_any_key_start_fallback(monkeypatch):
     decision = asyncio.run(policy.decide(_production_observation(0.0, stream.getvalue())))
 
     assert decision.decision.plan.actions[0]["steps"][1]["keys"] == ["ArrowRight"]
-    assert policy._previous_script["script_id"] == "start-arrowright"
+    assert policy._previous_script["script_id"].startswith("start-arrowright-")
 
 
 def test_v2_cpu_explorer_candidate_references_a_library_script():
@@ -1142,7 +1142,8 @@ def test_failed_lifecycle_script_registration_is_reported_to_start_restart(monke
         np.zeros((60, 96), dtype=np.float32), None, "unverified")
 
     assert handled and action is None
-    assert reported == [("registration-attempt", "failed", "start-space")]
+    assert reported[0][:2] == ("registration-attempt", "failed")
+    assert reported[0][2].startswith("start-space-")
 
 
 def test_lifecycle_ownership_uses_start_restart_result(monkeypatch):
@@ -1162,6 +1163,109 @@ def test_lifecycle_ownership_uses_start_restart_result(monkeypatch):
 
     assert handled is False
     assert action is None
+
+
+def test_recovery_events_and_memory_invalidation_follow_owned_transition(monkeypatch):
+    import numpy as np
+    from agents._gcastarter.start_restart import StartRestartDecision
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"Space"}, control_notes="")
+    emitted = []
+    invalidations = []
+    policy._trace_writer = type("Writer", (), {
+        "emit": lambda _self, event_type, payload, **_kwargs:
+            emitted.append((event_type, dict(payload))),
+    })()
+    policy._invalidate_stale_gameplay_recommendations = lambda: invalidations.append("invalidate")
+    results = iter((
+        StartRestartDecision("restart", False, reason="candidates exhausted"),
+        StartRestartDecision("start", True,
+            action={"keys": ["Space"], "buttons": [], "duration_ms": 100}, attempt_id="a1"),
+        StartRestartDecision("start", True,
+            action={"keys": ["Space"], "buttons": [], "duration_ms": 100}, attempt_id="a2"),
+        StartRestartDecision("active", False, transition_confirmed=True),
+        StartRestartDecision("start", True,
+            action={"keys": ["Space"], "buttons": [], "duration_ms": 100}, attempt_id="a3"),
+    ))
+    policy._start_restart = type("Lifecycle", (), {
+        "last_successful_script_id": None,
+        "_candidate_index": 0,
+        "observe": lambda *_args, **_kwargs: next(results),
+    })()
+    observation = _production_observation(.2,
+        _jpeg_image(np.zeros((60, 96), dtype=np.float32)))
+    observation.scene_id = "same-runtime-scene"
+    policy._strategic_scene_id = "same-runtime-scene"
+
+    policy._lifecycle_decision(observation, np.zeros((60, 96), dtype=np.float32), None,
+        "unverified")
+    started = [payload for event, payload in emitted
+        if event == "gcastarter.start_restart" and payload.get("phase") == "recovery_started"]
+    assert started == []
+    assert invalidations == []
+
+    policy._lifecycle_decision(observation, np.zeros((60, 96), dtype=np.float32), None,
+        "unverified")
+    first_recovery = policy._lifecycle_recovery
+    policy._lifecycle_decision(observation, np.zeros((60, 96), dtype=np.float32), None,
+        "unverified")
+    started = [payload for event, payload in emitted
+        if event == "gcastarter.start_restart" and payload.get("phase") == "recovery_started"]
+    assert len(started) == 1
+    assert started[0]["recovery_id"] == first_recovery["recovery_id"]
+    assert started[0]["owns_input"] is True
+    assert invalidations == ["invalidate"]
+
+    policy._lifecycle_decision(observation, np.zeros((60, 96), dtype=np.float32), None,
+        "unverified")
+    policy._lifecycle_decision(observation, np.zeros((60, 96), dtype=np.float32), None,
+        "unverified")
+    started = [payload for event, payload in emitted
+        if event == "gcastarter.start_restart" and payload.get("phase") == "recovery_started"]
+    assert len(started) == 2
+    assert started[-1]["recovery_id"] != started[0]["recovery_id"]
+    assert invalidations == ["invalidate", "invalidate"]
+
+
+def test_lifecycle_registration_uses_current_recovery_coordinates(monkeypatch):
+    import numpy as np
+    from agents._gcastarter.start_restart import StartRestartDecision
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys=set(), control_notes="")
+    results = iter((
+        StartRestartDecision("start", True,
+            action={"keys": [], "buttons": ["left"], "mouse_position": [.2, .3],
+                    "duration_ms": 100}, attempt_id="click-1"),
+        StartRestartDecision("active", False, transition_confirmed=True),
+        StartRestartDecision("start", True,
+            action={"keys": [], "buttons": ["left"], "mouse_position": [.8, .7],
+                    "duration_ms": 100}, attempt_id="click-2"),
+    ))
+    policy._start_restart = type("Lifecycle", (), {
+        "last_successful_script_id": None,
+        "_candidate_index": 0,
+        "observe": lambda *_args, **_kwargs: next(results),
+    })()
+    observation = _production_observation(.2,
+        _jpeg_image(np.zeros((60, 96), dtype=np.float32)))
+
+    _handled, first_action = policy._lifecycle_decision(observation,
+        np.zeros((60, 96), dtype=np.float32), None, "unverified")
+    first_script_id = policy._active_script["script_id"]
+    first_position = policy._active_script["steps"][0]["mouse_position"]
+    policy._lifecycle_decision(observation, np.zeros((60, 96), dtype=np.float32), None,
+        "unverified")
+    _handled, second_action = policy._lifecycle_decision(observation,
+        np.zeros((60, 96), dtype=np.float32), None, "unverified")
+    second_position = policy._active_script["steps"][0]["mouse_position"]
+
+    assert first_position == [.2, .3]
+    assert policy._active_script["script_id"] != first_script_id
+    assert second_position == [.8, .7]
+    assert first_action["mouse_endpoint"] == (round(.2 * policy._viewport[0]),
+                                                round(.3 * policy._viewport[1]))
+    assert second_action["mouse_endpoint"] == (round(.8 * policy._viewport[0]),
+                                                 round(.7 * policy._viewport[1]))
 
 
 @pytest.mark.parametrize(("name", "step", "native_steps"), [
