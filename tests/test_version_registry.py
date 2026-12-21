@@ -25,18 +25,16 @@ def test_registered_version_resolution_preserves_explicit_version():
     assert resolve_registered_version("lumine2", "V8.8.5") == "V8.8.5"
 
 
-def test_gcastarter_v2_7_1_is_registered_as_active_cli_profile():
+def test_gcastarter_v2_7_3_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V2.7.1"
-    assert BENCHMARK_VERSION == "V2.7.1-GCA-Starter"
+    assert VERSION == "V2.7.3"
+    assert BENCHMARK_VERSION == "V2.7.3-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
-    assert "PP-OCRv5" in profile["profile_description"]
-    assert "--no-postmortem" in profile["profile_description"]
-    assert "Start_Restart exclusively owns lifecycle recovery" in profile["profile_description"]
+    assert "every CPU selection" in profile["profile_description"]
 
 
 def test_explicit_version_still_enforces_registered_agent_compatibility():

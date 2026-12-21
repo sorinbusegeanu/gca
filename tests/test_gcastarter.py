@@ -81,6 +81,43 @@ def test_notebook_selects_normal_gameplay_arm_on_stable_observations():
     assert explorer.last_kind == "arm"
 
 
+def test_select_action_returns_current_arm_action_until_reselection():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    explorer._selection_info = {"width": 320, "height": 200}
+    explorer.arm = ("keys", ("ArrowRight",))
+    explorer.arm_age = 1
+    explorer.reselection_probability = 0.0
+    explorer.rng.random = lambda: 1.0
+
+    action = explorer.select_action()
+
+    assert action["action"] == "gamescaling_chunk"
+    assert action["steps"][0]["keys"] == ["ArrowRight"]
+    assert explorer.arm_age == 2
+    assert explorer.last_kind == "arm"
+
+
+def test_select_action_reselects_with_ucb_after_arm_age_limit():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    explorer._selection_info = {"width": 320, "height": 200}
+    explorer.arm = ("keys", ("ArrowLeft",))
+    explorer.arm_age = 4
+    selected = ("keys", ("ArrowRight",))
+    chosen = []
+    explorer._choose = lambda recommendations=(): chosen.append(recommendations) or selected
+
+    action = explorer.select_action(recommended_arms=[("script", "recommended")])
+
+    assert chosen == [[("script", "recommended")]]
+    assert explorer.arm == selected
+    assert explorer.arm_age == 0
+    assert action["steps"][0]["keys"] == ["ArrowRight"]
+
+
 def test_notebook_control_discovery_parses_gameplay_controls():
     from agents._gcastarter.cpu import _parse_brief
 

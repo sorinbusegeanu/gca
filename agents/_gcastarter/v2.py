@@ -970,6 +970,19 @@ class GcaStarterV2Mixin:
         return (quantize_duration_frames(float(duration_ms), fps)
             if isinstance(duration_ms, (int, float)) else 0)
 
+    @classmethod
+    def _verified_step_progress_frames(cls, record: Mapping[str, Any],
+                                       step: Mapping[str, Any], fps: float) -> int:
+        """Measure progress from physical hold time only for held-input steps."""
+        if not isinstance(record, Mapping) and callable(getattr(record, "to_dict", None)):
+            record = record.to_dict()
+        if step.get("keys") or step.get("mouse_buttons"):
+            return cls._record_duration_frames(record, "actual_hold_duration_frames",
+                "actual_hold_duration_ms", fps)
+        # Idle and instantaneous mouse/wheel actions use verified elapsed time.
+        return cls._record_duration_frames(record, "actual_duration_frames",
+            "actual_duration_ms", fps)
+
     @staticmethod
     def _action_succeeded(observation) -> bool:
         result = getattr(observation, "previous_result", None)
@@ -1020,15 +1033,12 @@ class GcaStarterV2Mixin:
         if self._active_script is not None and previous is not None:
             if previous.get("script_execution_id") == getattr(
                     self, "_active_script_execution_id", None):
-                hold_frames = self._record_duration_frames(execution_record,
-                    "actual_hold_duration_frames", "actual_hold_duration_ms",
-                    self._active_step_fps)
-                if not execution_record.get("actual_hold_duration_frames") and not \
-                        execution_record.get("actual_hold_duration_ms"):
-                    hold_frames = self._record_duration_frames(execution_record,
-                        "actual_duration_frames", "actual_duration_ms", self._active_step_fps)
+                step_for_progress = previous.get("step", self._active_script["steps"][
+                    self._active_script_step])
+                progress_frames = self._verified_step_progress_frames(execution_record,
+                    step_for_progress, self._active_step_fps)
                 before_frames = int(previous.get("verified_before_frames", 0))
-                increase_frames = max(0, hold_frames - before_frames)
+                increase_frames = max(0, progress_frames - before_frames)
                 if increase_frames:
                     self._active_step_remaining_frames = max(0,
                         self._active_step_remaining_frames - increase_frames)
@@ -1216,7 +1226,6 @@ class GcaStarterV2Mixin:
                 if arm not in self.explorer.arms and script_id not in self._lifecycle_script_ids:
                     self.explorer.arms.append(arm)
                 self.explorer.arm = arm
-                self.explorer.arm_age = 0
                 canonical_step = dict(self._active_script["steps"][self._active_script_step])
                 if self._active_step_remaining_frames <= 0 and not canonical_step.get("wheel"):
                     self._active_script = None
@@ -1240,14 +1249,8 @@ class GcaStarterV2Mixin:
                         "viewport": self._viewport}
                     accumulator = self._verification_accumulator(verification_previous)
                     existing_record = accumulator.record()
-                    verified_before_frames = self._record_duration_frames(
-                        existing_record.to_dict(), "actual_hold_duration_frames",
-                        "actual_hold_duration_ms", self._active_step_fps)
-                    if not existing_record.actual_hold_duration_frames and not \
-                            existing_record.actual_hold_duration_ms:
-                        verified_before_frames = self._record_duration_frames(
-                            existing_record.to_dict(), "actual_duration_frames",
-                            "actual_duration_ms", self._active_step_fps)
+                    verified_before_frames = self._verified_step_progress_frames(
+                        existing_record, canonical_step, self._active_step_fps)
                     chosen, dispatched_frames = self._script_action_chunk(self._active_script,
                         self._active_script_step, self._active_step_remaining_frames,
                         fps=self._active_step_fps, final_chunk=script_final_chunk)

@@ -25,8 +25,8 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V2.7.1"
-BENCHMARK_VERSION = "V2.7.1-GCA-Starter"
+VERSION = "V2.7.3"
+BENCHMARK_VERSION = "V2.7.3-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -218,10 +218,12 @@ def _argument_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _publish_debug_artifacts(output: Path, run_id: str, stdout_lines: list[str]) -> None:
-    dump_root = output / "gcastarter_debug"
-    _import_debug_trace_events(output, dump_root)
-    _write_ppocr_shadow_report(output)
+def _publish_run_artifacts(output: Path, run_id: str, stdout_lines: list[str], *,
+                           include_debug_evidence: bool = False) -> None:
+    if include_debug_evidence:
+        dump_root = output / "gcastarter_debug"
+        _import_debug_trace_events(output, dump_root)
+        _write_ppocr_shadow_report(output)
     sysout = "\n".join(stdout_lines) + ("\n" if stdout_lines else "")
     sysout_path = output / "sysout.md"
     sysout_path.write_text(sysout, encoding="utf-8")
@@ -450,13 +452,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Start_Restart evaluation report missing: {report_path}", file=sys.stderr)
             return 1
         emit_stdout(report_path.read_text(encoding="utf-8").rstrip())
-        if cli.debug:
-            try:
-                _publish_debug_artifacts(output, run_id, stdout_lines)
-            except Exception as exc:
-                print(f"Could not publish GCA Starter debug artifacts: {type(exc).__name__}: {exc}",
-                      file=sys.stderr)
-                return 1
+        try:
+            _publish_run_artifacts(output, run_id, stdout_lines,
+                                   include_debug_evidence=cli.debug)
+        except Exception as exc:
+            print(f"Could not publish GCA Starter run artifacts: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
+            return 1
         return 0
 
     results_path = output / "results.json"
@@ -513,13 +515,13 @@ def main(argv: list[str] | None = None) -> int:
         f"model_response_time_p50={p50:.6f}s")
     emit_stdout("model_response_time_p95=N/A" if p95 is None else
         f"model_response_time_p95={p95:.6f}s")
-    if cli.debug:
-        try:
-            _publish_debug_artifacts(output, run_id, stdout_lines)
-        except Exception as exc:
-            print(f"Could not publish GCA Starter debug artifacts: {type(exc).__name__}: {exc}",
-                  file=sys.stderr)
-            return 1
+    try:
+        _publish_run_artifacts(output, run_id, stdout_lines,
+                               include_debug_evidence=cli.debug)
+    except Exception as exc:
+        print(f"Could not publish GCA Starter run artifacts: {type(exc).__name__}: {exc}",
+              file=sys.stderr)
+        return 1
     error_status = any(game.get("status") == "error" or game.get("error")
         for run in result_runs for game in (run.get("games") or []))
     return 1 if error_status or status != 0 else 0

@@ -1750,6 +1750,16 @@ _VERSION_EXECUTION_PROFILES["V2.7.1-GCA-Starter"] = {
     "starter_version": "V2.7.1",
     "profile_description": "GCA Starter V2.7.1 removes CPU opener sequences and static-screen recovery triggering; normal CPU exploration owns gameplay selection while Start_Restart exclusively owns lifecycle recovery. It retains asynchronous debug-only PP-OCRv5 shadow mode, exponential novelty/reselection decay, and V2.6.0 --no-postmortem",
 }
+_VERSION_EXECUTION_PROFILES["V2.7.2-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.7.1-GCA-Starter"],
+    "starter_version": "V2.7.2",
+    "profile_description": "GCA Starter V2.7.2 always publishes run summaries and stdout to ABTI, with debug evidence still gated by --debug",
+}
+_VERSION_EXECUTION_PROFILES["V2.7.3-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.7.2-GCA-Starter"],
+    "starter_version": "V2.7.3",
+    "profile_description": "GCA Starter V2.7.3 returns a gameplay action on every CPU selection, repeats the current UCB arm between reselections, ages arms across actual selections, and measures held-step progress only from verified hold duration; it retains Start_Restart lifecycle ownership, PP-OCR shadow mode, exponential CPU decay, and V2.7.2 always-published run summaries",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1908,7 +1918,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.7.1"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.7.3"}
 
 
 def latest_registered_version(agent: str,

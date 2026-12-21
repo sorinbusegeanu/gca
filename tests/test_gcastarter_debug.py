@@ -69,7 +69,7 @@ def test_debug_publisher_keeps_raw_files_local_and_publishes_only_markdown(tmp_p
     dump.mkdir(parents=True)
     (dump / "prompt_000001.json").write_text('{"messages":[]}', encoding="utf-8")
 
-    runner._publish_debug_artifacts(output, "run-id", ["score line"])
+    runner._publish_run_artifacts(output, "run-id", ["score line"], include_debug_evidence=True)
 
     events = (dump / "events.jsonl").read_text(encoding="utf-8")
     assert '"event_type":"evaluator.score"' in events
@@ -157,7 +157,7 @@ def test_debug_artifacts_include_raw_dumps_locally_and_only_summary_markdown_in_
     (dump / "answer_000001.json").write_text('{"choices":[]}', encoding="utf-8")
     (output / "summary.md").write_text("# Run summary\n", encoding="utf-8")
     (output / "results.md").write_text("# Evaluation results\n", encoding="utf-8")
-    runner._publish_debug_artifacts(output, "run-id", ["score line", "aggregate"])
+    runner._publish_run_artifacts(output, "run-id", ["score line", "aggregate"], include_debug_evidence=True)
 
     assert (output / "gcastarter_debug/game/prompt_000001.json").is_file()
     assert (output / "gcastarter_debug/game/answer_000001.json").is_file()
@@ -183,7 +183,7 @@ def test_debug_publisher_copies_postmortem_summary_to_abti(tmp_path, monkeypatch
     consolidation.write_text("# Script Consolidation\n", encoding="utf-8")
     (output / "results.md").write_text("# Evaluation results\n", encoding="utf-8")
 
-    runner._publish_debug_artifacts(output, "run-id", ["evaluation complete"])
+    runner._publish_run_artifacts(output, "run-id", ["evaluation complete"], include_debug_evidence=True)
 
     mirror = tmp_path / "abti" / "run-id"
     assert (mirror / "postmortem.md").read_text() == "# Gameplay post-mortem\n"
@@ -191,6 +191,29 @@ def test_debug_publisher_copies_postmortem_summary_to_abti(tmp_path, monkeypatch
     assert (mirror / "results.md").read_text() == "# Evaluation results\n"
     assert (mirror / "sysout.md").is_file()
     assert (mirror / "ppocrv5_shadow.md").is_file()
+
+
+def test_run_publisher_copies_summaries_without_debug_evidence(tmp_path, monkeypatch):
+    import tools.gcastarter as runner
+
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    output = tmp_path / "data" / "run"
+    postmortem = output / "postmortem" / "postmortem.md"
+    postmortem.parent.mkdir(parents=True)
+    postmortem.write_text("# Gameplay post-mortem\n", encoding="utf-8")
+    (output / "results.md").write_text("# Results\n", encoding="utf-8")
+    dump = output / "gcastarter_debug" / "episode"
+    dump.mkdir(parents=True)
+    (dump / "events.jsonl").write_text('{"event_type":"example"}\n', encoding="utf-8")
+
+    runner._publish_run_artifacts(output, "run-id", ["evaluation complete"])
+
+    mirror = tmp_path / "abti" / "run-id"
+    assert (mirror / "results.md").read_text() == "# Results\n"
+    assert (mirror / "postmortem.md").read_text() == "# Gameplay post-mortem\n"
+    assert (mirror / "sysout.md").read_text() == "evaluation complete\n"
+    assert "ppocrv5_shadow.md" not in {path.name for path in mirror.iterdir()}
+    assert (dump / "events.jsonl").read_text() == '{"event_type":"example"}\n'
 
 
 def test_ppocr_shadow_report_uses_correlated_events_for_coverage_and_latency(tmp_path):

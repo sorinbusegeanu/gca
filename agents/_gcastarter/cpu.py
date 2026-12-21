@@ -177,15 +177,14 @@ class NotebookExplorer:
 
     def select_action(self, *, recommended_arms=()) -> dict[str, Any]:
         """Advance exploration and return one new CPU proposal."""
-        self.arm_age += 1
         if (self.arm is None or self.arm_age >= 4 or
                 self.rng.random() < self.reselection_probability):
             self.arm = self._choose(recommended_arms)
             self.arm_age = 0
-            self.last_kind = "arm"
-            return self._action(self._selection_info, self.arm)
-        self.last_kind = "skip"
-        return {"action": "skip"}
+        else:
+            self.arm_age += 1
+        self.last_kind = "arm"
+        return self._action(self._selection_info, self.arm)
 
     def step(self, observation, *, reward_eligible: bool = True) -> dict[str, Any]:
         """Compatibility API for callers that observe and select each tick."""

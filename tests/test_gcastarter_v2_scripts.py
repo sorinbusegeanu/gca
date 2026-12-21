@@ -1081,6 +1081,43 @@ def test_v2_routes_cpu_gameplay_action_through_gameplay_script_path(monkeypatch)
     assert policy._previous_script["source"] == "gcastarter_cpu_script"
 
 
+@pytest.mark.parametrize("step, expected_remaining, expected_progress", [
+    ({"keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+      "wheel": 0, "duration_ms": 200}, 4, 0),
+    ({"keys": [], "mouse_buttons": [], "mouse_position": None,
+      "wheel": 0, "duration_ms": 200}, 2, 2),
+    ({"keys": [], "mouse_buttons": [], "mouse_position": (.5, .5),
+      "wheel": 0, "duration_ms": 200}, 2, 2),
+    ({"keys": [], "mouse_buttons": [], "mouse_position": None,
+      "wheel": 1, "duration_ms": 200}, 2, 2),
+])
+def test_script_progress_uses_hold_for_input_steps_and_elapsed_for_idle(
+        monkeypatch, step, expected_remaining, expected_progress):
+    from types import SimpleNamespace
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"w"}, control_notes="")
+    policy._active_script = {"steps": [step]}
+    policy._active_script_step = 0
+    policy._active_script_execution_id = "invocation"
+    policy._active_step_fps = 20.0
+    policy._active_step_remaining_frames = 4
+    policy._previous_script = {"t": 0.0, "script_id": "script", "step_index": 0,
+        "script_execution_id": "invocation", "source": "gcastarter_cpu_script",
+        "verified_before_frames": 0, "step": step}
+    evidence = {
+        "status": "partial", "native_execution_pending": True,
+        "actual_duration_frames": 2, "actual_duration_ms": 100,
+        "actual_hold_duration_frames": 0, "actual_hold_duration_ms": 0}
+    policy._verified_record_for_previous = lambda *_args: evidence
+
+    assert policy._verified_step_progress_frames(evidence, step, 20.0) == expected_progress
+
+    policy._process_v2_execution_feedback(SimpleNamespace(
+        previous_result={"ok": True, "tool": "skip"}, public_info={"fps": 20}))
+
+    assert policy._active_step_remaining_frames == expected_remaining
+
+
 def test_failed_lifecycle_script_registration_is_reported_to_start_restart(monkeypatch):
     import numpy as np
     from agents._gcastarter.start_restart import StartRestartDecision
