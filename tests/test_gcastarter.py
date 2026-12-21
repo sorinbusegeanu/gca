@@ -653,11 +653,11 @@ def test_gcastarter_v2_runner_selects_codex_app_server():
     assert args.strategic_prompt == "v1"
 
 
-def test_gcastarter_accepts_second_strategic_prompt_variant():
+def test_gcastarter_cli_accepts_v3_strategic_prompt_variant():
     from tools.gcastarter import _argument_parser
 
-    args = _argument_parser().parse_args(["--strategic-prompt", "v2"])
-    assert args.strategic_prompt == "v2"
+    args = _argument_parser().parse_args(["--strategic-prompt", "v3"])
+    assert args.strategic_prompt == "v3"
 
 
 def test_gcastarter_llm_frequency_cli_defaults_to_ten_seconds_and_accepts_override():

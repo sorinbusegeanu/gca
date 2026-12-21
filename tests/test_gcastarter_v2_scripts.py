@@ -1767,6 +1767,45 @@ def test_findings_are_bounded_when_stored_and_prompt_has_required_memory_contrac
         assert "Treat pixel changes and action acceptance as insufficient evidence of success." in profile["system_prompt"]
 
 
+def test_v3_strategic_prompt_loads_the_requested_score_controller_contract():
+    from types import SimpleNamespace
+    from agents._gcastarter.agent import GcaStarterV2Policy
+
+    policy = GcaStarterV2Policy({"gcastarter_cpu_only": True,
+        "gcastarter_strategic_prompt_variant": "v3", "gcastarter_max_words": 37})
+    prompt = policy._strategic_system_prompt()
+
+    assert policy.strategic_prompt_variant == "v3"
+    assert "You are GCA's strategic gameplay controller. Your objective is to maximize the game score." in prompt
+    assert "**Understand**" in prompt
+    assert "**Evaluate**" in prompt
+    assert "**Decide**" in prompt
+    assert "**Compose**" in prompt
+    assert "**Learn**" in prompt
+    assert "within 37 words" in prompt
+    assert "according to the response schema" in prompt
+
+    policy._context = SimpleNamespace(game=SimpleNamespace(game_name="Example",
+        game_rules="Reach the exit.", player=SimpleNamespace(controls=SimpleNamespace(),
+            context=SimpleNamespace(control_notes="Use arrows."))))
+    policy._script_library = SimpleNamespace(scripts={})
+    policy._strategic_history = []
+    policy._lifecycle_scripts = {"start": [], "restart": []}
+    user_prompt, images, screenshot_index = policy._strategic_prompt(10)
+
+    assert images == []
+    assert screenshot_index == []
+    assert "## Game\n\nGame: Example" in user_prompt
+    assert "Rules and scoring objective: Reach the exit." in user_prompt
+    assert "Available controls: Use arrows." in user_prompt
+    assert "Strategic decision interval: 10s." in user_prompt
+    assert "## Visual observations" in user_prompt
+    assert "## Execution history" in user_prompt
+    assert "## Available scripts" in user_prompt
+    assert "## Previous gameplay knowledge\n\nNone yet" in user_prompt
+    assert "{game_name}" not in user_prompt
+
+
 def test_harvest_truncates_generated_findings_to_configured_limit():
     from agents.gcastarter import GcaStarterPolicy
     from agents._gcastarter.strategic_scripts import ScriptLibrary, ScriptPriorityQueue

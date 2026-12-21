@@ -25,8 +25,8 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V2.1.14"
-BENCHMARK_VERSION = "V2.1.14-GCA-Starter"
+VERSION = "V2.2.0"
+BENCHMARK_VERSION = "V2.2.0-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -200,7 +200,7 @@ def _argument_parser() -> argparse.ArgumentParser:
         metavar="SECONDS", help="seconds between strategic screenshots (default: 0.6)")
     parser.add_argument("--debug", action="store_true",
         help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
-    parser.add_argument("--strategic-prompt", choices=("v1", "v2"), default="v1",
+    parser.add_argument("--strategic-prompt", choices=("v1", "v2", "v3"), default="v1",
         help="V2 strategic prompt variant (default: v1)")
     fast_modes = parser.add_mutually_exclusive_group()
     fast_modes.add_argument("--fasteval", action="store_true",

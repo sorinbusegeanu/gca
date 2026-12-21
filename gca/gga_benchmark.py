@@ -1670,6 +1670,11 @@ _VERSION_EXECUTION_PROFILES["V2.1.14-GCA-Starter"] = {
     "starter_version": "V2.1.14",
     "profile_description": "GCA Starter V2.1.14 quantizes each canonical script step once to runtime frames, tracks remaining duration and native chunks in frames so cumulative execution is exact at supported FPS values, and verifies explicit keyboard or mouse-button releases against the final runtime-held state while allowing held inputs across intermediate chunks",
 }
+_VERSION_EXECUTION_PROFILES["V2.2.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.1.14-GCA-Starter"],
+    "starter_version": "V2.2.0",
+    "profile_description": "GCA Starter V2.2.0 adds a selectable score-focused V3 strategic prompt with Understand, Evaluate, Decide, Compose and Learn sections and cumulative MECHANICS, EFFECTIVE, INEFFECTIVE and OBJECTIVE findings; V1 remains the default and V1/V2 prompt profiles are unchanged",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1828,7 +1833,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.1.14"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.2.0"}
 
 
 def latest_registered_version(agent: str,
