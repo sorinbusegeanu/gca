@@ -130,7 +130,7 @@ def test_recovery_ocr_cache_stays_bound_to_its_source_screenshot(monkeypatch):
     pool = ControlledOcrPool()
     monkeypatch.setattr(feature, "_OCR_POOL", pool)
     controller = feature.StartRestart(asynchronous_ocr=True)
-    title, source, newer = _frame(), _frame((30, 90, 20)), _frame((180, 20, 30))
+    title, source, newer = _frame(), _frame((30, 90, 20)), _frame((0, 0, 255))
     controls = {"allowed_keys": ("Space",), "start_keys": ("Space",),
         "allow_mouse": False}
 
