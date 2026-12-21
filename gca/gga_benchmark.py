@@ -1735,6 +1735,21 @@ _VERSION_EXECUTION_PROFILES["V2.6.0-GCA-Starter"] = {
     "starter_version": "V2.6.0",
     "profile_description": "GCA Starter V2.6.0 adds --no-postmortem to stop after gameplay and final score and model-response-time reporting, skipping post-game visual analysis and script consolidation",
 }
+_VERSION_EXECUTION_PROFILES["V2.6.1-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.6.0-GCA-Starter"],
+    "starter_version": "V2.6.1",
+    "profile_description": "GCA Starter V2.6.1 permits supported CPU opening controls during gameplay ownership, reports failed lifecycle script registration to Start_Restart, and follows its owns_input arbitration result",
+}
+_VERSION_EXECUTION_PROFILES["V2.7.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.6.1-GCA-Starter"],
+    "starter_version": "V2.7.0",
+    "profile_description": "GCA Starter V2.7.0 adds asynchronous PP-OCRv5 Mobile shadow observations to debug runs and exponentially decays CPU novelty and reselection weights over 30 seconds of gameplay; it retains the V2.6.0 --no-postmortem option",
+}
+_VERSION_EXECUTION_PROFILES["V2.7.1-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.7.0-GCA-Starter"],
+    "starter_version": "V2.7.1",
+    "profile_description": "GCA Starter V2.7.1 removes CPU opener sequences and static-screen recovery triggering; normal CPU exploration owns gameplay selection while Start_Restart exclusively owns lifecycle recovery. It retains asynchronous debug-only PP-OCRv5 shadow mode, exponential novelty/reselection decay, and V2.6.0 --no-postmortem",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1893,7 +1908,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.6.0"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.7.1"}
 
 
 def latest_registered_version(agent: str,

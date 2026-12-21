@@ -100,7 +100,6 @@ class GcaStarterV2Mixin:
         self._script_queue = ScriptPriorityQueue()
         self._lifecycle_scripts = {"start": [], "restart": []}
         self._lifecycle_script_ids = set()
-        self._declared_lifecycle_keys = set()
         self._start_restart = StartRestart(asynchronous_ocr=True)
         self._start_restart_eval = (StartRestartEvaluationMonitor(
             int(getattr(self, "_start_restart_eval_limit", 5)))
@@ -169,10 +168,8 @@ class GcaStarterV2Mixin:
             except ValueError:
                 continue
             script_arms.append(("script", script["script_id"]))
-        declared_start = list(getattr(controls, "start_keys", ()) or
-                              self.explorer.brief.get("start_keys", ()))
-        declared_restart = list(getattr(controls, "restart_keys", ()) or
-                                self.explorer.brief.get("restart_keys", ()))
+        declared_start = list(getattr(controls, "start_keys", ()) or ())
+        declared_restart = list(getattr(controls, "restart_keys", ()) or ())
         instructions = " ".join((str(getattr(player_context, "control_notes", "") or ""),
             str(getattr(game, "game_rules", None) or getattr(game, "description", "") or "")))
         any_key_starts = bool(re.search(
@@ -210,27 +207,27 @@ class GcaStarterV2Mixin:
     def _cpu_action(action: Mapping[str, Any]) -> dict[str, Any]:
         return dict(action)
 
-    def _cpu_action_is_lifecycle_control(self, action: Mapping[str, Any]) -> bool:
-        if action.get("action") == "script_ref":
-            return str(action.get("script_id") or "") in self._lifecycle_script_ids
-        lifecycle_keys = {str(value).casefold() for value in
-            getattr(self, "_declared_lifecycle_keys", ())}
+    def _submit_ppocr_shadow(self, observation) -> bool:
+        """Submit observation evidence only when debug shadow mode is active."""
+        if not getattr(self, "debug_dump_enabled", False):
+            return False
+        writer = getattr(self, "debug_dump_writer", None)
+        worker = getattr(self, "_ppocr_shadow", None)
+        if writer is None or worker is None:
+            return False
         context = getattr(self, "_context", None)
         game = getattr(context, "game", None)
-        controls = getattr(getattr(game, "player", None), "controls", None)
-        lifecycle_keys.update(str(value).casefold() for value in
-            (getattr(controls, "lifecycle_keys", ()) or ()))
-        keys = list(action.get("keys", ()) or ())
-        if action.get("key") is not None:
-            keys.append(action["key"])
-        return bool(lifecycle_keys & {str(value).casefold() for value in keys})
+        run_id = os.environ.get("GCA_GGA_RUN_ID", "episode")
+        game_id = str(getattr(game, "game_id", None) or
+            getattr(game, "game_name", None) or "game")
+        return bool(worker.submit(observation, run_id=run_id, game_id=game_id))
 
     def _previous_cpu_action_confirmed(self, observation) -> bool:
         """Whether the preceding visual interval followed an executed explorer action."""
         if getattr(self, "_last_action_source", None) not in {
-                "gcastarter_cpu", "gcastarter_opener",
+                "gcastarter_cpu",
                 "gcastarter_repetition_cpu_fallback", "gcastarter_cpu_script",
-                "gcastarter_opener_script", "gcastarter_strategic_script"}:
+                "gcastarter_strategic_script"}:
             return False
         previous = getattr(self, "_previous_script", None)
         if not isinstance(previous, Mapping):
@@ -290,8 +287,6 @@ class GcaStarterV2Mixin:
         self._lifecycle_scripts = getattr(self, "_lifecycle_scripts", {
             "start": [], "restart": []})
         self._lifecycle_script_ids = set(getattr(self, "_lifecycle_script_ids", set()))
-        self._declared_lifecycle_keys = {str(key).casefold()
-            for key in (*start_keys, *restart_keys)}
         if self._script_library is None:
             return
 
@@ -480,9 +475,7 @@ class GcaStarterV2Mixin:
                 elapsed_s=float(observation.t),
                 correlations={"observation_id": getattr(observation, "observation_id", None)})
         if result.state == "unknown":
-            # Unclear OCR is not active-game evidence. It is also not a
-            # recognized lifecycle screen, so normal CPU exploration proceeds.
-            return False, None
+            return result.owns_input, None
         if writer is not None and result.state in {"start", "restart"} and (
                 not isinstance(prior_recovery, dict) or prior_recovery.get("kind") != result.state):
             writer.emit("gcastarter.start_restart", {
@@ -500,13 +493,8 @@ class GcaStarterV2Mixin:
                     result.transition_confirmed and controller.last_successful_script_id):
                 self._last_successful_restart_script_id = controller.last_successful_script_id
             self._lifecycle_recovery = None
-            return False, None
-        if (result.state in {"start", "restart"} and result.action is None and
-                getattr(controller, "_previous_attempt", None) is None and
-                (result.reason == "no supported recovery control" or
-                 result.reason == "recovery candidates exhausted")):
-            # A recognized screen without any supported recovery candidate
-            # cannot own input indefinitely; normal CPU gameplay remains live.
+            return result.owns_input, None
+        if not result.owns_input:
             self._lifecycle_recovery = None
             return False, None
         recovery = getattr(self, "_lifecycle_recovery", None)
@@ -519,12 +507,12 @@ class GcaStarterV2Mixin:
             self._active_step_total_frames = self._active_step_remaining_frames = 0
         self.explorer.arm = None
         if native_execution_pending:
-            return True, None
+            return result.owns_input, None
         if result.action is None:
             self._active_script = None
             self._active_script_step = 0
             self._active_script_execution_id = None
-            return True, None
+            return result.owns_input, None
 
         if writer is not None:
             writer.emit("gcastarter.start_restart", {
@@ -551,7 +539,10 @@ class GcaStarterV2Mixin:
             self._active_script = self._script_library.register_cpu_script(script)
         except (TypeError, ValueError):
             self._active_script = None
-            return True, None
+            report_failure = getattr(controller, "report_execution_feedback", None)
+            if callable(report_failure):
+                report_failure(result.attempt_id, "failed", script_id)
+            return result.owns_input, None
         self._active_script_step = 0
         self._active_script_execution_id = uuid.uuid4().hex
         fps = float((getattr(observation, "public_info", {}) or {}).get("fps") or 20)
@@ -574,7 +565,7 @@ class GcaStarterV2Mixin:
             "source": "gcastarter_lifecycle_script",
             "script_execution_id": self._active_script_execution_id,
             "start_restart_attempt_id": result.attempt_id}
-        return True, action
+        return result.owns_input, action
 
     def _strategic_system_prompt(self) -> str:
         profile = self._strategic_prompt_profile()
@@ -1014,9 +1005,9 @@ class GcaStarterV2Mixin:
             native_execution_pending = bool(execution_record.get(
                 "native_execution_pending", False))
             reward_eligible = (physical == "completed" and previous.get("source") in {
-                "gcastarter_cpu", "gcastarter_opener",
+                "gcastarter_cpu",
                 "gcastarter_repetition_cpu_fallback", "gcastarter_cpu_script",
-                "gcastarter_opener_script", "gcastarter_strategic_script"})
+                "gcastarter_strategic_script"})
             record = {"t": previous["t"], "script_id": previous["script_id"],
                 "step_index": previous["step_index"], "accepted": succeeded,
                 "physical_execution_status": physical,
@@ -1088,6 +1079,7 @@ class GcaStarterV2Mixin:
     async def _decide_script_v2(self, observation):
         if getattr(self, "debug_dump_writer", None) is not None:
             self.debug_dump_writer.capture_observation(observation)
+            self._submit_ppocr_shadow(observation)
         info = dict(observation.public_info or {})
         self._viewport = (int(info.get("width", 1280)), int(info.get("height", 720)))
         if not getattr(self, "cpu_only", False):
@@ -1185,9 +1177,8 @@ class GcaStarterV2Mixin:
                         if source == "gcastarter_strategic_script" else None)
                     self._active_script_source = source
                     self._active_script_request_id = request_id
-                elif cpu_action and not (self.explorer.last_kind == "opener" and
-                        self._cpu_action_is_lifecycle_control(cpu_action)):
-                    script_id = f"cpu-opener-{uuid.uuid4().hex[:12]}"
+                elif cpu_action:
+                    script_id = f"cpu-action-{uuid.uuid4().hex[:12]}"
                     try:
                         keys = set(str(key) for key in cpu_action.get("keys", ()) or ())
                         if cpu_action.get("key") is not None:
@@ -1215,9 +1206,7 @@ class GcaStarterV2Mixin:
                         self._active_script_execution_id = uuid.uuid4().hex
                         fps_now = float(info.get("fps") or 20)
                         self._set_active_step_duration(self._active_script["steps"][0]["duration_ms"], fps_now)
-                        source = ("gcastarter_opener_script" if self.explorer.last_kind == "opener"
-                                  else "gcastarter_cpu_script")
-                        self._active_script_source = source
+                        self._active_script_source = "gcastarter_cpu_script"
                         self._active_script_request_id = None
             if self._active_script is not None:
                 source = self._active_script_source

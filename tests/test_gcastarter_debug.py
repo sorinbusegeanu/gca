@@ -76,7 +76,7 @@ def test_debug_publisher_keeps_raw_files_local_and_publishes_only_markdown(tmp_p
     mirror = tmp_path / "abti" / "run-id"
     assert (dump / "prompt_000001.json").is_file()
     assert not (mirror / "gcastarter_debug").exists()
-    assert sorted(path.name for path in mirror.iterdir()) == ["sysout.md"]
+    assert sorted(path.name for path in mirror.iterdir()) == ["ppocrv5_shadow.md", "sysout.md"]
 
 
 def test_debug_event_import_matches_game_id_with_display_title_suffix(tmp_path):
@@ -167,7 +167,8 @@ def test_debug_artifacts_include_raw_dumps_locally_and_only_summary_markdown_in_
     assert (mirror / "summary.md").read_text() == "# Run summary\n"
     assert (mirror / "results.md").read_text() == "# Evaluation results\n"
     assert not (mirror / "gcastarter_debug").exists()
-    assert sorted(path.name for path in mirror.iterdir()) == ["results.md", "summary.md", "sysout.md"]
+    assert sorted(path.name for path in mirror.iterdir()) == [
+        "ppocrv5_shadow.md", "results.md", "summary.md", "sysout.md"]
 
 
 def test_debug_publisher_copies_postmortem_summary_to_abti(tmp_path, monkeypatch):
@@ -189,6 +190,31 @@ def test_debug_publisher_copies_postmortem_summary_to_abti(tmp_path, monkeypatch
     assert (mirror / "script_consolidation.md").read_text() == "# Script Consolidation\n"
     assert (mirror / "results.md").read_text() == "# Evaluation results\n"
     assert (mirror / "sysout.md").is_file()
+    assert (mirror / "ppocrv5_shadow.md").is_file()
+
+
+def test_ppocr_shadow_report_uses_correlated_events_for_coverage_and_latency(tmp_path):
+    import json
+    from tools.gcastarter import _write_ppocr_shadow_report
+
+    events = tmp_path / "gcastarter_debug" / "run_game" / "events.jsonl"
+    events.parent.mkdir(parents=True)
+    rows = [
+        {"event_type": "observation.captured", "episode_id": "ep", "observation_id": "ep:1"},
+        {"event_type": "observation.captured", "episode_id": "ep", "observation_id": "ep:2"},
+        {"event_type": "gcastarter.ppocrv5", "episode_id": "ep", "observation_id": "ep:1",
+         "payload": {"status": "complete", "latency_ms": {"total": 120}}},
+        {"event_type": "gcastarter.ppocrv5", "episode_id": "ep", "observation_id": "ep:2",
+         "payload": {"status": "error", "latency_ms": {"total": 20}}},
+    ]
+    events.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    report = _write_ppocr_shadow_report(tmp_path).read_text(encoding="utf-8")
+
+    assert "Processing coverage: 2/2 retained observations" in report
+    assert "Processing errors: 1" in report
+    assert "Total processing latency mean / P50 / P95: 70.0 ms / 70.0 ms / 120.0 ms" in report
+    assert "gcastarter_debug/run_game/events.jsonl" in report
 
 
 def test_debug_cli_enables_policy_capture_and_writes_sysout(tmp_path, monkeypatch):

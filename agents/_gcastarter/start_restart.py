@@ -651,6 +651,22 @@ class StartRestart:
         self._learned_recovery_references: list[dict[str, Any]] = []
         self._matched_recovery_reference: dict[str, Any] | None = None
 
+    def report_execution_feedback(self, attempt_id: str | None, status: str,
+                                  script_id: str | None = None) -> bool:
+        """Retain terminal feedback for the currently selected recovery action."""
+        terminal = {"completed", "failed", "partial", "mismatch", "interrupted", "unverified"}
+        if (not attempt_id or status not in terminal or self._previous_attempt is None or
+                self._previous_attempt.get("attempt_id") != attempt_id):
+            return False
+        self._deferred_execution_feedback = {"attempt_id": attempt_id,
+            "status": status, "script_id": script_id}
+        return True
+
+    def _owns_recovery_input(self) -> bool:
+        if self.state not in {"start", "restart"}:
+            return False
+        return not (self._candidates and self._candidate_index >= len(self._candidates))
+
     def _stable(self, image: Image.Image, elapsed_s: float) -> bool:
         if (self._last_assessment_at is not None and
                 elapsed_s - self._last_assessment_at + 1e-9 < self.sample_interval_s):
@@ -742,7 +758,7 @@ class StartRestart:
         try:
             image = Image.open(BytesIO(image_bytes)).convert("RGB")
         except (OSError, ValueError):
-            return StartRestartDecision(self.state, self.state in {"start", "restart"}, reason="invalid screenshot")
+            return StartRestartDecision(self.state, self._owns_recovery_input(), reason="invalid screenshot")
         initial = not self._samples
         if initial:
             self._samples = [(float(elapsed_s), image.copy())]
@@ -771,7 +787,7 @@ class StartRestart:
                 "script_id": previous_script_id}
         if not stable and not recovery_fresh and not initial_assessment_ready:
             return StartRestartDecision(self.state,
-                self.state in {"unknown", "start", "restart"},
+                self._owns_recovery_input(),
                 reason="awaiting stable screenshots")
         raw_recognition = None
         raw_observation_id = observation_key
@@ -789,9 +805,9 @@ class StartRestart:
                 self._ocr_future_initial = initial
                 self._ocr_future = _OCR_POOL.submit(recognize_lifecycle, bytes(image_bytes))
                 self._ocr_future_observation_id = observation_key
-                return StartRestartDecision(self.state, True, reason="OCR assessment pending")
+                return StartRestartDecision(self.state, self._owns_recovery_input(), reason="OCR assessment pending")
             elif not self._ocr_future.done():
-                return StartRestartDecision(self.state, True, reason="OCR assessment pending")
+                return StartRestartDecision(self.state, self._owns_recovery_input(), reason="OCR assessment pending")
             else:
                 try:
                     recognition = self._ocr_future.result()
@@ -807,7 +823,8 @@ class StartRestart:
                 source_matches_current = (source_image is not None and
                     _screen_similarity(source_image, image) >= self.similarity_threshold)
                 if not source_matches_current and not source_was_initial:
-                    return StartRestartDecision(self.state, True, reason="OCR source screenshot is stale")
+                    return StartRestartDecision(self.state, self._owns_recovery_input(),
+                        reason="OCR source screenshot is stale")
                 self._recognition_cached = recognition
                 self._recognized_image = source_image.copy()
                 self._recognition_cached_source_observation_id = source_observation_id
@@ -910,7 +927,7 @@ class StartRestart:
             return StartRestartDecision("active", False,
                 reason="active gameplay confirmed" if prior_state != "unknown" else "no lifecycle cue")
         if self.state not in {"start", "restart"}:
-            return StartRestartDecision("unknown", True, reason="lifecycle state unverified")
+            return StartRestartDecision("unknown", False, reason="lifecycle state unverified")
 
         # The runtime may still be completing a gameplay script when the
         # lifecycle screen is first recognized. Do not create a recovery attempt
@@ -977,10 +994,10 @@ class StartRestart:
                 return StartRestartDecision(self.state, True, reason="waiting for recovery transition")
 
         if self._candidates and self._candidate_index >= len(self._candidates):
-            return StartRestartDecision(self.state, True,
+            return StartRestartDecision(self.state, False,
                 reason="recovery candidates exhausted")
         if not self._candidates:
-            return StartRestartDecision(self.state, True, reason="no supported recovery control")
+            return StartRestartDecision(self.state, False, reason="no supported recovery control")
         if (self._deferred_execution_feedback is not None and
                 self._deferred_execution_feedback.get("attempt_id") !=
                 (self._previous_attempt or {}).get("attempt_id")):

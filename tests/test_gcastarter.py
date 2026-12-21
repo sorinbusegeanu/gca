@@ -14,9 +14,8 @@ def test_notebook_explorer_returns_only_generic_cpu_actions():
     first = explorer.step(SimpleNamespace(image=image, elapsed_s=0.0, info=info,
                                           last_action={}))
 
-    assert first["action"] == "click"
-    assert 0 <= first["x"] < 320
-    assert 0 <= first["y"] < 200
+    assert first["action"] in {"wait", "click", "gamescaling_chunk"}
+    assert explorer.last_kind == "arm"
     assert explorer.brief["keys"]
 
 
@@ -33,62 +32,65 @@ def test_notebook_arm_set_includes_space_combinations_and_aim_fire_arms():
     assert explorer.arms[0] == ("idle",)
 
 
-def test_notebook_retries_lower_center_start_target_despite_ambient_motion():
-    import io
-    from PIL import Image, ImageDraw
-    from agents.gcastarter import NotebookExplorer
-
-    def frame(offset):
-        image = Image.new("RGB", (96, 60), "#101010")
-        ImageDraw.Draw(image).rectangle((offset, 12, offset + 5, 23), fill="#e0e0e0")
-        stream = io.BytesIO()
-        image.save(stream, format="JPEG", quality=100)
-        return stream.getvalue()
+def test_notebook_explorer_decays_novelty_and_reselection_from_elapsed_time():
+    from agents._gcastarter.cpu import NotebookExplorer
 
     explorer = NotebookExplorer(seed=7)
-    info = {"width": 1600, "height": 1000, "controls": "Use WASD and mouse to play."}
-    actions = [explorer.step(SimpleNamespace(image=frame(offset), elapsed_s=index * .2,
-        info=info, last_action={"dropped": []}))
-        for index, offset in enumerate((4, 8, 12), start=1)]
+    assert explorer._elapsed_decay(30.0) == pytest.approx(__import__("math").exp(-1.0))
+    explorer.observe(SimpleNamespace(image=_jpeg(), elapsed_s=30.0,
+        info={"width": 320, "height": 200, "controls": "Use arrows."},
+        last_action={}))
 
-    assert explorer.static_run >= 3
-    assert actions[-1]["action"] == "click"
-    assert actions[-1]["x"] == 800
-    assert actions[-1]["y"] == 625
+    assert explorer.novelty_weight == pytest.approx(.35 * __import__("math").exp(-1.0))
+    assert explorer.reselection_probability == pytest.approx(.08 * __import__("math").exp(-1.0))
 
 
-def test_lifecycle_opener_prioritizes_publicly_declared_restart_key():
-    import numpy as np
+def test_notebook_explorer_decay_resets_at_episode_start():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    explorer.observe(SimpleNamespace(image=_jpeg(), elapsed_s=60.0,
+        info={"width": 320, "height": 200, "controls": "Use arrows."},
+        last_action={}))
+    assert explorer.novelty_weight < .05
+    assert explorer.reselection_probability < .02
+
+    explorer.reset_game({"controls": "Use arrows."})
+
+    assert explorer.decay == 1.0
+    assert explorer.novelty_weight == .35
+    assert explorer.reselection_probability == .08
+
+
+def test_notebook_selects_normal_gameplay_arm_on_stable_observations():
     from agents.gcastarter import NotebookExplorer
 
     explorer = NotebookExplorer(seed=7)
-    explorer.reset_game({"controls":
-        "Press Space to start, and again after dying; use the arrow keys to steer."})
-    info = {"width": 320, "height": 200}
+    info = {"width": 320, "height": 200, "controls": "Use WASD and mouse."}
+    image = _jpeg()
+    first = explorer.step(SimpleNamespace(image=image, elapsed_s=0.0, info=info,
+        last_action={"dropped": []}))
+    explorer.arm = None
+    explorer.arm_age = 3
+    stable = explorer.step(SimpleNamespace(image=image, elapsed_s=.2, info=info,
+        last_action={"dropped": []}))
 
-    action = explorer._opener(info, np.zeros((60, 96), dtype=np.float32))
+    assert first["action"] != "skip"
+    assert stable["action"] != "skip"
+    assert explorer.diff == 0.0
+    assert explorer.last_kind == "arm"
 
-    assert action == {"action": "press_key", "key": "Space", "duration": 0.12}
-    assert explorer.brief["lifecycle_keys"] == ["Space"]
 
-
-def test_notebook_control_discovery_and_button_blob_detection():
-    import numpy as np
-    from agents.gcastarter import _parse_brief, blobs
+def test_notebook_control_discovery_parses_gameplay_controls():
+    from agents._gcastarter.cpu import _parse_brief
 
     controls = _parse_brief("Use arrows, Space, 1-3, and hold the left mouse button to fire.")
     assert controls["keys"] == ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown",
                                  "Space", "1", "3", "2"]
-    assert controls["lifecycle_keys"] == []
     assert controls["mouse"] and controls["fire"]
-    gray = np.full((60, 96), 20, dtype=np.float32)
-    gray[25:34, 35:61] = 220
-    points = blobs(gray)
-    assert points
-    assert points[0] == (48 / 96, 29.5 / 60)
 
 
-def test_notebook_static_opener_sequence_includes_lower_center_probe():
+def test_notebook_static_observations_do_not_enter_recovery_mode():
     from agents.gcastarter import NotebookExplorer
 
     explorer = NotebookExplorer(seed=7)
@@ -96,16 +98,19 @@ def test_notebook_static_opener_sequence_includes_lower_center_probe():
             "description": "Play."}
     image = _jpeg()
     actions = [explorer.step(SimpleNamespace(image=image, elapsed_s=index * .2,
-        info=info, last_action={"dropped": []})) for index in range(1, 13)]
+        info=info, last_action={"dropped": []})) for index in range(1, 5)]
 
-    assert [action.get("key") for action in actions if action.get("action") == "press_key"] == [
-        "Space", "Enter"]
-    assert sum(action.get("action") == "click" for action in actions) == 3
-    assert actions[2] == {"action": "click", "x": 160, "y": 125, "button": "left"}
-    assert actions[11]["action"] == "click"  # click-blobs opener
+    assert actions[0]["action"] != "skip"
+    assert actions[1]["action"] in {"skip", "wait", "click", "gamescaling_chunk"}
+    explorer.arm = None
+    explorer.arm_age = 3
+    next_action = explorer.step(SimpleNamespace(image=image, elapsed_s=1.0,
+        info=info, last_action={"dropped": []}))
+    assert next_action["action"] != "skip"
+    assert explorer.last_kind == "arm"
 
 
-def test_notebook_freeze_credits_penalty_once_and_forgets_frozen_arm():
+def test_notebook_preserves_visual_reward_on_stable_gameplay_frames():
     from agents.gcastarter import NotebookExplorer
 
     explorer = NotebookExplorer(seed=7)
@@ -116,13 +121,15 @@ def test_notebook_freeze_credits_penalty_once_and_forgets_frozen_arm():
     explorer.step(obs(0))
     explorer.step(obs(.2))
     explorer.arm = ("keys", ("ArrowRight",))
+    explorer.arm_age = 0
+    explorer.rng.random = lambda: 1.0
     explorer.stats[explorer.arm] = [0.0, 0.0]
-    explorer.static_run = 2
 
     explorer.step(obs(.4))
 
-    assert explorer.arm is None
-    assert explorer.stats[("keys", ("ArrowRight",))] == [-.3, 1.0]
+    assert explorer.arm == ("keys", ("ArrowRight",))
+    assert explorer.stats[("keys", ("ArrowRight",))][1] == 1.0
+    assert explorer.diff == 0.0
 
 
 def test_notebook_reward_combines_visual_responsiveness_novelty_and_discounting():
@@ -135,7 +142,6 @@ def test_notebook_reward_combines_visual_responsiveness_novelty_and_discounting(
     previous, current = _jpeg(), io.BytesIO()
     Image.new("RGB", (320, 200), "white").save(current, format="JPEG")
     previous_gray = _gray(previous)
-    explorer.t = 3
     explorer.last_elapsed = .4
     explorer.previous = previous_gray
     explorer.seen.add((previous_gray[::10, ::10] // 32).astype("uint8").tobytes())
@@ -146,7 +152,10 @@ def test_notebook_reward_combines_visual_responsiveness_novelty_and_discounting(
                                   last_action={"dropped": []}))
 
     assert explorer.diff >= 6.0
-    assert explorer.stats[explorer.arm] == [pytest.approx(3.19), pytest.approx(3.76)]
+    decayed_novelty = .35 * __import__("math").exp(-.6 / 30.0)
+    assert explorer.stats[explorer.arm] == [
+        pytest.approx(2.0 * .92 + 1.0 + decayed_novelty),
+        pytest.approx(3.76)]
 
 
 
@@ -155,21 +164,18 @@ def test_notebook_reward_combines_visual_responsiveness_novelty_and_discounting(
 
 
 
-def test_restart_input_restarts_notebook_openers_without_resetting_episode():
+def test_restart_feedback_does_not_create_cpu_lifecycle_recovery_state():
     from agents.gcastarter import NotebookExplorer
 
     explorer = NotebookExplorer(seed=7)
     info = {"width": 320, "height": 200, "controls": "Use arrows."}
     image = _jpeg()
     explorer.step(SimpleNamespace(image=image, elapsed_s=0, info=info, last_action={}))
-    explorer.opener_index = 5
 
     action = explorer.step(SimpleNamespace(image=image, elapsed_s=.2, info=info,
         last_action={"dropped": [{"code": "reload"}]}))
 
-    assert explorer.opener_index == 0
-    assert explorer.restarts == 1
-    assert action["action"] in {"skip", "gamescaling_chunk"}
+    assert action["action"] in {"skip", "wait", "click", "gamescaling_chunk"}
 
 
 

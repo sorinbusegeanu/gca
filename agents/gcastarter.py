@@ -29,7 +29,7 @@ from agents._gcastarter.visuals import grayscale_thumbnail
 _gray = grayscale_thumbnail
 
 
-from agents._gcastarter.cpu import ARROWS, OPENERS, WASD, NotebookExplorer, _parse_brief, blobs
+from agents._gcastarter.cpu import NotebookExplorer
 from agents._gcastarter.v2 import GcaStarterV2Mixin
 from agents._gcastarter.start_restart import VisualTitleMatcher
 
@@ -209,6 +209,7 @@ class GcaStarterPolicy(GcaStarterV2Mixin):
         self._trace_writer = None
         self.debug_dump_enabled = bool(config.get("gcastarter_debug", False))
         self.debug_dump_writer = None
+        self._ppocr_shadow = None
         if self.script_v2 and not self.cpu_only:
             tokenizer_model = ("gpt-6-luna" if self.cpu_only or
                                self.backend == "codex_app_server" else self.client.model)
@@ -335,6 +336,9 @@ class GcaStarterPolicy(GcaStarterV2Mixin):
         return {**client_trace, **self._last_trace}
 
     async def activate(self, context) -> None:
+        prior_ocr_worker, self._ppocr_shadow = getattr(self, "_ppocr_shadow", None), None
+        if prior_ocr_worker is not None:
+            await asyncio.to_thread(prior_ocr_worker.close)
         debugging = getattr(self, "debug_dump_writer", None) is not None
         pending = self._invalidate_episode_requests()
         if pending is not None and debugging:
@@ -370,6 +374,11 @@ class GcaStarterPolicy(GcaStarterV2Mixin):
             episode_id = str(getattr(context, "episode_id", None) or f"{run_id}:{game_id}")
             self.debug_dump_writer = AsyncDebugDumpWriter(
                 root / "gcastarter_debug" / f"{run_id}_{game_id}", episode_id=episode_id)
+            if getattr(self, "script_v2", False):
+                from agents._gcastarter.ppocr_shadow import PPOCRShadowWorker
+                self._ppocr_shadow = PPOCRShadowWorker(
+                    self.debug_dump_writer, root=Path(__file__).resolve().parents[1],
+                    trace_writer=getattr(self, "_trace_writer", None))
             if self.client is not None:
                 self.client.debug_writer = self.debug_dump_writer
             if getattr(self, "adaptive_strategy", None) is not None:
@@ -416,6 +425,9 @@ class GcaStarterPolicy(GcaStarterV2Mixin):
         if pending is not None and debugging:
             await asyncio.gather(pending, return_exceptions=True)
         self._proposal = None
+        ocr_worker, self._ppocr_shadow = getattr(self, "_ppocr_shadow", None), None
+        if ocr_worker is not None:
+            await asyncio.to_thread(ocr_worker.close)
         if getattr(self, "adaptive_strategy", None) is not None:
             await self.adaptive_strategy.close()
         if getattr(self, "debug_dump_writer", None) is not None:
@@ -506,8 +518,7 @@ class GcaStarterPolicy(GcaStarterV2Mixin):
                 model_rejection = "stale_or_wrong_episode"
             self._proposal = None
         model_sources = {"gamescaling", "codex_app_server"}
-        if (source not in model_sources and float(observation.t) < self._mute_until and
-                self.explorer.last_kind != "opener"):
+        if source not in model_sources and float(observation.t) < self._mute_until:
             chosen = None
         self._last_trace = {"gcastarter_selected_source": source}
         if getattr(self, "_trace_writer", None) is not None:
@@ -650,15 +661,13 @@ class GcaStarterPolicy(GcaStarterV2Mixin):
         source: str
         if strategy == "cpu":
             chosen, source = cpu_action, "gcastarter_cpu"
-            if float(observation.t) < self._mute_until and self.explorer.last_kind != "opener":
+            if float(observation.t) < self._mute_until:
                 chosen = None
         elif strategy == "vlm":
             if model_action is not None:
                 chosen, source = model_action, model_source or "gamescaling"
                 self._mute_until = float(observation.t) + 1.2
                 self._proposal = None
-            elif self.explorer.last_kind == "opener":
-                chosen, source = cpu_action, "gcastarter_opener"
             else:
                 chosen, source = None, "gcastarter_vlm_wait"
         elif strategy == "hybrid":
@@ -667,16 +676,14 @@ class GcaStarterPolicy(GcaStarterV2Mixin):
                 chosen, source = model_action, model_source or "gamescaling"
                 self._mute_until = float(observation.t) + 1.2
                 self._proposal = None
-            elif (float(observation.t) < self._mute_until and
-                    self.explorer.last_kind != "opener"):
+            elif float(observation.t) < self._mute_until:
                 chosen = None
         else:  # repetition
             chosen = controller.replay_action()
             source = "gcastarter_repetition" if chosen is not None else "gcastarter_repetition_cold"
             if chosen is None:
                 chosen, source = cpu_action, "gcastarter_repetition_cpu_fallback"
-                if (float(observation.t) < self._mute_until and
-                        self.explorer.last_kind != "opener"):
+                if float(observation.t) < self._mute_until:
                     chosen = None
         if chosen is not None:
             if getattr(self, "debug_dump_writer", None) is not None:

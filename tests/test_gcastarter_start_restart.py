@@ -412,8 +412,43 @@ def test_unsupported_or_unverified_recovery_candidate_does_not_raise(monkeypatch
         feature.LifecycleRecognition("start", "Press Q to start", start_key="q"))
     decision = controller.observe(_frame(), elapsed_s=0, observation_id="u0",
         allowed_keys=())
-    assert decision.owns_input and decision.action is None
+    assert not decision.owns_input and decision.action is None
     assert decision.reason == "no supported recovery control"
+
+
+def test_failed_registration_feedback_advances_start_restart_candidate(monkeypatch):
+    _recognition(monkeypatch, feature.LifecycleRecognition("restart", "GAME OVER"))
+    controller = feature.StartRestart()
+    first = controller.observe(_frame(), elapsed_s=0, observation_id="register-fail-0",
+        allowed_keys=("r", "Space"), restart_keys=("r",), allow_mouse=False)
+    controller.report_execution_feedback(first.attempt_id, "failed")
+
+    next_candidate = controller.observe(_frame(), elapsed_s=.2,
+        observation_id="register-fail-1", allowed_keys=("r", "Space"),
+        restart_keys=("r",), allow_mouse=False)
+
+    assert next_candidate.action["keys"] == ["Space"]
+    assert next_candidate.attempt_id != first.attempt_id
+
+
+def test_unknown_and_exhausted_states_release_input_ownership(monkeypatch):
+    _recognition(monkeypatch, feature.LifecycleRecognition("unknown", ""),
+        feature.LifecycleRecognition("restart", "GAME OVER"),
+        feature.LifecycleRecognition("restart", "GAME OVER"))
+    unknown = feature.StartRestart().observe(_frame(), elapsed_s=0,
+        observation_id="ownership-unknown")
+    controller = feature.StartRestart()
+    first = controller.observe(_frame(), elapsed_s=0, observation_id="ownership-restart-0",
+        allowed_keys=("r",), restart_keys=("r",), allow_mouse=False)
+    exhausted = controller.observe(_frame(), elapsed_s=.2,
+        observation_id="ownership-restart-1", previous_execution_status="failed",
+        previous_execution_attempt_id=first.attempt_id, allowed_keys=("r",),
+        restart_keys=("r",), allow_mouse=False)
+
+    assert unknown.state == "unknown" and not unknown.owns_input
+    assert first.owns_input
+    assert exhausted.reason == "recovery candidates exhausted"
+    assert not exhausted.owns_input
 
 
 def test_pending_native_recovery_does_not_advance_candidate_or_retry(monkeypatch):
@@ -483,7 +518,7 @@ def test_public_start_instructions_do_not_override_active_visual_evidence(monkey
     assert result.action is None
 
 
-def test_async_ocr_keeps_start_ownership_until_fresh_assessment(monkeypatch):
+def test_async_ocr_unknown_state_releases_ownership_until_start_is_recognized(monkeypatch):
     from concurrent.futures import Future
 
     future = Future()
@@ -495,7 +530,7 @@ def test_async_ocr_keeps_start_ownership_until_fresh_assessment(monkeypatch):
     controller = feature.StartRestart(asynchronous_ocr=True)
     first = controller.observe(_frame(), elapsed_s=0, observation_id="async-0",
         allowed_keys=("Space",), start_keys=("Space",))
-    assert first.state == "unknown" and first.owns_input
+    assert first.state == "unknown" and not first.owns_input
     assert first.action is None
     future.set_result(feature.LifecycleRecognition("start", "PRESS SPACE TO PLAY"))
     waiting = controller.observe(_frame(), elapsed_s=.2, observation_id="async-1",
@@ -538,7 +573,7 @@ def test_three_similar_samples_are_required_before_later_detection(monkeypatch):
     assert result.state == "active"
     result = controller.observe(_frame(), elapsed_s=.4, observation_id="s2")
     assert result.state == "restart"
-    assert result.owns_input
+    assert not result.owns_input
 
 
 def test_historical_sampling_and_similarity_parameters_are_explicit():

@@ -14,8 +14,6 @@ from agents._gcastarter.visuals import grayscale_thumbnail as _gray
 
 ARROWS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]
 WASD = ["a", "d", "w", "s"]
-OPENERS = ["click_center", "click_lower_center", "Space", "Enter",
-            "click_blobs", "Space+click", "r", "any"]
 
 
 def _parse_brief(text: str) -> dict[str, Any]:
@@ -41,58 +39,9 @@ def _parse_brief(text: str) -> dict[str, Any]:
     for match in re.finditer(r"\b([1-9])\s*[-–]\s*([1-9])\b", text):
         keys.extend(str(value) for value in range(int(match.group(1)), int(match.group(2)) + 1))
     mouse = bool(re.search(r"mouse|click|cursor|drag|aim|pointer|hover|tap", low))
-    lifecycle_keys: list[str] = []
-    start_keys: list[str] = []
-    restart_keys: list[str] = []
-    for clause in re.split(r"[;.!?\n]+", text):
-        if not re.search(r"\b(start|restart|continue|title screen|after (?:dying|death))\b",
-                         clause, flags=re.IGNORECASE):
-            continue
-        is_start = bool(re.search(r"\b(start|continue|title screen)\b", clause,
-                                  flags=re.IGNORECASE))
-        is_restart = bool(re.search(r"\b(restart|after (?:dying|death))\b", clause,
-                                    flags=re.IGNORECASE))
-        for key in keys:
-            aliases = {"Space": r"\bspace\b", "Enter": r"\benter\b",
-                "Escape": r"\b(?:escape|esc)\b", "Tab": r"\btab\b"}
-            pattern = aliases.get(key, rf"(?<![A-Za-z0-9]){re.escape(key)}(?![A-Za-z0-9])")
-            if re.search(pattern, clause, flags=re.IGNORECASE) and key not in lifecycle_keys:
-                lifecycle_keys.append(key)
-            if re.search(pattern, clause, flags=re.IGNORECASE):
-                if is_start and key not in start_keys:
-                    start_keys.append(key)
-                if is_restart and key not in restart_keys:
-                    restart_keys.append(key)
     return {"keys": list(dict.fromkeys(keys)), "mouse": mouse,
-            "lifecycle_keys": lifecycle_keys,
-            "start_keys": start_keys, "restart_keys": restart_keys,
             "fire": bool(re.search(
                 r"hold (?:down )?the (?:left )?mouse|hold the left|continuously|fire", low))}
-
-
-def blobs(gray: np.ndarray, limit: int = 6) -> list[tuple[float, float]]:
-    """Find compact high-contrast screen regions that may be menu buttons."""
-    from scipy import ndimage
-
-    local = ndimage.uniform_filter(gray, 3)
-    background = ndimage.uniform_filter(gray, 15)
-    mask = np.abs(local - background) > 28
-    mask = ndimage.binary_closing(mask, np.ones((3, 3)))
-    labels, _ = ndimage.label(mask)
-    candidates = []
-    height, width = gray.shape
-    for index, box in enumerate(ndimage.find_objects(labels), 1):
-        if box is None:
-            continue
-        ys, xs = box
-        box_height, box_width = ys.stop - ys.start, xs.stop - xs.start
-        area = int((labels[box] == index).sum())
-        if (3 <= box_height <= height * 0.35 and 6 <= box_width <= width * 0.6 and
-                area >= 0.4 * box_height * box_width):
-            candidates.append((area, ((xs.start + xs.stop) / 2 / width,
-                                      (ys.start + ys.stop) / 2 / height)))
-    candidates.sort(reverse=True)
-    return [point for _, point in candidates[:limit]]
 
 
 class NotebookExplorer:
@@ -103,27 +52,28 @@ class NotebookExplorer:
         self.reset_game(None)
 
     def reset_game(self, info: Mapping[str, Any] | None) -> None:
-        self.t = 0
         self.last_elapsed = float("inf")
         self.previous = None
         self.seen: set[bytes] = set()
-        self.static_run = 0
-        self.opener_index = 0
         self.arm: tuple[Any, ...] | None = None
         self.arm_age = 0
         self.stats: dict[tuple[Any, ...], list[float]] = {}
-        self.restarts = 0
         self.recent_diffs = deque(maxlen=12)
         self.diff = 0.0
         self.change_fraction = 0.0
-        self._selection_mode = "arm"
+        self.decay = 1.0
+        self.novelty_weight = 0.35
+        self.reselection_probability = 0.08
         self._selection_info: Mapping[str, Any] = {}
-        self._selection_gray: np.ndarray | None = None
         self.rng = random.Random(self.seed)
         self.brief = _parse_brief(" ".join((str((info or {}).get("controls") or ""),
                                              str((info or {}).get("description") or ""))))
         self.arms = self._build_arms()
         self.last_kind = "skip"
+
+    @staticmethod
+    def _elapsed_decay(elapsed_s: float) -> float:
+        return math.exp(-max(0.0, float(elapsed_s)) / 30.0)
 
     def _build_arms(self) -> list[tuple[Any, ...]]:
         keys = self.brief["keys"] or [*ARROWS, "Space"]
@@ -197,39 +147,6 @@ class NotebookExplorer:
             "release_at_end": False,
             "gamescaling_native": True}
 
-    def _opener(self, info: Mapping[str, Any], gray: np.ndarray) -> dict[str, Any]:
-        if self.brief["lifecycle_keys"]:
-            key = self.brief["lifecycle_keys"][
-                self.opener_index % len(self.brief["lifecycle_keys"])]
-            self.opener_index += 1
-            return {"action": "press_key", "key": key, "duration": 0.12}
-        name = OPENERS[self.opener_index % len(OPENERS)]
-        index = self.opener_index
-        self.opener_index += 1
-        if name == "click_center":
-            x, y = self._point(info, 0.5, 0.5)
-            return {"action": "click", "x": x, "y": y, "button": "left"}
-        if name == "click_lower_center":
-            x, y = self._point(info, 0.5, 0.625)
-            return {"action": "click", "x": x, "y": y, "button": "left"}
-        if name == "click_blobs":
-            points = blobs(gray) or [(0.5, 0.6), (0.5, 0.4)]
-            fx, fy = points[(index // len(OPENERS)) % len(points)]
-            x, y = self._point(info, fx, fy)
-            return {"action": "click", "x": x, "y": y, "button": "left"}
-        if name == "Space+click":
-            x, y = self._point(info, 0.5, 0.55)
-            steps = [{"keys": ["Space"], "buttons": ["left"], "x": x, "y": y,
-                      "wheel": 0, "duration_ms": 33} for _ in range(4)]
-            steps.extend({"keys": [], "buttons": [], "x": x, "y": y,
-                          "wheel": 0, "duration_ms": 33} for _ in range(2))
-            return {"action": "gamescaling_chunk", "steps": steps,
-                    "mouse_endpoint": (x, y), "release_at_end": False,
-                    "gamescaling_native": True}
-        if name == "any":
-            name = self.rng.choice(self.brief["keys"] or ["Space", "Enter", "ArrowRight"])
-        return {"action": "press_key", "key": name, "duration": 0.12}
-
     def observe(self, observation, *, reward_eligible: bool = True) -> None:
         """Update visual feedback and learning without advancing action selection."""
         info = observation.info
@@ -237,14 +154,11 @@ class NotebookExplorer:
                 observation.elapsed_s == self.last_elapsed and not observation.last_action):
             self.reset_game(info)
         self.last_elapsed = observation.elapsed_s
+        self.decay = self._elapsed_decay(observation.elapsed_s)
+        self.novelty_weight = 0.35 * self.decay
+        self.reselection_probability = 0.08 * self.decay
         self._selection_info = info
-        dropped = (observation.last_action or {}).get("dropped", [])
-        if any(item.get("code") in ("reload", "relaunch") for item in dropped) and self.restarts < 3:
-            self.restarts += 1
-            self.static_run, self.opener_index = 0, 0
-        self.t += 1
         gray = _gray(observation.image)
-        self._selection_gray = gray
         difference = (0.0 if self.previous is None else
                       float(np.abs(gray - self.previous).mean()))
         self.change_fraction = (0.0 if self.previous is None else
@@ -256,38 +170,16 @@ class NotebookExplorer:
         novel = signature not in self.seen
         if len(self.seen) < 4000:
             self.seen.add(signature)
-        # Small moving backgrounds can keep mean pixel difference above the old
-        # near-zero threshold on an unchanged lifecycle screen. Treat sparse
-        # pixel changes as environmental animation so opener recovery continues.
-        if self.t <= 2 or self.change_fraction < 0.02:
-            self.static_run += 1
-        else:
-            self.static_run = 0
-        if self.t == 1 or self.static_run >= 3:
-            if reward_eligible:
-                self._credit(-0.3 if self.arm is not None and self.static_run >= 3 else 0.0)
-            self.arm = None
-            if self.t == 1 or (self.static_run >= 3 and self.static_run % 3 == 0):
-                self._selection_mode = "opener"
-            else:
-                self._selection_mode = "skip"
-            return
-        reward = min(difference / 6.0, 1.0) + (0.35 if novel else 0.0)
+        reward = min(difference / 6.0, 1.0) + (
+            self.novelty_weight if novel else 0.0)
         if reward_eligible:
             self._credit(reward)
 
-        self._selection_mode = "arm"
-
     def select_action(self, *, recommended_arms=()) -> dict[str, Any]:
         """Advance exploration and return one new CPU proposal."""
-        if self._selection_mode == "opener":
-            self.last_kind = "opener"
-            return self._opener(self._selection_info, self._selection_gray)
-        if self._selection_mode == "skip":
-            self.last_kind = "skip"
-            return {"action": "skip"}
         self.arm_age += 1
-        if self.arm is None or self.arm_age >= 4 or self.rng.random() < 0.08:
+        if (self.arm is None or self.arm_age >= 4 or
+                self.rng.random() < self.reselection_probability):
             self.arm = self._choose(recommended_arms)
             self.arm_age = 0
             self.last_kind = "arm"

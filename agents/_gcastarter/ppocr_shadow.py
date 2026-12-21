@@ -1,0 +1,207 @@
+"""Asynchronous PP-OCRv5 debug-only shadow observation worker."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import queue
+import re
+import subprocess
+import threading
+import time
+from typing import Any, Callable, Mapping
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class PPOCRShadowWorker:
+    """Process replaceable latest-frame jobs off the gameplay decision thread."""
+
+    def __init__(self, debug_writer: Any, *, root: Path | None = None,
+                 processor_factory: Callable[[], Any] | None = None,
+                 trace_writer: Any = None):
+        self.debug_writer = debug_writer
+        self.trace_writer = trace_writer
+        self.root = Path(root) if root is not None else Path(__file__).resolve().parents[2]
+        self.processor_factory = processor_factory or (lambda: _PPOCRProcess(self.root))
+        self._queue: queue.Queue[Any] = queue.Queue(maxsize=1)
+        self._closed = False
+        self._lock = threading.Lock()
+        self._thread = threading.Thread(target=self._run, name="gcastarter-ppocr-shadow",
+                                        daemon=True)
+        self._thread.start()
+
+    def submit(self, observation: Any, *, run_id: str, game_id: str) -> bool:
+        image = getattr(observation, "image_bytes", None)
+        if not isinstance(image, (bytes, bytearray)):
+            path = getattr(observation, "screenshot_path", None)
+            try:
+                image = Path(path).read_bytes() if path else None
+            except OSError:
+                image = None
+        observation_id = getattr(observation, "observation_id", None)
+        if not isinstance(image, (bytes, bytearray)) or not observation_id:
+            return False
+        # The debug writer stores a given observation's screenshot on the
+        # initial capture using its default `.jpg` reference. Reuse that exact
+        # reference for OCR results rather than inventing a second extension.
+        extension = "jpg"
+        metadata = {"run_id": str(run_id), "game_id": str(game_id),
+            "episode_id": str(getattr(observation, "episode_id", None) or ""),
+            "source_observation_id": str(observation_id),
+            "screenshot_path": str(getattr(observation, "screenshot_path", None) or ""),
+            "game_timestamp_s": float(getattr(observation, "t", 0.0) or 0.0),
+            "source_captured_at_monotonic": getattr(
+                observation, "captured_at_monotonic_s", None),
+            "screenshot_bytes": bytes(image), "screenshot_extension": extension}
+        with self._lock:
+            if self._closed:
+                return False
+            try:
+                self._queue.put_nowait(metadata)
+            except queue.Full:
+                try:
+                    self._queue.get_nowait()
+                    self._queue.task_done()
+                except queue.Empty:
+                    pass
+                self._queue.put_nowait(metadata)
+        if self.trace_writer is not None:
+            self.trace_writer.emit("gcastarter.ppocrv5", {
+                "state": "started",
+                "source_observation_id": str(observation_id),
+                "screenshot_path": metadata["screenshot_path"],
+                "game_timestamp_s": metadata["game_timestamp_s"],
+                "source_captured_at_monotonic": metadata[
+                    "source_captured_at_monotonic"],
+            }, elapsed_s=metadata["game_timestamp_s"],
+                correlations={"observation_id": str(observation_id)})
+        return True
+
+    def _emit(self, job: Mapping[str, Any], result: Mapping[str, Any]) -> None:
+        payload = {key: value for key, value in job.items()
+            if key not in {"screenshot_bytes", "screenshot_extension"}}
+        payload.update(dict(result))
+        payload["screenshot_ref"] = "screenshots/" + re.sub(
+            r"[^A-Za-z0-9_.-]", "_", str(job["source_observation_id"])) + "." + str(
+                job.get("screenshot_extension", "jpg"))
+        self.debug_writer.submit_event("gcastarter.ppocrv5", payload,
+            elapsed_s=job.get("game_timestamp_s"), episode_id=job.get("episode_id"),
+            observation_id=job.get("source_observation_id"),
+            screenshot_bytes=job.get("screenshot_bytes"),
+            screenshot_extension=job.get("screenshot_extension", "jpg"))
+        if self.trace_writer is not None:
+            self.trace_writer.emit("gcastarter.ppocrv5", {**payload,
+                "state": payload.get("status")}, elapsed_s=job.get("game_timestamp_s"),
+                correlations={"observation_id": job.get("source_observation_id")})
+
+    def _run(self) -> None:
+        processor = None
+        processor_error = None
+        while True:
+            job = self._queue.get()
+            try:
+                if job is None:
+                    close = getattr(processor, "close", None)
+                    if callable(close):
+                        close()
+                    return
+                if processor is None and processor_error is None:
+                    try:
+                        processor = self.processor_factory()
+                    except Exception as exc:
+                        processor_error = f"{type(exc).__name__}: {exc}"
+                started_utc = _utc_now()
+                started_mono = time.monotonic()
+                if processor_error:
+                    result = {"status": "error", "error": processor_error,
+                        "inference_started_at_utc": started_utc,
+                        "inference_completed_at_utc": _utc_now(),
+                        "latency_ms": {"detection": None, "recognition": None,
+                            "extraction": None, "total": (time.monotonic()-started_mono)*1000}}
+                else:
+                    try:
+                        result = processor(job["screenshot_bytes"])
+                        if not isinstance(result, Mapping):
+                            raise TypeError("PP-OCRv5 processor returned a non-object result")
+                        result = {"status": "complete", **dict(result),
+                            "inference_started_at_utc": started_utc,
+                            "inference_completed_at_utc": _utc_now(),
+                            "worker_total_ms": round((time.monotonic()-started_mono)*1000, 3)}
+                    except Exception as exc:
+                        result = {"status": "error", "error": f"{type(exc).__name__}: {exc}",
+                            "inference_started_at_utc": started_utc,
+                            "inference_completed_at_utc": _utc_now(),
+                            "latency_ms": {"detection": None, "recognition": None,
+                                "extraction": None,
+                                "total": round((time.monotonic()-started_mono)*1000, 3)}}
+                self._emit(job, result)
+            finally:
+                self._queue.task_done()
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._queue.join()
+            self._queue.put(None)
+        self._thread.join()
+
+
+class _PPOCRProcess:
+    """Persistent subprocess using the experiment's isolated PaddleOCR env."""
+
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        python = Path(os.environ.get("GCA_PPOCR_PYTHON", str(
+            self.root / "data/experiments/.ppocrv5-venv/bin/python")))
+        worker = Path(__file__).with_name("ppocr_worker.py")
+        if not python.is_file():
+            raise FileNotFoundError(f"PP-OCRv5 Python environment not found: {python}")
+        env = os.environ.copy()
+        env["PYTHONPATH"] = os.pathsep.join(filter(None,
+            [str(self.root), env.get("PYTHONPATH", "")]))
+        self.process = subprocess.Popen([str(python), str(worker)], cwd=self.root,
+            env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", bufsize=1)
+        ready_line = self.process.stdout.readline() if self.process.stdout else ""
+        if not ready_line:
+            self.close()
+            raise RuntimeError("PP-OCRv5 worker did not initialize")
+        try:
+            ready = __import__("json").loads(ready_line)
+        except (TypeError, ValueError):
+            self.close()
+            raise RuntimeError("PP-OCRv5 worker returned invalid initialization data")
+        if not isinstance(ready, Mapping) or not ready.get("ready"):
+            self.close()
+            reason = ready.get("error") if isinstance(ready, Mapping) else None
+            raise RuntimeError(str(reason or "PP-OCRv5 worker initialization failed"))
+
+    def __call__(self, image: bytes) -> Mapping[str, Any]:
+        import json
+        import base64
+        if self.process.poll() is not None or self.process.stdin is None or self.process.stdout is None:
+            raise RuntimeError("PP-OCRv5 worker exited")
+        self.process.stdin.write(json.dumps({"image_b64": base64.b64encode(image).decode("ascii")}) + "\n")
+        self.process.stdin.flush()
+        line = self.process.stdout.readline()
+        if not line:
+            raise RuntimeError("PP-OCRv5 worker returned no result")
+        result = json.loads(line)
+        if result.get("error"):
+            raise RuntimeError(str(result["error"]))
+        return result
+
+    def close(self) -> None:
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+

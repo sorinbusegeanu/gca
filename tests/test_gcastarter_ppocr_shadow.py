@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+import threading
+import time
+from types import SimpleNamespace
+
+from agents._gcastarter.ppocr_shadow import PPOCRShadowWorker
+
+
+class _Writer:
+    def __init__(self):
+        self.events = []
+
+    def submit_event(self, event_type, payload, **kwargs):
+        self.events.append((event_type, dict(payload), kwargs))
+
+
+def _wait_for(predicate, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(.005)
+    return predicate()
+
+
+def test_shadow_ocr_preserves_source_observation_correlation():
+    writer = _Writer()
+    worker = PPOCRShadowWorker(writer, processor_factory=lambda: lambda image: {
+        "regions": [{"text": image.decode(), "confidence": .9}],
+        "capabilities": {"GetScore": {"status": "missing"}},
+        "latency_ms": {"detection": 1, "recognition": 2,
+                       "extraction": 0, "total": 3}})
+    try:
+        observation = SimpleNamespace(image_bytes=b"screenshot-A", screenshot_path="/a.jpg",
+            observation_id="episode-A:17", episode_id="episode-A", t=3.4,
+            captured_at_monotonic_s=123.5, public_info={"game_id": "game-A"})
+        assert worker.submit(observation, run_id="run-A", game_id="game-A")
+        assert _wait_for(lambda: bool(writer.events))
+    finally:
+        worker.close()
+
+    event_type, payload, kwargs = writer.events[0]
+    assert event_type == "gcastarter.ppocrv5"
+    assert payload["run_id"] == "run-A"
+    assert payload["game_id"] == "game-A"
+    assert payload["episode_id"] == "episode-A"
+    assert payload["source_observation_id"] == "episode-A:17"
+    assert payload["screenshot_path"] == "/a.jpg"
+    assert payload["regions"][0]["text"] == "screenshot-A"
+    assert kwargs["observation_id"] == "episode-A:17"
+    assert kwargs["screenshot_bytes"] == b"screenshot-A"
+
+
+def test_shadow_ocr_processes_latest_waiting_frame_without_blocking_submitters():
+    writer = _Writer()
+    processing_started = threading.Event()
+    release_processing = threading.Event()
+    seen = []
+
+    def process(image):
+        seen.append(image.decode())
+        if image == b"first":
+            processing_started.set()
+            assert release_processing.wait(2)
+        return {"regions": [], "capabilities": {}, "latency_ms": {"total": 1}}
+
+    worker = PPOCRShadowWorker(writer, processor_factory=lambda: process)
+    try:
+        def observation(index, image):
+            return SimpleNamespace(image_bytes=image, screenshot_path=f"/{index}.jpg",
+                observation_id=f"episode:{index}", episode_id="episode", t=index,
+                captured_at_monotonic_s=float(index), public_info={})
+
+        assert worker.submit(observation(1, b"first"), run_id="run", game_id="game")
+        assert processing_started.wait(2)
+        start = time.monotonic()
+        assert worker.submit(observation(2, b"stale"), run_id="run", game_id="game")
+        assert worker.submit(observation(3, b"latest"), run_id="run", game_id="game")
+        assert time.monotonic() - start < .1
+        release_processing.set()
+        assert _wait_for(lambda: len(writer.events) == 2)
+    finally:
+        release_processing.set()
+        worker.close()
+
+    assert seen == ["first", "latest"]
+    assert [event[1]["source_observation_id"] for event in writer.events] == [
+        "episode:1", "episode:3"]
+
+
+def test_shadow_ocr_submission_is_inert_without_debug_writer():
+    from agents._gcastarter.v2 import GcaStarterV2Mixin
+
+    class Policy(GcaStarterV2Mixin):
+        debug_dump_enabled = False
+        debug_dump_writer = None
+        _ppocr_shadow = None
+
+    policy = Policy()
+    observation = SimpleNamespace(image_bytes=b"x")
+    assert policy._submit_ppocr_shadow(observation) is False
+
+
+def test_shadow_extractor_reports_capabilities_with_regions_or_missing_status():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    regions = [
+        {"text": "Score:", "bbox": [5, 5, 40, 20]},
+        {"text": "46", "bbox": [41, 5, 55, 20]},
+        {"text": "Health: 3", "bbox": [5, 25, 70, 42]},
+        {"text": "Press Space to start", "bbox": [10, 60, 140, 80]},
+    ]
+    result = extract_capabilities(regions, (160, 100))
+
+    assert result["GetTextRegions"] == {"status": "found", "count": 4}
+    assert result["GetScore"]["status"] == "found"
+    assert result["GetScore"]["value"] == "46"
+    assert result["GetScore"]["source_region_indices"] == [0, 1]
+    assert result["GetHealth"]["indicators"][0]["value"] == "3"
+    assert result["StartRestart"]["start_key"] == "Space"
+    assert result["ReadInstructions"]["status"] == "found"
+
+    missing = extract_capabilities([], (160, 100))
+    assert missing["GetTextRegions"]["status"] == "missing"
+    assert missing["GetScore"]["status"] == "missing"
+    assert missing["GetHealth"]["status"] == "missing"
+    assert missing["StartRestart"]["status"] == "missing"
+    assert missing["ReadInstructions"]["status"] == "missing"

@@ -497,7 +497,7 @@ def test_lifecycle_without_supported_recovery_candidate_returns_input_to_cpu(mon
     policy = _activated_real_policy(monkeypatch, allowed_keys={"w"}, control_notes="")
     policy._start_restart = type("Lifecycle", (), {
         "_candidates": [], "_previous_attempt": None,
-        "observe": lambda *_args, **_kwargs: StartRestartDecision("restart", True,
+            "observe": lambda *_args, **_kwargs: StartRestartDecision("restart", False,
             reason="no supported recovery control"),
     })()
 
@@ -517,7 +517,7 @@ def test_exhausted_recovery_candidates_return_input_to_cpu(monkeypatch):
     policy._start_restart = type("Lifecycle", (), {
         "_candidates": [{"keys": ["Space"]}], "_candidate_index": 1,
         "_previous_attempt": None,
-        "observe": lambda *_args, **_kwargs: StartRestartDecision("restart", True,
+            "observe": lambda *_args, **_kwargs: StartRestartDecision("restart", False,
             reason="recovery candidates exhausted"),
     })()
 
@@ -1063,14 +1063,13 @@ def test_v2_pending_execution_branch_returns_without_unbound_action_id():
     assert result.decision.plan.actions == []
 
 
-def test_v2_executes_cpu_recovery_action_when_explorer_marks_it_as_opener(monkeypatch):
+def test_v2_routes_cpu_gameplay_action_through_gameplay_script_path(monkeypatch):
     import asyncio
     import numpy as np
 
     policy = _activated_real_policy(monkeypatch, allowed_keys={"w"}, control_notes="")
     policy.cpu_only = True
-    policy.explorer.last_kind = "opener"
-    policy.explorer.step = lambda _obs, reward_eligible=True: {
+    policy.explorer.select_action = lambda **_kwargs: {
         "action": "press_key", "key": "w", "duration": 0.12}
     observation = _production_observation(.2,
         _jpeg_image(np.zeros((60, 96), dtype=np.float32)))
@@ -1079,7 +1078,53 @@ def test_v2_executes_cpu_recovery_action_when_explorer_marks_it_as_opener(monkey
 
     assert result.decision.plan.actions
     assert result.decision.plan.actions[0]["action"] == "gamescaling_chunk"
-    assert policy._previous_script["source"] == "gcastarter_opener_script"
+    assert policy._previous_script["source"] == "gcastarter_cpu_script"
+
+
+def test_failed_lifecycle_script_registration_is_reported_to_start_restart(monkeypatch):
+    import numpy as np
+    from agents._gcastarter.start_restart import StartRestartDecision
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"Space"}, control_notes="")
+    reported = []
+    controller = type("Lifecycle", (), {
+        "last_successful_script_id": None,
+        "report_execution_feedback": lambda _self, attempt_id, status, script_id=None:
+            reported.append((attempt_id, status, script_id)),
+        "observe": lambda *_args, **_kwargs: StartRestartDecision("start", True,
+            action={"keys": ["Space"], "buttons": [], "duration_ms": 100},
+            attempt_id="registration-attempt"),
+    })()
+    policy._start_restart = controller
+    policy._script_library.register_cpu_script = lambda _script: (_ for _ in ()).throw(
+        ValueError("bad recovery script"))
+    observation = _production_observation(.2,
+        _jpeg_image(np.zeros((60, 96), dtype=np.float32)))
+
+    handled, action = policy._lifecycle_decision(observation,
+        np.zeros((60, 96), dtype=np.float32), None, "unverified")
+
+    assert handled and action is None
+    assert reported == [("registration-attempt", "failed", "start-space")]
+
+
+def test_lifecycle_ownership_uses_start_restart_result(monkeypatch):
+    import numpy as np
+    from agents._gcastarter.start_restart import StartRestartDecision
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"Space"}, control_notes="")
+    policy._start_restart = type("Lifecycle", (), {
+        "observe": lambda *_args, **_kwargs: StartRestartDecision("restart", False,
+            reason="tool released ownership"),
+    })()
+    observation = _production_observation(.2,
+        _jpeg_image(np.zeros((60, 96), dtype=np.float32)))
+
+    handled, action = policy._lifecycle_decision(observation,
+        np.zeros((60, 96), dtype=np.float32), None, "unverified")
+
+    assert handled is False
+    assert action is None
 
 
 @pytest.mark.parametrize(("name", "step", "native_steps"), [
@@ -1298,7 +1343,7 @@ def test_generic_any_key_lifecycle_fallback_does_not_suppress_movement_recovery(
     policy._lifecycle_state = "active"
     policy._gameplay_confirmed = True
     policy._start_restart.state = "active"
-    policy.explorer.last_kind = "opener"
+    policy.explorer.last_kind = "arm"
     policy.explorer.select_action = lambda **_kwargs: {
         "action": "press_key", "key": "w", "duration": 0.12}
     observation = _production_observation(.2,
@@ -1916,11 +1961,7 @@ def test_partial_start_click_visual_transition_returns_to_cpu_script_exploration
     assert policy._previous_script["source"] == "gcastarter_lifecycle_script"
     assert policy._previous_script["step"]["mouse_buttons"] == ["left"]
     assert start_decision.decision.plan.actions
-    # Keep the ordinary explorer past its startup opener phase. The lifecycle
-    # path owns the initial action; after visual confirmation, exploration must
-    # select one of its gameplay arms.
-    policy.explorer.t = 2
-    policy.explorer.static_run = 0
+    # After the lifecycle transition, the normal CPU explorer selects gameplay.
     policy.explorer.arm = None
 
     start_invocation = policy._previous_script["script_execution_id"]
@@ -1951,6 +1992,5 @@ def test_partial_start_click_visual_transition_returns_to_cpu_script_exploration
 
     assert policy._lifecycle_state == "active"
     assert policy._previous_script is not None
-    assert policy._previous_script["source"] in {
-        "gcastarter_cpu_script", "gcastarter_opener_script"}
+    assert policy._previous_script["source"] == "gcastarter_cpu_script"
     assert gameplay_decision.decision.plan.actions

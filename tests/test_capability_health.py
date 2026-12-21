@@ -39,9 +39,39 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
         "gcastarter_model_execution_history",
         "gcastarter_strategic_script_queue",
         "gcastarter_debug_evidence",
+        "gcastarter_ppocr_shadow",
     } <= ids
     assert "generated_controller_replay_validation" not in ids
     assert "controller_effectiveness_monitoring" not in ids
+
+
+def test_gcastarter_ppocr_shadow_uses_debug_configuration_and_correlated_results():
+    config = {"agent": "gcastarter", "games": ["off_line"],
+        "gcastarter_debug": True, "gcastarter_architecture": "script_v2"}
+    trace = {"episode": [
+        _event("gcastarter.ppocrv5", "off_line", {
+            "state": "started", "source_observation_id": "ep-1:4"}, 1),
+        _event("gcastarter.ppocrv5", "off_line", {
+            "state": "complete", "source_observation_id": "ep-1:4",
+            "regions": [], "capabilities": {}}, 2),
+        _event("gcastarter.ppocrv5", "off_line", {
+            "state": "started", "source_observation_id": "ep-1:5"}, 3),
+        _event("gcastarter.ppocrv5", "off_line", {
+            "state": "error", "source_observation_id": "ep-1:5"}, 4),
+    ]}
+
+    row = next(item for item in build_capability_health(trace, config)["aggregate"]
+        if item["capability_id"] == "gcastarter_ppocr_shadow")
+    assert row["enabled"] is True
+    assert row["activation_opportunities"] == 2
+    assert row["activations"] == 2
+    assert row["successful_outputs"] == 1
+    assert row["runtime_errors"] == 1
+
+    disabled = next(item for item in build_capability_health(trace, {
+        **config, "gcastarter_debug": False})["aggregate"]
+        if item["capability_id"] == "gcastarter_ppocr_shadow")
+    assert disabled["status"] == "DISABLED"
 
 
 def test_gcastarter_start_restart_events_provide_lifecycle_capability_evidence():

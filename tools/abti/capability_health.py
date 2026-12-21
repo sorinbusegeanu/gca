@@ -67,6 +67,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("gcastarter_agent57_strategy_selection", "Opt-in score-driven GCA Starter strategy selection", "use_agent57"),
     CapabilityDefinition("gcastarter_visible_score_feedback", "Asynchronous visible-score extraction and strategy reward feedback", "use_agent57"),
     CapabilityDefinition("gcastarter_debug_evidence", "Optional correlated GCA Starter debug evidence capture", "gcastarter_debug"),
+    CapabilityDefinition("gcastarter_ppocr_shadow", "Debug-only PP-OCRv5 shadow screenshot extraction", "gcastarter_debug"),
 )
 
 _CAPABILITY_BY_ID = {item.capability_id: item for item in CAPABILITY_CATALOGUE}
@@ -168,6 +169,9 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
             return config.get("gcastarter_backend", "gamescaling") != "codex_app_server"
         if definition.capability_id == "gcastarter_debug_evidence":
             return bool(config.get("gcastarter_debug", False))
+        if definition.capability_id == "gcastarter_ppocr_shadow":
+            return bool(config.get("gcastarter_debug", False) and
+                config.get("gcastarter_architecture") == "script_v2")
         return definition.capability_id in {
             "runtime_initialization", "visual_capture_processing",
             "cpu_exploration_action_execution", "lifecycle_recognition_recovery",
@@ -282,6 +286,8 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
         return (kind == "gcastarter.debug_evidence" and state == "completed" and
                 _integer(payload.get("screenshot_count")) > 0 and
                 _integer(payload.get("event_count")) > 0)
+    if capability_id == "gcastarter_ppocr_shadow":
+        return kind == "gcastarter.ppocrv5" and state == "complete"
     if capability_id == "async_visual_semantic_observation":
         return (kind == "visual.semantic_observation" and state == "completed" and
             (_integer(payload.get("matched_track_count")) > 0 or
@@ -501,6 +507,8 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
         return kind == "gcastarter.score_observation" and state == "started"
     if capability_id == "gcastarter_debug_evidence":
         return kind == "gcastarter.debug_evidence" and str(payload.get("state")) == "started"
+    if capability_id == "gcastarter_ppocr_shadow":
+        return kind == "gcastarter.ppocrv5" and state == "started"
     if capability_id == "lumine_dynamic_prompt_composition":
         return kind == "lumine.prompt_composition"
     if capability_id == "lumine_cpu_visual_monitoring":
@@ -591,6 +599,8 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
 def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators: set[str]) -> bool:
     kind = str(event.get("event_type") or "")
     payload = _payload(event)
+    if capability_id == "gcastarter_ppocr_shadow":
+        return kind == "gcastarter.ppocrv5" and str(payload.get("state") or "").casefold() == "started"
     if capability_id == "lifecycle_recognition_recovery":
         return ((kind == "gcastarter.start_restart" and
                  payload.get("phase") == "recovery_started") or
@@ -716,6 +726,8 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
         return kind == "visual.semantic_observation" and str(payload.get("state")) in {
             "invalid_response"}
     state = str(payload.get("state") or payload.get("status") or "").casefold()
+    if capability_id == "gcastarter_ppocr_shadow":
+        return kind == "gcastarter.ppocrv5" and state in {"error", "failed", "timeout", "timed_out"}
     if capability_id == "standalone_lumine_inference":
         return kind == "lumine.inference_attempt" and state in {
             "failed", "timeout", "timed_out", "connection_failed", "parsing_failed", "translation_failed"}

@@ -25,8 +25,8 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V2.6.0"
-BENCHMARK_VERSION = "V2.6.0-GCA-Starter"
+VERSION = "V2.7.1"
+BENCHMARK_VERSION = "V2.7.1-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -221,6 +221,7 @@ def _argument_parser() -> argparse.ArgumentParser:
 def _publish_debug_artifacts(output: Path, run_id: str, stdout_lines: list[str]) -> None:
     dump_root = output / "gcastarter_debug"
     _import_debug_trace_events(output, dump_root)
+    _write_ppocr_shadow_report(output)
     sysout = "\n".join(stdout_lines) + ("\n" if stdout_lines else "")
     sysout_path = output / "sysout.md"
     sysout_path.write_text(sysout, encoding="utf-8")
@@ -235,6 +236,7 @@ def _publish_debug_artifacts(output: Path, run_id: str, stdout_lines: list[str])
     summary_files = {
         path for path in output.glob("*.md")
         if path.name in {"results.md", "sysout.md", "start_restart_eval.md"} or
+            path.name == "ppocrv5_shadow.md" or
             "summary" in path.name.casefold()
     }
     for summary_path in sorted(summary_files):
@@ -245,6 +247,48 @@ def _publish_debug_artifacts(output: Path, run_id: str, stdout_lines: list[str])
     consolidation = output / "postmortem" / "script_consolidation.md"
     if consolidation.is_file():
         shutil.copy2(consolidation, target / "script_consolidation.md")
+
+
+def _write_ppocr_shadow_report(output: Path) -> Path:
+    """Summarize debug-only OCR coverage and link to its correlated raw events."""
+    root = output / "gcastarter_debug"
+    captured: set[tuple[str, str]] = set()
+    results: list[tuple[str, Path, dict]] = []
+    for events_path in sorted(root.glob("*/events.jsonl")):
+        for line in events_path.read_text(encoding="utf-8").splitlines():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            key = (str(event.get("episode_id") or ""),
+                   str(event.get("observation_id") or ""))
+            if event.get("event_type") == "observation.captured" and key[1]:
+                captured.add(key)
+            elif event.get("event_type") == "gcastarter.ppocrv5":
+                payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+                results.append((str(payload.get("status") or "unknown"), events_path, payload))
+    elapsed = [float((payload.get("latency_ms") or {}).get("total"))
+        for _status, _path, payload in results
+        if isinstance(payload.get("latency_ms"), dict) and
+        isinstance(payload["latency_ms"].get("total"), (int, float))]
+    report_path = output / "ppocrv5_shadow.md"
+    def metric(value):
+        return "N/A" if value is None else f"{value:.1f} ms"
+    errors = sum(status != "complete" for status, _path, _payload in results)
+    lines = ["# PP-OCRv5 Shadow Results", "",
+        f"- Processing coverage: {len(results)}/{len(captured)} retained observations",
+        f"- Processing errors: {errors}",
+        f"- Total processing latency mean / P50 / P95: "
+        f"{metric(statistics.mean(elapsed) if elapsed else None)} / "
+        f"{metric(response_time_p50(elapsed))} / {metric(response_time_p95(elapsed))}",
+        "- Detailed regions, capability outputs, timestamps and screenshot references are in the `gcastarter.ppocrv5` events in each linked file:", ""]
+    detail_paths = sorted({path for _status, path, _payload in results})
+    if detail_paths:
+        lines.extend(f"  - `{path.relative_to(output)}`" for path in detail_paths)
+    else:
+        lines.append("  - No PP-OCRv5 result events were recorded.")
+    report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return report_path
 
 
 def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
