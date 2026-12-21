@@ -799,6 +799,7 @@ class StartRestart:
                     recognition = LifecycleRecognition("unknown", "")
                 source_image = self._ocr_future_image
                 source_observation_id = self._ocr_future_observation_id
+                source_was_initial = self._ocr_future_initial
                 self._ocr_future = None
                 self._ocr_future_image = None
                 self._ocr_future_observation_id = None

@@ -1715,6 +1715,11 @@ _VERSION_EXECUTION_PROFILES["V2.4.5-GCA-Starter"] = {
     "starter_version": "V2.4.5",
     "profile_description": "GCA Starter V2.4.5 reuses the Start_Restart screenshot OCR result in the independent recovery evaluator, avoiding a second synchronous Tesseract pass that pushed lifecycle decisions past the native runtime deadline. It retains correlated terminal execution feedback when OCR is pending, so an expired runtime action ID cannot strand lifecycle recovery or discard the first active-screen confirmation",
 }
+_VERSION_EXECUTION_PROFILES["V2.4.6-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.4.5-GCA-Starter"],
+    "starter_version": "V2.4.6",
+    "profile_description": "GCA Starter V2.4.6 binds asynchronous lifecycle OCR results to their submitted source screenshots, retains matched deferred execution feedback until its recovery attempt is processed, and keeps the original lifecycle reference through retries and inconclusive transition observations",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1873,7 +1878,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.4.5"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.4.6"}
 
 
 def latest_registered_version(agent: str,

@@ -160,7 +160,9 @@ def test_recovery_ocr_cache_stays_bound_to_its_source_screenshot(monkeypatch):
 def test_retries_preserve_the_original_lifecycle_screen_reference(monkeypatch):
     _recognition(monkeypatch,
         feature.LifecycleRecognition("start", "PRESS SPACE TO START"),
-        feature.LifecycleRecognition("start", "PRESS SPACE TO START"))
+        feature.LifecycleRecognition("active", ""),
+        feature.LifecycleRecognition("unknown", ""),
+        feature.LifecycleRecognition("unknown", ""))
     controller = feature.StartRestart()
     original = _frame()
     changed_lifecycle_frame = _frame((50, 10, 10))
@@ -174,6 +176,19 @@ def test_retries_preserve_the_original_lifecycle_screen_reference(monkeypatch):
         allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
 
     assert retry_wait.reason == "waiting for recovery transition"
+    # An active classification without a HUD is inconclusive. The lifecycle
+    # source used for later transition checks stays tied to the original title.
+    inconclusive = controller.observe(changed_lifecycle_frame, elapsed_s=.4,
+        observation_id="active-without-hud", allowed_keys=("Space",),
+        start_keys=("Space",), allow_mouse=False)
+    assert inconclusive.reason == "awaiting fresh active-game confirmation"
+    assert feature._screen_similarity(controller._recovery_from, original_reference) == 1.0
+    controller.observe(changed_lifecycle_frame, elapsed_s=.6,
+        observation_id="transition-check-1", allowed_keys=("Space",),
+        start_keys=("Space",), allow_mouse=False)
+    controller.observe(changed_lifecycle_frame, elapsed_s=.8,
+        observation_id="transition-check-2", allowed_keys=("Space",),
+        start_keys=("Space",), allow_mouse=False)
     assert feature._screen_similarity(controller._recovery_from, original_reference) == 1.0
 
 
