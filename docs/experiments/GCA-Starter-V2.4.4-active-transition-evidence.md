@@ -18,4 +18,19 @@ No game-specific labels, coordinates, or lifecycle rules were added. The existin
 
 Targeted tests use the retained Off Line title and active screenshots and verify that the controller and independent evaluator both require a completed recovery action and two fresh transformed-screen observations. The focused lifecycle and V2 policy tests passed: **135 passed**.
 
-The requested four-game, 60-second `--eval-start-restart` validation is running. Its results will be appended here after completion. Gameplay score impact is not assessed by this lifecycle-only evaluation.
+## Four-game validation
+
+Command: `.venv/bin/python tools/gcastarter.py --eval-start-restart --debug --duration 60`
+
+Run: `data/experiments/v244-20261221_121527-gcastarter/`
+
+| Game | Opportunities | Success | Mean duration | P95 duration | False activations |
+|---|---:|---:|---:|---:|---:|
+| Asteroid Capitalist | 1 | 1/1 | 6.00s | 6.00s | 0 |
+| Blarglike | 1 | 1/1 | 7.00s | 7.00s | 0 |
+| Cavebots | 0 | N/A | N/A | N/A | 0 |
+| Off Line | 2 | 1/2 | 26.30s | 50.20s | 0 |
+
+Asteroid's Play click was physically verified at normalized `(0.5125, 0.6165)` and active gameplay was confirmed 6.00 seconds after the opportunity began. Blarglike's `r` key and Off Line's Space key were also physically verified; their initial starts were confirmed in 7.00 and 2.40 seconds respectively. Cavebots produced no recovery opportunity or false activation.
+
+Off Line exposed one remaining failure: after the game returned to its title/restart screen with score 46, the evaluator recorded a second start opportunity but no corresponding recovery attempt before the 60-second limit. This is counted as a failure, not omitted from the report. The recovery controller remained in lifecycle wait after the screen was recognized. That follow-up is not claimed as fixed by V2.4.4. Gameplay score impact is not assessed by this lifecycle-only evaluation.
