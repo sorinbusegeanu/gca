@@ -2,7 +2,7 @@
 
 GCA plays unfamiliar browser games from screenshots and public instructions. Its job is to improve gameplay score, not to maximize model calls, action counts, or enabled capabilities.
 
-**Architecture status:** Sections 1–5 describe the established V1 runtime. Section 6 documents the implemented V2 script-based strategic gameplay architecture. The current GCA Starter release is **V2.2.0**. It adds selectable strategic prompt V3 while retaining V1 as the default and preserving the V1/V2 prompt profiles; see [the V2.2.0 experiment](experiments/GCA-Starter-V2.2.0-strategic-prompt-v3.md). The preceding V2.1.14 release tracks script chunks in runtime frames and checks terminal release feedback separately from intermediate chunk feedback. No gameplay benchmark was run for V2.2.0; the standard four-game benchmark remains unrun.
+**Architecture status:** Sections 1–5 describe the established V1 runtime. Section 6 documents the implemented V2 script-based strategic gameplay architecture. The current GCA Starter release is **V2.2.1**. Strategic-memory invalidation recognizes the V3 MECHANICS, EFFECTIVE, INEFFECTIVE and OBJECTIVE sections alongside the earlier V1/V2 memory sections; see [the V2.2.1 experiment](experiments/GCA-Starter-V2.2.1-v3-memory-invalidation.md). V3 was added in V2.2.0 while V1 remained the default; no gameplay benchmark was run for either change and score impact is unvalidated.
 
 ## 1. Runtime boundary
 

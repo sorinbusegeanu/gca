@@ -169,11 +169,11 @@ def expire_position_specific_findings(text: str, max_words: int = 50) -> str:
         r"(?:upper|lower)-(?:left|right))\b",
         re.IGNORECASE)
     durable = []
-    sections = re.split(r"(?=\b(?:OBSERVED|HYPOTHESIS|UNRESOLVED):)", str(text or ""),
-                        flags=re.IGNORECASE)
-    if len(sections) == 1 and not re.search(
-            r"\b(?:OBSERVED|HYPOTHESIS|UNRESOLVED):", str(text or ""), re.IGNORECASE):
-        sections = re.split(r"(?<=[.!?])\s+", str(text or ""))
+    memory = str(text or "")
+    headings = r"(?:OBSERVED|HYPOTHESIS|UNRESOLVED|MECHANICS|EFFECTIVE|INEFFECTIVE|OBJECTIVE)"
+    has_sections = re.search(rf"\b{headings}:", memory, re.IGNORECASE) is not None
+    sections = (re.split(rf"(?=\b{headings}:)", memory, flags=re.IGNORECASE)
+        if has_sections else re.split(r"(?<=[.!?])\s+", memory))
     for line in sections:
         if not line.strip() or location_terms.search(line):
             continue

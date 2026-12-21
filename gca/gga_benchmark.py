@@ -1675,6 +1675,11 @@ _VERSION_EXECUTION_PROFILES["V2.2.0-GCA-Starter"] = {
     "starter_version": "V2.2.0",
     "profile_description": "GCA Starter V2.2.0 adds a selectable score-focused V3 strategic prompt with Understand, Evaluate, Decide, Compose and Learn sections and cumulative MECHANICS, EFFECTIVE, INEFFECTIVE and OBJECTIVE findings; V1 remains the default and V1/V2 prompt profiles are unchanged",
 }
+_VERSION_EXECUTION_PROFILES["V2.2.1-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.2.0-GCA-Starter"],
+    "starter_version": "V2.2.1",
+    "profile_description": "GCA Starter V2.2.1 recognizes MECHANICS, EFFECTIVE, INEFFECTIVE and OBJECTIVE V3 cumulative-memory headings during lifecycle or scene invalidation, expiring stale position-specific sections while preserving durable findings in other sections; V1/V2 memory headings remain supported",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1833,7 +1838,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.2.0"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.2.1"}
 
 
 def latest_registered_version(agent: str,

@@ -1767,6 +1767,22 @@ def test_findings_are_bounded_when_stored_and_prompt_has_required_memory_contrac
         assert "Treat pixel changes and action acceptance as insufficient evidence of success." in profile["system_prompt"]
 
 
+def test_position_specific_findings_expire_by_v3_memory_section():
+    from agents._gcastarter.strategic_scripts import expire_position_specific_findings
+
+    memory = ("MECHANICS: W moves left; D moves right "
+        "EFFECTIVE: aiming at the upper-left hit targets and improved score "
+        "INEFFECTIVE: remaining idle did not improve score "
+        "OBJECTIVE: collect tokens and avoid losing lives")
+    expired = expire_position_specific_findings(memory, 50)
+
+    assert "MECHANICS:" in expired
+    assert "INEFFECTIVE:" in expired
+    assert "OBJECTIVE:" in expired
+    assert "EFFECTIVE:" not in expired.replace("INEFFECTIVE:", "")
+    assert "upper-left" not in expired
+
+
 def test_v3_strategic_prompt_loads_the_requested_score_controller_contract():
     from types import SimpleNamespace
     from agents._gcastarter.agent import GcaStarterV2Policy
