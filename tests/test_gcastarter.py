@@ -582,7 +582,7 @@ def test_v2_official_boundary_persists_only_v2_configuration(monkeypatch, tmp_pa
     monkeypatch.setattr(official, "run_official_gga_benchmark", fake_official_runner)
     config = GcaStarterV2Config(
         evaluation=EvaluationSettings(("asteroid_capitalist",), 12, 1, 67,
-            BENCHMARK_VERSION, "run-v2", tmp_path),
+            BENCHMARK_VERSION, "run-v2", tmp_path, no_postmortem=True),
         strategic_model=StrategicModelSettings("gamescaling", "qwen4-35b-a3b-compact",
             "http://127.0.0.1:8080/v1", "off"),
         strategic_prompt=StrategicPromptSettings("v2", 10, 10, .6, 10, 50),
@@ -596,7 +596,7 @@ def test_v2_official_boundary_persists_only_v2_configuration(monkeypatch, tmp_pa
         "strategic_model", "strategic_prompt", "script_execution", "debug",
         "agent", "model", "reasoning_effort", "evaluation_mode",
         "start_restart_opportunity_limit", "no_postmortem"}
-    assert persisted["no_postmortem"] is False
+    assert persisted["no_postmortem"] is True
     assert "agent57" not in repr(persisted).casefold()
     assert "tactical" not in repr(persisted).casefold()
     assert "agent57" not in repr(agent).casefold()
