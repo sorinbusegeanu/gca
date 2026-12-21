@@ -1,4 +1,5 @@
 from io import BytesIO
+from pathlib import Path
 
 from PIL import Image
 
@@ -220,13 +221,29 @@ def test_pending_native_recovery_does_not_advance_candidate_or_retry(monkeypatch
         previous_execution_status="unverified", previous_execution_attempt_id=first.attempt_id,
         previous_execution_pending=True)
     assert pending.action is None
-    assert pending.reason == "waiting for native execution completion"
+    assert pending.reason == "waiting for prior native execution"
     completed = controller.observe(_frame(), elapsed_s=.6, observation_id="pending-3",
         allowed_keys=("r", "Space"), restart_keys=("r", "Space"),
         previous_execution_status="completed", previous_script_id="restart-r",
         previous_execution_attempt_id=first.attempt_id)
     assert completed.action is None or completed.action["keys"] == ["r"]
     assert controller._candidate_index == 0
+
+
+def test_first_recovery_action_waits_for_inflight_gameplay_script(monkeypatch):
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition("restart", "GAME OVER"))
+    controller = feature.StartRestart()
+    waiting = controller.observe(_frame(), elapsed_s=0, observation_id="terminal",
+        allowed_keys=("r",), restart_keys=("r",), previous_execution_pending=True)
+    assert waiting.state == "restart"
+    assert waiting.action is None and waiting.attempt_id is None
+    assert waiting.reason == "waiting for prior native execution"
+
+    recovery = controller.observe(_frame(), elapsed_s=.2, observation_id="terminal-next",
+        allowed_keys=("r",), restart_keys=("r",), previous_execution_pending=False)
+    assert recovery.action is not None
+    assert recovery.action["keys"] == ["r"]
 
 
 def test_stationary_active_gameplay_does_not_take_recovery_ownership(monkeypatch):
@@ -339,11 +356,17 @@ def test_retained_asteroid_and_off_line_lifecycle_screens_are_recognized():
         (root / "asteroid_capitalist_play_menu_v10_2_80.jpg").read_bytes())
     offline = feature.recognize_lifecycle((root / "offline_title_after_death.jpg").read_bytes())
     active = feature.recognize_lifecycle((root / "offline_active.jpg").read_bytes())
+    blarglike = feature.recognize_lifecycle(
+        (root / "blarglike_title_any_key_v241.jpg").read_bytes())
+    cavebots = feature.recognize_lifecycle(
+        (root / "cavebots_active_v241.png").read_bytes())
     assert asteroid.state == "start" and asteroid.button is not None
     assert abs(asteroid.button[0] - .5) < .1
     assert abs(asteroid.button[1] - .63) < .1
     assert offline.state == "start" and offline.start_key == "Space"
     assert active.state == "unknown"
+    assert blarglike.state == "start"
+    assert cavebots.state == "active"
 
 
 def test_failed_or_insufficient_ocr_is_unknown_not_active(monkeypatch):
@@ -406,7 +429,8 @@ def test_independent_evaluator_keeps_failed_ocr_unknown(monkeypatch):
 
 def test_start_restart_evaluation_uses_independent_visual_assessor(monkeypatch):
     monitor_states = iter((feature.LifecycleRecognition("restart", "GAME OVER"),
-        feature.LifecycleRecognition("active", "SCORE 5")))
+        feature.LifecycleRecognition("active", "SCORE 5"),
+        feature.LifecycleRecognition("active", "SCORE 6")))
     monkeypatch.setattr(feature, "recognize_lifecycle", lambda _image:
         feature.LifecycleRecognition("unknown", "feature result intentionally different"))
     monkeypatch.setattr(feature, "evaluate_lifecycle_evidence", lambda _image:
@@ -418,14 +442,64 @@ def test_start_restart_evaluation_uses_independent_visual_assessor(monkeypatch):
     evaluated = monitor.observe(_frame((10, 10, 100)), elapsed_s=2,
         observation_id="independent-active", feature_action=None,
         previous_execution_status="completed", previous_execution_attempt_id="attempt-1")
+    assert not any(event["phase"] == "opportunity_evaluated" for event in evaluated)
+    evaluated = monitor.observe(_frame((20, 10, 100)), elapsed_s=3,
+        observation_id="independent-active-2", feature_action=None,
+        previous_execution_status=None)
     outcome = next(event for event in evaluated if event["phase"] == "opportunity_evaluated")
     assert started[0]["phase"] == "opportunity_started"
     assert outcome["success"] is True
 
 
+def test_confirmed_start_action_and_two_non_lifecycle_screens_confirm_active():
+    root = Path(__file__).resolve().parents[1] / "tests/fixtures/lifecycle"
+    title = (root / "offline_title_after_death.jpg").read_bytes()
+    active = (root / "offline_active.jpg").read_bytes()
+    controller = feature.StartRestart()
+    decision = controller.observe(title, elapsed_s=0.0, observation_id="title",
+        allowed_keys=("Space",), start_keys=("Space",))
+    assert decision.state == "start"
+    assert decision.action is not None
+
+    first = controller.observe(active, elapsed_s=.2, observation_id="active-1",
+        allowed_keys=("Space",), previous_execution_status="completed",
+        previous_script_id="start-space", previous_execution_attempt_id=decision.attempt_id)
+    assert first.state == "start" and first.owns_input
+    second = controller.observe(active, elapsed_s=.4, observation_id="active-2",
+        allowed_keys=("Space",))
+    assert second.state == "active"
+    assert second.transition_confirmed
+
+
+def test_independent_evaluator_confirms_action_correlated_visual_transition(monkeypatch):
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / "tests/fixtures/lifecycle"
+    title = (root / "offline_title_after_death.jpg").read_bytes()
+    active = (root / "offline_active.jpg").read_bytes()
+    monkeypatch.setattr(feature, "evaluate_lifecycle_evidence", lambda image:
+        feature.LifecycleRecognition("start", "PRESS SPACE TO START") if image == title else
+        feature.LifecycleRecognition("unknown", ""))
+    monitor = feature.StartRestartEvaluationMonitor()
+    start = monitor.observe(title, elapsed_s=0.0, observation_id="eval-title",
+        feature_action=None)
+    attempt = "eval-start-attempt"
+    monitor.observe(title, elapsed_s=.2, observation_id="eval-action",
+        feature_action={"keys": ["Space"]}, feature_attempt_id=attempt)
+    first = monitor.observe(active, elapsed_s=.4, observation_id="eval-active-1",
+        feature_action=None, previous_execution_status="completed",
+        previous_execution_attempt_id=attempt)
+    assert not any(item["phase"] == "opportunity_evaluated" for item in first)
+    second = monitor.observe(active, elapsed_s=.6, observation_id="eval-active-2",
+        feature_action=None)
+    outcome = next(item for item in second if item["phase"] == "opportunity_evaluated")
+    assert outcome["success"] is True
+    assert outcome["attempts"][0]["physical_execution_status"] == "completed"
+
+
 def test_evaluation_rejects_mismatched_recovery_attempt_execution(monkeypatch):
     states = iter((feature.LifecycleRecognition("restart", "GAME OVER"),
-        feature.LifecycleRecognition("active", "SCORE 3")))
+        feature.LifecycleRecognition("active", "SCORE 3"),
+        feature.LifecycleRecognition("active", "SCORE 4")))
     monkeypatch.setattr(feature, "evaluate_lifecycle_evidence", lambda _image: next(states))
     monitor = feature.StartRestartEvaluationMonitor()
     monitor.observe(_frame(), elapsed_s=1, observation_id="eval-dead",
@@ -434,9 +508,134 @@ def test_evaluation_rejects_mismatched_recovery_attempt_execution(monkeypatch):
     events = monitor.observe(_frame((0, 100, 0)), elapsed_s=2,
         observation_id="eval-active", feature_action=None,
         previous_execution_status="completed", previous_execution_attempt_id="attempt-stale")
+    assert not any(event["phase"] == "opportunity_evaluated" for event in events)
+    events = monitor.observe(_frame((0, 100, 20)), elapsed_s=3,
+        observation_id="eval-active-2", feature_action=None)
     outcome = next(event for event in events if event["phase"] == "opportunity_evaluated")
     assert outcome["success"] is False
     assert outcome["attempts"][0]["physical_execution_status"] == "unverified"
+
+
+def test_cavebots_welcome_and_dig_complete_are_not_restart_evidence(monkeypatch):
+    text = ("Welcome to CaveBots! am *¥ Hover over things to get contextual hints. "
+        "ad \\ Sf RO Bees Cie a. 4” ™ = Energy: a | (+1.0) Iron: 4) Stone: 4)")
+    monkeypatch.setattr(feature, "_ocr", lambda _image: (text, []))
+    assert feature.recognize_lifecycle(_frame()).state == "unknown"
+    assert feature.evaluate_lifecycle_evidence(_frame()).state == "unknown"
+    assert not feature._lifecycle_cues(text)[0]
+
+
+def test_isolated_play_button_does_not_establish_start_or_recovery(monkeypatch):
+    boxes = [("PLAY", (40, 40, 60, 50))]
+    monkeypatch.setattr(feature, "_ocr", lambda _image: ("PLAY", boxes))
+    assert feature.recognize_lifecycle(_frame()).state == "unknown"
+    assert feature.evaluate_lifecycle_evidence(_frame()).state == "unknown"
+
+
+def test_play_button_with_visible_controls_instruction_is_contextual_start(monkeypatch):
+    boxes = [("ASTEROID", (40, 10, 90, 20)), ("BUTTON:PLAY", (40, 40, 60, 50)),
+        ("USE WASD OR ARROW KEYS TO MOVE", (10, 70, 150, 80))]
+    text = "ASTEROID CAPITALIST PLAY USE WASD OR ARROW KEYS TO MOVE"
+    monkeypatch.setattr(feature, "_ocr", lambda _image: (text, boxes))
+    result = feature.recognize_lifecycle(_frame())
+    assessed = feature.evaluate_lifecycle_evidence(_frame())
+    assert result.state == assessed.state == "start"
+    assert result.button == assessed.button == (.3125, .5)
+
+
+def test_historical_primary_ocr_returns_conclusive_context_without_fallback(monkeypatch):
+    header = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext"
+    words = "Press Space to start".split()
+    rows = [header]
+    for index, word in enumerate(words):
+        rows.append(f"5\t1\t1\t1\t1\t{index + 1}\t{index * 10}\t0\t8\t8\t92\t{word}")
+    calls = []
+    monkeypatch.setattr(feature.subprocess, "run", lambda *_args, **_kwargs:
+        calls.append(1) or type("Result", (), {"stdout": "\n".join(rows).encode()})())
+    text, _boxes = feature._ocr(_frame())
+    assert text == "Press Space to start"
+    assert len(calls) == 1
+
+
+def test_blarglike_press_any_key_instruction_is_start_context(monkeypatch):
+    monkeypatch.setattr(feature, "_ocr", lambda _image:
+        ("ASCEND DETONATE BLOOM Press Any Key to Begin", []))
+    assert feature.recognize_lifecycle(_frame()).state == "start"
+    assert feature.evaluate_lifecycle_evidence(_frame()).state == "start"
+
+
+def test_evaluator_confirms_active_state_only_after_two_fresh_observations(monkeypatch):
+    states = iter((feature.LifecycleRecognition("restart", "GAME OVER"),
+        feature.LifecycleRecognition("active", "Energy: 12"),
+        feature.LifecycleRecognition("active", "Energy: 13")))
+    monkeypatch.setattr(feature, "evaluate_lifecycle_evidence", lambda _image: next(states))
+    monitor = feature.StartRestartEvaluationMonitor()
+    started = monitor.observe(_frame(), elapsed_s=1, observation_id="screen-dead",
+        feature_action={"keys": ["r"]}, feature_attempt_id="current")
+    first_active = monitor.observe(_frame((50, 50, 50)), elapsed_s=2,
+        observation_id="active-1", feature_action=None,
+        previous_execution_status="completed", previous_execution_attempt_id="current")
+    second_active = monitor.observe(_frame((80, 80, 80)), elapsed_s=3,
+        observation_id="active-2", feature_action=None)
+    assert started[0]["phase"] == "opportunity_started"
+    assert not any(event["phase"] == "opportunity_evaluated" for event in first_active)
+    result = next(event for event in second_active
+        if event["phase"] == "opportunity_evaluated")
+    assert result["success"] is True
+
+
+def test_evaluator_counts_recognized_missed_start_as_failed_opportunity(monkeypatch):
+    monkeypatch.setattr(feature, "evaluate_lifecycle_evidence", lambda _image:
+        feature.LifecycleRecognition("start", "Press Any Key to Begin"))
+    monitor = feature.StartRestartEvaluationMonitor()
+    events = monitor.observe(_frame(), elapsed_s=1, observation_id="missed-start",
+        feature_action=None, previous_execution_status=None)
+    assert events[0]["phase"] == "opportunity_started"
+    assert events[0]["attempts"] == []
+    result = monitor.finish(elapsed_s=4)
+    assert result["success"] is False
+    assert result["reason"] == "duration_expired"
+
+
+def test_ocr_timeout_after_valid_primary_result_preserves_text_and_boxes(monkeypatch):
+    from subprocess import TimeoutExpired
+
+    def tsv(text, confidence="90"):
+        rows = ["level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext"]
+        for index, word in enumerate(text.split()):
+            rows.append(f"5\t1\t1\t1\t1\t{index + 1}\t{index * 10}\t0\t8\t8\t{confidence}\t{word}")
+        return "\n".join(rows).encode()
+
+    calls = []
+    def run(*_args, **_kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            return type("Result", (), {"stdout": tsv("PLAY")})()
+        raise TimeoutExpired("tesseract", 1.0)
+
+    monkeypatch.setattr(feature.subprocess, "run", run)
+    monkeypatch.setattr(feature, "_visual_button_label", lambda *_args, **_kwargs: None)
+    text, boxes = feature._ocr(_frame())
+    assert text == "PLAY"
+    assert boxes == [("PLAY", (0, 0, 8, 8))]
+    assert len(calls) > 1
+
+
+def test_button_region_ocr_attempts_are_bounded(monkeypatch):
+    from PIL import ImageDraw
+    image = Image.new("RGB", (800, 600), "white")
+    draw = ImageDraw.Draw(image)
+    for row in range(2):
+        for column in range(4):
+            x, y = 30 + column * 180, 30 + row * 180
+            draw.rectangle((x, y, x + 120, y + 40), outline="black", width=3)
+    stream = BytesIO()
+    image.save(stream, format="PNG")
+    calls = []
+    monkeypatch.setattr(feature.subprocess, "run", lambda *_args, **_kwargs:
+        calls.append(1) or type("Result", (), {"stdout": b""})())
+    feature._visual_button_label(stream.getvalue())
+    assert 0 < len(calls) <= feature.MAX_BUTTON_OCR_ATTEMPTS
 
 
 def test_postmortem_reports_per_game_verified_start_restart_average():

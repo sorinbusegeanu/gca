@@ -1695,6 +1695,21 @@ _VERSION_EXECUTION_PROFILES["V2.4.1-GCA-Starter"] = {
     "starter_version": "V2.4.1",
     "profile_description": "GCA Starter V2.4.1 improves generic Start_Restart OCR with scaled and thresholded Tesseract passes, fuzzy lifecycle phrases, and OCR inside visually detected button contours; it adds localized visual recovery references, evaluates fresh active screenshots during recovery, recognizes non-title terminal transitions, and correlates each recovery result with its current action",
 }
+_VERSION_EXECUTION_PROFILES["V2.4.2-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.4.1-GCA-Starter"],
+    "starter_version": "V2.4.2",
+    "profile_description": "GCA Starter V2.4.2 restores the V2.4.0 single-pass OCR as the primary path and runs bounded alternatives only when that pass is inconclusive; OCR timeouts preserve prior results and button-region attempts are capped. Lifecycle recognition requires contextual screen evidence, evaluator transitions need two fresh active observations, physical actions correlate by recovery attempt, and unresolved opportunities at episode end count as failures",
+}
+_VERSION_EXECUTION_PROFILES["V2.4.3-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.4.2-GCA-Starter"],
+    "starter_version": "V2.4.3",
+    "profile_description": "GCA Starter V2.4.3 prevents a lifecycle recovery attempt from being created while a gameplay native script is still executing, so the first grounded recovery action is not discarded by the runtime's pending-execution gate. It preserves V2.4.2 OCR, contextual lifecycle recognition and independent evaluation corrections",
+}
+_VERSION_EXECUTION_PROFILES["V2.4.4-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.4.3-GCA-Starter"],
+    "starter_version": "V2.4.4",
+    "profile_description": "GCA Starter V2.4.4 confirms a lifecycle transition when a physically verified recovery action is followed by two fresh observations that no longer match the recognized lifecycle screen. This supports active game screens without textual HUD labels while preserving contextual lifecycle and independent evaluation requirements",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1853,7 +1868,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.4.1"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.4.4"}
 
 
 def latest_registered_version(agent: str,

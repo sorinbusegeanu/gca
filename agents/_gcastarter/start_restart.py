@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import time
 import uuid
 from difflib import SequenceMatcher
 from typing import Any, Mapping, Sequence
@@ -24,6 +25,9 @@ SAMPLE_INTERVAL_S = 0.20
 SIMILARITY_THRESHOLD = 0.80
 SAMPLES_REQUIRED = 3
 RECOVERY_REFERENCE_THRESHOLD = 0.80
+OCR_TOTAL_BUDGET_S = 2.0
+OCR_PASS_TIMEOUT_S = 1.2
+MAX_BUTTON_OCR_ATTEMPTS = 3
 _OCR_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="gcastarter-start-restart")
 
 _KEY = r"space(?:bar)?|enter|return|escape|esc|[a-z]"
@@ -35,25 +39,39 @@ _START_KEY = re.compile(
     rf"\bpress\s+['\"`‘’“”]*(any\s+(?:keyboard\s+)?key|{_KEY})['\"`‘’“”]*\s+to\s+(?:start|begin|play)\b",
     re.I,
 )
-_START_TEXT = re.compile(r"\b(title|start game|new game|click to start|press .* to start)\b", re.I)
-_RESTART_TEXT = re.compile(r"\b(game over|you died|dead|try again|restart|play again|mission success|level complete|victory)\b", re.I)
+_START_TEXT = re.compile(r"\b(title screen|start game|new game|click to start)\b", re.I)
+_RESTART_TEXT = re.compile(r"\b(game over|you died|try again|play again|mission success|mission complete|level complete|victory)\b", re.I)
 _COMPLETION_TEXT = re.compile(r"\b(congratulations?|you win|earned\s+(?:a\s+)?reward|level complete|mission complete|victory)\b", re.I)
 _ACTIVE_HUD = re.compile(r"\b(?:score|health|lives?|energy|level|time)\s*[:#]?\s*\d+", re.I)
 _BUTTON = re.compile(r"\b(start|begin|play|continue|restart|try again|play again)\b", re.I)
 
 
-def _fuzzy_phrase(text: str, phrase: str, threshold: float = 0.78) -> bool:
-    """Match OCR phrase noise while requiring a phrase-sized context window."""
+def _fuzzy_phrase(text: str, phrase: str) -> bool:
+    """Match word-level OCR typos without turning unrelated text into cues."""
     words = re.findall(r"[a-z0-9]+", text.casefold())
     target = phrase.casefold().split()
-    if not words or not target:
+    if len(words) < len(target) or not target:
         return False
-    width = len(target)
-    for size in range(max(1, width - 1), width + 2):
-        for offset in range(max(1, len(words) - size + 1)):
-            candidate = " ".join(words[offset:offset + size])
-            if SequenceMatcher(None, candidate, phrase.casefold()).ratio() >= threshold:
-                return True
+    def one_edit_apart(first: str, second: str) -> bool:
+        if first == second:
+            return True
+        if abs(len(first) - len(second)) > 1:
+            return False
+        previous = list(range(len(second) + 1))
+        for i, left in enumerate(first, 1):
+            current = [i]
+            for j, right in enumerate(second, 1):
+                current.append(min(current[-1] + 1, previous[j] + 1,
+                    previous[j - 1] + (left != right)))
+            previous = current
+        return previous[-1] <= 1
+
+    for offset in range(len(words) - len(target) + 1):
+        candidate = words[offset:offset + len(target)]
+        if all(word == expected or (min(len(word), len(expected)) >= 4 and
+                one_edit_apart(word, expected))
+                for word, expected in zip(candidate, target)):
+            return True
     return False
 
 
@@ -62,12 +80,42 @@ def _lifecycle_cues(text: str) -> tuple[bool, bool]:
         _fuzzy_phrase(text, phrase) for phrase in (
             "game over", "try again", "play again", "you died", "mission complete",
             "level complete", "mission complete", "you win", "congratulations"))
-    start = bool(_START_TEXT.search(text) or _START_KEY.search(text)) or any(
+    start = bool(_START_TEXT.search(text) or _START_KEY.search(text) or
+        _instruction_key(text, r"start|begin|play")) or any(
         _fuzzy_phrase(text, phrase) for phrase in ("start game", "new game", "click to start"))
-    # Play alone is ambiguous. Require a button/control context around it.
-    if not start and re.search(r"\b(?:press|click|select|choose)\s+play\b|\bplay\s+(?:now|button)\b", text, re.I):
-        start = True
     return restart, start
+
+
+def _has_start_context(text: str) -> bool:
+    return bool(_START_KEY.search(text) or re.search(
+        r"\b(?:use|move|aim|shoot|controls?|keyboard|mouse|wasd|arrow keys)\b"
+        r".{0,100}\b(?:move|aim|shoot|start|play|begin)\b", text, re.I))
+
+
+def _classify_lifecycle(text: str, boxes, image_size) -> LifecycleRecognition:
+    restart_match = _RESTART_KEY.search(text)
+    start_match = _START_KEY.search(text)
+    restart_cue, start_cue = _lifecycle_cues(text)
+    verified_buttons = [(token.removeprefix("BUTTON:"), box)
+        for token, box in boxes if token.startswith("BUTTON:")]
+    button = _button_from_boxes(verified_buttons, image_size)
+    active_hud = bool(_ACTIVE_HUD.search(text))
+    if restart_cue:
+        state = "restart"
+    elif start_cue:
+        state = "start"
+    elif active_hud:
+        state = "active"
+    elif button is not None and _has_start_context(text):
+        state = "start"
+    else:
+        state = "unknown"
+    restart_key = (_normalize_key(restart_match.group(1)) if restart_match else
+        _instruction_key(text, r"restart|play\s+again|start\s+over|try\s+again"))
+    start_key = (_normalize_key(start_match.group(1)) if start_match and
+        start_match.group(1).casefold() != "any key" else
+        _instruction_key(text, r"start|begin|play"))
+    return LifecycleRecognition(state, text, button, restart_key, start_key)
 
 
 def _button_from_boxes(boxes, image_size):
@@ -89,11 +137,11 @@ def _fuzzy_key_match(value: str) -> str | None:
 
 
 def _instruction_key(text: str, ending: str) -> str | None:
-    match = re.search(r"\bpress\s+([a-z0-9 ]{1,12}?)\s+to\s+" + ending + r"\b", text, re.I)
-    return _fuzzy_key_match(match.group(1)) if match else None
+    match = re.search(r"\bpress\s+([a-z0-9 ]{1,12}?)\s+to\s+(?:" + ending + r")\b", text, re.I)
+    return _fuzzy_key_match(match.group(1)) if match and match.group(1) else None
 
 
-def _visual_button_label(image_bytes: bytes) -> tuple[str, tuple[int, int, int, int]] | None:
+def _visual_button_label(image_bytes: bytes, *, deadline: float | None = None) -> tuple[str, tuple[int, int, int, int]] | None:
     """OCR labels only inside visually detected rectangular button candidates."""
     try:
         import cv2
@@ -118,7 +166,12 @@ def _visual_button_label(image_bytes: bytes) -> tuple[str, tuple[int, int, int, 
             if 1.4 <= ratio <= 5.5 and .004 <= area_fraction <= .12:
                 candidates.append((w * h, x, y, w, h))
         seen = set()
+        attempts = 0
         for _area, x, y, w, h in sorted(candidates, reverse=True):
+            if attempts >= MAX_BUTTON_OCR_ATTEMPTS:
+                break
+            if deadline is not None and time.monotonic() >= deadline:
+                break
             bounds = (x, y, x + w, y + h)
             if any(all(abs(bounds[i] - prior[i]) < 8 for i in range(4))
                     for prior in seen):
@@ -131,9 +184,15 @@ def _visual_button_label(image_bytes: bytes) -> tuple[str, tuple[int, int, int, 
                 Image.Resampling.LANCZOS)
             buffer = BytesIO()
             crop.save(buffer, format="PNG")
-            result = subprocess.run([executable, "stdin", "stdout", "--psm", "7"],
-                input=buffer.getvalue(), stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, timeout=1.0, check=False)
+            attempts += 1
+            timeout = (min(OCR_PASS_TIMEOUT_S, max(.01, deadline - time.monotonic()))
+                if deadline is not None else OCR_PASS_TIMEOUT_S)
+            try:
+                result = subprocess.run([executable, "stdin", "stdout", "--psm", "7"],
+                    input=buffer.getvalue(), stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, timeout=timeout, check=False)
+            except subprocess.TimeoutExpired:
+                continue
             label = re.sub(r"[^a-z ]", "", result.stdout.decode("utf-8", "replace").casefold()).strip()
             labels = ("start", "begin", "play", "continue", "restart", "try again", "play again")
             if any(SequenceMatcher(None, label, target).ratio() >= .90 for target in labels):
@@ -178,9 +237,13 @@ class StartRestartEvaluationMonitor:
         self.opportunities: list[dict[str, Any]] = []
         self.pending: dict[str, Any] | None = None
         self.last_state = "unknown"
+        self._last_raw_state = "unknown"
+        self._last_observation_id: str | None = None
+        self._active_observation_count = 0
         self.false_activations = 0
         self._false_active = False
         self._action_confirmed = False
+        self._pending_source_image: Image.Image | None = None
 
     def _retain_screenshot(self, image_bytes: bytes, observation_id: str | None) -> str | None:
         if self.screenshot_directory is None:
@@ -198,16 +261,12 @@ class StartRestartEvaluationMonitor:
 
     def observe(self, image_bytes: bytes, *, elapsed_s: float,
                 observation_id: str | None, feature_action: Mapping[str, Any] | None,
-                previous_execution_status: str | None,
+                previous_execution_status: str | None = None,
                 previous_execution_record: Mapping[str, Any] | None = None,
                 feature_attempt_id: str | None = None,
                 previous_execution_attempt_id: str | None = None) -> list[dict[str, Any]]:
         recognition = evaluate_lifecycle_evidence(image_bytes)
-        state = recognition.state
-        emitted: list[dict[str, Any]] = []
-        screenshot_path = (self._retain_screenshot(image_bytes, observation_id)
-            if state in {"start", "restart"} or self.pending is not None or
-                feature_action is not None else None)
+        raw_state = recognition.state
         if self.pending is not None and previous_execution_status and previous_execution_attempt_id:
             matched = next((attempt for attempt in reversed(self.pending["attempts"])
                 if attempt.get("attempt_id") == previous_execution_attempt_id), None)
@@ -217,6 +276,29 @@ class StartRestartEvaluationMonitor:
                     matched["execution_record"] = dict(previous_execution_record)
                 if previous_execution_status == "completed":
                     self._action_confirmed = True
+        try:
+            image = Image.open(BytesIO(image_bytes)).convert("RGB")
+        except (OSError, ValueError):
+            image = None
+        visual_transition = bool(self.pending is not None and self._action_confirmed and
+            image is not None and self._pending_source_image is not None and
+            raw_state == "unknown" and
+            _screen_similarity(self._pending_source_image, image) < SIMILARITY_THRESHOLD)
+        active_candidate = raw_state == "active" or visual_transition
+        fresh = observation_id != self._last_observation_id
+        if fresh:
+            if active_candidate:
+                self._active_observation_count += 1
+            else:
+                self._active_observation_count = 0
+            self._last_observation_id = observation_id
+            self._last_raw_state = "active" if active_candidate else raw_state
+        state = ("active" if self._active_observation_count >= 2 else "unknown") \
+            if active_candidate else raw_state
+        emitted: list[dict[str, Any]] = []
+        screenshot_path = (self._retain_screenshot(image_bytes, observation_id)
+            if state in {"start", "restart"} or self.pending is not None or
+                feature_action is not None else None)
         if state == "active":
             if feature_action is not None and not self._false_active:
                 self.false_activations += 1
@@ -235,9 +317,10 @@ class StartRestartEvaluationMonitor:
                 "started_at_s": float(elapsed_s), "source_observation_id": observation_id,
                 "source_screenshot_path": screenshot_path,
                 "recognition_text": recognition.text, "attempts": []}
+            self._pending_source_image = image.copy() if image is not None else None
             self._action_confirmed = False
             emitted.append({"phase": "opportunity_started", **self.pending})
-        if feature_action is not None and self.pending is not None:
+        if feature_action is not None and self.pending is not None and state != "active":
             self.pending["attempts"].append({"observation_id": observation_id,
                 "screenshot_path": screenshot_path,
                 "elapsed_s": float(elapsed_s), "action": dict(feature_action),
@@ -260,6 +343,7 @@ class StartRestartEvaluationMonitor:
             emitted.append({"phase": "opportunity_evaluated", **record})
             self.pending = None
             self._action_confirmed = False
+            self._pending_source_image = None
         self.last_state = state
         return emitted
 
@@ -272,6 +356,7 @@ class StartRestartEvaluationMonitor:
             "result_recognition_text": ""}
         self.opportunities.append(record)
         self.pending = None
+        self._pending_source_image = None
         return record
 
 
@@ -287,78 +372,157 @@ def _ocr(image_bytes: bytes) -> tuple[str, list[tuple[str, tuple[int, int, int, 
         return "", []
     try:
         image = Image.open(BytesIO(image_bytes)).convert("RGB")
+        deadline = time.monotonic() + OCR_TOTAL_BUDGET_S
         gray = ImageOps.grayscale(image)
+
+        # Keep the proven V2.4.0 pass first: contrast-enhanced source resolution,
+        # sparse-text segmentation. Escalate only when its evidence is unclear.
+        primary = _run_ocr_pass(executable,
+            ImageEnhance.Contrast(gray).enhance(1.6), scale=1, psm="11",
+            deadline=deadline)
+        results = [primary] if primary is not None else []
+        if primary is not None and _classify_lifecycle(
+                primary[0], primary[1], image.size).state != "unknown":
+            return primary[0], primary[1]
+        if (primary is not None and not _START_KEY.search(primary[0]) and
+                _has_start_context(primary[0]) and _BUTTON.search(primary[0])):
+            visual_button = _visual_button_label(bytes(image_bytes), deadline=deadline)
+            if visual_button is not None:
+                label, bounds = visual_button
+                boxes = [*primary[1], (f"BUTTON:{label}", bounds)]
+                if _classify_lifecycle(primary[0], boxes, image.size).state == "start":
+                    return primary[0], boxes
+
+        # Busy pixel-art screens obscure short instructions in whole-frame OCR.
+        # Detect text-line shapes from the image, then OCR only a bounded number
+        # of high-contrast lines before trying broader preprocessing.
+        line_results = _ocr_text_lines(executable, image, deadline=deadline)
+        results.extend(line_results)
+        contextual_lines = [result for result in line_results
+            if _classify_lifecycle(result[0], result[1], image.size).state != "unknown"]
+        if contextual_lines:
+            chosen = max(contextual_lines, key=lambda result: result[2])
+            return chosen[0], chosen[1]
+
         upscaled = gray.resize((max(1, gray.width * 2), max(1, gray.height * 2)),
             Image.Resampling.LANCZOS)
         contrast = ImageEnhance.Contrast(upscaled).enhance(1.8)
         thresholded = contrast.point(lambda value: 255 if value >= 155 else 0)
-        variants = ((gray, "11", 1), (upscaled, "11", 2),
-            (contrast, "6", 2), (thresholded, "11", 2), (thresholded, "6", 2))
-        best_text, best_boxes, best_score = "", [], -1
-        for prepared, psm, scale in variants:
-            buffer = BytesIO()
-            prepared.save(buffer, format="PNG")
-            result = subprocess.run([executable, "stdin", "stdout", "--psm", psm,
-                    "-c", "tessedit_create_tsv=1"], input=buffer.getvalue(),
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2.0,
-                check=False)
-            tokens: list[str] = []
-            boxes: list[tuple[str, tuple[int, int, int, int]]] = []
-            for line in result.stdout.decode("utf-8", "replace").splitlines()[1:]:
-                parts = line.split("\t")
-                if len(parts) < 12 or not parts[11].strip():
-                    continue
-                token = parts[11].strip()
-                tokens.append(token)
-                try:
-                    left, top, width, height = map(int, parts[6:10])
-                except ValueError:
-                    continue
-                boxes.append((token, (left // scale, top // scale,
-                    (left + width) // scale, (top + height) // scale)))
-            candidate = " ".join(tokens)
-            restart, start = _lifecycle_cues(candidate)
-            score = len(tokens) + (100 if restart else 0) + (70 if start else 0) + (
-                40 if _ACTIVE_HUD.search(candidate) else 0)
-            if score > best_score:
-                best_text, best_boxes, best_score = candidate, boxes, score
-            if restart or start or _ACTIVE_HUD.search(candidate):
+        # These alternatives target low-resolution/low-contrast text seen in the
+        # retained Blarglike title and are run only after an inconclusive pass.
+        for prepared, scale, psm in ((upscaled, 2, "11"), (thresholded, 2, "6")):
+            if time.monotonic() >= deadline:
                 break
-        if _button_from_boxes(best_boxes, image.size) is None:
-            visual_button = _visual_button_label(bytes(image_bytes))
+            candidate = _run_ocr_pass(executable, prepared, scale=scale, psm=psm,
+                deadline=deadline)
+            if candidate is not None:
+                results.append(candidate)
+
+        contextual = [result for result in results
+            if _classify_lifecycle(result[0], result[1], image.size).state != "unknown"]
+        pool = contextual or [result for result in results if result[0].strip()]
+        best_text, best_boxes, _confidence = max(pool,
+            key=lambda result: result[2], default=("", [], 0.0))
+        has_explicit_start = bool(_START_KEY.search(best_text) or _START_TEXT.search(best_text))
+        if (not has_explicit_start and _has_start_context(best_text) and
+                _BUTTON.search(best_text) and time.monotonic() < deadline):
+            visual_button = _visual_button_label(bytes(image_bytes), deadline=deadline)
             if visual_button is not None:
                 label, bounds = visual_button
-                best_boxes.append((label, bounds))
+                best_boxes.append((f"BUTTON:{label}", bounds))
         return best_text, best_boxes
-    except (OSError, subprocess.SubprocessError, ValueError):
+    except (OSError, ValueError):
         return "", []
+
+
+def _ocr_text_lines(executable: str, image: Image.Image, *, deadline: float):
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return []
+    if time.monotonic() >= deadline:
+        return []
+    array = np.asarray(image.convert("RGB"))
+    gray = cv2.cvtColor(array, cv2.COLOR_RGB2GRAY)
+    _, binary = cv2.threshold(gray, 155, 255, cv2.THRESH_BINARY)
+    horizontal_span = max(3, image.width // 64)
+    merged = cv2.morphologyEx(binary, cv2.MORPH_CLOSE,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (horizontal_span, 3)))
+    count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(merged, 8)
+    candidates = []
+    for x, y, width, height, area in stats[1:count]:
+        if width / max(1, height) > 4 and width >= image.width / 10 and 6 <= height <= image.height / 15:
+            candidates.append((int(area), int(x), int(y), int(width), int(height)))
+    results = []
+    seen = set()
+    for _area, x, y, width, height in sorted(candidates, reverse=True):
+        if time.monotonic() >= deadline:
+            break
+        bounds = (x, y, x + width, y + height)
+        if any(all(abs(bounds[i] - prior[i]) < 8 for i in range(4)) for prior in seen):
+            continue
+        seen.add(bounds)
+        pad_x, pad_y = max(3, width // 12), max(3, height // 2)
+        crop = image.crop((max(0, x - pad_x), max(0, y - pad_y),
+            min(image.width, x + width + pad_x), min(image.height, y + height + pad_y)))
+        crop_gray = ImageEnhance.Contrast(ImageOps.grayscale(crop)).enhance(1.6)
+        upscaled = crop_gray.resize((crop.width * 3, crop.height * 3), Image.Resampling.LANCZOS)
+        result = _run_ocr_pass(executable, upscaled, scale=3, psm="7", deadline=deadline)
+        if result is None:
+            continue
+        text, local_boxes, confidence = result
+        offset_x, offset_y = max(0, x - pad_x), max(0, y - pad_y)
+        boxes = [(token, (box[0] + offset_x, box[1] + offset_y,
+            box[2] + offset_x, box[3] + offset_y)) for token, box in local_boxes]
+        results.append((text, boxes, confidence))
+    return results
+
+
+def _run_ocr_pass(executable: str, prepared: Image.Image, *, scale: int, psm: str,
+                  deadline: float) -> tuple[str, list[tuple[str, tuple[int, int, int, int]]], float] | None:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    buffer = BytesIO()
+    prepared.save(buffer, format="PNG")
+    try:
+        result = subprocess.run([executable, "stdin", "stdout", "--psm", psm,
+                "-c", "tessedit_create_tsv=1"], input=buffer.getvalue(),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=min(OCR_PASS_TIMEOUT_S, remaining), check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    tokens: list[str] = []
+    boxes: list[tuple[str, tuple[int, int, int, int]]] = []
+    confidences: list[float] = []
+    for line in result.stdout.decode("utf-8", "replace").splitlines()[1:]:
+        parts = line.split("\t")
+        if len(parts) < 12 or not parts[11].strip():
+            continue
+        token = parts[11].strip()
+        tokens.append(token)
+        try:
+            left, top, width, height = map(int, parts[6:10])
+            confidence = float(parts[10])
+        except ValueError:
+            continue
+        if confidence >= 0:
+            confidences.append(confidence)
+        boxes.append((token, (left // scale, top // scale,
+            (left + width) // scale, (top + height) // scale)))
+    mean_confidence = sum(confidences) / len(confidences) if confidences else 0.0
+    return " ".join(tokens), boxes, mean_confidence
 
 
 def recognize_lifecycle(image_bytes: bytes) -> LifecycleRecognition:
     """Recognize generic start/terminal cues and localize a visible button."""
     text, boxes = _ocr(bytes(image_bytes))
-    restart_match = _RESTART_KEY.search(text)
-    start_match = _START_KEY.search(text)
-    restart_cue, start_cue = _lifecycle_cues(text)
-    button = _button_from_boxes(boxes, Image.open(BytesIO(image_bytes)).size)
-    active_hud = bool(_ACTIVE_HUD.search(text))
-    if restart_cue:
-        state = "restart"
-    elif start_cue:
-        state = "start"
-    elif active_hud:
-        state = "active"
-    elif button is not None:
-        state = "start"
-    else:
-        state = "unknown"
-    restart_key = (_normalize_key(restart_match.group(1)) if restart_match else
-        _instruction_key(text, r"restart|play\s+again|start\s+over|try\s+again"))
-    start_key = (_normalize_key(start_match.group(1)) if start_match and
-        start_match.group(1).casefold() != "any key" else
-        _instruction_key(text, r"start|begin|play"))
-    return LifecycleRecognition(state, text,
-        button=button, restart_key=restart_key, start_key=start_key)
+    try:
+        size = Image.open(BytesIO(image_bytes)).size
+    except (OSError, ValueError):
+        return LifecycleRecognition("unknown", text)
+    return _classify_lifecycle(text, boxes, size)
 
 
 def evaluate_lifecycle_evidence(image_bytes: bytes) -> LifecycleRecognition:
@@ -367,26 +531,7 @@ def evaluate_lifecycle_evidence(image_bytes: bytes) -> LifecycleRecognition:
     This uses the OCR evidence and its own rule set; it never reads the policy
     recognizer's classification or visual-reference cache.
     """
-    text, boxes = _ocr(bytes(image_bytes))
-    terminal = re.search(r"\b(game\s+over|you\s+died|try\s+again|restart|play\s+again|"
-        r"congratulations?|you\s+win|mission\s+complete|level\s+complete|victory|"
-        r"earned\s+(?:a\s+)?reward)\b", text, re.I)
-    start_message = re.search(r"\b(title\s+screen|start\s+game|new\s+game|"
-        r"click\s+to\s+start|press\s+[a-z0-9 ]{1,12}\s+to\s+(?:start|begin|play))\b",
-        text, re.I)
-    active = re.search(r"\b(?:score|health|lives?|energy|level|time)\s*[:#]?\s*\d+", text, re.I)
-    state = "restart" if terminal else "start" if start_message else "active" if active else "unknown"
-    button = None
-    try:
-        width, height = Image.open(BytesIO(image_bytes)).size
-        button = _button_from_boxes(boxes, (width, height))
-    except (OSError, ValueError):
-        pass
-    if state == "unknown" and button is not None and not active:
-        state = "start"
-    return LifecycleRecognition(state, text, button,
-        _instruction_key(text, r"restart|play\s+again|start\s+over|try\s+again"),
-        None)
+    return recognize_lifecycle(image_bytes)
 
 
 def _screen_similarity(first: Image.Image, second: Image.Image) -> float:
@@ -648,7 +793,17 @@ class StartRestart:
             if recognition.state in {"restart", "start"} or returned_to_start:
                 self.state = recognition.state if recognition.state in {"restart", "start"} else "restart"
         elif self.state in {"start", "restart"}:
-            active_evidence = recognition.state == "active" and bool(_ACTIVE_HUD.search(recognition.text))
+            active_evidence = (recognition.state == "active" and
+                bool(_ACTIVE_HUD.search(recognition.text)))
+            if (not active_evidence and recognition.state == "unknown" and
+                    self._last_confirmed_action is not None and
+                    self._recovery_from is not None):
+                # A confirmed recovery input followed by a fresh screen that is
+                # visibly unlike the recognized lifecycle screen is contextual
+                # transition evidence. Requiring this on two observations avoids
+                # treating isolated OCR failure or a transient frame as gameplay.
+                active_evidence = (_screen_similarity(self._recovery_from, image) <
+                    self.similarity_threshold)
             if active_evidence:
                 if observation_id != self._active_observation_id:
                     self._active_observation_id = observation_id
@@ -680,6 +835,13 @@ class StartRestart:
         if self.state not in {"start", "restart"}:
             return StartRestartDecision("unknown", True, reason="lifecycle state unverified")
 
+        # The runtime may still be completing a gameplay script when the
+        # lifecycle screen is first recognized. Do not create a recovery attempt
+        # that the integration layer cannot dispatch until that script ends.
+        if previous_execution_pending:
+            return StartRestartDecision(self.state, True,
+                reason="waiting for prior native execution")
+
         if prior_state != self.state or not self._candidates:
             self._candidates = self._candidates_for_current(recognition, allowed_keys,
                 lifecycle_keys, start_keys, restart_keys, allow_mouse, instructions)
@@ -694,10 +856,6 @@ class StartRestart:
             self._last_confirmed_action = None
             self._recovery_from = image.copy()
             self._recovery_started_at = float(elapsed_s)
-
-        if previous_execution_pending and self._previous_attempt is not None:
-            return StartRestartDecision(self.state, True,
-                reason="waiting for native execution completion")
 
         if self._previous_attempt is not None:
             matched_attempt = (previous_execution_attempt_id ==

@@ -58,14 +58,27 @@ def start_restart_eval_limit_reached(events: list[Mapping[str, Any]]) -> bool:
 def summarize_start_restart_evaluation(events: list[Mapping[str, Any]], *,
                                         duration_s: float) -> dict[str, Any]:
     outcomes = []
+    open_opportunities: dict[str, dict[str, Any]] = {}
     false_activations = 0
     for event in events:
         payload = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
         phase = payload.get("phase")
-        if phase == "opportunity_evaluated":
+        opportunity_id = str(payload.get("opportunity_id") or "")
+        if phase == "opportunity_started" and opportunity_id:
+            open_opportunities[opportunity_id] = dict(payload)
+        elif phase == "opportunity_evaluated":
             outcomes.append(dict(payload))
+            open_opportunities.pop(opportunity_id, None)
         elif phase == "false_activation":
             false_activations += 1
+    for pending in open_opportunities.values():
+        started_at = pending.get("started_at_s")
+        started_at = (float(started_at) if isinstance(started_at, (int, float)) and
+            math.isfinite(float(started_at)) else 0.0)
+        outcomes.append({**pending, "phase": "opportunity_evaluated", "success": False,
+            "duration_s": max(0.0, float(duration_s) - started_at),
+            "reason": "episode ended before recovery was verified",
+            "result_observation_id": None, "result_screenshot_path": None})
     durations = sorted(float(row["duration_s"]) for row in outcomes
         if isinstance(row.get("duration_s"), (int, float)) and
         math.isfinite(float(row["duration_s"])))

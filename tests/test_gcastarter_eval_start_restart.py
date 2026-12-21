@@ -13,7 +13,8 @@ def test_eval_monitor_independently_confirms_success_and_retains_evidence(monkey
     from agents._gcastarter import start_restart
 
     recognitions = iter((start_restart.LifecycleRecognition("restart", "GAME OVER"),
-        start_restart.LifecycleRecognition("active", "SCORE 4")))
+        start_restart.LifecycleRecognition("active", "SCORE 4"),
+        start_restart.LifecycleRecognition("active", "SCORE 5")))
     monkeypatch.setattr(start_restart, "evaluate_lifecycle_evidence", lambda _image: next(recognitions))
     monitor = start_restart.StartRestartEvaluationMonitor(5, tmp_path)
     started = monitor.observe(_image(), elapsed_s=5, observation_id="obs-start",
@@ -24,12 +25,16 @@ def test_eval_monitor_independently_confirms_success_and_retains_evidence(monkey
         observation_id="obs-active", feature_action=None,
         previous_execution_status="completed",
         previous_execution_attempt_id="attempt-1")
+    assert not any(event["phase"] == "opportunity_evaluated" for event in complete)
+    complete = monitor.observe(_image((30, 20, 20)), elapsed_s=8,
+        observation_id="obs-active-confirmed", feature_action=None)
     outcome = next(event for event in complete if event["phase"] == "opportunity_evaluated")
     assert outcome["success"] is True
-    assert outcome["duration_s"] == 2
+    assert outcome["duration_s"] == 3
     assert outcome["attempts"][0]["physical_execution_status"] == "completed"
     assert (tmp_path / "obs-start.png").is_file()
     assert (tmp_path / "obs-active.png").is_file()
+    assert (tmp_path / "obs-active-confirmed.png").is_file()
 
 
 def test_eval_monitor_marks_timeout_and_counts_false_activation(monkeypatch):
@@ -48,27 +53,40 @@ def test_eval_monitor_marks_timeout_and_counts_false_activation(monkeypatch):
         start_restart.LifecycleRecognition("active", "SCORE 5"))
     false_event = monitor.observe(_image(), elapsed_s=13, observation_id="active0",
         feature_action={"keys": ["r"]}, previous_execution_status="completed")
+    assert monitor.false_activations == 0
+    false_event = monitor.observe(_image((25, 25, 25)), elapsed_s=14,
+        observation_id="active1", feature_action={"keys": ["r"]},
+        previous_execution_status="completed")
     assert monitor.false_activations == 1
-    assert false_event[0]["phase"] == "false_activation"
+    assert any(event["phase"] == "false_activation" for event in false_event)
 
 
 def test_start_and_restart_causes_share_the_five_opportunity_limit(monkeypatch):
     from agents._gcastarter import start_restart
 
-    states = iter(("start", "active", "restart", "active", "start", "active",
-        "restart", "active", "start", "active"))
+    states = ("start", "active", "active", "restart", "active", "active",
+        "start", "active", "active", "restart", "active", "active",
+        "start", "active", "active")
     def assess(_image):
-        state = next(states)
+        state = next(state_iter)
         return start_restart.LifecycleRecognition(state,
             "GAME OVER" if state in {"start", "restart"} else "SCORE 4")
+    state_iter = iter(states)
     monkeypatch.setattr(start_restart, "evaluate_lifecycle_evidence", assess)
     monitor = start_restart.StartRestartEvaluationMonitor(5)
-    for index in range(10):
+    current_attempt = None
+    for index in range(15):
+        state = states[index]
+        action = ({"keys": ["Space"]} if state in {"start", "restart"} else None)
+        attempt_id = f"attempt-{index}" if action else None
         monitor.observe(_image(), elapsed_s=index, observation_id=f"obs-{index}",
-            feature_action=({"keys": ["Space"]} if index % 2 == 0 else None),
-            feature_attempt_id=(f"attempt-{index}" if index % 2 == 0 else None),
-            previous_execution_status=("completed" if index % 2 else None),
-            previous_execution_attempt_id=(f"attempt-{index - 1}" if index % 2 else None))
+            feature_action=action, feature_attempt_id=attempt_id,
+            previous_execution_status="completed" if state == "active" and current_attempt else None,
+            previous_execution_attempt_id=current_attempt)
+        if action:
+            current_attempt = attempt_id
+        elif state == "active" and current_attempt:
+            current_attempt = None
     assert monitor.complete
     assert [item["kind"] for item in monitor.opportunities] == [
         "start", "restart", "start", "restart", "start"]
@@ -105,6 +123,21 @@ def test_start_restart_summary_uses_all_completed_opportunity_outcomes():
     assert "screens/start.png" in report
     assert "duration_expired" in report
     assert '"keys":["r"]' in report
+
+
+def test_start_restart_summary_counts_unclosed_recovery_as_unverified_failure():
+    from gca.gga_official_benchmark import summarize_start_restart_evaluation
+
+    summary = summarize_start_restart_evaluation([{
+        "event_type": "gcastarter.start_restart_eval",
+        "payload": {"phase": "opportunity_started", "opportunity_id": "sr-1",
+            "kind": "start", "started_at_s": 4.0, "attempts": []}},
+    ], duration_s=60)
+    assert summary["evaluated_opportunities"] == 1
+    assert summary["successes"] == 0
+    assert summary["success_rate"] == 0
+    assert summary["opportunities"][0]["reason"] == "episode ended before recovery was verified"
+    assert summary["opportunities"][0]["duration_s"] == 56
 
 
 def test_official_boundary_passes_evaluation_mode_to_cpu_runtime(monkeypatch, tmp_path):
