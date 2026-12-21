@@ -451,10 +451,13 @@ def test_start_restart_evaluation_uses_independent_visual_assessor(monkeypatch):
     assert outcome["success"] is True
 
 
-def test_confirmed_start_action_and_two_non_lifecycle_screens_confirm_active():
+def test_confirmed_start_action_and_two_non_lifecycle_screens_confirm_active(monkeypatch):
     root = Path(__file__).resolve().parents[1] / "tests/fixtures/lifecycle"
     title = (root / "offline_title_after_death.jpg").read_bytes()
     active = (root / "offline_active.jpg").read_bytes()
+    monkeypatch.setattr(feature, "recognize_lifecycle", lambda image:
+        feature.LifecycleRecognition("start", "PRESS SPACE TO START", start_key="Space")
+        if image == title else feature.LifecycleRecognition("unknown", ""))
     controller = feature.StartRestart()
     decision = controller.observe(title, elapsed_s=0.0, observation_id="title",
         allowed_keys=("Space",), start_keys=("Space",))
