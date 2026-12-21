@@ -671,13 +671,7 @@ def run_official_gga_benchmark(
     inference_samples = [latency for run in all_runs for row in run["games"]
                          for latency in row.get("inference_latency_samples_s", [])]
     results["metrics"]["inference_latency_s"] = _summary(inference_samples)
-    try:
-        from tools.gga_postmortem import run_postmortem
-        postmortem = run_postmortem(output)
-    except Exception as exc:
-        postmortem = {"status": "failed", "report": "postmortem/postmortem.md",
-            "episodes": 0, "visual_review_failures": 0,
-            "last_error": f"{type(exc).__name__}: {exc}"[:500]}
+    postmortem = _run_postmortem_if_enabled(output, bool(config.get("no_postmortem")))
     results["postmortem_analysis"] = postmortem
     (output / "results.json").write_text(json.dumps(results, indent=2, allow_nan=False) + "\n",
                                         encoding="utf-8")
@@ -693,7 +687,10 @@ def run_official_gga_benchmark(
                           f"{row.get('normalized_score')} | {row.get('steps')} | "
                           f"{row.get('effective_actions')} |")
     report.append("")
-    report.append(f"Post-mortem analysis: `{postmortem['status']}`; report: `{postmortem['report']}`.")
+    if postmortem["status"] == "skipped":
+        report.append("Post-game analysis skipped by request.")
+    else:
+        report.append(f"Post-mortem analysis: `{postmortem['status']}`; report: `{postmortem['report']}`.")
     report.append("")
     (output / "results.md").write_text("\n".join(report), encoding="utf-8")
     if _should_publish_standard_result(config, results, selected_ids, duration_s):
@@ -708,8 +705,9 @@ def run_official_gga_benchmark(
         for row in run["games"]:
             print(f"| {row.get('title', row['game_id'])} | {row['status']} | {row.get('duration_s', 0):.1f}s | "
                   f"{row.get('raw_score')} | {row.get('normalized_score')} |", flush=True)
-    print(f"Aggregate normalized score: {results['aggregate_score']} | ABTI analysis: pending", flush=True)
-    print(f"Post-mortem analysis: {postmortem['status']} | report: {postmortem['report']}", flush=True)
+    print(f"Aggregate normalized score: {results['aggregate_score']}", flush=True)
+    if postmortem["status"] != "skipped":
+        print(f"Post-mortem analysis: {postmortem['status']} | report: {postmortem['report']}", flush=True)
     if results.get("group_aggregates"):
         groups = results["group_aggregates"]
         print("Aggregate normalized scores: " + " | ".join(
@@ -717,6 +715,19 @@ def run_official_gga_benchmark(
             f"({values['scored']}/{values['attempted']} scored)"
             for name, values in groups.items()), flush=True)
     return 0 if results["status"] == "complete" else 2
+
+
+def _run_postmortem_if_enabled(output: Path, skip: bool) -> dict[str, Any]:
+    """Run all post-game analysis only when it was not explicitly disabled."""
+    if skip:
+        return {"status": "skipped", "reason": "disabled by --no-postmortem"}
+    try:
+        from tools.gga_postmortem import run_postmortem
+        return run_postmortem(output)
+    except Exception as exc:
+        return {"status": "failed", "report": "postmortem/postmortem.md",
+            "episodes": 0, "visual_review_failures": 0,
+            "last_error": f"{type(exc).__name__}: {exc}"[:500]}
 
 
 def _should_publish_standard_result(config: Mapping[str, Any], results: Mapping[str, Any],
@@ -1203,6 +1214,7 @@ async def run_gcastarter_v2_benchmark(v2_config, *, game_started=None) -> int:
         "duration_s_per_game": float(evaluation.duration_s),
         "evaluation_mode": ("start_restart" if evaluation.eval_start_restart else "score"),
         "start_restart_opportunity_limit": int(evaluation.start_restart_opportunity_limit),
+        "no_postmortem": bool(evaluation.no_postmortem),
         "runs": int(evaluation.repetitions),
         "seed": int(evaluation.seed),
         "artifact_profile": evaluation.artifact_profile,

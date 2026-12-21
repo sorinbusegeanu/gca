@@ -595,13 +595,62 @@ def test_v2_official_boundary_persists_only_v2_configuration(monkeypatch, tmp_pa
         "duration_s_per_game", "runs", "seed", "artifact_profile", "evaluation",
         "strategic_model", "strategic_prompt", "script_execution", "debug",
         "agent", "model", "reasoning_effort", "evaluation_mode",
-        "start_restart_opportunity_limit"}
+        "start_restart_opportunity_limit", "no_postmortem"}
+    assert persisted["no_postmortem"] is False
     assert "agent57" not in repr(persisted).casefold()
     assert "tactical" not in repr(persisted).casefold()
     assert "agent57" not in repr(agent).casefold()
     assert "tactical" not in repr(agent).casefold()
     assert agent["gcastarter_architecture"] == "script_v2"
     assert agent["gcastarter_strategic_backend"] == "gamescaling"
+
+
+def test_no_postmortem_cli_skips_analysis_and_keeps_score_response_summary(
+        monkeypatch, tmp_path, capsys):
+    import json
+    from pathlib import Path
+    import tools.gcastarter as runner
+    from gca.gga import OFFICIAL_GAME_ORDER
+
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    captured = {}
+
+    async def fake_benchmark(config, *, game_started=None):
+        captured["no_postmortem"] = config.evaluation.no_postmortem
+        output = Path(config.evaluation.output)
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "results.json").write_text(json.dumps({
+            "aggregate_score": .25,
+            "runs": [{"games": [{"game_id": game, "raw_score": 2,
+                "normalized_score": .25, "status": "complete",
+                "model_response_latency_s": [1.0, 3.0]} for game in OFFICIAL_GAME_ORDER]}]}),
+            encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    assert runner.main(["--cpu", "--no-postmortem"]) == 0
+    output = capsys.readouterr().out
+    assert captured["no_postmortem"] is True
+    assert "overall normalized score=0.250000" in output
+    assert "model_response_time_p50=2.000000s" in output
+    assert "model_response_time_p95=3.000000s" in output
+    assert "postmortem" not in output.casefold()
+
+
+def test_postmortem_disabled_does_not_import_or_call_analysis(monkeypatch, tmp_path):
+    import sys
+    import types
+    import gca.gga_official_benchmark as benchmark
+
+    calls = []
+    fake_module = types.ModuleType("tools.gga_postmortem")
+    fake_module.run_postmortem = lambda output: calls.append(output)
+    monkeypatch.setitem(sys.modules, "tools.gga_postmortem", fake_module)
+
+    result = benchmark._run_postmortem_if_enabled(tmp_path, skip=True)
+
+    assert result == {"status": "skipped", "reason": "disabled by --no-postmortem"}
+    assert calls == []
 
 
 @pytest.mark.parametrize(("backend", "model", "endpoint"), [

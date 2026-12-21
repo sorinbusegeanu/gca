@@ -1725,6 +1725,16 @@ _VERSION_EXECUTION_PROFILES["V2.4.7-GCA-Starter"] = {
     "starter_version": "V2.4.7",
     "profile_description": "GCA Starter V2.4.7 captures a newly recognized start or restart screen as the recovery reference before returning for an in-flight native action, so the next observation cannot mistake a previous opportunity's reference for the current one",
 }
+_VERSION_EXECUTION_PROFILES["V2.5.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.4.7-GCA-Starter"],
+    "starter_version": "V2.5.0",
+    "profile_description": "GCA Starter V2.5.0 coordinates CPU observation and action selection, asynchronous strategic inference, Start_Restart ownership, pending native execution, gameplay script continuation and explorer-ranked strategic recommendations in one responsive decision loop",
+}
+_VERSION_EXECUTION_PROFILES["V2.6.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.5.0-GCA-Starter"],
+    "starter_version": "V2.6.0",
+    "profile_description": "GCA Starter V2.6.0 adds --no-postmortem to stop after gameplay and final score and model-response-time reporting, skipping post-game visual analysis and script consolidation",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1883,7 +1893,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.4.7"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.6.0"}
 
 
 def latest_registered_version(agent: str,

@@ -18,6 +18,7 @@ class EvaluationSettings:
     artifact_profile: str = "lean"
     eval_start_restart: bool = False
     start_restart_opportunity_limit: int = 5
+    no_postmortem: bool = False
 
 
 @dataclass(frozen=True)

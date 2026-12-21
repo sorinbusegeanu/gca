@@ -919,7 +919,8 @@ class StartRestart:
             return StartRestartDecision(self.state, True,
                 reason="waiting for prior native execution")
 
-        if prior_state != self.state or not self._candidates:
+        if (prior_state != self.state or
+                not self._candidates and self._candidate_index == 0):
             recovery_context_changed = prior_state != self.state
             if recovery_context_changed:
                 self._deferred_execution_feedback = None
@@ -963,7 +964,7 @@ class StartRestart:
                 return StartRestartDecision(self.state, True, reason="waiting for execution evidence")
             if ((self._candidate_failures >= 1 and previous_execution_status != "completed") or
                     self._candidate_failures >= 2):
-                self._candidate_index = (self._candidate_index + 1) % max(1, len(self._candidates))
+                self._candidate_index += 1
                 self._candidate_failures = 0
             self._previous_attempt = None
             if (self._deferred_execution_feedback is not None and
@@ -975,6 +976,9 @@ class StartRestart:
             if self._awaiting_transition > 0:
                 return StartRestartDecision(self.state, True, reason="waiting for recovery transition")
 
+        if self._candidates and self._candidate_index >= len(self._candidates):
+            return StartRestartDecision(self.state, True,
+                reason="recovery candidates exhausted")
         if not self._candidates:
             return StartRestartDecision(self.state, True, reason="no supported recovery control")
         if (self._deferred_execution_feedback is not None and

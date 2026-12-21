@@ -384,6 +384,151 @@ def test_strategic_response_replaces_pending_queue_and_adds_scripts_to_cpu_explo
     assert "generated-start" not in list(policy._script_queue)
 
 
+def test_explorer_uses_strategic_recommendations_as_learned_selection_prior():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    recommended = ("script", "recommended")
+    productive = ("script", "productive")
+    explorer.arms = [recommended, productive]
+    explorer.stats[recommended] = [0.5, 1.0]
+    explorer.stats[productive] = [0.5, 1.0]
+    assert explorer._choose((recommended,)) == recommended
+
+    explorer.stats[productive] = [100.0, 100.0]
+    explorer.stats[recommended] = [0.0, 100.0]
+    assert explorer._choose((recommended,)) == productive
+
+
+def test_v2_cpu_selection_receives_recommendations_without_queue_short_circuit(monkeypatch):
+    import asyncio
+    import numpy as np
+    from agents._gcastarter.start_restart import StartRestartDecision
+    from agents._gcastarter.strategic_scripts import ScriptPriorityQueue
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"w"}, control_notes="")
+    for script_id in ("cpu-choice", "recommended-choice"):
+        policy._script_library.register_cpu_script({"script_id": script_id, "steps": [{
+            "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+            "wheel": 0, "duration_ms": 100}]})
+    policy._script_queue = ScriptPriorityQueue()
+    policy._script_queue.replace(["recommended-choice"])
+    policy._script_origin_request_ids = {"recommended-choice": "request-1"}
+    policy._active_script = None
+    policy._previous_script = None
+    policy._lifecycle_state = "active"
+    policy._gameplay_confirmed = True
+    policy._start_restart = type("Lifecycle", (), {
+        "last_successful_script_id": None,
+        "observe": lambda *_args, **_kwargs: StartRestartDecision("active", False),
+    })()
+
+    class Explorer:
+        last_elapsed = 0.0
+        last_kind = "arm"
+        arms = [("script", "cpu-choice"), ("script", "recommended-choice")]
+        arm = None
+        arm_age = 0
+        diff = 0.0
+        def observe(self, _observation, *, reward_eligible):
+            self.reward_eligible = reward_eligible
+        def select_action(self, *, recommended_arms):
+            self.recommended_arms = list(recommended_arms)
+            return {"action": "script_ref", "script_id": "cpu-choice"}
+
+    explorer = Explorer()
+    policy.explorer = explorer
+    policy._script_verification_accumulators = {}
+    policy._debug_selected_action = lambda *_args, **_kwargs: None
+    policy._trace_writer = None
+    policy.debug_dump_writer = None
+    observation = _production_observation(.2,
+        _jpeg_image(np.zeros((60, 96), dtype=np.float32)))
+
+    result = asyncio.run(policy._decide_script_v2(observation))
+
+    assert explorer.recommended_arms == [("script", "recommended-choice")]
+    assert list(policy._script_queue) == ["recommended-choice"]
+    assert policy._active_script["script_id"] == "cpu-choice"
+    assert policy._active_script_source == "gcastarter_cpu_script"
+    assert result.decision.plan.actions
+
+
+def test_lifecycle_recovery_interrupts_gameplay_but_preserves_valid_recommendations(monkeypatch):
+    import numpy as np
+    from agents._gcastarter.start_restart import StartRestartDecision
+    from agents._gcastarter.strategic_scripts import ScriptPriorityQueue
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"w", "Space"},
+        control_notes="Press Space to start.")
+    policy._script_queue = ScriptPriorityQueue()
+    policy._script_queue.replace(["recommended-choice"])
+    policy._active_script = {"script_id": "currently-running", "steps": [{
+        "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 100}]}
+    policy._active_script_step = 0
+    policy._active_script_execution_id = "gameplay-invocation"
+    policy._active_step_remaining_frames = 2
+    policy._lifecycle_recovery = None
+    policy._start_restart = type("Lifecycle", (), {
+        "last_successful_script_id": None,
+        "_candidates": [{"keys": ["Space"]}], "_previous_attempt": None,
+        "_candidate_index": 0,
+        "observe": lambda *_args, **_kwargs: StartRestartDecision("start", True,
+            action={"keys": ["Space"], "buttons": [], "wheel": 0,
+                "duration_ms": 100}, attempt_id="start-attempt"),
+    })()
+    observation = _production_observation(.2,
+        _jpeg_image(np.zeros((60, 96), dtype=np.float32)))
+
+    handled, action = policy._lifecycle_decision(observation, np.zeros((60, 96)),
+        None, "unverified")
+
+    assert handled and action is not None
+    assert policy._active_script is not None
+    assert policy._active_script_source == "gcastarter_lifecycle_script"
+    assert list(policy._script_queue) == ["recommended-choice"]
+
+
+def test_lifecycle_without_supported_recovery_candidate_returns_input_to_cpu(monkeypatch):
+    import numpy as np
+    from agents._gcastarter.start_restart import StartRestartDecision
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"w"}, control_notes="")
+    policy._start_restart = type("Lifecycle", (), {
+        "_candidates": [], "_previous_attempt": None,
+        "observe": lambda *_args, **_kwargs: StartRestartDecision("restart", True,
+            reason="no supported recovery control"),
+    })()
+
+    handled, action = policy._lifecycle_decision(_production_observation(.2,
+        _jpeg_image(np.zeros((60, 96), dtype=np.float32))),
+        np.zeros((60, 96)), None, "unverified")
+
+    assert not handled
+    assert action is None
+
+
+def test_exhausted_recovery_candidates_return_input_to_cpu(monkeypatch):
+    import numpy as np
+    from agents._gcastarter.start_restart import StartRestartDecision
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"w"}, control_notes="")
+    policy._start_restart = type("Lifecycle", (), {
+        "_candidates": [{"keys": ["Space"]}], "_candidate_index": 1,
+        "_previous_attempt": None,
+        "observe": lambda *_args, **_kwargs: StartRestartDecision("restart", True,
+            reason="recovery candidates exhausted"),
+    })()
+
+    handled, action = policy._lifecycle_decision(_production_observation(.2,
+        _jpeg_image(np.zeros((60, 96), dtype=np.float32))),
+        np.zeros((60, 96)), None, "failed")
+
+    assert not handled
+    assert action is None
+
+
 def _activated_real_policy(monkeypatch, *, allowed_keys, control_notes):
     import asyncio
     from types import SimpleNamespace
@@ -714,10 +859,16 @@ def test_v2_arbitrates_an_active_multichunk_script_step():
         arm = None
         arm_age = 0
         diff = 0.0
+        observe_calls = 0
+        selection_calls = 0
 
-        def step(self, _observation, *, reward_eligible=False):
-            self.last_elapsed = 1.0
-            return {}
+        def observe(self, observation, *, reward_eligible=False):
+            self.observe_calls += 1
+            self.last_elapsed = observation.elapsed_s
+
+        def select_action(self, *, recommended_arms=()):
+            self.selection_calls += 1
+            raise AssertionError("do not select while a script is in progress")
 
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
     policy.cpu_only = True
@@ -754,6 +905,8 @@ def test_v2_arbitrates_an_active_multichunk_script_step():
     assert result.decision.plan.actions
     assert policy._previous_script["step_duration_ms"] == 396
     assert policy._previous_script["final_chunk"] is False
+    assert policy.explorer.observe_calls == 1
+    assert policy.explorer.selection_calls == 0
 
 
 def test_tolerance_completed_120ms_step_advances_without_replaying_it():
@@ -1120,7 +1273,7 @@ def test_cpu_recovery_rejects_unsupported_explorer_input_without_error(monkeypat
     policy = _activated_real_policy(monkeypatch, allowed_keys={"w"}, control_notes="")
     policy.cpu_only = True
     policy.explorer.last_kind = "arm"
-    policy.explorer.step = lambda _obs, reward_eligible=True: {
+    policy.explorer.select_action = lambda **_kwargs: {
         "action": "press_key", "key": "z", "duration": 0.12}
     observation = _production_observation(.2,
         _jpeg_image(np.zeros((60, 96), dtype=np.float32)))
@@ -1146,7 +1299,7 @@ def test_generic_any_key_lifecycle_fallback_does_not_suppress_movement_recovery(
     policy._gameplay_confirmed = True
     policy._start_restart.state = "active"
     policy.explorer.last_kind = "opener"
-    policy.explorer.step = lambda _obs, reward_eligible=True: {
+    policy.explorer.select_action = lambda **_kwargs: {
         "action": "press_key", "key": "w", "duration": 0.12}
     observation = _production_observation(.2,
         _jpeg_image(np.zeros((60, 96), dtype=np.float32)))

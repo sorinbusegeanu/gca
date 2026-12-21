@@ -63,7 +63,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("gcastarter_model_inference", "Asynchronous proposals from the configured GCA Starter inference backend", "gcastarter"),
     CapabilityDefinition("gcastarter_model_arbitration", "Fresh grounded GCA Starter model proposals selected over the CPU explorer", "gcastarter"),
     CapabilityDefinition("gcastarter_model_execution_history", "Confirmed screenshot and action history sent to the GCA Starter model backend", "gcastarter"),
-    CapabilityDefinition("gcastarter_strategic_script_queue", "Strategic recommendations and generated scripts queued for CPU execution", "gcastarter_architecture"),
+    CapabilityDefinition("gcastarter_strategic_script_queue", "Strategic recommendations integrated into CPU explorer arbitration", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_agent57_strategy_selection", "Opt-in score-driven GCA Starter strategy selection", "use_agent57"),
     CapabilityDefinition("gcastarter_visible_score_feedback", "Asynchronous visible-score extraction and strategy reward feedback", "use_agent57"),
     CapabilityDefinition("gcastarter_debug_evidence", "Optional correlated GCA Starter debug evidence capture", "gcastarter_debug"),
@@ -260,8 +260,9 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
                  str(payload.get("request_type") or "") == "strategic_scripts" and
                  state == "valid"))
     if capability_id == "gcastarter_strategic_script_queue":
-        return (kind == "gcastarter.strategic_scripts" and state == "valid" and
-                bool(payload.get("queue")))
+        return (kind == "gcastarter.script_arbitration" and
+                payload.get("selected_source") == "gcastarter_strategic_script" and
+                bool(payload.get("script_id")))
     if capability_id == "gcastarter_model_execution_history":
         indices = payload.get("history_observation_indices")
         return (kind == "gamescaling.inference_attempt" and state in {"completed", "completed_empty"}

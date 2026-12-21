@@ -1,0 +1,136 @@
+{
+  "run_id": "v243-20261221_120059-gcastarter",
+  "retained_screenshot_files": 537,
+  "unique_screenshot_hashes": 159,
+  "instances_by_game": {
+    "off_line": 215,
+    "asteroid_capitalist": 117,
+    "blarglike": 79,
+    "cavebots": 126
+  },
+  "unique_hashes_by_game": {
+    "off_line": 17,
+    "asteroid_capitalist": 61,
+    "blarglike": 10,
+    "cavebots": 71
+  },
+  "full_screen_latency": {
+    "asteroid_capitalist": {
+      "n": 117,
+      "mean_ms": 376.30072072681645,
+      "p95_ms": 1696.9298459589481
+    },
+    "blarglike": {
+      "n": 79,
+      "mean_ms": 378.312232274904,
+      "p95_ms": 504.6773230424151
+    },
+    "cavebots": {
+      "n": 126,
+      "mean_ms": 224.2500028473192,
+      "p95_ms": 306.0046510072425
+    },
+    "off_line": {
+      "n": 215,
+      "mean_ms": 176.5989987921446,
+      "p95_ms": 210.65622405149043
+    },
+    "overall": {
+      "n": 537,
+      "mean_ms": 260.96487108720345,
+      "p95_ms": 464.1870560590178
+    }
+  },
+  "score_metrics": {
+    "blarglike": {
+      "visible_score_instances": 69,
+      "score_text_detected": 67,
+      "score_text_detection_recall": 0.9710144927536232,
+      "full_screen_exact": 67,
+      "full_screen_exact_accuracy": 0.9710144927536232,
+      "full_screen_incorrect": 0,
+      "full_screen_missed": 2,
+      "localized_exact": 67,
+      "localized_accuracy": 0.9710144927536232,
+      "localized_incorrect": 2,
+      "localized_missed": 0,
+      "localized_n": 69,
+      "localized_mean_ms": 39.32921902742237,
+      "localized_p95_ms": 53.26827790122479
+    },
+    "off_line": {
+      "visible_score_instances": 215,
+      "score_text_detected": 205,
+      "score_text_detection_recall": 0.9534883720930233,
+      "full_screen_exact": 196,
+      "full_screen_exact_accuracy": 0.9116279069767442,
+      "full_screen_incorrect": 9,
+      "full_screen_missed": 10,
+      "localized_exact": 215,
+      "localized_accuracy": 1.0,
+      "localized_incorrect": 0,
+      "localized_missed": 0,
+      "localized_n": 215,
+      "localized_mean_ms": 14.00232101725631,
+      "localized_p95_ms": 19.536940031684935
+    },
+    "asteroid_capitalist": {
+      "visible_score_instances": 103,
+      "score_text_detected": 101,
+      "score_text_detection_recall": 0.9805825242718447,
+      "full_screen_exact": 0,
+      "full_screen_exact_accuracy": 0.0,
+      "full_screen_incorrect": 101,
+      "full_screen_missed": 2,
+      "localized_exact": 103,
+      "localized_accuracy": 1.0,
+      "localized_incorrect": 0,
+      "localized_missed": 0,
+      "localized_n": 103,
+      "localized_mean_ms": 11.929358359091708,
+      "localized_p95_ms": 13.086650986224413
+    }
+  },
+  "score_metrics_overall": {
+    "visible_score_instances": 387,
+    "score_text_detected": 373,
+    "score_text_detection_recall": 0.9638242894056848,
+    "full_screen_exact": 263,
+    "full_screen_exact_accuracy": 0.6795865633074936,
+    "full_screen_incorrect": 110,
+    "full_screen_missed": 14,
+    "localized_exact": 385,
+    "localized_accuracy": 0.9948320413436692,
+    "localized_incorrect": 2,
+    "localized_missed": 0,
+    "localized_mean_ms": 17.96625075604314,
+    "localized_p95_ms": 45.612203888595104
+  },
+  "score_value_counts": {
+    "blarglike": {
+      "0": 8,
+      "1": 61
+    },
+    "off_line": {
+      "0": 9,
+      "23": 1,
+      "46": 181,
+      "21": 2,
+      "25": 2,
+      "28": 2,
+      "32": 2,
+      "35": 2,
+      "10": 2,
+      "17": 2,
+      "3": 2,
+      "7": 2,
+      "14": 2,
+      "39": 2,
+      "43": 2
+    },
+    "asteroid_capitalist": {
+      "0": 103
+    }
+  },
+  "runtime_score_records_available": false
+}

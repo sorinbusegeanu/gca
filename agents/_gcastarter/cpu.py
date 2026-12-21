@@ -116,6 +116,9 @@ class NotebookExplorer:
         self.recent_diffs = deque(maxlen=12)
         self.diff = 0.0
         self.change_fraction = 0.0
+        self._selection_mode = "arm"
+        self._selection_info: Mapping[str, Any] = {}
+        self._selection_gray: np.ndarray | None = None
         self.rng = random.Random(self.seed)
         self.brief = _parse_brief(" ".join((str((info or {}).get("controls") or ""),
                                              str((info or {}).get("description") or ""))))
@@ -152,13 +155,18 @@ class NotebookExplorer:
         return (min(width - 1, max(0, int(fx * width))),
                 min(height - 1, max(0, int(fy * height))))
 
-    def _choose(self) -> tuple[Any, ...]:
+    def _choose(self, recommended_arms=()) -> tuple[Any, ...]:
+        recommended = set(recommended_arms or ())
         total = sum(row[1] for row in self.stats.values()) + 1.0
         best, best_score = self.arms[0], float("-inf")
         for arm in self.arms:
             reward, count = self.stats.get(arm, (0.0, 0.0))
             score = (reward / count if count else 1.0) + 0.9 * math.sqrt(
                 math.log(total + 1) / (count + 0.5)) + self.rng.random() * 0.02
+            if arm in recommended:
+                # Strategic advice is a decaying exploration prior. It can
+                # improve an arm's chance without overriding learned outcomes.
+                score += 0.25 / (count + 1.0)
             if score > best_score:
                 best, best_score = arm, score
         return best
@@ -222,18 +230,21 @@ class NotebookExplorer:
             name = self.rng.choice(self.brief["keys"] or ["Space", "Enter", "ArrowRight"])
         return {"action": "press_key", "key": name, "duration": 0.12}
 
-    def step(self, observation, *, reward_eligible: bool = True) -> dict[str, Any]:
+    def observe(self, observation, *, reward_eligible: bool = True) -> None:
+        """Update visual feedback and learning without advancing action selection."""
         info = observation.info
         if observation.elapsed_s < self.last_elapsed or (
                 observation.elapsed_s == self.last_elapsed and not observation.last_action):
             self.reset_game(info)
         self.last_elapsed = observation.elapsed_s
+        self._selection_info = info
         dropped = (observation.last_action or {}).get("dropped", [])
         if any(item.get("code") in ("reload", "relaunch") for item in dropped) and self.restarts < 3:
             self.restarts += 1
             self.static_run, self.opener_index = 0, 0
         self.t += 1
         gray = _gray(observation.image)
+        self._selection_gray = gray
         difference = (0.0 if self.previous is None else
                       float(np.abs(gray - self.previous).mean()))
         self.change_fraction = (0.0 if self.previous is None else
@@ -257,21 +268,37 @@ class NotebookExplorer:
                 self._credit(-0.3 if self.arm is not None and self.static_run >= 3 else 0.0)
             self.arm = None
             if self.t == 1 or (self.static_run >= 3 and self.static_run % 3 == 0):
-                self.last_kind = "opener"
-                return self._opener(info, gray)
-            self.last_kind = "skip"
-            return {"action": "skip"}
+                self._selection_mode = "opener"
+            else:
+                self._selection_mode = "skip"
+            return
         reward = min(difference / 6.0, 1.0) + (0.35 if novel else 0.0)
         if reward_eligible:
             self._credit(reward)
+
+        self._selection_mode = "arm"
+
+    def select_action(self, *, recommended_arms=()) -> dict[str, Any]:
+        """Advance exploration and return one new CPU proposal."""
+        if self._selection_mode == "opener":
+            self.last_kind = "opener"
+            return self._opener(self._selection_info, self._selection_gray)
+        if self._selection_mode == "skip":
+            self.last_kind = "skip"
+            return {"action": "skip"}
         self.arm_age += 1
         if self.arm is None or self.arm_age >= 4 or self.rng.random() < 0.08:
-            self.arm = self._choose()
+            self.arm = self._choose(recommended_arms)
             self.arm_age = 0
             self.last_kind = "arm"
-            return self._action(info, self.arm)
+            return self._action(self._selection_info, self.arm)
         self.last_kind = "skip"
         return {"action": "skip"}
+
+    def step(self, observation, *, reward_eligible: bool = True) -> dict[str, Any]:
+        """Compatibility API for callers that observe and select each tick."""
+        self.observe(observation, reward_eligible=reward_eligible)
+        return self.select_action()
 
     def _credit(self, reward: float) -> None:
         if self.arm is None:

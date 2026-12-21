@@ -702,7 +702,7 @@ def test_gcastarter_does_not_claim_the_gamescaling_lifecycle_arbitration_path():
     assert rows["gcastarter_model_arbitration"]["enabled"] is True
 
 
-def test_gcastarter_v2_strategic_script_queue_requires_valid_queue_evidence():
+def test_gcastarter_v2_strategic_script_selection_requires_selected_script_evidence():
     config = {"agent": "gcastarter", "gcastarter_architecture": "script_v2",
               "gcastarter_backend": "codex_app_server", "games": ["off_line"]}
     trace = {"episode": [
@@ -713,6 +713,9 @@ def test_gcastarter_v2_strategic_script_queue_requires_valid_queue_evidence():
         _event("gcastarter.strategic_scripts", "off_line", {
             "status": "valid", "queue": ["cpu-forward", "generated-forward"],
             "registered_script_ids": ["generated-forward"]}, 3),
+        _event("gcastarter.script_arbitration", "off_line", {
+            "selected_source": "gcastarter_strategic_script",
+            "script_id": "generated-forward"}, 3.5),
         _event("model.request.created", "off_line", {
             "request_type": "strategic_scripts", "request_id": "r2"}, 4),
         _event("model.response", "off_line", {

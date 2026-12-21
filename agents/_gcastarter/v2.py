@@ -501,6 +501,14 @@ class GcaStarterV2Mixin:
                 self._last_successful_restart_script_id = controller.last_successful_script_id
             self._lifecycle_recovery = None
             return False, None
+        if (result.state in {"start", "restart"} and result.action is None and
+                getattr(controller, "_previous_attempt", None) is None and
+                (result.reason == "no supported recovery control" or
+                 result.reason == "recovery candidates exhausted")):
+            # A recognized screen without any supported recovery candidate
+            # cannot own input indefinitely; normal CPU gameplay remains live.
+            self._lifecycle_recovery = None
+            return False, None
         recovery = getattr(self, "_lifecycle_recovery", None)
         if not isinstance(recovery, dict) or recovery.get("kind") != result.state:
             recovery = {"kind": result.state, "started_at": float(observation.t)}
@@ -509,7 +517,6 @@ class GcaStarterV2Mixin:
             self._active_script_step = 0
             self._active_script_execution_id = None
             self._active_step_total_frames = self._active_step_remaining_frames = 0
-            self._script_queue.replace([])
         self.explorer.arm = None
         if native_execution_pending:
             return True, None
@@ -812,8 +819,13 @@ class GcaStarterV2Mixin:
                 self._script_origin_request_ids = origin_request_ids
             for script in validation.registered_scripts:
                 origin_request_ids[script["script_id"]] = request_id
-                arm = ("script", script["script_id"])
-                if script["script_id"] not in lifecycle_ids and arm not in self.explorer.arms:
+            # All eligible recommendations and generated scripts participate
+            # in CPU selection; the queue is now a preference pool, not a
+            # bypass around learned exploration.
+            for script_id in queue_ids:
+                arm = ("script", script_id)
+                origin_request_ids[script_id] = request_id
+                if arm not in self.explorer.arms:
                     self.explorer.arms.append(arm)
             self._script_queue.replace(queue_ids)
             self._lifecycle_recommendations = {
@@ -988,6 +1000,91 @@ class GcaStarterV2Mixin:
                 not result.get("error") and result.get("ok") is True and
                 str(result.get("tool") or "").casefold() == "skip")
 
+    def _process_v2_execution_feedback(self, observation):
+        """Verify the previous dispatch and advance its script before selection."""
+        succeeded = self._action_succeeded(observation)
+        previous, self._previous_script = self._previous_script, None
+        physical = "unverified"
+        native_execution_pending = False
+        execution_record = None
+        record = None
+        if previous is not None:
+            execution_record = self._verified_record_for_previous(observation, previous)
+            physical = str(execution_record["status"])
+            native_execution_pending = bool(execution_record.get(
+                "native_execution_pending", False))
+            reward_eligible = (physical == "completed" and previous.get("source") in {
+                "gcastarter_cpu", "gcastarter_opener",
+                "gcastarter_repetition_cpu_fallback", "gcastarter_cpu_script",
+                "gcastarter_opener_script", "gcastarter_strategic_script"})
+            record = {"t": previous["t"], "script_id": previous["script_id"],
+                "step_index": previous["step_index"], "accepted": succeeded,
+                "physical_execution_status": physical,
+                "physical_execution_verified": physical == "completed",
+                "source": previous["source"], "execution_record": execution_record}
+            if previous.get("request_id"):
+                record["request_id"] = previous["request_id"]
+        else:
+            reward_eligible = False
+        if self._active_script is not None and previous is not None:
+            if previous.get("script_execution_id") == getattr(
+                    self, "_active_script_execution_id", None):
+                hold_frames = self._record_duration_frames(execution_record,
+                    "actual_hold_duration_frames", "actual_hold_duration_ms",
+                    self._active_step_fps)
+                if not execution_record.get("actual_hold_duration_frames") and not \
+                        execution_record.get("actual_hold_duration_ms"):
+                    hold_frames = self._record_duration_frames(execution_record,
+                        "actual_duration_frames", "actual_duration_ms", self._active_step_fps)
+                before_frames = int(previous.get("verified_before_frames", 0))
+                increase_frames = max(0, hold_frames - before_frames)
+                if increase_frames:
+                    self._active_step_remaining_frames = max(0,
+                        self._active_step_remaining_frames - increase_frames)
+                if physical == "completed":
+                    self._active_script_step += 1
+                    if self._active_script_step >= len(self._active_script["steps"]):
+                        self._active_script = None
+                        self._active_script_step = 0
+                        self._active_script_execution_id = None
+                    else:
+                        info_now = getattr(observation, "public_info", {})
+                        info_now = info_now if isinstance(info_now, Mapping) else {}
+                        fps_now = float(info_now.get("fps") or self._active_step_fps)
+                        self._set_active_step_duration(
+                            self._active_script["steps"][self._active_script_step]["duration_ms"],
+                            fps_now)
+                elif physical in {"failed", "mismatch", "interrupted"} or (
+                        physical in {"partial", "unverified"} and
+                        not execution_record.get("native_execution_pending")):
+                    self._active_script = None
+                    self._active_script_step = 0
+                    self._active_script_execution_id = None
+                elif self._active_step_remaining_frames <= 0:
+                    self._active_script = None
+                    self._active_script_step = 0
+                    self._active_script_execution_id = None
+            elif not self._action_continues_native_sequence(observation):
+                self._active_script = None
+                self._active_script_step = 0
+                self._active_script_execution_id = None
+        return (previous, physical, native_execution_pending, execution_record,
+            reward_eligible, record if previous is not None else None)
+
+    def _observe_v2_explorer(self, cpu_observation, previous, reward_eligible: bool) -> bool:
+        """Update visual feedback every observation without choosing a new arm."""
+        explorer = self.explorer
+        if reward_eligible and previous is not None:
+            arm = ("script", str(previous.get("script_id") or ""))
+            if arm[1] and arm in getattr(explorer, "arms", ()):
+                explorer.arm = arm
+        observe = getattr(explorer, "observe", None)
+        select_action = getattr(explorer, "select_action", None)
+        if callable(observe) and callable(select_action):
+            observe(cpu_observation, reward_eligible=reward_eligible)
+            return True
+        return False
+
     async def _decide_script_v2(self, observation):
         if getattr(self, "debug_dump_writer", None) is not None:
             self.debug_dump_writer.capture_observation(observation)
@@ -1024,70 +1121,13 @@ class GcaStarterV2Mixin:
             self._invalidate_stale_gameplay_recommendations()
             self._gameplay_title_invalidated = True
         self._strategic_scene_id = scene_id
-        cpu_action = self._cpu_action(self.explorer.step(cpu_observation,
-            reward_eligible=self._previous_cpu_action_confirmed(observation)))
-        succeeded = self._action_succeeded(observation)
-        previous, self._previous_script = self._previous_script, None
-        physical = "unverified"
-        native_execution_pending = False
-        execution_record = None
-        if previous is not None:
-            execution_record = self._verified_record_for_previous(observation, previous)
-            physical = str(execution_record["status"])
-            native_execution_pending = bool(execution_record.get("native_execution_pending", False))
-            record = {"t": previous["t"], "script_id": previous["script_id"],
-                "step_index": previous["step_index"], "accepted": succeeded,
-                "physical_execution_status": physical,
-                "physical_execution_verified": physical == "completed",
-                "visual_response": round(float(self.explorer.diff), 4),
-                "source": previous["source"]}
-            record["execution_record"] = execution_record
-            self._strategic_history.append(record)
-            if previous.get("request_id"):
-                record["request_id"] = previous["request_id"]
-        if self._active_script is not None and previous is not None:
-            if previous.get("script_execution_id") == getattr(self, "_active_script_execution_id", None):
-                hold_frames = self._record_duration_frames(execution_record,
-                    "actual_hold_duration_frames", "actual_hold_duration_ms",
-                    self._active_step_fps)
-                if not execution_record.get("actual_hold_duration_frames") and not \
-                        execution_record.get("actual_hold_duration_ms"):
-                    hold_frames = self._record_duration_frames(execution_record,
-                        "actual_duration_frames", "actual_duration_ms", self._active_step_fps)
-                before_frames = int(previous.get("verified_before_frames", 0))
-                increase_frames = max(0, hold_frames - before_frames)
-                if increase_frames:
-                    self._active_step_remaining_frames = max(0,
-                        self._active_step_remaining_frames - increase_frames)
-                if physical == "completed":
-                    self._active_script_step += 1
-                    if self._active_script_step >= len(self._active_script["steps"]):
-                        self._active_script = None
-                        self._active_script_step = 0
-                        self._active_script_execution_id = None
-                    else:
-                        info_now = getattr(observation, "public_info", {})
-                        info_now = info_now if isinstance(info_now, Mapping) else {}
-                        fps_now = float(info_now.get("fps") or self._active_step_fps)
-                        self._set_active_step_duration(
-                            self._active_script["steps"][self._active_script_step]["duration_ms"],
-                            fps_now)
-                elif physical in {"failed", "mismatch", "interrupted"} or (
-                        physical in {"partial", "unverified"} and
-                        not execution_record.get("native_execution_pending")):
-                    self._active_script = None
-                    self._active_script_step = 0
-                    self._active_script_execution_id = None
-                elif self._active_step_remaining_frames <= 0:
-                    # Physical evidence cannot justify another zero-duration
-                    # continuation. End this invocation as incomplete.
-                    self._active_script = None
-                    self._active_script_step = 0
-                    self._active_script_execution_id = None
-            elif not self._action_continues_native_sequence(observation):
-                self._active_script = None
-                self._active_script_step = 0
-                self._active_script_execution_id = None
+        previous, physical, native_execution_pending, execution_record, reward_eligible, history_record = \
+            self._process_v2_execution_feedback(observation)
+        explorer_observed = self._observe_v2_explorer(cpu_observation, previous,
+            reward_eligible)
+        if history_record is not None:
+            history_record["visual_response"] = round(float(self.explorer.diff), 4)
+            self._strategic_history.append(history_record)
         if not getattr(self, "cpu_only", False):
             self._harvest_strategic_response(observation)
         now = float(observation.t)
@@ -1100,40 +1140,51 @@ class GcaStarterV2Mixin:
             physical_execution_record=execution_record)
         action_id = None
         if lifecycle_handled:
-            source = ("gcastarter_lifecycle_script" if self._previous_script is not None
-                      else "gcastarter_lifecycle_wait")
-            request_id = None
             if native_execution_pending and previous is not None:
                 self._previous_script = previous
-        elif native_execution_pending and self._active_script is not None:
-            source = self._active_script_source
-            request_id = self._active_script_request_id
+                source = str(previous.get("source") or "gcastarter_lifecycle_wait")
+                request_id = previous.get("request_id")
+            else:
+                source = ("gcastarter_lifecycle_script" if self._previous_script is not None
+                          else "gcastarter_lifecycle_wait")
+                request_id = None
+        elif native_execution_pending:
+            source = (str(previous.get("source")) if previous is not None else
+                self._active_script_source if self._active_script is not None else
+                "gcastarter_cpu_script")
+            request_id = (previous.get("request_id") if previous is not None else
+                self._active_script_request_id)
             chosen = None
             self._previous_script = previous
         else:
             source = self._active_script_source if self._active_script is not None else "gcastarter_cpu_script"
             request_id = self._active_script_request_id if self._active_script is not None else None
             if self._active_script is None:
-                next_id = self._script_queue.pop_next()
-                if next_id is not None and self._script_library is not None:
-                    self._active_script = self._script_library.scripts[next_id]
-                    self._active_script_step = 0
-                    self._active_script_execution_id = uuid.uuid4().hex
-                    fps_now = float(info.get("fps") or 20)
-                    self._set_active_step_duration(self._active_script["steps"][0]["duration_ms"], fps_now)
-                    source = "gcastarter_strategic_script"
-                    request_id = self._queued_batch_request_id
-                    self._active_script_source = source
-                    self._active_script_request_id = request_id
-                elif cpu_action and cpu_action.get("action") == "script_ref":
+                recommended_ids = set(list(self._script_queue))
+                if explorer_observed:
+                    cpu_action = self._cpu_action(self.explorer.select_action(
+                        recommended_arms=[("script", script_id)
+                            for script_id in recommended_ids]))
+                else:
+                    # Compatibility for small legacy test doubles and custom
+                    # explorers that still expose only the combined step API.
+                    cpu_action = self._cpu_action(self.explorer.step(cpu_observation,
+                        reward_eligible=reward_eligible))
+                selected_id = (str(cpu_action.get("script_id") or "")
+                    if cpu_action and cpu_action.get("action") == "script_ref" else "")
+                if (selected_id and self._script_library is not None and
+                        selected_id in self._script_library.scripts):
                     self._active_script = self._script_library.scripts.get(str(cpu_action["script_id"]))
                     self._active_script_step = 0
                     self._active_script_execution_id = uuid.uuid4().hex
                     fps_now = float(info.get("fps") or 20)
                     self._set_active_step_duration(self._active_script["steps"][0]["duration_ms"], fps_now)
-                    source = "gcastarter_cpu_script"
+                    source = ("gcastarter_strategic_script" if selected_id in recommended_ids
+                        else "gcastarter_cpu_script")
+                    request_id = (getattr(self, "_script_origin_request_ids", {}).get(selected_id)
+                        if source == "gcastarter_strategic_script" else None)
                     self._active_script_source = source
-                    self._active_script_request_id = None
+                    self._active_script_request_id = request_id
                 elif cpu_action and not (self.explorer.last_kind == "opener" and
                         self._cpu_action_is_lifecycle_control(cpu_action)):
                     script_id = f"cpu-opener-{uuid.uuid4().hex[:12]}"
@@ -1154,7 +1205,7 @@ class GcaStarterV2Mixin:
                                                   viewport=self._viewport)
                     except (TypeError, ValueError):
                         script = None
-                    if script is not None:
+                    if script is not None and self._script_library is not None:
                         try:
                             self._active_script = self._script_library.register_cpu_script(script)
                         except (TypeError, ValueError):

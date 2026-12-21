@@ -25,8 +25,8 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V2.4.7"
-BENCHMARK_VERSION = "V2.4.7-GCA-Starter"
+VERSION = "V2.6.0"
+BENCHMARK_VERSION = "V2.6.0-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -200,6 +200,8 @@ def _argument_parser() -> argparse.ArgumentParser:
         metavar="SECONDS", help="seconds between strategic screenshots (default: 0.6)")
     parser.add_argument("--debug", action="store_true",
         help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
+    parser.add_argument("--no-postmortem", action="store_true",
+        help="after gameplay, skip post-game analysis and report scores and model response times")
     parser.add_argument("--strategic-prompt", choices=("v1", "v2", "v3"), default="v1",
         help="V2 strategic prompt variant (default: v1)")
     fast_modes = parser.add_mutually_exclusive_group()
@@ -370,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
         evaluation=EvaluationSettings(game_ids=tuple(game_order), duration_s=duration_s,
             repetitions=run_count, seed=67, benchmark_version=BENCHMARK_VERSION,
             run_id=run_id, output=output, eval_start_restart=eval_start_restart,
-            start_restart_opportunity_limit=5),
+            start_restart_opportunity_limit=5, no_postmortem=cli.no_postmortem),
         strategic_model=model_settings, strategic_prompt=prompt_settings,
         script_execution=ScriptExecutionSettings(), debug=DebugSettings(cli.debug))
     output_stream = sys.stdout

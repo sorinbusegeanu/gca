@@ -1,0 +1,260 @@
+{
+  "score_automatic_region_and_exact_value": {
+    "asteroid_capitalist": {
+      "screenshots": 46,
+      "relevant": 46,
+      "localization": {
+        "precision": 1.0,
+        "recall": 0.9565217391304348,
+        "tp": 44,
+        "fp": 0,
+        "fn": 2
+      },
+      "recognized_exact": 0,
+      "exact_accuracy": 0.0,
+      "conditional_recognition_accuracy": 0.0
+    },
+    "blarglike": {
+      "screenshots": 54,
+      "relevant": 54,
+      "localization": {
+        "precision": null,
+        "recall": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 54
+      },
+      "recognized_exact": 0,
+      "exact_accuracy": 0.0,
+      "conditional_recognition_accuracy": 0.0
+    },
+    "off_line": {
+      "screenshots": 100,
+      "relevant": 100,
+      "localization": {
+        "precision": 1.0,
+        "recall": 0.97,
+        "tp": 97,
+        "fp": 0,
+        "fn": 3
+      },
+      "recognized_exact": 97,
+      "exact_accuracy": 0.97,
+      "conditional_recognition_accuracy": 1.0
+    },
+    "overall": {
+      "screenshots": 200,
+      "relevant": 200,
+      "localization": {
+        "precision": 1.0,
+        "recall": 0.705,
+        "tp": 141,
+        "fp": 0,
+        "fn": 59
+      },
+      "recognized_exact": 97,
+      "exact_accuracy": 0.485,
+      "conditional_recognition_accuracy": 0.6879432624113475
+    }
+  },
+  "presence_semantics_from_new_recrops": {
+    "GetScore": {
+      "asteroid_capitalist": {
+        "screenshots": 50,
+        "relevant": 46,
+        "precision": null,
+        "recall": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 46
+      },
+      "blarglike": {
+        "screenshots": 57,
+        "relevant": 54,
+        "precision": null,
+        "recall": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 54
+      },
+      "cavebots": {
+        "screenshots": 78,
+        "relevant": 0,
+        "precision": null,
+        "recall": null,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0
+      },
+      "off_line": {
+        "screenshots": 100,
+        "relevant": 100,
+        "precision": 1.0,
+        "recall": 0.87,
+        "tp": 87,
+        "fp": 0,
+        "fn": 13
+      },
+      "overall": {
+        "screenshots": 285,
+        "relevant": 200,
+        "precision": 1.0,
+        "recall": 0.435,
+        "tp": 87,
+        "fp": 0,
+        "fn": 113
+      }
+    },
+    "GetIndicators": {
+      "asteroid_capitalist": {
+        "screenshots": 50,
+        "relevant": 0,
+        "precision": null,
+        "recall": null,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0
+      },
+      "blarglike": {
+        "screenshots": 57,
+        "relevant": 54,
+        "precision": 1.0,
+        "recall": 0.9629629629629629,
+        "tp": 52,
+        "fp": 0,
+        "fn": 2
+      },
+      "cavebots": {
+        "screenshots": 78,
+        "relevant": 78,
+        "precision": 1.0,
+        "recall": 1.0,
+        "tp": 78,
+        "fp": 0,
+        "fn": 0
+      },
+      "off_line": {
+        "screenshots": 100,
+        "relevant": 0,
+        "precision": null,
+        "recall": null,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0
+      },
+      "overall": {
+        "screenshots": 285,
+        "relevant": 132,
+        "precision": 1.0,
+        "recall": 0.9848484848484849,
+        "tp": 130,
+        "fp": 0,
+        "fn": 2
+      }
+    },
+    "ReadInstructions": {
+      "asteroid_capitalist": {
+        "screenshots": 50,
+        "relevant": 4,
+        "precision": 1.0,
+        "recall": 1.0,
+        "tp": 4,
+        "fp": 0,
+        "fn": 0
+      },
+      "blarglike": {
+        "screenshots": 57,
+        "relevant": 0,
+        "precision": null,
+        "recall": null,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0
+      },
+      "cavebots": {
+        "screenshots": 78,
+        "relevant": 78,
+        "precision": 1.0,
+        "recall": 0.5897435897435898,
+        "tp": 46,
+        "fp": 0,
+        "fn": 32
+      },
+      "off_line": {
+        "screenshots": 100,
+        "relevant": 87,
+        "precision": 1.0,
+        "recall": 1.0,
+        "tp": 87,
+        "fp": 0,
+        "fn": 0
+      },
+      "overall": {
+        "screenshots": 285,
+        "relevant": 169,
+        "precision": 1.0,
+        "recall": 0.8106508875739645,
+        "tp": 137,
+        "fp": 0,
+        "fn": 32
+      }
+    }
+  },
+  "start_restart_presence_from_visual_audit": {
+    "asteroid_capitalist": {
+      "screenshots": 50,
+      "relevant": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "tp": 4,
+      "fp": 0,
+      "fn": 0
+    },
+    "blarglike": {
+      "screenshots": 57,
+      "relevant": 3,
+      "precision": null,
+      "recall": 0.0,
+      "tp": 0,
+      "fp": 0,
+      "fn": 3
+    },
+    "cavebots": {
+      "screenshots": 78,
+      "relevant": 0,
+      "precision": null,
+      "recall": null,
+      "tp": 0,
+      "fp": 0,
+      "fn": 0
+    },
+    "off_line": {
+      "screenshots": 100,
+      "relevant": 87,
+      "precision": 1.0,
+      "recall": 0.034482758620689655,
+      "tp": 3,
+      "fp": 0,
+      "fn": 84
+    },
+    "overall": {
+      "screenshots": 285,
+      "relevant": 94,
+      "precision": 1.0,
+      "recall": 0.07446808510638298,
+      "tp": 7,
+      "fp": 0,
+      "fn": 87
+    }
+  },
+  "semantic_extraction_latency": {
+    "mean_ms": 0.04683893231119503,
+    "p95_ms": 0.12270989827811718,
+    "end_to_end_mean_ms": 258.073126886187,
+    "end_to_end_p95_ms": 343.82502525113523
+  },
+  "limitations": {
+    "GetTextRegions": "full independent text-region box transcription was not available in retained annotations; no text-box precision/recall is claimed",
+    "GetHealth": "existing labels distinguish numeric-indicator screenshot presence but do not label graphical indicators; field-level exact-value accuracy is not claimed"
+  }
+}

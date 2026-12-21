@@ -248,6 +248,28 @@ def test_restart_key_quotes_and_retries_until_screen_transition(monkeypatch):
     assert second_attempt.action["keys"] == ["Space"]
 
 
+def test_recovery_candidates_exhaust_without_restarting_the_same_cycle(monkeypatch):
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition("restart", "GAME OVER"),
+        feature.LifecycleRecognition("restart", "GAME OVER"),
+        feature.LifecycleRecognition("restart", "GAME OVER"))
+    controller = feature.StartRestart()
+    controls = {"allowed_keys": ("r",), "restart_keys": ("r",),
+        "allow_mouse": False}
+
+    attempt = controller.observe(_frame(), elapsed_s=0, observation_id="restart-1",
+        **controls)
+    exhausted = controller.observe(_frame(), elapsed_s=.2, observation_id="restart-2",
+        previous_execution_status="failed",
+        previous_execution_attempt_id=attempt.attempt_id, **controls)
+    repeated = controller.observe(_frame(), elapsed_s=.4, observation_id="restart-3",
+        **controls)
+
+    assert attempt.action["keys"] == ["r"]
+    assert exhausted.reason == "recovery candidates exhausted"
+    assert repeated.reason == "recovery candidates exhausted"
+
+
 def test_death_screen_uses_supported_restart_control(monkeypatch):
     _recognition(monkeypatch,
         feature.LifecycleRecognition("restart", "GAME OVER", restart_key=None))
