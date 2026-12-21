@@ -30,7 +30,8 @@ _gray = grayscale_thumbnail
 
 
 from agents._gcastarter.cpu import ARROWS, OPENERS, WASD, NotebookExplorer, _parse_brief, blobs
-from agents._gcastarter.v2 import GcaStarterV2Mixin, VisualTitleMatcher
+from agents._gcastarter.v2 import GcaStarterV2Mixin
+from agents._gcastarter.start_restart import VisualTitleMatcher
 
 
 class StarterReasoningMemory:

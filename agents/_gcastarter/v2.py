@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import re
 import time
 import tempfile
@@ -26,42 +27,11 @@ from agents._gcastarter.strategic_scripts import (
 from agents._gcastarter.strategic_images import prepare_strategic_screenshot
 from agents._gcastarter.visuals import grayscale_thumbnail as _gray
 from agents.runtime_quantization import quantize_duration_frames
+from agents._gcastarter.start_restart import StartRestart, StartRestartEvaluationMonitor
 
 STRATEGIC_INTERVAL_S = 10.0
 STRATEGIC_SCREENSHOT_INTERVAL_S = 0.6
 STRATEGIC_CONTEXT_WINDOW_S = 10.0
-
-
-class VisualTitleMatcher:
-    """Match a remembered lifecycle screen despite changes in a few image regions."""
-
-    TILE_WIDTH = 8
-    TILE_HEIGHT = 6
-    TILE_MAE_LIMIT = 10.0
-    MATCH_FRACTION = 0.80
-
-    def __init__(self, reference: np.ndarray):
-        self.reference = np.asarray(reference, dtype=np.float32).copy()
-
-    def similarity(self, image: np.ndarray) -> float:
-        candidate = np.asarray(image, dtype=np.float32)
-        if candidate.shape != self.reference.shape or candidate.ndim != 2:
-            return 0.0
-        height, width = candidate.shape
-        matching, total = 0, 0
-        for top in range(0, height, self.TILE_HEIGHT):
-            for left in range(0, width, self.TILE_WIDTH):
-                ref = self.reference[top:top + self.TILE_HEIGHT,
-                                     left:left + self.TILE_WIDTH]
-                cur = candidate[top:top + self.TILE_HEIGHT,
-                                 left:left + self.TILE_WIDTH]
-                if ref.size and float(np.abs(ref - cur).mean()) <= self.TILE_MAE_LIMIT:
-                    matching += 1
-                total += 1
-        return matching / total if total else 0.0
-
-    def matches(self, image: np.ndarray) -> bool:
-        return self.similarity(image) >= self.MATCH_FRACTION
 
 
 def _verified_script_step_record(observation: Any, previous: Mapping[str, Any],
@@ -131,7 +101,12 @@ class GcaStarterV2Mixin:
         self._lifecycle_scripts = {"start": [], "restart": []}
         self._lifecycle_script_ids = set()
         self._declared_lifecycle_keys = set()
-        self._title_matcher = None
+        self._start_restart = StartRestart(asynchronous_ocr=True)
+        self._start_restart_eval = (StartRestartEvaluationMonitor(
+            int(getattr(self, "_start_restart_eval_limit", 5)))
+            if getattr(self, "eval_start_restart", False) else None)
+        self._start_restart_eval_complete_emitted = False
+        self._start_restart_eval_last_elapsed = 0.0
         self._lifecycle_start_indicated = False
         self._lifecycle_detection_enabled = False
         self._lifecycle_seen_non_title = False
@@ -169,6 +144,16 @@ class GcaStarterV2Mixin:
 
     def _activate_v2_episode(self, context, game, player_context) -> None:
         self._reset_v2_episode_state()
+        self._start_restart = StartRestart(asynchronous_ocr=True)
+        if getattr(self, "eval_start_restart", False):
+            from pathlib import Path
+            root = Path(os.environ.get("GCA_GGA_TRACE_ROOT", "."))
+            run_id = os.environ.get("GCA_GGA_RUN_ID", "episode")
+            game_id = str(getattr(game, "game_id", None) or "game")
+            episode_id = str(getattr(context, "episode_id", None) or "episode")
+            directory = root / "start_restart_eval" / f"{run_id}_{game_id}_{episode_id}"
+            self._start_restart_eval = StartRestartEvaluationMonitor(
+                int(getattr(self, "_start_restart_eval_limit", 5)), directory)
         controls = getattr(getattr(context.game, "player", None), "controls", None)
         allowed = set(self._allowed_keys)
         allowed.update(str(key) for key in (getattr(controls, "lifecycle_keys", ()) or ()))
@@ -397,195 +382,155 @@ class GcaStarterV2Mixin:
     def _lifecycle_decision(self, observation, gray: np.ndarray,
                             previous: Mapping[str, Any] | None,
                             physical_status: str, *,
-                            native_execution_pending: bool = False
+                            native_execution_pending: bool = False,
+                            physical_execution_record: Mapping[str, Any] | None = None
                             ) -> tuple[bool, dict[str, Any] | None]:
-        """Run one sequential, verified start/active/restart recovery flow."""
-        reference_created = self._title_matcher is None
-        if self._title_matcher is None:
-            if (self._lifecycle_state == "active" and
-                    not getattr(self, "_lifecycle_detection_enabled", False)):
-                return False, None
-            self._title_matcher = VisualTitleMatcher(gray)
-            title_match = (self._lifecycle_state != "active" or
-                getattr(self, "_lifecycle_start_indicated", False)) and self._title_matcher.matches(gray)
-        else:
-            title_match = self._title_matcher.matches(gray)
-        now = float(observation.t)
+        """Delegate lifecycle assessment/recovery to the independent feature."""
+        controller = getattr(self, "_start_restart", None)
+        if controller is None:
+            controller = self._start_restart = StartRestart()
+        image_bytes = getattr(observation, "image_bytes", None)
+        if image_bytes is None and getattr(observation, "screenshot_path", None):
+            image_bytes = observation.screenshot_path.read_bytes()
+        if image_bytes is None:
+            from io import BytesIO
+            from PIL import Image
+            buffer = BytesIO()
+            Image.fromarray(np.asarray(gray).clip(0, 255).astype(np.uint8)).save(buffer, format="PNG")
+            image_bytes = buffer.getvalue()
+        context = getattr(self, "_context", None)
+        game = getattr(context, "game", None)
+        controls = getattr(getattr(game, "player", None), "controls", None)
+        player = getattr(game, "player", None)
+        player_context = getattr(player, "context", None)
         public_info = getattr(observation, "public_info", {})
         public_info = public_info if isinstance(public_info, Mapping) else {}
-        frame_duration_ms = 1000.0 / max(1.0, float(public_info.get("fps") or 20))
-        if getattr(self, "_lifecycle_state", None) not in {"start", "active", "restart"}:
-            self._lifecycle_state = "active" if getattr(self, "_gameplay_confirmed", False) else "start"
-        if title_match and self._lifecycle_state == "active" and getattr(
-                self, "_lifecycle_seen_non_title", False):
-            self._lifecycle_state = "restart"
-            self._gameplay_confirmed = True
-            self._invalidate_stale_gameplay_recommendations()
-        elif not title_match and not reference_created:
-            self._lifecycle_seen_non_title = True
-        if self._lifecycle_state == "active":
+        instructions = " ".join((str(getattr(player_context, "control_notes", "") or ""),
+            str(public_info.get("controls", "") or ""),
+            str(getattr(game, "game_rules", None) or getattr(game, "description", "") or "")))
+        status = physical_status if previous and previous.get("source") == \
+            "gcastarter_lifecycle_script" else None
+        prior_lifecycle_state = str(getattr(self, "_lifecycle_state", "unknown"))
+        prior_recovery = getattr(self, "_lifecycle_recovery", None)
+        result = controller.observe(bytes(image_bytes or b""), elapsed_s=float(observation.t),
+            observation_id=getattr(observation, "observation_id", None),
+            instructions=instructions,
+            allowed_keys=tuple(getattr(controls, "allowed_keys", ()) or
+                getattr(self, "_allowed_keys", ())),
+            lifecycle_keys=tuple(getattr(controls, "lifecycle_keys", ()) or ()),
+            start_keys=tuple(getattr(controls, "start_keys", ()) or ()),
+            restart_keys=tuple(getattr(controls, "restart_keys", ()) or ()),
+            allow_mouse=bool(getattr(controls, "allow_mouse", getattr(self, "_allow_mouse", True))),
+            previous_execution_status=status,
+            previous_script_id=(previous.get("script_id") if previous else None),
+            previous_execution_pending=native_execution_pending)
+        evaluator = getattr(self, "_start_restart_eval", None)
+        if evaluator is not None:
+            self._start_restart_eval_last_elapsed = float(observation.t)
+            independent_events = evaluator.observe(bytes(image_bytes or b""),
+                elapsed_s=float(observation.t),
+                observation_id=getattr(observation, "observation_id", None),
+                feature_action=result.action,
+                previous_execution_status=status,
+                previous_execution_record=physical_execution_record)
+            if writer := getattr(self, "_trace_writer", None):
+                for payload in independent_events:
+                    writer.emit("gcastarter.start_restart_eval", payload,
+                        elapsed_s=float(observation.t))
+                if evaluator.complete and not self._start_restart_eval_complete_emitted:
+                    writer.emit("gcastarter.start_restart_eval", {
+                        "phase": "evaluation_complete",
+                        "evaluated_opportunities": len(evaluator.opportunities),
+                        "max_opportunities": evaluator.max_opportunities,
+                        "false_activations": evaluator.false_activations},
+                        elapsed_s=float(observation.t))
+                    self._start_restart_eval_complete_emitted = True
+        self._lifecycle_state = result.state
+        self._gameplay_confirmed = result.state == "active"
+        writer = getattr(self, "_trace_writer", None)
+        if writer is not None and result.state in {"start", "restart"} and (
+                not isinstance(prior_recovery, dict) or prior_recovery.get("kind") != result.state):
+            writer.emit("gcastarter.start_restart", {
+                "phase": "recovery_started", "kind": result.state,
+                "source": "initial_observation" if prior_lifecycle_state == "start" else "stable_lifecycle_screen"},
+                elapsed_s=float(observation.t))
+        if result.state == "active":
+            if isinstance(prior_recovery, dict) and writer is not None:
+                writer.emit("gcastarter.start_restart", {
+                    "phase": "recovery_succeeded", "kind": prior_recovery.get("kind"),
+                    "duration_s": max(0.0, float(observation.t) -
+                        float(prior_recovery.get("started_at", observation.t)))},
+                    elapsed_s=float(observation.t))
+            if (isinstance(prior_recovery, dict) and prior_recovery.get("kind") == "restart" and
+                    result.transition_confirmed and controller.last_successful_script_id):
+                self._last_successful_restart_script_id = controller.last_successful_script_id
+            self._lifecycle_recovery = None
             return False, None
-        kind = self._lifecycle_state
         recovery = self._lifecycle_recovery
-        if not isinstance(recovery, dict) or recovery.get("kind") != kind:
-            self._active_script = None
-            self._active_script_step = 0
-            self._active_script_execution_id = None
-            self._active_step_total_frames = 0
-            self._active_step_remaining_frames = 0
-            self._script_queue.replace([])
-            recovery = {"kind": kind, "candidate": None, "attempted": [],
-                "verified_steps": set(), "active_observations": 0,
-                "last_active_observation": None}
+        if not isinstance(recovery, dict) or recovery.get("kind") != result.state:
+            recovery = {"kind": result.state, "started_at": float(observation.t)}
             self._lifecycle_recovery = recovery
-
-        # A lifecycle candidate only becomes eligible for transition credit after
-        # all its ordered steps have verified physical execution.
-        if previous and previous.get("source") == "gcastarter_lifecycle_script":
-            if physical_status == "completed":
-                recovery["verified_steps"].add(int(previous.get("step_index", 0)))
-            if self._active_script is None and previous.get("script_id") == recovery.get("candidate"):
-                expected = int(previous.get("step_count", 1))
-                recovery["candidate_verified"] = len(recovery["verified_steps"]) >= expected
-                if not recovery["candidate_verified"]:
-                    recovery["attempted"].append(str(recovery["candidate"]))
-                    recovery["candidate"] = None
-
-        if not title_match:
-            observation_id = getattr(observation, "observation_id", None)
-            observation_key = (str(observation_id) if observation_id is not None
-                else ("elapsed", now))
-            if observation_key == recovery.get("last_active_observation"):
-                # Repeated processing of the same screenshot is not fresh
-                # evidence and must not issue another input-release command.
-                return True, None
-            recovery["last_active_observation"] = observation_key
-            recovery["active_observations"] += 1
-            if recovery["active_observations"] >= 2:
-                successful_id = str(recovery.get("last_candidate") or "")
-                if (recovery.get("candidate_verified") and kind == "restart" and
-                        successful_id in self._script_library.scripts):
-                    self._last_successful_restart_script_id = successful_id
-                self._lifecycle_state = "active"
-                self._gameplay_confirmed = True
-                self._lifecycle_recovery = None
-                self._active_script = None
-                self._active_script_step = 0
-                self._active_script_execution_id = None
-                return False, None
             self._active_script = None
             self._active_script_step = 0
             self._active_script_execution_id = None
-            self._active_step_total_frames = 0
-            self._active_step_remaining_frames = 0
-            self.explorer.arm = None
-            return True, self._lifecycle_release_chunk()
-        recovery["active_observations"] = 0
-        recovery["last_active_observation"] = None
+            self._active_step_total_frames = self._active_step_remaining_frames = 0
+            self._script_queue.replace([])
         self.explorer.arm = None
-
         if native_execution_pending:
             return True, None
-
-        if recovery.get("candidate_verified"):
-            observation_id = getattr(observation, "observation_id", None)
-            observation_key = (str(observation_id) if observation_id is not None
-                else ("elapsed", now))
-            if observation_key != recovery.get("last_transition_observation"):
-                recovery["last_transition_observation"] = observation_key
-                recovery["transition_wait_observations"] = int(
-                    recovery.get("transition_wait_observations", 0)) + 1
-            if recovery["transition_wait_observations"] < 2:
-                self._previous_script = None
-                return True, None
-            failed_candidate = recovery.get("candidate")
-            if failed_candidate:
-                recovery["attempted"].append(str(failed_candidate))
-            recovery["candidate"] = None
-            recovery["candidate_verified"] = False
-            recovery["verified_steps"] = set()
-            recovery["transition_wait_observations"] = 0
-            recovery["last_transition_observation"] = None
-
-        if self._active_script is None:
-            recommendations = list(getattr(self, "_lifecycle_recommendations", {}).get(kind, ()))
-            standard = list(getattr(self, "_lifecycle_scripts", {}).get(kind, ()))
-            if kind == "restart":
-                last = getattr(self, "_last_successful_restart_script_id", None)
-                candidates = list(dict.fromkeys([*([last] if last else []), *recommendations, *standard]))
-            else:
-                candidates = list(dict.fromkeys([*recommendations, *standard]))
-            selected_id = next((item for item in candidates
-                                if item not in recovery["attempted"] and
-                                item in self._script_library.scripts), None)
-            if selected_id is None:
-                # All candidates were tried. Begin another pass immediately;
-                # recovery remains the owner until a fresh transition is verified.
-                recovery["attempted"] = []
-                recovery["verified_steps"] = set()
-                recovery["candidate_verified"] = False
-                selected_id = next((item for item in candidates
-                                    if item in self._script_library.scripts), None)
-            if selected_id is None:
-                return True, self._lifecycle_release_chunk()
-            self._active_script = self._script_library.scripts[selected_id]
-            self._active_script_step = 0
-            self._active_script_execution_id = uuid.uuid4().hex
-            self._set_active_step_duration(self._active_script["steps"][0]["duration_ms"],
-                1000.0 / frame_duration_ms)
-            self._active_script_source = "gcastarter_lifecycle_script"
-            self._active_script_request_id = getattr(self, "_script_origin_request_ids", {}).get(selected_id)
-            recovery["candidate"] = selected_id
-            recovery["last_candidate"] = selected_id
-            recovery["verified_steps"] = set()
-            recovery["candidate_verified"] = False
-
-        step = self._active_script["steps"][self._active_script_step]
-        if self._active_step_remaining_frames <= 0 and not step.get("wheel"):
-            failed_id = str(self._active_script.get("script_id") or "")
-            if failed_id:
-                recovery["attempted"].append(failed_id)
-            recovery["candidate"] = None
-            recovery["candidate_verified"] = False
-            recovery["verified_steps"] = set()
+        if result.action is None:
             self._active_script = None
             self._active_script_step = 0
             self._active_script_execution_id = None
-            self._previous_script = None
             return True, None
-        script_id = self._active_script["script_id"]
-        step_final_chunk = bool(step.get("wheel")) or self._active_step_remaining_frames <= \
-            quantize_duration_frames(198, self._active_step_fps)
-        script_final_chunk = (step_final_chunk and
-            self._active_script_step == len(self._active_script["steps"]) - 1)
-        action, dispatched_frames = self._script_action_chunk(self._active_script,
-            self._active_script_step, self._active_step_remaining_frames,
-            fps=self._active_step_fps, final_chunk=script_final_chunk)
-        if not recovery.get("release_sent"):
-            action["steps"] = [{"keys": [], "buttons": [], "wheel": 0,
-                                "duration_ms": 0}, *action.get("steps", [])]
-            recovery["release_sent"] = True
-        step_frame_duration_ms = 1000.0 / max(1.0, self._active_step_fps)
-        verification_previous = {"script_id": script_id,
-            "script_execution_id": self._active_script_execution_id,
-            "step_index": self._active_script_step, "step": dict(step),
-            "frame_duration_ms": step_frame_duration_ms,
-            "viewport": getattr(self, "_viewport", (1280, 720))}
-        previous_record = self._verification_accumulator(verification_previous).record()
-        self._previous_script = {"t": now, "script_id": script_id,
-            "step_index": self._active_script_step, "step_count": len(self._active_script["steps"]),
-            "dispatched_frames": dispatched_frames,
-            "dispatched_ms": round(dispatched_frames * 1000.0 /
-                self._active_step_fps), "step": dict(step),
-            "step_duration_ms": step.get("duration_ms", 0),
-            "final_chunk": step_final_chunk, "script_final_chunk": script_final_chunk,
-            "verified_before_frames": self._record_duration_frames(previous_record,
-                "actual_hold_duration_frames", "actual_hold_duration_ms", self._active_step_fps),
-            "viewport": getattr(self, "_viewport", (1280, 720)),
-            "frame_duration_ms": step_frame_duration_ms,
+
+        if writer is not None:
+            writer.emit("gcastarter.start_restart", {
+                "phase": "recovery_action_selected", "kind": result.state,
+                "reason": result.reason, "candidate_index": controller._candidate_index,
+                "input_kind": "mouse" if result.action.get("buttons") else "keyboard"},
+                elapsed_s=float(observation.t))
+
+        keys = list(result.action.get("keys", ()) or ())
+        buttons = list(result.action.get("buttons", ()) or ())
+        position = result.action.get("mouse_position")
+        if keys:
+            key = str(keys[0]).casefold()
+            token = {"space": "space", "enter": "enter", "r": "r"}.get(key,
+                re.sub(r"[^a-z0-9]+", "-", key).strip("-"))
+            script_id = f"{result.state}-{token}"
+        else:
+            script_id = f"{result.state}-click-play"
+        script = {"script_id": script_id, "steps": [{"keys": keys,
+            "mouse_buttons": buttons, "mouse_position": position,
+            "wheel": int(result.action.get("wheel", 0)),
+            "duration_ms": int(result.action.get("duration_ms", 100))}]}
+        try:
+            self._active_script = self._script_library.register_cpu_script(script)
+        except (TypeError, ValueError):
+            self._active_script = None
+            return True, None
+        self._active_script_step = 0
+        self._active_script_execution_id = uuid.uuid4().hex
+        fps = float((getattr(observation, "public_info", {}) or {}).get("fps") or 20)
+        self._set_active_step_duration(self._active_script["steps"][0]["duration_ms"], fps)
+        self._active_script_source = "gcastarter_lifecycle_script"
+        self._active_script_request_id = None
+        self._lifecycle_script_ids.add(script_id)
+        self._lifecycle_scripts.setdefault(result.state, []).append(script_id)
+        action, frames = self._script_action_chunk(self._active_script, 0,
+            self._active_step_remaining_frames, fps=fps, final_chunk=True)
+        action["steps"] = [{"keys": [], "buttons": [], "wheel": 0,
+                            "duration_ms": 0}, *action.get("steps", [])]
+        self._previous_script = {"t": float(observation.t), "script_id": script_id,
+            "step_index": 0, "step_count": 1, "dispatched_frames": frames,
+            "dispatched_ms": round(frames * 1000.0 / fps),
+            "step": dict(self._active_script["steps"][0]),
+            "step_duration_ms": self._active_script["steps"][0]["duration_ms"],
+            "final_chunk": True, "script_final_chunk": True,
+            "viewport": self._viewport, "frame_duration_ms": 1000.0 / fps,
             "source": "gcastarter_lifecycle_script",
-            "request_id": self._active_script_request_id,
-            "script_execution_id": getattr(self, "_active_script_execution_id", None)}
+            "script_execution_id": self._active_script_execution_id}
         return True, action
 
     def _strategic_system_prompt(self) -> str:
@@ -1025,7 +970,8 @@ class GcaStarterV2Mixin:
                 not observation.previous_result)
         if episode_restarted:
             self._reset_v2_explorer(info, float(observation.t))
-            self._title_matcher = None
+            if getattr(self, "_start_restart", None) is not None:
+                self._start_restart.reset()
             self._gameplay_confirmed = False
             self._lifecycle_recovery = None
             self._lifecycle_state = ("start" if getattr(
@@ -1048,6 +994,7 @@ class GcaStarterV2Mixin:
         previous, self._previous_script = self._previous_script, None
         physical = "unverified"
         native_execution_pending = False
+        execution_record = None
         if previous is not None:
             execution_record = self._verified_record_for_previous(observation, previous)
             physical = str(execution_record["status"])
@@ -1113,7 +1060,8 @@ class GcaStarterV2Mixin:
 
         lifecycle_handled, chosen = self._lifecycle_decision(
             observation, gray, previous, physical,
-            native_execution_pending=native_execution_pending)
+            native_execution_pending=native_execution_pending,
+            physical_execution_record=execution_record)
         action_id = None
         if lifecycle_handled:
             source = ("gcastarter_lifecycle_script" if self._previous_script is not None

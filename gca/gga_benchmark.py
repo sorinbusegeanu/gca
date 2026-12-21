@@ -1680,6 +1680,16 @@ _VERSION_EXECUTION_PROFILES["V2.2.1-GCA-Starter"] = {
     "starter_version": "V2.2.1",
     "profile_description": "GCA Starter V2.2.1 recognizes MECHANICS, EFFECTIVE, INEFFECTIVE and OBJECTIVE V3 cumulative-memory headings during lifecycle or scene invalidation, expiring stale position-specific sections while preserving durable findings in other sections; V1/V2 memory headings remain supported",
 }
+_VERSION_EXECUTION_PROFILES["V2.3.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.2.1-GCA-Starter"],
+    "starter_version": "V2.3.0",
+    "profile_description": "GCA Starter V2.3.0 adds an independent CPU Start_Restart feature using OCR-grounded start and terminal cues, localized visible controls, public restart-key extraction, three-screenshot stability assessment and fresh visual transition verification; lifecycle actions use the shared native script executor and post-mortem reports per-game verified recovery time",
+}
+_VERSION_EXECUTION_PROFILES["V2.4.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.3.0-GCA-Starter"],
+    "starter_version": "V2.4.0",
+    "profile_description": "GCA Starter V2.4.0 adds --eval-start-restart, a CPU-only evaluation mode that independently assesses screenshot-grounded start/restart opportunities, verifies physical actions and active-screen transitions, retains relevant screenshots and evidence, reports per-game success and recovery latency, and skips strategic post-game analysis",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1838,7 +1848,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.2.1"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.4.0"}
 
 
 def latest_registered_version(agent: str,

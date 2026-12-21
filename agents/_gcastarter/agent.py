@@ -16,6 +16,9 @@ class GcaStarterV2Policy(GcaStarterV2Mixin):
         config = dict(config or {})
         self.script_v2 = True
         self.cpu_only = bool(config.get("gcastarter_cpu_only", False))
+        self.eval_start_restart = bool(config.get("gcastarter_eval_start_restart", False))
+        self._start_restart_eval_limit = int(config.get(
+            "gcastarter_eval_start_restart_limit", 5))
         self.backend = "cpu" if self.cpu_only else str(
             config.get("gcastarter_strategic_backend", "codex_app_server"))
         if not self.cpu_only and self.backend not in {"codex_app_server", "gamescaling"}:
@@ -148,6 +151,14 @@ class GcaStarterV2Policy(GcaStarterV2Mixin):
         self._activate_v2_episode(context, game, player_context)
 
     async def finish_episode(self) -> None:
+        evaluator = getattr(self, "_start_restart_eval", None)
+        if evaluator is not None:
+            record = evaluator.finish(elapsed_s=getattr(
+                self, "_start_restart_eval_last_elapsed", 0.0))
+            if record is not None and self._trace_writer is not None:
+                self._trace_writer.emit("gcastarter.start_restart_eval", {
+                    "phase": "opportunity_evaluated", **record},
+                    elapsed_s=float(self._start_restart_eval_last_elapsed))
         self._invalidate_episode_requests()
         temporary = getattr(self, "_strategic_temp", None)
         if temporary is not None:

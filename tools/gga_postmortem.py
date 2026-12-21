@@ -1097,10 +1097,63 @@ def _render_episode(report: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def calculate_start_restart_metrics(events: list[Mapping[str, Any]]) -> dict[str, Any]:
+    """Summarize verified lifecycle recovery durations emitted by GCA Starter."""
+    durations: dict[str, list[float]] = {"start": [], "restart": []}
+    started: dict[str, list[float]] = {"start": [], "restart": []}
+    for event in events:
+        if str(event.get("event_type") or "") != "gcastarter.start_restart":
+            continue
+        payload = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
+        kind = str(payload.get("kind") or "")
+        if kind not in durations:
+            continue
+        if payload.get("phase") == "recovery_started":
+            started[kind].append(float(event.get("elapsed_gameplay_s") or 0.0))
+        elif payload.get("phase") == "recovery_succeeded":
+            value = payload.get("duration_s")
+            if isinstance(value, (int, float)) and math.isfinite(float(value)) and value >= 0:
+                durations[kind].append(float(value))
+    all_durations = durations["start"] + durations["restart"]
+    return {"start_count": len(durations["start"]),
+        "restart_count": len(durations["restart"]),
+        "start_average_s": (statistics.mean(durations["start"]) if durations["start"] else None),
+        "restart_average_s": (statistics.mean(durations["restart"]) if durations["restart"] else None),
+        "average_s": statistics.mean(all_durations) if all_durations else None,
+        "start_durations_s": list(durations["start"]),
+        "restart_durations_s": list(durations["restart"]),
+        "durations_s": list(all_durations),
+        "started_count": sum(len(values) for values in started.values()),
+        "unconfirmed_count": sum(len(values) for values in started.values()) - len(all_durations)}
+
+
 def render_postmortem(report: Mapping[str, Any]) -> str:
     lines = ["# Gameplay post-mortem analysis", ""]
     for episode in report.get("episodes", []):
         lines.append(_render_episode(episode))
+    by_game: dict[str, list[Mapping[str, Any]]] = {}
+    for episode in report.get("episodes", []):
+        by_game.setdefault(str(episode.get("game_id") or "unknown"), []).append(
+            episode.get("start_restart_metrics") or {})
+    lines += ["## Start_Restart timing", "",
+        "Average time from recognized lifecycle recovery to visually confirmed active gameplay.", "",
+        "| Game | Start average | Restart average | Combined average | Confirmed recoveries | Unconfirmed attempts |",
+        "|---|---:|---:|---:|---:|---:|"]
+    for game_id, metrics in sorted(by_game.items()):
+        def average(field):
+            values = [float(value) for row in metrics if isinstance(row, Mapping)
+                for value in (row.get(field) or ())
+                if isinstance(value, (int, float))]
+            return f"{statistics.mean(values):.2f}s" if values else "N/A"
+        starts = sum(len(row.get("start_durations_s", ())) for row in metrics if isinstance(row, Mapping))
+        restarts = sum(len(row.get("restart_durations_s", ())) for row in metrics if isinstance(row, Mapping))
+        attempts = sum(int(row.get("started_count", 0)) for row in metrics if isinstance(row, Mapping))
+        lines.append(f"| {game_id} | {average('start_durations_s')} | "
+            f"{average('restart_durations_s')} | {average('durations_s')} | "
+            f"{starts + restarts} | {max(0, attempts - starts - restarts)} |")
+    if not by_game:
+        lines.append("| No lifecycle timing events | N/A | N/A | N/A | 0 | 0 |")
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -1127,6 +1180,7 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
         times = [_time(event) for event in events if _time(event) is not None]
         duration_s = max(times, default=0.0)
         metrics = calculate_trace_metrics(events, duration_s=duration_s)
+        start_restart_metrics = calculate_start_restart_metrics(events)
         evidence = prepare_visual_evidence(events, root, game_id=game_id, duration_s=duration_s)
         evidence["input_activity"] = metrics["input_activity"]
         evidence["verified_script_steps"] = metrics["script_execution"]["verified_steps"]
@@ -1135,6 +1189,7 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
         report: dict[str, Any] = {"run_id": run_id, "game_id": game_id,
             "episode_id": episode_id,
             "duration_s": duration_s, "trace_metrics": metrics,
+            "start_restart_metrics": start_restart_metrics,
             "strategic_memory_evidence": strategic_memory,
             "visual_status": "unavailable", "visual_analysis": None,
             "visual_latency_s": None, "llm_scripts": summarize_llm_scripts(events, root)}

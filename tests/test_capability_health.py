@@ -44,6 +44,25 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
     assert "controller_effectiveness_monitoring" not in ids
 
 
+def test_gcastarter_start_restart_events_provide_lifecycle_capability_evidence():
+    config = {"agent": "gcastarter", "games": ["example"]}
+    trace = {"episode": [
+        _event("gcastarter.start_restart", "example", {
+            "phase": "recovery_started", "kind": "start"}, 1),
+        _event("gcastarter.start_restart", "example", {
+            "phase": "recovery_action_selected", "kind": "start",
+            "input_kind": "keyboard"}, 2),
+        _event("gcastarter.start_restart", "example", {
+            "phase": "recovery_succeeded", "kind": "start", "duration_s": 1.2}, 3),
+    ]}
+    health = build_capability_health(trace, config)
+    row = next(item for item in health["aggregate"]
+               if item["capability_id"] == "lifecycle_recognition_recovery")
+    assert row["activation_opportunities"] == 1
+    assert row["activations"] == 1
+    assert row["successful_outputs"] == 1
+
+
 def test_lumine_dynamic_prompt_health_requires_successful_composition_evidence():
     config = {"agent": "lumine2", "games": ["unseen_game"]}
     trace = {"episode": [

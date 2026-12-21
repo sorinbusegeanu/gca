@@ -594,7 +594,8 @@ def test_v2_official_boundary_persists_only_v2_configuration(monkeypatch, tmp_pa
     assert set(persisted) == {"suite", "run_id", "benchmark_version", "games",
         "duration_s_per_game", "runs", "seed", "artifact_profile", "evaluation",
         "strategic_model", "strategic_prompt", "script_execution", "debug",
-        "agent", "model", "reasoning_effort"}
+        "agent", "model", "reasoning_effort", "evaluation_mode",
+        "start_restart_opportunity_limit"}
     assert "agent57" not in repr(persisted).casefold()
     assert "tactical" not in repr(persisted).casefold()
     assert "agent57" not in repr(agent).casefold()

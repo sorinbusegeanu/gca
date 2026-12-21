@@ -6,6 +6,7 @@ import json
 import asyncio
 import math
 import os
+import signal
 import shutil
 import stat
 import subprocess
@@ -31,6 +32,91 @@ def _mean_run_aggregate_score(runs: list[Mapping[str, Any]]) -> float | None:
         not isinstance(run.get("aggregate_score"), bool) and
         math.isfinite(float(run["aggregate_score"]))]
     return sum(values) / len(values) if values else None
+
+
+def _start_restart_eval_events(output: Path, run_id: str) -> list[dict[str, Any]]:
+    """Read only the independently generated lifecycle evaluation events for one episode."""
+    from tools.trace.writer import read_trace_jsonl
+    events: list[dict[str, Any]] = []
+    for path in sorted((output / "episodes").rglob("trace.jsonl")):
+        try:
+            header, rows = read_trace_jsonl(path)
+        except (OSError, ValueError):
+            continue
+        if str(header.get("run_id") or "") == run_id:
+            events.extend(row for row in rows
+                if row.get("event_type") == "gcastarter.start_restart_eval")
+    return events
+
+
+def start_restart_eval_limit_reached(events: list[Mapping[str, Any]]) -> bool:
+    return any(event.get("event_type") == "gcastarter.start_restart_eval" and
+        isinstance(event.get("payload"), Mapping) and
+        event["payload"].get("phase") == "evaluation_complete" for event in events)
+
+
+def summarize_start_restart_evaluation(events: list[Mapping[str, Any]], *,
+                                        duration_s: float) -> dict[str, Any]:
+    outcomes = []
+    false_activations = 0
+    for event in events:
+        payload = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
+        phase = payload.get("phase")
+        if phase == "opportunity_evaluated":
+            outcomes.append(dict(payload))
+        elif phase == "false_activation":
+            false_activations += 1
+    durations = sorted(float(row["duration_s"]) for row in outcomes
+        if isinstance(row.get("duration_s"), (int, float)) and
+        math.isfinite(float(row["duration_s"])))
+    successes = sum(bool(row.get("success")) for row in outcomes)
+    p95 = (durations[min(len(durations) - 1, math.ceil(len(durations) * .95) - 1)]
+        if durations else None)
+    return {"evaluated_opportunities": len(outcomes),
+        "successes": successes,
+        "success_rate": successes / len(outcomes) if outcomes else None,
+        "mean_recovery_duration_s": (sum(durations) / len(durations) if durations else None),
+        "p95_recovery_duration_s": p95,
+        "false_recovery_activations": false_activations,
+        "duration_limit_s": float(duration_s),
+        "opportunities": outcomes,
+        "evaluation_events": [dict(event) for event in events]}
+
+
+def render_start_restart_evaluation_report(games: list[Mapping[str, Any]], *,
+                                           duration_s: float,
+                                           opportunity_limit: int = 5) -> str:
+    lines = ["# Start_Restart evaluation", "",
+        f"Duration limit: {duration_s:g}s per game; opportunity target: {opportunity_limit}.", "",
+        "| Game | Evaluated | Success rate | Mean duration | P95 duration | False activations |",
+        "|---|---:|---:|---:|---:|---:|"]
+    for row in games:
+        summary = row.get("start_restart_evaluation", {})
+        rate = summary.get("success_rate")
+        mean = summary.get("mean_recovery_duration_s")
+        p95 = summary.get("p95_recovery_duration_s")
+        lines.append(f"| {row.get('title', row['game_id'])} | "
+            f"{summary.get('evaluated_opportunities', 0)} | "
+            f"{'N/A' if rate is None else f'{rate:.1%}'} | "
+            f"{'N/A' if mean is None else f'{mean:.2f}s'} | "
+            f"{'N/A' if p95 is None else f'{p95:.2f}s'} | "
+            f"{summary.get('false_recovery_activations', 0)} |")
+    for row in games:
+        summary = row.get("start_restart_evaluation", {})
+        if not summary.get("opportunities"):
+            continue
+        lines += ["", f"## {row.get('title', row['game_id'])} evidence", ""]
+        for item in summary["opportunities"]:
+            outcome = "success" if item.get("success") else "failure"
+            lines.append(f"- {item.get('opportunity_id')}: {outcome}, "
+                f"{float(item.get('duration_s', 0)):.2f}s; "
+                f"reason: {item.get('reason')}; screenshots: "
+                f"{item.get('source_screenshot_path') or item.get('source_observation_id')} -> "
+                f"{item.get('result_screenshot_path') or item.get('result_observation_id') or 'not observed'}; "
+                f"recognition: {item.get('recognition_text', '')!r} -> "
+                f"{item.get('result_recognition_text', '')!r}; attempts: "
+                f"{json.dumps(item.get('attempts', []), separators=(',', ':'))}")
+    return "\n".join(lines) + "\n"
 
 
 class _Progress:
@@ -431,9 +517,45 @@ def run_official_gga_benchmark(
                     process = subprocess.Popen(command, cwd=overlay, env=env, stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
                     assert process.stdout is not None
+                    reached_opportunity_limit = threading.Event()
+                    stop_watch = threading.Event()
+                    eval_mode = config.get("evaluation_mode") == "start_restart"
+                    def watch_recovery_evaluation() -> None:
+                        while not stop_watch.wait(0.2):
+                            events = _start_restart_eval_events(output, job_id)
+                            if start_restart_eval_limit_reached(events):
+                                reached_opportunity_limit.set()
+                                try:
+                                    process.send_signal(signal.SIGINT)
+                                except (OSError, ProcessLookupError):
+                                    pass
+                                return
+                            if process.poll() is not None:
+                                return
+                    watcher = (threading.Thread(target=watch_recovery_evaluation,
+                        name=f"start-restart-eval-{game_id}", daemon=True)
+                        if eval_mode else None)
+                    if watcher is not None:
+                        watcher.start()
                     for line in process.stdout:
                         log.write(line); log.flush()
                     return_code = process.wait()
+                    stop_watch.set()
+                    if watcher is not None:
+                        watcher.join(timeout=2.0)
+                if eval_mode:
+                    if return_code and not reached_opportunity_limit.is_set():
+                        raise RuntimeError(f"runner exit {return_code}; log={log_path}")
+                    events = _start_restart_eval_events(output, job_id)
+                    summary = summarize_start_restart_evaluation(events, duration_s=duration_s)
+                    summary["stopped_at_opportunity_limit"] = reached_opportunity_limit.is_set()
+                    summary["run_id"] = job_id
+                    row = {"game_id": game_id, "title": titles[game_id],
+                        "status": "complete", "raw_score": None,
+                        "normalized_score": None, "steps": 0,
+                        "start_restart_evaluation": summary}
+                    progress.finished(global_index, worker_number, game_id, row)
+                    return game_id, row, None
                 if return_code:
                     raise RuntimeError(f"runner exit {return_code}; log={log_path}")
                 run = _read_official_run(runtime=runtime, runner_output=runner_output, output=output,
@@ -472,6 +594,29 @@ def run_official_gga_benchmark(
                              for row in game_rows) / max(1, len(selected_ids))})
 
     from .benchmark_results import aggregate_gga_metrics, append_gga_run_result_row
+
+    if config.get("evaluation_mode") == "start_restart":
+        games = [row for run in all_runs for row in run.get("games", [])]
+        completed = all(row.get("status") == "complete" for row in games)
+        results = {"schema_version": 1,
+            "status": "complete" if completed else "incomplete",
+            "evaluation_mode": "start_restart",
+            "duration_s_per_game": duration_s,
+            "start_restart_opportunity_limit": int(config.get(
+                "start_restart_opportunity_limit", 5)),
+            "config": config, "runs": all_runs, "games": games,
+            "postmortem_analysis": {"status": "skipped", "reason":
+                "Start_Restart evaluation mode disables strategic post-game analysis"}}
+        (output / "results.json").write_text(json.dumps(results, indent=2,
+            allow_nan=False) + "\n", encoding="utf-8")
+        report = render_start_restart_evaluation_report(games, duration_s=duration_s,
+            opportunity_limit=int(config.get("start_restart_opportunity_limit", 5)))
+        report_path = output / "start_restart_eval.md"
+        report_path.write_text(report, encoding="utf-8")
+        (output / "results.md").write_text(report, encoding="utf-8")
+        print(json.dumps({"status": results["status"], "mode": "start_restart",
+            "output": str(output)}, indent=2), flush=True)
+        return 0 if completed else 2
 
     execution_status = _execution_status(all_runs, run_count, selected_ids)
     metrics = aggregate_gga_metrics(all_runs)
@@ -1043,6 +1188,8 @@ async def run_gcastarter_v2_benchmark(v2_config, *, game_started=None) -> int:
         "benchmark_version": evaluation.benchmark_version,
         "games": list(evaluation.game_ids),
         "duration_s_per_game": float(evaluation.duration_s),
+        "evaluation_mode": ("start_restart" if evaluation.eval_start_restart else "score"),
+        "start_restart_opportunity_limit": int(evaluation.start_restart_opportunity_limit),
         "runs": int(evaluation.repetitions),
         "seed": int(evaluation.seed),
         "artifact_profile": evaluation.artifact_profile,
@@ -1071,6 +1218,8 @@ async def run_gcastarter_v2_benchmark(v2_config, *, game_started=None) -> int:
         "gcastarter_cpu_only": model is None,
         "gcastarter_explorer_seed": int(v2_config.script_execution.explorer_seed),
         "gcastarter_debug": bool(v2_config.debug.enabled),
+        "gcastarter_eval_start_restart": bool(evaluation.eval_start_restart),
+        "gcastarter_eval_start_restart_limit": int(evaluation.start_restart_opportunity_limit),
     }
     if model is not None and prompt is not None:
         agent_config.update({

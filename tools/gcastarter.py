@@ -25,8 +25,8 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V2.2.1"
-BENCHMARK_VERSION = "V2.2.1-GCA-Starter"
+VERSION = "V2.4.0"
+BENCHMARK_VERSION = "V2.4.0-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -209,6 +209,8 @@ def _argument_parser() -> argparse.ArgumentParser:
         help="run the fast-eval games three times and report average scores")
     fast_modes.add_argument("--fasteval5", action="store_true",
         help="run the fast-eval games five times and report average scores")
+    fast_modes.add_argument("--eval-start-restart", action="store_true",
+        help="run CPU start/restart evaluation on the official game selection; stop after five evaluated recovery opportunities per game or --duration")
     parser.add_argument("--duration", type=_positive_seconds, default=None, metavar="SECONDS",
         help="gameplay duration for each game, in seconds (default: 300; --fasteval: 100)")
     return parser
@@ -230,7 +232,8 @@ def _publish_debug_artifacts(output: Path, run_id: str, stdout_lines: list[str])
     target.mkdir(parents=True, exist_ok=True)
     summary_files = {
         path for path in output.glob("*.md")
-        if path.name in {"results.md", "sysout.md"} or "summary" in path.name.casefold()
+        if path.name in {"results.md", "sysout.md", "start_restart_eval.md"} or
+            "summary" in path.name.casefold()
     }
     for summary_path in sorted(summary_files):
         shutil.copy2(summary_path, target / summary_path.name)
@@ -247,7 +250,8 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
     wanted = {"action.execution", "action.execution_feedback", "evaluator.score",
         "gamescaling.arbitration", "gcastarter.adaptive_strategy", "agent.decision",
         "gcastarter.score_observation", "model.request.created", "model.response"}
-    wanted.update({"gcastarter.strategic_scripts", "gcastarter.script_arbitration"})
+    wanted.update({"gcastarter.strategic_scripts", "gcastarter.script_arbitration",
+        "gcastarter.start_restart", "gcastarter.start_restart_eval"})
     event_dirs: dict[tuple[str, str], Path] = {}
     known_ids: dict[Path, set[str]] = {}
     for trace_path in sorted((output / "episodes").rglob("trace.jsonl")):
@@ -327,16 +331,18 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = _argument_parser()
     cli = parser.parse_args(argv)
-    if cli.reasoning in {"off", "xhigh"} and not (cli.qwen4 or cli.cpu):
+    if (not cli.eval_start_restart and cli.reasoning in {"off", "xhigh"} and
+            not (cli.qwen4 or cli.cpu)):
         parser.error("--reasoning off/xhigh is only supported with --qwen4")
-    if not cli.cpu and cli.qwen4 and cli.reasoning == "medium":
+    if not cli.eval_start_restart and not cli.cpu and cli.qwen4 and cli.reasoning == "medium":
         parser.error("Qwen4 does not support --reasoning medium; use off, low, high or xhigh")
     model_key = "qwen4" if cli.qwen4 else "qwen3.8" if cli.qwen3_8 else cli.model
     model_id = MODEL_NAMES[model_key]
     use_local_model_api = cli.qwen3_8 or cli.qwen4
     endpoint = (QWEN4_ENDPOINT if cli.qwen4 else
                 QWEN38_ENDPOINT if cli.qwen3_8 else None)
-    if use_local_model_api and not cli.cpu:
+    eval_start_restart = bool(cli.eval_start_restart)
+    if use_local_model_api and not cli.cpu and not eval_start_restart:
         ready, error = _preflight_model(model_id, endpoint)
         if not ready:
             parser.error(error or "model endpoint preflight failed")
@@ -347,15 +353,15 @@ def main(argv: list[str] | None = None) -> int:
     game_order = FASTEVAL_GAME_ORDER if is_fast_eval else OFFICIAL_GAME_ORDER
     duration_s = cli.duration if cli.duration is not None else (100.0 if is_fast_eval else 300.0)
     run_count = 3 if cli.fasteval3 else 5 if cli.fasteval5 else 1
-    eval_label = "FastEval3" if cli.fasteval3 else "FastEval5"
-    model_settings = None if cli.cpu else StrategicModelSettings(
+    eval_label = ("FastEval3" if cli.fasteval3 else "FastEval5" if cli.fasteval5 else None)
+    model_settings = None if cli.cpu or eval_start_restart else StrategicModelSettings(
         backend="gamescaling" if use_local_model_api else "codex_app_server",
         model_id=model_id, endpoint=endpoint,
         reasoning_effort=(cli.reasoning if cli.reasoning is not None else
             "low" if cli.qwen4 else "medium" if not use_local_model_api else None),
         max_tokens=4096 if use_local_model_api else None,
         timeout_s=120.0)
-    prompt_settings = None if cli.cpu else StrategicPromptSettings(
+    prompt_settings = None if cli.cpu or eval_start_restart else StrategicPromptSettings(
         variant=cli.strategic_prompt, call_interval_s=cli.llm_freq,
         initial_wait_s=cli.wait_llm_call,
         screenshot_interval_s=cli.sample_freq,
@@ -363,7 +369,8 @@ def main(argv: list[str] | None = None) -> int:
     v2_config = GcaStarterV2Config(
         evaluation=EvaluationSettings(game_ids=tuple(game_order), duration_s=duration_s,
             repetitions=run_count, seed=67, benchmark_version=BENCHMARK_VERSION,
-            run_id=run_id, output=output),
+            run_id=run_id, output=output, eval_start_restart=eval_start_restart,
+            start_restart_opportunity_limit=5),
         strategic_model=model_settings, strategic_prompt=prompt_settings,
         script_execution=ScriptExecutionSettings(), debug=DebugSettings(cli.debug))
     output_stream = sys.stdout
@@ -390,6 +397,21 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{eval_label} incomplete; benchmark runner returned status {status}",
               file=sys.stderr)
         return 1
+
+    if eval_start_restart:
+        report_path = output / "start_restart_eval.md"
+        if not report_path.is_file():
+            print(f"Start_Restart evaluation report missing: {report_path}", file=sys.stderr)
+            return 1
+        emit_stdout(report_path.read_text(encoding="utf-8").rstrip())
+        if cli.debug:
+            try:
+                _publish_debug_artifacts(output, run_id, stdout_lines)
+            except Exception as exc:
+                print(f"Could not publish GCA Starter debug artifacts: {type(exc).__name__}: {exc}",
+                      file=sys.stderr)
+                return 1
+        return 0
 
     results_path = output / "results.json"
     try:

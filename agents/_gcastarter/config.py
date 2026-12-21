@@ -16,6 +16,8 @@ class EvaluationSettings:
     run_id: str
     output: Path
     artifact_profile: str = "lean"
+    eval_start_restart: bool = False
+    start_restart_opportunity_limit: int = 5
 
 
 @dataclass(frozen=True)

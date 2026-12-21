@@ -1,0 +1,166 @@
+from io import BytesIO
+
+from PIL import Image
+
+
+def _image(color=(20, 20, 20)):
+    stream = BytesIO()
+    Image.new("RGB", (96, 60), color).save(stream, format="PNG")
+    return stream.getvalue()
+
+
+def test_eval_monitor_independently_confirms_success_and_retains_evidence(monkeypatch, tmp_path):
+    from agents._gcastarter import start_restart
+
+    recognitions = iter((start_restart.LifecycleRecognition("restart", "GAME OVER"),
+        start_restart.LifecycleRecognition("active", "SCORE 4")))
+    monkeypatch.setattr(start_restart, "recognize_lifecycle", lambda _image: next(recognitions))
+    monitor = start_restart.StartRestartEvaluationMonitor(5, tmp_path)
+    started = monitor.observe(_image(), elapsed_s=5, observation_id="obs-start",
+        feature_action={"keys": ["r"]}, previous_execution_status=None)
+    assert started[0]["phase"] == "opportunity_started"
+    complete = monitor.observe(_image((25, 20, 20)), elapsed_s=7,
+        observation_id="obs-active", feature_action=None,
+        previous_execution_status="completed")
+    outcome = next(event for event in complete if event["phase"] == "opportunity_evaluated")
+    assert outcome["success"] is True
+    assert outcome["duration_s"] == 2
+    assert outcome["attempts"][0]["physical_execution_status"] == "completed"
+    assert (tmp_path / "obs-start.png").is_file()
+    assert (tmp_path / "obs-active.png").is_file()
+
+
+def test_eval_monitor_marks_timeout_and_counts_false_activation(monkeypatch):
+    from agents._gcastarter import start_restart
+
+    recognition = start_restart.LifecycleRecognition("restart", "TRY AGAIN")
+    monkeypatch.setattr(start_restart, "recognize_lifecycle", lambda _image: recognition)
+    monitor = start_restart.StartRestartEvaluationMonitor(5)
+    monitor.observe(_image(), elapsed_s=1, observation_id="r0",
+        feature_action={"keys": ["r"]}, previous_execution_status=None)
+    timeout = monitor.finish(elapsed_s=12)
+    assert timeout["success"] is False
+    assert timeout["reason"] == "duration_expired"
+
+    monkeypatch.setattr(start_restart, "recognize_lifecycle", lambda _image:
+        start_restart.LifecycleRecognition("active", "SCORE 5"))
+    false_event = monitor.observe(_image(), elapsed_s=13, observation_id="active0",
+        feature_action={"keys": ["r"]}, previous_execution_status="completed")
+    assert monitor.false_activations == 1
+    assert false_event[0]["phase"] == "false_activation"
+
+
+def test_start_and_restart_causes_share_the_five_opportunity_limit(monkeypatch):
+    from agents._gcastarter import start_restart
+
+    states = iter(("start", "active", "restart", "active", "start", "active",
+        "restart", "active", "start", "active"))
+    monkeypatch.setattr(start_restart, "recognize_lifecycle", lambda _image:
+        start_restart.LifecycleRecognition(next(states), "visible screen evidence"))
+    monitor = start_restart.StartRestartEvaluationMonitor(5)
+    for index in range(10):
+        monitor.observe(_image(), elapsed_s=index, observation_id=f"obs-{index}",
+            feature_action=( {"keys": ["Space"]} if index % 2 == 0 else None),
+            previous_execution_status=("completed" if index % 2 else None))
+    assert monitor.complete
+    assert [item["kind"] for item in monitor.opportunities] == [
+        "start", "restart", "start", "restart", "start"]
+    assert all(item["success"] for item in monitor.opportunities)
+
+
+def test_start_restart_summary_uses_all_completed_opportunity_outcomes():
+    from gca.gga_official_benchmark import (render_start_restart_evaluation_report,
+        summarize_start_restart_evaluation)
+
+    events = [
+        {"event_type": "gcastarter.start_restart_eval", "payload": {
+            "phase": "opportunity_evaluated", "success": True, "duration_s": 2}},
+        {"event_type": "gcastarter.start_restart_eval", "payload": {
+            "phase": "opportunity_evaluated", "success": False, "duration_s": 4}},
+        {"event_type": "gcastarter.start_restart_eval", "payload": {
+            "phase": "false_activation"}},
+    ]
+    summary = summarize_start_restart_evaluation(events, duration_s=30)
+    assert summary["evaluated_opportunities"] == 2
+    assert summary["success_rate"] == .5
+    assert summary["mean_recovery_duration_s"] == 3
+    assert summary["p95_recovery_duration_s"] == 4
+    assert summary["false_recovery_activations"] == 1
+    report = render_start_restart_evaluation_report([{"game_id": "example",
+        "title": "Example", "start_restart_evaluation": {**summary,
+            "opportunities": [{"opportunity_id": "sr-1", "success": False,
+                "duration_s": 4, "reason": "duration_expired",
+                "source_screenshot_path": "screens/start.png",
+                "recognition_text": "GAME OVER", "attempts": [{"action": {"keys": ["r"]}}]}]}}],
+        duration_s=30)
+    assert "50.0%" in report
+    assert "4.00s" in report
+    assert "screens/start.png" in report
+    assert "duration_expired" in report
+    assert '"keys":["r"]' in report
+
+
+def test_official_boundary_passes_evaluation_mode_to_cpu_runtime(monkeypatch, tmp_path):
+    import asyncio
+    from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
+        GcaStarterV2Config, ScriptExecutionSettings)
+    import gca.gga_official_benchmark as benchmark
+
+    observed = {}
+    monkeypatch.setattr(benchmark, "run_official_gga_benchmark",
+        lambda **kwargs: observed.update(kwargs) or 0)
+    config = GcaStarterV2Config(
+        evaluation=EvaluationSettings(("asteroid_capitalist",), 30, 1, 67,
+            "V2.4.0-GCA-Starter", "eval-run", tmp_path,
+            eval_start_restart=True, start_restart_opportunity_limit=5),
+        strategic_model=None, strategic_prompt=None,
+        script_execution=ScriptExecutionSettings(), debug=DebugSettings(False))
+
+    assert asyncio.run(benchmark.run_gcastarter_v2_benchmark(config)) == 0
+    assert observed["config"]["evaluation_mode"] == "start_restart"
+    assert observed["agent_config"]["gcastarter_cpu_only"] is True
+    assert observed["agent_config"]["gcastarter_eval_start_restart"] is True
+    assert observed["agent_config"]["gcastarter_eval_start_restart_limit"] == 5
+    assert observed["config"]["strategic_model"] is None
+    assert observed["config"]["strategic_prompt"] is None
+
+
+def test_runner_stops_when_limit_event_is_present_but_not_for_other_events():
+    from gca.gga_official_benchmark import start_restart_eval_limit_reached
+
+    assert not start_restart_eval_limit_reached([{"event_type": "gcastarter.start_restart_eval",
+        "payload": {"phase": "opportunity_evaluated"}}])
+    assert start_restart_eval_limit_reached([{"event_type": "gcastarter.start_restart_eval",
+        "payload": {"phase": "evaluation_complete", "evaluated_opportunities": 5}}])
+
+
+def test_eval_start_restart_cli_forces_cpu_and_uses_standard_game_selection(
+        monkeypatch, tmp_path, capsys):
+    import asyncio
+    from pathlib import Path
+    import tools.gcastarter as runner
+    from gca.gga import OFFICIAL_GAME_ORDER
+
+    observed = {}
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+
+    async def fake_benchmark(config, *, game_started=None):
+        observed["evaluation"] = config.evaluation
+        observed["strategic_model"] = config.strategic_model
+        observed["strategic_prompt"] = config.strategic_prompt
+        output = Path(config.evaluation.output)
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "start_restart_eval.md").write_text("# Start_Restart evaluation\n")
+        return 0
+
+    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    assert runner.main(["--eval-start-restart", "--duration", "30",
+        "--reasoning", "off"]) == 0
+    evaluation = observed["evaluation"]
+    assert evaluation.game_ids == tuple(OFFICIAL_GAME_ORDER)
+    assert evaluation.duration_s == 30
+    assert evaluation.eval_start_restart is True
+    assert evaluation.start_restart_opportunity_limit == 5
+    assert observed["strategic_model"] is None
+    assert observed["strategic_prompt"] is None
+    assert "Start_Restart evaluation" in capsys.readouterr().out

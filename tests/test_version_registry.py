@@ -25,12 +25,12 @@ def test_registered_version_resolution_preserves_explicit_version():
     assert resolve_registered_version("lumine2", "V8.8.5") == "V8.8.5"
 
 
-def test_gcastarter_v2_2_1_is_registered_as_active_cli_profile():
+def test_gcastarter_v2_4_0_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V2.2.1"
-    assert BENCHMARK_VERSION == "V2.2.1-GCA-Starter"
+    assert VERSION == "V2.4.0"
+    assert BENCHMARK_VERSION == "V2.4.0-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     assert _version_execution_profile(BENCHMARK_VERSION)["starter_version"] == VERSION
 

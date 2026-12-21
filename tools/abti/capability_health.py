@@ -229,6 +229,9 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     payload = _payload(event)
     state = _state(event)
     if (capability_id == "lifecycle_recognition_recovery" and
+            kind == "gcastarter.start_restart"):
+        return payload.get("phase") == "recovery_succeeded"
+    if (capability_id == "lifecycle_recognition_recovery" and
             kind == "gcastarter.script_arbitration"):
         return str(payload.get("lifecycle_state") or "").casefold() == "active"
     if capability_id == "standalone_lumine_inference":
@@ -465,6 +468,10 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
     kind = str(event.get("event_type") or "")
     payload = _payload(event)
     state = str(payload.get("state") or payload.get("event") or "").casefold()
+    if capability_id == "lifecycle_recognition_recovery":
+        return ((kind == "gcastarter.start_restart" and
+                 payload.get("phase") == "recovery_action_selected") or
+                kind == "gcastarter.script_arbitration")
     if capability_id == "async_visual_semantic_observation":
         return kind == "visual.semantic_observation" and state == "started"
     if capability_id == "standalone_lumine_inference":
@@ -583,6 +590,10 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
 def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators: set[str]) -> bool:
     kind = str(event.get("event_type") or "")
     payload = _payload(event)
+    if capability_id == "lifecycle_recognition_recovery":
+        return ((kind == "gcastarter.start_restart" and
+                 payload.get("phase") == "recovery_started") or
+                kind == "gcastarter.script_arbitration")
     if capability_id == "async_visual_semantic_observation":
         return kind == "visual.semantic_observation"
     if capability_id == "standalone_lumine_inference":

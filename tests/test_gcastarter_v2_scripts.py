@@ -409,6 +409,8 @@ def _activated_real_policy(monkeypatch, *, allowed_keys, control_notes):
         game_rules=control_notes, description="", width=96, height=60, player=player)
     context = SimpleNamespace(game=game, episode_id="test-episode")
     asyncio.run(policy.activate(context))
+    from agents._gcastarter.start_restart import StartRestart
+    policy._start_restart = StartRestart(asynchronous_ocr=False)
     return policy
 
 
@@ -620,129 +622,6 @@ def test_any_key_start_adds_supported_gameplay_key_fallbacks():
                for script_id in policy._lifecycle_scripts["start"])
 
 
-def test_lifecycle_state_machine_cancels_gameplay_and_verifies_start_transition():
-    import numpy as np
-    from types import SimpleNamespace
-    from agents._gcastarter.v2 import _verified_script_step_outcome
-    from agents.gcastarter import VisualTitleMatcher
-
-    title = np.zeros((60, 96), dtype=np.float32)
-    active = np.full((60, 96), 180, dtype=np.float32)
-    policy = _lifecycle_policy(_jpeg_image(title), _jpeg_image(active))
-    policy._lifecycle_state = "start"
-    policy._active_script = policy._script_library.scripts["cpu-move"]
-    policy._script_queue.replace(["strategic-move"])
-    policy._title_matcher = VisualTitleMatcher(title)
-
-    first, action = policy._lifecycle_decision(type("Obs", (), {"t": 0.0})(), title, None, "unverified")
-    assert first and action["steps"][0]["keys"] == []
-    assert policy._previous_script["script_id"] == "start-space"
-    assert policy._active_script["script_id"] == "start-space"
-    assert list(policy._script_queue) == []
-
-    previous = dict(policy._previous_script)
-    policy._active_script = None
-    execution_observation = SimpleNamespace(action_outcome=SimpleNamespace(
-        input_events=[{"script_execution_id": previous["script_execution_id"],
-            "script_step_index": 0, "execution_id": "native-start", "event": "input_state",
-            "input_dispatch_monotonic_s": 10.0,
-            "physical_input_state": {"keys": ["Space"], "buttons": [], "wheel": 0}}],
-        execution_events=[{"script_execution_id": previous["script_execution_id"],
-            "script_step_index": 0, "execution_id": "native-start", "state": "completed",
-            "started_at_monotonic_s": 10.0, "terminated_at_monotonic_s": 10.1,
-            "held_keys": [], "held_buttons": []}]))
-    physical_status = _verified_script_step_outcome(execution_observation, previous)
-    assert physical_status == "completed"
-    waiting, _ = policy._lifecycle_decision(type("Obs", (), {"t": 0.2})(), active,
-                                             previous, physical_status)
-    assert waiting and policy._lifecycle_state == "start"
-    confirmed, _ = policy._lifecycle_decision(type("Obs", (), {"t": 0.4})(), active,
-                                               None, "unverified")
-    assert not confirmed and policy._lifecycle_state == "active"
-    assert policy._lifecycle_recovery is None
-
-
-def test_lifecycle_start_and_restart_candidates_are_sequential_and_strategic_first():
-    import numpy as np
-    from agents.gcastarter import VisualTitleMatcher
-
-    title = np.zeros((60, 96), dtype=np.float32)
-    policy = _lifecycle_policy(_jpeg_image(title), _jpeg_image(title))
-    policy._title_matcher = VisualTitleMatcher(title)
-    policy._lifecycle_state = "restart"
-    policy._gameplay_confirmed = True
-    policy._lifecycle_recommendations = {"start": [], "restart": ["llm-restart"]}
-    policy._script_library.register_cpu_script({"script_id": "llm-restart", "steps": [{
-        "keys": ["ArrowDown"], "mouse_buttons": [], "mouse_position": None,
-        "wheel": 0, "duration_ms": 100}]})
-
-    handled, _ = policy._lifecycle_decision(type("Obs", (), {"t": 2.0})(), title, None, "unverified")
-    assert handled and policy._previous_script["script_id"] == "llm-restart"
-    assert policy._previous_script["source"] == "gcastarter_lifecycle_script"
-
-
-def test_lifecycle_recovery_has_no_timeout_and_keeps_owning_until_verified():
-    import numpy as np
-    from agents.gcastarter import VisualTitleMatcher
-
-    title = np.zeros((60, 96), dtype=np.float32)
-    policy = _lifecycle_policy(_jpeg_image(title), _jpeg_image(title))
-    policy._title_matcher = VisualTitleMatcher(title)
-    policy._lifecycle_state = "restart"
-    policy._gameplay_confirmed = True
-    for timestamp in (0.0, 15.0, 100.0):
-        handled, action = policy._lifecycle_decision(
-            type("Obs", (), {"t": timestamp})(), title, None, "unverified")
-        assert handled and action is not None
-        assert policy._lifecycle_state == "restart"
-    assert policy._lifecycle_recovery is not None
-
-
-def test_lifecycle_candidate_failure_advances_without_timeout_or_queue_ownership():
-    import numpy as np
-    from agents.gcastarter import VisualTitleMatcher
-
-    title = np.zeros((60, 96), dtype=np.float32)
-    policy = _lifecycle_policy(_jpeg_image(title), _jpeg_image(title))
-    policy._title_matcher = VisualTitleMatcher(title)
-    policy._lifecycle_state = "restart"
-    policy._gameplay_confirmed = True
-    policy._active_script = None
-    handled, _ = policy._lifecycle_decision(type("Obs", (), {"t": 1.0})(), title, None, "unverified")
-    first = dict(policy._previous_script)
-    assert handled and first["script_id"] == "restart-space"
-    policy._active_script = None
-    handled, _ = policy._lifecycle_decision(type("Obs", (), {"t": 1.2})(), title,
-                                             first, "failed")
-    assert handled and policy._previous_script["script_id"] == "restart-enter"
-    assert "restart-space" in policy._lifecycle_recovery["attempted"]
-
-
-def test_verified_restart_waits_for_transition_before_trying_another_candidate():
-    import numpy as np
-    from agents.gcastarter import VisualTitleMatcher
-
-    title = np.zeros((60, 96), dtype=np.float32)
-    policy = _lifecycle_policy(_jpeg_image(title), _jpeg_image(title))
-    policy._title_matcher = VisualTitleMatcher(title)
-    policy._lifecycle_state = "restart"
-    policy._gameplay_confirmed = True
-    policy._lifecycle_decision(type("Obs", (), {"t": 1.0, "observation_id": "title-1"})(),
-        title, None, "unverified")
-    completed = dict(policy._previous_script)
-    policy._active_script = None
-
-    handled, wait_action = policy._lifecycle_decision(
-        type("Obs", (), {"t": 1.2, "observation_id": "title-2"})(),
-        title, completed, "completed")
-
-    assert handled
-    assert wait_action is None
-    assert policy._previous_script is None
-    assert policy._lifecycle_recovery["candidate"] == "restart-space"
-    assert "restart-space" not in policy._lifecycle_recovery["attempted"]
-
-
 def test_initial_gameplay_without_public_start_cue_is_not_sent_lifecycle_input(monkeypatch):
     import asyncio
     from PIL import Image
@@ -775,30 +654,6 @@ def test_episode_clock_reset_preserves_active_startup_without_public_start_cue(m
 
     assert policy._lifecycle_state == "active"
     assert policy._last_action_source != "gcastarter_lifecycle_script"
-
-
-def test_restart_transition_resumes_gameplay_even_when_candidate_execution_is_unverified():
-    import numpy as np
-    from agents.gcastarter import VisualTitleMatcher
-
-    title = np.zeros((60, 96), dtype=np.float32)
-    active = np.full((60, 96), 200, dtype=np.float32)
-    policy = _lifecycle_policy(_jpeg_image(title), _jpeg_image(active))
-    policy._title_matcher = VisualTitleMatcher(title)
-    policy._lifecycle_state = "restart"
-    policy._gameplay_confirmed = True
-    handled, _ = policy._lifecycle_decision(type("Obs", (), {"t": 2.0})(), title,
-                                             None, "unverified")
-    previous = dict(policy._previous_script)
-    policy._active_script = None
-    waiting, _ = policy._lifecycle_decision(type("Obs", (), {"t": 2.2})(), active,
-                                             previous, "partial")
-    assert waiting and policy._lifecycle_state == "restart"
-    assert policy._lifecycle_recovery["candidate_verified"] is False
-    resumed, _ = policy._lifecycle_decision(type("Obs", (), {"t": 2.4})(), active,
-                                             None, "unverified")
-    assert not resumed and policy._lifecycle_state == "active"
-    assert policy._last_successful_restart_script_id is None
 
 
 def test_verified_execution_status_controls_script_advancement_and_learning():
@@ -1159,6 +1014,7 @@ def test_runtime_quantized_chunk_advances_only_when_script_step_is_complete(
     policy.cpu_only = True
     policy._lifecycle_state = "active"
     policy._gameplay_confirmed = True
+    policy._start_restart.state = "active"
     script = policy._script_library.register_cpu_script({"script_id": "two-step",
         "steps": [
             {"keys": ["w"], "mouse_buttons": [], "mouse_position": None,
@@ -1278,12 +1134,17 @@ def test_cpu_recovery_rejects_unsupported_explorer_input_without_error(monkeypat
 def test_generic_any_key_lifecycle_fallback_does_not_suppress_movement_recovery(monkeypatch):
     import asyncio
     import numpy as np
+    from agents._gcastarter.start_restart import LifecycleRecognition
+    from agents._gcastarter import start_restart
 
     policy = _activated_real_policy(monkeypatch, allowed_keys={"w", "a"},
         control_notes="Press any key to start. Use W and A to move.")
+    monkeypatch.setattr(start_restart, "recognize_lifecycle", lambda _image:
+        LifecycleRecognition("active", "SCORE 10"))
     policy.cpu_only = True
     policy._lifecycle_state = "active"
     policy._gameplay_confirmed = True
+    policy._start_restart.state = "active"
     policy.explorer.last_kind = "opener"
     policy.explorer.step = lambda _obs, reward_eligible=True: {
         "action": "press_key", "key": "w", "duration": 0.12}
@@ -1355,89 +1216,6 @@ def test_unverified_nonfinal_native_chunk_does_not_replay_same_script_chunk():
 
     assert result.decision.plan.actions
     assert policy._active_script["script_id"] != "long"
-
-
-def test_restart_controls_keep_title_return_detection_enabled_without_start_cue():
-    import numpy as np
-    from types import SimpleNamespace
-    from agents.gcastarter import GcaStarterPolicy
-
-    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    policy.explorer = SimpleNamespace(arms=[], brief={}, last_elapsed=-1.0)
-    policy._allowed_keys = {"r", "Space"}
-    policy._allow_mouse = False
-    policy._register_v2_lifecycle_scripts = lambda *_args, **_kwargs: None
-    policy._load_standard_script_library = lambda: None
-    policy._script_library = SimpleNamespace(scripts={})
-    policy._v2_exploration_arms = lambda arms: arms
-    policy._initialize_v2_configuration({})
-    policy._reset_v2_episode_state()
-    context = SimpleNamespace(game=SimpleNamespace(player=SimpleNamespace(
-        controls=SimpleNamespace(lifecycle_keys=["r"], start_keys=[], restart_keys=["r"]))),)
-    game = SimpleNamespace(game_rules="Survive as long as possible.", description="")
-    player_context = SimpleNamespace(control_notes="")
-
-    policy._activate_v2_episode(context, game, player_context)
-
-    assert policy._lifecycle_detection_enabled is True
-    assert policy._lifecycle_state == "active"
-    handled, _ = policy._lifecycle_decision(
-        SimpleNamespace(t=0.0, observation_id="restart-baseline"),
-        np.zeros((60, 96), dtype=np.float32), None, "unverified")
-    assert handled is False
-    assert policy._title_matcher is not None
-
-
-def test_declared_restart_controls_reenter_recovery_after_title_returns():
-    import numpy as np
-    from types import SimpleNamespace
-    from agents._gcastarter.strategic_scripts import ScriptPriorityQueue
-    from agents.gcastarter import GcaStarterPolicy
-
-    script = {"script_id": "restart-r", "steps": [{"keys": ["r"],
-        "mouse_buttons": [], "mouse_position": None, "wheel": 0, "duration_ms": 100}]}
-    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    policy._lifecycle_state = "active"
-    policy._gameplay_confirmed = True
-    policy._lifecycle_start_indicated = False
-    policy._lifecycle_detection_enabled = True
-    policy._lifecycle_seen_non_title = True
-    policy._title_matcher = SimpleNamespace(matches=lambda _image: True)
-    policy._lifecycle_recovery = None
-    policy._script_queue = ScriptPriorityQueue()
-    policy._lifecycle_scripts = {"start": [], "restart": ["restart-r"]}
-    policy._lifecycle_script_ids = {"restart-r"}
-    policy._lifecycle_recommendations = {"start": [], "restart": []}
-    policy._script_library = SimpleNamespace(scripts={"restart-r": script})
-    policy._active_script = None
-    policy._active_script_step = 0
-    policy._active_script_execution_id = None
-    policy._active_step_remaining_frames = 0
-    policy._active_step_total_frames = 0
-    policy._active_script_source = "gcastarter_lifecycle_script"
-    policy._active_script_request_id = None
-    policy._previous_script = None
-    policy._viewport = (1280, 720)
-    policy._strategic_max_words = 50
-    policy._previous_recommended_script_ids = []
-    policy._previous_strategic_findings = ""
-    policy.explorer = SimpleNamespace(arm=None)
-    policy.cpu_only = True
-    policy._script_action_chunk = lambda *_args, **_kwargs: (
-        {"action": "press_key", "key": "r", "duration_ms": 100}, 100)
-    policy._invalidate_stale_gameplay_recommendations = lambda: None
-
-    handled, action = policy._lifecycle_decision(
-        SimpleNamespace(t=4.0, observation_id="returned-title",
-            public_info={"fps": 40}),
-        np.zeros((60, 96), dtype=np.float32), None, "unverified")
-
-    assert handled is True
-    assert action["action"] == "press_key"
-    assert policy._lifecycle_state == "restart"
-    assert policy._previous_script["frame_duration_ms"] == 25
-
-
 
 
 def _jpeg_image(gray):
@@ -1968,19 +1746,14 @@ def test_configured_findings_limit_is_used_in_prompt_schema_and_retained_memory(
 
 def test_partial_start_click_visual_transition_returns_to_cpu_script_exploration(monkeypatch):
     import asyncio
-    from PIL import Image, ImageDraw
-
-    title = Image.new("RGB", (96, 60), "#505050")
-    ImageDraw.Draw(title).rectangle((15, 10, 78, 24), fill="#b4b4b4")
-    title_stream = __import__("io").BytesIO()
-    title.save(title_stream, format="JPEG", quality=100)
-    active = Image.new("RGB", (96, 60), "#a0a0a0")
-    active_stream = __import__("io").BytesIO()
-    active.save(active_stream, format="JPEG", quality=100)
+    from pathlib import Path
+    fixtures = Path("tests/fixtures/lifecycle")
+    title_bytes = (fixtures / "asteroid_capitalist_play_menu_v10_2_80.jpg").read_bytes()
+    active_bytes = (fixtures / "offline_active.jpg").read_bytes()
 
     policy = _activated_real_policy(monkeypatch, allowed_keys={"w"},
         control_notes="Click Play to start. Use W to move.")
-    initial = _production_observation(0.0, title_stream.getvalue())
+    initial = _production_observation(0.0, title_bytes)
     start_decision = asyncio.run(policy.decide(initial))
     assert policy._previous_script["source"] == "gcastarter_lifecycle_script"
     assert policy._previous_script["step"]["mouse_buttons"] == ["left"]
@@ -2001,77 +1774,25 @@ def test_partial_start_click_visual_transition_returns_to_cpu_script_exploration
             "physical_input_state": {"keys": [], "buttons": ["left"],
                 "x": 48, "y": 30, "wheel": 0}}],
         "execution_events": []}}
-    first_active = _production_observation(.2, active_stream.getvalue(),
+    first_active = _production_observation(.2, active_bytes,
         previous_result=incomplete_feedback)
     first_active_decision = asyncio.run(policy.decide(first_active))
     assert policy._lifecycle_state == "start"
     assert policy._previous_script is None
     assert policy._strategic_history[-1]["physical_execution_status"] == "unverified"
-    assert first_active_decision.decision.plan.actions
+    assert first_active_decision.decision.plan.actions == []
     policy.explorer.arm = None
 
-    second_active = _production_observation(.4, active_stream.getvalue(),
+    second_active = _production_observation(.4, active_bytes,
         previous_result={"ok": True, "tool": "sequence"})
-    gameplay_decision = asyncio.run(policy.decide(second_active))
+    asyncio.run(policy.decide(second_active))
+    asyncio.run(policy.decide(_production_observation(.6, active_bytes,
+        previous_result={"ok": True, "tool": "sequence"})))
+    gameplay_decision = asyncio.run(policy.decide(_production_observation(.8, active_bytes,
+        previous_result={"ok": True, "tool": "sequence"})))
 
     assert policy._lifecycle_state == "active"
     assert policy._previous_script is not None
     assert policy._previous_script["source"] in {
         "gcastarter_cpu_script", "gcastarter_opener_script"}
     assert gameplay_decision.decision.plan.actions
-
-
-def test_duplicate_active_observation_does_not_repeat_release_or_confirm_transition():
-    import numpy as np
-    from agents.gcastarter import VisualTitleMatcher
-
-    title = np.zeros((60, 96), dtype=np.float32)
-    active = np.full((60, 96), 200, dtype=np.float32)
-    policy = _lifecycle_policy(_jpeg_image(title), _jpeg_image(active))
-    policy._title_matcher = VisualTitleMatcher(title)
-    policy._lifecycle_state = "start"
-
-    first, release = policy._lifecycle_decision(
-        type("Obs", (), {"t": .2, "observation_id": "active-1"})(), active, None,
-        "partial")
-    duplicate, repeated_release = policy._lifecycle_decision(
-        type("Obs", (), {"t": .2, "observation_id": "active-1"})(), active, None,
-        "unverified")
-
-    assert first and release is not None
-    assert duplicate and repeated_release is None
-    assert policy._lifecycle_state == "start"
-
-    resumed, action = policy._lifecycle_decision(
-        type("Obs", (), {"t": .4, "observation_id": "active-2"})(), active, None,
-        "unverified")
-    assert not resumed and action is None
-    assert policy._lifecycle_state == "active"
-
-
-def test_restart_script_credit_requires_verified_execution_and_active_transition():
-    import numpy as np
-    from agents.gcastarter import VisualTitleMatcher
-
-    title = np.zeros((60, 96), dtype=np.float32)
-    active = np.full((60, 96), 200, dtype=np.float32)
-    policy = _lifecycle_policy(_jpeg_image(title), _jpeg_image(active))
-    policy._title_matcher = VisualTitleMatcher(title)
-    policy._lifecycle_state = "restart"
-    policy._gameplay_confirmed = True
-
-    handled, _ = policy._lifecycle_decision(
-        type("Obs", (), {"t": 1.0, "observation_id": "title-1"})(), title, None,
-        "unverified")
-    previous = dict(policy._previous_script)
-    policy._active_script = None
-    waiting, _ = policy._lifecycle_decision(
-        type("Obs", (), {"t": 1.2, "observation_id": "active-1"})(), active,
-        previous, "completed")
-    resumed, action = policy._lifecycle_decision(
-        type("Obs", (), {"t": 1.4, "observation_id": "active-2"})(), active,
-        None, "unverified")
-
-    assert handled and waiting and not resumed and action is None
-    assert policy._lifecycle_state == "active"
-    assert policy._last_successful_restart_script_id == "restart-space"
