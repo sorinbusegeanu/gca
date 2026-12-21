@@ -435,6 +435,8 @@ class GcaStarterV2Mixin:
         evaluator = getattr(self, "_start_restart_eval", None)
         if evaluator is not None:
             self._start_restart_eval_last_elapsed = float(observation.t)
+            raw_recognition = controller.raw_recognition_for(
+                getattr(observation, "observation_id", None))
             independent_events = evaluator.observe(bytes(image_bytes or b""),
                 elapsed_s=float(observation.t),
                 observation_id=getattr(observation, "observation_id", None),
@@ -442,6 +444,8 @@ class GcaStarterV2Mixin:
                 previous_execution_status=status,
                 previous_execution_record=physical_execution_record,
                 feature_attempt_id=result.attempt_id,
+                recognition=raw_recognition,
+                recognition_ready=raw_recognition is not None,
                 previous_execution_attempt_id=(previous.get("start_restart_attempt_id")
                     if previous else None))
             if writer := getattr(self, "_trace_writer", None):
@@ -458,11 +462,27 @@ class GcaStarterV2Mixin:
                     self._start_restart_eval_complete_emitted = True
         self._lifecycle_state = result.state
         self._gameplay_confirmed = result.state == "active"
+        writer = getattr(self, "_trace_writer", None)
+        if (writer is not None and result.state in {"start", "restart"} and
+                result.action is None):
+            pending_attempt = getattr(controller, "_previous_attempt", None)
+            writer.emit("gcastarter.start_restart", {
+                "phase": "recovery_wait",
+                "kind": result.state,
+                "reason": result.reason,
+                "native_execution_pending": bool(native_execution_pending),
+                "previous_execution_status": status,
+                "previous_execution_attempt_id": (previous.get("start_restart_attempt_id")
+                    if previous else None),
+                "controller_attempt_id": (pending_attempt.get("attempt_id")
+                    if isinstance(pending_attempt, Mapping) else None),
+                "controller_owns_input": bool(result.owns_input)},
+                elapsed_s=float(observation.t),
+                correlations={"observation_id": getattr(observation, "observation_id", None)})
         if result.state == "unknown":
             # Unclear OCR is not active-game evidence. It is also not a
             # recognized lifecycle screen, so normal CPU exploration proceeds.
             return False, None
-        writer = getattr(self, "_trace_writer", None)
         if writer is not None and result.state in {"start", "restart"} and (
                 not isinstance(prior_recovery, dict) or prior_recovery.get("kind") != result.state):
             writer.emit("gcastarter.start_restart", {

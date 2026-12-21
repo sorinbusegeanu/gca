@@ -43,6 +43,68 @@ def test_initial_start_uses_ocr_grounded_button_and_confirms_active_transition(m
     assert not d.owns_input
 
 
+def test_active_transition_confirmation_survives_terminal_execution_on_first_active_frame(monkeypatch):
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition("start", "PRESS SPACE TO START"),
+        feature.LifecycleRecognition("unknown", ""),
+        feature.LifecycleRecognition("unknown", ""))
+    controller = feature.StartRestart()
+    start = controller.observe(_frame(), elapsed_s=0, observation_id="title",
+        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
+    first_active = controller.observe(_frame((20, 80, 30)), elapsed_s=.2,
+        observation_id="active-1", previous_execution_status="completed",
+        previous_script_id="start-space",
+        previous_execution_attempt_id=start.attempt_id,
+        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
+    second_active = controller.observe(_frame((20, 80, 30)), elapsed_s=.4,
+        observation_id="active-2", allowed_keys=("Space",),
+        start_keys=("Space",), allow_mouse=False)
+
+    assert first_active.state == "start" and first_active.owns_input
+    assert second_active.state == "active"
+    assert second_active.transition_confirmed
+
+
+def test_terminal_execution_is_retained_while_async_ocr_is_pending(monkeypatch):
+    from concurrent.futures import Future
+
+    initial_ocr = Future()
+    initial_ocr.set_result(feature.LifecycleRecognition("start", "PRESS SPACE TO START"))
+    active_ocr = Future()
+
+    class ControlledOcrPool:
+        def __init__(self):
+            self.futures = iter((initial_ocr, active_ocr))
+
+        def submit(self, _function, _image):
+            return next(self.futures)
+
+    monkeypatch.setattr(feature, "_OCR_POOL", ControlledOcrPool())
+    controller = feature.StartRestart(asynchronous_ocr=True)
+    title = _frame()
+    active = _frame((20, 80, 30))
+    controller.observe(title, elapsed_s=0, observation_id="title",
+        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
+    start = controller.observe(title, elapsed_s=.2, observation_id="title-ready",
+        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
+    assert start.action is not None
+
+    waiting = controller.observe(active, elapsed_s=.4, observation_id="active-1",
+        previous_execution_status="completed", previous_script_id="start-space",
+        previous_execution_attempt_id=start.attempt_id,
+        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
+    assert waiting.reason == "OCR assessment pending"
+    active_ocr.set_result(feature.LifecycleRecognition("unknown", ""))
+    confirmed = controller.observe(active, elapsed_s=.6, observation_id="active-2",
+        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
+    resumed = controller.observe(active, elapsed_s=.8, observation_id="active-3",
+        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
+
+    assert confirmed.reason == "awaiting fresh active-game confirmation"
+    assert resumed.state == "active"
+    assert resumed.transition_confirmed
+
+
 def test_restart_key_quotes_and_retries_until_screen_transition(monkeypatch):
     _recognition(monkeypatch,
         feature.LifecycleRecognition("restart", "MISSION SUCCESS Press ‘'R' to restart!",

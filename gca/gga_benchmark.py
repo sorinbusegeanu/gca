@@ -1710,6 +1710,11 @@ _VERSION_EXECUTION_PROFILES["V2.4.4-GCA-Starter"] = {
     "starter_version": "V2.4.4",
     "profile_description": "GCA Starter V2.4.4 confirms a lifecycle transition when a physically verified recovery action is followed by two fresh observations that no longer match the recognized lifecycle screen. This supports active game screens without textual HUD labels while preserving contextual lifecycle and independent evaluation requirements",
 }
+_VERSION_EXECUTION_PROFILES["V2.4.5-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.4.4-GCA-Starter"],
+    "starter_version": "V2.4.5",
+    "profile_description": "GCA Starter V2.4.5 reuses the Start_Restart screenshot OCR result in the independent recovery evaluator, avoiding a second synchronous Tesseract pass that pushed lifecycle decisions past the native runtime deadline. It retains correlated terminal execution feedback when OCR is pending, so an expired runtime action ID cannot strand lifecycle recovery or discard the first active-screen confirmation",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1868,7 +1873,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.4.4"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.4.5"}
 
 
 def latest_registered_version(agent: str,

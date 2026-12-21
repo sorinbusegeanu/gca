@@ -37,6 +37,48 @@ def test_eval_monitor_independently_confirms_success_and_retains_evidence(monkey
     assert (tmp_path / "obs-active-confirmed.png").is_file()
 
 
+def test_v2_reuses_screenshot_ocr_for_evaluation_without_a_second_blocking_pass(monkeypatch):
+    from types import SimpleNamespace
+    import numpy as np
+    from agents._gcastarter import start_restart
+    from agents._gcastarter.agent import GcaStarterV2Policy
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, ScriptPriorityQueue
+
+    image = _image()
+    recognition = start_restart.LifecycleRecognition("start", "PRESS SPACE TO START",
+        start_key="Space")
+    monkeypatch.setattr(start_restart, "recognize_lifecycle", lambda _image: recognition)
+    monkeypatch.setattr(start_restart, "evaluate_lifecycle_evidence", lambda _image:
+        (_ for _ in ()).throw(AssertionError("evaluation repeated blocking OCR")))
+    policy = GcaStarterV2Policy({"gcastarter_cpu_only": True})
+    policy._start_restart = start_restart.StartRestart(asynchronous_ocr=False)
+    policy._start_restart_eval = start_restart.StartRestartEvaluationMonitor()
+    policy._context = SimpleNamespace(game=SimpleNamespace(
+        player=SimpleNamespace(controls=SimpleNamespace(allowed_keys=("Space",),
+            lifecycle_keys=(), start_keys=("Space",), restart_keys=(), allow_mouse=False),
+            context=SimpleNamespace(control_notes="")), game_rules="", description=""))
+    policy._allowed_keys = {"Space"}
+    policy._allow_mouse = False
+    policy._viewport = (96, 60)
+    policy._script_library = ScriptLibrary(allowed_keys={"Space"}, allow_mouse=False)
+    policy._script_queue = ScriptPriorityQueue()
+    policy._lifecycle_scripts = {"start": [], "restart": []}
+    policy._lifecycle_script_ids = set()
+    policy._lifecycle_state = "unknown"
+    policy._lifecycle_recovery = None
+    policy.explorer = SimpleNamespace(arm=None)
+    observation = SimpleNamespace(image_bytes=image, screenshot_path=None,
+        public_info={"fps": 20}, t=0.2, observation_id="ocr-reuse-observation")
+
+    handled, action = policy._lifecycle_decision(observation,
+        np.zeros((60, 96), dtype=np.uint8), None, "unverified")
+
+    assert handled
+    assert action is not None
+    assert policy._start_restart_eval.pending is not None
+    assert len(policy._start_restart_eval.pending["attempts"]) == 1
+
+
 def test_eval_monitor_marks_timeout_and_counts_false_activation(monkeypatch):
     from agents._gcastarter import start_restart
 
