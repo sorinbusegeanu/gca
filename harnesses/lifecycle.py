@@ -501,7 +501,7 @@ def _ocr_image(path: Any, executable: str) -> str:
     # targeted region first so explicit completion/failure evidence can
     # preempt expensive full-frame and menu OCR. This function runs in the
     # lifecycle OCR worker; the gameplay decision loop never waits on it.
-    banner_result = run_ocr(banner_buffer.getvalue(), "6", .8)
+    banner_result = run_ocr(banner_buffer.getvalue(), "6", 1.5)
     banner_text = (banner_result.stdout.decode("utf-8", errors="replace")
         if banner_result is not None and isinstance(banner_result.stdout, bytes) else
         banner_result.stdout if banner_result is not None else "")
@@ -514,19 +514,19 @@ def _ocr_image(path: Any, executable: str) -> str:
     full_frame_scan_complete = False
     hud_result = full_result = center_result = None
     with ThreadPoolExecutor(max_workers=4, thread_name_prefix="lifecycle-ocr") as pool:
-        hud_future = pool.submit(run_ocr, hud_buffer.getvalue(), "6", .75)
-        full_future = pool.submit(run_ocr, full_buffer.getvalue(), "11", 1.5)
-        center_future = pool.submit(run_ocr, center_buffer.getvalue(), "6", .8)
+        hud_future = pool.submit(run_ocr, hud_buffer.getvalue(), "6", 1.5)
+        full_future = pool.submit(run_ocr, full_buffer.getvalue(), "11", 3.0)
+        center_future = pool.submit(run_ocr, center_buffer.getvalue(), "6", 1.5)
         try:
-            hud_result = hud_future.result(timeout=1.0)
+            hud_result = hud_future.result(timeout=2.0)
         except FutureTimeout:
             pass
         try:
-            full_result = full_future.result(timeout=2.0)
+            full_result = full_future.result(timeout=3.5)
         except FutureTimeout:
             pass
         try:
-            center_result = center_future.result(timeout=.9)
+            center_result = center_future.result(timeout=2.0)
         except FutureTimeout:
             pass
     if hud_result is not None:
@@ -566,7 +566,7 @@ def _ocr_image(path: Any, executable: str) -> str:
         boxes = subprocess.run([executable, "stdin", "stdout", "--psm", "6",
                 "-c", "tessedit_create_tsv=1"],
             input=_png_bytes(menu_crop), capture_output=True, text=False,
-            timeout=1.5, check=False)
+            timeout=3.0, check=False)
         if boxes.returncode == 0:
             tsv_text = (boxes.stdout.decode("utf-8", errors="replace")
                         if isinstance(boxes.stdout, bytes) else boxes.stdout or "")

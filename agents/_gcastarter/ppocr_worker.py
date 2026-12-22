@@ -237,7 +237,10 @@ def extract_capabilities(regions, image_size):
             r"\b(?:press|start|begin|play|restart|again|continue|game over|died|victory|complete)\b",
             line["text"], re.I)],
         "button_coordinates_normalized": list(lifecycle.button)
-            if lifecycle.button is not None else None}
+            if lifecycle.button is not None else None,
+        "button_candidates_normalized": [list(position) for position in (
+            *((lifecycle.button,) if lifecycle.button is not None else ()),
+            *lifecycle.alternative_buttons)]}
     if lifecycle.state == "unknown" and text.strip():
         lifecycle_result["status"] = "uncertain"
     return {"GetTextRegions": {"status": "found" if regions else "missing",

@@ -1888,7 +1888,7 @@ _VERSION_EXECUTION_PROFILES["V3.2.4-GCA-Starter"] = {
 _VERSION_EXECUTION_PROFILES["V3.2.5-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V3.2.4-GCA-Starter"],
     "starter_version": "V3.2.5",
-    "profile_description": "GCA Starter V3.2.5 renames the current gameplay coordinator module and policy mixin to descriptive gameplay names; execution behavior is unchanged",
+    "profile_description": "GCA Starter V3.2.5 renames the current gameplay coordinator module and policy mixin to descriptive gameplay names and gives retained-screenshot lifecycle and numeric-crop OCR subprocesses enough time to finish under the full test workload",
 }
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],

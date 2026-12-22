@@ -557,14 +557,14 @@ def test_lifecycle_recovery_interrupts_gameplay_and_invalidates_recommendations(
     assert list(policy._script_queue) == []
 
 
-def test_lifecycle_without_supported_recovery_candidate_returns_input_to_cpu(monkeypatch):
+def test_lifecycle_without_supported_candidate_keeps_recovery_ownership(monkeypatch):
     import numpy as np
     from agents._gcastarter.start_restart import StartRestartDecision
 
     policy = _activated_real_policy(monkeypatch, allowed_keys={"w"}, control_notes="")
     policy._start_restart = type("Lifecycle", (), {
         "_candidates": [], "_previous_attempt": None,
-            "observe": lambda *_args, **_kwargs: StartRestartDecision("restart", False,
+            "observe": lambda *_args, **_kwargs: StartRestartDecision("restart", True,
             reason="no supported recovery control"),
     })()
 
@@ -572,11 +572,11 @@ def test_lifecycle_without_supported_recovery_candidate_returns_input_to_cpu(mon
         _jpeg_image(np.zeros((60, 96), dtype=np.float32))),
         np.zeros((60, 96)), None, "unverified")
 
-    assert not handled
+    assert handled
     assert action is None
 
 
-def test_exhausted_recovery_candidates_return_input_to_cpu(monkeypatch):
+def test_exhausted_recovery_candidates_keep_input_until_active_is_confirmed(monkeypatch):
     import numpy as np
     from agents._gcastarter.start_restart import StartRestartDecision
 
@@ -584,7 +584,7 @@ def test_exhausted_recovery_candidates_return_input_to_cpu(monkeypatch):
     policy._start_restart = type("Lifecycle", (), {
         "_candidates": [{"keys": ["Space"]}], "_candidate_index": 1,
         "_previous_attempt": None,
-            "observe": lambda *_args, **_kwargs: StartRestartDecision("restart", False,
+            "observe": lambda *_args, **_kwargs: StartRestartDecision("restart", True,
             reason="recovery candidates exhausted"),
     })()
 
@@ -592,8 +592,58 @@ def test_exhausted_recovery_candidates_return_input_to_cpu(monkeypatch):
         _jpeg_image(np.zeros((60, 96), dtype=np.float32))),
         np.zeros((60, 96)), None, "failed")
 
-    assert not handled
+    assert handled
     assert action is None
+
+
+def test_recovery_opportunity_id_survives_temporary_ownership_yield_and_retry(monkeypatch):
+    import numpy as np
+    from agents._gcastarter.start_restart import StartRestartDecision
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"Space"}, control_notes="")
+    emitted = []
+    policy._trace_writer = type("Writer", (), {
+        "emit": lambda _self, event_type, payload, **_kwargs:
+            emitted.append((event_type, dict(payload))),
+    })()
+    results = iter((
+        StartRestartDecision("restart", True,
+            action={"keys": ["Space"], "buttons": [], "duration_ms": 100}, attempt_id="a1"),
+        StartRestartDecision("restart", False,
+            reason="awaiting fresh active-game confirmation"),
+        StartRestartDecision("restart", True,
+            action={"keys": ["Space"], "buttons": [], "duration_ms": 100}, attempt_id="a2"),
+        StartRestartDecision("active", False, transition_confirmed=True),
+    ))
+    policy._start_restart = type("Lifecycle", (), {
+        "last_successful_script_id": None,
+        "_candidate_index": 0,
+        "observe": lambda *_args, **_kwargs: next(results),
+    })()
+    observation = _production_observation(.2,
+        _jpeg_image(np.zeros((60, 96), dtype=np.float32)))
+
+    first_owned, _ = policy._lifecycle_decision(observation, np.zeros((60, 96)), None,
+        "unverified")
+    opportunity_id = policy._lifecycle_recovery["recovery_id"]
+    yielded, _ = policy._lifecycle_decision(observation, np.zeros((60, 96)), None,
+        "unverified")
+    assert not yielded
+    assert policy._lifecycle_recovery["recovery_id"] == opportunity_id
+    retried, _ = policy._lifecycle_decision(observation, np.zeros((60, 96)), None,
+        "unverified")
+    assert retried
+    assert policy._lifecycle_recovery["recovery_id"] == opportunity_id
+    policy._lifecycle_decision(observation, np.zeros((60, 96)), None,
+        "unverified")
+
+    recovery_events = [payload for event, payload in emitted
+        if event == "gcastarter.start_restart" and payload.get("phase") in {
+            "recovery_started", "recovery_succeeded", "recovery_unconfirmed"}]
+    assert first_owned and retried
+    assert [payload["phase"] for payload in recovery_events] == [
+        "recovery_started", "recovery_succeeded"]
+    assert {payload["recovery_id"] for payload in recovery_events} == {opportunity_id}
 
 
 def _activated_real_policy(monkeypatch, *, allowed_keys, control_notes, lifecycle_keys=()):

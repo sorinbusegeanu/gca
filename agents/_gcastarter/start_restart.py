@@ -25,8 +25,8 @@ SAMPLE_INTERVAL_S = 0.20
 SIMILARITY_THRESHOLD = 0.80
 SAMPLES_REQUIRED = 3
 RECOVERY_REFERENCE_THRESHOLD = 0.80
-OCR_TOTAL_BUDGET_S = 2.0
-OCR_PASS_TIMEOUT_S = 1.2
+OCR_TOTAL_BUDGET_S = 5.0
+OCR_PASS_TIMEOUT_S = 3.0
 MAX_BUTTON_OCR_ATTEMPTS = 3
 OCR_LOCAL_REGION_SIZE = (90, 60)
 OCR_LOCAL_CHANGE_THRESHOLD = 10.0
@@ -45,7 +45,7 @@ _START_TEXT = re.compile(r"\b(title screen|start game|new game|click to start)\b
 _RESTART_TEXT = re.compile(r"\b(game over|you died|try again|play again|mission success|mission complete|level complete|victory)\b", re.I)
 _COMPLETION_TEXT = re.compile(r"\b(congratulations?|you win|earned\s+(?:a\s+)?reward|level complete|mission complete|victory)\b", re.I)
 _ACTIVE_HUD = re.compile(r"\b(?:score|health|lives?|energy|level|time)\s*[:#]?\s*\d+", re.I)
-_BUTTON = re.compile(r"\b(start|begin|play|continue|restart|try again|play again)\b", re.I)
+_BUTTON = re.compile(r"\b(ok|start|begin|play|continue|restart|try again|play again)\b", re.I)
 
 
 def _fuzzy_phrase(text: str, phrase: str) -> bool:
@@ -100,13 +100,18 @@ def _classify_lifecycle(text: str, boxes, image_size) -> LifecycleRecognition:
     restart_match = _RESTART_KEY.search(text)
     start_match = _START_KEY.search(text)
     restart_cue, start_cue = _lifecycle_cues(text)
-    menu_start = bool(re.search(r"\bplay\b", text, re.I) and re.search(
-        r"\b(?:settings|credits|exit)\b", text, re.I))
+    menu_start = bool(re.search(r"\b(?:play|continue)\b", text, re.I) and re.search(
+        r"\b(?:settings|credits|exit|main menu)\b", text, re.I))
     verified_buttons = [(token.removeprefix("BUTTON:"), box)
         for token, box in boxes if token.startswith("BUTTON:") or menu_start]
-    button = _button_from_boxes(verified_buttons, image_size)
+    button_candidates = _button_candidates_from_boxes(verified_buttons, image_size)
+    button = button_candidates[0][1] if button_candidates else None
+    ok_button = any(label == "ok" for label, _position in button_candidates)
+    defeat_result = (_fuzzy_phrase(text, "defeat") and (ok_button or
+        (re.search(r"\bgame\s+duration\b", text, re.I) and
+         re.search(r"\btiles?\s+excavated\b", text, re.I))))
     active_hud = bool(_ACTIVE_HUD.search(text))
-    if restart_cue:
+    if restart_cue or defeat_result:
         state = "restart"
     elif start_cue:
         state = "start"
@@ -123,17 +128,33 @@ def _classify_lifecycle(text: str, boxes, image_size) -> LifecycleRecognition:
     start_key = (_normalize_key(start_match.group(1)) if start_match and
         start_match.group(1).casefold() != "any key" else
         _instruction_key(text, r"start|begin|play"))
-    return LifecycleRecognition(state, text, button, restart_key, start_key)
+    return LifecycleRecognition(state, text, button, restart_key, start_key,
+        alternative_buttons=tuple(position for _label, position in button_candidates[1:]))
+
+
+def _button_candidates_from_boxes(boxes, image_size):
+    width, height = image_size
+    labels = {"ok", "start", "begin", "play", "continue", "restart", "try again", "play again"}
+    candidates = []
+    for token, box in boxes:
+        normalized = re.sub(r"[^a-z ]", "", token.casefold()).strip()
+        label = max(labels, key=lambda expected: SequenceMatcher(None,
+            normalized, expected).ratio(), default="")
+        if SequenceMatcher(None, normalized, label).ratio() < .90:
+            continue
+        position = ((box[0] + box[2]) / (2 * width),
+            (box[1] + box[3]) / (2 * height))
+        if not any(candidate_label == label and
+                abs(candidate[0] - position[0]) < .02 and
+                abs(candidate[1] - position[1]) < .02
+                for candidate_label, candidate in candidates):
+            candidates.append((label, position))
+    return candidates
 
 
 def _button_from_boxes(boxes, image_size):
-    width, height = image_size
-    labels = {"start", "begin", "play", "continue", "restart", "try again", "play again"}
-    for token, box in boxes:
-        normalized = re.sub(r"[^a-z ]", "", token.casefold()).strip()
-        if any(SequenceMatcher(None, normalized, label).ratio() >= .90 for label in labels):
-            return ((box[0] + box[2]) / (2 * width), (box[1] + box[3]) / (2 * height))
-    return None
+    candidates = _button_candidates_from_boxes(boxes, image_size)
+    return candidates[0][1] if candidates else None
 
 
 def _fuzzy_key_match(value: str) -> str | None:
@@ -202,7 +223,7 @@ def _visual_button_label(image_bytes: bytes, *, deadline: float | None = None) -
             except subprocess.TimeoutExpired:
                 continue
             label = re.sub(r"[^a-z ]", "", result.stdout.decode("utf-8", "replace").casefold()).strip()
-            labels = ("start", "begin", "play", "continue", "restart", "try again", "play again")
+            labels = ("ok", "start", "begin", "play", "continue", "restart", "try again", "play again")
             if any(SequenceMatcher(None, label, target).ratio() >= .90 for target in labels):
                 return label, bounds
     except (ImportError, OSError, ValueError, subprocess.SubprocessError):
@@ -219,6 +240,7 @@ class LifecycleRecognition:
     start_key: str | None = None
     alternative_restart_keys: tuple[str, ...] = ()
     alternative_start_keys: tuple[str, ...] = ()
+    alternative_buttons: tuple[tuple[float, float], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -840,9 +862,13 @@ class StartRestart:
                       "duration_ms": 100}
             if action not in candidates:
                 candidates.append(action)
-        if allow_mouse and recognition.button is not None:
-            candidates.insert(0, {"keys": [], "buttons": ["left"],
-                "mouse_position": list(recognition.button), "wheel": 0, "duration_ms": 50})
+        if allow_mouse:
+            positions = tuple(dict.fromkeys(position for position in (
+                recognition.button, *recognition.alternative_buttons) if position is not None))
+            button_actions = [{"keys": [], "buttons": ["left"],
+                "mouse_position": list(position), "wheel": 0, "duration_ms": 50}
+                for position in positions]
+            candidates[0:0] = button_actions
         return candidates
 
     @staticmethod
@@ -877,9 +903,20 @@ class StartRestart:
                 button = None
         except (TypeError, ValueError):
             button = None
+        button_candidates = []
+        for value in lifecycle.get("button_candidates_normalized", ()) or ():
+            try:
+                position = (float(value[0]), float(value[1]))
+            except (TypeError, ValueError, IndexError):
+                continue
+            if all(0.0 <= component <= 1.0 for component in position):
+                button_candidates.append(position)
+        positions = tuple(dict.fromkeys(position for position in (button,
+            *button_candidates) if position is not None))
         return LifecycleRecognition(state, str(lifecycle.get("text") or ""), button,
             str(lifecycle["restart_key"]) if lifecycle.get("restart_key") else None,
-            str(lifecycle["start_key"]) if lifecycle.get("start_key") else None)
+            str(lifecycle["start_key"]) if lifecycle.get("start_key") else None,
+            alternative_buttons=tuple(position for position in positions if position != button))
 
     @staticmethod
     def _combine_lifecycle_evidence(tesseract: LifecycleRecognition,
@@ -905,19 +942,30 @@ class StartRestart:
                 " ".join(text for text in (tesseract.text, ppocr.text) if text),
                 primary.button or (secondary.button if secondary else None),
                 primary.restart_key, primary.start_key,
-                alternate_restart, alternate_start)
+                alternate_restart, alternate_start,
+                tuple(dict.fromkeys(position for candidate in matches
+                    for position in (candidate.button, *candidate.alternative_buttons)
+                    if position is not None and position != primary.button)))
         if tesseract.state == "active" or ppocr.state == "active":
             active = tesseract if tesseract.state == "active" else ppocr
             other = ppocr if active is tesseract else tesseract
             return LifecycleRecognition("active",
                 " ".join(text for text in (tesseract.text, ppocr.text) if text),
                 active.button or other.button, active.restart_key or other.restart_key,
-                active.start_key or other.start_key)
+                active.start_key or other.start_key,
+                alternative_buttons=tuple(dict.fromkeys(position for candidate in
+                    (active, other) for position in (candidate.button,
+                    *candidate.alternative_buttons)
+                    if position is not None and position != active.button)))
         return LifecycleRecognition("unknown",
             " ".join(text for text in (tesseract.text, ppocr.text) if text),
             tesseract.button or ppocr.button,
             tesseract.restart_key or ppocr.restart_key,
-            tesseract.start_key or ppocr.start_key)
+            tesseract.start_key or ppocr.start_key,
+            alternative_buttons=tuple(dict.fromkeys(position for candidate in
+                (tesseract, ppocr) for position in (candidate.button,
+                *candidate.alternative_buttons)
+                if position is not None and position != (tesseract.button or ppocr.button))))
 
     def observe(self, image_bytes: bytes, *, elapsed_s: float, observation_id: str | None,
                 instructions: str = "", allowed_keys: Sequence[str] = (),

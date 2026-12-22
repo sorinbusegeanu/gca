@@ -23,6 +23,39 @@ def _recognition(monkeypatch, *records):
     monkeypatch.setattr(feature, "recognize_lifecycle", next_record)
 
 
+def _retained_v323_event(game_key, observation_suffix):
+    import json
+
+    root = Path(__file__).resolve().parents[1] / "data/experiments/v323-20261222_104528-gcastarter/gcastarter_debug"
+    directories = [path for path in root.iterdir() if game_key.casefold() in path.name.casefold()]
+    if not directories:
+        pytest.skip("retained V3.2.3 OCR evidence is unavailable")
+    events_path = directories[0] / "events.jsonl"
+    for line in events_path.read_text(encoding="utf-8").splitlines():
+        event = json.loads(line)
+        if (event.get("event_type") == "gcastarter.ppocrv5" and
+                str(event.get("observation_id") or "").endswith(observation_suffix)):
+            screenshot = directories[0] / str(event["screenshot_ref"])
+            return event, screenshot.read_bytes()
+    pytest.skip(f"retained {game_key} observation {observation_suffix} is unavailable")
+
+
+def _recognition_from_retained_ppocr_event(event, image_bytes):
+    from agents._gcastarter.start_restart import _classify_lifecycle
+
+    from PIL import Image
+    from io import BytesIO
+
+    payload = event["payload"]
+    capability = payload.get("tool_results", {}).get("StartRestart", {})
+    text = capability.get("measurements", {}).get("text", "")
+    regions = payload.get("regions", ())
+    boxes = [(f"BUTTON:{region.get('text', '')}", tuple(region["bbox"]))
+        for region in regions if region.get("text") and region.get("bbox")]
+    size = Image.open(BytesIO(image_bytes)).size
+    return _classify_lifecycle(text, boxes, size)
+
+
 def test_initial_start_uses_ocr_grounded_button_and_confirms_active_transition(monkeypatch):
     _recognition(monkeypatch,
         feature.LifecycleRecognition("start", "PLAY", button=(0.42, 0.67)))
@@ -823,7 +856,7 @@ def test_failed_registration_feedback_advances_start_restart_candidate(monkeypat
     assert next_candidate.attempt_id != first.attempt_id
 
 
-def test_unknown_and_exhausted_states_release_input_ownership(monkeypatch):
+def test_unknown_releases_input_but_exhausted_recognized_recovery_keeps_ownership(monkeypatch):
     _recognition(monkeypatch, feature.LifecycleRecognition("unknown", ""),
         feature.LifecycleRecognition("restart", "GAME OVER"),
         feature.LifecycleRecognition("restart", "GAME OVER"))
@@ -840,7 +873,91 @@ def test_unknown_and_exhausted_states_release_input_ownership(monkeypatch):
     assert unknown.state == "unknown" and not unknown.owns_input
     assert first.owns_input
     assert exhausted.reason == "recovery candidates exhausted"
-    assert not exhausted.owns_input
+    assert exhausted.owns_input
+
+
+def test_fresh_recovery_control_resumes_after_candidate_pool_was_exhausted(monkeypatch):
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition("start", "Press Space to start", start_key="Space"),
+        feature.LifecycleRecognition("start", "Press R to start", start_key="r"),
+        feature.LifecycleRecognition("start", "Press R to start", start_key="r"))
+    controller = feature.StartRestart()
+    first = controller.observe(_frame(), elapsed_s=0, observation_id="retry-0",
+        allowed_keys=("space",), allow_mouse=False)
+    exhausted = controller.observe(_frame(), elapsed_s=.2, observation_id="retry-1",
+        allowed_keys=("space",), allow_mouse=False,
+        previous_execution_status="failed", previous_execution_attempt_id=first.attempt_id)
+    resumed = controller.observe(_frame(), elapsed_s=.4, observation_id="retry-2",
+        allowed_keys=("space", "r"), allow_mouse=False)
+
+    assert exhausted.owns_input
+    assert exhausted.reason == "recovery candidates exhausted"
+    assert resumed.action["keys"] == ["r"]
+    assert resumed.owns_input
+
+
+def test_fresh_mouse_recovery_candidates_from_both_engines_are_preserved():
+    tesseract = feature.LifecycleRecognition("restart", "GAME OVER",
+        button=(.25, .35), restart_key="r")
+    ppocr = feature.LifecycleRecognition("restart", "MISSION COMPLETE",
+        button=(.75, .65), restart_key="space")
+    combined = feature.StartRestart._combine_lifecycle_evidence(tesseract, ppocr)
+    candidates = feature.StartRestart._build_candidates(combined,
+        allowed_keys=("r", "space"), lifecycle_keys=(), start_keys=(), restart_keys=(),
+        allow_mouse=True, instructions="")
+
+    assert {tuple(candidate["mouse_position"]) for candidate in candidates
+        if candidate.get("buttons")} == {(.25, .35), (.75, .65)}
+    assert {candidate["keys"][0] for candidate in candidates if candidate.get("keys")} == {
+        "r", "space"}
+
+
+def test_retained_v323_asteroid_and_off_line_evidence_refreshes_same_state_controls(monkeypatch):
+    asteroid_event, asteroid_image = _retained_v323_event("asteroid_capitalist", ":4")
+    offline_event, offline_image = _retained_v323_event("off_line", ":5992")
+    asteroid = _recognition_from_retained_ppocr_event(asteroid_event, asteroid_image)
+    offline = _recognition_from_retained_ppocr_event(offline_event, offline_image)
+    assert asteroid.state == offline.state == "start"
+    _recognition(monkeypatch, asteroid, offline)
+    controller = feature.StartRestart()
+
+    first = controller.observe(asteroid_image, elapsed_s=.2,
+        observation_id=asteroid_event["observation_id"], allowed_keys=("space",),
+        allow_mouse=True)
+    next_screen = controller.observe(offline_image, elapsed_s=.4,
+        observation_id=offline_event["observation_id"], allowed_keys=("space",),
+        allow_mouse=True, previous_execution_status="completed",
+        previous_execution_attempt_id=first.attempt_id)
+
+    assert first.action["mouse_position"] == pytest.approx(
+        asteroid.button)
+    assert next_screen.action["keys"] == ["Space"]
+    assert next_screen.owns_input
+
+
+def test_retained_v323_cavebots_defeat_ok_then_play_is_sequential(monkeypatch):
+    defeat_event, defeat_image = _retained_v323_event("cavebots", ":1932")
+    menu_event, menu_image = _retained_v323_event("cavebots", ":2336")
+    defeat = _recognition_from_retained_ppocr_event(defeat_event, defeat_image)
+    menu = _recognition_from_retained_ppocr_event(menu_event, menu_image)
+    assert defeat.state == "restart"
+    assert defeat.button is not None
+    assert menu.state == "start"
+    _recognition(monkeypatch, defeat, menu)
+    controller = feature.StartRestart()
+
+    confirm = controller.observe(defeat_image, elapsed_s=96.6,
+        observation_id=defeat_event["observation_id"], allowed_keys=(),
+        allow_mouse=True)
+    play = controller.observe(menu_image, elapsed_s=116.8,
+        observation_id=menu_event["observation_id"], allowed_keys=(),
+        allow_mouse=True, previous_execution_status="completed",
+        previous_execution_attempt_id=confirm.attempt_id)
+
+    assert confirm.action["buttons"] == ["left"]
+    assert play.state == "start"
+    assert play.action["buttons"] == ["left"]
+    assert play.action["mouse_position"] != confirm.action["mouse_position"]
 
 
 def test_pending_native_recovery_does_not_advance_candidate_or_retry(monkeypatch):
