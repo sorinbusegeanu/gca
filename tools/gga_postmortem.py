@@ -242,8 +242,14 @@ def collect_strategic_request_evidence(events: Iterable[Mapping[str, Any]],
                 not sources[source_id].get("image_path")]
         elif kind in response_types and _is_strategic_request(event):
             responses[request_id] = event
+        elif kind == "gcastarter.strategic_scripts" and request_id in requests:
+            registered = payload.get("registered_script_ids") or []
+            generated = [str(value) for value in registered if value]
+            requests[request_id]["generated_script_ids"] = list(dict.fromkeys([
+                *requests[request_id].get("generated_script_ids", ()), *generated]))
 
     selected: dict[tuple[str, str, str], dict[str, Any]] = {}
+    request_by_invocation: dict[str, tuple[str, str]] = {}
     for event in rows:
         kind = str(event.get("event_type") or "")
         payload = _payload(event)
@@ -272,10 +278,16 @@ def collect_strategic_request_evidence(events: Iterable[Mapping[str, Any]],
                 selected.setdefault((request_id, script_id, execution_id), {
                     "request_id": request_id, "script_id": script_id,
                     "execution_id": execution_id, "selection_elapsed_s": _time(event)})
+                request_by_invocation[execution_id] = (request_id, script_id)
         elif kind == "gcastarter.gameplay_execution_evidence":
             execution_id = str(payload.get("execution_id") or payload.get("script_execution_id") or "")
-            request_id = str(payload.get("request_id") or "")
+            invocation_id = str(_correlations(event).get("script_execution_id") or
+                payload.get("script_execution_id") or execution_id)
+            linked = request_by_invocation.get(invocation_id)
+            request_id = str(payload.get("request_id") or (linked[0] if linked else ""))
             script_id = str(payload.get("script_id") or "")
+            if linked and not script_id:
+                script_id = linked[1]
             if request_id and script_id and execution_id:
                 identity = (request_id, script_id, execution_id)
                 row = selected.setdefault(identity, {"request_id": request_id,
@@ -1858,10 +1870,9 @@ def _build_prompt(evidence: Mapping[str, Any], metrics: Mapping[str, Any], *,
         "\nTrace-derived input gaps and repeated-action candidates that need visual confirmation:\n" +
         json.dumps(input_activity, ensure_ascii=False,
                    separators=(",", ":")) +
-        "\nPP-OCR recognized gameplay text and explicit failure-message assessments, including "
-        "source observations and associated script executions:\n" +
-        json.dumps({"recognized_text": evidence.get("recognized_gameplay_text", []),
-            "failure_assessments": evidence.get("gameplay_failure_assessments", [])},
+        "\nOCR recognized text from both engines, with source observations and timestamps. "
+        "Classify these observations independently; ignore any earlier in-game assessment labels:\n" +
+        json.dumps(evidence.get("recognized_gameplay_text", []),
             ensure_ascii=False, separators=(",", ":")) +
         "\nStrategic LLM findings, exact preceding memory and subsequent responses (chronological):\n" +
         json.dumps({"reviewed_screenshot_ids": [row["screenshot_id"]
@@ -2163,7 +2174,7 @@ def calculate_strategic_performance_metrics(events: Iterable[Mapping[str, Any]])
     by_observation: dict[str, dict[str, float]] = {}
     by_request: dict[str, dict[str, float]] = {}
     request_observations: dict[str, str] = {}
-    request_starts: dict[str, tuple[float, float | None, str]] = {}
+    request_starts: dict[str, tuple[float | None, float | None, str]] = {}
     for event in events:
         if event.get("event_type") not in {"model.request.created", "model.request", "vlm.request"}:
             continue
@@ -2178,20 +2189,29 @@ def calculate_strategic_performance_metrics(events: Iterable[Mapping[str, Any]])
             clock = _finite_number(payload.get("request_started_monotonic"))
         game_time = _time(event)
         if request_id and (clock is not None or game_time is not None):
-            request_starts.setdefault(request_id, (clock if clock is not None else game_time,
-                game_time, str(payload.get("request_type") or "strategic_scripts")))
+            request_starts.setdefault(request_id, (clock, game_time,
+                str(payload.get("request_type") or "strategic_scripts")))
         if request_id and source:
             request_observations[request_id] = str(source)
     # P09 is measured between actual request submissions, not scheduler counters.
-    for prior, current in zip(sorted(request_starts.items(), key=lambda row: row[1][0]),
-                              sorted(request_starts.items(), key=lambda row: row[1][0])[1:]):
-        if prior[0] == current[0]:
-            continue
-        left, right = prior[1], current[1]
-        if left[2] == right[2] and right[0] >= left[0]:
-            interval = float(right[0] - left[0])
-            by_metric.setdefault("P09", []).append(interval)
-            by_request.setdefault(current[0], {})["P09"] = interval
+    has_complete_monotonic = bool(request_starts) and all(
+        values[0] is not None for values in request_starts.values())
+    has_complete_elapsed = bool(request_starts) and all(
+        values[1] is not None for values in request_starts.values())
+    clock_index = 0 if has_complete_monotonic else 1 if has_complete_elapsed else None
+    if clock_index is not None:
+        request_groups: dict[str, list[tuple[str, tuple[float | None, float | None, str]]]] = {}
+        for request_id, values in request_starts.items():
+            request_groups.setdefault(values[2], []).append((request_id, values))
+        for group in request_groups.values():
+            ordered_request_starts = sorted(group, key=lambda row: float(row[1][clock_index]))
+            for prior, current in zip(ordered_request_starts, ordered_request_starts[1:]):
+                left, right = prior[1], current[1]
+                if (right[clock_index] is not None and left[clock_index] is not None and
+                        right[clock_index] >= left[clock_index]):
+                    interval = float(right[clock_index] - left[clock_index])
+                    by_metric.setdefault("P09", []).append(interval)
+                    by_request.setdefault(current[0], {})["P09"] = interval
     for event in events:
         if event.get("event_type") != "gcastarter.performance":
             continue
@@ -2206,6 +2226,8 @@ def calculate_strategic_performance_metrics(events: Iterable[Mapping[str, Any]])
             value = activation - deadline
         elif metric == "P09":
             # Recomputed above from unique request-submission timestamps.
+            continue
+        if metric == "P07" and value is None:
             continue
         if not metric or not isinstance(value, (int, float)) or isinstance(value, bool):
             continue
