@@ -766,12 +766,12 @@ def test_gcastarter_cpu_mode_passes_cpu_backend_without_model_preflight(
 
 
 def test_gcastarter_cpu_policy_initializes_without_strategic_components():
-    from agents._gcastarter.agent import GcaStarterV2Policy
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
     from agents.gga_adapter import _default_harness_factory
 
     policy = _default_harness_factory({"agent_kind": "gcastarter",
         "gcastarter_architecture": "script_v2", "gcastarter_cpu_only": True})
-    assert isinstance(policy, GcaStarterV2Policy)
+    assert isinstance(policy, GcaStarterGameplayPolicy)
     assert policy.cpu_only is True
     assert policy.client is None
     assert not hasattr(policy, "reasoning_memory")
@@ -781,9 +781,9 @@ def test_gcastarter_cpu_policy_initializes_without_strategic_components():
 def test_gcastarter_cpu_decisions_do_not_touch_strategic_pipeline(monkeypatch):
     import asyncio
     from types import SimpleNamespace
-    from agents._gcastarter.agent import GcaStarterV2Policy
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
 
-    policy = GcaStarterV2Policy({"gcastarter_cpu_only": True})
+    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True})
     game = SimpleNamespace(game_id="fixture", title="Fixture", game_rules="Press Space to start",
         width=32, height=24, player=SimpleNamespace(context=SimpleNamespace(
             control_notes="Space starts the game"), controls=SimpleNamespace(
@@ -899,8 +899,8 @@ def test_postmortem_disabled_does_not_import_or_call_analysis(monkeypatch, tmp_p
 ])
 def test_v2_policy_builds_each_openai_compatible_model_client(
         backend, model, endpoint):
-    from agents._gcastarter.agent import GcaStarterV2Policy
-    policy = GcaStarterV2Policy({"gcastarter_strategic_backend": backend,
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
+    policy = GcaStarterGameplayPolicy({"gcastarter_strategic_backend": backend,
         "gamescaling_model": model, "gamescaling_api_url": endpoint,
         "gamescaling_reasoning_effort": "off" if model.startswith("qwen4") else None})
     assert policy.client.model == model
@@ -912,8 +912,8 @@ def test_v2_policy_builds_each_openai_compatible_model_client(
 
 def test_v2_policy_constructs_codex_app_server_backend():
     import asyncio
-    from agents._gcastarter.agent import GcaStarterV2Policy
-    policy = GcaStarterV2Policy({"gcastarter_strategic_backend": "codex_app_server",
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
+    policy = GcaStarterGameplayPolicy({"gcastarter_strategic_backend": "codex_app_server",
         "gcastarter_codex_effort": "low"})
     assert policy.client.backend.model == "gpt-6-luna"
     assert policy.client.backend.effort == "low"
@@ -1325,8 +1325,8 @@ def test_gamescaling_structured_request_sets_strata_reasoning_effort():
 
 
 def test_script_v2_accepts_gamescaling_client_for_qwen_strategic_inference():
-    from agents._gcastarter.agent import GcaStarterV2Policy
-    policy = GcaStarterV2Policy({
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
+    policy = GcaStarterGameplayPolicy({
         "gcastarter_strategic_backend": "gamescaling", "gamescaling_model": "qwen3.8-27b-iq3-s",
         "gamescaling_api_url": "http://127.0.0.1:30002/v1"})
     try:

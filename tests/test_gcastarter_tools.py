@@ -61,11 +61,11 @@ def test_get_score_is_stateless_and_returns_none_for_unreliable_numeric_text():
 
 def test_v2_queues_scalar_score_readings_without_owning_score_history():
     import queue
-    from agents._gcastarter.v2 import GcaStarterV2Mixin
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
     from agents.gcastarter import NotebookExplorer
     from agents._gcastarter.observation_tools import GetScore, OCRToolInput
 
-    policy = object.__new__(GcaStarterV2Mixin)
+    policy = object.__new__(GcaStarterGameplayMixin)
     policy.explorer = NotebookExplorer(seed=7)
     policy._pending_score_results = queue.SimpleQueue()
     policy._score_context_generation = 0
@@ -88,10 +88,10 @@ def test_v2_queues_scalar_score_readings_without_owning_score_history():
 def test_v2_score_readings_keep_source_observation_and_execution_attribution(monkeypatch):
     import queue
     import threading
-    from agents._gcastarter.v2 import GcaStarterV2Mixin
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
     from agents.gcastarter import NotebookExplorer
 
-    policy = object.__new__(GcaStarterV2Mixin)
+    policy = object.__new__(GcaStarterGameplayMixin)
     policy.explorer = NotebookExplorer(seed=7)
     policy._pending_score_results = queue.SimpleQueue()
     policy._score_context_generation = 3
@@ -117,10 +117,10 @@ def test_v2_score_readings_keep_source_observation_and_execution_attribution(mon
 
 def test_v2_verified_score_history_deduplicates_native_chunks_by_script_invocation():
     from collections import deque
-    from agents._gcastarter.v2 import GcaStarterV2Mixin
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
     import pytest
 
-    policy = object.__new__(GcaStarterV2Mixin)
+    policy = object.__new__(GcaStarterGameplayMixin)
     policy._score_execution_history = deque(maxlen=512)
     for timestamp in (0.2, 0.4):
         policy._record_v2_score_execution({"source": "gcastarter_cpu_script",
@@ -201,12 +201,12 @@ def test_stability_and_visual_reference_tools_return_scored_evidence():
 
 
 def test_score_debug_events_are_written_to_trace_and_debug_event_log():
-    from agents._gcastarter.v2 import GcaStarterV2Mixin
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
     from agents._gcastarter.cpu import NotebookExplorer
 
     trace_events = []
     debug_events = []
-    policy = object.__new__(GcaStarterV2Mixin)
+    policy = object.__new__(GcaStarterGameplayMixin)
     policy.explorer = NotebookExplorer(seed=7)
     policy._trace_writer = SimpleNamespace(emit=lambda kind, payload, **kwargs:
         trace_events.append((kind, dict(payload), kwargs)))

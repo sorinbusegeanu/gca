@@ -30,7 +30,7 @@ _gray = grayscale_thumbnail
 
 
 from agents._gcastarter.cpu import NotebookExplorer
-from agents._gcastarter.v2 import GcaStarterV2Mixin
+from agents._gcastarter.gameplay import GcaStarterGameplayMixin
 from agents._gcastarter.start_restart import VisualTitleMatcher
 
 
@@ -148,7 +148,7 @@ class StarterReasoningMemory:
         return bool(self.entries)
 
 
-class GcaStarterPolicy(GcaStarterV2Mixin):
+class GcaStarterPolicy(GcaStarterGameplayMixin):
     """Notebook-style CPU actions with fresh asynchronous model overrides."""
 
     cpu_lifecycle_enabled = False
@@ -732,7 +732,7 @@ class GcaStarterPolicy(GcaStarterV2Mixin):
 
 def make_gcastarter_policy(config: dict[str, Any]):
     if str(config.get("gcastarter_architecture", "v1")) == "script_v2":
-        from agents._gcastarter.agent import GcaStarterV2Policy
-        return GcaStarterV2Policy(config)
+        from agents._gcastarter.agent import GcaStarterGameplayPolicy
+        return GcaStarterGameplayPolicy(config)
     return GcaStarterPolicy(config)
 

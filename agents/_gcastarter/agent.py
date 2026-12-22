@@ -1,4 +1,4 @@
-"""Standalone GCA Starter V2 policy implementation."""
+"""Standalone GCA Starter gameplay policy implementation."""
 from __future__ import annotations
 
 import asyncio
@@ -7,10 +7,10 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from agents._gcastarter.cpu import NotebookExplorer
-from agents._gcastarter.v2 import GcaStarterV2Mixin
+from agents._gcastarter.gameplay import GcaStarterGameplayMixin
 
 
-class GcaStarterV2Policy(GcaStarterV2Mixin):
+class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
     """CPU script selection with optional asynchronous strategic proposals."""
 
     def __init__(self, config: Mapping[str, Any] | None = None):

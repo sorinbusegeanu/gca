@@ -83,7 +83,7 @@ See [ABTI methodology](trace-analysis/ABTI.md) for evidence collection, the [sco
 
 ## 6. V3 — Script-based adaptive gameplay
 
-GCA Starter V3 uses the independent script-based runtime in `agents/_gcastarter/agent.py` and `agents/_gcastarter/v2.py`, configured through `agents/_gcastarter/config.py`. A CPU agent continuously selects and executes scripts from a library. An optional strategic LLM asynchronously analyzes gameplay and supplies recommendations; it is not on the action-dispatch path. The standalone policy does not initialize legacy tactical inference, Agent57 or adaptive-strategy state.
+GCA Starter V3 uses the independent script-based runtime in `agents/_gcastarter/agent.py` and `agents/_gcastarter/gameplay.py`, configured through `agents/_gcastarter/config.py`. A CPU agent continuously selects and executes scripts from a library. An optional strategic LLM asynchronously analyzes gameplay and supplies recommendations; it is not on the action-dispatch path. The standalone policy does not initialize legacy tactical inference, Agent57 or adaptive-strategy state.
 
 ### 6.1 Episode-local scripts and transferable knowledge
 

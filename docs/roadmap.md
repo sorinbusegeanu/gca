@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 7.38
+# GCA Development Roadmap — Revision 7.39
 
 **Revision date:** 2026-12-22
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,7 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 7.39 | 2026-12-22 | Registers GCA Starter V3.2.5 as the active default. Renames the active gameplay coordinator module from `agents/_gcastarter/v2.py` to `agents/_gcastarter/gameplay.py`, renames its mixin and standalone policy classes, and updates runtime/test imports. Historical V2 records remain unchanged. Full unit suite validation is recorded in the V3.2.5 experiment note. No gameplay benchmark was run; gameplay impact is unvalidated. See `docs/experiments/GCA-Starter-V3.2.5-gameplay-module-rename.md`. |
 | 7.38 | 2026-12-22 | Registers GCA Starter V3.2.4 as the active default. Isolated OCR score decreases no longer replace the reward baseline; lifecycle-recognized context resets remain authoritative. Score observations are discarded outside confirmed active gameplay while lifecycle OCR continues. Verified script intervals are matched by overlap with the score measurement interval, including executions finishing after the screenshot. Focused CPU, V2 and version tests pass; no gameplay benchmark was run, so score impact is unvalidated. See `docs/experiments/GCA-Starter-V3.2.4-score-context-and-attribution.md`. |
 | 7.37 | 2026-12-22 | Registers GCA Starter V3.2.3 as the active default. The independent asynchronous PP-OCR worker now passes only its source-correlated StartRestart result to the existing lifecycle controller. Fresh recovery evidence from either PP-OCR or Tesseract outranks generic active-game recognition; PP-OCR evidence is accepted only for its source observation or when the controller's existing screenshot freshness check confirms it. Conflicting OCR recovery keys pass through existing supported-control filtering. The independent evaluator continues to use Tesseract; other PP-OCR capabilities and consumers are unchanged. Focused lifecycle and integration tests pass; no gameplay benchmark was run, so score impact is unvalidated. See `docs/experiments/GCA-Starter-V3.2.3-combined-lifecycle-ocr.md`. |
 | 7.36 | 2026-12-22 | Registers GCA Starter V3.2.2 as the active default. Score reward calculation events record previous/current scores, applied reward, rewarded script ID, source observation ID, attribution status and candidate executions. Explicit context resets and score decreases emit baseline-reset events with reason and prior/current values. Relevant CPU and trace/debug writer unit tests pass; reward math and gameplay behavior are unchanged. No gameplay benchmark was run. See `docs/experiments/GCA-Starter-V3.2.2-score-reward-debug-events.md`. |

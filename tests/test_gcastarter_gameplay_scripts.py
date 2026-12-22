@@ -5,7 +5,7 @@ from collections import deque
 import pytest
 
 
-def test_v2_response_validates_and_registers_scripts_independently():
+def test_gameplay_response_validates_and_registers_scripts_independently():
     from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
 
     library = ScriptLibrary(allowed_keys={"w", "Space"}, allow_mouse=True)
@@ -58,7 +58,7 @@ def test_recovery_score_ocr_is_drained_without_entering_reward_context():
     assert [reading["source_observation_id"] for reading in readings] == ["new-game"]
 
 
-def test_v2_script_conversion_preserves_inputs_and_converts_normalized_position():
+def test_gameplay_script_conversion_preserves_inputs_and_converts_normalized_position():
     from agents._gcastarter.strategic_scripts import script_step_to_action
 
     action = script_step_to_action({
@@ -203,7 +203,7 @@ def test_strategic_prompt_receives_compact_script_catalogue():
     {"mouse_position": [1.1, 0.5]},
     {"wheel": 1, "keys": ["w"]},
 ])
-def test_v2_script_rejects_unexecutable_steps(patch):
+def test_gameplay_script_rejects_unexecutable_steps(patch):
     from agents._gcastarter.strategic_scripts import ScriptLibrary
 
     step = {"keys": [], "mouse_buttons": [], "mouse_position": None,
@@ -227,7 +227,7 @@ def test_priority_queue_replaces_pending_items_without_touching_active_script():
     assert list(queue) == ["new-1", "new-2"]
 
 
-def test_v2_response_schema_is_strict_and_contains_script_contract():
+def test_gameplay_response_schema_is_strict_and_contains_script_contract():
     from agents._gcastarter.strategic_scripts import (GAMEPLAY_SCRIPT_SCHEMA,
         STRATEGIC_RESPONSE_SCHEMA)
 
@@ -277,7 +277,7 @@ def test_strategic_objective_indicator_rejects_out_of_bounds_boxes():
         raise AssertionError("out-of-bounds objective region was accepted")
 
 
-def test_v2_response_schema_declares_strategic_output_limits_without_changing_library_schema():
+def test_gameplay_response_schema_declares_strategic_output_limits_without_changing_library_schema():
     import re
     from agents._gcastarter.strategic_scripts import (
         GAMEPLAY_SCRIPT_SCHEMA, STRATEGIC_RESPONSE_SCHEMA)
@@ -303,7 +303,7 @@ def test_strategic_response_schema_can_apply_cli_script_and_word_limits():
     assert not re.fullmatch(pattern, " ".join(f"word{i}" for i in range(32)))
 
 
-def test_v2_response_accepts_output_limits_and_zero_new_scripts():
+def test_gameplay_response_accepts_output_limits_and_zero_new_scripts():
     from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
 
     library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
@@ -325,7 +325,7 @@ def test_v2_response_accepts_output_limits_and_zero_new_scripts():
     assert len(result.findings.split()) == 50
 
 
-def test_v2_response_accepts_thirty_new_scripts_with_four_steps_each():
+def test_gameplay_response_accepts_thirty_new_scripts_with_four_steps_each():
     from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
 
     library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
@@ -344,7 +344,7 @@ def test_v2_response_accepts_thirty_new_scripts_with_four_steps_each():
     assert all(len(script["steps"]) == 4 for script in result.registered_scripts)
 
 
-def test_v2_response_validation_obeys_configured_cli_limits():
+def test_gameplay_response_validation_obeys_configured_cli_limits():
     from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
 
     library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
@@ -376,7 +376,7 @@ def test_v2_response_validation_obeys_configured_cli_limits():
     ("findings", lambda r: r.update(findings=" ".join(f"word{i}" for i in range(301))),
      "at most 300 words"),
 ])
-def test_v2_runtime_rejects_responses_over_strategic_limits(field, mutate, message):
+def test_gameplay_runtime_rejects_responses_over_strategic_limits(field, mutate, message):
     from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
 
     library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
@@ -467,7 +467,7 @@ def test_explorer_uses_strategic_recommendations_as_learned_selection_prior():
     assert explorer._choose((recommended,)) == productive
 
 
-def test_v2_cpu_selection_receives_recommendations_without_queue_short_circuit(monkeypatch):
+def test_gameplay_cpu_selection_receives_recommendations_without_queue_short_circuit(monkeypatch):
     import asyncio
     import numpy as np
     from agents._gcastarter.start_restart import StartRestartDecision
@@ -708,7 +708,7 @@ def test_actual_policy_uses_directional_any_key_start_fallback(monkeypatch):
     assert policy._previous_script["script_id"].startswith("start-arrowright-")
 
 
-def test_v2_cpu_explorer_candidate_references_a_library_script():
+def test_gameplay_cpu_explorer_candidate_references_a_library_script():
     from agents.gcastarter import NotebookExplorer
 
     explorer = NotebookExplorer(seed=4)
@@ -890,7 +890,7 @@ def test_verified_execution_status_controls_script_advancement_and_learning():
     assert policy._action_succeeded(obs)
 
 
-def test_v2_accumulates_dispatch_and_native_completion_across_observations():
+def test_gameplay_accumulates_dispatch_and_native_completion_across_observations():
     from types import SimpleNamespace
     from agents.gcastarter import GcaStarterPolicy
 
@@ -919,7 +919,7 @@ def test_v2_accumulates_dispatch_and_native_completion_across_observations():
     assert result["actual_duration_ms"] == 200
 
 
-def test_v2_arbitrates_an_active_multichunk_script_step():
+def test_gameplay_arbitrates_an_active_multichunk_script_step():
     import asyncio
     import numpy as np
     from types import SimpleNamespace
@@ -1074,7 +1074,7 @@ def test_pending_execution_does_not_emit_another_native_action():
     assert execution["continued_program"] is True
 
 
-def test_v2_pending_execution_branch_returns_without_unbound_action_id():
+def test_gameplay_pending_execution_branch_returns_without_unbound_action_id():
     import asyncio
     import numpy as np
     from collections import deque
@@ -1137,7 +1137,7 @@ def test_v2_pending_execution_branch_returns_without_unbound_action_id():
     assert result.decision.plan.actions == []
 
 
-def test_v2_routes_cpu_gameplay_action_through_gameplay_script_path(monkeypatch):
+def test_gameplay_routes_cpu_gameplay_action_through_gameplay_script_path(monkeypatch):
     import asyncio
     import numpy as np
 
@@ -1980,9 +1980,9 @@ def test_position_specific_findings_expire_by_v3_memory_section():
 
 def test_v3_strategic_prompt_loads_the_requested_score_controller_contract():
     from types import SimpleNamespace
-    from agents._gcastarter.agent import GcaStarterV2Policy
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
 
-    policy = GcaStarterV2Policy({"gcastarter_cpu_only": True,
+    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True,
         "gcastarter_strategic_prompt_variant": "v3", "gcastarter_max_words": 37,
         "gcastarter_max_scripts": 37})
     prompt = policy._strategic_system_prompt()
@@ -2373,37 +2373,37 @@ def test_cpu_exploration_rewards_only_verified_script_execution():
 
 
 def test_standalone_v2_has_no_legacy_tactical_or_agent57_state():
-    from agents._gcastarter.agent import GcaStarterV2Policy
-    from agents._gcastarter.v2 import GcaStarterV2Mixin
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
     from agents.gcastarter import GcaStarterPolicy, StarterReasoningMemory
 
-    policy = GcaStarterV2Policy({"gcastarter_cpu_only": True})
+    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True})
 
     assert not any(hasattr(policy, name) for name in (
         "_task", "_proposal", "_request_generation", "_mute_until",
         "adaptive_strategy", "_adaptive_pending_action"))
-    assert not any(hasattr(GcaStarterV2Mixin, name) for name in (
+    assert not any(hasattr(GcaStarterGameplayMixin, name) for name in (
         "_submit", "_request_finished", "_ground_model_action", "_proposal_fresh"))
     assert all(hasattr(GcaStarterPolicy, name) for name in (
         "_submit", "_request_finished", "_ground_model_action", "_proposal_fresh"))
     assert StarterReasoningMemory.__module__ == "agents.gcastarter"
 
 
-def test_v2_episode_reset_clears_previous_strategic_findings():
-    from agents._gcastarter.agent import GcaStarterV2Policy
+def test_gameplay_episode_reset_clears_previous_strategic_findings():
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
 
-    policy = GcaStarterV2Policy({"gcastarter_cpu_only": True})
+    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True})
     policy._previous_strategic_findings = "old episode discovery"
     policy._reset_v2_episode_state()
 
     assert policy._previous_strategic_findings == ""
 
 
-def test_v2_findings_default_limit_is_300_words():
-    from agents._gcastarter.agent import GcaStarterV2Policy
+def test_gameplay_findings_default_limit_is_300_words():
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
     from agents._gcastarter.strategic_scripts import strategic_response_schema
 
-    policy = GcaStarterV2Policy({"gcastarter_cpu_only": True})
+    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True})
     assert policy._strategic_max_words == 300
     assert "0,299" in strategic_response_schema()["properties"]["findings"]["pattern"]
 
@@ -2423,18 +2423,18 @@ def test_cross_game_strategic_memory_merges_duplicate_free_general_advice(tmp_pa
 
 
 def test_gameplay_policy_does_not_own_cross_game_memory_consolidation():
-    from agents._gcastarter.agent import GcaStarterV2Policy
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
 
-    policy = GcaStarterV2Policy({"gcastarter_cpu_only": True})
+    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True})
     assert not hasattr(policy, "_consolidate_episode_memory")
 
 
 def test_configured_findings_limit_is_used_in_prompt_schema_and_retained_memory(tmp_path):
     from types import SimpleNamespace
-    from agents._gcastarter.agent import GcaStarterV2Policy
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
     from agents._gcastarter.strategic_scripts import ScriptLibrary, strategic_response_schema
 
-    policy = GcaStarterV2Policy({"gcastarter_cpu_only": True,
+    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True,
         "gcastarter_max_words": 80})
     policy._context = SimpleNamespace(game=SimpleNamespace(game_name="Test",
         game_id="test", game_rules="rules", description="", player=SimpleNamespace(

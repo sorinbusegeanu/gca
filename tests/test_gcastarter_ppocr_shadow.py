@@ -119,7 +119,7 @@ def test_v2_submits_retained_regions_to_shadow_worker(monkeypatch):
     import queue
     import threading
 
-    from agents._gcastarter.v2 import GcaStarterV2Mixin
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
 
     class Worker:
         def __init__(self):
@@ -129,7 +129,7 @@ def test_v2_submits_retained_regions_to_shadow_worker(monkeypatch):
             self.kwargs = kwargs
             return True
 
-    policy = object.__new__(GcaStarterV2Mixin)
+    policy = object.__new__(GcaStarterGameplayMixin)
     policy._ppocr_shadow = Worker()
     policy.debug_dump_writer = None
     policy._context = SimpleNamespace(game=SimpleNamespace(game_id="game"))
@@ -183,9 +183,9 @@ def test_shadow_ocr_processes_latest_waiting_frame_without_blocking_submitters()
 
 
 def test_shadow_ocr_submission_is_inert_without_debug_writer():
-    from agents._gcastarter.v2 import GcaStarterV2Mixin
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
 
-    class Policy(GcaStarterV2Mixin):
+    class Policy(GcaStarterGameplayMixin):
         debug_dump_enabled = False
         debug_dump_writer = None
         _ppocr_shadow = None
@@ -294,7 +294,7 @@ def test_resource_values_preserve_decimals_and_current_maximum():
 def test_standalone_v2_debug_policy_starts_ppocr_and_captures_observation(monkeypatch, tmp_path):
     import asyncio
 
-    from agents._gcastarter.agent import GcaStarterV2Policy
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
     from agents._gcastarter import debug_dump, ppocr_shadow
 
     writer = _Writer()
@@ -307,7 +307,7 @@ def test_standalone_v2_debug_policy_starts_ppocr_and_captures_observation(monkey
     monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path))
     monkeypatch.setenv("GCA_GGA_RUN_ID", "run-1")
 
-    policy = GcaStarterV2Policy({"gcastarter_cpu_only": True, "gcastarter_debug": True})
+    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True, "gcastarter_debug": True})
     trace_events = []
     policy.trace_writer = SimpleNamespace(emit=lambda kind, payload, **kwargs:
         trace_events.append((kind, dict(payload), kwargs)))

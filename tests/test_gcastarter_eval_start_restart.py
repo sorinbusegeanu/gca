@@ -41,7 +41,7 @@ def test_v2_reuses_screenshot_ocr_for_evaluation_without_a_second_blocking_pass(
     from types import SimpleNamespace
     import numpy as np
     from agents._gcastarter import start_restart
-    from agents._gcastarter.agent import GcaStarterV2Policy
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
     from agents._gcastarter.strategic_scripts import ScriptLibrary, ScriptPriorityQueue
 
     image = _image()
@@ -50,7 +50,7 @@ def test_v2_reuses_screenshot_ocr_for_evaluation_without_a_second_blocking_pass(
     monkeypatch.setattr(start_restart, "recognize_lifecycle", lambda _image: recognition)
     monkeypatch.setattr(start_restart, "evaluate_lifecycle_evidence", lambda _image:
         (_ for _ in ()).throw(AssertionError("evaluation repeated blocking OCR")))
-    policy = GcaStarterV2Policy({"gcastarter_cpu_only": True})
+    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True})
     policy._start_restart = start_restart.StartRestart(asynchronous_ocr=False)
     policy._start_restart_eval = start_restart.StartRestartEvaluationMonitor()
     policy._context = SimpleNamespace(game=SimpleNamespace(

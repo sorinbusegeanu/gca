@@ -684,7 +684,7 @@ def _numeric_indicator_from_frame(source: Image.Image, executable: str):
                     "10" if x1 - x0 < (y1 - y0) * 1.5 else "7",
                     "-c", "tessedit_char_whitelist=0123456789"],
                 input=buffer.getvalue(), capture_output=True, text=False,
-                    timeout=.1, check=False)
+                    timeout=.25, check=False)
             raw = result.stdout.decode("utf-8", errors="replace") if isinstance(result.stdout, bytes) else result.stdout or ""
             match = re.search(r"(?<!\d)\d{1,4}(?!\d)", raw)
             if result.returncode == 0 and match:

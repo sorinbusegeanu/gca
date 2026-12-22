@@ -1,4 +1,4 @@
-"""Dedicated GCA Starter V2 gameplay and strategic execution path."""
+"""GCA Starter gameplay coordination and strategic execution."""
 from __future__ import annotations
 
 import asyncio
@@ -80,7 +80,7 @@ def _verified_script_step_outcome(observation: Any, previous: Mapping[str, Any])
     return str(_verified_script_step_record(observation, previous)["status"])
 
 
-class GcaStarterV2Mixin:
+class GcaStarterGameplayMixin:
     """V2-only strategic scripts, lifecycle and execution decisions."""
 
     def _initialize_v2_configuration(self, config: Mapping[str, Any]) -> None:

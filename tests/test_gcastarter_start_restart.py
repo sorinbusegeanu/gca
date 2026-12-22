@@ -632,7 +632,7 @@ def test_off_line_v2_runtime_executes_start_key_outside_gameplay_control_list(mo
     import asyncio
     from types import SimpleNamespace
     import numpy as np
-    from agents._gcastarter.agent import GcaStarterV2Policy
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
 
     controls = SimpleNamespace(allowed_keys=("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"),
         lifecycle_keys=(), start_keys=("Space",), restart_keys=(), allow_clicks=False)
@@ -641,7 +641,7 @@ def test_off_line_v2_runtime_executes_start_key_outside_gameplay_control_list(mo
     game = SimpleNamespace(game_id="off_line", game_name="Off Line", player=player,
         game_rules="Stay on the green line.", description="", width=640, height=640)
     context = SimpleNamespace(game=game, episode_id="offline-test")
-    policy = GcaStarterV2Policy({"gcastarter_cpu_only": True})
+    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True})
     asyncio.run(policy.activate(context))
     policy._start_restart = feature.StartRestart(asynchronous_ocr=False)
     _recognition(monkeypatch, feature.LifecycleRecognition("start", "PRESS SPACE TO START"))
@@ -659,7 +659,7 @@ def test_v2_keeps_assessment_running_after_start_yields_to_gameplay(monkeypatch)
     import asyncio
     from types import SimpleNamespace
     import numpy as np
-    from agents._gcastarter.agent import GcaStarterV2Policy
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
 
     controls = SimpleNamespace(allowed_keys=("ArrowUp", "ArrowDown"),
         lifecycle_keys=(), start_keys=("Space",), restart_keys=(), allow_clicks=False)
@@ -668,7 +668,7 @@ def test_v2_keeps_assessment_running_after_start_yields_to_gameplay(monkeypatch)
     game = SimpleNamespace(game_id="off_line", game_name="Off Line", player=player,
         game_rules="Stay on the green line.", description="", width=640, height=640)
     context = SimpleNamespace(game=game, episode_id="offline-yield-test")
-    policy = GcaStarterV2Policy({"gcastarter_cpu_only": True})
+    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True})
     asyncio.run(policy.activate(context))
     policy._start_restart = feature.StartRestart(asynchronous_ocr=False)
     _recognition(monkeypatch,
