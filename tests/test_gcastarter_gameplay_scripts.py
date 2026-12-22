@@ -2664,7 +2664,7 @@ def test_independent_scheduler_prepares_and_submits_after_latest_snapshot():
     asyncio.run(run())
 
 
-def test_scheduler_reprepares_when_new_observation_arrives_during_preparation():
+def test_scheduler_submits_prepared_request_when_newer_observation_has_same_context():
     import asyncio
     from types import SimpleNamespace
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
@@ -2708,8 +2708,8 @@ def test_scheduler_reprepares_when_new_observation_arrives_during_preparation():
         release.set()
         try:
             await asyncio.wait_for(submitted.wait(), 1)
-            assert policy._submission_observation is new
-            assert prepared_observations == ["old", "new"]
+            assert policy._submission_observation is old
+            assert prepared_observations == ["old"]
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -3007,6 +3007,38 @@ def test_episode_reset_cancels_inference_before_clearing_submission_metadata():
         assert policy._strategic_submission is None
         assert policy._strategic_submissions == {}
         assert policy._strategic_completed is None
+
+    asyncio.run(run())
+
+
+def test_context_reset_terminalizes_single_submission_before_metadata_clear():
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    class Trace:
+        def __init__(self):
+            self.events = []
+        def emit(self, event_type, payload, **kwargs):
+            self.events.append((event_type, dict(payload)))
+
+    async def run():
+        task = asyncio.create_task(asyncio.sleep(30))
+        trace = Trace()
+        policy = SimpleNamespace(_strategic_task=task,
+            _strategic_submission={"request_id": "single", "source_observation_id": "obs-7",
+                "request_type": "strategic_scripts"},
+            _strategic_submissions={}, _strategic_completed=None,
+            _strategic_completed_queue=__import__("collections").deque(),
+            _trace_writer=trace, _lifecycle_last_elapsed_s=8.0)
+        await GcaStarterGameplayMixin._cancel_strategic_inference_for_context_reset(policy)
+        responses = [payload for kind, payload in trace.events if kind == "model.response"]
+        assert len(responses) == 1
+        assert responses[0]["request_id"] == "single"
+        assert responses[0]["source_observation_id"] == "obs-7"
+        assert responses[0]["status"] == "cancelled"
+        assert task.cancelled()
+        assert policy._strategic_submission is None
 
     asyncio.run(run())
 

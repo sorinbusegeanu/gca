@@ -44,6 +44,9 @@ _SEMANTIC_STOP_WORDS = {
     "in", "into", "is", "it", "of", "on", "only", "or", "the", "their", "then",
     "this", "to", "when", "with", "without", "that", "after", "each", "one",
 }
+_ACTION_TERMS = {"aim", "alternate", "attack", "collect", "dodge", "fire", "hold",
+    "interact", "jump", "move", "press", "release", "reverse", "retreat", "switch",
+    "target", "turn", "wait"}
 
 
 def _bounded_markdown_memory(content: str, max_words: int) -> str:
@@ -141,6 +144,11 @@ def _semantically_duplicate(candidate: str, references: Iterable[str]) -> bool:
         jaccard = overlap / union if union else 0.0
         size_ratio = min(len(candidate_tokens), len(reference_tokens)) / max(
             len(candidate_tokens), len(reference_tokens))
+        novel_tokens = candidate_tokens - reference_tokens
+        if novel_tokens & _ACTION_TERMS:
+            # Similar wording can still add a distinct executable tactic. Keep
+            # that lesson instead of treating broad lexical overlap as identity.
+            continue
         if jaccard >= 0.5 and size_ratio >= 0.75:
             return True
     return False

@@ -1946,7 +1946,10 @@ class GcaStarterGameplayMixin:
                 "indicator_changes": tuple(dict(row) for row in getattr(
                     self, "_debug_indicator_changes", ())),
                 "context_generation": int(getattr(self, "_strategic_context_generation", 0)),
-                "episode_id": getattr(observation, "episode_id", None)})
+                "episode_id": getattr(observation, "episode_id", None),
+                "lifecycle_state": str(getattr(self, "_lifecycle_state", "unknown")),
+                "recovery_id": (str(recovery.get("recovery_id") or "")
+                    if isinstance(recovery, Mapping) else None)})
         self._strategic_scheduler_wake_monotonic = time.monotonic()
         self._strategic_scheduler_wake.set()
 
@@ -2057,17 +2060,16 @@ class GcaStarterGameplayMixin:
                 continue
             # Preparation may have outlived the recovery opportunity or gameplay context.
             latest = self._strategic_latest_snapshot
-            latest_observation = latest[0] if latest is not None else None
-            prepared_observation_key = (
-                getattr(observation, "observation_id", None) or
-                getattr(observation, "t", None))
-            latest_observation_key = (
-                getattr(latest_observation, "observation_id", None) or
-                getattr(latest_observation, "t", None))
+            same_lifecycle_context = (
+                latest is not None and
+                latest[4].get("lifecycle_state", request_snapshot.get("lifecycle_state")) ==
+                    request_snapshot.get("lifecycle_state") and
+                latest[4].get("recovery_id", request_snapshot.get("recovery_id")) ==
+                    request_snapshot.get("recovery_id"))
             if (latest is None or latest[4].get("context_generation") !=
                     request_snapshot.get("context_generation") or
                     latest[4].get("episode_id") != request_snapshot.get("episode_id") or
-                    latest_observation_key != prepared_observation_key or
+                    not same_lifecycle_context or
                     (request_recovery_id is None and
                         (not latest[1] or not getattr(self, "_gameplay_confirmed", False))) or
                     (request_recovery_id is not None and
@@ -2160,7 +2162,13 @@ class GcaStarterGameplayMixin:
     def _terminalize_v2_strategic_requests(self, reason: str) -> None:
         """Write one terminal trace event for every submitted, unharvested request."""
         submissions = getattr(self, "_strategic_submissions", None)
-        if not isinstance(submissions, dict) or not submissions:
+        if not isinstance(submissions, dict):
+            submissions = {}
+        current = getattr(self, "_strategic_submission", None)
+        if isinstance(current, Mapping) and current.get("request_id"):
+            submissions = dict(submissions)
+            submissions.setdefault(str(current["request_id"]), current)
+        if not submissions:
             return
         task = getattr(self, "_strategic_task", None)
         for request_id, submission in list(submissions.items()):
@@ -2189,7 +2197,8 @@ class GcaStarterGameplayMixin:
                         "request_id": str(request_id),
                         "observation_id": submission.get("source_observation_id")}.items()
                         if value is not None}, critical=False)
-            submissions.pop(request_id, None)
+            if isinstance(getattr(self, "_strategic_submissions", None), dict):
+                self._strategic_submissions.pop(request_id, None)
         self._strategic_submission = None
         self._strategic_completed = None
         getattr(self, "_strategic_completed_queue", deque()).clear()

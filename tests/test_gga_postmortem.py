@@ -223,6 +223,61 @@ def test_postmortem_execution_evidence_keeps_unverified_invocations_and_measures
     assert coverage["before_after_screenshots"] == {"count": 1, "percentage": 50.0}
 
 
+def test_execution_invocation_and_native_timing_ids_remain_distinct(tmp_path):
+    from tools.gga_postmortem import prepare_visual_evidence
+
+    events = [
+        {"event_type": "action.execution", "elapsed_gameplay_s": 1.1,
+         "timestamp_monotonic": 900.1, "correlations": {"execution_id": "native-1",
+             "script_execution_id": "invocation-1"},
+         "payload": {"state": "started"}},
+        {"event_type": "action.execution", "elapsed_gameplay_s": 1.7,
+         "timestamp_monotonic": 900.7, "correlations": {"execution_id": "native-1",
+             "script_execution_id": "invocation-1"},
+         "payload": {"state": "completed"}},
+        {"event_type": "gcastarter.gameplay_execution_evidence",
+         "elapsed_gameplay_s": 1.8, "payload": {"execution_id": "invocation-1",
+             "script_id": "move", "physical_execution_status": "completed",
+             "physical_execution_record": {"status": "completed",
+                 "native_execution_ids": ["native-1"], "actual_duration_ms": 600}}},
+    ]
+
+    evidence = prepare_visual_evidence(events, tmp_path, game_id="game", duration_s=2)
+    execution = evidence["eligible_executions"][0]
+
+    assert execution["execution_id"] == "invocation-1"
+    assert execution["execution_type"] == "script_invocation"
+    assert execution["script_invocation_start_s"] == 1.1
+    assert execution["script_invocation_completion_s"] == 1.7
+    assert execution["native_execution_timing"] == [{
+        "native_execution_id": "native-1", "start_elapsed_s": 1.1,
+        "completion_elapsed_s": 1.7, "start_monotonic": 900.1,
+        "completion_monotonic": 900.7, "status": "completed"}]
+
+
+def test_execution_assessment_rejects_native_id_for_invocation_assessment():
+    evidence = {"duration_s": 1, "screenshots": [{"screenshot_id": "obs", "elapsed_s": 0}],
+        "review_screenshots": [{"screenshot_id": "obs"}], "action_ids": ["native-1"],
+        "eligible_executions": [{"execution_id": "invocation-1", "script_id": "move",
+            "supporting_observation_ids": ["obs"]}], "action_events": [],
+        "input_activity": {"no_input_intervals_requiring_visual_state_check": [],
+            "repeated_action_candidates_requiring_visual_result_check": []}}
+    response = {"state_assessments": [{"screenshot_id": "obs", "state": "active_gameplay",
+        "visible_progress": False, "action_correlated_change": False, "summary": "Active."}],
+        "execution_assessments": [{"execution_id": "native-1", "script_id": "move",
+            "outcome": "effective", "explanation": "Moved.",
+            "supporting_observation_ids": ["obs"]}], "failure_assessments": [],
+        "strategic_assessments": [], "problems": [], "overall_summary": "Active.",
+        "strategic_memory_analysis": {"useful_discoveries": "None.",
+            "redundant_or_stale_information": "None.", "incorrect_observations": "None.",
+            "useful_knowledge_retained": "None.", "recommended_improvements": "None."}}
+
+    analysis = analyze_visual_response(response, evidence)
+
+    assert analysis["execution_assessments"] == []
+    assert analysis["rejected_execution_assessments"][0]["execution_id"] == "native-1"
+
+
 def test_postmortem_reconstructs_script_invocations_from_native_execution_events(tmp_path):
     from tools.gga_postmortem import prepare_visual_evidence
 
@@ -269,6 +324,19 @@ def test_postmortem_prompt_includes_public_objective_and_controls():
     assert '"controls":"press left"' in prompt
 
 
+def test_postmortem_prompt_includes_recognized_gameplay_text_once():
+    from tools.gga_postmortem import _build_prompt
+
+    prompt = _build_prompt({"game_id": "sample", "duration_s": 2,
+        "game_context": {}, "timeline": [], "eligible_executions": [],
+        "recognized_gameplay_text": [{"source_observation_id": "obs",
+            "regions": [{"text": "Blocked"}]}], "strategic_request_evidence": [],
+        "score_progression": [], "review_screenshots": [], "screenshots": []},
+        {"input_activity": {}})
+
+    assert prompt.count('"text":"Blocked"') == 1
+
+
 def test_execution_assessments_are_requested_in_bounded_complete_batches():
     from tools.gga_postmortem import _assess_execution_batches
 
@@ -297,6 +365,39 @@ def test_execution_assessments_are_requested_in_bounded_complete_batches():
     assert len(assessments) == 13
     assert not errors
     assert latency == 0.5
+
+
+def test_execution_assessment_batch_retries_and_falls_back_to_uncertain():
+    from tools.gga_postmortem import _assess_execution_batches
+
+    executions = [{"execution_id": "e1", "script_id": "move",
+        "supporting_observation_ids": []}, {"execution_id": "e2",
+        "script_id": "fire", "supporting_observation_ids": []}]
+
+    class RetryThenFail:
+        def __init__(self):
+            self.calls = 0
+
+        def run_structured(self, *, prompt, image_paths, schema):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("temporary model error")
+            return ({"parsed": {"execution_assessments": [{
+                "execution_id": "e1", "script_id": "move", "outcome": "effective",
+                "explanation": "Movement reached the target.",
+                "supporting_observation_ids": []}]}}, 0.4)
+
+    client = RetryThenFail()
+    assessments, errors, latency = _assess_execution_batches(client, {
+        "game_id": "sample", "eligible_executions": executions})
+
+    assert client.calls == 2
+    assert assessments[0]["assessment_source"] == "gpt"
+    fallback = next(row for row in assessments if row["execution_id"] == "e2")
+    assert fallback["outcome"] == "uncertain"
+    assert fallback["assessment_source"] == "fallback"
+    assert "temporary model error" in fallback["assessment_failure_reason"]
+    assert errors and latency == 0.4
 
 
 def test_strategic_source_screenshots_and_vlm_requests_are_indexed(tmp_path):
@@ -1002,16 +1103,20 @@ def test_no_input_problem_is_retained_only_where_trace_gap_overlaps_active_gamep
     assert all(row["category"] != "no_input_active_gameplay" for row in report["problems"])
 
 
-def test_repeated_actions_are_not_reported_as_result_free_when_score_changes():
+def test_repeated_actions_are_not_reported_as_result_free_when_execution_was_effective():
     evidence = {"duration_s": 5, "screenshots": [
         {"screenshot_id": "obs-1", "elapsed_s": 0},
         {"screenshot_id": "obs-2", "elapsed_s": 5}],
         "action_ids": ["exec-1"], "action_events": [{"execution_id": "exec-1", "elapsed_s": 2}],
+        "eligible_executions": [{"execution_id": "exec-1", "script_id": "move",
+            "supporting_observation_ids": ["obs-1", "obs-2"]}],
         "score_progression": [{"elapsed_s": 1, "score": 0}, {"elapsed_s": 4, "score": 1}],
         "input_activity": {"no_input_intervals_requiring_visual_state_check": [],
             "repeated_action_candidates_requiring_visual_result_check": [
                 {"start_s": 1, "end_s": 4, "execution_ids": ["exec-1"]}]}}
-    response = {"execution_assessments": [], "state_assessments": [
+    response = {"execution_assessments": [{"execution_id": "exec-1", "script_id": "move",
+        "outcome": "effective", "explanation": "The specific movement reached its target.",
+        "supporting_observation_ids": ["obs-1", "obs-2"]}], "state_assessments": [
         {"screenshot_id": "obs-1", "state": "active_gameplay", "visible_progress": False,
          "action_correlated_change": False, "summary": "Playfield."},
         {"screenshot_id": "obs-2", "state": "active_gameplay", "visible_progress": True,
@@ -1030,7 +1135,7 @@ def test_repeated_actions_are_not_reported_as_result_free_when_score_changes():
     assert not any(row["category"] == "repeating_actions_no_visible_result"
                    for row in report["problems"])
     assert report["rejected_visual_problems"][0]["reason"].startswith(
-        "a change plausibly caused by a cited execution")
+        "every cited execution was assessed effective")
 
 
 def test_unrelated_score_change_does_not_invalidate_ineffective_action_finding():
@@ -1042,11 +1147,14 @@ def test_unrelated_score_change_does_not_invalidate_ineffective_action_finding()
         "input_activity": {"no_input_intervals_requiring_visual_state_check": [],
             "repeated_action_candidates_requiring_visual_result_check": [
                 {"start_s": 1, "end_s": 4, "execution_ids": ["exec-1"]}]}}
-    response = {"execution_assessments": [], "state_assessments": [
+    response = {"execution_assessments": [{"execution_id": "exec-1",
+        "script_id": "move", "outcome": "ineffective",
+        "explanation": "The player remained blocked.",
+        "supporting_observation_ids": ["obs-1", "obs-2"]}], "state_assessments": [
         {"screenshot_id": "obs-1", "state": "active_gameplay", "visible_progress": False,
          "action_correlated_change": False, "summary": "Player is still blocked."},
         {"screenshot_id": "obs-2", "state": "active_gameplay", "visible_progress": True,
-         "action_correlated_change": False,
+         "action_correlated_change": True,
          "summary": "Score increased from passive resource accumulation; player remains blocked."}],
         "problems": [{"category": "repeating_actions_no_visible_result", "start_s": 1,
             "end_s": 4, "duration_s": 3, "description": "Repeated movement is blocked.",

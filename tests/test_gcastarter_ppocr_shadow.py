@@ -782,3 +782,31 @@ def test_targeted_ocr_extracts_cavebots_resources_from_retained_screenshot():
     assert [(item["kind"].casefold(), item["value"]) for item in
             result["GetHealth"]["indicators"]] == [
         ("energy", "20"), ("iron", "0"), ("stone", "0"), ("geodes", "6")]
+
+
+def test_ppocr_worker_survives_result_publication_failure_and_closes():
+    from types import SimpleNamespace
+    import threading
+    from agents._gcastarter.ppocr_shadow import PPOCRShadowWorker
+
+    published = []
+    first = threading.Event()
+
+    class Writer:
+        def submit_event(self, event_type, payload, **kwargs):
+            if payload.get("source_observation_id") == "obs-1":
+                first.set()
+                raise RuntimeError("debug sink unavailable")
+            published.append(payload["source_observation_id"])
+
+    worker = PPOCRShadowWorker(Writer(), processor_factory=lambda: (
+        lambda _image: {"regions": [], "capabilities": {}}))
+    assert worker.submit(SimpleNamespace(image_bytes=b"one", observation_id="obs-1",
+        screenshot_path=None, t=1.0), run_id="run", game_id="game")
+    assert first.wait(1.0)
+    assert worker.submit(SimpleNamespace(image_bytes=b"two", observation_id="obs-2",
+        screenshot_path=None, t=2.0), run_id="run", game_id="game")
+    worker.flush()
+    worker.close()
+
+    assert published == ["obs-2"]

@@ -68,6 +68,19 @@ def test_strategic_prompt_profiles_contain_principles_and_memory_retains_techniq
     assert "Candidate transferable techniques" in memory
 
 
+def test_semantic_consolidation_keeps_overlapping_lesson_with_new_actionable_detail(tmp_path):
+    from agents._gcastarter.strategic_memory import add_transferable_lessons
+    path = tmp_path / "memory.md"
+    existing = "When enemies pursue, change to a safer route."
+    extension = "When enemies pursue, change to a safer route; alternate direction after each attack."
+    path.write_text(f"- {existing}\n", encoding="utf-8")
+
+    result = add_transferable_lessons(path, [extension])
+
+    assert result["added_lessons"] == [extension]
+    assert extension in path.read_text(encoding="utf-8")
+
+
 def test_semantic_memory_deduplication_checks_prompt_and_existing_knowledge(tmp_path):
     from agents._gcastarter.strategic_memory import add_transferable_lessons
     path = tmp_path / "memory.md"

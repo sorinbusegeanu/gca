@@ -175,7 +175,10 @@ class PPOCRShadowWorker:
                 if job is None:
                     close = getattr(processor, "close", None)
                     if callable(close):
-                        close()
+                        try:
+                            close()
+                        except Exception:
+                            pass
                     return
                 if processor is None and processor_error is None:
                     try:
@@ -212,26 +215,54 @@ class PPOCRShadowWorker:
                             "latency_ms": {"detection": None, "recognition": None,
                                 "extraction": None,
                                 "total": round((time.monotonic()-started_mono)*1000, 3)}}
-                self._emit(job, result)
+                try:
+                    self._emit(job, result)
+                except Exception as exc:
+                    self._report_publication_error(job, exc)
                 if self.trace_writer is not None and self.debug_writer is not None:
-                    duration = max(1e-9, time.monotonic() - started_mono)
-                    child_cpu_finished = _child_cpu_seconds(processor)
-                    if child_cpu_started is not None and child_cpu_finished is not None:
-                        cpu_pct = max(0.0, (child_cpu_finished - child_cpu_started) /
-                            duration * 100.0)
-                        process_role = "ppocr_worker_process"
-                    else:
-                        cpu_pct = max(0.0, (time.thread_time() - started_cpu) /
-                            duration * 100.0)
-                        process_role = "ppocr_worker_thread"
-                    self.trace_writer.emit("gcastarter.performance", {
-                        "metric_id": "P12",
-                        "value": cpu_pct, "process_role": process_role},
-                        elapsed_s=job.get("game_timestamp_s"),
-                        correlations={"observation_id": job.get("source_observation_id")},
-                        critical=False)
+                    try:
+                        duration = max(1e-9, time.monotonic() - started_mono)
+                        child_cpu_finished = _child_cpu_seconds(processor)
+                        if child_cpu_started is not None and child_cpu_finished is not None:
+                            cpu_pct = max(0.0, (child_cpu_finished - child_cpu_started) /
+                                duration * 100.0)
+                            process_role = "ppocr_worker_process"
+                        else:
+                            cpu_pct = max(0.0, (time.thread_time() - started_cpu) /
+                                duration * 100.0)
+                            process_role = "ppocr_worker_thread"
+                        self.trace_writer.emit("gcastarter.performance", {
+                            "metric_id": "P12", "value": cpu_pct,
+                            "process_role": process_role},
+                            elapsed_s=job.get("game_timestamp_s"),
+                            correlations={"observation_id": job.get("source_observation_id")},
+                            critical=False)
+                    except Exception:
+                        pass
             finally:
                 self._queue.task_done()
+
+    def _report_publication_error(self, job: Mapping[str, Any], error: Exception) -> None:
+        """Best-effort report a sink failure without allowing the worker to die."""
+        payload = {"status": "publication_error",
+            "source_observation_id": job.get("source_observation_id"),
+            "error": f"{type(error).__name__}: {error}"[:240]}
+        try:
+            if self.debug_writer is not None:
+                self.debug_writer.submit_event("gcastarter.ppocrv5", payload,
+                    elapsed_s=job.get("game_timestamp_s"),
+                    episode_id=job.get("episode_id"),
+                    observation_id=job.get("source_observation_id"))
+        except Exception:
+            pass
+        try:
+            if self.trace_writer is not None:
+                self.trace_writer.emit("gcastarter.ppocrv5", payload,
+                    elapsed_s=job.get("game_timestamp_s"),
+                    correlations={"observation_id": job.get("source_observation_id")},
+                    critical=False)
+        except Exception:
+            pass
 
     def close(self) -> None:
         with self._lock:
