@@ -33,7 +33,10 @@ class LifecycleController(Protocol):
                 start_keys: Sequence[str], restart_keys: Sequence[str], allow_mouse: bool,
                 previous_execution_status: str | None, previous_script_id: str | None,
                 previous_execution_attempt_id: str | None,
-                previous_execution_pending: bool) -> LifecycleDecision: ...
+                previous_execution_pending: bool,
+                ppocr_lifecycle: Mapping[str, Any] | None = None,
+                ppocr_source_observation_id: str | None = None,
+                ppocr_source_image_bytes: bytes | None = None) -> LifecycleDecision: ...
 
 
 @dataclass(frozen=True)
@@ -83,6 +86,9 @@ class StartRestartInput:
     previous_script_id: str | None = None
     previous_execution_attempt_id: str | None = None
     previous_execution_pending: bool = False
+    ppocr_lifecycle: Mapping[str, Any] | None = None
+    ppocr_source_observation_id: str | None = None
+    ppocr_source_image_bytes: bytes | None = None
 
 
 @dataclass(frozen=True)
@@ -186,7 +192,10 @@ def StartRestart(request: StartRestartInput | OCRToolInput) -> ToolResult[Lifecy
         previous_execution_status=request.previous_execution_status,
         previous_script_id=request.previous_script_id,
         previous_execution_attempt_id=request.previous_execution_attempt_id,
-        previous_execution_pending=request.previous_execution_pending)
+        previous_execution_pending=request.previous_execution_pending,
+        ppocr_lifecycle=request.ppocr_lifecycle,
+        ppocr_source_observation_id=request.ppocr_source_observation_id,
+        ppocr_source_image_bytes=request.ppocr_source_image_bytes)
     state = str(getattr(result, "state", "unknown"))
     reason = str(getattr(result, "reason", "") or "")
     status: ToolStatus = "uncertain" if state == "unknown" else "found"

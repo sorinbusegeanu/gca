@@ -217,6 +217,8 @@ class LifecycleRecognition:
     button: tuple[float, float] | None = None
     restart_key: str | None = None
     start_key: str | None = None
+    alternative_restart_keys: tuple[str, ...] = ()
+    alternative_start_keys: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -796,7 +798,9 @@ class StartRestart:
         role = "restart" if recognition.state == "restart" else "start"
         declared = list(restart_keys if role == "restart" else start_keys)
         named = recognition.restart_key if role == "restart" else recognition.start_key
-        keys = [named, *declared, *lifecycle_keys]
+        alternatives = (recognition.alternative_restart_keys if role == "restart"
+            else recognition.alternative_start_keys)
+        keys = [named, *alternatives, *declared, *lifecycle_keys]
         if role == "start" and re.search(r"\bany\s+(?:keyboard\s+)?key\b", instructions, re.I):
             keys.extend(allowed_keys)
         elif role == "restart":
@@ -841,6 +845,80 @@ class StartRestart:
                 "mouse_position": list(recognition.button), "wheel": 0, "duration_ms": 50})
         return candidates
 
+    @staticmethod
+    def _ppocr_recognition(lifecycle: Mapping[str, Any] | None,
+                           source_observation_id: str | None,
+                           source_image_bytes: bytes | None,
+                           current_image: Image.Image,
+                           observation_id: str | None,
+                           threshold: float) -> LifecycleRecognition | None:
+        """Accept PP-OCR lifecycle evidence only for this or a matching frame."""
+        if not isinstance(lifecycle, Mapping):
+            return None
+        state = str(lifecycle.get("state") or "unknown").casefold()
+        if state not in {"start", "restart", "active"}:
+            return None
+        same_observation = bool(observation_id and source_observation_id and
+            str(observation_id) == str(source_observation_id))
+        if not same_observation:
+            if not isinstance(source_image_bytes, (bytes, bytearray)):
+                return None
+            try:
+                source_image = Image.open(BytesIO(source_image_bytes)).convert("RGB")
+            except (OSError, ValueError):
+                return None
+            if not _ocr_cache_matches(source_image, current_image, threshold):
+                return None
+        try:
+            button_raw = lifecycle.get("button_coordinates_normalized")
+            button = (tuple(float(value) for value in button_raw[:2])
+                if isinstance(button_raw, (list, tuple)) and len(button_raw) >= 2 else None)
+            if button is not None and not all(0.0 <= value <= 1.0 for value in button):
+                button = None
+        except (TypeError, ValueError):
+            button = None
+        return LifecycleRecognition(state, str(lifecycle.get("text") or ""), button,
+            str(lifecycle["restart_key"]) if lifecycle.get("restart_key") else None,
+            str(lifecycle["start_key"]) if lifecycle.get("start_key") else None)
+
+    @staticmethod
+    def _combine_lifecycle_evidence(tesseract: LifecycleRecognition,
+                                    ppocr: LifecycleRecognition | None
+                                    ) -> LifecycleRecognition:
+        """Prefer recovery evidence from either OCR engine over generic active cues."""
+        if ppocr is None:
+            return tesseract
+        if tesseract.state in {"start", "restart"} or ppocr.state in {"start", "restart"}:
+            state = ("restart" if "restart" in {tesseract.state, ppocr.state}
+                else "start")
+            matches = [candidate for candidate in (tesseract, ppocr)
+                if candidate.state == state]
+            primary = matches[0]
+            secondary = matches[1] if len(matches) > 1 else None
+            alternate_restart = tuple(dict.fromkeys(key for candidate in matches
+                if candidate is not primary for key in (
+                    candidate.restart_key, *candidate.alternative_restart_keys) if key))
+            alternate_start = tuple(dict.fromkeys(key for candidate in matches
+                if candidate is not primary for key in (
+                    candidate.start_key, *candidate.alternative_start_keys) if key))
+            return LifecycleRecognition(state,
+                " ".join(text for text in (tesseract.text, ppocr.text) if text),
+                primary.button or (secondary.button if secondary else None),
+                primary.restart_key, primary.start_key,
+                alternate_restart, alternate_start)
+        if tesseract.state == "active" or ppocr.state == "active":
+            active = tesseract if tesseract.state == "active" else ppocr
+            other = ppocr if active is tesseract else tesseract
+            return LifecycleRecognition("active",
+                " ".join(text for text in (tesseract.text, ppocr.text) if text),
+                active.button or other.button, active.restart_key or other.restart_key,
+                active.start_key or other.start_key)
+        return LifecycleRecognition("unknown",
+            " ".join(text for text in (tesseract.text, ppocr.text) if text),
+            tesseract.button or ppocr.button,
+            tesseract.restart_key or ppocr.restart_key,
+            tesseract.start_key or ppocr.start_key)
+
     def observe(self, image_bytes: bytes, *, elapsed_s: float, observation_id: str | None,
                 instructions: str = "", allowed_keys: Sequence[str] = (),
                 lifecycle_keys: Sequence[str] = (), start_keys: Sequence[str] = (),
@@ -848,7 +926,10 @@ class StartRestart:
                 previous_execution_status: str | None = None,
                 previous_script_id: str | None = None,
                 previous_execution_attempt_id: str | None = None,
-                previous_execution_pending: bool = False) -> StartRestartDecision:
+                previous_execution_pending: bool = False,
+                ppocr_lifecycle: Mapping[str, Any] | None = None,
+                ppocr_source_observation_id: str | None = None,
+                ppocr_source_image_bytes: bytes | None = None) -> StartRestartDecision:
         """Assess lifecycle and return at most one grounded recovery input."""
         try:
             image = Image.open(BytesIO(image_bytes)).convert("RGB")
@@ -861,6 +942,9 @@ class StartRestart:
         was_recovering = self.state in {"start", "restart"}
         stable = initial or self._stable(image, float(elapsed_s))
         observation_key = observation_id or f"t:{elapsed_s:.6f}"
+        ppocr_recognition = self._ppocr_recognition(ppocr_lifecycle,
+            ppocr_source_observation_id, ppocr_source_image_bytes, image,
+            observation_id, self.similarity_threshold)
         recovery_fresh = was_recovering and observation_key != self._last_recovery_observation_id
         if recovery_fresh:
             self._last_recovery_observation_id = observation_key
@@ -886,6 +970,8 @@ class StartRestart:
                 # Start_Restart dispatches the next recovery candidate.
                 self._yield_gameplay_after_attempt = True
         if (not stable and not recovery_fresh and not initial_assessment_ready and
+                not (ppocr_recognition is not None and
+                    ppocr_recognition.state in {"start", "restart"}) and
                 not (self.asynchronous_ocr and self.state == "active")):
             return StartRestartDecision(self.state,
                 self._owns_recovery_input(),
@@ -907,9 +993,13 @@ class StartRestart:
                 self._ocr_future_initial = initial
                 self._ocr_future = _OCR_POOL.submit(recognize_lifecycle, bytes(image_bytes))
                 self._ocr_future_observation_id = observation_key
-                return StartRestartDecision(self.state, self._owns_recovery_input(), reason="OCR assessment pending")
+                if ppocr_recognition is None:
+                    return StartRestartDecision(self.state, self._owns_recovery_input(), reason="OCR assessment pending")
+                recognition = LifecycleRecognition("unknown", "")
             elif not self._ocr_future.done():
-                return StartRestartDecision(self.state, self._owns_recovery_input(), reason="OCR assessment pending")
+                if ppocr_recognition is None:
+                    return StartRestartDecision(self.state, self._owns_recovery_input(), reason="OCR assessment pending")
+                recognition = LifecycleRecognition("unknown", "")
             else:
                 try:
                     recognition = self._ocr_future.result()
@@ -924,12 +1014,13 @@ class StartRestart:
                 self._ocr_future_initial = False
                 source_matches_current = (source_image is not None and
                     _ocr_cache_matches(source_image, image, self.similarity_threshold))
-                if not source_matches_current and not source_was_initial:
+                if not source_matches_current and not source_was_initial and ppocr_recognition is None:
                     return StartRestartDecision(self.state, self._owns_recovery_input(),
                         reason="OCR source screenshot is stale")
-                self._recognition_cached = recognition
-                self._recognized_image = source_image.copy()
-                self._recognition_cached_source_observation_id = source_observation_id
+                if source_matches_current or source_was_initial:
+                    self._recognition_cached = recognition
+                    self._recognized_image = source_image.copy()
+                    self._recognition_cached_source_observation_id = source_observation_id
                 raw_observation_id = observation_key if source_matches_current else None
                 raw_source_observation_id = source_observation_id
             raw_recognition = recognition
@@ -939,6 +1030,7 @@ class StartRestart:
         self._last_raw_recognition = raw_recognition
         self._last_raw_recognition_observation_id = raw_observation_id
         self._last_raw_recognition_source_observation_id = raw_source_observation_id
+        recognition = self._combine_lifecycle_evidence(recognition, ppocr_recognition)
         if self.asynchronous_ocr:
             recognition = self._apply_visual_reference(recognition, image)
         start_instruction = bool(re.search(

@@ -44,6 +44,56 @@ def test_initial_start_uses_ocr_grounded_button_and_confirms_active_transition(m
     assert not d.owns_input
 
 
+def test_fresh_ppocr_restart_overrides_tesseract_active_classification(monkeypatch):
+    _recognition(monkeypatch, feature.LifecycleRecognition("active", "SCORE 12"))
+    image = _frame((40, 60, 90))
+    controller = feature.StartRestart()
+
+    result = controller.observe(image, elapsed_s=0, observation_id="same-frame",
+        allowed_keys=("r",), restart_keys=("r",), allow_mouse=False,
+        ppocr_lifecycle={"state": "restart", "text": "MISSION SUCCESS. Press R to restart.",
+            "restart_key": "r", "start_key": None,
+            "button_coordinates_normalized": None},
+        ppocr_source_observation_id="same-frame", ppocr_source_image_bytes=image)
+
+    assert result.state == "restart"
+    assert result.action["keys"] == ["r"]
+    # The independent evaluation monitor continues to see the Tesseract result.
+    assert controller.raw_recognition_for("same-frame").state == "active"
+
+
+def test_conflicting_fresh_recovery_keys_are_filtered_by_supported_controls(monkeypatch):
+    _recognition(monkeypatch, feature.LifecycleRecognition(
+        "restart", "Press R to restart", restart_key="r"))
+    image = _frame((40, 60, 90))
+    controller = feature.StartRestart()
+
+    result = controller.observe(image, elapsed_s=0, observation_id="same-frame",
+        allowed_keys=("space",), allow_mouse=False,
+        ppocr_lifecycle={"state": "restart", "text": "Press Space to restart.",
+            "restart_key": "space"},
+        ppocr_source_observation_id="same-frame", ppocr_source_image_bytes=image)
+
+    assert result.state == "restart"
+    assert result.action["keys"] == ["space"]
+
+
+def test_stale_ppocr_lifecycle_result_is_rejected_by_existing_similarity_check(monkeypatch):
+    _recognition(monkeypatch, feature.LifecycleRecognition("active", "SCORE 12"))
+    controller = feature.StartRestart()
+    source = _frame((10, 20, 30))
+    current = _frame((240, 230, 220))
+
+    result = controller.observe(current, elapsed_s=0, observation_id="new-frame",
+        allowed_keys=("r",), restart_keys=("r",), allow_mouse=False,
+        ppocr_lifecycle={"state": "restart", "text": "Press R to restart.",
+            "restart_key": "r"},
+        ppocr_source_observation_id="old-frame", ppocr_source_image_bytes=source)
+
+    assert result.state == "active"
+    assert result.action is None
+
+
 def test_terminal_ocr_continues_during_unstable_active_screens(monkeypatch):
     class ImmediateOcrPool:
         def __init__(self):

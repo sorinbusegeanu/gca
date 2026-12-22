@@ -58,6 +58,9 @@ class NotebookExplorer:
         self.previous = None
         self.previous_observation_id = None
         self.last_cumulative_score: float | None = None
+        self.last_score_source_timestamp: float | None = None
+        if not hasattr(self, "_score_debug_events"):
+            self._score_debug_events = []
         self.seen: set[bytes] = set()
         self.arm: tuple[Any, ...] | None = None
         self.arm_age = 0
@@ -80,21 +83,40 @@ class NotebookExplorer:
         self.arms = self._build_arms()
         self.last_kind = "skip"
 
-    def reset_score_baseline(self) -> None:
+    def reset_score_baseline(self, *, reason: str = "unspecified",
+                             source_observation_id: str | None = None,
+                             source_timestamp_s: float | None = None,
+                             previous_score: float | None = None) -> None:
         """Use the next valid OCR score as a fresh game-score baseline."""
+        previous = self.last_cumulative_score if previous_score is None else previous_score
         self.last_cumulative_score = None
+        self.last_score_source_timestamp = None
+        self._score_debug_events.append({"event_type": "gcastarter.score_baseline_reset",
+            "reason": str(reason), "previous_score": previous,
+            "source_observation_id": source_observation_id,
+            "source_timestamp_s": source_timestamp_s})
+
+    def take_score_debug_events(self) -> tuple[dict[str, Any], ...]:
+        events, self._score_debug_events = tuple(self._score_debug_events), []
+        return events
 
     def _score_reward(self, readings, reward_eligible: bool) -> None:
-        """Apply each score delta only to the arm correlated with its source frame."""
+        """Credit score deltas only when one verified invocation overlaps the interval."""
         for reading in readings:
             if isinstance(reading, Mapping):
                 cumulative_score = reading.get("value")
-                target_arm = reading.get("arm")
-                execution_id = reading.get("execution_id")
-                if not execution_id:
-                    target_arm = None
+                source_timestamp = reading.get("source_timestamp_s")
+                execution_history = reading.get("verified_executions", ()) or ()
+                if source_timestamp is not None:
+                    try:
+                        source_timestamp = float(source_timestamp)
+                    except (TypeError, ValueError, OverflowError):
+                        source_timestamp = None
+                target_arm = None
             else:
                 cumulative_score = reading
+                source_timestamp = None
+                execution_history = ()
                 target_arm = self.arm if reward_eligible else None
             if cumulative_score is None:
                 continue
@@ -104,11 +126,88 @@ class NotebookExplorer:
                 continue
             if not math.isfinite(score):
                 continue
+            previous_timestamp = self.last_score_source_timestamp
+            if (source_timestamp is not None and previous_timestamp is not None and
+                    source_timestamp < previous_timestamp):
+                # Asynchronous OCR can complete out of order. Older readings do
+                # not move the baseline or alter the attribution interval.
+                if isinstance(reading, dict):
+                    reading["attribution_status"] = "stale_reading"
+                    reading["candidate_execution_ids"] = ()
+                self._record_score_calculation(reading, previous=self.last_cumulative_score,
+                    current=score, applied=0.0, target_arm=None,
+                    status="stale_reading", candidate_ids=())
+                continue
             previous = self.last_cumulative_score
             self.last_cumulative_score = score
-            if previous is not None and score >= previous:
+            self.last_score_source_timestamp = source_timestamp
+            candidates = {}
+            candidate_ids = ()
+            status = "baseline_initialized" if previous is None else "no_score_change"
+            applied = 0.0
+            if previous is not None and score < previous:
+                status = "score_decreased"
+                self._score_debug_events.append({
+                    "event_type": "gcastarter.score_baseline_reset",
+                    "reason": "score_decreased", "previous_score": previous,
+                    "current_score": score,
+                    "source_observation_id": (reading.get("source_observation_id")
+                        if isinstance(reading, Mapping) else None),
+                    "source_timestamp_s": source_timestamp})
+            elif previous is not None and score > previous:
+                if isinstance(reading, dict):
+                    if previous_timestamp is not None and source_timestamp is not None:
+                        for execution in execution_history:
+                            if not isinstance(execution, Mapping):
+                                continue
+                            execution_id = str(execution.get("execution_id") or "")
+                            started = execution.get("started_at_s")
+                            completed = execution.get("completed_at_s")
+                            if (not execution_id or not isinstance(started, (int, float)) or
+                                    not isinstance(completed, (int, float)) or
+                                    float(started) > source_timestamp or
+                                    float(completed) <= previous_timestamp or
+                                    float(completed) > source_timestamp):
+                                continue
+                            candidates[execution_id] = execution
+                    candidate_ids = tuple(sorted(candidates))
+                    reading["candidate_execution_ids"] = candidate_ids
+                    if candidates and len({item.get("arm") for item in
+                            candidates.values()}) == 1:
+                        target_arm = next(iter(candidates.values())).get("arm")
+                        status = "credited" if target_arm in self.arms else "unknown_arm"
+                    elif candidates:
+                        status = "ambiguous"
+                    else:
+                        status = "no_verified_execution"
+                    reading["attribution_status"] = status
+                elif target_arm is None:
+                    status = "not_reward_eligible"
+                else:
+                    status = "credited" if target_arm in self.arms else "unknown_arm"
                 if target_arm is not None and target_arm in self.arms:
-                    self._credit_arm(target_arm, score - previous)
+                    applied = score - previous
+                    self._credit_arm(target_arm, applied)
+            elif previous is not None and isinstance(reading, dict):
+                reading["candidate_execution_ids"] = ()
+                reading["attribution_status"] = status
+            self._record_score_calculation(reading, previous=previous, current=score,
+                applied=applied, target_arm=target_arm if applied else None,
+                status=status, candidate_ids=candidate_ids)
+
+    def _record_score_calculation(self, reading, *, previous, current, applied,
+                                  target_arm, status, candidate_ids) -> None:
+        self._score_debug_events.append({"event_type": "gcastarter.score_reward_calculated",
+            "previous_score": previous, "current_score": current,
+            "applied_reward": float(applied),
+            "rewarded_script_id": (str(target_arm[1]) if target_arm and
+                len(target_arm) > 1 and target_arm[0] == "script" else None),
+            "source_observation_id": (reading.get("source_observation_id")
+                if isinstance(reading, Mapping) else None),
+            "source_timestamp_s": (reading.get("source_timestamp_s")
+                if isinstance(reading, Mapping) else None),
+            "attribution_status": status,
+            "candidate_execution_ids": list(candidate_ids)})
 
     @staticmethod
     def _elapsed_decay(elapsed_s: float) -> float:

@@ -28,10 +28,12 @@ class PPOCRShadowWorker:
     def __init__(self, debug_writer: Any, *, root: Path | None = None,
                  processor_factory: Callable[[], Any] | None = None,
                  trace_writer: Any = None,
-                 score_callback: Callable[[float | int | None, SourceEvidence], None] | None = None):
+                 score_callback: Callable[[float | int | None, SourceEvidence], None] | None = None,
+                 lifecycle_callback: Callable[[Any, SourceEvidence, bytes], None] | None = None):
         self.debug_writer = debug_writer
         self.trace_writer = trace_writer
         self.score_callback = score_callback
+        self.lifecycle_callback = lifecycle_callback
         self.root = Path(root) if root is not None else Path(__file__).resolve().parents[2]
         self.processor_factory = processor_factory or (lambda: _PPOCRProcess(self.root))
         self._queue: queue.Queue[Any] = queue.Queue(maxsize=1)
@@ -41,7 +43,8 @@ class PPOCRShadowWorker:
                                         daemon=True)
         self._thread.start()
 
-    def submit(self, observation: Any, *, run_id: str, game_id: str) -> bool:
+    def submit(self, observation: Any, *, run_id: str, game_id: str,
+               objective_indicators=()) -> bool:
         image = getattr(observation, "image_bytes", None)
         if not isinstance(image, (bytes, bytearray)):
             path = getattr(observation, "screenshot_path", None)
@@ -63,6 +66,8 @@ class PPOCRShadowWorker:
             "game_timestamp_s": float(getattr(observation, "t", 0.0) or 0.0),
             "source_captured_at_monotonic": getattr(
                 observation, "captured_at_monotonic_s", None),
+            "objective_indicators": [dict(item) for item in objective_indicators
+                if isinstance(item, Mapping)],
             "screenshot_bytes": bytes(image), "screenshot_extension": extension}
         with self._lock:
             if self._closed:
@@ -100,11 +105,12 @@ class PPOCRShadowWorker:
             regions=tuple(result.get("regions", ()) or ()),
             capabilities=(result.get("capabilities", {})
                 if isinstance(result.get("capabilities"), Mapping) else {}))
-        payload["tool_results"] = {"GetTextRegions": asdict(GetTextRegions(capability_input)),
+        tool_results = {"GetTextRegions": asdict(GetTextRegions(capability_input)),
             "ReadInstructions": asdict(ReadInstructions(capability_input)),
             "GetScore": asdict(GetScore(capability_input)),
             "GetHealth": asdict(GetHealth(capability_input)),
             "StartRestart": asdict(StartRestart(capability_input))}
+        payload["tool_results"] = tool_results
         payload["screenshot_ref"] = "screenshots/" + re.sub(
             r"[^A-Za-z0-9_.-]", "_", str(job["source_observation_id"])) + "." + str(
                 job.get("screenshot_extension", "jpg"))
@@ -112,6 +118,12 @@ class PPOCRShadowWorker:
             try:
                 score = GetScore(capability_input)
                 self.score_callback(score.measurements.get("value"), score.source)
+            except Exception:
+                pass
+        if self.lifecycle_callback is not None:
+            try:
+                self.lifecycle_callback(StartRestart(capability_input), source,
+                    bytes(job.get("screenshot_bytes") or b""))
             except Exception:
                 pass
         if self.debug_writer is not None:
@@ -151,7 +163,11 @@ class PPOCRShadowWorker:
                             "extraction": None, "total": (time.monotonic()-started_mono)*1000}}
                 else:
                     try:
-                        result = processor(job["screenshot_bytes"])
+                        if job.get("objective_indicators"):
+                            result = processor(job["screenshot_bytes"],
+                                objective_indicators=job["objective_indicators"])
+                        else:
+                            result = processor(job["screenshot_bytes"])
                         if not isinstance(result, Mapping):
                             raise TypeError("PP-OCRv5 processor returned a non-object result")
                         result = {"status": "complete", **dict(result),
@@ -209,12 +225,13 @@ class _PPOCRProcess:
             reason = ready.get("error") if isinstance(ready, Mapping) else None
             raise RuntimeError(str(reason or "PP-OCRv5 worker initialization failed"))
 
-    def __call__(self, image: bytes) -> Mapping[str, Any]:
+    def __call__(self, image: bytes, *, objective_indicators=()) -> Mapping[str, Any]:
         import json
         import base64
         if self.process.poll() is not None or self.process.stdin is None or self.process.stdout is None:
             raise RuntimeError("PP-OCRv5 worker exited")
-        self.process.stdin.write(json.dumps({"image_b64": base64.b64encode(image).decode("ascii")}) + "\n")
+        self.process.stdin.write(json.dumps({"image_b64": base64.b64encode(image).decode("ascii"),
+            "objective_indicators": list(objective_indicators)}) + "\n")
         self.process.stdin.flush()
         line = self.process.stdout.readline()
         if not line:

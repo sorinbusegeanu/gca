@@ -149,14 +149,18 @@ class GcaStarterV2Policy(GcaStarterV2Mixin):
                 self.debug_dump_writer.close()
             self.debug_dump_writer = AsyncDebugDumpWriter(
                 root / "gcastarter_debug" / f"{run_id}_{game_id}", episode_id=episode_id)
-            from agents._gcastarter.ppocr_shadow import PPOCRShadowWorker
-            self._ppocr_shadow = PPOCRShadowWorker(
-                self.debug_dump_writer, root=Path(__file__).resolve().parents[2],
-                trace_writer=self._trace_writer)
             if self.client is not None:
                 self.client.debug_writer = self.debug_dump_writer
                 if self.backend == "codex_app_server":
                     self.client.backend.debug_writer = self.debug_dump_writer
+        # PP-OCR remains an independent asynchronous pass. Its non-lifecycle
+        # capabilities retain their existing consumers; only StartRestart
+        # receives the lifecycle result in the gameplay path.
+        from agents._gcastarter.ppocr_shadow import PPOCRShadowWorker
+        self._ppocr_shadow = PPOCRShadowWorker(
+            self.debug_dump_writer, root=Path(__file__).resolve().parents[2],
+            trace_writer=self._trace_writer if self.debug_dump_enabled else None,
+            lifecycle_callback=self._receive_v2_lifecycle_result)
         if self.client is not None:
             await self.client.activate(context, system_prompt=self._strategic_system_prompt())
         self._activate_v2_episode(context, game, player_context)

@@ -23,7 +23,7 @@ from harnesses.base import Decision
 from agents._gcastarter.strategic_scripts import (
     ScriptLibrary, ScriptPriorityQueue, action_to_script, cpu_arm_to_script,
     expire_temporary_spatial_findings, format_execution_history,
-    limit_findings_words,
+    limit_findings_words, merge_objective_indicators,
     script_step_to_action, select_strategic_script_catalogue, strategic_response_schema,
 )
 from agents._gcastarter.strategic_memory import (
@@ -118,10 +118,13 @@ class GcaStarterV2Mixin:
         self._start_restart_eval_last_elapsed = 0.0
         self._lifecycle_start_indicated = False
         self._lifecycle_detection_enabled = False
+        self._ppocr_lifecycle_lock = threading.Lock()
+        self._ppocr_lifecycle_results: dict[str, dict[str, Any]] = {}
         self._lifecycle_seen_non_title = False
         self._lifecycle_state = "start"
         self._gameplay_confirmed = False
         self._previous_strategic_findings = ""
+        self._objective_indicators: list[dict[str, Any]] = []
         self._last_successful_restart_script_id = None
         self._lifecycle_recovery = None
         self._strategic_task = None
@@ -153,6 +156,7 @@ class GcaStarterV2Mixin:
         self._score_context_generation = 0
         self._score_source_generations = {}
         self._score_source_lock = threading.Lock()
+        self._score_execution_history = deque(maxlen=512)
 
     def _activate_v2_episode(self, context, game, player_context) -> None:
         self._reset_v2_episode_state()
@@ -236,20 +240,72 @@ class GcaStarterV2Mixin:
         observation_id = getattr(observation, "observation_id", None)
         if observation_id:
             with self._score_source_lock:
-                arm = ("script", str(previous.get("script_id") or "")) if (
-                    reward_eligible and previous is not None) else None
-                execution_id = (previous.get("script_execution_id") if arm else None)
-                self._score_source_generations[str(observation_id)] = (
-                    self._score_context_generation, arm, execution_id,
-                    bool(arm and execution_id))
+                # A score delta spans two OCR timestamps, so the immediately
+                # preceding action is not a reliable causal attribution.
+                self._score_source_generations[str(observation_id)] = \
+                    self._score_context_generation
                 while len(self._score_source_generations) > 8:
                     self._score_source_generations.pop(next(iter(
                         self._score_source_generations)))
-        submitted = bool(worker.submit(observation, run_id=run_id, game_id=game_id))
+        objective_indicators = list(getattr(self, "_objective_indicators", ()))
+        if objective_indicators:
+            submitted = bool(worker.submit(observation, run_id=run_id,
+                game_id=game_id, objective_indicators=objective_indicators))
+        else:
+            submitted = bool(worker.submit(observation, run_id=run_id, game_id=game_id))
         if not submitted and observation_id:
             with self._score_source_lock:
                 self._score_source_generations.pop(str(observation_id), None)
         return submitted
+
+    def _receive_v2_lifecycle_result(self, result: Any, source: Any,
+                                     image_bytes: bytes) -> None:
+        """Retain PP-OCR lifecycle evidence with its exact source screenshot."""
+        observation_id = getattr(source, "observation_id", None)
+        measurements = getattr(result, "measurements", None)
+        if (not observation_id or not isinstance(measurements, Mapping) or
+                str(measurements.get("state") or "unknown") not in {
+                    "start", "restart", "active"}):
+            return
+        record = {"lifecycle": dict(measurements),
+            "source_observation_id": str(observation_id),
+            "source_timestamp_s": getattr(source, "timestamp_s", None),
+            "source_image_bytes": bytes(image_bytes)}
+        with self._ppocr_lifecycle_lock:
+            self._ppocr_lifecycle_results[str(observation_id)] = record
+            while len(self._ppocr_lifecycle_results) > 16:
+                self._ppocr_lifecycle_results.pop(next(iter(
+                    self._ppocr_lifecycle_results)))
+
+    def _fresh_v2_lifecycle_evidence(self, observation: Any,
+                                     image_bytes: bytes,
+                                     controller: Any) -> dict[str, Any] | None:
+        """Return the newest PP-OCR result for this or a visually matching frame."""
+        lock = getattr(self, "_ppocr_lifecycle_lock", None)
+        if lock is None:
+            return None
+        with lock:
+            records = list(getattr(self, "_ppocr_lifecycle_results", {}).values())
+        if not records:
+            return None
+        observation_id = getattr(observation, "observation_id", None)
+        try:
+            from io import BytesIO
+            from PIL import Image
+            current = Image.open(BytesIO(image_bytes)).convert("RGB")
+        except (OSError, ValueError):
+            return None
+        from agents._gcastarter.start_restart import _ocr_cache_matches
+        for record in reversed(records):
+            if observation_id and record["source_observation_id"] == str(observation_id):
+                return record
+            try:
+                source = Image.open(BytesIO(record["source_image_bytes"])).convert("RGB")
+            except (OSError, ValueError):
+                continue
+            if _ocr_cache_matches(source, current, float(controller.similarity_threshold)):
+                return record
+        return None
 
     def _receive_v2_score_result(self, score: float | int | None,
                                  source: Any) -> None:
@@ -259,12 +315,43 @@ class GcaStarterV2Mixin:
         with self._score_source_lock:
             source_context = self._score_source_generations.pop(str(source_id), None)
         if source_context is not None:
-            generation, arm, execution_id, eligible = source_context
-            self._pending_score_results.put((generation, score,
-                getattr(source, "timestamp_s", None), str(source_id),
-                arm, execution_id, eligible))
+            self._pending_score_results.put((int(source_context), score,
+                getattr(source, "timestamp_s", None), str(source_id)))
 
-    def _invalidate_v2_score_context(self) -> None:
+    def _record_v2_score_execution(self, previous, physical: str,
+                                   completed_at_s: float) -> None:
+        """Retain verified CPU execution intervals for score-delta attribution."""
+        if (not isinstance(previous, Mapping) or physical != "completed" or
+                previous.get("source") not in {
+                    "gcastarter_cpu", "gcastarter_repetition_cpu_fallback",
+                    "gcastarter_cpu_script", "gcastarter_strategic_script"}):
+            return
+        execution_id = str(previous.get("script_execution_id") or "")
+        script_id = str(previous.get("script_id") or "")
+        start_time = previous.get("t")
+        if (not execution_id or not script_id or
+                not isinstance(start_time, (int, float))):
+            return
+        interval = {"execution_id": execution_id,
+            "arm": ("script", script_id),
+            "started_at_s": float(start_time),
+            "completed_at_s": float(completed_at_s)}
+        history = getattr(self, "_score_execution_history", None)
+        if history is None:
+            history = self._score_execution_history = deque(maxlen=512)
+        for recorded in history:
+            if recorded.get("execution_id") == execution_id:
+                recorded["started_at_s"] = min(recorded["started_at_s"],
+                    interval["started_at_s"])
+                recorded["completed_at_s"] = max(recorded["completed_at_s"],
+                    interval["completed_at_s"])
+                return
+        history.append(interval)
+
+    def _invalidate_v2_score_context(self, *, reason: str = "context_invalidated",
+            source_observation_id: str | None = None,
+            source_timestamp_s: float | None = None,
+            previous_score: float | None = None) -> None:
         self._score_context_generation += 1
         with self._score_source_lock:
             self._score_source_generations.clear()
@@ -273,7 +360,34 @@ class GcaStarterV2Mixin:
                 self._pending_score_results.get_nowait()
             except queue.Empty:
                 break
-        self.explorer.reset_score_baseline()
+        self.explorer.reset_score_baseline(reason=reason,
+            source_observation_id=source_observation_id,
+            source_timestamp_s=source_timestamp_s, previous_score=previous_score)
+        self._emit_score_debug_events(source_timestamp_s)
+        history = getattr(self, "_score_execution_history", None)
+        if history is not None:
+            history.clear()
+
+    def _emit_score_debug_events(self, default_elapsed_s: float | None = None) -> None:
+        take_events = getattr(self.explorer, "take_score_debug_events", None)
+        if not callable(take_events):
+            return
+        trace_writer = getattr(self, "_trace_writer", None)
+        debug_writer = getattr(self, "debug_dump_writer", None)
+        for event in take_events():
+            event_type = str(event.get("event_type") or "gcastarter.score_reward_calculated")
+            payload = {key: value for key, value in event.items() if key != "event_type"}
+            source_id = payload.get("source_observation_id")
+            timestamp = payload.get("source_timestamp_s")
+            elapsed_s = (float(timestamp) if isinstance(timestamp, (int, float)) else
+                default_elapsed_s)
+            if trace_writer is not None:
+                trace_writer.emit(event_type, payload, elapsed_s=elapsed_s,
+                    correlations={"observation_id": source_id} if source_id else None,
+                    critical=False)
+            if debug_writer is not None:
+                debug_writer.submit_event(event_type, payload, elapsed_s=elapsed_s,
+                    observation_id=source_id)
 
     def _collect_v2_score_readings(self, now: float) -> tuple[float | int | None, ...]:
         """Collect source-valid scalar readings for the reward function to process."""
@@ -283,18 +397,21 @@ class GcaStarterV2Mixin:
             return ()
         while True:
             try:
-                generation, score, source_time, source_id, arm, execution_id, eligible = \
-                    pending.get_nowait()
+                result = pending.get_nowait()
             except queue.Empty:
                 break
+            if len(result) == 4:
+                generation, score, source_time, source_id = result
+            else:
+                generation, score, source_time, source_id, *_legacy = result
             if generation != int(getattr(self, "_score_context_generation", 0)):
                 continue
             if source_time is not None and float(source_time) > float(now):
                 continue
             readings.append({"value": score, "source_observation_id": source_id,
                 "source_timestamp_s": source_time,
-                "arm": arm if eligible else None,
-                "execution_id": execution_id if eligible else None})
+                "verified_executions": tuple(dict(item) for item in
+                    getattr(self, "_score_execution_history", ()))})
         readings.sort(key=lambda item: (item["source_timestamp_s"] is None,
             item["source_timestamp_s"] if item["source_timestamp_s"] is not None else 0.0))
         return tuple(readings)
@@ -464,6 +581,8 @@ class GcaStarterV2Mixin:
             getattr(observation, "observation_id", None),
             str(getattr(observation, "screenshot_path", None) or "") or None,
             float(observation.t))
+        ppocr_record = self._fresh_v2_lifecycle_evidence(
+            observation, bytes(image_bytes or b""), controller)
         tool_result = StartRestartTool(StartRestartInput(controller=controller,
             source=source, elapsed_s=float(observation.t), instructions=instructions,
             allowed_keys=tuple(dict.fromkeys((
@@ -480,7 +599,12 @@ class GcaStarterV2Mixin:
             previous_script_id=(previous.get("script_id") if previous else None),
             previous_execution_attempt_id=(previous.get("start_restart_attempt_id")
                 if previous else None),
-            previous_execution_pending=native_execution_pending))
+            previous_execution_pending=native_execution_pending,
+            ppocr_lifecycle=(ppocr_record.get("lifecycle") if ppocr_record else None),
+            ppocr_source_observation_id=(ppocr_record.get("source_observation_id")
+                if ppocr_record else None),
+            ppocr_source_image_bytes=(ppocr_record.get("source_image_bytes")
+                if ppocr_record else None)))
         result = tool_result.value
         evaluator = getattr(self, "_start_restart_eval", None)
         if evaluator is not None:
@@ -513,7 +637,10 @@ class GcaStarterV2Mixin:
         self._lifecycle_state = result.state
         self._gameplay_confirmed = result.state == "active"
         if result.state == "restart" and prior_lifecycle_state != "restart":
-            self._invalidate_v2_score_context()
+            self._invalidate_v2_score_context(reason="lifecycle_restart",
+                source_observation_id=getattr(observation, "observation_id", None),
+                source_timestamp_s=float(observation.t),
+                previous_score=getattr(self.explorer, "last_cumulative_score", None))
         writer = getattr(self, "_trace_writer", None)
         if (writer is not None and result.state in {"start", "restart"} and
                 result.action is None):
@@ -743,11 +870,20 @@ class GcaStarterV2Mixin:
                                      for script in catalogue),
             previous_findings=findings or "None yet",
             cross_game_memory=cross_game_memory or "No transferable advice has been recorded yet.",
+            objective_indicators=json.dumps(getattr(self, "_objective_indicators", []),
+                ensure_ascii=False, separators=(",", ":")) or "[]",
             llm_frequency_s=float(getattr(self, "_strategic_interval_s", STRATEGIC_INTERVAL_S)),
             screenshot_frequency_s=float(getattr(self, "_strategic_screenshot_frequency_s",
                 STRATEGIC_SCREENSHOT_INTERVAL_S)),
             max_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
             max_words=int(getattr(self, "_strategic_max_words", 300)))
+        if "{objective_indicators}" not in str(profile["user_prompt"]):
+            prompt += ("\n\n## Known objective indicator regions\n"
+                "Normalized boxes are x0,y0,x1,y1 in [0,1]. Check visible score and "
+                "resource fields, preserve known names, update boxes when HUD layout "
+                "changes, and return the complete known set in objective_indicators. "
+                "Use kind score for the current score and resource for gameplay counters.\n"
+                f"{json.dumps(getattr(self, '_objective_indicators', []), ensure_ascii=False)}")
         return prompt, [path for _, _, path in screenshots], [
             {"t": t, "observation_id": oid} for t, oid, _ in screenshots]
 
@@ -921,6 +1057,9 @@ class GcaStarterV2Mixin:
             self._previous_recommended_script_ids = list(validation.recommended_script_ids)
             self._newly_registered_script_ids = [item["script_id"]
                 for item in validation.registered_scripts]
+            self._objective_indicators = merge_objective_indicators(
+                getattr(self, "_objective_indicators", []),
+                validation.objective_indicators)
             if validation.findings.strip():
                 self._previous_strategic_findings = limit_findings_words(validation.findings,
                     int(getattr(self, "_strategic_max_words", 300)))
@@ -940,7 +1079,8 @@ class GcaStarterV2Mixin:
                 "rejected_scripts": validation.rejected_scripts,
                 "rejected_recommendations": validation.rejected_recommendations,
                 "replaced_queue": True, "queue": list(self._script_queue),
-                "findings": validation.findings}
+                "findings": validation.findings,
+                "objective_indicators": list(self._objective_indicators)}
             if writer is not None:
                 writer.emit("model.response", event, elapsed_s=observation.t,
                     correlations={"request_id": request_id,
@@ -1174,6 +1314,7 @@ class GcaStarterV2Mixin:
                     score_readings=score_readings)
             else:
                 observe(cpu_observation, reward_eligible=reward_eligible)
+            self._emit_score_debug_events(float(cpu_observation.elapsed_s))
             return True
         return False
 
@@ -1193,8 +1334,11 @@ class GcaStarterV2Mixin:
                 float(observation.t) == float(self.explorer.last_elapsed) and
                 not observation.previous_result)
         if episode_restarted:
+            previous_score = getattr(self.explorer, "last_cumulative_score", None)
             self._reset_v2_explorer(info, float(observation.t))
-            self._invalidate_v2_score_context()
+            self._invalidate_v2_score_context(reason="episode_restart",
+                source_observation_id=getattr(observation, "observation_id", None),
+                source_timestamp_s=float(observation.t), previous_score=previous_score)
             if getattr(self, "_start_restart", None) is not None:
                 self._start_restart.reset()
             self._gameplay_confirmed = False
@@ -1219,15 +1363,19 @@ class GcaStarterV2Mixin:
         self._strategic_scene_id = scene_id
         previous, physical, native_execution_pending, execution_record, reward_eligible, history_record = \
             self._process_v2_execution_feedback(observation)
+        # Establish whether this screenshot belongs to a new lifecycle scoring
+        # context before a completed OCR result can be applied to an arm.
+        lifecycle_handled, chosen = self._lifecycle_decision(
+            observation, gray, previous, physical,
+            native_execution_pending=native_execution_pending,
+            physical_execution_record=execution_record)
+        if getattr(self, "_lifecycle_state", "unknown") not in {"start", "restart"}:
+            self._record_v2_score_execution(previous, physical, float(observation.t))
         self._submit_ppocr_shadow(observation, previous=previous,
             reward_eligible=reward_eligible)
         score_readings = self._collect_v2_score_readings(float(observation.t))
         explorer_observed = self._observe_v2_explorer(cpu_observation, previous,
             reward_eligible, score_readings)
-        lifecycle_handled, chosen = self._lifecycle_decision(
-            observation, gray, previous, physical,
-            native_execution_pending=native_execution_pending,
-            physical_execution_record=execution_record)
         # Lifecycle transitions invalidate stale context before any asynchronous
         # response is consumed or successor request is submitted.
         active_gameplay = bool(getattr(self, "_gameplay_confirmed", False))

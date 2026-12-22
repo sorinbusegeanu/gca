@@ -15,7 +15,7 @@ def utc_now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def _regions_and_text(detector, recognizer, image_bytes):
+def _regions_and_text(detector, recognizer, image_bytes, *, objective_indicators=()):
     import numpy as np
     from PIL import Image
     image = Image.open(__import__("io").BytesIO(image_bytes)).convert("RGB")
@@ -47,6 +47,47 @@ def _regions_and_text(detector, recognizer, image_bytes):
             "text": str(recognized.get("rec_text", "")),
             "confidence": float(recognized.get("rec_score", 0.0)),
             "recognition_ms": round(elapsed, 3)})
+    for indicator in objective_indicators or ():
+        if not isinstance(indicator, dict):
+            continue
+        name = str(indicator.get("name") or "").strip()
+        kind = indicator.get("kind")
+        normalized = indicator.get("bbox_normalized")
+        if (not name or not isinstance(kind, str) or kind not in {"score", "resource"} or
+                not isinstance(normalized, (list, tuple)) or len(normalized) != 4):
+            continue
+        try:
+            nx0, ny0, nx1, ny1 = (float(value) for value in normalized)
+        except (TypeError, ValueError):
+            continue
+        if (not all(0 <= value <= 1 for value in (nx0, ny0, nx1, ny1)) or
+                nx1 <= nx0 or ny1 <= ny0):
+            continue
+        x0, y0 = int(nx0 * image.width), int(ny0 * image.height)
+        x1, y1 = int(nx1 * image.width), int(ny1 * image.height)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        pad_x, pad_y = max(2, int((x1-x0) * .04)), max(2, int((y1-y0) * .08))
+        crop_x0, crop_y0 = max(0, x0-pad_x), max(0, y0-pad_y)
+        crop_x1, crop_y1 = min(image.width, x1+pad_x), min(image.height, y1+pad_y)
+        crop = array[crop_y0:crop_y1, crop_x0:crop_x1]
+        if crop.size == 0:
+            continue
+        scale = min(4.0, max(1.0, 48.0 / max(1, crop.shape[0])))
+        if scale > 1:
+            from PIL import Image
+            crop = np.asarray(Image.fromarray(crop).resize(
+                (max(1, round(crop.shape[1] * scale)),
+                 max(1, round(crop.shape[0] * scale))), Image.Resampling.LANCZOS))
+        started = time.perf_counter()
+        recognized = recognizer.predict(crop)[0]
+        elapsed = (time.perf_counter() - started) * 1000
+        recognition_ms += elapsed
+        regions.append({"bbox": [x0, y0, x1, y1], "text": str(
+            recognized.get("rec_text", "")), "confidence": float(
+            recognized.get("rec_score", 0.0)), "recognition_ms": round(elapsed, 3),
+            "targeted": True, "indicator_name": name, "indicator_kind": kind,
+            "normalized_bbox": [nx0, ny0, nx1, ny1], "enlargement": round(scale, 3)})
     return image.size, regions, detection_ms, recognition_ms
 
 
@@ -84,7 +125,32 @@ def _field_capability(lines, pattern, *, numeric_group=1):
 
 def extract_capabilities(regions, image_size):
     from agents._gcastarter.start_restart import _classify_lifecycle
-    lines = _joined_lines(regions)
+    lines = _joined_lines([region for region in regions if not region.get("targeted")])
+    for index, region in enumerate(regions):
+        if not region.get("targeted"):
+            continue
+        name = str(region.get("indicator_name") or "").strip()
+        recognized = str(region.get("text") or "").strip()
+        if not name or not recognized:
+            continue
+        if region.get("indicator_kind") == "score":
+            labels = re.findall(r"\b(high\s*score|score)\s*[:#]?\s*[0-9]", recognized, re.I)
+            if labels and all("high" in label.casefold() for label in labels):
+                continue
+        label = "Score" if region.get("indicator_kind") == "score" else name
+        label_present = re.search(rf"\b{re.escape(label)}\b", recognized, re.I)
+        if label_present or re.search(r"[$£€]\s*[0-9]|\b[0-9]+(?:\.[0-9]+)?\s*(?:pts?\.?|points?)\b",
+                recognized, re.I):
+            target_text = recognized
+        elif region.get("indicator_kind") == "score":
+            numeric = re.search(r"[0-9]+(?:\.[0-9]+)?", recognized)
+            if numeric is None:
+                continue
+            target_text = f"Score: {numeric.group(0)}"
+        else:
+            target_text = f"{name}: {recognized}"
+        lines.append({"text": target_text, "region_indices": [index],
+            "bbox": list(region["bbox"])})
     text = " ".join(line["text"] for line in lines)
     score = None
     high_score = None
@@ -114,9 +180,15 @@ def extract_capabilities(regions, image_size):
     score["high_score_source_region_indices"] = (high_score["source_region_indices"]
         if high_score else [])
     score["high_score_source_bbox"] = high_score["source_bbox"] if high_score else None
+    targeted_resource_names = [str(region.get("indicator_name") or "").strip()
+        for region in regions if region.get("targeted") and
+        region.get("indicator_kind") == "resource" and region.get("indicator_name")]
+    resource_labels = (r"battery|nutrients?|energy|health|lives?|iron|stone|wood|gold|coins?|"
+        r"fuel|food|water|ore|crystals?|ammo|ammunition|mana")
+    if targeted_resource_names:
+        resource_labels += "|" + "|".join(re.escape(name) for name in targeted_resource_names)
     health_pattern = re.compile(
-        r"\b(battery|nutrients?|energy|health|lives?|iron|stone|wood|gold|coins?|"
-        r"fuel|food|water|ore|crystals?|ammo|ammunition|mana)\b"
+        rf"\b({resource_labels})\b"
         r"(?:\s*[:：]?\s*([0-9]+(?:\.[0-9]+)?)(?:\s*/\s*([0-9]+(?:\.[0-9]+)?))?\b)?", re.I)
     indicators = []
     for line in lines:
@@ -125,6 +197,18 @@ def extract_capabilities(regions, image_size):
                 "max_value": match.group(3),
                 "text": line["text"], "source_region_indices": line["region_indices"],
                 "source_bbox": line["bbox"]})
+    deduplicated_indicators = {}
+    targeted_indices = {index for index, region in enumerate(regions)
+        if region.get("targeted")}
+    for indicator in indicators:
+        key = indicator["kind"].casefold()
+        previous = deduplicated_indicators.get(key)
+        targeted = bool(set(indicator["source_region_indices"]) & targeted_indices)
+        previous_targeted = bool(previous and
+            set(previous["source_region_indices"]) & targeted_indices)
+        if previous is None or targeted or not previous_targeted:
+            deduplicated_indicators[key] = indicator
+    indicators = list(deduplicated_indicators.values())
     health = {"status": "found" if indicators else "missing",
         "indicators": indicators,
         "value": indicators[0]["value"] if indicators else None,
@@ -186,7 +270,8 @@ def main():
             inference_started_at_utc = utc_now()
             with redirect_stdout(sys.stderr):
                 size, regions, detection_ms, recognition_ms = _regions_and_text(
-                    detector, recognizer, image_bytes)
+                    detector, recognizer, image_bytes,
+                    objective_indicators=request.get("objective_indicators", ()))
                 extraction_started = time.perf_counter()
                 capabilities = extract_capabilities(regions, size)
             extraction_ms = (time.perf_counter() - extraction_started) * 1000

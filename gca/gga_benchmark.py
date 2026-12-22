@@ -1855,6 +1855,31 @@ _VERSION_EXECUTION_PROFILES["V3.1.8-GCA-Starter"] = {
     "starter_version": "V3.1.8",
     "profile_description": "GCA Starter V3.1.8 invalidates cached lifecycle OCR when an overlapping 90x60 source-resolution region changes, even if whole-screen similarity remains above the cache threshold",
 }
+_VERSION_EXECUTION_PROFILES["V3.1.9-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.1.8-GCA-Starter"],
+    "starter_version": "V3.1.9",
+    "profile_description": "GCA Starter V3.1.9 attributes score deltas only when verified invocations in their OCR observation interval identify one script arm, leaves multi-arm intervals unattributed, and applies lifecycle score-context invalidation before reward processing",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.1.9-GCA-Starter"],
+    "starter_version": "V3.2.0",
+    "profile_description": "GCA Starter V3.2.0 lets the strategic model identify generic score and resource indicators with normalized HUD boxes, retains and updates those boxes in per-episode strategic state, and recognizes known regions directly with PP-OCR crops alongside full-screen detection",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.1-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.0-GCA-Starter"],
+    "starter_version": "V3.2.1",
+    "profile_description": "GCA Starter V3.2.1 combines fresh Tesseract and PP-OCR lifecycle evidence in the existing StartRestart controller; recovery cues from either OCR engine override generic active-game recognition, while PP-OCR evidence is correlated to its source screenshot and other OCR capabilities keep their existing roles",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.2-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.1-GCA-Starter"],
+    "starter_version": "V3.2.2",
+    "profile_description": "GCA Starter V3.2.2 records source-correlated score calculations, applied reward and rewarded script ID, and logs score baseline resets with their reason and prior value without changing reward calculation",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.3-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.2-GCA-Starter"],
+    "starter_version": "V3.2.3",
+    "profile_description": "GCA Starter V3.2.3 combines source-correlated Tesseract and PP-OCR lifecycle evidence in the existing StartRestart controller; either engine's fresh recovery cue takes priority over generic active recognition, and stale PP-OCR results are rejected using the existing screenshot freshness check",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -2013,7 +2038,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.1.8"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.3"}
 
 
 def latest_registered_version(agent: str,

@@ -69,16 +69,19 @@ def test_v2_queues_scalar_score_readings_without_owning_score_history():
     policy.explorer = NotebookExplorer(seed=7)
     policy._pending_score_results = queue.SimpleQueue()
     policy._score_context_generation = 0
+    policy._score_execution_history = [
+        {"execution_id": "exec-1", "arm": ("script", "script-a"),
+         "started_at_s": .5, "completed_at_s": .8}]
     for timestamp, value in ((1.0, "20"), (2.0, "24")):
         result = GetScore(OCRToolInput(source=_source(f"obs-{timestamp}", timestamp),
             capabilities={"GetScore": {"status": "found", "value": value}}))
         policy._pending_score_results.put((0, result.measurements["value"], timestamp,
-            f"obs-{timestamp}", ("script", "script-a"), f"exec-{timestamp}", True))
+            f"obs-{timestamp}"))
 
     readings = policy._collect_v2_score_readings(2.0)
     assert [item["value"] for item in readings] == [20, 24]
-    assert all(item["arm"] == ("script", "script-a") for item in readings)
-    assert all(item["execution_id"].startswith("exec-") for item in readings)
+    assert all("arm" not in item and "execution_id" not in item for item in readings)
+    assert readings[0]["verified_executions"] == tuple(policy._score_execution_history)
     assert policy.explorer.last_cumulative_score is None
 
 
@@ -94,6 +97,9 @@ def test_v2_score_readings_keep_source_observation_and_execution_attribution(mon
     policy._score_context_generation = 3
     policy._score_source_generations = {}
     policy._score_source_lock = threading.Lock()
+    policy._score_execution_history = [{"execution_id": "exec-a",
+        "arm": ("script", "script-a"), "started_at_s": 1.0,
+        "completed_at_s": 2.0}]
     policy._ppocr_shadow = SimpleNamespace(submit=lambda *args, **kwargs: True)
     policy._context = SimpleNamespace(game=SimpleNamespace(game_id="game"))
     monkeypatch.setenv("GCA_GGA_RUN_ID", "run")
@@ -106,7 +112,26 @@ def test_v2_score_readings_keep_source_observation_and_execution_attribution(mon
     reading, = policy._collect_v2_score_readings(3.0)
     assert reading == {"value": 15, "source_observation_id": "ep:22",
         "source_timestamp_s": 2.2,
-        "arm": ("script", "script-a"), "execution_id": "exec-a"}
+        "verified_executions": tuple(policy._score_execution_history)}
+
+
+def test_v2_verified_score_history_deduplicates_native_chunks_by_script_invocation():
+    from collections import deque
+    from agents._gcastarter.v2 import GcaStarterV2Mixin
+    import pytest
+
+    policy = object.__new__(GcaStarterV2Mixin)
+    policy._score_execution_history = deque(maxlen=512)
+    for timestamp in (0.2, 0.4):
+        policy._record_v2_score_execution({"source": "gcastarter_cpu_script",
+            "script_id": "fire-move", "script_execution_id": "invocation-1",
+            "t": timestamp}, "completed", timestamp + .2)
+
+    record, = policy._score_execution_history
+    assert record["execution_id"] == "invocation-1"
+    assert record["arm"] == ("script", "fire-move")
+    assert record["started_at_s"] == pytest.approx(0.2)
+    assert record["completed_at_s"] == pytest.approx(0.6)
 
 
 def test_start_restart_tool_preserves_controller_result_and_source():
@@ -173,3 +198,43 @@ def test_stability_and_visual_reference_tools_return_scored_evidence():
     assert stable.source.related_observation_ids == ("obs-1", "obs-2", "obs-3")
     assert matched.measurements["matches"] is True
     assert matched.measurements["similarity"] == 1.0
+
+
+def test_score_debug_events_are_written_to_trace_and_debug_event_log():
+    from agents._gcastarter.v2 import GcaStarterV2Mixin
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    trace_events = []
+    debug_events = []
+    policy = object.__new__(GcaStarterV2Mixin)
+    policy.explorer = NotebookExplorer(seed=7)
+    policy._trace_writer = SimpleNamespace(emit=lambda kind, payload, **kwargs:
+        trace_events.append((kind, dict(payload), kwargs)))
+    policy.debug_dump_writer = SimpleNamespace(submit_event=lambda kind, payload, **kwargs:
+        debug_events.append((kind, dict(payload), kwargs)))
+    arm = ("script", "script-a")
+    policy.explorer.arms.append(arm)
+    policy.explorer._score_reward(({"value": 10, "source_timestamp_s": 1,
+        "source_observation_id": "ep:1", "verified_executions": ()},), False)
+    policy.explorer._score_reward(({"value": 15, "source_timestamp_s": 2,
+        "source_observation_id": "ep:2", "verified_executions": ({
+            "execution_id": "exec-a", "arm": arm, "started_at_s": 1.2,
+            "completed_at_s": 1.8},)},), False)
+    policy._emit_score_debug_events()
+
+    calculated = next(item for item in trace_events
+        if item[0] == "gcastarter.score_reward_calculated" and
+        item[1]["current_score"] == 15)
+    assert calculated[1]["previous_score"] == 10
+    assert calculated[1]["applied_reward"] == 5
+    assert calculated[1]["rewarded_script_id"] == "script-a"
+    assert calculated[1]["source_observation_id"] == "ep:2"
+    assert any(item[0] == "gcastarter.score_reward_calculated"
+        for item in debug_events)
+
+    policy.explorer.reset_score_baseline(reason="lifecycle_restart",
+        source_observation_id="ep:3", source_timestamp_s=3)
+    policy._emit_score_debug_events()
+    assert trace_events[-1][0] == "gcastarter.score_baseline_reset"
+    assert trace_events[-1][1]["reason"] == "lifecycle_restart"
+    assert trace_events[-1][1]["previous_score"] == 15

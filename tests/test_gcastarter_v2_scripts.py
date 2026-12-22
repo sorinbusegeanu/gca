@@ -210,13 +210,48 @@ def test_v2_response_schema_is_strict_and_contains_script_contract():
 
     assert STRATEGIC_RESPONSE_SCHEMA["additionalProperties"] is False
     assert set(STRATEGIC_RESPONSE_SCHEMA["required"]) == {
-        "recommended_script_ids", "new_scripts", "findings"}
+        "recommended_script_ids", "new_scripts", "findings", "objective_indicators"}
+    assert "objective_indicators" in STRATEGIC_RESPONSE_SCHEMA["properties"]
     assert "lifecycle_recommendations" not in STRATEGIC_RESPONSE_SCHEMA["properties"]
     step = STRATEGIC_RESPONSE_SCHEMA["properties"]["new_scripts"]["items"]["properties"][
         "steps"]["items"]
     assert step["required"] == [
         "keys", "mouse_buttons", "mouse_position", "wheel", "duration_ms"]
     assert set(GAMEPLAY_SCRIPT_SCHEMA["properties"]) == {"script_id", "steps"}
+
+
+def test_strategic_objective_indicator_regions_are_validated_and_update_by_name():
+    from agents._gcastarter.strategic_scripts import (
+        ScriptLibrary, merge_objective_indicators, validate_response)
+
+    library = ScriptLibrary(allowed_keys={"a"}, allow_mouse=False)
+    response = {"recommended_script_ids": [], "new_scripts": [], "findings": "",
+        "objective_indicators": [{"name": "Score", "kind": "score",
+            "bbox_normalized": [.72, .01, .91, .06]}]}
+    result = validate_response(response, library)
+    merged = merge_objective_indicators(result.objective_indicators, [
+        {"name": "Score", "kind": "score", "bbox_normalized": [.70, .02, .90, .07]},
+        {"name": "Energy", "kind": "resource", "bbox_normalized": [.01, .90, .20, .97]},
+    ])
+
+    assert merged == [
+        {"name": "Score", "kind": "score", "bbox_normalized": [.70, .02, .90, .07]},
+        {"name": "Energy", "kind": "resource", "bbox_normalized": [.01, .90, .20, .97]},
+    ]
+
+
+def test_strategic_objective_indicator_rejects_out_of_bounds_boxes():
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
+
+    response = {"recommended_script_ids": [], "new_scripts": [], "findings": "",
+        "objective_indicators": [{"name": "Score", "kind": "score",
+            "bbox_normalized": [.8, .2, 1.1, .3]}]}
+    try:
+        validate_response(response, ScriptLibrary(allowed_keys=set(), allow_mouse=False))
+    except ValueError as exc:
+        assert "objective indicator" in str(exc).casefold()
+    else:
+        raise AssertionError("out-of-bounds objective region was accepted")
 
 
 def test_v2_response_schema_declares_strategic_output_limits_without_changing_library_schema():
@@ -1710,7 +1745,7 @@ def test_strategic_call_uses_structured_schema_and_samples_screenshots():
     assert "19.9" not in prompt
     assert "20.0" in prompt and "29.9" in prompt
     assert policy.client.call["schema"]["required"] == [
-        "recommended_script_ids", "new_scripts", "findings"]
+        "recommended_script_ids", "new_scripts", "findings", "objective_indicators"]
     assert policy._metrics["gcastarter_strategic_requests"] == 1
 
 
@@ -1944,6 +1979,8 @@ def test_v3_strategic_prompt_loads_the_requested_score_controller_contract():
             context=SimpleNamespace(control_notes="Use arrows."))))
     policy._script_library = SimpleNamespace(scripts={})
     policy._strategic_history = []
+    policy._objective_indicators = [{"name": "Score", "kind": "score",
+        "bbox_normalized": [.7, .01, .9, .06]}]
     user_prompt, images, screenshot_index = policy._strategic_prompt(10)
 
     assert images == []
@@ -1955,6 +1992,8 @@ def test_v3_strategic_prompt_loads_the_requested_score_controller_contract():
     assert "## Visual observations" in user_prompt
     assert "## Execution history" in user_prompt
     assert "## Available scripts" in user_prompt
+    assert '"name":"Score"' in user_prompt
+    assert "update boxes when indicators move" in user_prompt
     assert "## Previous gameplay knowledge\n\nNone yet" in user_prompt
     assert "up to 37 script IDs" in user_prompt
     assert "at most 37 new scripts" in user_prompt
@@ -2092,20 +2131,46 @@ def test_lifecycle_is_assessed_before_response_harvest_or_request_scheduling():
     policy._strategic_context_generation = 1
     policy._strategic_max_words = 300
     policy._previous_strategic_findings = "MECHANICS: Move to score."
-    policy.explorer = SimpleNamespace(last_elapsed=1.0, diff=0.0, arms=[], arm=None)
+    import queue
+    import threading
+    policy.explorer = SimpleNamespace(last_elapsed=1.0, diff=0.0, arms=[], arm=None,
+        reset_score_baseline=lambda **_kwargs: calls.append("score-reset"))
+    policy._pending_score_results = queue.SimpleQueue()
+    policy._pending_score_results.put((0, 50, 1.9, "terminal-score", None, None, False))
+    policy._score_context_generation = 0
+    policy._score_source_generations = {}
+    policy._score_source_lock = threading.Lock()
+    policy._score_execution_history = [{"execution_id": "stale-execution",
+        "arm": ("script", "old"), "started_at_s": 1.0, "completed_at_s": 1.5}]
     policy._process_v2_execution_feedback = lambda _obs: (None, "unverified", False,
         None, False, None)
-    policy._observe_v2_explorer = lambda *_args: True
     calls = []
+    applied_readings = []
+
+    def observe_explorer(_cpu_observation, _previous, _reward_eligible,
+                         score_readings=()):
+        calls.append("explorer")
+        applied_readings.extend(score_readings)
+        return True
+
+    policy._observe_v2_explorer = observe_explorer
 
     def lifecycle(*_args, **_kwargs):
         calls.append("lifecycle")
         policy._gameplay_confirmed = False
         policy._lifecycle_state = "restart"
+        policy._invalidate_v2_score_context()
         policy._invalidate_stale_gameplay_recommendations()
         return True, None
 
     policy._lifecycle_decision = lifecycle
+    collect_score_readings = policy._collect_v2_score_readings
+
+    def collect_readings(now):
+        calls.append("collect")
+        return collect_score_readings(now)
+
+    policy._collect_v2_score_readings = collect_readings
     policy._harvest_strategic_response = lambda _obs: calls.append("harvest")
     policy._schedule_strategic_request = lambda _obs: calls.append("schedule")
     policy._debug_selected_action = lambda *_args, **_kwargs: None
@@ -2117,7 +2182,9 @@ def test_lifecycle_is_assessed_before_response_harvest_or_request_scheduling():
 
     asyncio.run(policy._decide_script_v2(observation))
 
-    assert calls == ["lifecycle", "harvest"]
+    assert calls == ["lifecycle", "score-reset", "collect", "explorer", "harvest"]
+    assert applied_readings == []
+    assert policy._score_execution_history == []
     assert not policy._strategic_screenshots and not policy._strategic_history
 
 

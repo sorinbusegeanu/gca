@@ -57,6 +57,18 @@ _STRATEGIC_NEW_SCRIPT_SCHEMA = {
     },
 }
 
+_OBJECTIVE_INDICATOR_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "name": {"type": "string", "minLength": 1, "maxLength": 80},
+        "kind": {"type": "string", "enum": ["score", "resource"]},
+        "bbox_normalized": {"type": "array", "items": {"type": "number",
+            "minimum": 0, "maximum": 1}, "minItems": 4, "maxItems": 4},
+    },
+    "required": ["name", "kind", "bbox_normalized"],
+    "additionalProperties": False,
+}
+
 SCRIPT_LIBRARY_SCHEMA = {
     **GAMEPLAY_SCRIPT_SCHEMA,
     "properties": {**GAMEPLAY_SCRIPT_SCHEMA["properties"],
@@ -72,8 +84,11 @@ STRATEGIC_RESPONSE_SCHEMA = {
                         "maxItems": 30},
         "findings": {"type": "string",
             "pattern": r"^\s*(?:\S+(?:\s+\S+){0,299})?\s*$"},
+        "objective_indicators": {"type": "array", "items":
+            _OBJECTIVE_INDICATOR_SCHEMA, "maxItems": 24},
     },
-    "required": ["recommended_script_ids", "new_scripts", "findings"],
+    "required": ["recommended_script_ids", "new_scripts", "findings",
+                 "objective_indicators"],
     "additionalProperties": False,
 }
 
@@ -310,6 +325,7 @@ class ResponseValidation:
     rejected_scripts: dict[str, str]
     rejected_recommendations: list[str]
     findings: str
+    objective_indicators: list[dict[str, Any]]
 
 
 class ScriptLibrary:
@@ -351,11 +367,14 @@ def validate_response(response: Any, library: ScriptLibrary, *,
                       max_findings_words: int = DEFAULT_STRATEGIC_MAX_WORDS,
                       forbidden_keys: set[str] | frozenset[str] = frozenset()
                       ) -> ResponseValidation:
-    if not isinstance(response, Mapping) or set(response) != {
-            "recommended_script_ids", "new_scripts", "findings"}:
-        raise ValueError("strategic response must contain exactly recommended_script_ids, new_scripts and findings")
+    base_fields = {"recommended_script_ids", "new_scripts", "findings"}
+    if not isinstance(response, Mapping) or frozenset(response) not in {
+            frozenset(base_fields), frozenset(base_fields | {"objective_indicators"})}:
+        raise ValueError("strategic response must contain the script fields and optional objective_indicators")
     recommendations, new_scripts, findings = (response["recommended_script_ids"],
         response["new_scripts"], response["findings"])
+    objective_indicators = validate_objective_indicators(
+        response.get("objective_indicators", []))
     if (not isinstance(recommendations, list) or any(not isinstance(item, str) or not item
             for item in recommendations) or len(set(recommendations)) != len(recommendations)):
         raise ValueError("recommended_script_ids must be unique non-empty strings")
@@ -402,7 +421,41 @@ def validate_response(response: Any, library: ScriptLibrary, *,
     valid_recommendations = [item for item in recommendations if item in library.scripts]
     rejected_recommendations = [item for item in recommendations if item not in library.scripts]
     return ResponseValidation(valid_recommendations, registered, rejected,
-                              rejected_recommendations, findings)
+                              rejected_recommendations, findings, objective_indicators)
+
+
+def validate_objective_indicators(value: Any) -> list[dict[str, Any]]:
+    """Validate model-proposed normalized HUD regions and keep one per name."""
+    if not isinstance(value, list) or len(value) > 24:
+        raise ValueError("objective indicators must be an array of at most 24 regions")
+    normalized: dict[str, dict[str, Any]] = {}
+    for index, region in enumerate(value):
+        if not isinstance(region, Mapping) or set(region) != {
+                "name", "kind", "bbox_normalized"}:
+            raise ValueError(f"objective indicator {index} has an invalid shape")
+        name = region["name"].strip() if isinstance(region["name"], str) else ""
+        kind = region["kind"]
+        box = region["bbox_normalized"]
+        if (not name or len(name) > 80 or not isinstance(kind, str) or
+                kind not in {"score", "resource"} or
+                not isinstance(box, (list, tuple)) or len(box) != 4 or
+                any(not _is_number(item) or not 0 <= float(item) <= 1 for item in box)):
+            raise ValueError(f"objective indicator {index} has an invalid name, kind, or normalized bbox")
+        x0, y0, x1, y1 = map(float, box)
+        if x1 <= x0 or y1 <= y0:
+            raise ValueError(f"objective indicator {index} has a zero-area normalized bbox")
+        normalized[name.casefold()] = {"name": name, "kind": kind,
+            "bbox_normalized": [x0, y0, x1, y1]}
+    return list(normalized.values())
+
+
+def merge_objective_indicators(existing: Any, discovered: Any) -> list[dict[str, Any]]:
+    """Retain prior named regions and replace coordinates for rediscovered names."""
+    merged: dict[str, dict[str, Any]] = {}
+    for region in (*validate_objective_indicators(existing),
+                   *validate_objective_indicators(discovered)):
+        merged[region["name"].casefold()] = region
+    return list(merged.values())
 
 
 class ScriptPriorityQueue:

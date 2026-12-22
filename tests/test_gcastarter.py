@@ -239,7 +239,7 @@ def test_not_eligible_score_gain_is_not_buffered_for_a_different_action():
     assert explorer.last_cumulative_score == 14
 
 
-def test_delayed_score_gain_is_credited_to_its_correlated_arm():
+def test_delayed_score_gain_is_credited_when_one_verified_execution_matches_interval():
     from agents._gcastarter.cpu import NotebookExplorer
 
     explorer = NotebookExplorer(seed=7)
@@ -251,13 +251,102 @@ def test_delayed_score_gain_is_credited_to_its_correlated_arm():
     observation = lambda t: SimpleNamespace(image=frame, elapsed_s=t,
         info={"width": 32, "height": 24}, last_action={})
 
-    explorer.observe(observation(0), reward_eligible=False, cumulative_score=10)
+    explorer.observe(observation(0), reward_eligible=False, score_readings=(
+        {"value": 10, "source_timestamp_s": 0.0, "verified_executions": ()},))
     explorer.arms.extend([arm_a, arm_b])
     explorer.observe(observation(.2), reward_eligible=False, score_readings=(
-        {"value": 15, "arm": arm_a, "execution_id": "exec-a"},))
+        {"value": 15, "source_timestamp_s": .2,
+         "verified_executions": ({"execution_id": "exec-a", "arm": arm_a,
+             "started_at_s": .05, "completed_at_s": .15},)},))
 
     assert explorer.stats[arm_a][0] == pytest.approx(5.0)
     assert explorer.stats.get(arm_b) is None
+
+
+def test_score_delta_between_multiple_verified_executions_is_left_unattributed():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    arm_a = ("script", "script-a")
+    arm_b = ("script", "script-b")
+    explorer.arms.extend([arm_a, arm_b])
+    explorer._score_reward(({
+        "value": 100, "source_timestamp_s": 0.0, "verified_executions": ()},), False)
+    reading = {
+        "value": 150,
+        "source_timestamp_s": 0.6,
+        "verified_executions": (
+            {"execution_id": "exec-a", "arm": arm_a,
+             "started_at_s": 0.2, "completed_at_s": 0.4},
+            {"execution_id": "exec-b", "arm": arm_b,
+             "started_at_s": 0.4, "completed_at_s": 0.6},
+        ),
+    }
+
+    explorer._score_reward((reading,), False)
+
+    assert explorer.stats.get(arm_a) is None
+    assert explorer.stats.get(arm_b) is None
+    assert reading["attribution_status"] == "ambiguous"
+    assert reading["candidate_execution_ids"] == ("exec-a", "exec-b")
+
+
+def test_score_delta_with_multiple_invocations_of_same_arm_credits_that_arm():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    arm = ("script", "fire-move")
+    explorer.arms.append(arm)
+    explorer._score_reward(({"value": 100, "source_timestamp_s": 0.0,
+        "verified_executions": ()},), False)
+    reading = {"value": 110, "source_timestamp_s": .6,
+        "verified_executions": (
+            {"execution_id": "first", "arm": arm,
+             "started_at_s": .1, "completed_at_s": .2},
+            {"execution_id": "second", "arm": arm,
+             "started_at_s": .3, "completed_at_s": .4})}
+
+    explorer._score_reward((reading,), False)
+
+    assert explorer.stats[arm][0] == pytest.approx(10.0)
+    assert reading["attribution_status"] == "credited"
+    assert reading["candidate_execution_ids"] == ("first", "second")
+
+
+def test_score_calculation_debug_event_records_attribution_and_source_observation():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    arm = ("script", "collect-resource")
+    explorer.arms.append(arm)
+    explorer._score_reward(({"value": 10, "source_timestamp_s": 1.0,
+        "source_observation_id": "ep:1", "verified_executions": ()},), False)
+    explorer._score_reward(({"value": 17, "source_timestamp_s": 2.0,
+        "source_observation_id": "ep:2", "verified_executions": ({
+            "execution_id": "exec-1", "arm": arm,
+            "started_at_s": 1.2, "completed_at_s": 1.8},)},), False)
+
+    events = explorer.take_score_debug_events()
+    applied, = [event for event in events if event["event_type"] ==
+        "gcastarter.score_reward_calculated" and event["current_score"] == 17]
+    assert applied["previous_score"] == 10
+    assert applied["applied_reward"] == 7
+    assert applied["rewarded_script_id"] == "collect-resource"
+    assert applied["source_observation_id"] == "ep:2"
+
+
+def test_score_baseline_reset_debug_event_records_reason_and_previous_value():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    explorer.last_cumulative_score = 24
+    explorer.reset_score_baseline(reason="lifecycle_restart",
+        source_observation_id="ep:9", source_timestamp_s=4.5)
+
+    event, = explorer.take_score_debug_events()
+    assert event == {"event_type": "gcastarter.score_baseline_reset",
+        "reason": "lifecycle_restart", "previous_score": 24,
+        "source_observation_id": "ep:9", "source_timestamp_s": 4.5}
 
 
 def test_notebook_score_drop_resets_baseline_without_negative_reward():
@@ -278,6 +367,11 @@ def test_notebook_score_drop_resets_baseline_without_negative_reward():
 
     assert explorer.stats[arm][0] > 6.0
     assert explorer.last_cumulative_score == 3
+    reset, = [event for event in explorer.take_score_debug_events()
+        if event["event_type"] == "gcastarter.score_baseline_reset" and
+        event["reason"] == "score_decreased"]
+    assert reset["previous_score"] == 25
+    assert reset["current_score"] == 0
 
 
 
@@ -962,7 +1056,7 @@ def test_strategic_prompt_v2_is_gameplay_only():
         assert "new_scripts <= {max_scripts}" in profile["user_prompt"]
         assert "findings <= {max_words} words" in profile["user_prompt"]
     assert STRATEGIC_RESPONSE_SCHEMA["required"] == [
-        "recommended_script_ids", "new_scripts", "findings"]
+        "recommended_script_ids", "new_scripts", "findings", "objective_indicators"]
     from agents.gcastarter import GcaStarterPolicy
     policy = object.__new__(GcaStarterPolicy)
     policy.strategic_prompt_variant = "v2"

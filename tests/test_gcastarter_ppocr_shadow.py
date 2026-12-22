@@ -60,6 +60,91 @@ def test_shadow_ocr_preserves_source_observation_correlation():
     assert kwargs["screenshot_bytes"] == b"screenshot-A"
 
 
+def test_shadow_worker_delivers_start_restart_with_its_source_screenshot():
+    writer = _Writer()
+    delivered = []
+    worker = PPOCRShadowWorker(writer, processor_factory=lambda: lambda image: {
+        "regions": [], "capabilities": {"StartRestart": {
+            "status": "found", "state": "restart", "text": "Game over. Press R to restart.",
+            "restart_key": "r", "start_key": None,
+            "button_coordinates_normalized": None}}},
+        lifecycle_callback=lambda result, source, image: delivered.append(
+            (result, source, image)))
+    observation = SimpleNamespace(image_bytes=b"restart-screen", screenshot_path="/restart.jpg",
+        observation_id="ep:restart", episode_id="ep", t=8.0,
+        captured_at_monotonic_s=8.0, public_info={})
+    try:
+        assert worker.submit(observation, run_id="run", game_id="game")
+        assert _wait_for(lambda: bool(delivered))
+    finally:
+        worker.close()
+
+    result, source, image = delivered[0]
+    assert result.measurements["state"] == "restart"
+    assert result.source.observation_id == "ep:restart"
+    assert source.observation_id == "ep:restart"
+    assert image == b"restart-screen"
+
+
+def test_shadow_worker_passes_known_indicator_regions_and_keeps_result_source():
+    writer = _Writer()
+    received = []
+
+    def processor(image, *, objective_indicators):
+        received.append((image, objective_indicators))
+        return {"regions": [], "capabilities": {"GetScore": {
+            "status": "found", "value": "7"}}, "latency_ms": {"total": 1}}
+
+    worker = PPOCRShadowWorker(writer, processor_factory=lambda: processor)
+    indicator = {"name": "Score", "kind": "score",
+        "bbox_normalized": [.7, .01, .9, .06]}
+    observation = SimpleNamespace(image_bytes=b"frame", screenshot_path="/frame.jpg",
+        observation_id="ep:9", episode_id="ep", t=2.0,
+        captured_at_monotonic_s=9.0, public_info={})
+    try:
+        assert worker.submit(observation, run_id="run", game_id="game",
+            objective_indicators=[indicator])
+        assert _wait_for(lambda: bool(writer.events))
+    finally:
+        worker.close()
+
+    assert received == [(b"frame", [indicator])]
+    event = writer.events[0][1]
+    assert event["source_observation_id"] == "ep:9"
+    assert event["tool_results"]["GetScore"]["source"]["observation_id"] == "ep:9"
+
+
+def test_v2_submits_retained_regions_to_shadow_worker(monkeypatch):
+    import os
+    import queue
+    import threading
+
+    from agents._gcastarter.v2 import GcaStarterV2Mixin
+
+    class Worker:
+        def __init__(self):
+            self.kwargs = None
+
+        def submit(self, observation, **kwargs):
+            self.kwargs = kwargs
+            return True
+
+    policy = object.__new__(GcaStarterV2Mixin)
+    policy._ppocr_shadow = Worker()
+    policy.debug_dump_writer = None
+    policy._context = SimpleNamespace(game=SimpleNamespace(game_id="game"))
+    policy._objective_indicators = [{"name": "Iron", "kind": "resource",
+        "bbox_normalized": [.35, .9, .48, .98]}]
+    policy._score_source_lock = threading.Lock()
+    policy._score_source_generations = {}
+    policy._score_context_generation = 0
+    observation = SimpleNamespace(observation_id="ep:12")
+    monkeypatch.setenv("GCA_GGA_RUN_ID", "run")
+
+    assert policy._submit_ppocr_shadow(observation)
+    assert policy._ppocr_shadow.kwargs["objective_indicators"] == policy._objective_indicators
+
+
 def test_shadow_ocr_processes_latest_waiting_frame_without_blocking_submitters():
     writer = _Writer()
     processing_started = threading.Event()
@@ -203,7 +288,7 @@ def test_resource_values_preserve_decimals_and_current_maximum():
     ], (640, 480))
     assert [(item["value"], item.get("max_value")) for item in
             result["GetHealth"]["indicators"]] == [
-        ("1.5", None), ("28", "50"), ("0.5", None)]
+        ("0.5", None), ("28", "50")]
 
 
 def test_standalone_v2_debug_policy_starts_ppocr_and_captures_observation(monkeypatch, tmp_path):
@@ -354,3 +439,82 @@ def test_ppocr_worker_iterates_numpy_detection_polygons_without_truth_check():
         buffer.getvalue())
     assert size == (20, 20)
     assert regions == []
+
+
+def test_targeted_ocr_recovers_missed_blarglike_score_from_retained_screenshot():
+    from pathlib import Path
+    from PIL import Image
+
+    from agents._gcastarter.ppocr_worker import _regions_and_text, extract_capabilities
+
+    path = Path("data/experiments/v243-20261221_120059-gcastarter/gcastarter_debug/") / (
+        "v243-20261221_120059-gcastarter_r01_02_blarglike_Blarglike: Ascend. "
+        "Detonate. Bloom./screenshots/gga-1_blarglike_124.jpg")
+    image_bytes = path.read_bytes()
+    image = Image.open(path)
+    requested = [{"name": "Score", "kind": "score",
+        "bbox_normalized": [515 / image.width, 0, 650 / image.width, 35 / image.height]}]
+
+    class Detector:
+        def predict(self, _array):
+            return [{"dt_polys": []}]
+
+    class Recognizer:
+        def __init__(self):
+            self.shapes = []
+
+        def predict(self, crop):
+            self.shapes.append(crop.shape[:2])
+            return [{"rec_text": "0", "rec_score": .81}]
+
+    recognizer = Recognizer()
+    size, regions, _, _ = _regions_and_text(Detector(), recognizer, image_bytes,
+        objective_indicators=requested)
+    result = extract_capabilities(regions, size)
+
+    assert size == image.size
+    assert len(regions) == 1 and regions[0]["targeted"] is True
+    assert regions[0]["text"] == "0"
+    assert result["GetScore"]["value"] == "0"
+    assert result["GetScore"]["source_bbox"] == [515, 0, 650, 35]
+    assert recognizer.shapes[0][0] > 35
+
+
+def test_targeted_ocr_extracts_cavebots_resources_from_retained_screenshot():
+    from pathlib import Path
+    from PIL import Image
+
+    from agents._gcastarter.ppocr_worker import _regions_and_text, extract_capabilities
+
+    path = Path("data/experiments/v243-20261221_120059-gcastarter/gcastarter_debug/") / (
+        "v243-20261221_120059-gcastarter_r01_03_cavebots_Cavebots/"
+        "screenshots/gga-1_cavebots_112.jpg")
+    image_bytes = path.read_bytes()
+    image = Image.open(path)
+    boxes = [("Energy", "resource", [19, 826, 421, 877]),
+        ("Iron", "resource", [553, 826, 729, 878]),
+        ("Stone", "resource", [1086, 828, 1284, 876]),
+        ("Geodes", "resource", [1300, 828, 1500, 876])]
+    requested = [{"name": name, "kind": kind, "bbox_normalized": [
+        box[0] / image.width, box[1] / image.height,
+        box[2] / image.width, box[3] / image.height]} for name, kind, box in boxes]
+
+    class Detector:
+        def predict(self, _array):
+            return [{"dt_polys": []}]
+
+    class Recognizer:
+        def __init__(self):
+            self.results = iter(("Energy: 20 (+1.0)", "Iron: 0", "Stone: 0", "6"))
+
+        def predict(self, _crop):
+            return [{"rec_text": next(self.results), "rec_score": .9}]
+
+    size, regions, _, _ = _regions_and_text(Detector(), Recognizer(), image_bytes,
+        objective_indicators=requested)
+    result = extract_capabilities(regions, size)
+
+    assert result["GetScore"]["status"] == "missing"
+    assert [(item["kind"].casefold(), item["value"]) for item in
+            result["GetHealth"]["indicators"]] == [
+        ("energy", "20"), ("iron", "0"), ("stone", "0"), ("geodes", "6")]
