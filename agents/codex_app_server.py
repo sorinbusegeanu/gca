@@ -25,6 +25,10 @@ from harnesses.actions import ActionContract
 class CodexAppServerBackend:
     """One long-lived app-server process; each game gets its own ephemeral thread."""
 
+    # Separate instances have separate processes, RPC queues, locks and threads,
+    # so independent postmortem stages may run concurrently using fresh instances.
+    supports_parallel_sessions = True
+
     def __init__(self, *, model: str = "gpt-6-luna", effort: str = "medium",
                  timeout_s: float = 120.0):
         self.model = model

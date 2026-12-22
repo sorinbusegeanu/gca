@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 from tools.gga_postmortem import (
     POSTMORTEM_SCHEMA,
@@ -1472,6 +1473,215 @@ def test_oversized_execution_batch_is_split_using_actual_batch_length():
     assert {row["execution_id"] for row in rows} == {"e1", "e2"}
     assert all(row["assessment_source"] == "gpt" for row in rows)
     assert errors == []
+
+
+def test_execution_batches_downsize_oversized_singleton_screenshots(tmp_path, monkeypatch):
+    from PIL import Image
+    import tools.gga_postmortem as postmortem
+
+    image = tmp_path / "large.jpg"
+    Image.new("RGB", (1600, 1200), (70, 80, 90)).save(image, quality=98)
+    monkeypatch.setattr(postmortem, "POSTMORTEM_MAX_SERIALIZED_CHARS", 70_000)
+    calls = []
+
+    class Client:
+        def run_structured(self, *, prompt, image_paths, schema):
+            calls.append((prompt, list(image_paths)))
+            return {"parsed": {"execution_assessments": [{
+                "execution_id": "e1", "script_id": "move", "outcome": "uncertain",
+                "explanation": "Insufficient evidence.",
+                "supporting_observation_ids": ["obs"]}]}}, 0.1
+
+    rows, errors, _ = postmortem._assess_execution_batches(Client(), {
+        "game_id": "sample", "eligible_executions": [{"execution_id": "e1",
+            "script_id": "move", "supporting_observation_ids": ["obs"]}],
+        "review_screenshots": [{"screenshot_id": "obs", "image_path": str(image)}]})
+
+    assert len(rows) == 1 and not errors
+    assert len(calls) == 1
+    assert postmortem.serialized_request_characters(calls[0][0], calls[0][1],
+        postmortem.EXECUTION_ASSESSMENT_SCHEMA) <= postmortem.POSTMORTEM_MAX_SERIALIZED_CHARS
+    assert Path(calls[0][1][0]).stat().st_size < image.stat().st_size
+
+
+def test_ocr_assessment_retries_missing_records_and_marks_persistent_omission():
+    from tools.gga_postmortem import _assess_ocr_messages
+
+    class Client:
+        calls = 0
+        def run_structured(self, *, prompt, image_paths, schema):
+            self.calls += 1
+            records = json.loads(prompt.split("Evidence: ", 1)[1])
+            row = next((item for item in records if item["message"] == "Ready"),
+                {"observation_id": "obs-1", "message": "Ready"})
+            return {"parsed": {"failure_assessments": [{
+                "observation_id": row["observation_id"], "message": row["message"],
+                "classification": "not_failure", "message_kind": "other",
+                "relevant_execution_ids": [], "explanation": "No failure."}]}}, 0.1
+
+    client = Client()
+    results, errors, _ = _assess_ocr_messages(client, {"recognized_gameplay_text": [
+        {"source_observation_id": "obs-1", "source_timestamp_s": 1,
+            "regions": [{"text": "Ready"}, {"text": "Press space"}]},
+    ]}, image_cache=Path("/tmp/gca-ocr-test"))
+
+    assert client.calls == 2
+    assert len(results) == 2
+    assert sum(row.get("assessment_source") == "gpt" for row in results) == 1
+    fallback = next(row for row in results if row.get("assessment_source") == "fallback")
+    assert fallback["classification"] == "uncertain"
+    assert fallback["assessment_failure_reason"]
+    assert errors
+
+
+def test_strategic_assessments_are_correlated_by_full_identity_and_fallback_missing():
+    from tools.gga_postmortem import _assess_strategic_batches
+
+    records = [
+        {"request_id": "r1", "script_id": "move", "execution_id": "e1"},
+        {"request_id": "r2", "script_id": "fire", "execution_id": "e2"},
+    ]
+
+    class Client:
+        calls = 0
+        def run_structured(self, *, prompt, image_paths, schema):
+            self.calls += 1
+            rows = json.loads(prompt.split("Records: ", 1)[1])
+            if self.calls == 1:
+                source = rows[0]
+                return {"parsed": {"strategic_assessments": [{
+                    **source, "spatial_applicability": "applicable", "explanation": "Fresh.",
+                    "supporting_observation_ids": []}, {"request_id": "wrong",
+                    "script_id": "fire", "execution_id": "e2",
+                    "spatial_applicability": "stale", "explanation": "Unknown.",
+                    "supporting_observation_ids": []}]}}, 0.1
+            return {"parsed": {"strategic_assessments": []}}, 0.1
+
+    client = Client()
+    output, errors, _ = _assess_strategic_batches(client, {
+        "strategic_request_evidence": records}, image_cache=Path("/tmp/gca-strategic-test"))
+
+    assert client.calls == 2
+    assert output[0]["request_id"] == "r1"
+    fallback = next(row for row in output if row.get("assessment_source") == "fallback")
+    assert fallback["request_id"] == "r2"
+    assert fallback["spatial_applicability"] == "uncertain"
+    assert fallback["assessment_failure_reason"]
+    assert errors
+
+
+def test_visual_validation_keeps_valid_nonvisual_assessments_and_fills_unknown_states():
+    from tools.gga_postmortem import analyze_visual_response
+
+    evidence = {"screenshots": [{"screenshot_id": "obs1", "elapsed_s": 1},
+            {"screenshot_id": "obs2", "elapsed_s": 2}],
+        "review_screenshots": [{"screenshot_id": "obs1"}, {"screenshot_id": "obs2"}],
+        "action_ids": ["e1"], "eligible_executions": [{"execution_id": "e1",
+            "script_id": "move", "supporting_observation_ids": ["obs1"]}],
+        "duration_s": 3, "input_activity": {}, "score_progression": [],
+        "recognized_gameplay_text": []}
+    value = {"state_assessments": [
+            {"screenshot_id": "obs1", "state": "active_gameplay", "visible_progress": False,
+                "action_correlated_change": False, "summary": "Active."},
+            {"screenshot_id": "obs1", "state": "menu", "visible_progress": False,
+                "action_correlated_change": False, "summary": "Duplicate."},
+            {"screenshot_id": "unknown", "state": "menu", "visible_progress": False,
+                "action_correlated_change": False, "summary": "Bad ref."}],
+        "execution_assessments": [{"execution_id": "e1", "script_id": "move",
+            "outcome": "uncertain", "explanation": "No outcome evidence.",
+            "supporting_observation_ids": []}],
+        "failure_assessments": [], "strategic_assessments": [], "problems": [],
+        "overall_summary": "One screenshot was reviewed.",
+        "strategic_memory_analysis": {field: "" for field in (
+            "useful_discoveries", "redundant_or_stale_information",
+            "incorrect_observations", "useful_knowledge_retained",
+            "recommended_improvements")}}
+
+    result = analyze_visual_response(value, evidence)
+
+    assert [(row["screenshot_id"], row["state"]) for row in result["state_assessments"]] == [
+        ("obs1", "active_gameplay"), ("obs2", "unknown")]
+    assert result["gameplay_outcome_metrics"]["assessed_execution_count"] == 1
+
+
+def test_ocr_consolidation_keeps_full_observation_history_but_classifies_with_endpoints(tmp_path):
+    from PIL import Image
+    from tools.gga_postmortem import _assess_ocr_messages, consolidate_ocr_evidence
+
+    paths = {}
+    for name in ("first", "middle", "last"):
+        path = tmp_path / f"{name}.jpg"
+        Image.new("RGB", (16, 16), "white").save(path)
+        paths[name] = path
+    captured = []
+
+    class Client:
+        def run_structured(self, *, prompt, image_paths, schema):
+            captured.append((prompt, list(image_paths)))
+            record = json.loads(prompt.split("Evidence: ", 1)[1])[0]
+            return {"parsed": {"failure_assessments": [{
+                "observation_id": record["observation_id"], "message": record["message"],
+                "classification": "explicit_failure", "message_kind": "gameplay_failure",
+                "relevant_execution_ids": [], "explanation": "Failure text."}]}}, .1
+
+    evidence = {"recognized_gameplay_text": [{"source_observation_id": observation_id,
+        "source_timestamp_s": index, "regions": [{"text": "You are blocked",
+            "bbox": [10, 20, 30, 40]}]} for index, observation_id in enumerate(
+                ("first", "middle", "last"), 1)],
+        "review_screenshots": [{"screenshot_id": key, "image_path": str(path)}
+            for key, path in paths.items()]}
+    rows, errors, _ = _assess_ocr_messages(Client(), evidence, image_cache=tmp_path / "cache")
+
+    assert not errors and len(rows) == 1
+    underlying = consolidate_ocr_evidence(evidence["recognized_gameplay_text"])[0]
+    assert underlying["observation_ids"] == ["first", "middle", "last"]
+    prompt, image_paths = captured[0]
+    record = json.loads(prompt.split("Evidence: ", 1)[1])[0]
+    assert record["representative_observation_ids"] == ["first", "last"]
+    assert record["occurrence_count"] == 3
+    assert {Path(path).stem for path in image_paths} == {"first", "last"}
+
+
+def test_postmortem_codex_stages_use_independent_concurrent_sessions(monkeypatch):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    import agents.codex_app_server as app_server
+    from tools.gga_postmortem import _run_isolated_codex_stage
+
+    gate = threading.Barrier(2)
+    active = 0
+    maximum = 0
+    lock = threading.Lock()
+    clients = []
+
+    class Backend:
+        def __init__(self, **_kwargs):
+            clients.append(self)
+        def start_episode(self, *, system_prompt):
+            self.prompt = system_prompt
+        def close(self):
+            pass
+
+    monkeypatch.setattr(app_server, "CodexAppServerBackend", Backend)
+    def stage(_client):
+        nonlocal active, maximum
+        with lock:
+            active += 1
+            maximum = max(maximum, active)
+        gate.wait(timeout=1)
+        with lock:
+            active -= 1
+        return "ok"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(_run_isolated_codex_stage, stage, model="gpt-6-luna",
+            effort="medium", timeout_s=10) for _ in range(2)]
+        assert [future.result(timeout=2) for future in futures] == ["ok", "ok"]
+
+    assert maximum == 2
+    assert len(clients) == 2 and clients[0] is not clients[1]
+
 
 
 def test_outcome_reference_status_counts_reconcile_with_eligible_population():

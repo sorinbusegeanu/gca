@@ -19,6 +19,9 @@ from agents._gcastarter.observation_tools import (
 )
 
 
+PPOCR_INITIALIZATION_RETRY_INTERVAL_S = 5.0
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -169,6 +172,7 @@ class PPOCRShadowWorker:
     def _run(self) -> None:
         processor = None
         processor_error = None
+        retry_initialization_at = 0.0
         while True:
             job = self._queue.get()
             try:
@@ -180,11 +184,15 @@ class PPOCRShadowWorker:
                         except Exception:
                             pass
                     return
-                if processor is None and processor_error is None:
+                now = time.monotonic()
+                if processor is None and now >= retry_initialization_at:
                     try:
                         processor = self.processor_factory()
+                        processor_error = None
                     except Exception as exc:
                         processor_error = f"{type(exc).__name__}: {exc}"
+                        retry_initialization_at = now + max(0.0,
+                            float(PPOCR_INITIALIZATION_RETRY_INTERVAL_S))
                 started_utc = _utc_now()
                 started_mono = time.monotonic()
                 started_cpu = time.thread_time()

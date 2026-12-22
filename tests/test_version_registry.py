@@ -70,12 +70,12 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.2.38"
-    assert BENCHMARK_VERSION == "V3.2.38-GCA-Starter"
+    assert VERSION == "V3.2.39"
+    assert BENCHMARK_VERSION == "V3.2.39-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
-    assert "records strategic scheduler eligibility" in profile[
+    assert "keeps strategic scheduling independent" in profile[
         "profile_description"]
     assert _version_execution_profile("V3.2.30-GCA-Starter")["starter_version"] == "V3.2.30"
     assert "fixes B38-B45" in _version_execution_profile(

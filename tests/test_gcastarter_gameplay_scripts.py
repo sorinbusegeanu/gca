@@ -2815,6 +2815,60 @@ def test_independent_scheduler_submits_during_eligible_unresolved_recovery():
     asyncio.run(run())
 
 
+def test_slow_strategic_response_immediately_uses_latest_snapshot_after_deadline():
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    async def run():
+        submissions = []
+        second_submitted = asyncio.Event()
+        policy = SimpleNamespace(cpu_only=False, client=object(), _script_library=object(),
+            _gameplay_confirmed=True, _lifecycle_state="active", _next_strategic_at=0.0,
+            _strategic_interval_s=0.01, _next_strategic_deadline_monotonic=time.monotonic()-1,
+            _strategic_task=None, _strategic_submission=None, _strategic_request_id=None,
+            _strategic_completed=None, _strategic_submissions={},
+            _strategic_scheduler_wake=asyncio.Event(), _strategic_worker_tasks=set(),
+            _trace_writer=None, debug_dump_writer=None, _metrics={})
+        first = SimpleNamespace(t=1, observation_id="old", episode_id="ep")
+        latest = SimpleNamespace(t=2, observation_id="latest", episode_id="ep")
+        policy._strategic_latest_snapshot = (first, True, None, False, {
+            "episode_id": "ep", "context_generation": 1, "lifecycle_state": "active",
+            "recovery_id": None})
+        policy._strategic_scheduler_wake.set()
+        policy._prepare_strategic_request = lambda obs, *_args: (
+            obs.observation_id, [], [], [], {"prompt_construction_s": 0.0,
+                "screenshot_preparation_s": 0.0})
+        def submit(obs, *, recovery_id=None, **_kwargs):
+            request_id = f"request-{len(submissions)+1}"
+            submissions.append(obs.observation_id)
+            policy._strategic_request_id = request_id
+            policy._strategic_submission = {"request_id": request_id}
+            task = asyncio.create_task(asyncio.sleep(.04, result=({"ok": True}, .04)))
+            policy._strategic_task = task
+            task.add_done_callback(lambda done: GcaStarterGameplayMixin._strategic_request_finished(
+                policy, done, request_id, float(obs.t)))
+            if len(submissions) == 2:
+                second_submitted.set()
+            return True
+        policy._submit_strategic_request_internal = submit
+        policy._trace_strategic_scheduler_state = lambda *_args, **_kwargs: None
+        scheduler = asyncio.create_task(GcaStarterGameplayMixin._run_strategic_scheduler(policy))
+        try:
+            await asyncio.sleep(.015)
+            policy._strategic_latest_snapshot = (latest, True, None, False, {
+                "episode_id": "ep", "context_generation": 1, "lifecycle_state": "active",
+                "recovery_id": None})
+            await asyncio.wait_for(second_submitted.wait(), timeout=1)
+            assert submissions == ["old", "latest"]
+        finally:
+            scheduler.cancel()
+            await asyncio.gather(scheduler, return_exceptions=True)
+
+    asyncio.run(run())
+
+
 def test_scheduler_trace_keeps_each_request_submission_sample():
     from types import SimpleNamespace
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin

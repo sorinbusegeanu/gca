@@ -57,6 +57,8 @@ POSTMORTEM_SCHEMA: dict[str, Any] = {
                 "relevant_execution_ids": {"type": "array", "items": {"type": "string"},
                     "uniqueItems": True},
                 "explanation": {"type": "string"},
+                "assessment_source": {"type": "string", "enum": ["gpt", "fallback"]},
+                "assessment_failure_reason": {"type": "string"},
             }, "required": ["observation_id", "message", "classification",
                 "relevant_execution_ids", "explanation"], "additionalProperties": False,
         }},
@@ -70,6 +72,8 @@ POSTMORTEM_SCHEMA: dict[str, Any] = {
                 "explanation": {"type": "string"},
                 "supporting_observation_ids": {"type": "array", "items": {"type": "string"},
                     "uniqueItems": True},
+                "assessment_source": {"type": "string", "enum": ["gpt", "fallback"]},
+                "assessment_failure_reason": {"type": "string"},
             }, "required": ["request_id", "script_id", "execution_id",
                 "spatial_applicability", "explanation", "supporting_observation_ids"],
             "additionalProperties": False,
@@ -128,11 +132,19 @@ VISUAL_REVIEW_SCHEMA: dict[str, Any] = {"type": "object", "properties": {
     "required": ["state_assessments", "problems", "overall_summary"],
     "additionalProperties": False}
 FAILURE_ASSESSMENT_SCHEMA: dict[str, Any] = {"type": "object", "properties": {
-    "failure_assessments": POSTMORTEM_SCHEMA["properties"]["failure_assessments"]},
-    "required": ["failure_assessments"], "additionalProperties": False}
+    "failure_assessments": {**POSTMORTEM_SCHEMA["properties"]["failure_assessments"],
+        "items": {**POSTMORTEM_SCHEMA["properties"]["failure_assessments"]["items"],
+            "properties": {**POSTMORTEM_SCHEMA["properties"]["failure_assessments"]["items"][
+                "properties"], "assessment_source": {"type": "string",
+                "enum": ["gpt", "fallback"]}, "assessment_failure_reason": {"type": "string"}}}},
+    }, "required": ["failure_assessments"], "additionalProperties": False}
 STRATEGIC_ASSESSMENT_SCHEMA: dict[str, Any] = {"type": "object", "properties": {
-    "strategic_assessments": POSTMORTEM_SCHEMA["properties"]["strategic_assessments"]},
-    "required": ["strategic_assessments"], "additionalProperties": False}
+    "strategic_assessments": {**POSTMORTEM_SCHEMA["properties"]["strategic_assessments"],
+        "items": {**POSTMORTEM_SCHEMA["properties"]["strategic_assessments"]["items"],
+            "properties": {**POSTMORTEM_SCHEMA["properties"]["strategic_assessments"]["items"][
+                "properties"], "assessment_source": {"type": "string",
+                "enum": ["gpt", "fallback"]}, "assessment_failure_reason": {"type": "string"}}}},
+    }, "required": ["strategic_assessments"], "additionalProperties": False}
 
 
 def _finite_number(value: Any) -> float | None:
@@ -290,6 +302,43 @@ def _bounded_image(path: str | Path, cache: Path) -> str:
         return str(target)
     except (OSError, ValueError):
         return str(source)
+
+
+def _images_that_fit_request(prompt: str, paths: Iterable[str], schema: Mapping[str, Any],
+                             cache: Path) -> list[str]:
+    """Prepare image-only review copies small enough for this complete request."""
+    images = list(dict.fromkeys(_bounded_image(path, cache) for path in paths))
+    if serialized_request_characters(prompt, images, schema,
+            system_prompt=_SYSTEM_PROMPT) <= POSTMORTEM_MAX_SERIALIZED_CHARS:
+        return images
+    from PIL import Image
+
+    # Shrink every image together so a multi-image request retains a balanced
+    # visual timeline. Stop only when the serialized full request fits.
+    scale, quality, round_index = .82, 76, 0
+    while images and round_index < 8:
+        round_index += 1
+        rewritten = []
+        for index, image_path in enumerate(images):
+            source = Path(image_path)
+            target = cache / f"{source.stem}.budget-{round_index}-{index}.jpg"
+            try:
+                with Image.open(source) as opened:
+                    image = opened.convert("RGB")
+                    image = image.resize((max(1, int(image.width * scale)),
+                        max(1, int(image.height * scale))), Image.Resampling.LANCZOS)
+                    cache.mkdir(parents=True, exist_ok=True)
+                    image.save(target, "JPEG", quality=quality, optimize=True)
+                rewritten.append(str(target))
+            except (OSError, ValueError):
+                rewritten.append(image_path)
+        images = rewritten
+        if serialized_request_characters(prompt, images, schema,
+                system_prompt=_SYSTEM_PROMPT) <= POSTMORTEM_MAX_SERIALIZED_CHARS:
+            return images
+        scale = max(.45, scale * .82)
+        quality = max(42, quality - 8)
+    return images
 
 
 def _run_checked_structured(client: Any, *, prompt: str, image_paths: list[str],
@@ -1750,7 +1799,43 @@ def calculate_postmortem_failure_metrics(recognized: Iterable[Mapping[str, Any]]
 
 
 def analyze_visual_response(value: Any, evidence: Mapping[str, Any]) -> dict[str, Any]:
-    Draft202012Validator(POSTMORTEM_SCHEMA).validate(value)
+    if not isinstance(value, Mapping):
+        raise ValueError("post-mortem response must be an object")
+    value = dict(value)
+    # A malformed screenshot row must not discard independently valid execution,
+    # OCR, strategic, memory or problem assessments from this same response.
+    for field in ("state_assessments", "execution_assessments", "failure_assessments",
+                  "strategic_assessments", "problems"):
+        if not isinstance(value.get(field), list):
+            value[field] = []
+    state_item_schema = POSTMORTEM_SCHEMA["properties"]["state_assessments"]["items"]
+    valid_states, invalid_state_rows = [], []
+    for row in value["state_assessments"]:
+        try:
+            Draft202012Validator(state_item_schema).validate(row)
+            valid_states.append(dict(row))
+        except Exception as exc:
+            invalid_state_rows.append(f"{type(exc).__name__}: {exc}")
+    value["state_assessments"] = valid_states
+    # Filter malformed entries in the other arrays individually as well.
+    for field in ("execution_assessments", "failure_assessments", "strategic_assessments",
+                  "problems"):
+        item_schema = POSTMORTEM_SCHEMA["properties"][field]["items"]
+        kept = []
+        for row in value[field]:
+            try:
+                Draft202012Validator(item_schema).validate(row)
+                kept.append(dict(row))
+            except Exception:
+                continue
+        value[field] = kept
+    memory_schema = POSTMORTEM_SCHEMA["properties"]["strategic_memory_analysis"]
+    memory = value.get("strategic_memory_analysis")
+    try:
+        Draft202012Validator(memory_schema).validate(memory)
+        memory = dict(memory)
+    except Exception:
+        memory = {key: "" for key in memory_schema["properties"]}
     screenshot_ids = {str(row["screenshot_id"]) for row in evidence.get("screenshots", [])}
     reviewed_screenshot_ids = {str(row["screenshot_id"]) for row in
         evidence.get("review_screenshots", evidence.get("screenshots", []))}
@@ -1761,19 +1846,28 @@ def analyze_visual_response(value: Any, evidence: Mapping[str, Any]) -> dict[str
     duration = float(evidence.get("duration_s") or 0.0)
     assessments = []
     states: dict[str, str] = {}
+    rejected_state_assessments = []
     screenshot_times = {str(row["screenshot_id"]): float(row["elapsed_s"])
                         for row in evidence.get("screenshots", [])}
     for row in value["state_assessments"]:
         screenshot_id = str(row["screenshot_id"])
         if screenshot_id not in screenshot_ids:
-            raise ValueError(f"visual response cites unknown screenshot {screenshot_id!r}")
+            rejected_state_assessments.append({"screenshot_id": screenshot_id,
+                "reason": "unknown screenshot reference"})
+            continue
         if screenshot_id in states:
-            raise ValueError(f"visual response repeats screenshot {screenshot_id!r}")
+            rejected_state_assessments.append({"screenshot_id": screenshot_id,
+                "reason": "duplicate screenshot assessment"})
+            continue
         states[screenshot_id] = row["state"]
         assessments.append({**row, "elapsed_s": screenshot_times[screenshot_id]})
-    if set(states) != screenshot_ids:
-        missing = sorted(screenshot_ids - set(states))
-        raise ValueError(f"visual response omitted screenshot assessment {missing[0]!r}")
+    for missing_id in sorted(screenshot_ids - set(states)):
+        assessments.append({"screenshot_id": missing_id, "state": "unknown",
+            "visible_progress": False, "action_correlated_change": False,
+            "summary": "No valid screenshot-specific assessment was returned.",
+            "elapsed_s": screenshot_times[missing_id]})
+        rejected_state_assessments.append({"screenshot_id": missing_id,
+            "reason": "missing valid screenshot assessment"})
     execution_assessments = []
     rejected_execution_assessments = []
     seen_execution_ids = set()
@@ -1990,7 +2084,10 @@ def analyze_visual_response(value: Any, evidence: Mapping[str, Any]) -> dict[str
         "state_durations_approx_s": state_durations,
         "problems": problems, "rejected_visual_problems": rejected_problems,
         "rejected_causal_assessments": rejected_causes,
-        "overall_summary": value["overall_summary"]}
+        "overall_summary": str(value.get("overall_summary") or ""),
+        "strategic_memory_analysis": memory,
+        "rejected_state_assessments": rejected_state_assessments,
+        "invalid_state_row_count": len(invalid_state_rows)}
 
 
 def summarize_llm_scripts(events: Iterable[Mapping[str, Any]], artifact_root: Path) -> dict[str, Any]:
@@ -2116,7 +2213,8 @@ def _build_prompt(evidence: Mapping[str, Any], metrics: Mapping[str, Any], *,
         "cite at least one supplied screenshot ID; cite action IDs when action evidence is relevant.")
 
 
-def _assess_execution_batches(client: Any, evidence: Mapping[str, Any]
+def _assess_execution_batches(client: Any, evidence: Mapping[str, Any], *,
+                              image_cache: Path | None = None
         ) -> tuple[list[dict[str, Any]], list[str], float]:
     """Ask GPT Luna to assess every eligible invocation in bounded evidence batches."""
     executions = list(evidence.get("eligible_executions", ()))
@@ -2152,6 +2250,9 @@ def _assess_execution_batches(client: Any, evidence: Mapping[str, Any]
             "\nScreenshots are identified by observation ID and supplied in the same order: " +
             json.dumps(observation_ids, ensure_ascii=False))
         expected = {str(row.get("execution_id")): row for row in batch}
+        image_paths = _images_that_fit_request(prompt, image_paths,
+            EXECUTION_ASSESSMENT_SCHEMA, image_cache or
+                Path(tempfile.gettempdir()) / "gca-postmortem-images")
         accepted: dict[str, dict[str, Any]] = {}
         failure_reason = "assessment response omitted eligible executions"
         attempt_failures: list[str] = []
@@ -2276,46 +2377,101 @@ def _assess_ocr_messages(client: Any, evidence: Mapping[str, Any], *, image_cach
     records = [{"observation_id": row.get("first_observation_id"),
         "message": row["message"], "kind_hint": row["kind"],
         "timestamp_s": row.get("first_timestamp_s"), "bbox": row.get("bbox"),
+        "last_observation_id": row.get("last_observation_id"),
+        "last_timestamp_s": row.get("last_timestamp_s"),
         "occurrence_count": row.get("occurrence_count"),
-        "observation_ids": row.get("observation_ids", [])} for row in messages]
+        "representative_observation_ids": list(dict.fromkeys(value for value in (
+            row.get("first_observation_id"), row.get("last_observation_id")) if value))}
+        for row in messages]
     results, errors = [], []
     latency_total = 0.0
     cursor, batch_size = 0, 20
     while cursor < len(records):
         batch = records[cursor:cursor + batch_size]
-        ids = list(dict.fromkeys(str(value) for row in batch
-            for value in row.get("observation_ids", ()) if str(value) in screenshots))
-        paths = list(dict.fromkeys(_bounded_image(screenshots[value]["image_path"], image_cache)
-            for value in ids if screenshots[value].get("image_path")))
-        prompt = ("Classify each OCR message with message_kind as gameplay_failure, "
-            "gameplay_instruction, interface_label, credits, or other, and classification as "
-            "explicit_failure only for a direct gameplay failure message, not_failure for other "
-            "text, or uncertain when unclear. Preserve its supplied first observation ID and "
-            "exact OCR message; do not infer failure from a button label. Associate only directly "
-            "relevant preceding execution IDs, otherwise return an empty list. Evidence: " +
-            json.dumps(batch, ensure_ascii=False, separators=(",", ":")))
-        try:
-            response, latency = _run_checked_structured(client, prompt=prompt,
-                image_paths=paths, schema=FAILURE_ASSESSMENT_SCHEMA)
-            if isinstance(latency, (int, float)):
-                latency_total += max(0.0, float(latency))
-            parsed = response.get("parsed") if isinstance(response, Mapping) else response
-            Draft202012Validator(FAILURE_ASSESSMENT_SCHEMA).validate(parsed)
-            results.extend(parsed["failure_assessments"])
-            cursor += len(batch)
-        except Exception as exc:
-            message = f"{type(exc).__name__}: {exc}"
-            if ("input_too_large" in message.casefold() or "too large" in message.casefold()) and batch_size > 1:
-                batch_size = max(1, min(batch_size // 2, len(batch) // 2))
-                continue
-            errors.append(f"OCR batch at {cursor}: {message[:240]}")
-            results.extend({"observation_id": row.get("observation_id"),
-                "message": row["message"], "classification": "uncertain",
-                "relevant_execution_ids": [],
-                "explanation": "GPT OCR classification was unavailable or invalid."}
-                for row in batch)
-            cursor += len(batch)
+        expected = {_ocr_assessment_identity(row): row for row in batch}
+        accepted: dict[tuple[str, str], dict[str, Any]] = {}
+        failure_reasons: list[str] = []
+        split_batch = False
+        pending = list(batch)
+        for attempt in range(2):
+            if not pending:
+                break
+            # Persistent OCR records keep their complete observation ID history,
+            # while a few representative frames are enough for classification.
+            representative_ids = list(dict.fromkeys(str(value) for row in pending
+                for value in row.get("representative_observation_ids", ())
+                if str(value) in screenshots))
+            paths = list(dict.fromkeys(str(screenshots[value]["image_path"])
+                for value in representative_ids if value in screenshots and
+                screenshots[value].get("image_path")))
+            prompt = ("Classify each OCR message with message_kind as gameplay_failure, "
+                "gameplay_instruction, interface_label, credits, or other, and classification as "
+                "explicit_failure only for a direct gameplay failure message, not_failure for other "
+                "text, or uncertain when unclear. Preserve its supplied first observation ID and "
+                "exact OCR message; do not infer failure from a button label. Associate only directly "
+                "relevant preceding execution IDs, otherwise return an empty list. Evidence: " +
+                json.dumps(pending, ensure_ascii=False, separators=(",", ":")))
+            paths = _images_that_fit_request(prompt, paths, FAILURE_ASSESSMENT_SCHEMA, image_cache)
+            try:
+                response, latency = _run_checked_structured(client, prompt=prompt,
+                    image_paths=paths, schema=FAILURE_ASSESSMENT_SCHEMA)
+                if isinstance(latency, (int, float)):
+                    latency_total += max(0.0, float(latency))
+                parsed = response.get("parsed") if isinstance(response, Mapping) else response
+                Draft202012Validator(FAILURE_ASSESSMENT_SCHEMA).validate(parsed)
+                seen: set[tuple[str, str]] = set()
+                unknown_count = duplicate_count = 0
+                for raw in parsed["failure_assessments"]:
+                    identity = _ocr_assessment_identity(raw)
+                    if identity not in expected:
+                        unknown_count += 1
+                    elif identity in seen:
+                        duplicate_count += 1
+                    else:
+                        seen.add(identity)
+                        item = dict(raw)
+                        item["assessment_source"] = "gpt"
+                        accepted[identity] = item
+                if unknown_count or duplicate_count:
+                    failure_reasons.append(f"ignored {unknown_count} unknown and "
+                        f"{duplicate_count} duplicate OCR classifications")
+                pending = [row for row in batch if _ocr_assessment_identity(row) not in accepted]
+                if pending:
+                    failure_reasons.append("model omitted OCR identities: " + ", ".join(
+                        f"{key[0]}:{key[1]}" for key in map(_ocr_assessment_identity, pending)))
+            except Exception as exc:
+                failure = f"{type(exc).__name__}: {exc}"
+                if "input_too_large" in failure.casefold() and len(batch) > 1:
+                    batch_size = max(1, min(batch_size // 2, len(batch) // 2))
+                    split_batch = True
+                    break
+                failure_reasons.append(failure)
+        if split_batch:
+            continue
+        for reason in failure_reasons:
+            if reason.startswith("ignored "):
+                errors.append(f"OCR batch at {cursor}: {reason}")
+        for row in batch:
+            identity = _ocr_assessment_identity(row)
+            if identity in accepted:
+                results.append(accepted[identity])
+            else:
+                reason = "; ".join(failure_reasons) or "assessment missing after retry"
+                results.append({"observation_id": row.get("observation_id"),
+                    "message": row["message"], "classification": "uncertain",
+                    "message_kind": "other", "relevant_execution_ids": [],
+                    "explanation": "OCR classification remained unavailable after retry.",
+                    "assessment_source": "fallback", "assessment_failure_reason": reason})
+                errors.append(f"OCR record {identity[0]}:{identity[1]}: {reason[:240]}")
+        cursor += len(batch)
     return results, errors, latency_total
+
+
+def _ocr_assessment_identity(row: Mapping[str, Any]) -> tuple[str, str]:
+    observation_id = str(row.get("observation_id") or row.get("first_observation_id") or "")
+    normalized = re.sub(r"[^a-z0-9]+", " ", str(row.get("message") or row.get(
+        "normalized_text") or "").casefold()).strip()
+    return observation_id, normalized
 
 
 def _assess_strategic_batches(client: Any, evidence: Mapping[str, Any], *, image_cache: Path
@@ -2336,23 +2492,76 @@ def _assess_strategic_batches(client: Any, evidence: Mapping[str, Any], *, image
             "script executed. Use the exact request, response, source observations, execution IDs "
             "and timestamps supplied. Return uncertain when evidence is insufficient. Records: " +
             json.dumps(batch, ensure_ascii=False, separators=(",", ":")))
-        try:
-            response, latency = _run_checked_structured(client, prompt=prompt,
-                image_paths=paths, schema=STRATEGIC_ASSESSMENT_SCHEMA)
-            if isinstance(latency, (int, float)):
-                latency_total += max(0.0, float(latency))
-            parsed = response.get("parsed") if isinstance(response, Mapping) else response
-            Draft202012Validator(STRATEGIC_ASSESSMENT_SCHEMA).validate(parsed)
-            output.extend(parsed["strategic_assessments"])
-            cursor += len(batch)
-        except Exception as exc:
-            message = f"{type(exc).__name__}: {exc}"
-            if ("input_too_large" in message.casefold() or "too large" in message.casefold()) and batch_size > 1:
-                batch_size = max(1, min(batch_size // 2, len(batch) // 2))
-                continue
-            errors.append(f"strategic batch at {cursor}: {message[:240]}")
-            cursor += len(batch)
+        paths = _images_that_fit_request(prompt, paths, STRATEGIC_ASSESSMENT_SCHEMA, image_cache)
+        expected = {_strategic_assessment_identity(row): row for row in batch}
+        accepted: dict[tuple[str, str, str], dict[str, Any]] = {}
+        failure_reasons: list[str] = []
+        split_batch = False
+        for _attempt in range(2):
+            missing_rows = [row for row in batch
+                if _strategic_assessment_identity(row) not in accepted]
+            if not missing_rows:
+                break
+            retry_prompt = prompt if len(missing_rows) == len(batch) else (
+                "Assess only these still-unassessed strategic recommendations. " +
+                "Use request_id, script_id and execution_id exactly. Records: " +
+                json.dumps(missing_rows, ensure_ascii=False, separators=(",", ":")))
+            retry_paths = _images_that_fit_request(retry_prompt, paths,
+                STRATEGIC_ASSESSMENT_SCHEMA, image_cache)
+            try:
+                response, latency = _run_checked_structured(client, prompt=retry_prompt,
+                    image_paths=retry_paths, schema=STRATEGIC_ASSESSMENT_SCHEMA)
+                if isinstance(latency, (int, float)):
+                    latency_total += max(0.0, float(latency))
+                parsed = response.get("parsed") if isinstance(response, Mapping) else response
+                Draft202012Validator(STRATEGIC_ASSESSMENT_SCHEMA).validate(parsed)
+                seen: set[tuple[str, str, str]] = set()
+                unknown_count = duplicate_count = 0
+                for raw in parsed["strategic_assessments"]:
+                    identity = _strategic_assessment_identity(raw)
+                    if identity not in expected:
+                        unknown_count += 1
+                    elif identity in seen:
+                        duplicate_count += 1
+                    else:
+                        seen.add(identity)
+                        accepted[identity] = {**dict(raw), "assessment_source": "gpt"}
+                if unknown_count or duplicate_count:
+                    failure_reasons.append(f"ignored {unknown_count} unknown and "
+                        f"{duplicate_count} duplicate strategic assessments")
+                missing = set(expected) - set(accepted)
+                if missing:
+                    failure_reasons.append("model omitted strategic identities: " + ", ".join(
+                        "/".join(identity) for identity in sorted(missing)))
+            except Exception as exc:
+                failure = f"{type(exc).__name__}: {exc}"
+                if "input_too_large" in failure.casefold() and len(batch) > 1:
+                    batch_size = max(1, min(batch_size // 2, len(batch) // 2))
+                    split_batch = True
+                    break
+                failure_reasons.append(failure)
+        if split_batch:
+            continue
+        for reason in failure_reasons:
+            if reason.startswith("ignored "):
+                errors.append(f"strategic batch at {cursor}: {reason}")
+        for identity, source in expected.items():
+            if identity in accepted:
+                output.append(accepted[identity])
+            else:
+                reason = "; ".join(failure_reasons) or "assessment missing after retry"
+                output.append({"request_id": identity[0], "script_id": identity[1],
+                    "execution_id": identity[2], "spatial_applicability": "uncertain",
+                    "explanation": "Strategic recommendation remained unassessed after retry.",
+                    "supporting_observation_ids": [], "assessment_source": "fallback",
+                    "assessment_failure_reason": reason})
+                errors.append(f"strategic record {'/'.join(identity)}: {reason[:240]}")
+        cursor += len(batch)
     return output, errors, latency_total
+
+
+def _strategic_assessment_identity(row: Mapping[str, Any]) -> tuple[str, str, str]:
+    return tuple(str(row.get(key) or "") for key in ("request_id", "script_id", "execution_id"))
 
 
 def _assess_strategic_memory_batches(client: Any, memory: Iterable[Mapping[str, Any]]
@@ -2537,6 +2746,17 @@ def _render_episode(report: Mapping[str, Any]) -> str:
         lines.append(f"- **{label}:** {memory.get(key, 'Unavailable.')}")
     lines.append("")
     return "\n".join(lines)
+
+
+def _run_isolated_codex_stage(stage, *, model: str, effort: str, timeout_s: float):
+    """Run one postmortem stage in an isolated app-server process/session."""
+    from agents.codex_app_server import CodexAppServerBackend
+    backend = CodexAppServerBackend(model=model, effort=effort, timeout_s=timeout_s)
+    try:
+        backend.start_episode(system_prompt=_SYSTEM_PROMPT)
+        return stage(backend)
+    finally:
+        backend.close()
 
 
 def calculate_start_restart_metrics(events: list[Mapping[str, Any]]) -> dict[str, Any]:
@@ -3649,6 +3869,7 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
             "incorrect_observations", "useful_knowledge_retained",
             "recommended_improvements")}
         stage_latency = 0.0
+        parallel_codex = False
         need_client = bool(evidence.get("review_screenshots") or
             evidence.get("eligible_executions") or evidence.get("recognized_gameplay_text") or
             evidence.get("strategic_request_evidence") or strategic_memory)
@@ -3662,79 +3883,85 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
                 else:
                     client = client or client_factory()
                 client.start_episode(system_prompt=_SYSTEM_PROMPT)
+                parallel_codex = bool(client_factory is None and getattr(
+                    client, "supports_parallel_sessions", False))
                 client_error = None
                 stage_status["client"] = {"status": "complete"}
             except Exception as exc:
                 client_error = f"{type(exc).__name__}: {exc}"
                 stage_status["client"] = {"status": "failed", "error": client_error}
         image_cache = Path(tempfile.mkdtemp(prefix="postmortem-requests-"))
+        stage_jobs = {}
         if client is not None and evidence.get("eligible_executions"):
-            try:
-                execution_assessments, errors, latency = _assess_execution_batches(client, evidence)
-                stage_latency += latency
-                stage_status["execution_assessment"] = {"status":
-                    "complete" if not errors else "partial", "error_count": len(errors)}
-                if errors:
-                    report["execution_assessment_errors"] = errors
-            except Exception as exc:
-                stage_status["execution_assessment"] = {"status": "failed",
-                    "error": f"{type(exc).__name__}: {exc}"[:300]}
+            stage_jobs["execution_assessment"] = lambda stage_client: _assess_execution_batches(
+                stage_client, evidence, image_cache=image_cache / "execution")
         else:
             stage_status["execution_assessment"] = {"status": "unavailable" if need_client else "not_needed"}
         if client is not None and evidence.get("review_screenshots"):
-            try:
-                visual_value, errors, latency = _review_visual_batches(client, evidence,
-                    image_cache=image_cache)
-                stage_latency += latency
-                stage_status["visual_review"] = {"status": "partial" if errors else "complete",
-                    "error_count": len(errors)}
-                if errors:
-                    report["visual_review_errors"] = errors
-            except Exception as exc:
-                stage_status["visual_review"] = {"status": "failed",
-                    "error": f"{type(exc).__name__}: {exc}"[:300]}
+            stage_jobs["visual_review"] = lambda stage_client: _review_visual_batches(
+                stage_client, evidence, image_cache=image_cache / "visual")
         else:
             stage_status["visual_review"] = {"status": "unavailable"}
         if client is not None and evidence.get("recognized_gameplay_text"):
-            try:
-                failure_assessments, errors, latency = _assess_ocr_messages(client, evidence,
-                    image_cache=image_cache)
-                stage_latency += latency
-                stage_status["ocr_classification"] = {"status": "partial" if errors else "complete",
-                    "error_count": len(errors)}
-                if errors:
-                    report["ocr_classification_errors"] = errors
-            except Exception as exc:
-                stage_status["ocr_classification"] = {"status": "failed",
-                    "error": f"{type(exc).__name__}: {exc}"[:300]}
+            stage_jobs["ocr_classification"] = lambda stage_client: _assess_ocr_messages(
+                stage_client, evidence, image_cache=image_cache / "ocr")
         else:
             stage_status["ocr_classification"] = {"status": "unavailable"}
         if client is not None and evidence.get("strategic_request_evidence"):
-            try:
-                strategic_assessments, errors, latency = _assess_strategic_batches(
-                    client, evidence, image_cache=image_cache)
-                stage_latency += latency
-                stage_status["strategic_recommendation_assessment"] = {
-                    "status": "partial" if errors else "complete", "error_count": len(errors)}
-                if errors:
-                    report["strategic_assessment_errors"] = errors
-            except Exception as exc:
-                stage_status["strategic_recommendation_assessment"] = {"status": "failed",
-                    "error": f"{type(exc).__name__}: {exc}"[:300]}
+            stage_jobs["strategic_recommendation_assessment"] = lambda stage_client: \
+                _assess_strategic_batches(stage_client, evidence,
+                    image_cache=image_cache / "strategic")
         else:
             stage_status["strategic_recommendation_assessment"] = {"status": "not_needed"}
         if client is not None and strategic_memory:
-            try:
-                memory_assessment, errors, latency = _assess_strategic_memory_batches(
-                    client, strategic_memory)
-                stage_latency += latency
-                stage_status["strategic_memory_analysis"] = {"status":
-                    "partial" if errors else "complete", "error_count": len(errors)}
-            except Exception as exc:
-                stage_status["strategic_memory_analysis"] = {"status": "failed",
-                    "error": f"{type(exc).__name__}: {exc}"[:300]}
+            stage_jobs["strategic_memory_analysis"] = lambda stage_client: \
+                _assess_strategic_memory_batches(stage_client, strategic_memory)
         else:
             stage_status["strategic_memory_analysis"] = {"status": "not_needed"}
+
+        def _stage_call(name, stage_fn):
+            try:
+                if parallel_codex:
+                    value = _run_isolated_codex_stage(stage_fn, model=client.model,
+                        effort=client.effort, timeout_s=client.timeout_s)
+                else:
+                    value = stage_fn(client)
+                return name, value, None
+            except Exception as exc:
+                return name, None, f"{type(exc).__name__}: {exc}"[:300]
+
+        if parallel_codex and len(stage_jobs) > 1:
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+            with ThreadPoolExecutor(max_workers=len(stage_jobs),
+                    thread_name_prefix="gca-postmortem") as pool:
+                futures = [pool.submit(_stage_call, name, fn)
+                    for name, fn in stage_jobs.items()]
+                stage_results = [future.result() for future in as_completed(futures)]
+        else:
+            stage_results = [_stage_call(name, fn) for name, fn in stage_jobs.items()]
+        for name, stage_result, stage_error in stage_results:
+            if stage_error:
+                stage_status[name] = {"status": "failed", "error": stage_error}
+                continue
+            value, errors, latency = stage_result
+            stage_latency += latency
+            status = "partial" if errors else "complete"
+            stage_status[name] = {"status": status, "error_count": len(errors)}
+            if errors:
+                report[{"execution_assessment": "execution_assessment_errors",
+                    "ocr_classification": "ocr_classification_errors",
+                    "strategic_recommendation_assessment": "strategic_assessment_errors"}.get(
+                        name, f"{name}_errors")] = errors
+            if name == "execution_assessment":
+                execution_assessments = value
+            elif name == "visual_review":
+                visual_value = value
+            elif name == "ocr_classification":
+                failure_assessments = value
+            elif name == "strategic_recommendation_assessment":
+                strategic_assessments = value
+            elif name == "strategic_memory_analysis":
+                memory_assessment = value
         if evidence.get("eligible_executions") and not execution_assessments:
             execution_assessments = [{"execution_id": str(row["execution_id"]),
                 "script_id": str(row.get("script_id") or "unknown"), "outcome": "uncertain",

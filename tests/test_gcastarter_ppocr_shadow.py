@@ -810,3 +810,42 @@ def test_ppocr_worker_survives_result_publication_failure_and_closes():
     worker.close()
 
     assert published == ["obs-2"]
+
+
+def test_ppocr_worker_retries_processor_initialization_and_recovers(monkeypatch):
+    from types import SimpleNamespace
+    import threading
+    import agents._gcastarter.ppocr_shadow as ppocr_shadow
+
+    monkeypatch.setattr(ppocr_shadow, "PPOCR_INITIALIZATION_RETRY_INTERVAL_S", 0)
+    attempts = []
+    published = []
+    recovered = threading.Event()
+
+    class Writer:
+        def submit_event(self, _event_type, payload, **_kwargs):
+            published.append(payload)
+            if payload.get("source_observation_id") == "obs-2" and payload.get("status") == "complete":
+                recovered.set()
+
+    def factory():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError("model download temporarily unavailable")
+        return lambda _image: {"regions": [], "capabilities": {}}
+
+    worker = ppocr_shadow.PPOCRShadowWorker(Writer(), processor_factory=factory)
+    try:
+        assert worker.submit(SimpleNamespace(image_bytes=b"one", observation_id="obs-1",
+            screenshot_path=None, t=1.0), run_id="run", game_id="game")
+        worker.flush()
+        assert worker.submit(SimpleNamespace(image_bytes=b"two", observation_id="obs-2",
+            screenshot_path=None, t=2.0), run_id="run", game_id="game")
+        worker.flush()
+    finally:
+        worker.close()
+
+    assert len(attempts) == 2
+    assert recovered.is_set()
+    assert published[0]["status"] == "error"
+    assert published[1]["status"] == "complete"
