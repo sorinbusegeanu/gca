@@ -2070,6 +2070,11 @@ _VERSION_EXECUTION_PROFILES["V3.3.0-GCA-Starter"] = {
     "starter_version": "V3.3.0",
     "profile_description": "GCA Starter V3.3.0 replaces the multi-stage postmortem LLM fan-out with at most one structured representative assessment per game and one cross-game synthesis. Deterministic trace metrics remain complete; up to eight event-selected screenshots and correlated execution, lifecycle, OCR, strategy, memory and script evidence feed each game assessment. Four game requests run in isolated Codex sessions concurrently, the cross-game request follows, all serialized inputs are bounded by the app-server limit, and failed calls are recorded unavailable without retries. Exact per-execution GPT assessments are no longer requested",
 }
+_VERSION_EXECUTION_PROFILES["V3.3.1-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.0-GCA-Starter"],
+    "starter_version": "V3.3.1",
+    "profile_description": "GCA Starter V3.3.1 validates aggregate postmortem request sizes against the exact system prompt; balances screenshots and representative execution, OCR and strategic evidence across the full timeline; counts requests at the size-checked client submission boundary; retains structured data during request compaction and reports omitted-record summaries; supplies deterministic recovery, failure and strategic metrics to cross-game synthesis even when game assessments fail; and avoids creating an unused coordinator backend when isolated Codex sessions are supported",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -2228,7 +2233,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.0"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.1"}
 
 
 def latest_registered_version(agent: str,

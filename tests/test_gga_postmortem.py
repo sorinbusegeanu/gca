@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from tools.gga_postmortem import (
     POSTMORTEM_SCHEMA,
     analyze_visual_response,
@@ -2366,6 +2368,200 @@ def test_postmortem_keeps_failed_game_assessment_unavailable_without_retry(tmp_p
     assert result["llm_request_count"] == 2
     assert saved["game_assessments"]["sample"]["status"] == "unavailable"
     assert saved["cross_game_assessment"]["status"] == "complete"
+
+
+def test_aggregate_assessment_size_guard_uses_actual_system_prompt(monkeypatch):
+    import tools.gga_postmortem as postmortem
+    seen_system_prompts = []
+    real_counter = postmortem.serialized_request_characters
+
+    def capture_size(prompt, images, schema, *, system_prompt):
+        seen_system_prompts.append(system_prompt)
+        return real_counter(prompt, images, schema, system_prompt=system_prompt)
+
+    class Client:
+        def run_structured(self, **kwargs):
+            return {"parsed": {"ok": True}}, 0.01
+
+    monkeypatch.setattr(postmortem, "serialized_request_characters", capture_size)
+    value, _latency = postmortem._assessment_request("prompt", [], {
+        "type": "object", "properties": {"ok": {"type": "boolean"}},
+        "required": ["ok"], "additionalProperties": False}, Client())
+    assert value["ok"] is True
+    assert seen_system_prompts == [postmortem.AGGREGATE_POSTMORTEM_PROMPT]
+
+
+def test_representative_screenshot_selection_keeps_late_failure_and_progress():
+    from tools.gga_postmortem import _representative_screenshots
+
+    shots = [{"screenshot_id": f"o{index}", "elapsed_s": float(index),
+        "image_path": f"/frame-{index}.jpg"} for index in range(20)]
+    events = [{"event_type": "gcastarter.start_restart", "elapsed_gameplay_s": float(index),
+        "payload": {"phase": "recovery_retry", "observation_id": f"o{index}"}}
+        for index in range(10)]
+    events.append({"event_type": "gcastarter.ocr", "elapsed_gameplay_s": 18,
+        "payload": {"observation_id": "o18", "text": "Game over: press R to restart"}})
+    selected = _representative_screenshots({"all_screenshots": shots,
+        "eligible_executions": [], "score_progression": []}, events)
+    ids = {row["screenshot_id"] for row in selected}
+    assert len(selected) <= 8
+    assert "o18" in ids
+    assert "o1" in ids or "o2" in ids
+    assert "o19" in ids
+
+
+def test_compact_game_payload_samples_late_ocr_and_strategic_evidence():
+    from tools.gga_postmortem import _compact_game_payload
+
+    key = "run/game/episode"
+    ocr = [{"message": f"message-{index}", "kind": "other",
+        "source_timestamp_s": float(index)} for index in range(120)]
+    requests = [{"request_id": f"request-{index}", "response_time_s": float(index),
+        "status": "valid"} for index in range(80)]
+    evidence = {"all_screenshots": [], "selected_screenshots": [],
+        "eligible_executions": [], "recognized_gameplay_text": ocr,
+        "strategic_request_evidence": requests, "score_progression": []}
+    episode = {"run_id": "run", "game_id": "game", "episode_id": "episode",
+        "duration_s": 100.0, "game_context": None, "benchmark_score": {},
+        "strategic_memory_evidence": [], "llm_scripts": {},
+        **{name: {} for name in ("trace_metrics", "start_restart_metrics",
+            "objective_indicator_metrics", "strategic_performance_metrics", "current_state_metrics",
+            "gameplay_failure_metrics", "gameplay_outcome_metrics",
+            "recommendation_freshness_metrics")}}
+    payload = _compact_game_payload("game", [episode], {key: evidence})
+    sampled_ocr = payload["episodes"][0]["representative_ocr_messages"]
+    sampled_requests = payload["episodes"][0]["strategic_requests"]
+    assert len(sampled_ocr) <= 40 and any(row["message"] == "message-119" for row in sampled_ocr)
+    assert len(sampled_requests) <= 30 and any(row["request_id"] == "request-79"
+        for row in sampled_requests)
+    assert payload["episodes"][0]["evidence_omissions"]["ocr"]["omitted_count"] > 0
+    assert payload["episodes"][0]["evidence_omissions"]["strategic"]["omitted_count"] > 0
+
+
+def test_cross_game_payload_keeps_deterministic_recovery_failure_and_strategy_metrics(tmp_path):
+    from tools.gga_postmortem import run_postmortem
+
+    episode = tmp_path / "episodes" / "episode-1"
+    episode.mkdir(parents=True)
+    events = [
+        {"event_type": "gcastarter.start_restart", "game_id": "sample", "run_id": "r",
+            "episode_id": "ep", "elapsed_gameplay_s": 1,
+            "payload": {"phase": "recovery_started", "recovery_id": "recover-1", "kind": "restart"}},
+        {"event_type": "model.request.created", "game_id": "sample", "run_id": "r",
+            "episode_id": "ep", "elapsed_gameplay_s": 2,
+            "payload": {"request_id": "req-1", "request_type": "strategic_scripts"}},
+        {"event_type": "gcastarter.gameplay_text_observation", "game_id": "sample", "run_id": "r",
+            "episode_id": "ep", "elapsed_gameplay_s": 3,
+            "payload": {"source_observation_id": "obs-fail", "regions": [
+                {"text": "You failed", "bbox": [1, 1, 8, 8]}]}},
+    ]
+    (episode / "trace.jsonl").write_text("\n".join(json.dumps(row) for row in events),
+        encoding="utf-8")
+
+    class Client:
+        def __init__(self):
+            self.prompts = []
+
+        def start_episode(self, *, system_prompt):
+            pass
+
+        def run_structured(self, *, prompt, image_paths, schema):
+            self.prompts.append((prompt, schema))
+            if "recommendations" in schema["properties"]:
+                raise RuntimeError("game assessment unavailable")
+            return {"parsed": {name: [] for name in schema["required"]}}, 0.01
+
+        def close(self):
+            pass
+
+    client = Client()
+    run_postmortem(tmp_path, client_factory=lambda: client)
+    cross_prompt = next(prompt for prompt, schema in client.prompts
+        if "prioritized_recommendations" in schema["properties"])
+    assert "lifecycle_and_recovery" in cross_prompt
+    assert "failure_messages_and_repeated_actions" in cross_prompt
+    assert "strategic_latency_and_scheduling" in cross_prompt
+
+
+def test_cross_game_compaction_preserves_structured_assessment_lists():
+    from tools.gga_postmortem import _compact_json_value
+
+    value = {"assessment": {"findings": [{"cause": "recovery", "evidence": ["o1", "o2"]}],
+        "recommendations": ["retain", "retest"]}}
+    compacted, omitted = _compact_json_value(value, string_limit=100, list_limit=1)
+    assert isinstance(compacted["assessment"]["findings"], list)
+    assert isinstance(compacted["assessment"]["findings"][0], dict)
+    assert compacted["assessment"]["findings"][0]["evidence"] in (["o1"], ["o2"])
+    assert compacted["assessment"]["recommendations"] == ["retest"]
+    assert omitted
+
+
+def test_postmortem_request_budget_counts_only_size_checked_submissions(monkeypatch):
+    import tools.gga_postmortem as postmortem
+    budget = postmortem._PostmortemRequestBudget(limit=1)
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}},
+        "required": ["ok"], "additionalProperties": False}
+
+    class Client:
+        def __init__(self):
+            self.calls = 0
+
+        def run_structured(self, **kwargs):
+            self.calls += 1
+            raise RuntimeError("transport failed after submission")
+
+    client = Client()
+    monkeypatch.setattr(postmortem, "POSTMORTEM_MAX_SERIALIZED_CHARS", 1)
+    with pytest.raises(ValueError, match="input_too_large"):
+        postmortem._assessment_request("too large", [], schema, client,
+            request_budget=budget)
+    assert budget.count == 0
+    assert client.calls == 0
+
+    monkeypatch.setattr(postmortem, "POSTMORTEM_MAX_SERIALIZED_CHARS", 1_048_576)
+    with pytest.raises(RuntimeError, match="transport failed"):
+        postmortem._assessment_request("fits", [], schema, client, request_budget=budget)
+    assert budget.count == 1
+    assert client.calls == 1
+
+
+def test_default_postmortem_does_not_construct_an_unused_coordinator_backend(tmp_path, monkeypatch):
+    import agents.codex_app_server as app_server
+    from tools.gga_postmortem import run_postmortem
+
+    episode = tmp_path / "episodes" / "episode-1"
+    episode.mkdir(parents=True)
+    event = {"event_type": "evaluator.score", "game_id": "sample", "run_id": "r",
+        "episode_id": "ep", "elapsed_gameplay_s": 1, "payload": {"score": 1}}
+    (episode / "trace.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+
+    instances = []
+
+    class FakeBackend:
+        supports_parallel_sessions = True
+
+        def __init__(self, *, model, effort, timeout_s):
+            instances.append((model, effort, timeout_s))
+
+        def start_episode(self, *, system_prompt):
+            self.system_prompt = system_prompt
+
+        def run_structured(self, *, prompt, image_paths, schema):
+            if "recommendations" in schema["properties"]:
+                parsed = {**{name: {"summary": name, "evidence_ids": []}
+                    for name in ("gameplay", "recovery", "execution", "strategic_llm", "ocr", "memory")},
+                    "recommendations": []}
+            else:
+                parsed = {name: [] for name in schema["required"]}
+            return {"parsed": parsed}, 0.01
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(app_server, "CodexAppServerBackend", FakeBackend)
+    result = run_postmortem(tmp_path)
+    assert result["status"] == "complete"
+    assert len(instances) == 2  # one isolated game session and one cross-game session
 
 
 def test_strategic_performance_metrics_summarize_and_correlate_delayed_requests():

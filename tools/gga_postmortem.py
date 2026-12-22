@@ -368,11 +368,11 @@ def _bounded_image(path: str | Path, cache: Path) -> str:
 
 
 def _images_that_fit_request(prompt: str, paths: Iterable[str], schema: Mapping[str, Any],
-                             cache: Path) -> list[str]:
+                             cache: Path, *, system_prompt: str = _SYSTEM_PROMPT) -> list[str]:
     """Prepare image-only review copies small enough for this complete request."""
     images = list(dict.fromkeys(_bounded_image(path, cache) for path in paths))
     if serialized_request_characters(prompt, images, schema,
-            system_prompt=_SYSTEM_PROMPT) <= POSTMORTEM_MAX_SERIALIZED_CHARS:
+            system_prompt=system_prompt) <= POSTMORTEM_MAX_SERIALIZED_CHARS:
         return images
     from PIL import Image
 
@@ -397,7 +397,7 @@ def _images_that_fit_request(prompt: str, paths: Iterable[str], schema: Mapping[
                 rewritten.append(image_path)
         images = rewritten
         if serialized_request_characters(prompt, images, schema,
-                system_prompt=_SYSTEM_PROMPT) <= POSTMORTEM_MAX_SERIALIZED_CHARS:
+                system_prompt=system_prompt) <= POSTMORTEM_MAX_SERIALIZED_CHARS:
             return images
         scale = max(.45, scale * .82)
         quality = max(42, quality - 8)
@@ -405,12 +405,16 @@ def _images_that_fit_request(prompt: str, paths: Iterable[str], schema: Mapping[
 
 
 def _run_checked_structured(client: Any, *, prompt: str, image_paths: list[str],
-                            schema: Mapping[str, Any]):
+                            schema: Mapping[str, Any],
+                            system_prompt: str = _SYSTEM_PROMPT,
+                            before_submit=None):
     size = serialized_request_characters(prompt, image_paths, schema,
-        system_prompt=_SYSTEM_PROMPT)
+        system_prompt=system_prompt)
     if size > POSTMORTEM_MAX_SERIALIZED_CHARS:
         raise ValueError(f"input_too_large: estimated {size} characters; limit is "
             f"{POSTMORTEM_MAX_SERIALIZED_CHARS}")
+    if before_submit is not None:
+        before_submit()
     return client.run_structured(prompt=prompt, image_paths=image_paths, schema=dict(schema))
 
 
@@ -4293,15 +4297,105 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
 
 
 
+def _select_representative_rows(rows: Iterable[Mapping[str, Any]], *, limit: int,
+                                time_value, priority_value) -> tuple[list[Mapping[str, Any]],
+                                list[Mapping[str, Any]]]:
+    """Sample the complete timeline, selecting one high-value row from each time band."""
+    ordered = sorted((row for row in rows if isinstance(row, Mapping)),
+        key=lambda row: (time_value(row) is None, float(time_value(row) or 0)))
+    if len(ordered) <= limit:
+        return ordered, []
+    limit = max(1, int(limit))
+    chosen: set[int] = set()
+    count = len(ordered)
+    for band in range(limit):
+        start = (band * count) // limit
+        end = max(start + 1, ((band + 1) * count) // limit)
+        best = max(range(start, min(end, count)), key=lambda index: (
+            priority_value(ordered[index]), float(time_value(ordered[index]) or 0), index))
+        chosen.add(best)
+    if len(chosen) < limit:
+        remaining = [index for index in range(count) if index not in chosen]
+        prioritized = sorted(remaining, key=lambda index: (-priority_value(ordered[index]),
+            float(time_value(ordered[index]) or 0)))
+        chosen.update(prioritized[:limit - len(chosen)])
+    selected_indexes = sorted(chosen)
+    return ([ordered[index] for index in selected_indexes],
+        [row for index, row in enumerate(ordered) if index not in chosen])
+
+
+def _omission_summary(rows: Iterable[Mapping[str, Any]], *, id_field: str,
+                      time_field: str, category_field: str | None = None) -> dict[str, Any]:
+    values = list(rows)
+    times = [float(row[time_field]) for row in values
+        if isinstance(row.get(time_field), (int, float)) and not isinstance(row.get(time_field), bool)]
+    categories: dict[str, int] = {}
+    if category_field:
+        for row in values:
+            category = str(row.get(category_field) or "unknown")
+            categories[category] = categories.get(category, 0) + 1
+    return {"omitted_count": len(values),
+        "omitted_time_range_s": ([min(times), max(times)] if times else None),
+        "omitted_id_examples": [str(row[id_field]) for row in values[:5] if row.get(id_field)],
+        "omitted_categories": categories,
+        "reason": "Representative evidence sampling; full trace-derived counts remain in deterministic metrics."}
+
+
+def _compact_json_value(value: Any, *, string_limit: int = 1500,
+                        list_limit: int = 24, path: str = "$") -> tuple[Any, list[dict[str, Any]]]:
+    """Bound request data without changing JSON container types; report every omission."""
+    omitted: list[dict[str, Any]] = []
+    if isinstance(value, str):
+        if len(value) <= string_limit:
+            return value, omitted
+        omitted.append({"path": path, "kind": "text_truncated", "omitted_characters":
+            len(value) - string_limit})
+        return value[:string_limit], omitted
+    if isinstance(value, Mapping):
+        result = {}
+        for key, child in value.items():
+            compacted, child_omissions = _compact_json_value(child,
+                string_limit=string_limit, list_limit=list_limit, path=f"{path}.{key}")
+            result[key] = compacted
+            omitted.extend(child_omissions)
+        return result, omitted
+    if isinstance(value, list):
+        if len(value) <= list_limit:
+            chosen = list(range(len(value)))
+        elif list_limit == 1:
+            chosen = [len(value) - 1]
+            omitted.append({"path": path, "kind": "list_items_omitted",
+                "omitted_count": len(value) - 1,
+                "omitted_indices_sample": list(range(min(8, len(value) - 1)))})
+        else:
+            chosen = sorted({round(index * (len(value) - 1) / (list_limit - 1))
+                for index in range(list_limit)})
+            chosen_set = set(chosen)
+            omitted.append({"path": path, "kind": "list_items_omitted",
+                "omitted_count": len(value) - len(chosen),
+                "omitted_indices_sample": [index for index in range(len(value))
+                    if index not in chosen_set][:8]})
+        result = []
+        for index in chosen:
+            compacted, child_omissions = _compact_json_value(value[index],
+                string_limit=string_limit, list_limit=list_limit,
+                path=f"{path}[{index}]")
+            result.append(compacted)
+            omitted.extend(child_omissions)
+        return result, omitted
+    return value, omitted
+
+
 def _representative_screenshots(evidence: Mapping[str, Any], events: Iterable[Mapping[str, Any]], *,
                                 limit: int = 8) -> list[dict[str, Any]]:
     """Choose a small timeline around recovery, failure, progress and execution problems."""
     screenshots = list(evidence.get("all_screenshots", ()))
     by_id = {str(row.get("screenshot_id")): row for row in screenshots}
-    priority: list[str] = []
-    def add(value: Any) -> None:
-        if value is not None and str(value) in by_id and str(value) not in priority:
-            priority.append(str(value))
+    priority: dict[str, int] = {}
+    def add(value: Any, weight: int) -> None:
+        if value is not None and str(value) in by_id:
+            key = str(value)
+            priority[key] = max(priority.get(key, 0), weight)
     rows = list(events)
     for event in rows:
         kind = str(event.get("event_type") or "")
@@ -4310,37 +4404,75 @@ def _representative_screenshots(evidence: Mapping[str, Any], events: Iterable[Ma
             phase = str(payload.get("phase") or payload.get("status") or "").casefold()
             if any(word in phase for word in ("start", "restart", "fail", "confirm", "recover")):
                 add(payload.get("source_observation_id") or payload.get("observation_id") or
-                    _correlations(event).get("observation_id"))
+                    _correlations(event).get("observation_id"), 5)
         if kind == "gcastarter.current_game_state":
             lifecycle = payload.get("lifecycle")
             state = lifecycle.get("state") if isinstance(lifecycle, Mapping) else payload.get("lifecycle_state")
             if state and str(state).casefold() not in {"active", "active_gameplay", "unknown"}:
                 add((lifecycle.get("source_observation_id") if isinstance(lifecycle, Mapping) else None) or
-                    payload.get("source_observation_id"))
+                    payload.get("source_observation_id"), 4)
         if kind == "gcastarter.ocr":
             text = str(payload.get("text") or payload.get("recognized_text") or "").casefold()
             if any(word in text for word in ("fail", "game over", "restart", "dead", "lost")):
-                add(payload.get("observation_id") or _correlations(event).get("observation_id"))
+                add(payload.get("observation_id") or _correlations(event).get("observation_id"), 10)
     for execution in evidence.get("eligible_executions", ()):
         if (execution.get("physical_execution_status") != "completed" or
                 execution.get("score_change") not in (None, 0) or execution.get("health_changes") or
                 execution.get("resource_changes")):
-            add(execution.get("before_observation_id"))
-            add(execution.get("after_observation_id"))
+            add(execution.get("before_observation_id"), 6)
+            add(execution.get("after_observation_id"), 7 if execution.get("score_change") not in (None, 0)
+                else 5)
     for item in evidence.get("score_progression", ()):
-        add(item.get("observation_id"))
-    selected = [by_id[value] for value in priority[:limit]]
-    if len(selected) < limit:
-        remaining = [row for row in screenshots if str(row.get("screenshot_id")) not in priority]
-        slots = limit - len(selected)
-        if len(remaining) <= slots:
-            selected.extend(remaining)
-        elif slots > 0:
-            indices = sorted({round(i * (len(remaining) - 1) / max(1, slots - 1))
-                for i in range(slots)})
-            selected.extend(remaining[index] for index in indices[:slots])
-    return sorted(selected[:limit], key=lambda row: (float(row.get("elapsed_s", 0)),
+        add(item.get("observation_id"), 7)
+    selected, _omitted = _select_representative_rows(screenshots, limit=limit,
+        time_value=lambda row: row.get("elapsed_s"),
+        priority_value=lambda row: priority.get(str(row.get("screenshot_id")), 0))
+    if len(screenshots) >= 2 and limit >= 2:
+        selected_ids = {str(row.get("screenshot_id")) for row in selected}
+        anchors = (screenshots[0], screenshots[-1])
+        for anchor in anchors:
+            anchor_id = str(anchor.get("screenshot_id"))
+            if anchor_id in selected_ids:
+                continue
+            replaceable = [row for row in selected
+                if str(row.get("screenshot_id")) not in {
+                    str(screenshots[0].get("screenshot_id")),
+                    str(screenshots[-1].get("screenshot_id"))}]
+            if replaceable:
+                victim = min(replaceable, key=lambda row: (
+                    priority.get(str(row.get("screenshot_id")), 0),
+                    float(row.get("elapsed_s", 0))))
+                selected.remove(victim)
+                selected_ids.discard(str(victim.get("screenshot_id")))
+                selected.append(anchor)
+                selected_ids.add(anchor_id)
+    return sorted(selected, key=lambda row: (float(row.get("elapsed_s", 0)),
         str(row.get("screenshot_id", ""))))
+
+
+def _representative_evidence_rows(rows: Iterable[Mapping[str, Any]], *, limit: int,
+                                  id_keys: tuple[str, ...], time_keys: tuple[str, ...],
+                                  priority_value, category_keys: tuple[str, ...] = ()) -> tuple[
+                                      list[dict[str, Any]], dict[str, Any]]:
+    normalized = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, Mapping):
+            continue
+        timestamp = next((row.get(key) for key in time_keys
+            if isinstance(row.get(key), (int, float)) and not isinstance(row.get(key), bool)), None)
+        identity = next((row.get(key) for key in id_keys if row.get(key) is not None),
+            f"row-{index}")
+        category = next((row.get(key) for key in category_keys if row.get(key)), "unknown")
+        normalized.append({**row, "_sample_time": timestamp, "_sample_id": str(identity),
+            "_sample_category": str(category), "_sample_priority": priority_value(row)})
+    selected, omitted = _select_representative_rows(normalized, limit=limit,
+        time_value=lambda row: row.get("_sample_time"),
+        priority_value=lambda row: float(row.get("_sample_priority", 0)))
+    output = [{key: value for key, value in row.items() if not key.startswith("_sample_")}
+        for row in selected]
+    omission = _omission_summary(omitted, id_field="_sample_id", time_field="_sample_time",
+        category_field="_sample_category")
+    return output, omission
 
 
 def _compact_game_payload(game_id: str, episodes: list[Mapping[str, Any]],
@@ -4358,11 +4490,35 @@ def _compact_game_payload(game_id: str, episodes: list[Mapping[str, Any]],
         executions = list(evidence.get("eligible_executions", ()))
         # Keep problematic and objective-changing examples first; deterministic metrics
         # retain full counts for every invocation.
-        ranked = sorted(executions, key=lambda row: (
-            row.get("physical_execution_status") == "completed",
-            row.get("score_change") in (None, 0),
-            not bool(row.get("health_changes") or row.get("resource_changes")),
-            float(row.get("start_s") or 0)))[:40]
+        execution_rows, execution_omission = _representative_evidence_rows(executions,
+            limit=40, id_keys=("execution_id",), time_keys=("start_s", "completion_s"),
+            priority_value=lambda row: (8 if row.get("physical_execution_status") not in
+                {"completed", "complete"} else 0) +
+                (5 if row.get("score_change") not in (None, 0) else 0) +
+                (3 if row.get("health_changes") or row.get("resource_changes") else 0) +
+                (2 if row.get("request_id") else 0), category_keys=("physical_execution_status",))
+        ocr_rows, ocr_omission = _representative_evidence_rows(
+            evidence.get("recognized_gameplay_text", ()), limit=40,
+            id_keys=("region_id", "source_observation_id", "observation_id"),
+            time_keys=("source_timestamp_s", "elapsed_s"),
+            priority_value=lambda row: 10 if any(term in str(row.get("text", row.get(
+                "message", ""))).casefold() for term in ("fail", "game over", "dead", "lost"))
+                else 5 if any(term in str(row.get("text", row.get("message", ""))).casefold()
+                    for term in ("press", "start", "restart", "continue")) else 0,
+            category_keys=("kind", "classification"))
+        strategic_rows, strategic_omission = _representative_evidence_rows(
+            evidence.get("strategic_request_evidence", ()), limit=30,
+            id_keys=("request_id",), time_keys=("response_time_s", "source_time_s"),
+            priority_value=lambda row: (8 if str(row.get("status") or "").casefold() not in
+                {"valid", "empty", "completed"} else 0) +
+                (5 if row.get("strategic_scripts_executed") else 0) +
+                (3 if row.get("recommended_script_ids") or row.get("new_script_ids") else 0),
+            category_keys=("status",))
+        memory_rows, memory_omission = _representative_evidence_rows(
+            episode.get("strategic_memory_evidence", ()), limit=30,
+            id_keys=("request_id", "response_id"), time_keys=("response_time_s", "source_time_s"),
+            priority_value=lambda row: 2 if row.get("current_findings") else 0,
+            category_keys=("status",))
         selected_shots = list(evidence.get("selected_screenshots", ()))
         episode_data = {"run_id": episode.get("run_id"), "episode_id": episode_id,
             "duration_s": episode.get("duration_s"),
@@ -4375,11 +4531,13 @@ def _compact_game_payload(game_id: str, episodes: list[Mapping[str, Any]],
                 "physical_execution_confirmed", "requested_inputs", "physically_executed_inputs",
                 "actual_duration_ms", "start_s", "completion_s", "score_change", "health_changes",
                 "resource_changes", "before_observation_id", "after_observation_id",
-                "supporting_observation_ids")} for row in ranked],
+                "supporting_observation_ids")} for row in execution_rows],
             "eligible_execution_count": len(executions),
-            "representative_ocr_messages": list(evidence.get("recognized_gameplay_text", ()))[:50],
-            "strategic_requests": list(evidence.get("strategic_request_evidence", ()))[:30],
-            "strategic_memory": episode.get("strategic_memory_evidence", []),
+            "representative_ocr_messages": ocr_rows,
+            "strategic_requests": strategic_rows,
+            "strategic_memory": memory_rows,
+            "evidence_omissions": {"executions": execution_omission, "ocr": ocr_omission,
+                "strategic": strategic_omission, "memory": memory_omission},
             "script_changes": episode.get("llm_scripts", {}),
             "representative_screenshots": [{"observation_id": row.get("screenshot_id"),
                 "elapsed_s": row.get("elapsed_s"), "lifecycle_state": row.get("lifecycle_state")}
@@ -4388,10 +4546,28 @@ def _compact_game_payload(game_id: str, episodes: list[Mapping[str, Any]],
     return aggregate
 
 
+class _PostmortemRequestBudget:
+    """Count requests at dispatch time and enforce the hard aggregate limit safely."""
+    def __init__(self, limit: int = 5) -> None:
+        import threading
+        self.limit = int(limit)
+        self.count = 0
+        self._lock = threading.Lock()
+
+    def reserve(self) -> None:
+        with self._lock:
+            if self.count >= self.limit:
+                raise RuntimeError("postmortem LLM request limit reached")
+            self.count += 1
+
+
 def _assessment_request(prompt: str, image_paths: list[str], schema: Mapping[str, Any],
-                        client: Any) -> tuple[dict[str, Any], float]:
+                        client: Any, *, request_budget: _PostmortemRequestBudget | None = None
+                        ) -> tuple[dict[str, Any], float]:
     response, latency = _run_checked_structured(client, prompt=prompt,
-        image_paths=image_paths, schema=schema)
+        image_paths=image_paths, schema=schema,
+        system_prompt=AGGREGATE_POSTMORTEM_PROMPT,
+        before_submit=request_budget.reserve if request_budget else None)
     parsed = response.get("parsed") if isinstance(response, Mapping) else None
     if not isinstance(parsed, Mapping):
         raise ValueError("structured response has no parsed object")
@@ -4496,25 +4672,47 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
     game_ids = sorted(by_game)
     assessed_game_ids = game_ids[:4]
     image_cache = Path(tempfile.mkdtemp(prefix="postmortem-aggregate-"))
-    game_assessments: dict[str, dict[str, Any]] = {game_id: {"status": "pending",
-        "request_evidence": {"source_observation_ids": [str(row.get("screenshot_id"))
-            for episode in by_game[game_id]
+    def _pending_game_evidence(game_id: str) -> dict[str, Any]:
+        candidates = [row for episode in by_game[game_id]
             for row in evidence_by_episode[
                 f"{episode.get('run_id')}/{game_id}/{episode.get('episode_id')}"]
-                .get("selected_screenshots", ())][:8]}} for game_id in assessed_game_ids}
-    request_attempts = 0
+                .get("all_screenshots", ())]
+        selected = [row for episode in by_game[game_id]
+            for row in evidence_by_episode[
+                f"{episode.get('run_id')}/{game_id}/{episode.get('episode_id')}"]
+                .get("selected_screenshots", ())]
+        selected_ids = list(dict.fromkeys(str(row.get("screenshot_id")) for row in selected))[:8]
+        selected_set = set(selected_ids)
+        return {"source_observation_ids": selected_ids,
+            "screenshot_candidate_count": len(candidates),
+            "screenshot_omitted_count": max(0, len(candidates) - len(selected_ids)),
+            "screenshot_omitted_id_examples": [str(row.get("screenshot_id")) for row in candidates
+                if str(row.get("screenshot_id")) not in selected_set][:8]}
+    game_assessments: dict[str, dict[str, Any]] = {game_id: {"status": "pending",
+        "request_evidence": _pending_game_evidence(game_id)} for game_id in assessed_game_ids}
     request_limit = 5
+    request_budget = _PostmortemRequestBudget(request_limit)
     backend = None
     backend_error = None
     is_isolated_backend = client_factory is None
+    use_isolated_sessions = False
+    postmortem_model, postmortem_effort, postmortem_timeout_s = "gpt-6-luna", "medium", 180.0
+    backend_available = False
     if assessed_game_ids or game_ids:
         try:
             if client_factory is not None:
                 backend = client_factory()
                 backend.start_episode(system_prompt=AGGREGATE_POSTMORTEM_PROMPT)
+                backend_available = True
             else:
                 from agents.codex_app_server import CodexAppServerBackend
-                backend = CodexAppServerBackend(model="gpt-6-luna", effort="medium", timeout_s=180.0)
+                use_isolated_sessions = bool(getattr(
+                    CodexAppServerBackend, "supports_parallel_sessions", False))
+                if not use_isolated_sessions:
+                    backend = CodexAppServerBackend(model=postmortem_model,
+                        effort=postmortem_effort, timeout_s=postmortem_timeout_s)
+                    backend.start_episode(system_prompt=AGGREGATE_POSTMORTEM_PROMPT)
+                backend_available = True
             backend_error = None
         except Exception as exc:
             backend_error = f"{type(exc).__name__}: {exc}"[:300]
@@ -4538,53 +4736,63 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
                 "as uncertainty.\n\nGAME EVIDENCE JSON:\n" +
                 json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
         prompt = make_prompt()
-        # Deterministic aggregates stay complete. Only correlated examples and verbose
-        # text are compacted if trace volume alone would exceed the transport limit.
-        for _ in range(5):
+        source_payload = payload
+        size_limit_configs = ((4000, 32), (2200, 20), (1200, 12), (650, 5))
+        for string_limit, list_limit in size_limit_configs:
             if serialized_request_characters(prompt, [], GAME_ASSESSMENT_SCHEMA,
                     system_prompt=AGGREGATE_POSTMORTEM_PROMPT) <= POSTMORTEM_MAX_SERIALIZED_CHARS:
                 break
-            for episode in payload["episodes"]:
-                episode["executions"] = episode["executions"][:max(2, len(episode["executions"]) // 2)]
-                episode["representative_ocr_messages"] = episode[
-                    "representative_ocr_messages"][:max(2, len(episode[
-                    "representative_ocr_messages"]) // 2)]
-                episode["strategic_requests"] = episode["strategic_requests"][:max(2, len(
-                    episode["strategic_requests"]) // 2)]
-                episode["strategic_memory"] = episode["strategic_memory"][:max(1, len(
-                    episode["strategic_memory"]) // 2)]
+            compacted, omissions = _compact_json_value(source_payload,
+                string_limit=string_limit, list_limit=list_limit)
+            compacted["request_compaction_summary"] = {
+                "omitted_path_count": len(omissions),
+                "omission_details": omissions[:80],
+                "omission_details_omitted_count": max(0, len(omissions) - 80),
+                "note": "Full deterministic trace metrics remain in postmortem.json; this summary lists evidence omitted from the LLM request."}
+            payload = compacted
             prompt = make_prompt()
         images = _images_that_fit_request(prompt, raw_paths,
-            GAME_ASSESSMENT_SCHEMA, image_cache / game_id)
+            GAME_ASSESSMENT_SCHEMA, image_cache / game_id,
+            system_prompt=AGGREGATE_POSTMORTEM_PROMPT)
         size = serialized_request_characters(prompt, images, GAME_ASSESSMENT_SCHEMA,
             system_prompt=AGGREGATE_POSTMORTEM_PROMPT)
         if size > POSTMORTEM_MAX_SERIALIZED_CHARS:
             raise ValueError(f"input_too_large: {size} characters after image fitting")
-        value, latency = _assessment_request(prompt, images, GAME_ASSESSMENT_SCHEMA, target_client)
+        value, latency = _assessment_request(prompt, images, GAME_ASSESSMENT_SCHEMA,
+            target_client, request_budget=request_budget)
         screenshot_ids = [str(row.get("screenshot_id")) for episode in payload["episodes"]
             for row in evidence_by_episode.get(
                 f"{episode.get('run_id')}/{game_id}/{episode.get('episode_id')}", {}).get(
                 "selected_screenshots", ()) if row.get("image_path") in included_paths]
+        candidates = [row for episode in by_game[game_id]
+            for row in evidence_by_episode[
+                f"{episode.get('run_id')}/{game_id}/{episode.get('episode_id')}"]
+                .get("all_screenshots", ())]
+        selected_id_set = set(screenshot_ids)
+        omitted_screenshots = [row for row in candidates
+            if str(row.get("screenshot_id")) not in selected_id_set]
+        compaction_summary = payload.get("request_compaction_summary")
         return game_id, value, latency, {"source_observation_ids": screenshot_ids[:8],
-            "screenshot_count": len(images), "serialized_request_characters": size}
+            "screenshot_candidate_count": len(candidates),
+            "screenshot_omitted_count": len(omitted_screenshots),
+            "screenshot_omitted_id_examples": [str(row.get("screenshot_id"))
+                for row in omitted_screenshots[:8]],
+            "screenshot_count": len(images), "serialized_request_characters": size,
+            "compaction_summary": compaction_summary}
 
     per_game_latencies: dict[str, float] = {}
-    if backend is not None:
-        use_isolated_sessions = bool(is_isolated_backend and getattr(
-            backend, "supports_parallel_sessions", False))
-        if is_isolated_backend and not use_isolated_sessions:
-            backend.start_episode(system_prompt=AGGREGATE_POSTMORTEM_PROMPT)
+    if backend_available:
         if use_isolated_sessions:
             from concurrent.futures import ThreadPoolExecutor, as_completed
             def isolated_call(game_id: str):
                 return _run_isolated_aggregate(lambda local: perform_game(game_id, local),
-                    model=backend.model, effort=backend.effort, timeout_s=backend.timeout_s)
+                    model=postmortem_model, effort=postmortem_effort,
+                    timeout_s=postmortem_timeout_s)
             with ThreadPoolExecutor(max_workers=min(4, len(assessed_game_ids)),
                     thread_name_prefix="gca-postmortem-game") as pool:
                 futures = {pool.submit(isolated_call, game_id): game_id
                     for game_id in assessed_game_ids}
                 for future in as_completed(futures):
-                    request_attempts += 1
                     game_id = futures[future]
                     try:
                         result_game_id, value, latency, request_evidence = future.result()
@@ -4597,7 +4805,6 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
                         )
         else:
             for game_id in assessed_game_ids:
-                request_attempts += 1
                 try:
                     result_game_id, value, latency, request_evidence = perform_game(game_id, backend)
                     game_assessments[result_game_id] = {"status": "complete",
@@ -4621,7 +4828,7 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
 
     cross_assessment: dict[str, Any] = {"status": "unavailable", "error": "not attempted"}
     cross_latency = None
-    if game_ids and request_attempts < request_limit:
+    if game_ids and request_budget.count < request_limit:
         cross_payload = {"benchmark_results": [{"game_id": game_id,
             "episodes": [{"episode_id": episode["episode_id"], "duration_s": episode["duration_s"],
                 "score_progression": evidence_by_episode[
@@ -4630,6 +4837,19 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
                 "measurement_coverage": episode[
                     "gameplay_outcome_metrics"].get("measurement_coverage")}
                 for episode in by_game[game_id]]} for game_id in game_ids],
+            "deterministic_game_metrics": {game_id: {"episodes": [{
+                "episode_id": episode.get("episode_id"),
+                "score_and_resources": episode.get("current_state_metrics"),
+                "lifecycle_and_recovery": episode.get("start_restart_metrics"),
+                "failure_messages_and_repeated_actions": episode.get("gameplay_failure_metrics"),
+                "strategic_latency_and_scheduling": episode.get("strategic_performance_metrics"),
+                "strategic_request_counts": (episode.get("trace_metrics") or {}).get(
+                    "strategic_llm"),
+                "recommendation_freshness": episode.get("recommendation_freshness_metrics"),
+                "script_execution_counts": (episode.get("trace_metrics") or {}).get(
+                    "script_execution"),
+                "script_changes": episode.get("llm_scripts")}
+                for episode in by_game[game_id]]} for game_id in game_ids},
             "game_assessments": {game_id: game_assessments.get(game_id, {
                 "status": "unavailable", "error": "not attempted within request limit"})
                 for game_id in game_ids}}
@@ -4640,18 +4860,18 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
             json.dumps(cross_payload, ensure_ascii=False, separators=(",", ":")))
         cross_size = serialized_request_characters(cross_prompt, [], CROSS_GAME_ASSESSMENT_SCHEMA,
             system_prompt=AGGREGATE_POSTMORTEM_PROMPT)
-        if serialized_request_characters(cross_prompt, [], CROSS_GAME_ASSESSMENT_SCHEMA,
-                system_prompt=AGGREGATE_POSTMORTEM_PROMPT) > POSTMORTEM_MAX_SERIALIZED_CHARS:
-            # The cross-game input contains only already summarized assessments. Bound
-            # unusually verbose model text without dropping game or benchmark identities.
-            for record in cross_payload["game_assessments"].values():
-                assessment = record.get("assessment") if isinstance(record, Mapping) else None
-                if isinstance(assessment, Mapping):
-                    for key, value in assessment.items():
-                        if isinstance(value, str):
-                            assessment[key] = value[:1200]
-                        elif isinstance(value, list):
-                            assessment[key] = [str(item)[:1200] for item in value[:20]]
+        cross_source_payload = cross_payload
+        cross_compaction = []
+        for string_limit, list_limit in ((4000, 32), (2000, 20), (1000, 12), (500, 5)):
+            if cross_size <= POSTMORTEM_MAX_SERIALIZED_CHARS:
+                break
+            compacted, cross_compaction = _compact_json_value(cross_source_payload,
+                string_limit=string_limit, list_limit=list_limit)
+            cross_payload = compacted
+            cross_payload["compaction_summary"] = {"omitted_path_count": len(cross_compaction),
+                "omission_details": cross_compaction[:80],
+                "omission_details_omitted_count": max(0, len(cross_compaction) - 80),
+                "note": "Trace-derived metrics remain complete in postmortem.json; only request evidence was compacted."}
             cross_prompt = ("Synthesize the per-game assessments and deterministic benchmark evidence. "
                 "Identify common harness defects, game-specific problems, transferable gameplay knowledge, "
                 "script consolidation decisions, and prioritized score-improvement recommendations. "
@@ -4659,27 +4879,28 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
                 json.dumps(cross_payload, ensure_ascii=False, separators=(",", ":")))
             cross_size = serialized_request_characters(cross_prompt, [],
                 CROSS_GAME_ASSESSMENT_SCHEMA, system_prompt=AGGREGATE_POSTMORTEM_PROMPT)
-        if backend is None:
+        if not backend_available:
             cross_assessment = {"status": "unavailable", "error": backend_error or
                 "postmortem backend unavailable"}
         elif cross_size > POSTMORTEM_MAX_SERIALIZED_CHARS:
             cross_assessment = {"status": "unavailable", "error":
                 f"input_too_large: {cross_size} characters after compaction"}
         else:
-            request_attempts += 1
             try:
                 if is_isolated_backend:
                     value, cross_latency = _run_isolated_aggregate(
                         lambda local: _assessment_request(cross_prompt, [],
-                            CROSS_GAME_ASSESSMENT_SCHEMA, local), model=backend.model,
-                        effort=backend.effort, timeout_s=backend.timeout_s)
+                            CROSS_GAME_ASSESSMENT_SCHEMA, local,
+                            request_budget=request_budget), model=postmortem_model,
+                        effort=postmortem_effort, timeout_s=postmortem_timeout_s)
                 else:
                     value, cross_latency = _assessment_request(cross_prompt, [],
-                        CROSS_GAME_ASSESSMENT_SCHEMA, backend)
+                        CROSS_GAME_ASSESSMENT_SCHEMA, backend, request_budget=request_budget)
                 cross_assessment = {"status": "complete", "assessment": value,
                     "latency_s": cross_latency,
                     "request_evidence": {"serialized_request_characters": cross_size,
-                        "screenshot_count": 0}}
+                        "screenshot_count": 0,
+                        "compaction_summary": cross_payload.get("compaction_summary")}}
             except Exception as exc:
                 cross_assessment = {"status": "unavailable",
                     "error": f"{type(exc).__name__}: {exc}"[:300]}
@@ -4708,7 +4929,7 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
     result = {"schema_version": 2, "provider": "codex_app_server", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "episodes": reports,
         "game_assessments": game_assessments, "cross_game_assessment": cross_assessment,
-        "llm_request_count": request_attempts, "llm_request_limit": request_limit,
+        "llm_request_count": request_budget.count, "llm_request_limit": request_limit,
         "llm_request_latencies_s": {**per_game_latencies,
             **({"cross_game": cross_latency} if cross_latency is not None else {})},
         "script_consolidation": consolidation}
@@ -4722,6 +4943,6 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
     return {"status": "complete" if failed == 0 else "partial",
         "report": "postmortem/postmortem.md", "episodes": len(reports),
         "game_assessments": len(game_assessments), "cross_game_status": cross_assessment["status"],
-        "llm_request_count": request_attempts, "llm_request_limit": request_limit,
+        "llm_request_count": request_budget.count, "llm_request_limit": request_limit,
         "assessment_failures": failed, "script_consolidation": consolidation,
         "last_error": backend_error}
