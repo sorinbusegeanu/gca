@@ -13,6 +13,7 @@ import json
 import math
 from pathlib import Path
 import re
+from difflib import SequenceMatcher
 import shutil
 import subprocess
 import time
@@ -105,9 +106,11 @@ def _classify_lifecycle(text: str, boxes, image_size) -> LifecycleRecognition:
     menu_start = bool(re.search(r"\b(?:play|continue)\b", text, re.I) and re.search(
         r"\b(?:settings|credits|exit|main menu)\b", text, re.I))
     defeat_context = _fuzzy_phrase(text, "defeat")
+    # OCR text bounds are not button bounds. A word such as "Play" in an
+    # instruction becomes a click target only when visual localization tagged
+    # a containing rectangle as BUTTON.
     verified_buttons = [(token.removeprefix("BUTTON:"), box)
-        for token, box in boxes
-        if token.startswith("BUTTON:") or menu_start or restart_cue or defeat_context]
+        for token, box in boxes if token.startswith("BUTTON:")]
     button_candidates = _button_candidates_from_boxes(verified_buttons, image_size)
     button = button_candidates[0][1] if button_candidates else None
     ok_button = any(label == "ok" for label, _position in button_candidates)
@@ -132,8 +135,13 @@ def _classify_lifecycle(text: str, boxes, image_size) -> LifecycleRecognition:
     start_key = (_normalize_key(start_match.group(1)) if start_match and
         start_match.group(1).casefold() != "any key" else
         _instruction_key(text, r"start|begin|play"))
+    button_regions = tuple((label, (float(box[0]) / image_size[0],
+        float(box[1]) / image_size[1], float(box[2]) / image_size[0],
+        float(box[3]) / image_size[1])) for label, box in verified_buttons
+        if image_size[0] > 0 and image_size[1] > 0)
     return LifecycleRecognition(state, text, button, restart_key, start_key,
-        alternative_buttons=tuple(position for _label, position in button_candidates[1:]))
+        alternative_buttons=tuple(position for _label, position in button_candidates[1:]),
+        button_regions_normalized=button_regions)
 
 
 def _button_candidates_from_boxes(boxes, image_size):
@@ -161,6 +169,32 @@ def _button_from_boxes(boxes, image_size):
     return candidates[0][1] if candidates else None
 
 
+def _ground_ocr_button_labels_in_visual_rectangles(boxes, image_bytes):
+    """Tag OCR labels only when their text box is inside a visible button shape."""
+    try:
+        image = Image.open(BytesIO(image_bytes)).convert("RGB")
+        rectangles = _visual_button_rectangles(image_bytes)
+    except (OSError, ValueError):
+        return list(boxes)
+    labels = {"ok", "start", "begin", "play", "continue", "restart",
+        "try again", "play again"}
+    grounded = list(boxes)
+    for text, text_box in boxes:
+        normalized = re.sub(r"[^a-z ]", "", str(text).casefold()).strip()
+        label = max(labels, key=lambda expected: SequenceMatcher(
+            None, normalized, expected).ratio(), default="")
+        if not normalized or SequenceMatcher(None, normalized, label).ratio() < .90:
+            continue
+        center_x = (float(text_box[0]) + float(text_box[2])) / 2
+        center_y = (float(text_box[1]) + float(text_box[3])) / 2
+        rect = next((candidate for candidate in rectangles if
+            candidate[0] <= center_x <= candidate[2] and
+            candidate[1] <= center_y <= candidate[3]), None)
+        if rect is not None:
+            grounded.append((f"BUTTON:{label}", rect))
+    return grounded
+
+
 def _fuzzy_key_match(value: str) -> str | None:
     token = value.casefold().replace(" ", "")
     known = ("space", "spacebar", "enter", "return", "escape", "esc", *tuple("abcdefghijklmnopqrstuvwxyz"))
@@ -182,25 +216,15 @@ def _visual_button_label(image_bytes: bytes, *, deadline: float | None = None) -
         image = Image.open(BytesIO(image_bytes)).convert("RGB")
         array = np.asarray(image)
         height, width = array.shape[:2]
-        gray = cv2.cvtColor(array, cv2.COLOR_RGB2GRAY)
-        edges = cv2.Canny(gray, 40, 120)
-        edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE,
-            np.ones((5, 5), dtype=np.uint8), iterations=2)
-        contours, _hierarchy = cv2.findContours(edges, cv2.RETR_TREE,
-            cv2.CHAIN_APPROX_SIMPLE)
+        bounds_list = _visual_button_rectangles(array)
         executable = shutil.which("tesseract")
         if not executable:
             return None
-        candidates = []
-        for contour in contours:
-            x, y, w, h = cv2.boundingRect(contour)
-            ratio = w / max(1, h)
-            area_fraction = (w * h) / max(1, width * height)
-            if 1.4 <= ratio <= 5.5 and .004 <= area_fraction <= .12:
-                candidates.append((w * h, x, y, w, h))
         seen = set()
         attempts = 0
-        for _area, x, y, w, h in sorted(candidates, reverse=True):
+        for bounds in bounds_list:
+            x, y, x1, y1 = bounds
+            w, h = x1 - x, y1 - y
             if attempts >= MAX_BUTTON_OCR_ATTEMPTS:
                 break
             if deadline is not None and time.monotonic() >= deadline:
@@ -235,6 +259,41 @@ def _visual_button_label(image_bytes: bytes, *, deadline: float | None = None) -
     return None
 
 
+def _visual_button_rectangles(image_or_bytes) -> list[tuple[int, int, int, int]]:
+    """Find screen-space rectangular UI targets using the existing contour rule."""
+    try:
+        import cv2
+        import numpy as np
+        if isinstance(image_or_bytes, (bytes, bytearray)):
+            image = Image.open(BytesIO(image_or_bytes)).convert("RGB")
+            array = np.asarray(image)
+        else:
+            array = np.asarray(image_or_bytes)
+        height, width = array.shape[:2]
+        gray = cv2.cvtColor(array, cv2.COLOR_RGB2GRAY)
+        edges = cv2.Canny(gray, 40, 120)
+        edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE,
+            np.ones((5, 5), dtype=np.uint8), iterations=2)
+        contours, _hierarchy = cv2.findContours(edges, cv2.RETR_TREE,
+            cv2.CHAIN_APPROX_SIMPLE)
+        candidates = []
+        for contour in contours:
+            x, y, box_width, box_height = cv2.boundingRect(contour)
+            ratio = box_width / max(1, box_height)
+            area_fraction = (box_width * box_height) / max(1, width * height)
+            if 1.4 <= ratio <= 8.0 and .004 <= area_fraction <= .12:
+                candidates.append((box_width * box_height,
+                    (x, y, x + box_width, y + box_height)))
+        unique = {}
+        for _area, bounds in sorted(candidates, reverse=True):
+            if not any(all(abs(bounds[i] - prior[i]) < 8 for i in range(4))
+                    for prior in unique):
+                unique[bounds] = None
+        return list(unique)
+    except (ImportError, OSError, ValueError, TypeError):
+        return []
+
+
 @dataclass(frozen=True, slots=True)
 class LifecycleRecognition:
     state: str
@@ -245,6 +304,7 @@ class LifecycleRecognition:
     alternative_restart_keys: tuple[str, ...] = ()
     alternative_start_keys: tuple[str, ...] = ()
     alternative_buttons: tuple[tuple[float, float], ...] = ()
+    button_regions_normalized: tuple[tuple[str, tuple[float, float, float, float]], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -430,6 +490,17 @@ def _ocr(image_bytes: bytes) -> tuple[str, list[tuple[str, tuple[int, int, int, 
         primary_state = (_classify_lifecycle(primary[0], primary[1], image.size).state
             if primary is not None else "unknown")
         if primary is not None and primary_state in {"start", "restart"}:
+            grounded_boxes = _ground_ocr_button_labels_in_visual_rectangles(
+                primary[1], image_bytes)
+            if _classify_lifecycle(primary[0], grounded_boxes, image.size).button:
+                return primary[0], grounded_boxes
+            primary_recognition = _classify_lifecycle(primary[0], primary[1], image.size)
+            if (primary_recognition.button is None and
+                    _BUTTON.search(primary[0]) and _has_start_context(primary[0])):
+                visual_button = _visual_button_label(bytes(image_bytes), deadline=deadline)
+                if visual_button is not None:
+                    label, bounds = visual_button
+                    return primary[0], [*primary[1], (f"BUTTON:{label}", bounds)]
             return primary[0], primary[1]
         if (primary is not None and not _START_KEY.search(primary[0]) and
                 _has_start_context(primary[0]) and _BUTTON.search(primary[0])):
@@ -480,7 +551,8 @@ def _ocr(image_bytes: bytes) -> tuple[str, list[tuple[str, tuple[int, int, int, 
             if visual_button is not None:
                 label, bounds = visual_button
                 best_boxes.append((f"BUTTON:{label}", bounds))
-        return best_text, best_boxes
+        return best_text, _ground_ocr_button_labels_in_visual_rectangles(
+            best_boxes, image_bytes)
     except (OSError, ValueError):
         return "", []
 
@@ -767,10 +839,11 @@ class StartRestart:
         return True
 
     def _owns_recovery_input(self) -> bool:
-        # Recovery ownership follows the recognized lifecycle state, including
-        # the interval after an input completes while the screen transition is
-        # still being assessed. Gameplay resumes only after active is confirmed.
-        return self.state in {"start", "restart"}
+        # A terminal start attempt yields to gameplay while fresh observations
+        # assess the transition. Dispatching another recovery candidate clears
+        # this flag and reacquires ownership. Restart screens retain ownership.
+        return (self.state == "restart" or
+            (self.state == "start" and not self._yield_gameplay_after_attempt))
 
     @property
     def needs_strategic_assistance(self) -> bool:
@@ -940,10 +1013,23 @@ class StartRestart:
                 button_candidates.append(position)
         positions = tuple(dict.fromkeys(position for position in (button,
             *button_candidates) if position is not None))
+        button_regions = []
+        for item in lifecycle.get("button_regions_normalized", ()) or ():
+            if not isinstance(item, Mapping):
+                continue
+            label = str(item.get("label") or "")
+            raw_box = item.get("bbox")
+            try:
+                box = tuple(float(value) for value in raw_box)
+            except (TypeError, ValueError):
+                continue
+            if len(box) == 4 and 0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1:
+                button_regions.append((label, box))
         return LifecycleRecognition(state, str(lifecycle.get("text") or ""), button,
             str(lifecycle["restart_key"]) if lifecycle.get("restart_key") else None,
             str(lifecycle["start_key"]) if lifecycle.get("start_key") else None,
-            alternative_buttons=tuple(position for position in positions if position != button))
+            alternative_buttons=tuple(position for position in positions if position != button),
+            button_regions_normalized=tuple(button_regions))
 
     @staticmethod
     def _combine_lifecycle_evidence(tesseract: LifecycleRecognition,
@@ -965,6 +1051,8 @@ class StartRestart:
             all_buttons = tuple(dict.fromkeys(position for candidate in recovery_evidence
                 for position in (candidate.button, *candidate.alternative_buttons)
                 if position is not None))
+            all_regions = tuple(dict.fromkeys(region for candidate in recovery_evidence
+                for region in candidate.button_regions_normalized))
             all_keys = tuple(dict.fromkeys(key for candidate in recovery_evidence
                 for key in (candidate.restart_key, candidate.start_key,
                     *candidate.alternative_restart_keys,
@@ -980,7 +1068,7 @@ class StartRestart:
                 alternate_keys if state == "restart" else (),
                 alternate_keys if state == "start" else (),
                 tuple(position for position in all_buttons
-                    if position != primary_button))
+                    if position != primary_button), all_regions)
         if tesseract.state == "active" or ppocr.state == "active":
             active = tesseract if tesseract.state == "active" else ppocr
             other = ppocr if active is tesseract else tesseract
@@ -991,7 +1079,9 @@ class StartRestart:
                 alternative_buttons=tuple(dict.fromkeys(position for candidate in
                     (active, other) for position in (candidate.button,
                     *candidate.alternative_buttons)
-                    if position is not None and position != active.button)))
+                    if position is not None and position != active.button)),
+                button_regions_normalized=tuple(dict.fromkeys(region for candidate in
+                    (active, other) for region in candidate.button_regions_normalized)))
         return LifecycleRecognition("unknown",
             " ".join(text for text in (tesseract.text, ppocr.text) if text),
             tesseract.button or ppocr.button,
@@ -1000,7 +1090,9 @@ class StartRestart:
             alternative_buttons=tuple(dict.fromkeys(position for candidate in
                 (tesseract, ppocr) for position in (candidate.button,
                 *candidate.alternative_buttons)
-                if position is not None and position != (tesseract.button or ppocr.button))))
+                if position is not None and position != (tesseract.button or ppocr.button))),
+            button_regions_normalized=tuple(dict.fromkeys(region for candidate in
+                (tesseract, ppocr) for region in candidate.button_regions_normalized)))
 
     def observe(self, image_bytes: bytes, *, elapsed_s: float, observation_id: str | None,
                 instructions: str = "", allowed_keys: Sequence[str] = (),
@@ -1368,7 +1460,10 @@ class StartRestart:
                     self._awaiting_transition = 0
 
         recommended = self._ground_strategic_recovery_action(
-            strategic_recovery_action, self._candidates, allow_mouse=allow_mouse)
+            strategic_recovery_action, self._candidates, allow_mouse=allow_mouse,
+            button_regions=recognition.button_regions_normalized,
+            unsuccessful_actions=[item.get("action") for item in
+                self._recovery_attempt_history])
         if recommended is not None:
             recommended_index = next((index for index, candidate in
                 enumerate(self._candidates) if candidate == recommended), None)
@@ -1399,7 +1494,10 @@ class StartRestart:
             self._deferred_execution_feedback = None
         action = self._candidates[self._candidate_index]
         recommended = self._ground_strategic_recovery_action(
-            strategic_recovery_action, self._candidates, allow_mouse=allow_mouse)
+            strategic_recovery_action, self._candidates, allow_mouse=allow_mouse,
+            button_regions=recognition.button_regions_normalized,
+            unsuccessful_actions=[item.get("action") for item in
+                self._recovery_attempt_history])
         is_recommended = recommended is not None and action == recommended
         attempt_id = uuid.uuid4().hex
         self._yield_gameplay_after_attempt = False
@@ -1419,19 +1517,32 @@ class StartRestart:
             candidate_recognition = LifecycleRecognition(self.state, recognition.text,
                 recognition.button, recognition.restart_key, recognition.start_key,
                 recognition.alternative_restart_keys, recognition.alternative_start_keys,
-                recognition.alternative_buttons)
+                recognition.alternative_buttons, recognition.button_regions_normalized)
         candidates = self._build_candidates(candidate_recognition, allowed_keys=allowed_keys,
             lifecycle_keys=lifecycle_keys, start_keys=start_keys,
             restart_keys=restart_keys, allow_mouse=allow_mouse, instructions=instructions,
             preferred_action=preferred)
+        attempted = {json.dumps(item.get("action"), sort_keys=True, separators=(",", ":"))
+            for item in self._recovery_attempt_history
+            if isinstance(item, Mapping) and isinstance(item.get("action"), Mapping)}
+        untried = [candidate for candidate in candidates if json.dumps(candidate,
+            sort_keys=True, separators=(",", ":")) not in attempted]
+        tried = [candidate for candidate in candidates if json.dumps(candidate,
+            sort_keys=True, separators=(",", ":")) in attempted]
+        if untried:
+            candidates = [*untried, *tried]
         recommendation = self._ground_strategic_recovery_action(
-            strategic_recovery_action, candidates, allow_mouse=allow_mouse)
+            strategic_recovery_action, candidates, allow_mouse=allow_mouse,
+            button_regions=recognition.button_regions_normalized,
+            unsuccessful_actions=[item.get("action") for item in
+                self._recovery_attempt_history])
         if recommendation is not None:
             return [recommendation, *(item for item in candidates if item != recommendation)]
         return candidates
 
     @staticmethod
-    def _ground_strategic_recovery_action(action, candidates, *, allow_mouse=False):
+    def _ground_strategic_recovery_action(action, candidates, *, allow_mouse=False,
+            button_regions=(), unsuccessful_actions=()):
         """Accept only a candidate already grounded in the current screen."""
         if not isinstance(action, Mapping) or not isinstance(candidates, list):
             return None
@@ -1457,8 +1568,44 @@ class StartRestart:
                 if candidate.get("mouse_position") is not None and
                 abs(float(candidate["mouse_position"][0]) - x) <= .02 and
                 abs(float(candidate["mouse_position"][1]) - y) <= .02), None)
-            # A model-proposed coordinate is not visual evidence. The current
-            # OCR pass must have localized a visible button at that position.
-            return existing
+            if existing is not None:
+                failed = any(item.get("mouse_position") is not None and
+                    abs(float(item["mouse_position"][0]) - x) <= .02 and
+                    abs(float(item["mouse_position"][1]) - y) <= .02
+                    for item in unsuccessful_actions if isinstance(item, Mapping))
+                if failed and any(candidate.get("mouse_position") is not None and
+                        (abs(float(candidate["mouse_position"][0]) - x) > .02 or
+                         abs(float(candidate["mouse_position"][1]) - y) > .02) and
+                        not any(old.get("mouse_position") is not None and
+                            abs(float(old["mouse_position"][0]) -
+                                float(candidate["mouse_position"][0])) <= .02 and
+                            abs(float(old["mouse_position"][1]) -
+                                float(candidate["mouse_position"][1])) <= .02
+                            for old in unsuccessful_actions if isinstance(old, Mapping))
+                        for candidate in candidates):
+                    return None
+                return existing
+            # A fresh recommendation may introduce coordinates when the same
+            # current screenshot contains a visually boxed and OCR-labeled UI
+            # target. Instruction text alone never establishes this grounding.
+            matching_region = next((box for _label, box in button_regions
+                if box[0] <= x <= box[2] and box[1] <= y <= box[3]), None)
+            if matching_region is None:
+                return None
+            action_candidate = {"keys": [], "buttons": ["left"],
+                "mouse_position": [x, y], "wheel": 0, "duration_ms": 50}
+            failed = [item for item in unsuccessful_actions if isinstance(item, Mapping) and
+                item.get("mouse_position") is not None and
+                abs(float(item["mouse_position"][0]) - x) <= .02 and
+                abs(float(item["mouse_position"][1]) - y) <= .02]
+            untried_targets = [candidate for candidate in candidates
+                if candidate.get("mouse_position") is not None and not any(
+                    old.get("mouse_position") is not None and
+                    abs(float(old["mouse_position"][0]) -
+                        float(candidate["mouse_position"][0])) <= .02 and
+                    abs(float(old["mouse_position"][1]) -
+                        float(candidate["mouse_position"][1])) <= .02
+                    for old in unsuccessful_actions if isinstance(old, Mapping))]
+            return None if failed and untried_targets else action_candidate
         return None
 

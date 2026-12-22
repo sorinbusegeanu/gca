@@ -129,6 +129,25 @@ class NotebookExplorer:
             "source_observation_id": source_observation_id,
             "source_timestamp_s": source_timestamp_s})
 
+    def add_observed_controls(self, text: str, *, viewport: tuple[int, int],
+                              allowed_keys: set[str], allow_mouse: bool) -> list[tuple[Any, ...]]:
+        """Add game-discovered control semantics without resetting learned arms."""
+        parsed = _parse_brief(str(text or ""), viewport=viewport)
+        allowed = {str(key).casefold(): str(key) for key in allowed_keys}
+        discovered_keys = [allowed[key.casefold()] for key in parsed["keys"]
+            if key.casefold() in allowed]
+        before = set(self.arms)
+        self.brief["keys"] = list(dict.fromkeys([*self.brief.get("keys", ()), *discovered_keys]))
+        if allow_mouse and parsed["mouse"]:
+            self.brief["mouse"] = True
+            self.brief["mouse_buttons"] = list(dict.fromkeys([
+                *self.brief.get("mouse_buttons", ()), *parsed["mouse_buttons"]]))
+            self.brief["mouse_targets"] = list(dict.fromkeys([
+                *self.brief.get("mouse_targets", ()), *parsed["mouse_targets"]]))
+            self.brief["fire"] = bool(self.brief.get("fire") or parsed["fire"])
+        self.arms = list(dict.fromkeys([*self.arms, *self._build_arms()]))
+        return [arm for arm in self.arms if arm not in before]
+
     def take_score_debug_events(self) -> tuple[dict[str, Any], ...]:
         events, self._score_debug_events = tuple(self._score_debug_events), []
         return events

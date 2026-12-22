@@ -5,6 +5,7 @@ from contextlib import redirect_stdout
 import base64
 from datetime import datetime, timezone
 import json
+from difflib import SequenceMatcher
 from pathlib import Path
 import re
 import sys
@@ -123,9 +124,35 @@ def _field_capability(lines, pattern, *, numeric_group=1):
         "source_region_indices": [], "source_bbox": None}
 
 
-def extract_capabilities(regions, image_size):
+def _button_boxes_from_visual_evidence(regions, visual_button_boxes, image_size):
+    """Return actual button rectangles whose centered label OCR agrees with a target."""
+    labels = ("ok", "start", "begin", "play", "continue", "restart", "try again", "play again")
+    width, height = image_size
+    grounded = []
+    for region in regions:
+        if region.get("targeted"):
+            continue
+        text = re.sub(r"[^a-z ]", "", str(region.get("text") or "").casefold()).strip()
+        label = max(labels, key=lambda candidate: SequenceMatcher(None, text, candidate).ratio())
+        if SequenceMatcher(None, text, label).ratio() < .90:
+            continue
+        x0, y0, x1, y1 = map(float, region.get("bbox", (0, 0, 0, 0)))
+        center_x, center_y = (x0 + x1) / 2, (y0 + y1) / 2
+        for button_box in visual_button_boxes or ():
+            bx0, by0, bx1, by1 = map(float, button_box)
+            if bx0 <= center_x <= bx1 and by0 <= center_y <= by1:
+                grounded.append((f"BUTTON:{label}", (bx0, by0, bx1, by1)))
+    unique = []
+    for item in grounded:
+        if item not in unique:
+            unique.append(item)
+    return unique
+
+
+def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     from agents._gcastarter.start_restart import _classify_lifecycle
     lines = _joined_lines([region for region in regions if not region.get("targeted")])
+    targeted_numeric_scores = []
     for index, region in enumerate(regions):
         if not region.get("targeted"):
             continue
@@ -137,6 +164,8 @@ def extract_capabilities(regions, image_size):
             labels = re.findall(r"\b(high\s*score|score)\s*[:#]?\s*[0-9]", recognized, re.I)
             if labels and all("high" in label.casefold() for label in labels):
                 continue
+            if "high score" in name.casefold() or "best score" in name.casefold():
+                continue
         label = "Score" if region.get("indicator_kind") == "score" else name
         label_present = re.search(rf"\b{re.escape(label)}\b", recognized, re.I)
         if label_present or re.search(r"[$£€]\s*[0-9]|\b[0-9]+(?:\.[0-9]+)?\s*(?:pts?\.?|points?)\b",
@@ -147,10 +176,17 @@ def extract_capabilities(regions, image_size):
             if numeric is None:
                 continue
             target_text = f"Score: {numeric.group(0)}"
+            targeted_numeric_scores.append((numeric.group(0), index, list(region["bbox"])))
         else:
             target_text = f"{name}: {recognized}"
         lines.append({"text": target_text, "region_indices": [index],
             "bbox": list(region["bbox"])})
+    targeted_score_ambiguous = len({value for value, _index, _box in
+        targeted_numeric_scores}) > 1
+    if targeted_score_ambiguous:
+        ambiguous_indices = {index for _value, index, _box in targeted_numeric_scores}
+        lines = [line for line in lines if not ambiguous_indices.intersection(
+            line["region_indices"])]
     text = " ".join(line["text"] for line in lines)
     score = None
     high_score = None
@@ -173,6 +209,11 @@ def extract_capabilities(regions, image_size):
         if candidate["status"] == "found":
             score = candidate
             break
+    if score is None and targeted_score_ambiguous:
+        score = {"status": "uncertain", "value": None,
+            "text": "multiple configured score regions contain different unlabeled values",
+            "source_region_indices": [index for _value, index, _box in targeted_numeric_scores],
+            "source_bbox": [box for _value, _index, box in targeted_numeric_scores]}
     score = score or {"status": "missing", "value": None, "text": None,
         "source_region_indices": [], "source_bbox": None}
     score["high_score"] = high_score["value"] if high_score else None
@@ -224,7 +265,7 @@ def extract_capabilities(regions, image_size):
         "source_region_indices": [index for line in instruction_lines
             for index in line["region_indices"]],
         "source_regions": [line["bbox"] for line in instruction_lines]}
-    boxes = [(f"BUTTON:{region['text']}", tuple(region["bbox"])) for region in regions]
+    boxes = _button_boxes_from_visual_evidence(regions, visual_button_boxes, image_size)
     lifecycle = _classify_lifecycle(text, boxes, image_size)
     lifecycle_result = {"status": "missing" if lifecycle.state == "unknown" else "found",
         "state": lifecycle.state, "text": lifecycle.text,
@@ -240,7 +281,10 @@ def extract_capabilities(regions, image_size):
             if lifecycle.button is not None else None,
         "button_candidates_normalized": [list(position) for position in (
             *((lifecycle.button,) if lifecycle.button is not None else ()),
-            *lifecycle.alternative_buttons)]}
+            *lifecycle.alternative_buttons)],
+        "button_regions_normalized": [
+            {"label": label, "bbox": list(box)}
+            for label, box in lifecycle.button_regions_normalized]}
     if lifecycle.state == "unknown" and text.strip():
         lifecycle_result["status"] = "uncertain"
     return {"GetTextRegions": {"status": "found" if regions else "missing",
@@ -289,7 +333,9 @@ def main():
                     detector, recognizer, image_bytes,
                     objective_indicators=request.get("objective_indicators", ()))
                 extraction_started = time.perf_counter()
-                capabilities = extract_capabilities(regions, size)
+                from agents._gcastarter.start_restart import _visual_button_rectangles
+                capabilities = extract_capabilities(regions, size,
+                    visual_button_boxes=_visual_button_rectangles(image_bytes))
             extraction_ms = (time.perf_counter() - extraction_started) * 1000
             result = {"status": "complete", "inference_started_at_utc": inference_started_at_utc,
                 "inference_completed_at_utc": utc_now(), "image_width": size[0],

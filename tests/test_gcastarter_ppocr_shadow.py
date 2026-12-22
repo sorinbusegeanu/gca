@@ -499,6 +499,39 @@ def test_high_score_is_separate_and_never_substitutes_for_current_score():
     assert high_only["high_score"] == "100"
 
 
+def test_ppocr_button_candidate_uses_visual_button_center_and_ignores_instruction_text():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    instruction = extract_capabilities([
+        {"text": "Press R to restart", "bbox": [40, 40, 180, 64]},
+        {"text": "Play", "bbox": [190, 115, 230, 135]},
+        {"text": "Main Menu", "bbox": [190, 145, 300, 165]},
+    ], (640, 480))
+    # Contextual text can identify a start state, but text bounds alone are not
+    # a clickable button target.
+    assert instruction["StartRestart"]["button_candidates_normalized"] == []
+
+    grounded = extract_capabilities([
+        {"text": "Play", "bbox": [190, 115, 230, 135]},
+    ], (640, 480), visual_button_boxes=[(160, 100, 320, 160)])
+    assert grounded["StartRestart"]["button_candidates_normalized"] == [[.375, .2708333333333333]]
+    assert grounded["StartRestart"]["button_regions_normalized"] == [{
+        "label": "play", "bbox": [.25, 100 / 480, .5, 160 / 480]}]
+
+
+def test_multiple_unlabeled_configured_score_regions_report_uncertainty():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    result = extract_capabilities([
+        {"text": "150", "bbox": [400, 5, 450, 28], "targeted": True,
+            "indicator_name": "Score", "indicator_kind": "score"},
+        {"text": "140", "bbox": [500, 5, 550, 28], "targeted": True,
+            "indicator_name": "Points", "indicator_kind": "score"},
+    ], (640, 480))["GetScore"]
+    assert result["status"] == "uncertain"
+    assert result["value"] is None
+
+
 def test_standalone_numeric_counter_is_not_assumed_to_be_score():
     from agents._gcastarter.ppocr_worker import extract_capabilities
 

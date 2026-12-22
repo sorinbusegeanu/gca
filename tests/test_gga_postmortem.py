@@ -626,7 +626,7 @@ def test_postmortem_uses_shared_script_step_verification_records():
 def test_visual_response_requires_grounded_timestamps_and_evidence_ids():
     evidence = {"duration_s": 10, "screenshots": [{"screenshot_id": "obs-1", "elapsed_s": 0}],
                 "action_ids": ["exec-1"]}
-    valid = {"state_assessments": [{"screenshot_id": "obs-1", "state": "start_screen",
+    valid = {"execution_assessments": [], "state_assessments": [{"screenshot_id": "obs-1", "state": "start_screen",
         "visible_progress": False, "action_correlated_change": False,
         "summary": "Title screen"}],
         "problems": [{"category": "start_screen", "start_s": 0, "end_s": 5,
@@ -656,7 +656,7 @@ def test_no_input_problem_is_retained_only_where_trace_gap_overlaps_active_gamep
             "no_input_intervals_requiring_visual_state_check": [
                 {"start_s": 2, "end_s": 8, "duration_s": 6}],
             "repeated_action_candidates_requiring_visual_result_check": []}}
-    response = {"state_assessments": [
+    response = {"execution_assessments": [], "state_assessments": [
         {"screenshot_id": "obs-1", "state": "active_gameplay",
          "visible_progress": False, "action_correlated_change": False,
          "summary": "Player is on the board."},
@@ -691,7 +691,7 @@ def test_repeated_actions_are_not_reported_as_result_free_when_score_changes():
         "input_activity": {"no_input_intervals_requiring_visual_state_check": [],
             "repeated_action_candidates_requiring_visual_result_check": [
                 {"start_s": 1, "end_s": 4, "execution_ids": ["exec-1"]}]}}
-    response = {"state_assessments": [
+    response = {"execution_assessments": [], "state_assessments": [
         {"screenshot_id": "obs-1", "state": "active_gameplay", "visible_progress": False,
          "action_correlated_change": False, "summary": "Playfield."},
         {"screenshot_id": "obs-2", "state": "active_gameplay", "visible_progress": True,
@@ -722,7 +722,7 @@ def test_unrelated_score_change_does_not_invalidate_ineffective_action_finding()
         "input_activity": {"no_input_intervals_requiring_visual_state_check": [],
             "repeated_action_candidates_requiring_visual_result_check": [
                 {"start_s": 1, "end_s": 4, "execution_ids": ["exec-1"]}]}}
-    response = {"state_assessments": [
+    response = {"execution_assessments": [], "state_assessments": [
         {"screenshot_id": "obs-1", "state": "active_gameplay", "visible_progress": False,
          "action_correlated_change": False, "summary": "Player is still blocked."},
         {"screenshot_id": "obs-2", "state": "active_gameplay", "visible_progress": True,
@@ -988,7 +988,7 @@ def test_run_postmortem_writes_per_evaluation_report_with_codex_visual_review(tm
 
         def run_structured(self, *, prompt, image_paths, schema):
             self.calls.append((prompt, image_paths, schema))
-            return ({"parsed": {"state_assessments": [
+            return ({"parsed": {"execution_assessments": [], "state_assessments": [
                 {"screenshot_id": "obs-1", "state": "start_screen",
                  "visible_progress": False, "action_correlated_change": False,
                  "summary": "Menu"},

@@ -29,6 +29,18 @@ POSTMORTEM_SCHEMA: dict[str, Any] = {
                 "action_correlated_change", "summary"],
             "additionalProperties": False,
         }},
+        "execution_assessments": {"type": "array", "items": {
+            "type": "object", "properties": {
+                "execution_id": {"type": "string", "minLength": 1},
+                "script_id": {"type": "string", "minLength": 1},
+                "outcome": {"type": "string", "enum": [
+                    "effective", "ineffective", "neutral", "uncertain"]},
+                "explanation": {"type": "string", "minLength": 1},
+                "supporting_observation_ids": {"type": "array", "items": {
+                    "type": "string"}, "uniqueItems": True},
+            }, "required": ["execution_id", "script_id", "outcome", "explanation",
+                "supporting_observation_ids"], "additionalProperties": False,
+        }},
         "problems": {"type": "array", "items": {
             "type": "object", "properties": {
                 "category": {"type": "string", "enum": [
@@ -58,12 +70,12 @@ POSTMORTEM_SCHEMA: dict[str, Any] = {
         }, "required": ["useful_discoveries", "redundant_or_stale_information",
             "incorrect_observations", "useful_knowledge_retained",
             "recommended_improvements"], "additionalProperties": False},
-    }, "required": ["state_assessments", "problems", "overall_summary",
+    }, "required": ["state_assessments", "execution_assessments", "problems", "overall_summary",
         "strategic_memory_analysis"],
     "additionalProperties": False,
 }
 
-_SYSTEM_PROMPT = """You are a gameplay post-mortem analyst. Use only the supplied screenshots, public game context, and execution trace excerpts. Analyze visual state changes over time and identify concrete periods of ineffective gameplay. Screenshot-based intervals are approximate and must be bounded by adjacent sample times. Cite only supplied screenshot IDs and execution IDs from the reported interval. Mark a cause confirmed only when visible evidence and executed inputs establish it; otherwise use likely or unknown. Distinguish no input during active gameplay from intentional waiting, menus, pauses, and lifecycle screens. Label a start screen only before the first active gameplay; a title/restart screen after active gameplay is death_or_restart. For each screenshot, mark action_correlated_change true only when the specific inputs executed between this screenshot and its predecessor plausibly caused an objective-relevant change. Score/resource increases, passive accumulation, camera motion, and unrelated animation do not establish that an action was effective. Judge each repeated action against what that action was intended to accomplish. Preserve explicit blocking/failure evidence when unrelated progress occurs; when the causal link or intended outcome is unclear, report uncertainty instead of inferring effectiveness. Return only the required structured JSON."""
+_SYSTEM_PROMPT = """You are a gameplay post-mortem analyst. Use only the supplied screenshots, public game context, and execution trace excerpts. Analyze visual state changes over time and identify concrete periods of ineffective gameplay. Screenshot-based intervals are approximate and must be bounded by adjacent sample times. Cite only supplied screenshot IDs and execution IDs from the reported interval. Mark a cause confirmed only when visible evidence and executed inputs establish it; otherwise use likely or unknown. Distinguish no input during active gameplay from intentional waiting, menus, pauses, and lifecycle screens. Label a start screen only before the first active gameplay; a title/restart screen after active gameplay is death_or_restart. For each screenshot, mark action_correlated_change true only when the specific inputs executed between this screenshot and its predecessor plausibly caused an objective-relevant change. Score/resource increases, passive accumulation, camera motion, and unrelated animation do not establish that an action was effective. Judge each repeated action against what that action was intended to accomplish. Preserve explicit blocking/failure evidence when unrelated progress occurs; when the causal link or intended outcome is unclear, report uncertainty instead of inferring effectiveness. Assess every verified script execution exactly once using its physical execution evidence and available before/after screenshots. Use uncertain when outcome attribution is not supported; do not treat temporal overlap or pixel change alone as proof of effectiveness. Cite only supporting observation IDs supplied for that execution. Return only the required structured JSON."""
 
 
 def _payload(event: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -758,11 +770,77 @@ def prepare_visual_evidence(events: Iterable[Mapping[str, Any]], artifact_root: 
             "elapsed_s": current_t, "actions_since_previous_screenshot": action_summaries[:2],
             "omitted_action_group_count": omitted_action_group_count})
         previous_t = current_t
+    screenshot_id_set = {str(row["screenshot_id"]) for row in captures}
+    verified_executions = []
+    score_changes_by_execution: dict[str, list[dict[str, Any]]] = {}
+    indicator_changes_by_execution: dict[str, list[dict[str, Any]]] = {}
+    for event in rows:
+        payload = _payload(event)
+        if event.get("event_type") == "gcastarter.score_reward_calculated":
+            for execution_id in payload.get("candidate_execution_ids", ()) or ():
+                score_changes_by_execution.setdefault(str(execution_id), []).append({
+                    "previous_score": payload.get("previous_score"),
+                    "current_score": payload.get("current_score"),
+                    "score_delta": payload.get("score_delta"),
+                    "attribution_status": payload.get("attribution_status"),
+                    "observation_id": payload.get("source_observation_id")})
+        elif event.get("event_type") == "gcastarter.objective_indicator_change":
+            for execution in payload.get("executions", ()) or ():
+                if isinstance(execution, Mapping) and execution.get("execution_id"):
+                    indicator_changes_by_execution.setdefault(
+                        str(execution["execution_id"]), []).append({
+                            "indicator_name": payload.get("indicator_name"),
+                            "indicator_kind": payload.get("indicator_kind"),
+                            "delta": payload.get("delta"),
+                            "progress_attribution": payload.get("progress_attribution"),
+                            "source_observation_id": payload.get("source_observation_id")})
+    for event in rows:
+        payload = _payload(event)
+        if event.get("event_type") != "gcastarter.gameplay_execution_evidence":
+            continue
+        execution_id = str(payload.get("execution_id") or payload.get("script_execution_id") or "")
+        script_id = str(payload.get("script_id") or "")
+        physical_record = payload.get("physical_execution_record")
+        physical_record = physical_record if isinstance(physical_record, Mapping) else {}
+        if (not execution_id or not script_id or
+                payload.get("physical_execution_status") != "completed" or
+                payload.get("physical_execution_verified") is False or
+                (physical_record and physical_record.get("status") not in {None, "completed"})):
+            continue
+        support_ids = list(dict.fromkeys(str(value) for value in (
+            payload.get("before_observation_id"), payload.get("after_observation_id"),
+            payload.get("execution_observation_id"), payload.get("source_observation_id"))
+            if value and str(value) in screenshot_id_set))
+        pair = ([(str(payload.get("before_observation_id")),
+                  str(payload.get("after_observation_id")))]
+            if (str(payload.get("before_observation_id") or "") in screenshot_id_set and
+                str(payload.get("after_observation_id") or "") in screenshot_id_set) else [])
+        visual_change = payload.get("visual_pixel_change")
+        verified_executions.append({"execution_id": execution_id, "script_id": script_id,
+            "request_id": payload.get("request_id"),
+            "physical_execution_status": "completed",
+            "physical_execution_record": dict(physical_record),
+            "requested_inputs": (physical_record.get("requested_inputs") or
+                payload.get("requested_inputs")),
+            "actual_duration_ms": physical_record.get("actual_duration_ms"),
+            "start_s": _time(event),
+            "before_observation_id": payload.get("before_observation_id"),
+            "after_observation_id": payload.get("after_observation_id"),
+            "supporting_observation_ids": support_ids,
+            "screenshot_pairs": [{"before_observation_id": before,
+                "after_observation_id": after} for before, after in pair],
+            "visual_pixel_changes": ([{"observation_id": payload.get("after_observation_id"),
+                "pixel_change": visual_change}] if isinstance(visual_change, (int, float)) else []),
+            "score_changes": score_changes_by_execution.get(execution_id, []),
+            "indicator_changes": indicator_changes_by_execution.get(execution_id, [])})
+    verified_executions.sort(key=lambda row: (row.get("start_s") is None,
+        float(row.get("start_s") or 0.0), row["execution_id"]))
     return {"game_id": str(game_id), "duration_s": max(0.0, float(duration_s)),
         "screenshots": captures, "timeline": timeline,
         "score_progression": score_progression,
         "recognized_gameplay_text": recognized_gameplay_text,
         "gameplay_failure_assessments": gameplay_failure_assessments,
+        "verified_executions": verified_executions,
         "action_ids": [row["execution_id"] for row in action_events],
         "action_events": action_events}
 
@@ -771,6 +849,9 @@ def analyze_visual_response(value: Any, evidence: Mapping[str, Any]) -> dict[str
     Draft202012Validator(POSTMORTEM_SCHEMA).validate(value)
     screenshot_ids = {str(row["screenshot_id"]) for row in evidence.get("screenshots", [])}
     action_ids = {str(value) for value in evidence.get("action_ids", [])}
+    eligible_execution_by_id = {str(row.get("execution_id")): row
+        for row in evidence.get("verified_executions", ())
+        if isinstance(row, Mapping) and row.get("execution_id") and row.get("script_id")}
     duration = float(evidence.get("duration_s") or 0.0)
     assessments = []
     states: dict[str, str] = {}
@@ -787,6 +868,33 @@ def analyze_visual_response(value: Any, evidence: Mapping[str, Any]) -> dict[str
     if set(states) != screenshot_ids:
         missing = sorted(screenshot_ids - set(states))
         raise ValueError(f"visual response omitted screenshot assessment {missing[0]!r}")
+    execution_assessments = []
+    rejected_execution_assessments = []
+    seen_execution_ids = set()
+    for item in value.get("execution_assessments", ()):
+        execution_id = str(item.get("execution_id") or "")
+        source = eligible_execution_by_id.get(execution_id)
+        observation_ids = [str(value) for value in item.get(
+            "supporting_observation_ids", ())]
+        reason = None
+        if source is None:
+            reason = "execution is not in the verified execution evidence"
+        elif execution_id in seen_execution_ids:
+            reason = "execution was assessed more than once"
+        elif str(item.get("script_id") or "") != str(source.get("script_id")):
+            reason = "script ID does not match verified execution"
+        elif any(value not in screenshot_ids or value not in set(
+                source.get("supporting_observation_ids", ())) for value in observation_ids):
+            reason = "supporting observation is unavailable or not linked to execution"
+        elif item.get("outcome") != "uncertain" and not observation_ids:
+            reason = "non-uncertain outcome lacks supporting screenshots"
+        if reason:
+            rejected_execution_assessments.append({"execution_id": execution_id,
+                "reason": reason})
+            continue
+        seen_execution_ids.add(execution_id)
+        execution_assessments.append({**dict(item),
+            "supporting_observation_ids": observation_ids})
     proposed_problems = []
     action_times = {str(row["execution_id"]): float(row["elapsed_s"])
                     for row in evidence.get("action_events", [])}
@@ -943,7 +1051,12 @@ def analyze_visual_response(value: Any, evidence: Mapping[str, Any]) -> dict[str
             if not relevant_candidates:
                 continue
         problems.append(problem)
-    return {"state_assessments": assessments, "state_intervals_approx": state_intervals,
+    return {"state_assessments": assessments,
+        "execution_assessments": execution_assessments,
+        "rejected_execution_assessments": rejected_execution_assessments,
+        "gameplay_outcome_metrics": _postmortem_outcome_metrics(
+            list(eligible_execution_by_id.values()), execution_assessments),
+        "state_intervals_approx": state_intervals,
         "state_durations_approx_s": state_durations,
         "problems": problems, "rejected_visual_problems": rejected_problems,
         "overall_summary": value["overall_summary"]}
@@ -1034,6 +1147,10 @@ def _build_prompt(evidence: Mapping[str, Any], metrics: Mapping[str, Any], *,
                    separators=(",", ":")) +
         "\nTimestamped screenshots and actions between adjacent samples:\n" +
         json.dumps(evidence["timeline"], ensure_ascii=False, separators=(",", ":")) +
+        "\nVerified script executions to assess once each, with physical status, inputs, "
+        "timestamps, score/resource changes and linked screenshots:\n" +
+        json.dumps(evidence.get("verified_executions", []), ensure_ascii=False,
+                   separators=(",", ":")) +
         "\nTrace-derived input gaps and repeated-action candidates that need visual confirmation:\n" +
         json.dumps(input_activity, ensure_ascii=False,
                    separators=(",", ":")) +
@@ -1053,7 +1170,9 @@ def _build_prompt(evidence: Mapping[str, Any], metrics: Mapping[str, Any], *,
         "these examples. Cite response_id values for concrete claims. Use only available screenshots; if a request "
         "screenshot ID was not among reviewed_screenshot_ids, do not claim to have visually verified it. Use the "
         "deterministic findings count and average above, not an estimate. If no findings were returned, state that.\n\n"
-        "Return the required states, concrete gameplay problems and strategic_memory_analysis. Every problem must "
+        "Return one execution_assessments item per supplied verified execution. Use uncertain when evidence does not "
+        "support a concrete classification. Return the required states, concrete gameplay problems, execution "
+        "assessments and strategic_memory_analysis. Every problem must "
         "cite at least one supplied screenshot ID; cite action IDs when action evidence is relevant.")
 
 
@@ -1617,6 +1736,38 @@ def calculate_gameplay_outcome_metrics(events: Iterable[Mapping[str, Any]]) -> d
         "evidence_reference_status_counts": reference_status_counts}
 
 
+def _postmortem_outcome_metrics(eligible_executions: list[Mapping[str, Any]],
+                                assessments: list[Mapping[str, Any]]) -> dict[str, Any]:
+    """Use only validated post-game GPT assessments for V2 outcome metrics."""
+    synthetic = []
+    for execution in eligible_executions:
+        synthetic.append({"event_type": "gcastarter.gameplay_execution_evidence",
+            "payload": {"execution_id": execution.get("execution_id"),
+                "script_id": execution.get("script_id"),
+                "physical_execution_status": "completed",
+                "physical_execution_record": execution.get(
+                    "physical_execution_record", {})}})
+    by_id = {str(row.get("execution_id")): row for row in eligible_executions}
+    for assessment in assessments:
+        execution = by_id.get(str(assessment.get("execution_id")))
+        if execution is None:
+            continue
+        synthetic.append({"event_type": "gcastarter.gameplay_outcome_assessment",
+            "payload": {"execution_id": assessment.get("execution_id"),
+                "script_id": assessment.get("script_id"),
+                "outcome": assessment.get("outcome"),
+                "evidence_snapshot": {
+                    "physical_execution_records": [execution.get(
+                        "physical_execution_record", {})],
+                    "visual_pixel_changes": list(execution.get("visual_pixel_changes", ())),
+                    "score_changes": list(execution.get("score_changes", ())),
+                    "indicator_changes": list(execution.get("indicator_changes", ())),
+                    "screenshot_pairs": list(execution.get("screenshot_pairs", ())),
+                    "supporting_observation_ids": list(assessment.get(
+                        "supporting_observation_ids", ()))}}})
+    return calculate_gameplay_outcome_metrics(synthetic)
+
+
 def calculate_recommendation_freshness_metrics(
         events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     """Correlate strategic recommendation age with verified execution and A03 outcome."""
@@ -2071,6 +2222,8 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
                     schema=POSTMORTEM_SCHEMA)
                 parsed = result.get("parsed") if isinstance(result, Mapping) else result
                 report["visual_analysis"] = analyze_visual_response(parsed, evidence)
+                report["gameplay_outcome_metrics"] = report["visual_analysis"][
+                    "gameplay_outcome_metrics"]
                 if isinstance(parsed, Mapping):
                     report["visual_analysis"]["strategic_memory_analysis"] = dict(
                         parsed.get("strategic_memory_analysis") or {})

@@ -52,7 +52,7 @@ def test_training_consolidator_persists_only_lessons_new_to_prompt_and_memory(tm
     assert result["new_lessons_count"] == 1
 
 
-def test_strategic_prompt_profiles_contain_all_transferable_principles_and_memory_does_not():
+def test_strategic_prompt_profiles_contain_principles_and_memory_retains_techniques():
     profiles = Path("agents/_gcastarter/prompt_profiles")
     prompt_text = "\n".join(json.loads(path.read_text(encoding="utf-8"))["system_prompt"]
         for path in sorted(profiles.glob("strategic_scripts_v2_v*.json")))
@@ -65,7 +65,7 @@ def test_strategic_prompt_profiles_contain_all_transferable_principles_and_memor
     )
     for concepts in required_concepts:
         assert all(concept in prompt_text.casefold() for concept in concepts)
-    assert not memory.strip()
+    assert "Candidate transferable techniques" in memory
 
 
 def test_semantic_memory_deduplication_checks_prompt_and_existing_knowledge(tmp_path):
@@ -89,6 +89,34 @@ def test_semantic_memory_deduplication_checks_prompt_and_existing_knowledge(tmp_
     assert saved.count("current path is unsafe") == 0
     assert saved.count("current route unsafe") == 1
     assert "brief attacks and recovery periods" in saved
+
+
+def test_semantic_memory_keeps_useful_extension_of_existing_lesson(tmp_path):
+    from agents._gcastarter.strategic_memory import add_transferable_lessons
+    path = tmp_path / "memory.md"
+    existing = ("When movement causes repeated collisions, test perpendicular movement "
+        "to bypass the obstacle before resuming the original direction.")
+    extension = (existing + " Then wait until the collision count reaches zero before "
+        "resuming.")
+    path.write_text(f"- {existing}\n", encoding="utf-8")
+
+    result = add_transferable_lessons(path, [extension])
+
+    assert result["added_lessons"] == [extension]
+    assert result["duplicate_lessons"] == []
+    assert extension in path.read_text(encoding="utf-8")
+
+
+def test_multisentence_lesson_is_reported_as_added_when_persisted(tmp_path):
+    from agents._gcastarter.strategic_memory import add_transferable_lessons
+    path = tmp_path / "memory.md"
+    lesson = ("When repeated collisions block movement, try a perpendicular route. "
+        "Resume the original route only after the collision counter clears.")
+
+    result = add_transferable_lessons(path, [lesson])
+
+    assert lesson in path.read_text(encoding="utf-8")
+    assert result["added_lessons"] == [lesson]
 
 
 def test_training_consolidator_accepts_empty_lesson_list_without_overwriting_memory(tmp_path):

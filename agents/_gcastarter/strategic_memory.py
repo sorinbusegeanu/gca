@@ -118,6 +118,16 @@ def _knowledge_units(content: str) -> list[str]:
     return units
 
 
+def _knowledge_entries(content: str) -> list[str]:
+    """Return complete persisted lesson lines without splitting their sentences."""
+    entries = []
+    for line in str(content or "").splitlines():
+        value = re.sub(r"^\s*(?:[-*+] |\d+[.)] )", "", line).strip()
+        if value and not re.match(r"^#{1,6}\s", value):
+            entries.append(" ".join(value.split()))
+    return entries
+
+
 def _semantically_duplicate(candidate: str, references: Iterable[str]) -> bool:
     candidate_tokens = _semantic_tokens(candidate)
     if len(candidate_tokens) < 4:
@@ -127,10 +137,11 @@ def _semantically_duplicate(candidate: str, references: Iterable[str]) -> bool:
         if len(reference_tokens) < 4:
             continue
         overlap = len(candidate_tokens & reference_tokens)
-        containment = overlap / min(len(candidate_tokens), len(reference_tokens))
         union = len(candidate_tokens | reference_tokens)
         jaccard = overlap / union if union else 0.0
-        if containment >= 0.7 or jaccard >= 0.5:
+        size_ratio = min(len(candidate_tokens), len(reference_tokens)) / max(
+            len(candidate_tokens), len(reference_tokens))
+        if jaccard >= 0.5 and size_ratio >= 0.75:
             return True
     return False
 
@@ -175,7 +186,7 @@ def add_transferable_lessons(path: Path, proposals: Iterable[str], *,
         except FileNotFoundError:
             pass
         raise
-    persisted = set(_knowledge_units(normalized))
+    persisted = set(_knowledge_entries(normalized))
     return {"memory": normalized,
         "added_lessons": [lesson for lesson in added if lesson in persisted],
         "duplicate_lessons": duplicates}
