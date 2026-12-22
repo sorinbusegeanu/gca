@@ -2055,6 +2055,11 @@ _VERSION_EXECUTION_PROFILES["V3.2.39-GCA-Starter"] = {
     "starter_version": "V3.2.39",
     "profile_description": "GCA Starter V3.2.39 keeps strategic scheduling independent of gameplay callbacks while using the latest observation after late inference, bounds execution-assessment screenshot payloads, validates OCR and strategic assessment completeness with uncertain fallbacks, salvages individually valid visual evidence, runs independent Codex postmortem stages in separate sessions, retries PP-OCR initialization after bounded intervals, and keeps consolidated OCR evidence compact with complete source history",
 }
+_VERSION_EXECUTION_PROFILES["V3.2.40-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.39-GCA-Starter"],
+    "starter_version": "V3.2.40",
+    "profile_description": "GCA Starter V3.2.40 salvages valid per-screenshot visual assessments and retries only missing rows; grounds strategic applicability in source and execution-time screenshots; validates execution IDs, script IDs and observation references before acceptance and retries only unresolved executions; reports GPT, fallback and unassessed coverage against the canonical eligible population; preserves distinct OCR regions with stable region IDs; recreates failed PP-OCR subprocess processors after the bounded retry interval; and verifies Codex app-server postmortem stage isolation for parallel sessions",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -2213,7 +2218,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.39"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.40"}
 
 
 def latest_registered_version(agent: str,

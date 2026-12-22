@@ -408,7 +408,7 @@ def test_rejected_assessments_never_appear_as_recommended_scripts():
 def test_run_postmortem_calls_consolidation_after_visual_review_and_writes_report(tmp_path):
     from PIL import Image
 
-    from tools.gga_postmortem import POSTMORTEM_SCHEMA, run_postmortem
+    from tools.gga_postmortem import VISUAL_REVIEW_SCHEMA, run_postmortem
 
     episode = tmp_path / "episodes" / "episode-1"
     episode.mkdir(parents=True)
@@ -476,17 +476,12 @@ def test_run_postmortem_calls_consolidation_after_visual_review_and_writes_repor
 
         def run_structured(self, *, prompt, image_paths, schema):
             self.calls.append((prompt, image_paths, schema))
-            if schema == POSTMORTEM_SCHEMA:
+            if schema == VISUAL_REVIEW_SCHEMA:
                 return ({"parsed": {"state_assessments": [
                     {"screenshot_id": key, "state": "active_gameplay",
                      "visible_progress": key == "obs-after", "action_correlated_change": key == "obs-after",
                      "summary": "Active gameplay"} for key in ("obs-before", "obs-during", "obs-after")],
-                    "problems": [], "overall_summary": "Score rises after the generated script.",
-                    "strategic_memory_analysis": {"useful_discoveries": "The later screenshot and score support a gain.",
-                        "redundant_or_stale_information": "No findings were included.",
-                        "incorrect_observations": "None established.",
-                        "useful_knowledge_retained": "Not assessable without findings.",
-                        "recommended_improvements": "Include findings evidence in the request."}}}, 0.2)
+                    "problems": [], "overall_summary": "Score rises after the generated script."}}, 0.2)
             return ({"parsed": {"assessments": [{"script_id": "exp-fire-move",
                 "decision": "retain",
                 "observed_outcome": "Score rose from 0 to 10.",

@@ -849,3 +849,59 @@ def test_ppocr_worker_retries_processor_initialization_and_recovers(monkeypatch)
     assert recovered.is_set()
     assert published[0]["status"] == "error"
     assert published[1]["status"] == "complete"
+
+
+def test_ppocr_worker_recreates_failed_subprocess_processor(monkeypatch):
+    from types import SimpleNamespace
+    import threading
+    import agents._gcastarter.ppocr_shadow as ppocr_shadow
+
+    monkeypatch.setattr(ppocr_shadow, "PPOCR_INITIALIZATION_RETRY_INTERVAL_S", 0)
+    attempts, published = [], []
+    recovered = threading.Event()
+
+    class Process:
+        def __init__(self):
+            self.exited = False
+        def poll(self):
+            return 1 if self.exited else None
+
+    class Processor:
+        def __init__(self, *, fails):
+            self.process = Process()
+            self.fails = fails
+            self.closed = False
+        def __call__(self, _image):
+            if self.fails:
+                self.process.exited = True
+                raise RuntimeError("PP-OCR subprocess exited during request")
+            return {"regions": [], "capabilities": {}}
+        def close(self):
+            self.closed = True
+
+    processors = []
+    def factory():
+        processor = Processor(fails=not processors)
+        processors.append(processor)
+        return processor
+
+    class Writer:
+        def submit_event(self, _kind, payload, **_kwargs):
+            published.append(payload)
+            if payload.get("source_observation_id") == "obs-2" and payload.get("status") == "complete":
+                recovered.set()
+
+    worker = ppocr_shadow.PPOCRShadowWorker(Writer(), processor_factory=factory)
+    try:
+        assert worker.submit(SimpleNamespace(image_bytes=b"first", observation_id="obs-1",
+            screenshot_path=None, t=1.0), run_id="r", game_id="g")
+        worker.flush()
+        assert worker.submit(SimpleNamespace(image_bytes=b"second", observation_id="obs-2",
+            screenshot_path=None, t=2.0), run_id="r", game_id="g")
+        worker.flush()
+    finally:
+        worker.close()
+
+    assert recovered.is_set()
+    assert len(processors) == 2 and processors[0].closed
+    assert [row["status"] for row in published] == ["error", "complete"]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import math
 import re
 from difflib import SequenceMatcher
@@ -49,6 +50,7 @@ POSTMORTEM_SCHEMA: dict[str, Any] = {
         "failure_assessments": {"type": "array", "items": {
             "type": "object", "properties": {
                 "observation_id": {"type": "string", "minLength": 1},
+                "region_id": {"type": "string", "minLength": 1},
                 "message": {"type": "string", "minLength": 1},
                 "classification": {"type": "string", "enum": [
                     "explicit_failure", "not_failure", "uncertain"]},
@@ -136,7 +138,10 @@ FAILURE_ASSESSMENT_SCHEMA: dict[str, Any] = {"type": "object", "properties": {
         "items": {**POSTMORTEM_SCHEMA["properties"]["failure_assessments"]["items"],
             "properties": {**POSTMORTEM_SCHEMA["properties"]["failure_assessments"]["items"][
                 "properties"], "assessment_source": {"type": "string",
-                "enum": ["gpt", "fallback"]}, "assessment_failure_reason": {"type": "string"}}}},
+                "enum": ["gpt", "fallback"]}, "assessment_failure_reason": {"type": "string"}},
+            "required": list(dict.fromkeys(
+                POSTMORTEM_SCHEMA["properties"]["failure_assessments"]["items"]["required"] +
+                ["region_id"]))}},
     }, "required": ["failure_assessments"], "additionalProperties": False}
 STRATEGIC_ASSESSMENT_SCHEMA: dict[str, Any] = {"type": "object", "properties": {
     "strategic_assessments": {**POSTMORTEM_SCHEMA["properties"]["strategic_assessments"],
@@ -224,6 +229,20 @@ def serialized_request_characters(prompt: str, image_paths: Iterable[str | Path]
         separators=(",", ":"))) + images + 4096)
 
 
+def _ocr_region_id(text: str, bbox: Any, region_index: int) -> str:
+    normalized = re.sub(r"[^a-z0-9]+", " ", " ".join(str(text).split()).casefold()).strip()
+    center = None
+    if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+        try:
+            x0, y0, x1, y1 = (float(value) for value in bbox)
+            center = ((x0 + x1) / 2, (y0 + y1) / 2)
+        except (TypeError, ValueError):
+            center = None
+    region_identity = (f"{round(center[0], 1)},{round(center[1], 1)}"
+        if center is not None else f"index:{region_index}")
+    return hashlib.sha256((normalized + "|" + region_identity).encode("utf-8")).hexdigest()[:20]
+
+
 def consolidate_ocr_evidence(observations: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Merge OCR variants repeated in the same screen area into message intervals."""
     failure = re.compile(r"\b(error|failed|failure|can't|cannot|unreachable|blocked|invalid|"
@@ -239,7 +258,7 @@ def consolidate_ocr_evidence(observations: Iterable[Mapping[str, Any]]) -> list[
     for observation in ordered:
         observation_id = str(observation.get("source_observation_id") or "")
         timestamp = _finite_number(observation.get("source_timestamp_s"))
-        for region in observation.get("regions", ()) or ():
+        for region_index, region in enumerate(observation.get("regions", ()) or ()):
             if not isinstance(region, Mapping):
                 continue
             text = " ".join(str(region.get("text") or "").split())
@@ -256,14 +275,18 @@ def consolidate_ocr_evidence(observations: Iterable[Mapping[str, Any]]) -> list[
                     center = None
             match = next((item for item in groups
                 if SequenceMatcher(None, item["normalized_text"], normalized).ratio() >= .90
-                and (center is None or item.get("center") is None or
-                    max(abs(center[i] - item["center"][i]) for i in (0, 1)) <= 8.0)), None)
+                and ((center is None and item.get("center") is None and
+                        item.get("region_index") == region_index) or
+                    (center is not None and item.get("center") is not None and
+                        max(abs(center[i] - item["center"][i]) for i in (0, 1)) <= 8.0))), None)
             if match is None:
                 kind = ("gameplay_failure" if failure.search(text) else
                     "gameplay_instruction" if instruction.search(text) else
                     "credits" if credits.search(text) else
                     "interface_label" if interface.search(text) else "other")
-                match = {"normalized_text": normalized, "message": text,
+                region_id = _ocr_region_id(text, bbox, region_index)
+                match = {"normalized_text": normalized, "region_id": region_id,
+                    "region_index": region_index, "message": text,
                     "kind": kind, "first_observation_id": observation_id,
                     "last_observation_id": observation_id,
                     "first_timestamp_s": timestamp, "last_timestamp_s": timestamp,
@@ -1601,12 +1624,14 @@ def prepare_visual_evidence(events: Iterable[Mapping[str, Any]], artifact_root: 
 
 def validate_failure_assessments(value: Any, evidence: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Keep only GPT failure classifications grounded in an exact OCR observation."""
-    known = {}
+    known: dict[tuple[str, str, str], Mapping[str, Any]] = {}
     for observation in evidence.get("recognized_gameplay_text", ()):
         observation_id = str(observation.get("source_observation_id") or "")
-        for region in observation.get("regions", ()):
+        for region_index, region in enumerate(observation.get("regions", ())):
             if isinstance(region, Mapping) and str(region.get("text") or "").strip():
-                known[(observation_id, " ".join(str(region["text"]).split()).casefold())] = observation
+                text = " ".join(str(region["text"]).split())
+                known[(observation_id, re.sub(r"[^a-z0-9]+", " ", text.casefold()).strip(),
+                    _ocr_region_id(text, region.get("bbox"), region_index))] = observation
     execution_by_id = {str(row.get("execution_id")): row for row in
         evidence.get("eligible_executions", ()) if isinstance(row, Mapping)}
     results = []
@@ -1616,7 +1641,11 @@ def validate_failure_assessments(value: Any, evidence: Mapping[str, Any]) -> lis
             continue
         observation_id = str(item.get("observation_id") or "")
         message = " ".join(str(item.get("message") or "").split())
-        key = (observation_id, message.casefold())
+        normalized = re.sub(r"[^a-z0-9]+", " ", message.casefold()).strip()
+        region_id = str(item.get("region_id") or "")
+        candidates = [key for key in known if key[:2] == (observation_id, normalized)]
+        key = (observation_id, normalized, region_id) if region_id else (
+            candidates[0] if len(candidates) == 1 else (observation_id, normalized, ""))
         if not message or key not in known or key in seen:
             continue
         observation = known[key]
@@ -1628,7 +1657,7 @@ def validate_failure_assessments(value: Any, evidence: Mapping[str, Any]) -> lis
             if (execution is not None and observation_time is not None and
                     execution_time is not None and execution_time <= observation_time):
                 related.append(str(execution_id))
-        results.append({"observation_id": observation_id, "message": message,
+        results.append({"observation_id": observation_id, "region_id": key[2], "message": message,
             "classification": item.get("classification", "uncertain"),
             "relevant_execution_ids": list(dict.fromkeys(related)),
             "explanation": str(item.get("explanation") or "")})
@@ -1638,6 +1667,8 @@ def validate_failure_assessments(value: Any, evidence: Mapping[str, Any]) -> lis
 
 def validate_strategic_assessments(value: Any,
         evidence: Mapping[str, Any]) -> list[dict[str, Any]]:
+    executions = {str(row.get("execution_id")): row for row in evidence.get(
+        "eligible_executions", ()) if isinstance(row, Mapping)}
     expected = {(str(row.get("request_id")), str(row.get("script_id")),
         str(row.get("execution_id"))): row for row in evidence.get(
             "strategic_request_evidence", ()) if isinstance(row, Mapping)}
@@ -1652,7 +1683,23 @@ def validate_strategic_assessments(value: Any,
             str(item.get("execution_id") or ""))
         if key not in expected or key in seen:
             continue
-        source_ids = set(expected[key].get("source_observation_ids", ()))
+        execution = executions.get(key[2], {})
+        source_ids = set(expected[key].get("source_observation_ids", ())) | set(
+            expected[key].get("execution_observation_ids", ())) | {
+                str(value) for value in (execution.get("before_observation_id"),
+                    execution.get("execution_observation_id"), execution.get(
+                        "after_observation_id"), *execution.get(
+                            "supporting_observation_ids", ())) if value}
+        eligible_screenshots = sorted((row for row in evidence.get("all_screenshots", ())
+            if isinstance(row, Mapping) and _finite_number(row.get("elapsed_s")) is not None),
+            key=lambda row: float(row["elapsed_s"]))
+        start_s = _finite_number(execution.get("start_s"))
+        completion_s = _finite_number(execution.get("completion_s"))
+        temporal = [next((str(row.get("screenshot_id")) for row in reversed(eligible_screenshots)
+            if start_s is not None and float(row["elapsed_s"]) <= start_s), None),
+            next((str(row.get("screenshot_id")) for row in eligible_screenshots
+            if completion_s is not None and float(row["elapsed_s"]) >= completion_s), None)]
+        source_ids.update(value for value in temporal if value)
         cited = [str(value) for value in item.get("supporting_observation_ids", ())
             if str(value) in screenshot_ids and str(value) in source_ids]
         result.append({**dict(item), "supporting_observation_ids": cited})
@@ -1668,24 +1715,26 @@ def calculate_postmortem_failure_metrics(recognized: Iterable[Mapping[str, Any]]
     recognized_observations = list(recognized)
     recognized_rows = []
     for observation in recognized_observations:
-        for region in observation.get("regions", ()) or ():
+        for region_index, region in enumerate(observation.get("regions", ()) or ()):
             text = " ".join(str(region.get("text") or "").split()) if isinstance(region, Mapping) else ""
             if text:
                 recognized_rows.append({"observation_id": observation.get("source_observation_id"),
-                    "timestamp_s": observation.get("source_timestamp_s"), "text": text})
+                    "timestamp_s": observation.get("source_timestamp_s"), "text": text,
+                    "region_id": _ocr_region_id(text, region.get("bbox"), region_index)})
     assessment_rows = list(assessments)
     explicit = [row for row in assessment_rows if row.get("classification") == "explicit_failure"]
-    by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    by_key: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for row in explicit:
         key = (" ".join(str(row.get("message") or "").split()).casefold(),
-            str(row.get("message") or ""))
+            str(row.get("message") or ""), str(row.get("region_id") or ""))
         by_key.setdefault(key, []).append(dict(row))
     persistent = []
-    for (_norm, message), rows in by_key.items():
+    for (_norm, message, region_id), rows in by_key.items():
         rows.sort(key=lambda row: next((_finite_number(item.get("timestamp_s")) for item in recognized_rows
             if item.get("observation_id") == row.get("observation_id")), float("inf")))
         if len(rows) > 1:
             persistent.append({"message": message,
+                "region_id": region_id,
                 "observation_ids": [row.get("observation_id") for row in rows],
                 "persistent_observation_count": len(rows),
                 "execution_ids": sorted({execution_id for row in rows
@@ -1718,19 +1767,22 @@ def calculate_postmortem_failure_metrics(recognized: Iterable[Mapping[str, Any]]
         for (message, script, target), ids in sorted(repeats.items()) if len(ids) > 1]
     awaiting = [row for row in recognized_rows if not any(
         item.get("observation_id") == row.get("observation_id") and
+        str(item.get("region_id") or "") == str(row.get("region_id") or "") and
         " ".join(str(item.get("message") or "").split()).casefold() == row["text"].casefold()
         for item in assessment_rows)]
-    first_seen: dict[str, str] = {}
+    first_seen: dict[tuple[str, str], str] = {}
     new_failure_messages = []
     for row in sorted(recognized_rows, key=lambda item: (
             _finite_number(item.get("timestamp_s"))
             if _finite_number(item.get("timestamp_s")) is not None else float("inf"),
             str(item.get("observation_id")))):
         normalized = " ".join(str(row["text"]).split()).casefold()
-        first_seen.setdefault(normalized, str(row.get("observation_id") or ""))
+        first_seen.setdefault((normalized, str(row.get("region_id") or "")),
+            str(row.get("observation_id") or ""))
     for row in explicit:
         normalized = " ".join(str(row.get("message") or "").split()).casefold()
-        if first_seen.get(normalized) == str(row.get("observation_id") or ""):
+        if first_seen.get((normalized, str(row.get("region_id") or ""))) == str(
+                row.get("observation_id") or ""):
             new_failure_messages.append(dict(row))
     observation_order = []
     for row in sorted(recognized_rows, key=lambda item: (
@@ -1741,10 +1793,10 @@ def calculate_postmortem_failure_metrics(recognized: Iterable[Mapping[str, Any]]
         if observation_id and (not observation_order or observation_order[-1] != observation_id):
             observation_order.append(observation_id)
     order_index = {observation_id: index for index, observation_id in enumerate(observation_order)}
-    occurrences: dict[str, list[dict[str, Any]]] = {}
+    occurrences: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for row in recognized_rows:
         normalized = " ".join(str(row["text"]).split()).casefold()
-        occurrences.setdefault(normalized, []).append(row)
+        occurrences.setdefault((normalized, str(row.get("region_id") or "")), []).append(row)
     persistent_ocr = []
     for rows in occurrences.values():
         sorted_rows = sorted(rows, key=lambda item: order_index.get(
@@ -1761,7 +1813,7 @@ def calculate_postmortem_failure_metrics(recognized: Iterable[Mapping[str, Any]]
                 run = [row]
         if run:
             runs.append(run)
-        persistent_ocr.extend({"text": str(run[0]["text"]),
+        persistent_ocr.extend({"text": str(run[0]["text"]), "region_id": run[0].get("region_id"),
             "observation_ids": [str(row.get("observation_id")) for row in run],
             "timestamps_s": [row.get("timestamp_s") for row in run],
             "persistent_observation_count": len(run)} for run in runs if len(run) > 1)
@@ -2218,8 +2270,8 @@ def _assess_execution_batches(client: Any, evidence: Mapping[str, Any], *,
         ) -> tuple[list[dict[str, Any]], list[str], float]:
     """Ask GPT Luna to assess every eligible invocation in bounded evidence batches."""
     executions = list(evidence.get("eligible_executions", ()))
-    screenshots = {str(row.get("screenshot_id")): row for row in
-        evidence.get("review_screenshots", evidence.get("all_screenshots", ()))
+    screenshot_rows = evidence.get("review_screenshots") or evidence.get("all_screenshots", ())
+    screenshots = {str(row.get("screenshot_id")): row for row in screenshot_rows
         if isinstance(row, Mapping) and row.get("screenshot_id")}
     results: list[dict[str, Any]] = []
     errors: list[str] = []
@@ -2228,78 +2280,112 @@ def _assess_execution_batches(client: Any, evidence: Mapping[str, Any], *,
     batch_size = EXECUTION_ASSESSMENT_BATCH_SIZE
     while start < len(executions):
         batch = executions[start:start + batch_size]
-        observation_ids = list(dict.fromkeys(str(observation_id)
-            for execution in batch
-            for observation_id in execution.get("supporting_observation_ids", ())
-            if str(observation_id) in screenshots))
-        image_paths = list(dict.fromkeys(str(screenshots[observation_id]["image_path"])
-            for observation_id in observation_ids if screenshots[observation_id].get("image_path")))
-        prompt = (
-            "Assess each eligible gameplay script invocation below against the public objective and controls. "
-            "Use the requested and physically executed inputs, status, duration, available measurements and "
-            "paired screenshots. Distinguish passive progress from an outcome plausibly associated with the "
-            "specific action. Pixel change alone is not success. Unverified execution or unclear causality must "
-            "be uncertain. Return exactly one assessment for every supplied execution ID, preserving its script ID. "
-            "Cite only supplied supporting observation IDs; if none can establish an outcome, use uncertain.\n"
-            f"Game: {evidence.get('game_id')}\n"
-            "Public gameplay objective and controls:\n" +
-            json.dumps(evidence.get("game_context") or {"availability": "not recorded"},
-                ensure_ascii=False, separators=(",", ":")) +
-            "\nExecution evidence batch:\n" +
-            json.dumps(batch, ensure_ascii=False, separators=(",", ":")) +
-            "\nScreenshots are identified by observation ID and supplied in the same order: " +
-            json.dumps(observation_ids, ensure_ascii=False))
         expected = {str(row.get("execution_id")): row for row in batch}
-        image_paths = _images_that_fit_request(prompt, image_paths,
-            EXECUTION_ASSESSMENT_SCHEMA, image_cache or
-                Path(tempfile.gettempdir()) / "gca-postmortem-images")
         accepted: dict[str, dict[str, Any]] = {}
-        failure_reason = "assessment response omitted eligible executions"
         attempt_failures: list[str] = []
-        for attempt in range(2):
+        split_batch = False
+        for _attempt in range(2):
+            pending_rows = [row for execution_id, row in expected.items()
+                if execution_id not in accepted]
+            if not pending_rows:
+                break
+            observation_ids = list(dict.fromkeys(str(observation_id)
+                for execution in pending_rows
+                for observation_id in execution.get("supporting_observation_ids", ())
+                if str(observation_id) in screenshots))
+            image_paths = list(dict.fromkeys(str(screenshots[observation_id]["image_path"])
+                for observation_id in observation_ids
+                if screenshots[observation_id].get("image_path")))
+            prompt = (
+                "Assess only the listed eligible gameplay script invocations against the public objective and "
+                "controls. Use requested and physically executed inputs, status, duration, measurements and "
+                "paired screenshots. Distinguish passive progress from action-associated outcomes; pixel change "
+                "alone is not success. Unclear causality must be uncertain. Return one assessment per supplied "
+                "execution ID and exact script ID. Cite only that execution's supporting observation IDs.\n"
+                f"Game: {evidence.get('game_id')}\nPublic gameplay objective and controls:\n" +
+                json.dumps(evidence.get("game_context") or {"availability": "not recorded"},
+                    ensure_ascii=False, separators=(",", ":")) +
+                "\nExecution evidence batch:\n" +
+                json.dumps(pending_rows, ensure_ascii=False, separators=(",", ":")) +
+                "\nScreenshots are identified by observation ID: " +
+                json.dumps(observation_ids, ensure_ascii=False))
+            image_paths = _images_that_fit_request(prompt, image_paths,
+                EXECUTION_ASSESSMENT_SCHEMA, image_cache or
+                    Path(tempfile.gettempdir()) / "gca-postmortem-images")
+            pending_ids = {str(row.get("execution_id")) for row in pending_rows}
+            pending_expected = {key: expected[key] for key in pending_ids}
+            attempt_reason = None
             try:
                 result, latency = _run_checked_structured(client, prompt=prompt,
                     image_paths=image_paths, schema=EXECUTION_ASSESSMENT_SCHEMA)
                 if isinstance(latency, (int, float)) and not isinstance(latency, bool):
                     total_latency_s += max(0.0, float(latency))
                 parsed = result.get("parsed") if isinstance(result, Mapping) else result
-                Draft202012Validator(EXECUTION_ASSESSMENT_SCHEMA).validate(parsed)
-                current: dict[str, dict[str, Any]] = {}
+                # Validate entries separately so one malformed item does not
+                # discard other exact, grounded execution assessments.
+                if not isinstance(parsed, Mapping) or not isinstance(
+                        parsed.get("execution_assessments"), list):
+                    raise ValueError("response omitted execution_assessments array")
+                seen: set[str] = set()
+                invalid: list[str] = []
                 for raw_item in parsed["execution_assessments"]:
                     if not isinstance(raw_item, Mapping):
+                        invalid.append("non-object execution assessment")
                         continue
                     item = dict(raw_item)
                     execution_id = str(item.get("execution_id") or "")
-                    source = expected.get(execution_id)
-                    if (source is None or
-                            str(item.get("script_id") or "") != str(source.get("script_id")) or
-                            execution_id in current):
+                    source = pending_expected.get(execution_id)
+                    if source is None:
+                        invalid.append(f"unknown execution ID {execution_id!r}")
                         continue
+                    if execution_id in seen:
+                        invalid.append(f"duplicate execution ID {execution_id!r}")
+                        continue
+                    try:
+                        Draft202012Validator(EXECUTION_ASSESSMENT_SCHEMA["properties"][
+                            "execution_assessments"]["items"]).validate(item)
+                    except Exception as exc:
+                        invalid.append(f"execution {execution_id}: invalid schema: {exc}")
+                        continue
+                    if str(item.get("script_id") or "") != str(source.get("script_id") or ""):
+                        invalid.append(f"execution {execution_id}: script ID mismatch")
+                        continue
+                    allowed = {str(value) for value in source.get(
+                        "supporting_observation_ids", ()) if str(value) in screenshots}
+                    cited = [str(value) for value in item.get(
+                        "supporting_observation_ids", ())]
+                    if any(value not in allowed for value in cited):
+                        invalid.append(f"execution {execution_id}: unsupported observation reference")
+                        continue
+                    if item.get("outcome") != "uncertain" and not cited:
+                        invalid.append(f"execution {execution_id}: outcome lacks supporting evidence")
+                        continue
+                    seen.add(execution_id)
                     item["assessment_source"] = "gpt"
                     item.pop("assessment_failure_reason", None)
-                    current[execution_id] = item
-                accepted.update(current)
-                missing = set(expected) - set(accepted)
-                if not missing:
-                    break
-                failure_reason = "assessment response omitted or mismatched execution IDs: " + \
-                    ", ".join(sorted(missing))
-                attempt_failures.append(failure_reason)
+                    accepted[execution_id] = item
+                missing = pending_ids - set(accepted)
+                if invalid:
+                    attempt_reason = "; ".join(invalid)
+                if missing:
+                    missing_reason = "missing or invalid assessment(s): " + ", ".join(sorted(missing))
+                    attempt_reason = f"{attempt_reason}; {missing_reason}" if attempt_reason else missing_reason
             except Exception as exc:
-                failure_reason = f"{type(exc).__name__}: {exc}"
-                attempt_failures.append(failure_reason)
-                if "input_too_large" in failure_reason.casefold() and batch_size > 1:
+                attempt_reason = f"{type(exc).__name__}: {exc}"
+            if attempt_reason:
+                attempt_failures.append(attempt_reason)
+                if "input_too_large" in attempt_reason.casefold() and len(batch) > 1:
                     batch_size = max(1, min(batch_size // 2, len(batch) // 2))
-                    attempt_failures.clear()
-                    accepted.clear()
+                    split_batch = True
                     break
-        if "input_too_large" in failure_reason.casefold() and len(batch) > 1:
+        if split_batch:
             continue
         for execution_id, source in expected.items():
             if execution_id in accepted:
                 results.append(accepted[execution_id])
             else:
-                full_failure_reason = "; retry history: ".join(attempt_failures) or failure_reason
+                full_failure_reason = "; retry history: ".join(attempt_failures) or \
+                    "assessment response omitted eligible execution"
                 results.append({"execution_id": execution_id,
                     "script_id": str(source.get("script_id") or "unknown"),
                     "outcome": "uncertain",
@@ -2319,52 +2405,108 @@ def _review_visual_batches(client: Any, evidence: Mapping[str, Any], *,
     timeline = list(evidence.get("timeline", ()))
     state_rows, problems, errors, summaries = [], [], [], []
     latency_total = 0.0
-    pending = [screenshots[index:index + 4]
+    batches = [screenshots[index:index + 4]
         for index in range(0, len(screenshots), 4)]
-    while pending:
-        batch = pending.pop(0)
-        ids = [str(row.get("screenshot_id")) for row in batch]
-        times = [float(row.get("elapsed_s", 0)) for row in batch]
-        related = [row for row in timeline if any(
-            float(row.get("elapsed_s", -1)) == value for value in times)]
-        prompt = ("Review only the supplied chronological screenshots for lifecycle state and "
-            "visible gameplay problems. A visibly grounded Play or Start control on the initial "
-            "pre-game screen is a start screen; after active play, classify a return screen as "
-            "death/restart unless evidence establishes an ordinary menu. Do not infer progress "
-            "from ambient animation. Cite only supplied IDs.\nGame: " +
-            json.dumps(evidence.get("game_context") or {}, ensure_ascii=False) +
-            "\nScreenshot IDs and times: " + json.dumps([
-                {"screenshot_id": str(row.get("screenshot_id")),
-                 "elapsed_s": row.get("elapsed_s")} for row in batch], separators=(",", ":")) +
-            "\nActions between sampled screenshots: " + json.dumps(related,
-                ensure_ascii=False, separators=(",", ":")))
-        images = [_bounded_image(row["image_path"], image_cache) for row in batch
-            if row.get("image_path")]
-        try:
-            result, latency = _run_checked_structured(client, prompt=prompt,
-                image_paths=images, schema=VISUAL_REVIEW_SCHEMA)
-            if isinstance(latency, (int, float)):
-                latency_total += max(0.0, float(latency))
-            parsed = result.get("parsed") if isinstance(result, Mapping) else result
-            if isinstance(parsed, Mapping):
-                parsed = {key: parsed.get(key) for key in (
-                    "state_assessments", "problems", "overall_summary")}
-            Draft202012Validator(VISUAL_REVIEW_SCHEMA).validate(parsed)
-            returned_ids = {str(row.get("screenshot_id")) for row in
-                parsed.get("state_assessments", ()) if isinstance(row, Mapping)}
-            if returned_ids != set(ids):
-                raise ValueError("visual review omitted or added screenshot IDs")
-            state_rows.extend(parsed.get("state_assessments", ()))
-            problems.extend(parsed.get("problems", ()))
-            summaries.append(str(parsed.get("overall_summary") or ""))
-        except Exception as exc:
-            message = f"{type(exc).__name__}: {exc}"
-            if len(batch) > 1 and ("input_too_large" in message.casefold() or
-                    "too large" in message.casefold()):
-                midpoint = len(batch) // 2
-                pending[0:0] = [batch[:midpoint], batch[midpoint:]]
+    state_item_schema = VISUAL_REVIEW_SCHEMA["properties"]["state_assessments"]["items"]
+    problem_item_schema = VISUAL_REVIEW_SCHEMA["properties"]["problems"]["items"]
+    while batches:
+        batch = batches.pop(0)
+        expected = {str(row.get("screenshot_id")): row for row in batch}
+        accepted: dict[str, dict[str, Any]] = {}
+        batch_problems: list[dict[str, Any]] = []
+        batch_summaries: list[str] = []
+        reasons: list[str] = []
+        split = False
+        for _attempt in range(2):
+            missing_rows = [row for screenshot_id, row in expected.items()
+                if screenshot_id not in accepted]
+            if not missing_rows:
+                break
+            ids = [str(row.get("screenshot_id")) for row in missing_rows]
+            times = [float(row.get("elapsed_s", 0)) for row in missing_rows]
+            related = [row for row in timeline if any(
+                float(row.get("elapsed_s", -1)) == value for value in times)]
+            prompt = ("Review only these supplied chronological screenshots for lifecycle state and visible "
+                "gameplay problems. A grounded Play or Start control on the initial pre-game screen is a "
+                "start screen; after active play a return screen is death/restart unless evidence establishes "
+                "an ordinary menu. Do not infer progress from ambient animation. Return one valid state row per "
+                "screenshot ID. Cite only supplied IDs.\nGame: " +
+                json.dumps(evidence.get("game_context") or {}, ensure_ascii=False) +
+                "\nScreenshot IDs and times: " + json.dumps([
+                    {"screenshot_id": str(row.get("screenshot_id")),
+                     "elapsed_s": row.get("elapsed_s")} for row in missing_rows], separators=(",", ":")) +
+                "\nActions between sampled screenshots: " + json.dumps(related,
+                    ensure_ascii=False, separators=(",", ":")))
+            images = [str(row["image_path"]) for row in missing_rows if row.get("image_path")]
+            images = _images_that_fit_request(prompt, images, VISUAL_REVIEW_SCHEMA, image_cache)
+            try:
+                result, latency = _run_checked_structured(client, prompt=prompt,
+                    image_paths=images, schema=VISUAL_REVIEW_SCHEMA)
+                if isinstance(latency, (int, float)):
+                    latency_total += max(0.0, float(latency))
+                parsed = result.get("parsed") if isinstance(result, Mapping) else result
+                if not isinstance(parsed, Mapping):
+                    raise ValueError("visual response must be an object")
+                raw_states = parsed.get("state_assessments")
+                if not isinstance(raw_states, list):
+                    raise ValueError("visual response omitted state_assessments")
+                seen: set[str] = set()
+                unknown = duplicate = 0
+                for raw in raw_states:
+                    if not isinstance(raw, Mapping):
+                        reasons.append("visual response included a non-object state row")
+                        continue
+                    screenshot_id = str(raw.get("screenshot_id") or "")
+                    if screenshot_id not in expected:
+                        unknown += 1
+                        continue
+                    if screenshot_id in seen:
+                        duplicate += 1
+                        continue
+                    try:
+                        Draft202012Validator(state_item_schema).validate(raw)
+                    except Exception as exc:
+                        reasons.append(f"{screenshot_id}: invalid assessment: {exc}")
+                        continue
+                    seen.add(screenshot_id)
+                    accepted[screenshot_id] = dict(raw)
+                if unknown or duplicate:
+                    reasons.append(f"ignored {unknown} unknown and {duplicate} duplicate screenshot rows")
+                raw_problems = parsed.get("problems", ())
+                if isinstance(raw_problems, list):
+                    for raw_problem in raw_problems:
+                        try:
+                            Draft202012Validator(problem_item_schema).validate(raw_problem)
+                            batch_problems.append(dict(raw_problem))
+                        except Exception:
+                            continue
+                if parsed.get("overall_summary"):
+                    batch_summaries.append(str(parsed["overall_summary"]))
+                missing_ids = set(ids) - set(accepted)
+                if missing_ids:
+                    reasons.append("missing or invalid screenshot rows: " + ", ".join(sorted(missing_ids)))
+            except Exception as exc:
+                message = f"{type(exc).__name__}: {exc}"
+                if len(batch) > 1 and ("input_too_large" in message.casefold() or
+                        "too large" in message.casefold()):
+                    midpoint = len(batch) // 2
+                    batches[0:0] = [batch[:midpoint], batch[midpoint:]]
+                    split = True
+                    break
+                reasons.append(message)
+        if split:
+            continue
+        for screenshot_id, row in expected.items():
+            if screenshot_id in accepted:
+                state_rows.append(accepted[screenshot_id])
             else:
-                errors.append(message[:300])
+                state_rows.append({"screenshot_id": screenshot_id, "state": "unknown",
+                    "visible_progress": False, "action_correlated_change": False,
+                    "summary": "Screenshot remained unassessed after retry."})
+                errors.append(f"screenshot {screenshot_id}: " + "; ".join(reasons or [
+                    "missing assessment after retry"]))
+        problems.extend(batch_problems)
+        summaries.extend(batch_summaries)
     return {"state_assessments": state_rows, "problems": problems,
         "overall_summary": " ".join(value for value in summaries if value)}, errors, latency_total
 
@@ -2375,6 +2517,7 @@ def _assess_ocr_messages(client: Any, evidence: Mapping[str, Any], *, image_cach
     screenshots = {str(row.get("screenshot_id")): row for row in
         evidence.get("review_screenshots", ()) if isinstance(row, Mapping)}
     records = [{"observation_id": row.get("first_observation_id"),
+        "region_id": row.get("region_id"),
         "message": row["message"], "kind_hint": row["kind"],
         "timestamp_s": row.get("first_timestamp_s"), "bbox": row.get("bbox"),
         "last_observation_id": row.get("last_observation_id"),
@@ -2389,7 +2532,7 @@ def _assess_ocr_messages(client: Any, evidence: Mapping[str, Any], *, image_cach
     while cursor < len(records):
         batch = records[cursor:cursor + batch_size]
         expected = {_ocr_assessment_identity(row): row for row in batch}
-        accepted: dict[tuple[str, str], dict[str, Any]] = {}
+        accepted: dict[tuple[str, str, str], dict[str, Any]] = {}
         failure_reasons: list[str] = []
         split_batch = False
         pending = list(batch)
@@ -2408,7 +2551,7 @@ def _assess_ocr_messages(client: Any, evidence: Mapping[str, Any], *, image_cach
                 "gameplay_instruction, interface_label, credits, or other, and classification as "
                 "explicit_failure only for a direct gameplay failure message, not_failure for other "
                 "text, or uncertain when unclear. Preserve its supplied first observation ID and "
-                "exact OCR message; do not infer failure from a button label. Associate only directly "
+                "exact OCR message and exact supplied region_id; do not infer failure from a button label. Associate only directly "
                 "relevant preceding execution IDs, otherwise return an empty list. Evidence: " +
                 json.dumps(pending, ensure_ascii=False, separators=(",", ":")))
             paths = _images_that_fit_request(prompt, paths, FAILURE_ASSESSMENT_SCHEMA, image_cache)
@@ -2423,6 +2566,10 @@ def _assess_ocr_messages(client: Any, evidence: Mapping[str, Any], *, image_cach
                 unknown_count = duplicate_count = 0
                 for raw in parsed["failure_assessments"]:
                     identity = _ocr_assessment_identity(raw)
+                    if not identity[2]:
+                        matches = [key for key in expected if key[:2] == identity[:2]]
+                        if len(matches) == 1:
+                            identity = matches[0]
                     if identity not in expected:
                         unknown_count += 1
                     elif identity in seen:
@@ -2458,34 +2605,80 @@ def _assess_ocr_messages(client: Any, evidence: Mapping[str, Any], *, image_cach
             else:
                 reason = "; ".join(failure_reasons) or "assessment missing after retry"
                 results.append({"observation_id": row.get("observation_id"),
+                    "region_id": row.get("region_id"),
                     "message": row["message"], "classification": "uncertain",
                     "message_kind": "other", "relevant_execution_ids": [],
                     "explanation": "OCR classification remained unavailable after retry.",
                     "assessment_source": "fallback", "assessment_failure_reason": reason})
-                errors.append(f"OCR record {identity[0]}:{identity[1]}: {reason[:240]}")
+                errors.append(f"OCR record {identity[0]}:{identity[1]}:{identity[2]}: {reason[:240]}")
         cursor += len(batch)
     return results, errors, latency_total
 
 
-def _ocr_assessment_identity(row: Mapping[str, Any]) -> tuple[str, str]:
+def _ocr_assessment_identity(row: Mapping[str, Any]) -> tuple[str, str, str]:
     observation_id = str(row.get("observation_id") or row.get("first_observation_id") or "")
     normalized = re.sub(r"[^a-z0-9]+", " ", str(row.get("message") or row.get(
         "normalized_text") or "").casefold()).strip()
-    return observation_id, normalized
+    region_id = str(row.get("region_id") or "")
+    if not region_id and isinstance(row.get("bbox"), (list, tuple)):
+        region_id = hashlib.sha256(json.dumps(row["bbox"], separators=(",", ":")).encode(
+            "utf-8")).hexdigest()[:20]
+    return observation_id, normalized, region_id
 
 
 def _assess_strategic_batches(client: Any, evidence: Mapping[str, Any], *, image_cache: Path
         ) -> tuple[list[dict[str, Any]], list[str], float]:
-    records = list(evidence.get("strategic_request_evidence", ()))
     screenshots = {str(row.get("screenshot_id")): row for row in
         evidence.get("all_screenshots", ()) if isinstance(row, Mapping)}
+    executions = {str(row.get("execution_id")): row for row in
+        evidence.get("eligible_executions", ()) if isinstance(row, Mapping)}
+    records = []
+    execution_observations: dict[tuple[str, str, str], set[str]] = {}
+    for raw in evidence.get("strategic_request_evidence", ()):
+        if not isinstance(raw, Mapping):
+            continue
+        record = dict(raw)
+        execution = executions.get(str(record.get("execution_id") or ""), {})
+        start_s = _finite_number(execution.get("start_s"))
+        end_s = _finite_number(execution.get("completion_s"))
+        source_ids = [str(value) for value in record.get("source_observation_ids", ())
+            if str(value) in screenshots]
+        execution_ids = list(dict.fromkeys(str(value) for value in (
+            execution.get("before_observation_id"), execution.get("execution_observation_id"),
+            execution.get("after_observation_id"), *execution.get(
+                "supporting_observation_ids", ())) if value and str(value) in screenshots))
+        temporal_ids = []
+        if start_s is not None or end_s is not None:
+            ordered = sorted((row for row in screenshots.values()
+                if _finite_number(row.get("elapsed_s")) is not None),
+                key=lambda row: float(row["elapsed_s"]))
+            before = next((row for row in reversed(ordered)
+                if start_s is not None and float(row["elapsed_s"]) <= start_s), None)
+            after = next((row for row in ordered
+                if end_s is not None and float(row["elapsed_s"]) >= end_s), None)
+            temporal_ids.extend(str(row["screenshot_id"]) for row in (before, after) if row)
+        execution_ids = list(dict.fromkeys([*execution_ids, *temporal_ids]))
+        identity = _strategic_assessment_identity(record)
+        execution_observations[identity] = set(execution_ids)
+        record["source_observations"] = [{"observation_id": value,
+            "timestamp_s": screenshots[value].get("elapsed_s")} for value in source_ids]
+        record["execution_time_observations"] = [{"observation_id": value,
+            "timestamp_s": screenshots[value].get("elapsed_s")} for value in execution_ids]
+        record["executed_action_evidence"] = {key: execution.get(key) for key in (
+            "requested_inputs", "physically_executed_inputs", "physical_execution_status",
+            "actual_duration_ms", "start_s", "completion_s", "action_parameters",
+            "physical_execution_record") if execution.get(key) is not None}
+        record["execution_observation_ids"] = execution_ids
+        record["source_observation_ids"] = source_ids
+        records.append(record)
     output, errors = [], []
     latency_total = 0.0
     cursor, batch_size = 0, 8
     while cursor < len(records):
         batch = records[cursor:cursor + batch_size]
-        ids = list(dict.fromkeys(str(value) for row in batch
-            for value in row.get("source_observation_ids", ()) if str(value) in screenshots))
+        ids = list(dict.fromkeys(str(value) for row in batch for value in (
+            *row.get("source_observation_ids", ()), *row.get("execution_observation_ids", ()))
+            if str(value) in screenshots))
         paths = list(dict.fromkeys(_bounded_image(screenshots[value]["image_path"], image_cache)
             for value in ids if screenshots[value].get("image_path")))
         prompt = ("Assess whether each strategic recommendation remained applicable when its "
@@ -2524,6 +2717,21 @@ def _assess_strategic_batches(client: Any, evidence: Mapping[str, Any], *, image
                     elif identity in seen:
                         duplicate_count += 1
                     else:
+                        source = expected[identity]
+                        allowed_refs = set(source.get("source_observation_ids", ())) | \
+                            execution_observations.get(identity, set())
+                        cited = [str(value) for value in raw.get(
+                            "supporting_observation_ids", ())]
+                        if any(value not in allowed_refs for value in cited):
+                            failure_reasons.append(f"{identity}: unsupported observation reference")
+                            continue
+                        execution_refs = execution_observations.get(identity, set())
+                        applicability = str(raw.get("spatial_applicability") or "uncertain")
+                        if (applicability in {"applicable", "stale", "not_spatial"} and
+                                (not execution_refs or not execution_refs.intersection(cited))):
+                            raw = {**dict(raw), "spatial_applicability": "uncertain",
+                                "explanation": str(raw.get("explanation") or "") +
+                                    " Execution-time screenshots did not establish applicability."}
                         seen.add(identity)
                         accepted[identity] = {**dict(raw), "assessment_source": "gpt"}
                 if unknown_count or duplicate_count:
@@ -3332,7 +3540,7 @@ def _postmortem_outcome_metrics(eligible_executions: list[Mapping[str, Any]],
         assessment = assessed_by_id.get(execution_id)
         if assessment is None and execution_id in rejected_ids:
             status = "invalid_reference"
-        elif assessment is None:
+        elif assessment is None or assessment.get("assessment_source") not in {"gpt", "fallback"}:
             status = "unreviewed"
         elif assessment.get("assessment_source") == "fallback":
             status = "unavailable"
@@ -3347,6 +3555,36 @@ def _postmortem_outcome_metrics(eligible_executions: list[Mapping[str, Any]],
     metrics["assessment_status_by_execution"] = status_by_id
     metrics["assessment_status_counts"] = status_counts
     metrics["assessment_status_total"] = sum(status_counts.values())
+    gpt_assessments = {key: row for key, row in assessed_by_id.items()
+        if row.get("assessment_source") == "gpt"}
+    fallback_assessments = {key: row for key, row in assessed_by_id.items()
+        if row.get("assessment_source") == "fallback"}
+    unassessed_ids = sorted(set(by_id) - set(gpt_assessments) - set(fallback_assessments))
+    gpt_outcomes = {name: sum(row.get("outcome") == name
+        for row in gpt_assessments.values()) for name in (
+            "effective", "ineffective", "neutral", "uncertain")}
+    fallback_outcomes = {name: sum(row.get("outcome") == name
+        for row in fallback_assessments.values()) for name in (
+            "effective", "ineffective", "neutral", "uncertain")}
+    metrics.update({
+        "gpt_assessed_execution_count": len(gpt_assessments),
+        "gpt_assessment_percentage": 100.0 * len(gpt_assessments) / len(by_id)
+            if by_id else 0.0,
+        "fallback_assessment_count": len(fallback_assessments),
+        "fallback_assessment_percentage": 100.0 * len(fallback_assessments) / len(by_id)
+            if by_id else 0.0,
+        "unassessed_execution_count": len(unassessed_ids),
+        "unassessed_execution_percentage": 100.0 * len(unassessed_ids) / len(by_id)
+            if by_id else 0.0,
+        "gpt_outcome_counts": gpt_outcomes,
+        "fallback_outcome_counts": fallback_outcomes,
+        "gpt_assessed_outcomes": {key: {"script_id": row.get("script_id"),
+            "outcome": row.get("outcome"), "assessment_source": "gpt"}
+            for key, row in gpt_assessments.items()},
+        "fallback_assessed_outcomes": {key: {"script_id": row.get("script_id"),
+            "outcome": row.get("outcome"), "assessment_source": "fallback"}
+            for key, row in fallback_assessments.items()},
+        "unassessed_execution_ids": unassessed_ids})
     return metrics
 
 
@@ -3553,16 +3791,18 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
         outcome_by_game.setdefault(str(episode.get("game_id") or "unknown"), []).append(
             episode.get("gameplay_outcome_metrics") or {})
     lines += ["## Gameplay outcome assessments and measurement effectiveness", "",
-        "Percentages by outcome use assessed executions; coverage uses eligible execution IDs.", "",
-        "| Game | Assessed / executed | GPT / fallback | Effective | Ineffective | Neutral | Uncertain | Effective / ineffective by script |",
-        "|---|---:|---:|---:|---:|---:|---:|---|"]
+        "GPT coverage counts only validated GPT Luna assessments. Fallback and unassessed executions are separate; GPT uncertain outcomes remain GPT assessments.", "",
+        "| Game | GPT / eligible | Fallback | Unassessed | GPT effective | GPT ineffective | GPT neutral | GPT uncertain | Effective / ineffective by script |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---|"]
     episodes_by_game: dict[str, list[Mapping[str, Any]]] = {}
     for episode in report.get("episodes", []):
         episodes_by_game.setdefault(str(episode.get("game_id") or "unknown"), []).append(episode)
     coverage_by_game: dict[str, tuple[int, dict[str, int]]] = {}
     for game_id, game_episodes in sorted(episodes_by_game.items()):
         eligible_keys: set[tuple[str, str]] = set()
-        assessed_by_key: dict[tuple[str, str], dict[str, str]] = {}
+        gpt_by_key: dict[tuple[str, str], dict[str, str]] = {}
+        fallback_keys: set[tuple[str, str]] = set()
+        unassessed_keys: set[tuple[str, str]] = set()
         for episode in game_episodes:
             episode_key = str(episode.get("episode_id") or episode.get("run_id") or "unknown")
             metrics = episode.get("gameplay_outcome_metrics") or {}
@@ -3570,36 +3810,36 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
                 continue
             eligible_keys.update((episode_key, str(value)) for value in
                 metrics.get("eligible_execution_ids", ()) if value)
-            for execution_id, detail in (metrics.get("assessed_outcomes") or {}).items():
+            for execution_id, detail in (metrics.get("gpt_assessed_outcomes") or {}).items():
                 if isinstance(detail, Mapping):
-                    assessed_by_key[(episode_key, str(execution_id))] = {
+                    gpt_by_key[(episode_key, str(execution_id))] = {
                         "script_id": str(detail.get("script_id") or ""),
-                        "outcome": str(detail.get("outcome") or ""),
-                        "evidence_snapshot": detail.get("evidence_snapshot") or {}}
+                        "outcome": str(detail.get("outcome") or "")}
+            fallback_keys.update((episode_key, str(execution_id)) for execution_id in
+                (metrics.get("fallback_assessed_outcomes") or {}))
+            unassessed_keys.update((episode_key, str(execution_id)) for execution_id in
+                metrics.get("unassessed_execution_ids", ()))
         eligible = len(eligible_keys)
-        assessed = len(assessed_by_key)
-        counts = {name: sum(row["outcome"] == name for row in assessed_by_key.values())
+        gpt_assessed = len(gpt_by_key)
+        counts = {name: sum(row["outcome"] == name for row in gpt_by_key.values())
             for name in ("effective", "ineffective", "neutral", "uncertain")}
         def outcome_cell(name: str) -> str:
-            percent = 100.0 * counts[name] / assessed if assessed else 0.0
+            percent = 100.0 * counts[name] / gpt_assessed if gpt_assessed else 0.0
             return f"{counts[name]} ({percent:.1f}%)"
         per_script: dict[str, dict[str, int]] = {}
-        for row in assessed_by_key.values():
+        for row in gpt_by_key.values():
             script_id, outcome = row["script_id"], row["outcome"]
             target = per_script.setdefault(script_id, {"effective": 0, "ineffective": 0})
             if outcome in target:
                 target[outcome] += 1
         script_text = "; ".join(f"{script}: {value['effective']}/{value['ineffective']}"
             for script, value in sorted(per_script.items())) or "none"
-        coverage = 100.0 * assessed / eligible if eligible else 0.0
-        gpt_count = sum(int((episode.get("execution_assessment_sources") or {}).get("gpt", 0))
-            for episode in game_episodes)
-        fallback_count = sum(int((episode.get("execution_assessment_sources") or {}).get(
-            "fallback", 0)) for episode in game_episodes)
-        lines.append(f"| {game_id} | {assessed}/{eligible} ({coverage:.1f}%) | "
-            f"{gpt_count} / {fallback_count}")
-        lines[-1] += " | " + " | ".join(outcome_cell(name) for name in
-            ("effective", "ineffective", "neutral", "uncertain")) + f" | {script_text} |"
+        coverage = 100.0 * gpt_assessed / eligible if eligible else 0.0
+        fallback_count = len(fallback_keys)
+        unassessed_count = len(unassessed_keys)
+        lines.append(f"| {game_id} | {gpt_assessed}/{eligible} ({coverage:.1f}%) | "
+            f"{fallback_count} | {unassessed_count} | " + " | ".join(outcome_cell(name) for name in
+                ("effective", "ineffective", "neutral", "uncertain")) + f" | {script_text} |")
         evidence_names = ("physical_execution", "pixel_change", "score_change",
             "health_change", "resource_change", "before_after_screenshots")
         evidence_counts = {name: sum(int(((episode.get("gameplay_outcome_metrics") or {}).get(

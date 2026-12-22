@@ -173,6 +173,25 @@ class PPOCRShadowWorker:
         processor = None
         processor_error = None
         retry_initialization_at = 0.0
+
+        def close_processor(value):
+            close = getattr(value, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
+
+        def subprocess_exited(value) -> bool:
+            process = getattr(value, "process", None)
+            poll = getattr(process, "poll", None)
+            if not callable(poll):
+                return False
+            try:
+                return poll() is not None
+            except Exception:
+                return True
+
         while True:
             job = self._queue.get()
             try:
@@ -185,6 +204,12 @@ class PPOCRShadowWorker:
                             pass
                     return
                 now = time.monotonic()
+                if processor is not None and subprocess_exited(processor):
+                    close_processor(processor)
+                    processor = None
+                    processor_error = "PP-OCRv5 subprocess exited"
+                    retry_initialization_at = now + max(0.0,
+                        float(PPOCR_INITIALIZATION_RETRY_INTERVAL_S))
                 if processor is None and now >= retry_initialization_at:
                     try:
                         processor = self.processor_factory()
@@ -217,7 +242,14 @@ class PPOCRShadowWorker:
                             "inference_completed_at_utc": _utc_now(),
                             "worker_total_ms": round((time.monotonic()-started_mono)*1000, 3)}
                     except Exception as exc:
-                        result = {"status": "error", "error": f"{type(exc).__name__}: {exc}",
+                        error = f"{type(exc).__name__}: {exc}"
+                        if getattr(processor, "process", None) is not None:
+                            close_processor(processor)
+                            processor = None
+                            processor_error = error
+                            retry_initialization_at = time.monotonic() + max(0.0,
+                                float(PPOCR_INITIALIZATION_RETRY_INTERVAL_S))
+                        result = {"status": "error", "error": error,
                             "inference_started_at_utc": started_utc,
                             "inference_completed_at_utc": _utc_now(),
                             "latency_ms": {"detection": None, "recognition": None,
