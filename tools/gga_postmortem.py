@@ -2590,12 +2590,12 @@ def calculate_recommendation_freshness_metrics(
         payload = _payload(event)
         timestamp = _time(event)
         request_id = str(payload.get("request_id") or "")
-        if kind == "model.request.created" and request_id:
+        if kind in {"model.request.created", "model.request", "vlm.request"} and request_id:
             if str(payload.get("request_type") or "").casefold() == "strategic_scripts" and timestamp is not None:
                 source_id = payload.get("source_observation_id")
                 requests[request_id] = (timestamp,
                     str(source_id) if source_id is not None else None)
-        elif kind == "model.response" and request_id:
+        elif kind in {"model.response", "vlm.response", "gcastarter.codex.inference"} and request_id:
             if (str(payload.get("request_type") or "").casefold() == "strategic_scripts" and
                     payload.get("status") == "valid" and timestamp is not None):
                 responses[request_id] = timestamp
@@ -2609,6 +2609,9 @@ def calculate_recommendation_freshness_metrics(
                     if isinstance(script, Mapping) and script.get("script_id"):
                         script_ids.append(script["script_id"])
                 response_scripts[request_id] = {str(value) for value in script_ids if value}
+        elif kind == "gcastarter.strategic_scripts" and request_id:
+            response_scripts.setdefault(request_id, set()).update(
+                str(value) for value in payload.get("registered_script_ids", ()) or () if value)
         elif kind == "gcastarter.script_arbitration":
             if payload.get("selected_source") != "gcastarter_strategic_script":
                 continue
