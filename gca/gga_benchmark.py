@@ -1825,6 +1825,16 @@ _VERSION_EXECUTION_PROFILES["V3.1.2-GCA-Starter"] = {
     "starter_version": "V3.1.2",
     "profile_description": "GCA Starter V3.1.2 extends typed game-independent tools with stateless GetScore extraction; the CPU reward function retains the last valid cumulative score, calculates score deltas, reuses the baseline for null readings, and resets it on score decrease or restart recovery",
 }
+_VERSION_EXECUTION_PROFILES["V3.1.3-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.1.2-GCA-Starter"],
+    "starter_version": "V3.1.3",
+    "profile_description": "GCA Starter V3.1.3 recognizes lifecycle cues on unstable active screens, recognizes contextual Play menus with localized targets, resets confirmed-action evidence at each new recovery transition, and reports gameplay duration from evaluator or observation events without teardown time",
+}
+_VERSION_EXECUTION_PROFILES["V3.1.4-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.1.3-GCA-Starter"],
+    "starter_version": "V3.1.4",
+    "profile_description": "GCA Starter V3.1.4 recognizes dollar, pound and euro-prefixed numeric HUD values as score identifiers in addition to labeled score text",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1983,7 +1993,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.1.2"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.1.4"}
 
 
 def latest_registered_version(agent: str,

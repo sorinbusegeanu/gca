@@ -1165,6 +1165,23 @@ def calculate_start_restart_metrics(events: list[Mapping[str, Any]]) -> dict[str
         "unconfirmed_count": sum(len(values) for values in started.values()) - confirmed_count}
 
 
+def episode_gameplay_duration(events: Iterable[Mapping[str, Any]]) -> float:
+    """Return evaluated gameplay time without including runtime teardown.
+
+    Evaluator samples mark the configured gameplay clock; observations are a
+    useful fallback for traces without score events. Cleanup and late runtime
+    bookkeeping can occur after the evaluation window and are not gameplay.
+    """
+    rows = list(events)
+    for event_type in ("evaluator.score", "observation.available"):
+        times = [_time(event) for event in rows
+            if event.get("event_type") == event_type]
+        valid = [value for value in times if value is not None]
+        if valid:
+            return max(valid)
+    return max((_time(event) or 0.0 for event in rows), default=0.0)
+
+
 def render_postmortem(report: Mapping[str, Any]) -> str:
     lines = ["# Gameplay post-mortem analysis", ""]
     for episode in report.get("episodes", []):
@@ -1224,8 +1241,7 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
     client = None
     client_error = None
     for (run_id, game_id, episode_id), events in grouped.items():
-        times = [_time(event) for event in events if _time(event) is not None]
-        duration_s = max(times, default=0.0)
+        duration_s = episode_gameplay_duration(events)
         metrics = calculate_trace_metrics(events, duration_s=duration_s)
         start_restart_metrics = calculate_start_restart_metrics(events)
         evidence = prepare_visual_evidence(events, root, game_id=game_id, duration_s=duration_s)

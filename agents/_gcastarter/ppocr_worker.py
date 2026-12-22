@@ -86,8 +86,30 @@ def extract_capabilities(regions, image_size):
     from agents._gcastarter.start_restart import _classify_lifecycle
     lines = _joined_lines(regions)
     text = " ".join(line["text"] for line in lines)
-    score = _field_capability(lines,
-        r"\b(?:score|high\s*score)\s*[:#]?\s*([0-9]+)\b")
+    score = None
+    for pattern in (
+            r"\b(?:score|high\s*score)\s*[:#]?\s*([0-9]+)\b",
+            r"[$£€]\s*([0-9]+)\b",
+            r"\b([0-9]+)\s*(?:pts?\.?|points?)\b"):
+        candidate = _field_capability(lines, pattern)
+        if candidate["status"] == "found":
+            score = candidate
+            break
+    if score is None:
+        standalone = [(line, re.fullmatch(r"\s*([0-9]+)\s*", line["text"]))
+            for line in lines]
+        standalone = [(line, match) for line, match in standalone if match is not None]
+        if len(standalone) == 1:
+            line, match = standalone[0]
+            score = {"status": "found", "value": match.group(1),
+                "text": line["text"], "source_region_indices": line["region_indices"],
+                "source_bbox": line["bbox"]}
+        elif len(standalone) > 1:
+            score = {"status": "uncertain", "value": None, "text": None,
+                "source_region_indices": [], "source_bbox": None}
+        else:
+            score = {"status": "missing", "value": None, "text": None,
+                "source_region_indices": [], "source_bbox": None}
     health_pattern = re.compile(
         r"\b(battery|nutrients?|energy|health|lives?)\s*[:：]?\s*([0-9]+)\b", re.I)
     indicators = []

@@ -212,6 +212,43 @@ def test_shadow_extractor_reports_capabilities_with_regions_or_missing_status():
     assert missing["ReadInstructions"]["status"] == "missing"
 
 
+def test_shadow_score_extractor_accepts_currency_symbols_as_score_identifiers():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    for text in ("$ 260", "£ 260", "€ 260", "$260", "£260", "€260"):
+        result = extract_capabilities([{"text": text, "bbox": [5, 5, 70, 22]}],
+            (160, 100))
+        assert result["GetScore"]["status"] == "found"
+        assert result["GetScore"]["value"] == "260"
+        assert result["GetScore"]["text"] == text
+
+
+def test_shadow_score_extractor_accepts_points_and_unique_standalone_counter():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    for text in ("260 pts", "260 points", "260 pt"):
+        result = extract_capabilities([{"text": text, "bbox": [5, 5, 70, 22]}],
+            (160, 100))
+        assert result["GetScore"]["status"] == "found"
+        assert result["GetScore"]["value"] == "260"
+
+    standalone = extract_capabilities([{"text": "260", "bbox": [5, 5, 40, 22]}],
+        (160, 100))["GetScore"]
+    assert standalone["status"] == "found"
+    assert standalone["value"] == "260"
+
+
+def test_shadow_score_extractor_does_not_guess_between_standalone_counters():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    score = extract_capabilities([
+        {"text": "260", "bbox": [5, 5, 40, 22]},
+        {"text": "3", "bbox": [5, 40, 20, 58]},
+    ], (160, 100))["GetScore"]
+    assert score["status"] == "uncertain"
+    assert score["value"] is None
+
+
 def test_ppocr_worker_iterates_numpy_detection_polygons_without_truth_check():
     import io
     import numpy as np

@@ -2,6 +2,7 @@ from io import BytesIO
 from pathlib import Path
 
 from PIL import Image
+import pytest
 
 from agents._gcastarter import start_restart as feature
 
@@ -41,6 +42,113 @@ def test_initial_start_uses_ocr_grounded_button_and_confirms_active_transition(m
     assert b.state == "active" and b.transition_confirmed
     assert not c.owns_input
     assert not d.owns_input
+
+
+def test_terminal_ocr_continues_during_unstable_active_screens(monkeypatch):
+    class ImmediateOcrPool:
+        def __init__(self):
+            self.calls = 0
+
+        def submit(self, function, image):
+            from concurrent.futures import Future
+            self.calls += 1
+            future = Future()
+            future.set_result(function(image))
+            return future
+
+    results = iter((feature.LifecycleRecognition("active", "SCORE 1"),
+                    feature.LifecycleRecognition("restart", "MISSION SUCCESS")))
+    monkeypatch.setattr(feature, "recognize_lifecycle", lambda _image: next(results))
+    pool = ImmediateOcrPool()
+    monkeypatch.setattr(feature, "_OCR_POOL", pool)
+    controller = feature.StartRestart(asynchronous_ocr=True)
+    controller._stable = lambda *_args: False
+    active_image = _frame((20, 80, 20))
+    restart_image = _frame((80, 20, 20))
+
+    controller.observe(active_image, elapsed_s=0, observation_id="active-0")
+    active = controller.observe(active_image, elapsed_s=.2,
+        observation_id="active-1")
+    assert active.state == "active"
+    pending = controller.observe(restart_image, elapsed_s=.4,
+        observation_id="terminal-1", allowed_keys=("r",), restart_keys=("r",),
+        allow_mouse=False)
+    detected = controller.observe(restart_image, elapsed_s=.6,
+        observation_id="terminal-2", allowed_keys=("r",), restart_keys=("r",),
+        allow_mouse=False)
+
+    assert pending.reason == "OCR assessment pending"
+    assert pool.calls == 2
+    assert detected.state == "restart"
+    assert detected.action == {"keys": ["r"], "buttons": [], "wheel": 0,
+        "duration_ms": 100}
+
+
+def test_cavebots_play_menu_is_lifecycle_start_context():
+    recognition = feature._classify_lifecycle(
+        "CaveBots PLAY SETTINGS CREDITS", [], (1600, 900))
+
+    assert recognition.state == "start"
+
+
+def test_cavebots_retained_menu_screenshot_localizes_play_button():
+    screenshot = (Path(__file__).parent / "fixtures/lifecycle/cavebots_title.jpg").read_bytes()
+    recognition = feature.recognize_lifecycle(screenshot)
+
+    assert recognition.state == "start"
+    assert recognition.button is not None
+    assert recognition.button[0] == pytest.approx(.5, abs=.03)
+
+
+def test_blarglike_mission_success_overlay_is_read_as_restart():
+    import shutil
+
+    if shutil.which("tesseract") is None:
+        pytest.skip("Tesseract is required for the OCR regression fixture")
+    screenshot = (Path(__file__).parent /
+        "fixtures/lifecycle/blarglike_mission_success_v312.jpg").read_bytes()
+    recognition = feature.recognize_lifecycle(screenshot)
+
+    assert recognition.state == "restart"
+    assert "mission" in recognition.text.casefold()
+
+
+def test_new_restart_opportunity_does_not_reuse_old_start_confirmation(monkeypatch):
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition("start", "PRESS SPACE TO START", start_key="Space"),
+        feature.LifecycleRecognition("active", "SCORE 1"),
+        feature.LifecycleRecognition("active", "SCORE 1"),
+        feature.LifecycleRecognition("restart", "GAME OVER PRESS R TO RESTART", restart_key="r"),
+        feature.LifecycleRecognition("unknown", ""),
+        feature.LifecycleRecognition("unknown", ""))
+    controller = feature.StartRestart()
+    controller._stable = lambda *_args: True
+    controls = {"allowed_keys": ("Space", "r"), "start_keys": ("Space",),
+        "restart_keys": ("r",), "allow_mouse": False}
+
+    start = controller.observe(_frame(), elapsed_s=0, observation_id="title", **controls)
+    controller.observe(_frame((20, 80, 20)), elapsed_s=.2,
+        observation_id="active-1", previous_execution_status="completed",
+        previous_script_id="start-space", previous_execution_attempt_id=start.attempt_id,
+        **controls)
+    active = controller.observe(_frame((20, 80, 20)), elapsed_s=.4,
+        observation_id="active-2", **controls)
+    assert active.transition_confirmed
+    assert controller._last_confirmed_action is not None
+
+    restart_image = _frame((80, 20, 20))
+    waiting_native = controller.observe(restart_image, elapsed_s=.6,
+        observation_id="restart-1", previous_execution_pending=True, **controls)
+    assert waiting_native.state == "restart"
+    assert waiting_native.action is None
+
+    first_unknown = controller.observe(_frame((10, 10, 80)), elapsed_s=.8,
+        observation_id="restart-2", **controls)
+    second_unknown = controller.observe(_frame((10, 10, 80)), elapsed_s=1.0,
+        observation_id="restart-3", **controls)
+    assert first_unknown.state == "restart"
+    assert second_unknown.state == "restart"
+    assert not second_unknown.transition_confirmed
 
 
 def test_completed_start_yields_input_while_changed_screen_is_assessed(monkeypatch):

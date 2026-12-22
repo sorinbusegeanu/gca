@@ -79,7 +79,7 @@ def _lifecycle_cues(text: str) -> tuple[bool, bool]:
     restart = bool(_RESTART_TEXT.search(text) or _COMPLETION_TEXT.search(text)) or any(
         _fuzzy_phrase(text, phrase) for phrase in (
             "game over", "try again", "play again", "you died", "mission complete",
-            "level complete", "mission complete", "you win", "congratulations"))
+            "mission success", "level complete", "you win", "congratulations"))
     start = bool(_START_TEXT.search(text) or _START_KEY.search(text) or
         _instruction_key(text, r"start|begin|play")) or any(
         _fuzzy_phrase(text, phrase) for phrase in ("start game", "new game", "click to start"))
@@ -89,20 +89,26 @@ def _lifecycle_cues(text: str) -> tuple[bool, bool]:
 def _has_start_context(text: str) -> bool:
     return bool(_START_KEY.search(text) or re.search(
         r"\b(?:use|move|aim|shoot|controls?|keyboard|mouse|wasd|arrow keys)\b"
-        r".{0,100}\b(?:move|aim|shoot|start|play|begin)\b", text, re.I))
+        r".{0,100}\b(?:move|aim|shoot|start|play|begin)\b", text, re.I) or
+        re.search(r"\bplay\b.{0,80}\b(?:settings|credits|exit)\b|"
+                  r"\b(?:settings|credits|exit)\b.{0,80}\bplay\b", text, re.I))
 
 
 def _classify_lifecycle(text: str, boxes, image_size) -> LifecycleRecognition:
     restart_match = _RESTART_KEY.search(text)
     start_match = _START_KEY.search(text)
     restart_cue, start_cue = _lifecycle_cues(text)
+    menu_start = bool(re.search(r"\bplay\b", text, re.I) and re.search(
+        r"\b(?:settings|credits|exit)\b", text, re.I))
     verified_buttons = [(token.removeprefix("BUTTON:"), box)
-        for token, box in boxes if token.startswith("BUTTON:")]
+        for token, box in boxes if token.startswith("BUTTON:") or menu_start]
     button = _button_from_boxes(verified_buttons, image_size)
     active_hud = bool(_ACTIVE_HUD.search(text))
     if restart_cue:
         state = "restart"
     elif start_cue:
+        state = "start"
+    elif menu_start:
         state = "start"
     elif active_hud:
         state = "active"
@@ -391,8 +397,9 @@ def _ocr(image_bytes: bytes) -> tuple[str, list[tuple[str, tuple[int, int, int, 
             ImageEnhance.Contrast(gray).enhance(1.6), scale=1, psm="11",
             deadline=deadline)
         results = [primary] if primary is not None else []
-        if primary is not None and _classify_lifecycle(
-                primary[0], primary[1], image.size).state != "unknown":
+        primary_state = (_classify_lifecycle(primary[0], primary[1], image.size).state
+            if primary is not None else "unknown")
+        if primary is not None and primary_state in {"start", "restart"}:
             return primary[0], primary[1]
         if (primary is not None and not _START_KEY.search(primary[0]) and
                 _has_start_context(primary[0]) and _BUTTON.search(primary[0])):
@@ -409,15 +416,15 @@ def _ocr(image_bytes: bytes) -> tuple[str, list[tuple[str, tuple[int, int, int, 
         line_results = _ocr_text_lines(executable, image, deadline=deadline)
         results.extend(line_results)
         contextual_lines = [result for result in line_results
-            if _classify_lifecycle(result[0], result[1], image.size).state != "unknown"]
+            if _classify_lifecycle(result[0], result[1], image.size).state
+            in {"start", "restart"}]
         if contextual_lines:
             chosen = max(contextual_lines, key=lambda result: result[2])
             return chosen[0], chosen[1]
 
         upscaled = gray.resize((max(1, gray.width * 2), max(1, gray.height * 2)),
             Image.Resampling.LANCZOS)
-        contrast = ImageEnhance.Contrast(upscaled).enhance(1.8)
-        thresholded = contrast.point(lambda value: 255 if value >= 155 else 0)
+        thresholded = upscaled.point(lambda value: 255 if value >= 155 else 0)
         # These alternatives target low-resolution/low-contrast text seen in the
         # retained Blarglike title and are run only after an inconclusive pass.
         for prepared, scale, psm in ((upscaled, 2, "11"), (thresholded, 2, "6")):
@@ -429,8 +436,11 @@ def _ocr(image_bytes: bytes) -> tuple[str, list[tuple[str, tuple[int, int, int, 
                 results.append(candidate)
 
         contextual = [result for result in results
-            if _classify_lifecycle(result[0], result[1], image.size).state != "unknown"]
-        pool = contextual or [result for result in results if result[0].strip()]
+            if _classify_lifecycle(result[0], result[1], image.size).state
+            in {"start", "restart"}]
+        active = [result for result in results
+            if _classify_lifecycle(result[0], result[1], image.size).state == "active"]
+        pool = contextual or active or [result for result in results if result[0].strip()]
         best_text, best_boxes, _confidence = max(pool,
             key=lambda result: result[2], default=("", [], 0.0))
         has_explicit_start = bool(_START_KEY.search(best_text) or _START_TEXT.search(best_text))
@@ -476,9 +486,13 @@ def _ocr_text_lines(executable: str, image: Image.Image, *, deadline: float):
         pad_x, pad_y = max(3, width // 12), max(3, height // 2)
         crop = image.crop((max(0, x - pad_x), max(0, y - pad_y),
             min(image.width, x + width + pad_x), min(image.height, y + height + pad_y)))
-        crop_gray = ImageEnhance.Contrast(ImageOps.grayscale(crop)).enhance(1.6)
+        # Small overlay messages on detailed gameplay scenes were washed into
+        # the background by contrast enhancement. Plain grayscale preserves
+        # their bright glyphs for the enlarged line-level OCR pass.
+        crop_gray = ImageOps.grayscale(crop)
         upscaled = crop_gray.resize((crop.width * 3, crop.height * 3), Image.Resampling.LANCZOS)
-        result = _run_ocr_pass(executable, upscaled, scale=3, psm="7", deadline=deadline)
+        thresholded = upscaled.point(lambda value: 255 if value >= 155 else 0)
+        result = _run_ocr_pass(executable, thresholded, scale=3, psm="7", deadline=deadline)
         if result is None:
             continue
         text, local_boxes, confidence = result
@@ -821,7 +835,8 @@ class StartRestart:
                 # screenshots assess it. A retry reacquires ownership only when
                 # Start_Restart dispatches the next recovery candidate.
                 self._yield_gameplay_after_attempt = True
-        if not stable and not recovery_fresh and not initial_assessment_ready:
+        if (not stable and not recovery_fresh and not initial_assessment_ready and
+                not (self.asynchronous_ocr and self.state == "active")):
             return StartRestartDecision(self.state,
                 self._owns_recovery_input(),
                 reason="awaiting stable screenshots")
@@ -918,6 +933,10 @@ class StartRestart:
                 # initialization cannot reliably detect the context change.
                 self._recovery_from = image.copy()
                 self._recovery_started_at = float(elapsed_s)
+                # Confirmed input from the previous lifecycle cycle cannot
+                # establish progress for this new recovery opportunity.
+                self._last_confirmed_script_id = None
+                self._last_confirmed_action = None
         elif self.state in {"start", "restart"}:
             active_evidence = (recognition.state == "active" and
                 bool(_ACTIVE_HUD.search(recognition.text)))

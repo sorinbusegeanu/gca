@@ -14,6 +14,19 @@ def test_debug_dump_writes_prompt_and_answer_as_raw_json(tmp_path):
     assert json.loads((tmp_path / "answer_000001.json").read_text()) == answer
 
 
+def test_postmortem_duration_uses_gameplay_events_not_late_teardown_events():
+    from tools.gga_postmortem import episode_gameplay_duration
+
+    events = [
+        {"event_type": "observation.available", "elapsed_gameplay_s": 299.8},
+        {"event_type": "evaluator.score", "elapsed_gameplay_s": 300.0},
+        {"event_type": "action.execution", "elapsed_gameplay_s": 300.2},
+        {"event_type": "runtime.input_cleanup", "elapsed_gameplay_s": 453.5},
+    ]
+
+    assert episode_gameplay_duration(events) == 300.0
+
+
 def test_debug_writer_flushes_queued_calls_on_close(tmp_path):
     from agents._gcastarter.debug_dump import AsyncDebugDumpWriter
 
