@@ -1,4 +1,4 @@
-"""Advisory post-run consolidation of LLM-generated GCA V2 scripts."""
+"""Legacy script evidence helpers; current runs keep executable scripts game-local."""
 
 from __future__ import annotations
 
@@ -11,65 +11,12 @@ from agents._gcastarter.execution_verification import verify_script_step
 
 from jsonschema import Draft202012Validator
 
-from agents._gcastarter.strategic_scripts import SCRIPT_LIBRARY_SCHEMA, validate_script
+from agents._gcastarter.strategic_scripts import validate_script
 from harnesses.actions import PLAYWRIGHT_KEYS
 
 
 ROOT = Path(__file__).resolve().parents[1]
-STARTER_LIBRARY_PATH = ROOT / "agents" / "_gcastarter" / "script_library.json"
 CONFIDENCE_LEVELS = ("High", "Medium", "Low")
-
-
-def build_v2_cpu_seed_library() -> list[dict[str, Any]]:
-    """Return the union of canonical CPU arms and lifecycle recovery seeds."""
-    from agents.gcastarter import NotebookExplorer
-    from agents._gcastarter.strategic_scripts import cpu_arm_to_script
-    from gca.gga import load_practice_games
-
-    scripts: dict[str, dict[str, Any]] = {}
-    for game in load_practice_games().values():
-        explorer = NotebookExplorer()
-        explorer.reset_game({"controls": game.controls, "description": game.description})
-        for arm in explorer.arms:
-            script = cpu_arm_to_script(arm)
-            scripts.setdefault(script["script_id"], script)
-        for script_id, key in (("start-space", "Space"), ("start-enter", "Enter"),
-                               ("restart-r", "r")):
-            scripts.setdefault(script_id, {"script_id": script_id, "steps": [{
-                "keys": [key], "mouse_buttons": [], "mouse_position": None,
-                "wheel": 0, "duration_ms": 100}]})
-        if explorer.brief["mouse"]:
-            for script_id, point in (("start-click-center", [0.5, 0.5]),
-                                     ("start-click-lower-center", [0.5, 0.625])):
-                scripts.setdefault(script_id, {"script_id": script_id, "steps": [{
-                    "keys": [], "mouse_buttons": ["left"], "mouse_position": point,
-                    "wheel": 0, "duration_ms": 50}]})
-    # The persistent library carries the full shared lifecycle seed set, including
-    # hold/release and additional standard control candidates. Include those same
-    # definitions in the comparison baseline while keeping gameplay seeds derived
-    # from NotebookExplorer above.
-    for script in load_script_library():
-        if script["script_id"].startswith(("start-", "restart-")):
-            scripts.setdefault(script["script_id"], script)
-    return [validate_script(scripts[script_id], allowed_keys=set(PLAYWRIGHT_KEYS),
-                            allow_mouse=True) for script_id in sorted(scripts)]
-
-
-def load_script_library(path: Path = STARTER_LIBRARY_PATH) -> list[dict[str, Any]]:
-    """Load and validate the persistent array of canonical V2 script definitions."""
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(raw, list):
-        raise ValueError("script_library.json must contain an array of canonical scripts")
-    result = []
-    seen = set()
-    for script in raw:
-        Draft202012Validator(SCRIPT_LIBRARY_SCHEMA).validate(script)
-        clean = validate_script(script, allowed_keys=set(PLAYWRIGHT_KEYS), allow_mouse=True)
-        if clean["script_id"] in seen:
-            raise ValueError(f"duplicate script_id in script_library.json: {clean['script_id']}")
-        seen.add(clean["script_id"])
-        result.append(clean)
-    return sorted(result, key=lambda item: item["script_id"])
 
 
 def _payload(event: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -472,16 +419,16 @@ def _build_prompt(evidence: Mapping[str, Any], library: Sequence[Mapping[str, An
             "problems": [{key: row.get(key) for key in
                 ("category", "start_s", "end_s", "duration_s", "description", "confirmed_cause")}
                 for row in visual.get("problems", [])]})
-    prompt = ("Identify executed scripts with observable useful outcomes and potential applicability across "
-        "different games. Assess dependence on specific game mechanics, screen coordinates and game states. "
-        "Check for equivalent scripts in the existing persistent library. Assess each executed candidate and "
+    prompt = ("Identify executed scripts with observable useful outcomes within their source game. Assess "
+        "dependence on specific game mechanics, screen coordinates and game states. Do not recommend "
+        "transferring executable scripts across games. Assess each executed candidate and "
         "set decision to retain only when evidence supports a useful outcome and cross-game applicability. "
         "Use do_not_retain when outcome is absent, mixed, causally unclear, or duplicates a seed without "
         "distinct demonstrated value. Never write a rejection in the reason for a retained script. If none "
         "qualify, mark every candidate do_not_retain; the recommended script list will then be empty. "
         "Explain observed outcomes, transferability, dependencies, equivalents and confidence. Return only the "
         "required JSON schema. Each assessment must reference an eligible script ID.\n\n"
-        f"Persistent starter script library:\n{json.dumps(library, ensure_ascii=False, separators=(',', ':'))}\n\n"
+        f"No persistent executable script library is used. Candidate scripts remain episode-local.\n\n"
         f"Per-game rules, controls, script executions and screenshot index (images are attached in index order):\n"
         f"{json.dumps(evidence['games'], ensure_ascii=False, separators=(',', ':'))}\n\n"
         f"Consolidation candidates and actual execution history:\n"
@@ -492,97 +439,15 @@ def _build_prompt(evidence: Mapping[str, Any], library: Sequence[Mapping[str, An
 
 def run_script_consolidation(episodes: Sequence[Mapping[str, Any]], artifact_root: Path,
                              client: Any, postmortems: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
-    """Run the advisory structured LLM review and write its run-level Markdown report."""
+    """Record that executable scripts are episode-local and are not cross-game consolidated."""
     root = Path(artifact_root).resolve()
     report_path = root / "postmortem" / "script_consolidation.md"
-    library = load_script_library()
-    episode_context = []
-    episode_script_inputs = []
-    for episode in episodes:
-        game_id = str(episode.get("game_id") or "unknown")
-        events = list(episode.get("events") or [])
-        try:
-            from gca.gga import load_practice_games
-            game = load_practice_games().get(game_id)
-        except Exception:
-            game = None
-        episode_context.append({"game_id": game_id,
-            "game_rules": game.description if game else "Unavailable in bundled practice metadata.",
-            "controls": game.controls if game else "Unavailable in bundled practice metadata."})
-        episode_script_inputs.append({"game_id": game_id, "events": events})
-    by_identity: dict[str, dict[str, Any]] = {}
-    for episode in episode_script_inputs:
-        definitions = _scripts_from_events(episode["events"], root, episode["game_id"])
-        for identity, definition in definitions.items():
-            script = {key: value for key, value in definition.items()
-                      if key != "_source_script_ids"}
-            item = by_identity.setdefault(identity, {"script": script, "identity": identity,
-                "source_script_ids": set(), "executed": False})
-            item["source_script_ids"].update(definition.get("_source_script_ids", {
-                str(script["script_id"])}))
-    ids_by_name: dict[str, list[str]] = {}
-    for identity, item in by_identity.items():
-        ids_by_name.setdefault(str(item["script"]["script_id"]), []).append(identity)
-    by_id = {}
-    for identity, item in by_identity.items():
-        script_id = str(item["script"]["script_id"])
-        candidate_id = (script_id if len(ids_by_name[script_id]) == 1 else
-                        f"{script_id}~{identity[:8]}")
-        by_id[candidate_id] = item
-    evidence = collect_script_execution_evidence(episode_script_inputs, by_id, root)
-    evidence["games"] = episode_context
-    evidence["scripts"] = [{**item, "executed": item["executed"]} for item in evidence["scripts"]]
-    if not any(item["executed"] for item in evidence["scripts"]):
-        if not evidence["scripts"]:
-            reason = "no generated scripts"
-        elif any(execution["verification_status"] in {"partial", "unverified"}
-                 for item in evidence["scripts"] for execution in item["executions"]):
-            reason = "insufficient verification evidence"
-        else:
-            reason = "incomplete execution"
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(render_script_consolidation([], {}, no_candidate_reason=reason),
-                               encoding="utf-8")
-        return {"status": "no_executed_scripts", "report": "postmortem/script_consolidation.md",
-                "recommendation_count": 0, "assessment_count": 0, "latency_s": None}
-
-    image_paths: list[str] = []
-    try:
-        from agents.codex_app_server import CodexAppServerBackend
-        model_client = client or CodexAppServerBackend(model="gpt-6-luna", effort="medium",
-                                                        timeout_s=180.0)
-        prompt, image_paths = _build_prompt(evidence, library, postmortems)
-        schema = _response_schema((item["script_id"] for item in evidence["scripts"]
-                                   if item["executed"]),
-                                  (item["script_id"] for item in library))
-        model_client.start_episode(system_prompt=(
-            "You are a cautious cross-game script consolidation analyst. Use only supplied game rules, "
-            "controls, persistent library, actual input feedback and attached screenshots. Never infer "
-            "successful execution from selection alone. Recommend only scripts with confirmed physical "
-            "input and observable useful gameplay outcomes. Acknowledge weak evidence with Low confidence. "
-            "Return only schema-compliant JSON. This report is advisory; do not modify any library."))
-        result, latency = model_client.run_structured(prompt=prompt,
-            image_paths=image_paths, schema=schema)
-        parsed = result.get("parsed") if isinstance(result, Mapping) else result
-        candidate_map = {item["script_id"]: item for item in evidence["scripts"]}
-        assessments = validate_consolidation_response(parsed, candidate_map, library)
-        definitions = {script_id: item["script"] for script_id, item in candidate_map.items()}
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(render_script_consolidation(assessments, definitions),
-                               encoding="utf-8")
-        recommendation_count = sum(row["decision"] == "retain" for row in assessments)
-        return {"status": "complete", "report": "postmortem/script_consolidation.md",
-            "recommendation_count": recommendation_count,
-            "assessment_count": len(assessments), "latency_s": float(latency),
-            "candidate_count": sum(bool(item["executed"]) for item in evidence["scripts"]),
-            "image_count": len(image_paths)}
-    except Exception as exc:
-        message = f"{type(exc).__name__}: {exc}"[:300]
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(render_script_consolidation([], {}, error=message),
-                               encoding="utf-8")
-        return {"status": "failed", "report": "postmortem/script_consolidation.md",
-            "recommendation_count": 0, "latency_s": None, "error": message,
-            "candidate_count": sum(bool(item["executed"]) for item in evidence["scripts"]),
-            "image_count": len(image_paths)}
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text(
+        "# Script Consolidation\n\n"
+        "Executable scripts remain local to their game episode. Cross-game learning is "
+        "recorded separately as transferable strategic advice in `memory.md`.\n",
+        encoding="utf-8")
+    return {"status": "game_local_scripts", "report": "postmortem/script_consolidation.md",
+        "recommendation_count": 0, "assessment_count": 0, "latency_s": None}
 

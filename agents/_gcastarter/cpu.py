@@ -51,7 +51,9 @@ class NotebookExplorer:
         self.seed = seed
         self.reset_game(None)
 
-    def reset_game(self, info: Mapping[str, Any] | None) -> None:
+    def reset_game(self, info: Mapping[str, Any] | None, *,
+                   allowed_keys: set[str] | None = None,
+                   allow_mouse: bool | None = None) -> None:
         self.last_elapsed = float("inf")
         self.previous = None
         self.seen: set[bytes] = set()
@@ -66,8 +68,13 @@ class NotebookExplorer:
         self.reselection_probability = 0.08
         self._selection_info: Mapping[str, Any] = {}
         self.rng = random.Random(self.seed)
+        self._use_default_keys = allowed_keys is None
         self.brief = _parse_brief(" ".join((str((info or {}).get("controls") or ""),
                                              str((info or {}).get("description") or ""))))
+        if allowed_keys is not None:
+            self.brief["keys"] = sorted({str(key) for key in allowed_keys})
+        if allow_mouse is not None:
+            self.brief["mouse"] = bool(allow_mouse)
         self.arms = self._build_arms()
         self.last_kind = "skip"
 
@@ -76,7 +83,7 @@ class NotebookExplorer:
         return math.exp(-max(0.0, float(elapsed_s)) / 30.0)
 
     def _build_arms(self) -> list[tuple[Any, ...]]:
-        keys = self.brief["keys"] or [*ARROWS, "Space"]
+        keys = self.brief["keys"] or ([*ARROWS, "Space"] if self._use_default_keys else [])
         arms: list[tuple[Any, ...]] = [("idle",)]
         arms.extend(("keys", (key,)) for key in keys)
         movement = [key for key in keys if key in ARROWS or key in WASD]

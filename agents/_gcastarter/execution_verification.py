@@ -307,6 +307,15 @@ def _input_hold_evidence(native_id: str, requested: Mapping[str, Any],
     relevant = [row for row in dispatches
         if str(row.get("execution_id") or "") == native_id]
     snapshots = _matched_snapshots(relevant, (native_id,))
+    # Some runtimes report actual_input=True with an empty held-state snapshot
+    # on the same frame as a physical press dispatch. At that boundary the
+    # dispatch edge is more precise evidence; treating the polling snapshot as
+    # an intervening release collapses a frame-quantized click to zero hold.
+    physical_press_frames = {
+        frame for row in relevant
+        if str(row.get("event") or "").casefold() in {"keydown", "mousedown"}
+        if (frame := _frame(row, ("input_dispatch_frame", "frame"))) is not None
+    }
     feedback_rows = [row for row in rows
         if str(row.get("state") or "").casefold() not in {
             "completed", "failed", "error", "interrupted", "cancelled"} and
@@ -318,6 +327,13 @@ def _input_hold_evidence(native_id: str, requested: Mapping[str, Any],
         any(isinstance(row.get(name), (int, float)) for name in (
             "observed_frame", "frame", "observed_at_monotonic_s",
             "observed_game_time_s"))]
+    feedback_rows = [row for row in feedback_rows if not (
+        row.get("actual_input") is True and
+        not (row.get("held_keys") or row.get("held_buttons") or
+             (row.get("physical_input_state") or {}).get("keys") or
+             (row.get("physical_input_state") or {}).get("buttons") or
+             (row.get("physical_input_state") or {}).get("mouse_buttons")) and
+        _frame(row, ("observed_frame", "frame")) in physical_press_frames)]
     terminal_has_keys = "held_keys" in terminal or isinstance(
         terminal.get("physical_input_state"), Mapping)
     terminal_has_buttons = "held_buttons" in terminal or isinstance(

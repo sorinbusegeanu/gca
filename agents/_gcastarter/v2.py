@@ -16,7 +16,7 @@ from typing import Any, Mapping
 
 import numpy as np
 
-from harnesses.actions import ActionPlan
+from harnesses.actions import ActionPlan, normalize_key
 from harnesses.base import Decision
 from agents._gcastarter.strategic_scripts import (
     ScriptLibrary, ScriptPriorityQueue, action_to_script, cpu_arm_to_script,
@@ -24,6 +24,8 @@ from agents._gcastarter.strategic_scripts import (
     limit_findings_words,
     script_step_to_action, select_strategic_script_catalogue, strategic_response_schema,
 )
+from agents._gcastarter.strategic_memory import (
+    DEFAULT_MEMORY_PATH, load_memory)
 from agents._gcastarter.strategic_images import prepare_strategic_screenshot
 from agents._gcastarter.visuals import grayscale_thumbnail as _gray
 from agents.runtime_quantization import quantize_duration_frames
@@ -83,23 +85,27 @@ class GcaStarterV2Mixin:
         self._strategic_initial_wait_s = float(config.get(
             "gcastarter_initial_wait_s", STRATEGIC_INTERVAL_S))
         self._strategic_max_scripts = int(config.get("gcastarter_max_scripts", 30))
-        self._strategic_max_words = int(config.get("gcastarter_max_words", 50))
+        self._strategic_max_words = int(config.get("gcastarter_max_words", 300))
+        self._strategic_memory_path = Path(config.get(
+            "gcastarter_memory_path", DEFAULT_MEMORY_PATH))
         self._strategic_screenshot_frequency_s = float(config.get(
             "gcastarter_screenshot_frequency_s", STRATEGIC_SCREENSHOT_INTERVAL_S))
         if not np.isfinite(self._strategic_interval_s) or self._strategic_interval_s <= 0:
             raise ValueError("GCA Starter LLM frequency must be a positive number of seconds")
         if not np.isfinite(self._strategic_initial_wait_s) or self._strategic_initial_wait_s < 0:
             raise ValueError("GCA Starter initial LLM wait must be a non-negative number of seconds")
-        if self._strategic_max_scripts < 0 or self._strategic_max_words < 0:
-            raise ValueError("GCA Starter strategic output limits must be non-negative")
+        if (self._strategic_max_scripts < 0 or self._strategic_max_words < 0 or
+                self._strategic_max_words > 300):
+            raise ValueError("GCA Starter script limit must be non-negative and findings limit must be 0-300")
         if (not np.isfinite(self._strategic_screenshot_frequency_s) or
                 self._strategic_screenshot_frequency_s <= 0):
             raise ValueError("GCA Starter screenshot frequency must be a positive number of seconds")
 
     def _reset_v2_episode_state(self) -> None:
+        self._script_library = None
         self._script_queue = ScriptPriorityQueue()
-        self._lifecycle_scripts = {"start": [], "restart": []}
         self._lifecycle_script_ids = set()
+        self._lifecycle_keys = set()
         self._start_restart = StartRestart(asynchronous_ocr=True)
         self._start_restart_eval = (StartRestartEvaluationMonitor(
             int(getattr(self, "_start_restart_eval_limit", 5)))
@@ -114,7 +120,6 @@ class GcaStarterV2Mixin:
         self._previous_strategic_findings = ""
         self._last_successful_restart_script_id = None
         self._lifecycle_recovery = None
-        self._lifecycle_recommendations = {"start": [], "restart": []}
         self._strategic_task = None
         self._strategic_completed = None
         self._strategic_request_id = None
@@ -158,9 +163,12 @@ class GcaStarterV2Mixin:
         allowed.update(str(key) for key in (getattr(controls, "lifecycle_keys", ()) or ()))
         allowed.update(str(key) for key in (getattr(controls, "start_keys", ()) or ()))
         allowed.update(str(key) for key in (getattr(controls, "restart_keys", ()) or ()))
+        self._lifecycle_keys = {normalize_key(str(key)) for key in (
+            *(getattr(controls, "lifecycle_keys", ()) or ()),
+            *(getattr(controls, "start_keys", ()) or ()),
+            *(getattr(controls, "restart_keys", ()) or ()))}
         self._script_library = ScriptLibrary(allowed_keys=allowed,
             allow_mouse=self._allow_mouse)
-        self._load_standard_script_library()
         script_arms = []
         for arm in list(self.explorer.arms):
             try:
@@ -176,12 +184,13 @@ class GcaStarterV2Mixin:
             r"\bany\s+(?:keyboard\s+)?key\b.{0,40}\b(start|begin|play)\b|"
             r"\b(start|begin|play)\b.{0,40}\bany\s+(?:keyboard\s+)?key\b",
             instructions, flags=re.IGNORECASE))
-        start_indicated = bool(declared_start or any_key_starts or re.search(
+        start_indicated = bool(self._lifecycle_keys or declared_start or any_key_starts or re.search(
             r"\b(?:press|hit|tap|click|use)\b.{0,45}\b(?:start|begin|play)\b|"
             r"\b(?:start|begin|play)\b.{0,45}\b(?:button|key|to start|to begin)\b",
             instructions, flags=re.IGNORECASE))
         self._lifecycle_start_indicated = start_indicated
-        self._lifecycle_detection_enabled = bool(declared_start or declared_restart or any_key_starts)
+        self._lifecycle_detection_enabled = bool(
+            self._lifecycle_keys or declared_start or declared_restart or any_key_starts)
         self._lifecycle_seen_non_title = False
         if not start_indicated:
             # The first screenshot is not evidence of a title screen. When the
@@ -190,13 +199,7 @@ class GcaStarterV2Mixin:
             # possibly active gameplay.
             self._lifecycle_state = "active"
             self._gameplay_confirmed = True
-        self._register_v2_lifecycle_scripts(allowed, declared_start, declared_restart,
-                                             any_key_starts=any_key_starts)
-        standard_gameplay = [("script", script_id)
-            for script_id in self._script_library.scripts
-            if script_id not in self._lifecycle_script_ids]
-        self.explorer.arms = self._v2_exploration_arms(list(dict.fromkeys(
-            [*script_arms, *standard_gameplay])))
+        self.explorer.arms = self._v2_exploration_arms(list(dict.fromkeys(script_arms)))
         self._v2_script_arms = set(self.explorer.arms)
         self.explorer.last_elapsed = -1.0
         if getattr(self, "_strategic_temp", None) is not None:
@@ -262,7 +265,11 @@ class GcaStarterV2Mixin:
             self._verification_accumulator(previous))
 
     def _reset_v2_explorer(self, info: Mapping[str, Any], elapsed_s: float) -> None:
-        self.explorer.reset_game(info)
+        self.explorer.reset_game(info,
+            allowed_keys=set(getattr(self, "_allowed_keys",
+                getattr(self._script_library, "allowed_keys", ()))),
+            allow_mouse=bool(getattr(self, "_allow_mouse",
+                getattr(self._script_library, "allow_mouse", True))))
         arms = []
         for cpu_arm in list(self.explorer.arms):
             try:
@@ -279,85 +286,35 @@ class GcaStarterV2Mixin:
         # V2 has already rebuilt the script arms from that screenshot's controls.
         self.explorer.last_elapsed = float(elapsed_s) - 0.001
 
-    def _register_v2_lifecycle_scripts(self, allowed: set[str],
-                                      start_keys: list[str],
-                                      restart_keys: list[str], *,
-                                      any_key_starts: bool = False) -> None:
-        """Build an isolated, control-grounded set of lifecycle scripts."""
-        self._lifecycle_scripts = getattr(self, "_lifecycle_scripts", {
-            "start": [], "restart": []})
-        self._lifecycle_script_ids = set(getattr(self, "_lifecycle_script_ids", set()))
-        if self._script_library is None:
-            return
-
-        # Existing documented lifecycle inputs lead. Common controls remain
-        # fallbacks only when the public control set supports them.
-        start_fallbacks = ([key for key in sorted(allowed)
-                            if key not in {"Space", "Enter"}]
-                           if any_key_starts else [])
-        start_order = list(dict.fromkeys([*start_keys, "Space", "Enter", *start_fallbacks]))
-        restart_order = list(dict.fromkeys([*restart_keys, "r", "Space", "Enter"]))
-        key_names = {"Space": "space", "Enter": "enter", "r": "r"}
-
-        for role, keys in (("start", start_order), ("restart", restart_order)):
-            for key in keys:
-                if key not in allowed:
-                    continue
-                token = key_names.get(key, re.sub(r"[^A-Za-z0-9]+", "-", key).strip("-").lower())
-                script_id = f"{role}-{token}"
-                script = {"script_id": script_id, "steps": [{
-                    "keys": [key], "mouse_buttons": [], "mouse_position": None,
-                    "wheel": 0, "duration_ms": 100}]}
-                self._script_library.register_cpu_script(script)
-                self._lifecycle_scripts[role].append(script_id)
-                self._lifecycle_script_ids.add(script_id)
-
-        if self._allow_mouse:
-            for role in ("start", "restart"):
-                for suffix, point in (("click-center", [0.5, 0.5]),
-                                      ("click-lower-center", [0.5, 0.625])):
-                    script_id = f"{role}-{suffix}"
-                    self._script_library.register_cpu_script({"script_id": script_id,
-                        "steps": [{"keys": [], "mouse_buttons": ["left"],
-                            "mouse_position": point, "wheel": 0, "duration_ms": 50}]})
-                    self._lifecycle_scripts[role].append(script_id)
-                    self._lifecycle_script_ids.add(script_id)
-
-        # Keep explicitly documented controls and common keys first, while
-        # retaining every compatible standard JSON lifecycle candidate.
-        for role, ordered_keys in (("start", start_order), ("restart", restart_order)):
-            tokens = [key_names.get(key, re.sub(r"[^A-Za-z0-9]+", "-", key).strip("-").lower())
-                      for key in ordered_keys]
-            preferred = [f"{role}-{token}" for token in tokens]
-            existing = self._lifecycle_scripts[role]
-            self._lifecycle_scripts[role] = list(dict.fromkeys([
-                *(script_id for script_id in preferred if script_id in self._script_library.scripts),
-                *existing]))
-
-    def _load_standard_script_library(self) -> None:
-        """Load all control-compatible standard scripts from the shared JSON library."""
-        if self._script_library is None:
-            return
-        path = Path(__file__).parent / "script_library.json"
-        entries = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(entries, list):
-            raise ValueError(f"standard GCA Starter script library must be an array: {path}")
-        for entry in entries:
-            try:
-                script = self._script_library.register_cpu_script(entry)
-            except (TypeError, ValueError):
-                continue
-            role = script["script_id"].split("-", 1)[0]
-            if role in {"start", "restart"}:
-                self._lifecycle_scripts[role].append(script["script_id"])
-                self._lifecycle_script_ids.add(script["script_id"])
-
     def _v2_exploration_arms(self, arms: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
-        """Exclude lifecycle-only scripts from adaptive gameplay exploration."""
+        """Exclude lifecycle scripts and every script using a declared lifecycle key."""
         lifecycle_ids = set(getattr(self, "_lifecycle_script_ids", set()))
-        return [arm for arm in arms if not (
-            isinstance(arm, tuple) and len(arm) > 1 and arm[0] == "script" and
-            str(arm[1]) in lifecycle_ids)]
+        library = getattr(self, "_script_library", None)
+        scripts = getattr(library, "scripts", {}) if library is not None else {}
+        lifecycle_keys = {normalize_key(str(key)) for key in
+                          (getattr(self, "_lifecycle_keys", set()) or set())}
+        eligible = []
+        for arm in arms:
+            if not (isinstance(arm, tuple) and len(arm) > 1 and arm[0] == "script"):
+                eligible.append(arm)
+                continue
+            script_id = str(arm[1])
+            script = scripts.get(script_id)
+            uses_lifecycle_key = bool(lifecycle_keys and isinstance(script, Mapping) and any(
+                normalize_key(str(key)) in lifecycle_keys
+                for step in script.get("steps", ()) if isinstance(step, Mapping)
+                for key in (step.get("keys", ()) or ())))
+            if script_id not in lifecycle_ids and not uses_lifecycle_key:
+                eligible.append(arm)
+        return eligible
+
+    def _script_uses_declared_lifecycle_key(self, script: Mapping[str, Any]) -> bool:
+        lifecycle_keys = {normalize_key(str(key)) for key in
+                          (getattr(self, "_lifecycle_keys", set()) or set())}
+        return bool(lifecycle_keys and any(
+            normalize_key(str(key)) in lifecycle_keys
+            for step in script.get("steps", ()) if isinstance(step, Mapping)
+            for key in (step.get("keys", ()) or ())))
 
     @staticmethod
     def _lifecycle_release_chunk() -> dict[str, Any]:
@@ -374,7 +331,7 @@ class GcaStarterV2Mixin:
         self._previous_recommended_script_ids = []
         self._previous_strategic_findings = expire_position_specific_findings(
             getattr(self, "_previous_strategic_findings", ""),
-            int(getattr(self, "_strategic_max_words", 50)))
+            int(getattr(self, "_strategic_max_words", 300)))
 
     def _lifecycle_decision(self, observation, gray: np.ndarray,
                             previous: Mapping[str, Any] | None,
@@ -497,6 +454,14 @@ class GcaStarterV2Mixin:
                 self._last_successful_restart_script_id = controller.last_successful_script_id
             self._lifecycle_recovery = None
             return result.owns_input, None
+        if (result.state in {"start", "restart"} and not result.owns_input and
+                result.reason in {"awaiting fresh active-game confirmation",
+                    "waiting for recovery transition", "OCR assessment pending",
+                    "OCR source screenshot is stale"}):
+            # A completed lifecycle input has yielded control to CPU gameplay.
+            # Keep this recovery context alive while Start_Restart assesses the
+            # resulting screenshots; it can reacquire input if a retry is needed.
+            return False, None
         if not result.owns_input:
             if isinstance(prior_recovery, dict) and writer is not None:
                 writer.emit("gcastarter.start_restart", {
@@ -577,7 +542,6 @@ class GcaStarterV2Mixin:
         self._active_script_source = "gcastarter_lifecycle_script"
         self._active_script_request_id = None
         self._lifecycle_script_ids.add(script_id)
-        self._lifecycle_scripts.setdefault(result.state, []).append(script_id)
         action, frames = self._script_action_chunk(self._active_script, 0,
             self._active_step_remaining_frames, fps=fps, final_chunk=True)
         action["steps"] = [{"keys": [], "buttons": [], "wheel": 0,
@@ -598,7 +562,7 @@ class GcaStarterV2Mixin:
         profile = self._strategic_prompt_profile()
         return str(profile["system_prompt"]).format(
             max_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
-            max_words=int(getattr(self, "_strategic_max_words", 50)))
+            max_words=int(getattr(self, "_strategic_max_words", 300)))
 
     def _strategic_prompt_profile(self) -> dict[str, Any]:
         path = (Path(__file__).parent / "prompt_profiles" /
@@ -638,6 +602,11 @@ class GcaStarterV2Mixin:
                         getattr(game, "title", None) or "the game")
         game_rules = str(getattr(game, "game_rules", None) or getattr(game, "description", "") or "")
         controls = str(getattr(getattr(player, "context", None), "control_notes", "") or "")
+        if getattr(self, "_lifecycle_keys", set()):
+            lifecycle_text = ", ".join(sorted(str(key) for key in self._lifecycle_keys))
+            controls += (f"\nEngine-declared lifecycle keys: {lifecycle_text}. "
+                "The lifecycle controller handles start and restart with these keys. "
+                "Do not create scripts that use these keys; lifecycle handling is separate from gameplay.")
         screenshots = sorted(
             ((t, oid, path) for t, oid, path in self._strategic_screenshots
              if t >= now - STRATEGIC_CONTEXT_WINDOW_S - 0.01),
@@ -652,20 +621,18 @@ class GcaStarterV2Mixin:
             if script_id and script_id not in recent_seen:
                 recently_executed.append(script_id)
                 recent_seen.add(script_id)
-        lifecycle_groups = (getattr(self, "_lifecycle_scripts", {}).get("start", ()),
-                            getattr(self, "_lifecycle_scripts", {}).get("restart", ()))
-        lifecycle_ids = [script_id for index in range(max(map(len, lifecycle_groups), default=0))
-            for group in lifecycle_groups if index < len(group)
-            for script_id in (group[index],)]
-        catalogue = select_strategic_script_catalogue(library,
-            lifecycle_ids=lifecycle_ids,
+        catalogue_library = {script_id: script for script_id, script in library.items()
+            if script_id not in getattr(self, "_lifecycle_script_ids", set()) and
+            not self._script_uses_declared_lifecycle_key(script)}
+        catalogue = select_strategic_script_catalogue(catalogue_library,
             recently_executed_ids=recently_executed,
             recommended_ids=getattr(self, "_previous_recommended_script_ids", ()),
             newly_registered_ids=getattr(self, "_newly_registered_script_ids", ()),
             limit=30)
         findings = limit_findings_words(
             str(getattr(self, "_previous_strategic_findings", "") or ""),
-            int(getattr(self, "_strategic_max_words", 50)))
+            int(getattr(self, "_strategic_max_words", 300)))
+        cross_game_memory = load_memory(getattr(self, "_strategic_memory_path", DEFAULT_MEMORY_PATH))
         profile = self._strategic_prompt_profile()
         prompt = str(profile["user_prompt"]).format(
             game_name=game_name, game_rules=game_rules, controls=controls,
@@ -674,11 +641,12 @@ class GcaStarterV2Mixin:
             script_library="\n".join(f"{script['script_id']}: {script['description']}"
                                      for script in catalogue),
             previous_findings=findings or "None yet",
+            cross_game_memory=cross_game_memory or "No transferable advice has been recorded yet.",
             llm_frequency_s=float(getattr(self, "_strategic_interval_s", STRATEGIC_INTERVAL_S)),
             screenshot_frequency_s=float(getattr(self, "_strategic_screenshot_frequency_s",
                 STRATEGIC_SCREENSHOT_INTERVAL_S)),
             max_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
-            max_words=int(getattr(self, "_strategic_max_words", 50)))
+            max_words=int(getattr(self, "_strategic_max_words", 300)))
         return prompt, [path for _, _, path in screenshots], [
             {"t": t, "observation_id": oid} for t, oid, _ in screenshots]
 
@@ -722,7 +690,7 @@ class GcaStarterV2Mixin:
         self._strategic_task = asyncio.create_task(self.client.run_structured(
             prompt=prompt, image_paths=llm_images, schema=strategic_response_schema(
                 max_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
-                max_words=int(getattr(self, "_strategic_max_words", 50)))))
+                max_words=int(getattr(self, "_strategic_max_words", 300)))))
         task = self._strategic_task
         task.add_done_callback(lambda completed: self._strategic_request_finished(
             completed, request_id, float(observation.t)))
@@ -820,17 +788,17 @@ class GcaStarterV2Mixin:
                 result.get("parsed"), Mapping) else result["parsed"]
             if isinstance(parsed, dict) and isinstance(parsed.get("findings"), str):
                 parsed["findings"] = limit_findings_words(parsed["findings"],
-                    int(getattr(self, "_strategic_max_words", 50)))
+                    int(getattr(self, "_strategic_max_words", 300)))
             validation = self._script_library.validate_response(parsed,
                 max_new_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
-                max_findings_words=int(getattr(self, "_strategic_max_words", 50)))
-            lifecycle_ids = set(getattr(self, "_lifecycle_script_ids", set()))
-            lifecycle_ids.update(validation.lifecycle_recommendations["start"])
-            lifecycle_ids.update(validation.lifecycle_recommendations["restart"])
+                max_findings_words=int(getattr(self, "_strategic_max_words", 300)))
             queue_ids = [script_id for script_id in validation.recommended_script_ids
-                         if script_id not in lifecycle_ids]
+                         if script_id not in getattr(self, "_lifecycle_script_ids", set()) and not
+                         self._script_uses_declared_lifecycle_key(
+                             self._script_library.scripts[script_id])]
             queue_ids.extend(item["script_id"] for item in validation.registered_scripts
-                             if item["script_id"] not in lifecycle_ids)
+                             if item["script_id"] not in getattr(self, "_lifecycle_script_ids", set()) and not
+                             self._script_uses_declared_lifecycle_key(item))
             origin_request_ids = getattr(self, "_script_origin_request_ids", None)
             if not isinstance(origin_request_ids, dict):
                 origin_request_ids = {}
@@ -846,19 +814,12 @@ class GcaStarterV2Mixin:
                 if arm not in self.explorer.arms:
                     self.explorer.arms.append(arm)
             self._script_queue.replace(queue_ids)
-            self._lifecycle_recommendations = {
-                kind: [script_id for script_id in validation.lifecycle_recommendations[kind]
-                       if script_id in self._script_library.scripts]
-                for kind in ("start", "restart")}
-            for kind in ("start", "restart"):
-                for script_id in self._lifecycle_recommendations[kind]:
-                    origin_request_ids[script_id] = request_id
             self._queued_batch_request_id = request_id
             self._previous_recommended_script_ids = list(validation.recommended_script_ids)
             self._newly_registered_script_ids = [item["script_id"]
                 for item in validation.registered_scripts]
             self._previous_strategic_findings = limit_findings_words(validation.findings,
-                int(getattr(self, "_strategic_max_words", 50)))
+                int(getattr(self, "_strategic_max_words", 300)))
             self._metrics["gcastarter_strategic_registered_scripts"] = int(
                 self._metrics.get("gcastarter_strategic_registered_scripts", 0)) + len(
                     validation.registered_scripts)
@@ -871,12 +832,6 @@ class GcaStarterV2Mixin:
                 "proposed_script_count": len(result.get("parsed", {}).get("new_scripts", [])),
                 "recommended_script_ids": validation.recommended_script_ids,
                 "registered_script_ids": [item["script_id"] for item in validation.registered_scripts],
-                "lifecycle_recommendations": validation.lifecycle_recommendations,
-                "rejected_lifecycle_recommendations": {
-                    kind: [script_id for script_id in result.get("parsed", {}).get(
-                        "lifecycle_recommendations", {}).get(kind, [])
-                        if script_id not in self._script_library.scripts]
-                    for kind in ("start", "restart")},
                 "registered_scripts": validation.registered_scripts,
                 "rejected_scripts": validation.rejected_scripts,
                 "rejected_recommendations": validation.rejected_recommendations,
@@ -1143,6 +1098,9 @@ class GcaStarterV2Mixin:
             self._gameplay_title_invalidated = False
             self._strategic_context_generation = int(
                 getattr(self, "_strategic_context_generation", 0)) + 1
+            self._previous_strategic_findings = expire_position_specific_findings(
+                getattr(self, "_previous_strategic_findings", ""),
+                int(getattr(self, "_strategic_max_words", 300)))
         scene_id = getattr(observation, "scene_id", None)
         previous_scene_id = getattr(self, "_strategic_scene_id", None)
         if (not episode_restarted and previous_scene_id is not None and scene_id is not None and

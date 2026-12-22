@@ -3,39 +3,11 @@ import json
 import pytest
 
 from tools.gga_script_consolidation import (
-    STARTER_LIBRARY_PATH,
-    build_v2_cpu_seed_library,
     collect_script_execution_evidence,
-    load_script_library,
     render_script_consolidation,
     validate_consolidation_response,
     _script_identity,
 )
-
-
-def test_persistent_seed_library_matches_the_v2_cpu_seed_behaviours():
-    scripts = load_script_library()
-    generated = build_v2_cpu_seed_library()
-
-    assert scripts == generated
-    assert len({script["script_id"] for script in scripts}) == len(scripts)
-    assert any(script["script_id"].startswith("cpu-idle-") for script in scripts)
-    assert {"start-space", "start-enter", "restart-r",
-            "start-click-center", "start-click-lower-center"} <= {
-                script["script_id"] for script in scripts}
-
-
-def test_library_loader_accepts_and_rederives_description_metadata(tmp_path):
-    script = {"script_id": "fire", "description": "old inaccurate text", "steps": [{
-        "keys": ["Space"], "mouse_buttons": [], "mouse_position": None,
-        "wheel": 0, "duration_ms": 250}]}
-    path = tmp_path / "script_library.json"
-    path.write_text(json.dumps([script]), encoding="utf-8")
-
-    loaded = load_script_library(path)
-
-    assert loaded == [{"script_id": "fire", "description": "Space 250ms",
-        "steps": script["steps"]}]
 
 
 def test_script_evidence_requires_confirmed_execution_and_selects_neighbor_screenshots(tmp_path):
@@ -527,20 +499,15 @@ def test_run_postmortem_calls_consolidation_after_visual_review_and_writes_repor
             pass
 
     client = FakeClient()
-    library_before = STARTER_LIBRARY_PATH.read_bytes()
     result = run_postmortem(tmp_path, client_factory=lambda: client)
 
-    assert result["script_consolidation"]["status"] == "complete"
-    assert result["script_consolidation"]["recommendation_count"] == 1
-    assert result["script_consolidation"]["assessment_count"] == 1
-    assert len(client.calls) == 2
-    assert client.calls[1][2]["properties"]["assessments"]
-    assert len(client.calls[1][1]) == 3
-    assert "Fly home" in client.calls[1][0]
+    assert result["script_consolidation"]["status"] == "game_local_scripts"
+    assert result["script_consolidation"]["recommendation_count"] == 0
+    assert result["script_consolidation"]["assessment_count"] == 0
+    assert len(client.calls) == 1
     report = (tmp_path / "postmortem" / "script_consolidation.md").read_text()
-    assert "exp-fire-move" in report
-    assert "500" in report
-    assert STARTER_LIBRARY_PATH.read_bytes() == library_before
+    assert "Executable scripts remain local to their game episode" in report
+    assert "memory.md" in report
 
 
 def _verified_dispatch_events(script, *, actual_ms=100, status="completed", include_release=True):

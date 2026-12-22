@@ -551,5 +551,5 @@ def test_run_postmortem_writes_per_evaluation_report_with_codex_visual_review(tm
     assert "### Strategic LLM Memory" in report_path.read_text()
     consolidation_path = tmp_path / "postmortem" / "script_consolidation.md"
     assert consolidation_path.is_file()
-    assert "## Recommended scripts" in consolidation_path.read_text()
-    assert result["script_consolidation"]["status"] == "no_executed_scripts"
+    assert "Executable scripts remain local to their game episode" in consolidation_path.read_text()
+    assert result["script_consolidation"]["status"] == "game_local_scripts"

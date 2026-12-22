@@ -15,7 +15,8 @@ from harnesses.actions import PLAYWRIGHT_KEYS, normalize_key
 
 
 DEFAULT_STRATEGIC_MAX_SCRIPTS = 30
-DEFAULT_STRATEGIC_MAX_WORDS = 50
+DEFAULT_STRATEGIC_MAX_WORDS = 300
+MAX_STRATEGIC_FINDINGS_WORDS = 300
 
 
 _STEP_SCHEMA = {
@@ -67,19 +68,12 @@ STRATEGIC_RESPONSE_SCHEMA = {
     "properties": {
         "recommended_script_ids": {"type": "array", "items": {"type": "string",
             "minLength": 1}, "uniqueItems": True, "maxItems": 5},
-        "lifecycle_recommendations": {"type": "object", "properties": {
-            "start": {"type": "array", "items": {"type": "string", "minLength": 1},
-                      "uniqueItems": True, "maxItems": 2},
-            "restart": {"type": "array", "items": {"type": "string", "minLength": 1},
-                        "uniqueItems": True, "maxItems": 2}}, "required": ["start", "restart"],
-            "additionalProperties": False},
         "new_scripts": {"type": "array", "items": _STRATEGIC_NEW_SCRIPT_SCHEMA,
                         "maxItems": 30},
         "findings": {"type": "string",
-            "pattern": r"^\s*(?:\S+(?:\s+\S+){0,49})?\s*$"},
+            "pattern": r"^\s*(?:\S+(?:\s+\S+){0,299})?\s*$"},
     },
-    "required": ["recommended_script_ids", "lifecycle_recommendations",
-                 "new_scripts", "findings"],
+    "required": ["recommended_script_ids", "new_scripts", "findings"],
     "additionalProperties": False,
 }
 
@@ -92,8 +86,9 @@ def strategic_response_schema(*, max_scripts: int = DEFAULT_STRATEGIC_MAX_SCRIPT
                               max_words: int = DEFAULT_STRATEGIC_MAX_WORDS) -> dict[str, Any]:
     """Return a response schema bounded by the active CLI output limits."""
     if (not isinstance(max_scripts, int) or isinstance(max_scripts, bool) or max_scripts < 0 or
-            not isinstance(max_words, int) or isinstance(max_words, bool) or max_words < 0):
-        raise ValueError("strategic response limits must be non-negative integers")
+            not isinstance(max_words, int) or isinstance(max_words, bool) or max_words < 0 or
+            max_words > MAX_STRATEGIC_FINDINGS_WORDS):
+        raise ValueError("strategic response limits must be non-negative integers with findings <= 300")
     schema = deepcopy(STRATEGIC_RESPONSE_SCHEMA)
     schema["properties"]["new_scripts"]["maxItems"] = max_scripts
     schema["properties"]["findings"]["pattern"] = (
@@ -183,7 +178,6 @@ def expire_position_specific_findings(text: str, max_words: int = 50) -> str:
 
 def select_strategic_script_catalogue(
         scripts: Mapping[str, Mapping[str, Any]], *,
-        lifecycle_ids: list[str] | set[str] | tuple[str, ...] = (),
         recently_executed_ids: list[str] | tuple[str, ...] = (),
         recommended_ids: list[str] | tuple[str, ...] = (),
         newly_registered_ids: list[str] | tuple[str, ...] = (),
@@ -193,20 +187,16 @@ def select_strategic_script_catalogue(
         return []
     selected: list[str] = []
     seen: set[str] = set()
-    lifecycle_values = (sorted(lifecycle_ids) if isinstance(lifecycle_ids, set)
-                        else lifecycle_ids)
-    lifecycle = list(dict.fromkeys(str(value) for value in lifecycle_values))
-
     def add(script_id: Any) -> None:
         value = str(script_id)
         if value in scripts and value not in seen and len(selected) < limit:
             selected.append(value)
             seen.add(value)
 
-    category_budgets = (round(limit * 0.27), round(limit * 0.20),
-                        round(limit * 0.20), round(limit * 0.20))
-    for group, budget in zip((lifecycle, recently_executed_ids,
-                              recommended_ids, newly_registered_ids), category_budgets):
+    category_budgets = (round(limit * 0.20), round(limit * 0.20),
+                        round(limit * 0.20))
+    for group, budget in zip((recently_executed_ids, recommended_ids,
+                              newly_registered_ids), category_budgets):
         accepted = 0
         for script_id in group:
             before = len(selected)
@@ -216,9 +206,8 @@ def select_strategic_script_catalogue(
             if accepted >= max(1, budget):
                 break
 
-    lifecycle_set = set(lifecycle)
     remaining = [(str(script_id), script) for script_id, script in scripts.items()
-                 if str(script_id) not in seen and str(script_id) not in lifecycle_set]
+                 if str(script_id) not in seen]
 
     def signature(script: Mapping[str, Any]) -> tuple[Any, ...]:
         steps = script.get("steps") or []
@@ -310,7 +299,6 @@ def validate_script(script: Any, *, allowed_keys: set[str], allow_mouse: bool) -
 @dataclass
 class ResponseValidation:
     recommended_script_ids: list[str]
-    lifecycle_recommendations: dict[str, list[str]]
     registered_scripts: list[dict[str, Any]]
     rejected_scripts: dict[str, str]
     rejected_recommendations: list[str]
@@ -354,16 +342,10 @@ def validate_response(response: Any, library: ScriptLibrary, *,
                       max_findings_words: int = DEFAULT_STRATEGIC_MAX_WORDS
                       ) -> ResponseValidation:
     if not isinstance(response, Mapping) or set(response) != {
-            "recommended_script_ids", "lifecycle_recommendations", "new_scripts", "findings"}:
-        raise ValueError("strategic response must contain exactly recommended_script_ids, lifecycle_recommendations, new_scripts and findings")
+            "recommended_script_ids", "new_scripts", "findings"}:
+        raise ValueError("strategic response must contain exactly recommended_script_ids, new_scripts and findings")
     recommendations, new_scripts, findings = (response["recommended_script_ids"],
         response["new_scripts"], response["findings"])
-    lifecycle = response["lifecycle_recommendations"]
-    if (not isinstance(lifecycle, Mapping) or set(lifecycle) != {"start", "restart"} or
-            any(not isinstance(lifecycle[k], list) or
-                any(not isinstance(item, str) or not item for item in lifecycle[k]) or
-                len(set(lifecycle[k])) != len(lifecycle[k]) for k in ("start", "restart"))):
-        raise ValueError("lifecycle_recommendations must contain unique start and restart script ID arrays")
     if (not isinstance(recommendations, list) or any(not isinstance(item, str) or not item
             for item in recommendations) or len(set(recommendations)) != len(recommendations)):
         raise ValueError("recommended_script_ids must be unique non-empty strings")
@@ -371,14 +353,11 @@ def validate_response(response: Any, library: ScriptLibrary, *,
         raise ValueError("new_scripts must be an array and findings must be a string")
     if len(recommendations) > 5:
         raise ValueError("recommended_script_ids may contain at most 5 existing gameplay scripts")
-    if len(lifecycle["start"]) > 2:
-        raise ValueError("lifecycle_recommendations.start may contain at most 2 start scripts")
-    if len(lifecycle["restart"]) > 2:
-        raise ValueError("lifecycle_recommendations.restart may contain at most 2 restart scripts")
     if (not isinstance(max_new_scripts, int) or isinstance(max_new_scripts, bool) or
             max_new_scripts < 0 or not isinstance(max_findings_words, int) or
-            isinstance(max_findings_words, bool) or max_findings_words < 0):
-        raise ValueError("strategic response limits must be non-negative integers")
+            isinstance(max_findings_words, bool) or max_findings_words < 0 or
+            max_findings_words > MAX_STRATEGIC_FINDINGS_WORDS):
+        raise ValueError("strategic response limits must be non-negative integers with findings <= 300")
     if len(new_scripts) > max_new_scripts:
         raise ValueError(f"new_scripts may contain at most {max_new_scripts} new scripts")
     if len(findings.split()) > max_findings_words:
@@ -407,12 +386,7 @@ def validate_response(response: Any, library: ScriptLibrary, *,
             rejected[candidate_id] = str(exc)
     valid_recommendations = [item for item in recommendations if item in library.scripts]
     rejected_recommendations = [item for item in recommendations if item not in library.scripts]
-    valid_lifecycle = {kind: [item for item in lifecycle[kind] if item in library.scripts]
-                       for kind in ("start", "restart")}
-    for kind in ("start", "restart"):
-        rejected_recommendations.extend(item for item in lifecycle[kind]
-                                        if item not in library.scripts)
-    return ResponseValidation(valid_recommendations, valid_lifecycle, registered, rejected,
+    return ResponseValidation(valid_recommendations, registered, rejected,
                               rejected_recommendations, findings)
 
 

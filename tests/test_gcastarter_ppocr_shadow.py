@@ -14,6 +14,12 @@ class _Writer:
     def submit_event(self, event_type, payload, **kwargs):
         self.events.append((event_type, dict(payload), kwargs))
 
+    def capture_observation(self, observation):
+        self.observations = getattr(self, "observations", []) + [observation]
+
+    def close(self):
+        self.closed = True
+
 
 def _wait_for(predicate, timeout=2.0):
     deadline = time.monotonic() + timeout
@@ -100,6 +106,57 @@ def test_shadow_ocr_submission_is_inert_without_debug_writer():
     policy = Policy()
     observation = SimpleNamespace(image_bytes=b"x")
     assert policy._submit_ppocr_shadow(observation) is False
+
+
+def test_standalone_v2_debug_policy_starts_ppocr_and_captures_observation(monkeypatch, tmp_path):
+    import asyncio
+
+    from agents._gcastarter.agent import GcaStarterV2Policy
+    from agents._gcastarter import debug_dump, ppocr_shadow
+
+    writer = _Writer()
+    monkeypatch.setattr(debug_dump, "AsyncDebugDumpWriter", lambda *args, **kwargs: writer)
+    monkeypatch.setattr(ppocr_shadow, "PPOCRShadowWorker", lambda debug_writer, **kwargs:
+        PPOCRShadowWorker(debug_writer, processor_factory=lambda: lambda image: {
+            "regions": [{"text": image.decode(), "confidence": .99}],
+            "capabilities": {"StartRestart": {"status": "found"}},
+            "latency_ms": {"total": 1}}, **kwargs))
+    monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path))
+    monkeypatch.setenv("GCA_GGA_RUN_ID", "run-1")
+
+    policy = GcaStarterV2Policy({"gcastarter_cpu_only": True, "gcastarter_debug": True})
+    trace_events = []
+    policy.trace_writer = SimpleNamespace(emit=lambda kind, payload, **kwargs:
+        trace_events.append((kind, dict(payload), kwargs)))
+    policy._activate_v2_episode = lambda *args: None
+    game = SimpleNamespace(game_id="game-1", player=SimpleNamespace(
+        context=SimpleNamespace(control_notes="Press Space to start"),
+        controls=SimpleNamespace(allowed_keys=["Space"])), description="test game",
+        width=640, height=480)
+
+    async def exercise():
+        await policy.activate(SimpleNamespace(game=game, episode_id="episode-1"))
+        observation = SimpleNamespace(image_bytes=b"visible start screen", screenshot_path="/screen.jpg",
+            observation_id="episode-1:1", episode_id="episode-1", t=0.2,
+            captured_at_monotonic_s=12.0, public_info={})
+        writer.capture_observation(observation)
+        assert policy._submit_ppocr_shadow(observation)
+        assert _wait_for(lambda: bool(writer.events))
+        await policy.finish_episode()
+
+    asyncio.run(exercise())
+
+    assert writer.observations
+    event_type, payload, kwargs = writer.events[0]
+    assert event_type == "gcastarter.ppocrv5"
+    assert payload["source_observation_id"] == "episode-1:1"
+    assert payload["regions"][0]["text"] == "visible start screen"
+    assert kwargs["observation_id"] == "episode-1:1"
+    assert any(kind == "gcastarter.ppocrv5" and payload["state"] == "started"
+        for kind, payload, _ in trace_events)
+    assert any(kind == "gcastarter.ppocrv5" and payload["state"] == "complete"
+        for kind, payload, _ in trace_events)
+    assert writer.closed
 
 
 def test_shadow_extractor_reports_capabilities_with_regions_or_missing_status():

@@ -38,6 +38,7 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
         "gcastarter_model_inference", "gcastarter_model_arbitration",
         "gcastarter_model_execution_history",
         "gcastarter_strategic_script_queue",
+        "gcastarter_training_memory_consolidation",
         "gcastarter_debug_evidence",
         "gcastarter_ppocr_shadow",
     } <= ids
@@ -841,3 +842,22 @@ def test_direct_fresh_proposal_events_establish_both_arbitration_capabilities():
         if row["capability_id"] == "gamescaling_cpu_arbitration")
     assert gamescaling_row["successful_outputs"] == 1
     assert gamescaling_row["status"] == "PASS"
+
+
+def test_gcastarter_training_memory_requires_traced_successful_consolidation():
+    config = {"agent": "gcastarter", "games": ["example"],
+        "gcastarter_training_memory": True}
+    trace = {"episode": [
+        _event("gcastarter.strategic_memory", "example", {"status": "review_started"}, 1),
+        _event("gcastarter.strategic_memory", "example", {
+            "status": "updated", "word_count": 24}, 2),
+    ]}
+
+    row = {item["capability_id"]: item for item in
+        build_capability_health(trace, config)["aggregate"]}[
+            "gcastarter_training_memory_consolidation"]
+
+    assert row["enabled"] is True
+    assert row["activation_opportunities"] == 1
+    assert row["successful_outputs"] == 1
+    assert row["status"] == "PASS"

@@ -232,6 +232,44 @@ def test_official_result_uses_persisted_agent_metrics_when_model_trace_events_ar
     assert row["effective_actions"] == 1
 
 
+def test_official_action_count_reads_execution_id_from_existing_trace_correlations(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from gca.gga_official_benchmark import _read_official_run
+
+    output = tmp_path / "artifacts"
+    runner_output = output / "official_runtime" / "run-job"
+    source = runner_output / "asteroid_capitalist"
+    source.mkdir(parents=True)
+    (source / "episode.json").write_text(json.dumps({
+        "status": "ok", "elapsed_s": 30, "steps": 1, "raw_best": 1, "score": 0,
+    }))
+    # The official runner records this native realization as a sequence. It is
+    # deliberately excluded from the legacy atomic-step fallback below.
+    (source / "steps.jsonl").write_text(json.dumps({
+        "ok": True, "tool": "sequence", "execution_id": "84742ec083144bc9803cdbf6fa94a76e",
+    }) + "\n")
+    metrics_dir = output / "episodes" / "run_asteroid_capitalist"
+    metrics_dir.mkdir(parents=True)
+    trace_fixture = ROOT / "tests" / "fixtures" / "gga_official_action_accounting_trace.jsonl"
+    (metrics_dir / "trace.jsonl").write_text(trace_fixture.read_text(encoding="utf-8"))
+    (metrics_dir / "trace_metrics.json").write_text(json.dumps({"agent_metrics": {}}))
+
+    class Runtime:
+        @staticmethod
+        def import_module(_name):
+            return SimpleNamespace(summarize_run=lambda _path: ([{
+                "game": "asteroid_capitalist", "score": 1.0,
+            }], []))
+
+    result = _read_official_run(runtime=Runtime(), runner_output=runner_output,
+        output=output, run_id="run", seed=67, game_ids=("asteroid_capitalist",))
+
+    # action.execution and action.execution_feedback refer to one native
+    # execution ID in correlations, so count it once despite the duplicate.
+    assert result["games"][0]["effective_actions"] == 1
+
+
 def test_official_result_deduplicates_gamescaling_requests_and_responses(tmp_path):
     import json
     from types import SimpleNamespace

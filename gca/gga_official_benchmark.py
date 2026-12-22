@@ -990,13 +990,22 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
         else:
             usage = {key: usage_totals[key] if usage_counts[key] >= model_calls else None
                      for key in usage_totals}
-        completed_execution_ids = {
-            str((event.get("payload") or {}).get("execution_id"))
-            for event in trace_events
-            if event.get("event_type") in {"action.execution", "action.execution_feedback"} and
-            (event.get("payload") or {}).get("state") == "completed" and
-            (event.get("payload") or {}).get("execution_id")
-        }
+        completed_execution_ids: set[str] = set()
+        for event in trace_events:
+            if event.get("event_type") not in {
+                    "action.execution", "action.execution_feedback"}:
+                continue
+            payload = event.get("payload")
+            if not isinstance(payload, Mapping) or payload.get("state") != "completed":
+                continue
+            correlations = event.get("correlations")
+            correlations = correlations if isinstance(correlations, Mapping) else {}
+            # The trace contract keeps native IDs in correlations. Some older
+            # adapters also copied them into payloads; accept either shape and
+            # deduplicate the paired completion and feedback events.
+            execution_id = payload.get("execution_id") or correlations.get("execution_id")
+            if execution_id is not None and str(execution_id).strip():
+                completed_execution_ids.add(str(execution_id))
         completed_programs = len(completed_execution_ids)
         accepted_atomic_actions = sum(bool(step.get("ok")) and step.get("tool") not in
                                       {"skip", "sequence"} for step in steps)

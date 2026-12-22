@@ -641,6 +641,7 @@ class StartRestart:
         self.last_successful_action: dict[str, Any] | None = None
         self._last_confirmed_script_id: str | None = None
         self._last_confirmed_action: dict[str, Any] | None = None
+        self._yield_gameplay_after_attempt = False
         self._ocr_future: Future | None = None
         self._ocr_future_image: Image.Image | None = None
         self._ocr_future_observation_id: str | None = None
@@ -664,6 +665,8 @@ class StartRestart:
 
     def _owns_recovery_input(self) -> bool:
         if self.state not in {"start", "restart"}:
+            return False
+        if self._yield_gameplay_after_attempt:
             return False
         return not (self._candidates and self._candidate_index >= len(self._candidates))
 
@@ -723,6 +726,16 @@ class StartRestart:
         # controls (Off Line declares arrows for play and Space for start).
         permitted = [*allowed_keys, *lifecycle_keys, *start_keys, *restart_keys]
         allowed = {str(value).casefold() for value in permitted if value}
+        if lifecycle_keys:
+            # A declared lifecycle key is the complete engine-provided recovery
+            # contract. Do not offer OCR guesses, common-key fallbacks or mouse
+            # clicks as competing lifecycle actions.
+            declared = list(restart_keys if role == "restart" else start_keys)
+            keys = declared if declared else list(lifecycle_keys)
+            return [{"keys": [str(key)], "buttons": [], "wheel": 0,
+                     "duration_ms": 100}
+                    for key in dict.fromkeys(keys)
+                    if key and str(key).casefold() in allowed]
         if role == "restart" and preferred_action is not None:
             preferred_keys = [str(value) for value in preferred_action.get("keys", ()) or ()]
             preferred_buttons = [str(value) for value in preferred_action.get("buttons", ()) or ()]
@@ -785,6 +798,11 @@ class StartRestart:
                 "attempt_id": previous_execution_attempt_id,
                 "status": previous_execution_status,
                 "script_id": previous_script_id}
+            if self.state == "start":
+                # After the start sequence terminates, gameplay can run while
+                # screenshots assess it. A retry reacquires ownership only when
+                # Start_Restart dispatches the next recovery candidate.
+                self._yield_gameplay_after_attempt = True
         if not stable and not recovery_fresh and not initial_assessment_ready:
             return StartRestartDecision(self.state,
                 self._owns_recovery_input(),
@@ -871,7 +889,10 @@ class StartRestart:
         elif self.state == "active":
             returned_to_start = (self._reference_start is not None and
                 _screen_similarity(self._reference_start, image) >= self.similarity_threshold)
-            if recognition.state in {"restart", "start"} or returned_to_start:
+            recognized_start_screen = (recognition.state == "start" and
+                (returned_to_start or (stable and
+                    not _ACTIVE_HUD.search(recognition.text))))
+            if recognition.state == "restart" or recognized_start_screen or returned_to_start:
                 self.state = recognition.state if recognition.state in {"restart", "start"} else "restart"
                 # Capture the new opportunity before the pending-native-action
                 # gate below can return. On the next observation prior_state
@@ -882,6 +903,10 @@ class StartRestart:
         elif self.state in {"start", "restart"}:
             active_evidence = (recognition.state == "active" and
                 bool(_ACTIVE_HUD.search(recognition.text)))
+            if (not active_evidence and self.state == "start" and
+                    self._yield_gameplay_after_attempt and self._recovery_from is not None):
+                active_evidence = (_screen_similarity(self._recovery_from, image) <
+                    self.similarity_threshold)
             if (not active_evidence and recognition.state == "unknown" and
                     self._last_confirmed_action is not None and
                     self._recovery_from is not None):
@@ -908,6 +933,7 @@ class StartRestart:
                     self._deferred_execution_feedback = None
                     self._candidates = []
                     self._candidate_index = 0
+                    self._yield_gameplay_after_attempt = False
                     self.last_successful_action = self._last_confirmed_action
                     self.last_successful_script_id = self._last_confirmed_script_id
                     return StartRestartDecision("active", False, reason="active screen transition confirmed",
@@ -918,7 +944,7 @@ class StartRestart:
                     # confirm the transition without the runtime's expired
                     # action ID being required again.
                     self._previous_attempt = None
-                return StartRestartDecision(self.state, True,
+                return StartRestartDecision(self.state, self._owns_recovery_input(),
                     reason="awaiting fresh active-game confirmation")
             else:
                 self._active_confirmations = 0
@@ -946,6 +972,7 @@ class StartRestart:
             self._candidate_index = 0
             self._candidate_failures = 0
             self._awaiting_transition = 0
+            self._yield_gameplay_after_attempt = False
             self._previous_attempt = None
             self._active_confirmations = 0
             self._active_observation_id = None
@@ -973,10 +1000,13 @@ class StartRestart:
                     if (self._deferred_execution_feedback is not None and
                             self._deferred_execution_feedback.get("attempt_id") == deferred_attempt_id):
                         self._deferred_execution_feedback = None
-                    return StartRestartDecision(self.state, True, reason="waiting for recovery transition")
+                    return StartRestartDecision(self.state, self._owns_recovery_input(),
+                        reason="waiting for recovery transition")
             elif previous_execution_status in {
                     "failed", "partial", "mismatch", "interrupted", "unverified"}:
                 self._candidate_failures += 1
+                if self._yield_gameplay_after_attempt:
+                    self._awaiting_transition = 2
             else:
                 return StartRestartDecision(self.state, True, reason="waiting for execution evidence")
             if ((self._candidate_failures >= 1 and previous_execution_status != "completed") or
@@ -991,7 +1021,8 @@ class StartRestart:
         if self._awaiting_transition > 0:
             self._awaiting_transition -= 1
             if self._awaiting_transition > 0:
-                return StartRestartDecision(self.state, True, reason="waiting for recovery transition")
+                return StartRestartDecision(self.state, self._owns_recovery_input(),
+                    reason="waiting for recovery transition")
 
         if self._candidates and self._candidate_index >= len(self._candidates):
             return StartRestartDecision(self.state, False,
@@ -1004,6 +1035,7 @@ class StartRestart:
             self._deferred_execution_feedback = None
         action = self._candidates[self._candidate_index]
         attempt_id = uuid.uuid4().hex
+        self._yield_gameplay_after_attempt = False
         self._previous_attempt = {"action": action, "elapsed_s": float(elapsed_s),
             "attempt_id": attempt_id}
         return StartRestartDecision(self.state, True, action=action,

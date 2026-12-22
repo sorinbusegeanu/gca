@@ -64,6 +64,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("gcastarter_model_arbitration", "Fresh grounded GCA Starter model proposals selected over the CPU explorer", "gcastarter"),
     CapabilityDefinition("gcastarter_model_execution_history", "Confirmed screenshot and action history sent to the GCA Starter model backend", "gcastarter"),
     CapabilityDefinition("gcastarter_strategic_script_queue", "Strategic recommendations integrated into CPU explorer arbitration", "gcastarter_architecture"),
+    CapabilityDefinition("gcastarter_training_memory_consolidation", "Training-only consolidation of transferable strategic advice", "gcastarter_training_memory"),
     CapabilityDefinition("gcastarter_agent57_strategy_selection", "Opt-in score-driven GCA Starter strategy selection", "use_agent57"),
     CapabilityDefinition("gcastarter_visible_score_feedback", "Asynchronous visible-score extraction and strategy reward feedback", "use_agent57"),
     CapabilityDefinition("gcastarter_debug_evidence", "Optional correlated GCA Starter debug evidence capture", "gcastarter_debug"),
@@ -155,6 +156,8 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
     if agent == "gcastarter":
         if definition.capability_id == "gcastarter_strategic_script_queue":
             return config.get("gcastarter_architecture") == "script_v2"
+        if definition.capability_id == "gcastarter_training_memory_consolidation":
+            return bool(config.get("gcastarter_training_memory", False))
         if definition.capability_id in {"gcastarter_agent57_strategy_selection",
                 "gcastarter_visible_score_feedback"}:
             return bool(config.get("use_agent57", False))
@@ -267,6 +270,9 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
         return (kind == "gcastarter.script_arbitration" and
                 payload.get("selected_source") == "gcastarter_strategic_script" and
                 bool(payload.get("script_id")))
+    if capability_id == "gcastarter_training_memory_consolidation":
+        return (kind == "gcastarter.strategic_memory" and
+                str(payload.get("status") or "").casefold() == "updated")
     if capability_id == "gcastarter_model_execution_history":
         indices = payload.get("history_observation_indices")
         return (kind == "gamescaling.inference_attempt" and state in {"completed", "completed_empty"}
@@ -627,6 +633,9 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
         return ((kind == "model.request.created" and
                  str(payload.get("request_type") or "") == "strategic_scripts") or
                 kind == "gcastarter.strategic_scripts")
+    if capability_id == "gcastarter_training_memory_consolidation":
+        return (kind == "gcastarter.strategic_memory" and
+                str(payload.get("status") or "").casefold() == "review_started")
     if capability_id == "gcastarter_model_arbitration":
         return kind == "gamescaling.arbitration" and payload.get("candidate_source") in {
             "gamescaling", "codex_app_server"}

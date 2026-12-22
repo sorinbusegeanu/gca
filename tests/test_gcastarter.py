@@ -746,6 +746,15 @@ def test_gcastarter_v2_runner_selects_codex_app_server():
     assert args.strategic_prompt == "v1"
 
 
+def test_gcastarter_v3_training_flag_and_findings_default():
+    from tools.gcastarter import _argument_parser
+
+    args = _argument_parser().parse_args(["--train"])
+
+    assert args.train is True
+    assert args.max_words == 300
+
+
 def test_gcastarter_cli_accepts_v3_strategic_prompt_variant():
     from tools.gcastarter import _argument_parser
 
@@ -780,7 +789,7 @@ def test_gcastarter_script_response_and_screenshot_cli_defaults_and_overrides():
     parser = _argument_parser()
     defaults = parser.parse_args([])
     assert defaults.max_scripts == 30
-    assert defaults.max_words == 50
+    assert defaults.max_words == 300
     assert defaults.sample_freq == 0.6
     configured = parser.parse_args([
         "--max-scripts", "12", "--max-words", "97", "--sample-freq", "0.4"])
@@ -826,7 +835,7 @@ def test_gcastarter_runner_passes_llm_frequency_to_runtime(
     assert f"version={runner.VERSION}" in capsys.readouterr().out
 
 
-def test_strategic_prompt_v2_includes_gameplay_and_lifecycle_recommendations():
+def test_strategic_prompt_v2_is_gameplay_only():
     import json
     from pathlib import Path
     from agents._gcastarter.strategic_scripts import STRATEGIC_RESPONSE_SCHEMA
@@ -837,16 +846,16 @@ def test_strategic_prompt_v2_includes_gameplay_and_lifecycle_recommendations():
 
     assert "controlled experiments" in v1["user_prompt"]
     full_prompt = v2["system_prompt"] + "\n" + v2["user_prompt"]
+    assert "lifecycle_recommendations" not in full_prompt
     for instruction in ("scoring objective", "controllable player", "threats",
             "concrete gameplay objective", "coordinated timed inputs", "observed game speed",
-            "meaningful behavioural difference", "several seconds",
-            "lifecycle_recommendations.start/restart", "preceding 10s",
+            "meaningful behavioural difference", "several seconds", "preceding 10s",
             "sampled every {screenshot_frequency_s:g}s", "latest 10", "Call cadence: {llm_frequency_s:g}s",
             "Compatible script catalogue (max 30", "script_id and steps only",
             "strict V2 response schema", "populating recommended_script_ids",
             "CPU executes scripts to completion", "at most 5 existing gameplay scripts",
             "at most {max_scripts} new scripts", "at most 4 steps each",
-            "at most 2 start and 2 restart scripts", "at most {max_words} words",
+            "at most {max_words} words",
             "Zero new scripts is valid", "Response limits: recommended_script_ids <= 5"):
         assert instruction in full_prompt
     assert "Compatible script catalogue (max 30" in v1["user_prompt"]
@@ -854,6 +863,7 @@ def test_strategic_prompt_v2_includes_gameplay_and_lifecycle_recommendations():
     assert "Response limits: recommended_script_ids <= 5" in v1["user_prompt"]
     for profile in (v1, v2):
         complete_prompt = profile["system_prompt"] + "\n" + profile["user_prompt"]
+        assert "lifecycle_recommendations" not in complete_prompt
         assert "concise cumulative gameplay memory" in complete_prompt
         assert "OBSERVED: Useful behaviour and its directly observed outcome." in complete_prompt
         assert "Correct or remove contradicted observations." in complete_prompt
@@ -867,7 +877,7 @@ def test_strategic_prompt_v2_includes_gameplay_and_lifecycle_recommendations():
         assert "new_scripts <= {max_scripts}" in profile["user_prompt"]
         assert "findings <= {max_words} words" in profile["user_prompt"]
     assert STRATEGIC_RESPONSE_SCHEMA["required"] == [
-        "recommended_script_ids", "lifecycle_recommendations", "new_scripts", "findings"]
+        "recommended_script_ids", "new_scripts", "findings"]
     from agents.gcastarter import GcaStarterPolicy
     policy = object.__new__(GcaStarterPolicy)
     policy.strategic_prompt_variant = "v2"

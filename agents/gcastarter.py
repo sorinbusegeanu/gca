@@ -406,7 +406,8 @@ class GcaStarterPolicy(GcaStarterV2Mixin):
                                 getattr(game, "description", "") or ""),
             "width": int(getattr(game, "width", 1280) or 1280),
             "height": int(getattr(game, "height", 720) or 720)}
-        self.explorer.reset_game(explorer_info)
+        self.explorer.reset_game(explorer_info, allowed_keys=self._allowed_keys,
+                                 allow_mouse=self._allow_mouse)
         player = getattr(getattr(context.game, "player", None), "controls", None)
         self._allowed_keys = {str(key) for key in (
             *(getattr(player, "allowed_keys", ()) or ()),

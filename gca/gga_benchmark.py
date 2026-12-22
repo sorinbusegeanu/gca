@@ -1765,6 +1765,46 @@ _VERSION_EXECUTION_PROFILES["V2.7.4-GCA-Starter"] = {
     "starter_version": "V2.7.4",
     "profile_description": "GCA Starter V2.7.4 counts Start_Restart recovery only after input ownership is acquired, correlates each opportunity with a unique recovery ID, invalidates stale gameplay recommendations once per recovery transition, and content-addresses lifecycle scripts so current selected coordinates cannot be replaced by older registrations; it retains V2.7.3 CPU selection and verified duration behavior",
 }
+_VERSION_EXECUTION_PROFILES["V2.7.5-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.7.4-GCA-Starter"],
+    "starter_version": "V2.7.5",
+    "profile_description": "GCA Starter V2.7.5 counts completed official GGA executions using the execution ID in trace correlations, deduplicating terminal execution and feedback events; it retains V2.7.4 recovery accounting, lifecycle context invalidation, action-specific recovery script IDs, continuous CPU actions and verified step duration behavior",
+}
+_VERSION_EXECUTION_PROFILES["V2.7.6-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.7.5-GCA-Starter"],
+    "starter_version": "V2.7.6",
+    "profile_description": "GCA Starter V2.7.6 verifies frame-quantized mouse press and release edges without treating a same-frame empty runtime-held snapshot as an intervening release; it retains V2.7.5 completed official action accounting",
+}
+_VERSION_EXECUTION_PROFILES["V2.7.7-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.7.6-GCA-Starter"],
+    "starter_version": "V2.7.7",
+    "profile_description": "GCA Starter V2.7.7 starts and closes the PP-OCRv5 shadow worker in the standalone script_v2 policy when debug mode is enabled, emitting correlated PP-OCR events; it retains V2.7.6 recovery click verification",
+}
+_VERSION_EXECUTION_PROFILES["V2.7.8-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.7.7-GCA-Starter"],
+    "starter_version": "V2.7.8",
+    "profile_description": "GCA Starter V2.7.8 routes declared lifecycle keys through direct StartRestart handling, hides lifecycle script options from strategic prompts and excludes scripts containing those keys from CPU gameplay selection; games without declared lifecycle keys retain the existing script fallback",
+}
+_VERSION_EXECUTION_PROFILES["V2.7.9-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.7.8-GCA-Starter"],
+    "starter_version": "V2.7.9",
+    "profile_description": "GCA Starter V2.7.9 makes StartRestart the sole lifecycle owner, removes lifecycle entries and generation from the strategic library, removes lifecycle_recommendations from the LLM prompt/schema, and gives the full catalogue to gameplay scripts",
+}
+_VERSION_EXECUTION_PROFILES["V2.8.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.7.9-GCA-Starter"],
+    "starter_version": "V2.8.0",
+    "profile_description": "GCA Starter V2.8.0 removes the persistent executable script library, starts each episode with controls-derived CPU exploration, keeps discovered scripts through in-game restarts, caps cumulative findings at 300 words, and consolidates non-executable transferable advice into memory.md at episode completion",
+}
+_VERSION_EXECUTION_PROFILES["V2.8.1-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.8.0-GCA-Starter"],
+    "starter_version": "V2.8.1",
+    "profile_description": "GCA Starter V2.8.1 returns input to CPU gameplay after a start action terminates while StartRestart continues visual transition assessment; unchanged screens can trigger its existing retry, while changed screens confirm gameplay and persistent start text is ignored outside the saved title reference",
+}
+_VERSION_EXECUTION_PROFILES["V3.0.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V2.8.1-GCA-Starter"],
+    "starter_version": "V3.0.0",
+    "profile_description": "GCA Starter V3.0.0 uses empty per-game script libraries seeded by engine controls, retains discovered scripts through in-game restarts, assigns lifecycle decisions solely to StartRestart, maintains 300-word per-game strategic findings, and reads packaged transferable memory that is consolidated only by the separate training workflow",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1923,7 +1963,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V2.7.4"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.0.0"}
 
 
 def latest_registered_version(agent: str,

@@ -15,7 +15,6 @@ def test_v2_response_validates_and_registers_scripts_independently():
     }]})
     response = {
         "recommended_script_ids": ["start"],
-        "lifecycle_recommendations": {"start": ["generated-start"], "restart": []},
         "new_scripts": [
             {"script_id": "generated-start", "steps": [{
                 "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
@@ -32,7 +31,6 @@ def test_v2_response_validates_and_registers_scripts_independently():
     result = validate_response(response, library)
 
     assert result.recommended_script_ids == ["start"]
-    assert result.lifecycle_recommendations == {"start": ["generated-start"], "restart": []}
     assert [script["script_id"] for script in result.registered_scripts] == ["generated-start"]
     assert result.rejected_scripts == {"bad": "unsupported key: ArrowLeft"}
 
@@ -105,33 +103,35 @@ def test_previous_findings_are_limited_to_fifty_words():
     assert result.split()[-1] == "…"
 
 
-def test_strategic_catalogue_prioritizes_context_and_fills_with_diversity():
+def test_strategic_catalogue_uses_full_limit_for_gameplay_context_and_diversity():
     from agents._gcastarter.strategic_scripts import select_strategic_script_catalogue
 
     scripts = {f"move-{index}": {"script_id": f"move-{index}", "steps": [{
         "keys": ["d" if index % 2 else "a"], "mouse_buttons": [],
         "mouse_position": None, "wheel": 0, "duration_ms": 100}],
         "description": f"move {index}"} for index in range(40)}
-    scripts["start-space"] = {"script_id": "start-space", "steps": [], "description": "start"}
+    scripts["gameplay-extra"] = {"script_id": "gameplay-extra", "steps": [{
+        "keys": ["a"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 100}], "description": "gameplay"}
     scripts["new-shot"] = {"script_id": "new-shot", "steps": [], "description": "new"}
     scripts["last-used"] = {"script_id": "last-used", "steps": [], "description": "used"}
 
-    selected = select_strategic_script_catalogue(scripts, lifecycle_ids=["start-space"],
+    selected = select_strategic_script_catalogue(scripts,
         recently_executed_ids=["last-used"], recommended_ids=["move-2"],
         newly_registered_ids=["new-shot"], limit=6)
 
     assert len(selected) == 6
-    assert [script["script_id"] for script in selected[:4]] == [
-        "start-space", "last-used", "move-2", "new-shot"]
+    assert [script["script_id"] for script in selected[:3]] == [
+        "last-used", "move-2", "new-shot"]
     assert {tuple(scripts[item["script_id"]]["steps"][0]["keys"])
-            for item in selected[4:]} == {("a",), ("d",)}
+            for item in selected[3:]} == {("a",), ("d",)}
 
     bounded = select_strategic_script_catalogue(scripts,
-        lifecycle_ids=["start-space"], recently_executed_ids=["last-used"],
+        recently_executed_ids=["last-used"],
         recommended_ids=["move-2"], newly_registered_ids=["new-shot"])
     assert len(bounded) == 30
-    assert [script["script_id"] for script in bounded[:4]] == [
-        "start-space", "last-used", "move-2", "new-shot"]
+    assert [script["script_id"] for script in bounded[:3]] == [
+        "last-used", "move-2", "new-shot"]
 
 
 def test_strategic_prompt_receives_compact_script_catalogue():
@@ -146,7 +146,7 @@ def test_strategic_prompt_receives_compact_script_catalogue():
     policy._context = SimpleNamespace(game=SimpleNamespace(game_id="test", game_name="Test",
         game_rules="Move to score.", description="", player=SimpleNamespace(
         controls=SimpleNamespace(), context=SimpleNamespace(control_notes="W moves."))))
-    policy._script_library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
+    policy._script_library = ScriptLibrary(allowed_keys={"w", "Space"}, allow_mouse=False)
     policy._script_library.register_cpu_script({"script_id": "forward", "steps": [{
         "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
         "wheel": 0, "duration_ms": 500}]})
@@ -198,7 +198,8 @@ def test_v2_response_schema_is_strict_and_contains_script_contract():
 
     assert STRATEGIC_RESPONSE_SCHEMA["additionalProperties"] is False
     assert set(STRATEGIC_RESPONSE_SCHEMA["required"]) == {
-        "recommended_script_ids", "lifecycle_recommendations", "new_scripts", "findings"}
+        "recommended_script_ids", "new_scripts", "findings"}
+    assert "lifecycle_recommendations" not in STRATEGIC_RESPONSE_SCHEMA["properties"]
     step = STRATEGIC_RESPONSE_SCHEMA["properties"]["new_scripts"]["items"]["properties"][
         "steps"]["items"]
     assert step["required"] == [
@@ -213,13 +214,11 @@ def test_v2_response_schema_declares_strategic_output_limits_without_changing_li
 
     properties = STRATEGIC_RESPONSE_SCHEMA["properties"]
     assert properties["recommended_script_ids"]["maxItems"] == 5
-    assert properties["lifecycle_recommendations"]["properties"]["start"]["maxItems"] == 2
-    assert properties["lifecycle_recommendations"]["properties"]["restart"]["maxItems"] == 2
     assert properties["new_scripts"]["maxItems"] == 30
     assert properties["new_scripts"]["items"]["properties"]["steps"]["maxItems"] == 4
     pattern = properties["findings"]["pattern"]
-    assert re.fullmatch(pattern, " ".join(f"word{i}" for i in range(50)))
-    assert not re.fullmatch(pattern, " ".join(f"word{i}" for i in range(51)))
+    assert re.fullmatch(pattern, " ".join(f"word{i}" for i in range(300)))
+    assert not re.fullmatch(pattern, " ".join(f"word{i}" for i in range(301)))
     assert GAMEPLAY_SCRIPT_SCHEMA["properties"]["steps"]["maxItems"] == 200
 
 
@@ -245,10 +244,6 @@ def test_v2_response_accepts_output_limits_and_zero_new_scripts():
         }]})
     response = {
         "recommended_script_ids": [f"existing-{index}" for index in range(5)],
-        "lifecycle_recommendations": {
-            "start": ["existing-0", "existing-1"],
-            "restart": ["existing-2", "existing-3"],
-        },
         "new_scripts": [],
         "findings": " ".join(f"word{index}" for index in range(50)),
     }
@@ -268,7 +263,6 @@ def test_v2_response_accepts_thirty_new_scripts_with_four_steps_each():
             "wheel": 0, "duration_ms": 100}
     response = {
         "recommended_script_ids": [],
-        "lifecycle_recommendations": {"start": [], "restart": []},
         "new_scripts": [{"script_id": f"new-{index}", "steps": [dict(step) for _ in range(4)]}
                         for index in range(30)],
         "findings": "A bounded set of four candidate scripts.",
@@ -285,7 +279,6 @@ def test_v2_response_validation_obeys_configured_cli_limits():
 
     library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
     response = {"recommended_script_ids": [],
-        "lifecycle_recommendations": {"start": [], "restart": []},
         "new_scripts": [{"script_id": "one", "steps": [{
             "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
             "wheel": 0, "duration_ms": 100}]}], "findings": "one two three"}
@@ -302,10 +295,6 @@ def test_v2_response_validation_obeys_configured_cli_limits():
 @pytest.mark.parametrize(("field", "mutate", "message"), [
     ("recommended_script_ids", lambda r: r.update(recommended_script_ids=[f"x{i}" for i in range(6)]),
      "at most 5"),
-    ("lifecycle start", lambda r: r["lifecycle_recommendations"].update(start=["a", "b", "c"]),
-     "at most 2 start"),
-    ("lifecycle restart", lambda r: r["lifecycle_recommendations"].update(restart=["a", "b", "c"]),
-     "at most 2 restart"),
     ("new_scripts", lambda r: r.update(new_scripts=[{"script_id": f"new-{i}", "steps": [{
         "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
         "wheel": 0, "duration_ms": 100,
@@ -314,8 +303,8 @@ def test_v2_response_validation_obeys_configured_cli_limits():
         "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
         "wheel": 0, "duration_ms": 100,
     } for _ in range(5)]}]), "at most 4 steps"),
-    ("findings", lambda r: r.update(findings=" ".join(f"word{i}" for i in range(51))),
-     "at most 50 words"),
+    ("findings", lambda r: r.update(findings=" ".join(f"word{i}" for i in range(301))),
+     "at most 300 words"),
 ])
 def test_v2_runtime_rejects_responses_over_strategic_limits(field, mutate, message):
     from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
@@ -323,7 +312,6 @@ def test_v2_runtime_rejects_responses_over_strategic_limits(field, mutate, messa
     library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
     response = {
         "recommended_script_ids": [],
-        "lifecycle_recommendations": {"start": [], "restart": []},
         "new_scripts": [],
         "findings": "valid",
     }
@@ -339,9 +327,13 @@ def test_strategic_response_replaces_pending_queue_and_adds_scripts_to_cpu_explo
     from agents.gcastarter import GcaStarterPolicy
 
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    policy._script_library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
+    policy._script_library = ScriptLibrary(allowed_keys={"w", "Space"}, allow_mouse=False)
     policy._script_library.register_cpu_script({"script_id": "existing", "steps": [{
         "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 100,
+    }]})
+    policy._script_library.register_cpu_script({"script_id": "existing-lifecycle-key", "steps": [{
+        "keys": ["Space"], "mouse_buttons": [], "mouse_position": None,
         "wheel": 0, "duration_ms": 100,
     }]})
     policy._script_queue = ScriptPriorityQueue()
@@ -356,13 +348,15 @@ def test_strategic_response_replaces_pending_queue_and_adds_scripts_to_cpu_explo
     policy.debug_dump_writer = None
     policy._metrics = {}
     policy._strategic_completed = ("request-1", {"text": "{}", "parsed": {
-        "recommended_script_ids": ["existing"],
-        "lifecycle_recommendations": {"start": ["generated-start"], "restart": []},
+        "recommended_script_ids": ["existing", "existing-lifecycle-key"],
         "new_scripts": [{"script_id": "generated", "steps": [{
             "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
             "wheel": 0, "duration_ms": 250,
         }]}, {"script_id": "generated-start", "steps": [{
-            "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+            "keys": ["Space"], "mouse_buttons": [], "mouse_position": None,
+            "wheel": 0, "duration_ms": 250,
+        }]}, {"script_id": "generated-lifecycle-key", "steps": [{
+            "keys": ["Space"], "mouse_buttons": [], "mouse_position": None,
             "wheel": 0, "duration_ms": 250,
         }]}], "findings": "Try forward movement."}}, 0.4, None, 30.0, 30.4)
     policy._strategic_submission = {"source_observation_id": "obs-30"}
@@ -370,8 +364,8 @@ def test_strategic_response_replaces_pending_queue_and_adds_scripts_to_cpu_explo
     policy.strategic_model_id = "test-model"
     policy._strategic_max_scripts = 30
     policy._strategic_max_words = 50
-    policy._lifecycle_scripts = {"start": [], "restart": []}
     policy._lifecycle_script_ids = set()
+    policy._lifecycle_keys = {"Space"}
     observation = type("Observation", (), {"t": 30.0, "episode_id": "ep"})()
 
     policy._harvest_strategic_response(observation)
@@ -380,8 +374,11 @@ def test_strategic_response_replaces_pending_queue_and_adds_scripts_to_cpu_explo
     assert policy._script_library.scripts["generated"]["steps"][0]["duration_ms"] == 250
     assert ("script", "generated") in policy.explorer.arms
     assert policy._queued_batch_request_id == "request-1"
-    assert policy._lifecycle_recommendations["start"] == ["generated-start"]
     assert "generated-start" not in list(policy._script_queue)
+    assert "existing-lifecycle-key" not in list(policy._script_queue)
+    assert "generated-lifecycle-key" not in list(policy._script_queue)
+    assert ("script", "existing-lifecycle-key") not in policy.explorer.arms
+    assert ("script", "generated-lifecycle-key") not in policy.explorer.arms
 
 
 def test_explorer_uses_strategic_recommendations_as_learned_selection_prior():
@@ -529,7 +526,7 @@ def test_exhausted_recovery_candidates_return_input_to_cpu(monkeypatch):
     assert action is None
 
 
-def _activated_real_policy(monkeypatch, *, allowed_keys, control_notes):
+def _activated_real_policy(monkeypatch, *, allowed_keys, control_notes, lifecycle_keys=()):
     import asyncio
     from types import SimpleNamespace
     from agents.gcastarter import GcaStarterPolicy, StarterReasoningMemory
@@ -546,7 +543,7 @@ def _activated_real_policy(monkeypatch, *, allowed_keys, control_notes):
     policy = GcaStarterPolicy({"gcastarter_architecture": "script_v2",
         "gcastarter_backend": "gamescaling", "gamescaling_model": "test-model",
         "gamescaling_api_url": "http://127.0.0.1:9/v1"})
-    controls = SimpleNamespace(allowed_keys=list(allowed_keys), lifecycle_keys=[],
+    controls = SimpleNamespace(allowed_keys=list(allowed_keys), lifecycle_keys=list(lifecycle_keys),
         start_keys=[], restart_keys=[], allow_clicks=True)
     player = SimpleNamespace(controls=controls,
         context=SimpleNamespace(control_notes=control_notes))
@@ -559,6 +556,16 @@ def _activated_real_policy(monkeypatch, *, allowed_keys, control_notes):
     return policy
 
 
+def test_declared_lifecycle_key_suppresses_strategic_lifecycle_script_options(monkeypatch):
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"Space", "ArrowLeft"},
+        control_notes="Press Space to start.", lifecycle_keys=("Space",))
+
+    assert policy._lifecycle_keys == {"Space"}
+    assert not any(script_id.startswith(("start-", "restart-"))
+                   for script_id in policy._script_library.scripts)
+    assert policy._lifecycle_script_ids == set()
+
+
 def _production_observation(t, image, *, previous_result=None):
     return type("Observation", (), {"t": t, "observation_id": f"obs-{t}",
         "episode_id": "test-episode", "image_bytes": image, "screenshot_path": None,
@@ -567,43 +574,34 @@ def _production_observation(t, image, *, previous_result=None):
         "previous_result": previous_result})()
 
 
-def test_actual_standard_library_loads_into_runtime_policy(monkeypatch):
-    import json
-    from pathlib import Path
+def test_episode_library_has_only_cpu_scripts_discovered_from_engine_controls(monkeypatch):
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"Space", "ArrowLeft"},
+        control_notes="Press Space to start. ArrowLeft moves left.")
 
-    scripts = json.loads(Path("agents/_gcastarter/script_library.json").read_text())
-    allowed = {key for item in scripts for step in item["steps"] for key in step["keys"]}
-    policy = _activated_real_policy(monkeypatch, allowed_keys=allowed,
-        control_notes="Press Space to start.")
-
-    assert all(script["script_id"] in policy._script_library.scripts for script in scripts)
-    assert all(policy._script_library.scripts[script["script_id"]]["description"]
-               for script in scripts)
-    assert set(policy._lifecycle_scripts["start"]) >= {"start-space", "start-enter"}
-    assert "restart-r" in policy._lifecycle_scripts["restart"]
+    assert policy._script_library.scripts
+    assert all(script_id.startswith("cpu-") for script_id in policy._script_library.scripts)
+    assert all(key in {"Space", "ArrowLeft"}
+        for script in policy._script_library.scripts.values()
+        for step in script["steps"] for key in step["keys"])
+    assert not hasattr(policy, "_load_standard_script_library")
 
 
-def test_actual_standard_library_contains_required_lifecycle_behaviours():
-    import json
-    from pathlib import Path
+def test_initial_cpu_exploration_uses_only_engine_declared_inputs():
+    from agents._gcastarter.cpu import NotebookExplorer
 
-    scripts = {item["script_id"]: item for item in json.loads(
-        Path("agents/_gcastarter/script_library.json").read_text())}
-    required_keys = {"Space", "Enter", "r", "Escape", "ArrowUp", "ArrowDown",
-                     "ArrowLeft", "ArrowRight"}
-    observed_keys = {key for item in scripts.values() if item["script_id"].startswith(
-        ("start-", "restart-")) for step in item["steps"] for key in step["keys"]}
-    assert required_keys <= observed_keys
-    assert any(item["steps"][0]["keys"] == ["Space"] and
-        item["steps"][0]["duration_ms"] == 500 for item in scripts.values())
-    assert any(len(item["steps"]) >= 2 and not item["steps"][0]["keys"] and
-        item["steps"][1]["keys"] == ["Space"] for item in scripts.values())
-    click_scripts = [item for item in scripts.values() if item["script_id"].startswith(
-        ("start-click-", "restart-click-"))]
-    assert len(click_scripts) >= 4
+    explorer = NotebookExplorer(seed=1)
+    explorer.reset_game({"controls": "Use WASD, Space, and mouse."},
+        allowed_keys={"ArrowLeft", "Space"}, allow_mouse=False)
+
+    assert explorer.brief["keys"] == ["ArrowLeft", "Space"]
+    assert not explorer.brief["mouse"]
+    assert all(arm[0] not in {"click", "fire", "firekey"} for arm in explorer.arms)
+
+    explorer.reset_game({"controls": "WASD and mouse."}, allowed_keys=set(), allow_mouse=False)
+    assert all(arm[0] == "idle" for arm in explorer.arms)
 
 
-def test_actual_policy_starts_with_standard_script_without_llm(monkeypatch):
+def test_actual_policy_starts_from_engine_controls_without_llm(monkeypatch):
     import asyncio
     from PIL import Image, ImageDraw
 
@@ -674,8 +672,6 @@ def _lifecycle_policy(title_image, play_image):
             "keys": [key], "mouse_buttons": [], "mouse_position": None,
             "wheel": 0, "duration_ms": 100,
         }]})
-    policy._lifecycle_scripts = {"start": ["start-space"],
-                                 "restart": ["restart-space", "restart-enter"]}
     policy._lifecycle_script_ids = {"start-space", "restart-space", "restart-enter"}
     from agents.gcastarter import VisualTitleMatcher
     from agents.gcastarter import _gray
@@ -687,7 +683,6 @@ def _lifecycle_policy(title_image, play_image):
     policy._lifecycle_retry_cooldown_s = 2.0
     policy._lifecycle_retry_after = 0.0
     policy._lifecycle_blocked_until_non_title = False
-    policy._lifecycle_recommendations = {"start": [], "restart": []}
     policy._active_script = policy._script_library.scripts["cpu-move"]
     policy._active_script_step = 0
     policy._set_active_step_duration(100, 20)
@@ -752,19 +747,26 @@ def test_lifecycle_scripts_are_not_exploration_arms():
     assert arms == [("script", "cpu-forward")]
 
 
-def test_any_key_start_adds_supported_gameplay_key_fallbacks():
+def test_scripts_using_declared_lifecycle_keys_are_not_exploration_arms():
     from agents._gcastarter.strategic_scripts import ScriptLibrary
     from agents.gcastarter import GcaStarterPolicy
 
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
-    policy._script_library = ScriptLibrary(allowed_keys={"w", "ArrowLeft"}, allow_mouse=False)
-    policy._allow_mouse = False
+    policy._lifecycle_script_ids = {"start-space"}
+    policy._lifecycle_keys = {"Space"}
+    policy._script_library = ScriptLibrary(allowed_keys={"Space", "ArrowUp"},
+        allow_mouse=False)
+    policy._script_library.register_cpu_script({"script_id": "cpu-space", "steps": [{
+        "keys": ["Space"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 100}]})
+    policy._script_library.register_cpu_script({"script_id": "cpu-up", "steps": [{
+        "keys": ["ArrowUp"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 100}]})
 
-    policy._register_v2_lifecycle_scripts({"w", "ArrowLeft"}, ["w"], [], any_key_starts=True)
+    arms = policy._v2_exploration_arms([("script", "start-space"),
+        ("script", "cpu-space"), ("script", "cpu-up")])
 
-    assert policy._lifecycle_scripts["start"] == ["start-w", "start-arrowleft"]
-    assert all(script_id in policy._script_library.scripts
-               for script_id in policy._lifecycle_scripts["start"])
+    assert arms == [("script", "cpu-up")]
 
 
 def test_initial_gameplay_without_public_start_cue_is_not_sent_lifecycle_input(monkeypatch):
@@ -1567,7 +1569,7 @@ def _jpeg_image(gray):
     return stream.getvalue()
 
 
-def test_explorer_reset_reloads_compatible_standard_gameplay_scripts():
+def test_explorer_reset_registers_new_cpu_scripts_and_retains_episode_scripts():
     from agents.gcastarter import GcaStarterPolicy, NotebookExplorer
     from agents._gcastarter.strategic_scripts import ScriptLibrary
 
@@ -1575,17 +1577,16 @@ def test_explorer_reset_reloads_compatible_standard_gameplay_scripts():
     policy.explorer = NotebookExplorer(seed=1)
     policy._script_library = ScriptLibrary(allowed_keys={"w", "a", "s", "d", "Space"},
         allow_mouse=True)
-    policy._lifecycle_scripts = {"start": [], "restart": []}
     policy._lifecycle_script_ids = set()
-    policy._load_standard_script_library()
-    gameplay_ids = {script_id for script_id in policy._script_library.scripts
-        if script_id not in policy._lifecycle_script_ids}
-    assert gameplay_ids
+    learned = policy._script_library.register_cpu_script({"script_id": "learned-in-episode",
+        "steps": [{"keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+            "wheel": 0, "duration_ms": 200}]})
 
     policy._reset_v2_explorer({"controls": "WASD and Space.", "width": 96, "height": 60}, 2.0)
 
     pool_ids = {arm[1] for arm in policy.explorer.arms if arm[0] == "script"}
-    assert gameplay_ids <= pool_ids
+    assert learned["script_id"] in policy._script_library.scripts
+    assert learned["script_id"] in pool_ids
     assert not (pool_ids & policy._lifecycle_script_ids)
 
 
@@ -1615,7 +1616,6 @@ def test_strategic_call_uses_structured_schema_and_samples_screenshots():
             self.call = kwargs
             return {"text": "{}", "parsed": {
                 "recommended_script_ids": [],
-                "lifecycle_recommendations": {"start": [], "restart": []},
                 "new_scripts": [], "findings": "No change recommended."}}, 0.25
 
     class DebugWriter:
@@ -1691,12 +1691,12 @@ def test_strategic_call_uses_structured_schema_and_samples_screenshots():
     prompt, _, screenshot_index = policy._strategic_prompt(30.0)
     assert "sampled every 0.6s" in prompt
     assert "new_scripts <= 30" in prompt
-    assert "findings <= 50 words" in prompt
+    assert "findings <= 300 words" in prompt
     assert [item["t"] for item in screenshot_index] == [float(t) for t in range(21, 31)]
     assert "19.9" not in prompt
     assert "20.0" in prompt and "29.9" in prompt
     assert policy.client.call["schema"]["required"] == [
-        "recommended_script_ids", "lifecycle_recommendations", "new_scripts", "findings"]
+        "recommended_script_ids", "new_scripts", "findings"]
     assert policy._metrics["gcastarter_strategic_requests"] == 1
 
 
@@ -1800,12 +1800,10 @@ def test_strategic_schedule_uses_initial_wait_then_configured_interval(frequency
     policy.explorer.last_elapsed = -1.0
     policy._active_script = None
     policy._previous_script = None
-    policy._lifecycle_scripts = {"start": [], "restart": []}
     policy._lifecycle_script_ids = set()
     policy._lifecycle_recovery = None
     policy._lifecycle_recovery_timeout_s = 10.0
     policy._lifecycle_blocked_until_non_title = False
-    policy._lifecycle_recommendations = {"start": [], "restart": []}
     policy._gameplay_confirmed = False
     policy._trace_writer = None
     policy._strategic_submission = None
@@ -1923,7 +1921,6 @@ def test_v3_strategic_prompt_loads_the_requested_score_controller_contract():
             context=SimpleNamespace(control_notes="Use arrows."))))
     policy._script_library = SimpleNamespace(scripts={})
     policy._strategic_history = []
-    policy._lifecycle_scripts = {"start": [], "restart": []}
     user_prompt, images, screenshot_index = policy._strategic_prompt(10)
 
     assert images == []
@@ -1948,14 +1945,13 @@ def test_harvest_truncates_generated_findings_to_configured_limit():
     policy._script_queue.replace([])
     policy.explorer = type("Explorer", (), {"arms": []})()
     policy._strategic_completed = ("req", {"parsed": {
-        "recommended_script_ids": [], "lifecycle_recommendations": {"start": [], "restart": []},
+        "recommended_script_ids": [],
         "new_scripts": [], "findings": "one two three four five six seven"}},
         .2, None, 1.0, 1.2)
     policy._strategic_submission = {"context_generation": 0}
     policy._strategic_context_generation = 0
     policy._strategic_max_words = 4
     policy._strategic_max_scripts = 0
-    policy._lifecycle_scripts = {"start": [], "restart": []}
     policy._lifecycle_script_ids = set()
     policy._script_origin_request_ids = {}
     policy._metrics = {}
@@ -2047,7 +2043,37 @@ def test_v2_episode_reset_clears_previous_strategic_findings():
     assert policy._previous_strategic_findings == ""
 
 
-def test_configured_findings_limit_is_used_in_prompt_schema_and_retained_memory():
+def test_v2_findings_default_limit_is_300_words():
+    from agents._gcastarter.agent import GcaStarterV2Policy
+    from agents._gcastarter.strategic_scripts import strategic_response_schema
+
+    policy = GcaStarterV2Policy({"gcastarter_cpu_only": True})
+    assert policy._strategic_max_words == 300
+    assert "0,299" in strategic_response_schema()["properties"]["findings"]["pattern"]
+
+
+def test_cross_game_strategic_memory_merges_duplicate_free_general_advice(tmp_path):
+    from agents._gcastarter.strategic_memory import consolidate_memory
+
+    path = tmp_path / "memory.md"
+    path.write_text("- Compare actions against the score objective.\n", encoding="utf-8")
+    updated = consolidate_memory(path,
+        "- Compare actions against the score objective.\n"
+        "- Observe threats before committing to a route.", max_words=100)
+
+    assert updated.count("Compare actions against the score objective") == 1
+    assert "Observe threats" in updated
+    assert path.read_text(encoding="utf-8").strip() == updated
+
+
+def test_gameplay_policy_does_not_own_cross_game_memory_consolidation():
+    from agents._gcastarter.agent import GcaStarterV2Policy
+
+    policy = GcaStarterV2Policy({"gcastarter_cpu_only": True})
+    assert not hasattr(policy, "_consolidate_episode_memory")
+
+
+def test_configured_findings_limit_is_used_in_prompt_schema_and_retained_memory(tmp_path):
     from types import SimpleNamespace
     from agents._gcastarter.agent import GcaStarterV2Policy
     from agents._gcastarter.strategic_scripts import ScriptLibrary, strategic_response_schema
@@ -2060,14 +2086,15 @@ def test_configured_findings_limit_is_used_in_prompt_schema_and_retained_memory(
     policy._strategic_screenshots.clear()
     policy._strategic_history.clear()
     policy._script_library = ScriptLibrary(allowed_keys=set(), allow_mouse=False)
-    policy._lifecycle_scripts = {"start": [], "restart": []}
+    memory_path = tmp_path / "memory.md"
+    memory_path.write_text("Prefer actions with repeatable score gains.", encoding="utf-8")
+    policy._strategic_memory_path = memory_path
     findings = " ".join(f"word{i}" for i in range(60))
     policy._previous_strategic_findings = findings
 
     prompt, _, _ = policy._strategic_prompt(10.0)
     schema = strategic_response_schema(max_words=policy._strategic_max_words)
     response = {"recommended_script_ids": [],
-        "lifecycle_recommendations": {"start": [], "restart": []},
         "new_scripts": [], "findings": findings}
     validated = policy._script_library.validate_response(response,
         max_new_scripts=policy._strategic_max_scripts,
@@ -2078,6 +2105,7 @@ def test_configured_findings_limit_is_used_in_prompt_schema_and_retained_memory(
 
     assert "within 80 words" in policy._strategic_system_prompt()
     assert f"Previous findings (max 80 words):\n{findings}" in prompt
+    assert "Prefer actions with repeatable score gains." in prompt
     assert schema["properties"]["findings"]["pattern"]
     assert validated.findings == findings
     assert policy._previous_strategic_findings == findings
@@ -2118,9 +2146,10 @@ def test_partial_start_click_visual_transition_returns_to_cpu_script_exploration
         previous_result=incomplete_feedback)
     first_active_decision = asyncio.run(policy.decide(first_active))
     assert policy._lifecycle_state == "start"
-    assert policy._previous_script is None
+    assert policy._previous_script is not None
+    assert policy._previous_script["source"] == "gcastarter_cpu_script"
     assert policy._strategic_history[-1]["physical_execution_status"] == "unverified"
-    assert first_active_decision.decision.plan.actions == []
+    assert first_active_decision.decision.plan.actions
     policy.explorer.arm = None
 
     second_active = _production_observation(.4, active_bytes,

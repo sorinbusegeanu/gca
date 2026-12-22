@@ -1,6 +1,7 @@
 """Standalone GCA Starter V2 policy implementation."""
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 from typing import Any, Mapping
@@ -62,6 +63,7 @@ class GcaStarterV2Policy(GcaStarterV2Mixin):
         self._trace_writer = None
         self.debug_dump_enabled = bool(config.get("gcastarter_debug", False))
         self.debug_dump_writer = None
+        self._ppocr_shadow = None
         self._last_action_source = None
         self._reset_v2_episode_state()
 
@@ -114,6 +116,9 @@ class GcaStarterV2Policy(GcaStarterV2Mixin):
         return action_id
 
     async def activate(self, context) -> None:
+        prior_ocr_worker, self._ppocr_shadow = self._ppocr_shadow, None
+        if prior_ocr_worker is not None:
+            await asyncio.to_thread(prior_ocr_worker.close)
         pending = self._invalidate_episode_requests()
         if pending is not None and self.debug_dump_writer is not None:
             await asyncio.gather(pending, return_exceptions=True)
@@ -144,6 +149,10 @@ class GcaStarterV2Policy(GcaStarterV2Mixin):
                 self.debug_dump_writer.close()
             self.debug_dump_writer = AsyncDebugDumpWriter(
                 root / "gcastarter_debug" / f"{run_id}_{game_id}", episode_id=episode_id)
+            from agents._gcastarter.ppocr_shadow import PPOCRShadowWorker
+            self._ppocr_shadow = PPOCRShadowWorker(
+                self.debug_dump_writer, root=Path(__file__).resolve().parents[2],
+                trace_writer=self._trace_writer)
             if self.client is not None:
                 self.client.debug_writer = self.debug_dump_writer
                 if self.backend == "codex_app_server":
@@ -162,6 +171,9 @@ class GcaStarterV2Policy(GcaStarterV2Mixin):
                     "phase": "opportunity_evaluated", **record},
                     elapsed_s=float(self._start_restart_eval_last_elapsed))
         self._invalidate_episode_requests()
+        ocr_worker, self._ppocr_shadow = self._ppocr_shadow, None
+        if ocr_worker is not None:
+            await asyncio.to_thread(ocr_worker.close)
         temporary = getattr(self, "_strategic_temp", None)
         if temporary is not None:
             temporary.cleanup()

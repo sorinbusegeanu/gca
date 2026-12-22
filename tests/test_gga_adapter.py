@@ -169,6 +169,32 @@ def test_official_context_derives_control_permissions_from_public_instructions(
         assert {action["key"] for action in action_space} == actual.allowed_keys
 
 
+def test_standard_benchmark_games_declare_detected_lifecycle_keys():
+    import json
+
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    manifest = json.loads((ROOT / "games/benchmark/gga-practice/games.json").read_text())
+    expected = {
+        "asteroid_capitalist": set(),
+        "blarglike": {"r"},
+        "cavebots": set(),
+        "off_line": {"Space"},
+    }
+    for game_id, expected_keys in expected.items():
+        record = manifest["games"][game_id]
+        observation = SimpleNamespace(image=_jpeg(), info={
+            "game_id": game_id, "title": record["title"],
+            "description": record.get("description", ""),
+            "controls": record["controls"], "width": 1600, "height": 1000,
+        })
+        tools = runtime.protocol.tools(1600, 1000)
+        context = _build_context(observation, episode_id=f"controls-{game_id}",
+            runtime=runtime, tools=tools)
+        controls = context.game.player.controls
+        assert controls.lifecycle_keys == expected_keys
+        assert not controls.allowed_keys.intersection(expected_keys)
+
+
 def test_confirmed_official_key_input_is_a_causal_dispatch_and_execution_record():
     from agents.gga_adapter import _action_outcome
     from harnesses.lifecycle import causal_dispatched_actions
@@ -1330,6 +1356,54 @@ def test_click_termination_is_not_inferred_from_scheduled_duration():
         frame_duration_ms=50, viewport=(1280, 720))
     assert record.status == "unverified"
     assert record.actual_duration_ms is None
+
+
+def test_dispatched_play_click_is_completed_despite_empty_same_frame_runtime_hold_snapshot():
+    from agents._gcastarter.execution_verification import verify_script_step
+
+    invocation = "restart-click-run"
+    native = "click-native"
+    dispatches = [
+        {"script_execution_id": invocation, "script_step_index": 0,
+         "execution_id": native, "event": "mousedown", "button": "left",
+         "client_x": 820, "client_y": 616, "coordinate_space": "pixels",
+         "input_dispatch_frame": 2952,
+         "physical_input_state": {"keys": [], "buttons": ["left"],
+             "x": 820, "y": 616, "wheel": 0}},
+        {"script_execution_id": invocation, "script_step_index": 0,
+         "execution_id": native, "event": "mousemove", "client_x": 820,
+         "client_y": 616, "coordinate_space": "pixels",
+         "input_dispatch_frame": 2952,
+         "physical_input_state": {"keys": [], "buttons": ["left"],
+             "x": 820, "y": 616, "wheel": 0}},
+        {"script_execution_id": invocation, "script_step_index": 0,
+         "execution_id": native, "event": "mouseup", "button": "left",
+         "input_dispatch_frame": 2953,
+         "physical_input_state": {"keys": [], "buttons": [], "wheel": 0}},
+    ]
+    completions = [
+        {"script_execution_id": invocation, "script_step_index": 0,
+         "execution_id": native, "state": "running", "started_frame": 2952,
+         "observed_frame": 2952, "frame_duration_ms": 50.0,
+         "actual_input": True, "held_keys": [], "held_buttons": []},
+        {"script_execution_id": invocation, "script_step_index": 0,
+         "execution_id": native, "state": "completed", "started_frame": 2952,
+         "terminated_frame": 2953, "observed_frame": 2956,
+         "termination_timing_source": "runtime_program_horizon_confirmed",
+         "frame_duration_ms": 50.0, "actual_input": True,
+         "held_keys": [], "held_buttons": []},
+    ]
+
+    record = verify_script_step(script_id="restart-click-play",
+        script_execution_id=invocation, step_index=0,
+        requested_inputs={"keys": [], "mouse_buttons": ["left"],
+            "mouse_position": [.5125, .616], "mouse_coordinate_space": "normalized",
+            "wheel": 0}, requested_duration_ms=50,
+        dispatch_events=dispatches, completion_events=completions,
+        frame_duration_ms=50, viewport=(1600, 1000), final_chunk=True)
+
+    assert record.status == "completed"
+    assert record.actual_hold_duration_ms == 50
 
 
 def test_running_program_does_not_use_delayed_observation_frame_as_termination():

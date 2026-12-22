@@ -11,6 +11,7 @@ import json
 import math
 import os
 from pathlib import Path
+import subprocess
 import sys
 import shutil
 import statistics
@@ -25,8 +26,8 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V2.7.4"
-BENCHMARK_VERSION = "V2.7.4-GCA-Starter"
+VERSION = "V3.0.0"
+BENCHMARK_VERSION = "V3.0.0-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -194,8 +195,10 @@ def _argument_parser() -> argparse.ArgumentParser:
         metavar="SECONDS", help="initial delay before the first strategic LLM request (default: 10)")
     parser.add_argument("--max-scripts", type=_non_negative_integer, default=30,
         metavar="COUNT", help="maximum new scripts per strategic response (default: 30)")
-    parser.add_argument("--max-words", type=_non_negative_integer, default=50,
-        metavar="COUNT", help="maximum cumulative findings words per strategic response (default: 50)")
+    parser.add_argument("--max-words", type=_non_negative_integer, default=300,
+        metavar="COUNT", help="maximum cumulative findings words per strategic response (default: 300)")
+    parser.add_argument("--train", action="store_true",
+        help="train cross-game strategic memory after each game using the same gameplay agent")
     parser.add_argument("--sample-freq", type=_positive_frequency_seconds, default=0.6,
         metavar="SECONDS", help="seconds between strategic screenshots (default: 0.6)")
     parser.add_argument("--debug", action="store_true",
@@ -216,6 +219,65 @@ def _argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--duration", type=_positive_seconds, default=None, metavar="SECONDS",
         help="gameplay duration for each game, in seconds (default: 300; --fasteval: 100)")
     return parser
+
+
+async def _run_training_games(v2_config: GcaStarterV2Config,
+                              game_order: tuple[str, ...], output: Path,
+                              stdout_lines: list[str]) -> int:
+    """Play training games sequentially and consolidate memory between games."""
+    model = v2_config.strategic_model
+    if model is None:
+        raise ValueError("cross-game memory training requires a strategic model")
+    from agents._gcastarter.strategic_memory import DEFAULT_MEMORY_PATH
+    training_rows = []
+    training_root = Path(output) / "training"
+    for index, game_id in enumerate(game_order, start=1):
+        game_output = training_root / f"{index:02d}-{game_id}"
+        evaluation = EvaluationSettings(game_ids=(game_id,),
+            duration_s=v2_config.evaluation.duration_s, repetitions=1,
+            seed=v2_config.evaluation.seed + index - 1,
+            benchmark_version=v2_config.evaluation.benchmark_version,
+            run_id=f"{v2_config.evaluation.run_id}-train-{index:02d}-{game_id}",
+            output=game_output, artifact_profile=v2_config.evaluation.artifact_profile,
+            no_postmortem=True)
+        one_game = GcaStarterV2Config(evaluation=evaluation,
+            strategic_model=v2_config.strategic_model,
+            strategic_prompt=v2_config.strategic_prompt,
+            script_execution=v2_config.script_execution, debug=v2_config.debug)
+        print(f"training_game={index}/{len(game_order)} game={game_id}", flush=True)
+        status = await run_gcastarter_v2_benchmark(one_game)
+        if status != 0:
+            raise RuntimeError(f"training gameplay failed for {game_id} with status {status}")
+        traces = sorted((game_output / "episodes").glob("*/trace.jsonl"))
+        if len(traces) != 1:
+            raise RuntimeError(f"expected one trace for training game {game_id}, found {len(traces)}")
+        report_path = game_output / "memory-consolidation.json"
+        command = [sys.executable, "-m", "tools.gcastarter_memory_training",
+            "--trace", str(traces[0]), "--memory", str(DEFAULT_MEMORY_PATH),
+            "--report", str(report_path), "--backend", model.backend,
+            "--model", model.model_id, "--reasoning", model.reasoning_effort or "medium",
+            "--timeout-s", str(model.timeout_s)]
+        if model.endpoint:
+            command.extend(("--endpoint", model.endpoint))
+        completed = subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
+                                   check=False)
+        if completed.returncode != 0:
+            raise RuntimeError(f"memory consolidation failed after {game_id}: "
+                f"{completed.stderr.strip() or completed.stdout.strip()}")
+        consolidation = json.loads(report_path.read_text(encoding="utf-8"))
+        row = {"game_id": game_id, "gameplay_status": "complete",
+            "memory_consolidation": consolidation}
+        training_rows.append(row)
+        print(f"training_memory={consolidation.get('status')} game={game_id} "
+              f"words={consolidation.get('memory_word_count', 'unchanged')}", flush=True)
+    manifest = {"version": VERSION, "agent": "same GCA Starter V3 gameplay policy",
+        "training_games": training_rows, "memory_path": str(DEFAULT_MEMORY_PATH)}
+    training_root.mkdir(parents=True, exist_ok=True)
+    (training_root / "training-manifest.json").write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    stdout_lines.append(f"training_complete games={len(training_rows)} "
+        f"memory={DEFAULT_MEMORY_PATH}")
+    return 0
 
 
 def _publish_run_artifacts(output: Path, run_id: str, stdout_lines: list[str], *,
@@ -384,6 +446,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--reasoning off/xhigh is only supported with --qwen4")
     if not cli.eval_start_restart and not cli.cpu and cli.qwen4 and cli.reasoning == "medium":
         parser.error("Qwen4 does not support --reasoning medium; use off, low, high or xhigh")
+    if cli.train and (cli.cpu or cli.eval_start_restart or
+                      cli.fasteval or cli.fasteval3 or cli.fasteval5):
+        parser.error("--train requires a strategic model and does not combine with evaluation modes")
     model_key = "qwen4" if cli.qwen4 else "qwen3.8" if cli.qwen3_8 else cli.model
     model_id = MODEL_NAMES[model_key]
     use_local_model_api = cli.qwen3_8 or cli.qwen4
@@ -427,6 +492,16 @@ def main(argv: list[str] | None = None) -> int:
         stdout_lines.append(line)
         print(line, file=output_stream, flush=True)
     emit_stdout(f"version={VERSION}")
+    if cli.train:
+        try:
+            return asyncio.run(_run_training_games(v2_config, tuple(game_order), output,
+                                                   stdout_lines))
+        except KeyboardInterrupt:
+            print("GCA Starter training interrupted", file=sys.stderr)
+            return 130
+        except Exception as exc:
+            print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
     captured_stdout, captured_stderr = io.StringIO(), io.StringIO()
     try:
         with redirect_stdout(captured_stdout), redirect_stderr(captured_stderr):

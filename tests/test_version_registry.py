@@ -25,16 +25,16 @@ def test_registered_version_resolution_preserves_explicit_version():
     assert resolve_registered_version("lumine2", "V8.8.5") == "V8.8.5"
 
 
-def test_gcastarter_v2_7_4_is_registered_as_active_cli_profile():
+def test_gcastarter_v3_0_0_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V2.7.4"
-    assert BENCHMARK_VERSION == "V2.7.4-GCA-Starter"
+    assert VERSION == "V3.0.0"
+    assert BENCHMARK_VERSION == "V3.0.0-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
-    assert "unique recovery ID" in profile["profile_description"]
+    assert "separate training workflow" in profile["profile_description"]
 
 
 def test_explicit_version_still_enforces_registered_agent_compatibility():
