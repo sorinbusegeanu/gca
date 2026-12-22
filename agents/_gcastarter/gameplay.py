@@ -209,9 +209,6 @@ class GcaStarterGameplayMixin:
         self._last_ocr_failure_messages: set[str] = set()
         self._pending_cpu_failure_feedback = deque(maxlen=128)
         self._failure_assessment_keys: set[tuple[Any, ...]] = set()
-        self._execution_assessment_keys: set[str] = set()
-        self._execution_assessment_status_keys: set[tuple[str, str]] = set()
-        self._last_strategic_execution_assessment_evidence: list[dict[str, Any]] = []
         self._debug_score_changes = deque(maxlen=256)
         self._debug_indicator_changes = deque(maxlen=256)
         self._debug_failure_assessments = deque(maxlen=128)
@@ -811,241 +808,6 @@ class GcaStarterGameplayMixin:
             accepted.append(payload)
         return accepted
 
-    def _debug_execution_assessment_evidence(self, now: float,
-            screenshot_ids: set[str], *, snapshot=None) -> list[dict[str, Any]]:
-        """Build source-grounded evidence for debug-only outcome assessment."""
-        snapshot = snapshot if isinstance(snapshot, Mapping) else {}
-        window_start = float(now) - float(getattr(
-            self, "_strategic_interval_s", STRATEGIC_INTERVAL_S))
-        grouped: dict[str, dict[str, Any]] = {}
-        available_screenshots = sorted((float(timestamp), str(observation_id))
-            for timestamp, observation_id, _path in snapshot.get("screenshots",
-                getattr(self, "_strategic_screenshots", ()))
-            if observation_id and window_start <= float(timestamp) <= float(now) and
-            str(observation_id) in screenshot_ids)
-        for row in snapshot.get("history", getattr(self, "_strategic_history", ())):
-            if not isinstance(row, Mapping) or not window_start <= float(
-                    row.get("t", -1)) <= float(now):
-                continue
-            if row.get("physical_execution_status") != "completed":
-                continue
-            execution_id = str(row.get("script_execution_id") or "")
-            script_id = str(row.get("script_id") or "")
-            if not execution_id or not script_id:
-                continue
-            item = grouped.setdefault(execution_id, {"script_id": script_id,
-                "execution_id": execution_id, "source": row.get("source"),
-                "execution_request_id": row.get("request_id"),
-                "physical_execution_statuses": [], "visual_pixel_changes": [],
-                "physical_execution_records": [],
-                "score_changes": [], "indicator_changes": [],
-                "explicit_failure_messages": [],
-                "screenshot_pairs": [], "supporting_observation_ids": [],
-                "execution_observation_timestamps": {},
-                "visual_evidence_available": False})
-            if item["script_id"] != script_id:
-                continue
-            if row.get("request_id") and not item.get("execution_request_id"):
-                item["execution_request_id"] = row.get("request_id")
-            if row.get("recommendation_source_observation_id"):
-                item["recommendation_source_observation_id"] = row.get(
-                    "recommendation_source_observation_id")
-            if isinstance(row.get("recommendation_source_timestamp_s"), (int, float)):
-                item["recommendation_source_timestamp_s"] = row.get(
-                    "recommendation_source_timestamp_s")
-            item.setdefault("recommendation_screenshot_observation_ids", [])
-            for source_id in row.get("recommendation_screenshot_observation_ids", ()):
-                if source_id and str(source_id) not in item[
-                        "recommendation_screenshot_observation_ids"]:
-                    item["recommendation_screenshot_observation_ids"].append(str(source_id))
-            status = row.get("physical_execution_status")
-            if status and status not in item["physical_execution_statuses"]:
-                item["physical_execution_statuses"].append(status)
-            execution_record = row.get("execution_record")
-            if isinstance(execution_record, Mapping):
-                item["physical_execution_records"].append({key: execution_record.get(key)
-                    for key in ("step_index", "native_execution_ids", "requested_inputs",
-                        "confirmed_physical_inputs", "requested_duration_ms",
-                        "actual_duration_ms", "actual_hold_duration_ms", "status")})
-            for field in ("before_observation_id", "after_observation_id"):
-                obs_id = row.get(field)
-                if obs_id and str(obs_id) in screenshot_ids and str(obs_id) not in item[
-                        "supporting_observation_ids"]:
-                    item["supporting_observation_ids"].append(str(obs_id))
-            item.setdefault("execution_observation_ids", [])
-            item.setdefault("execution_source_timestamps", [])
-            for obs_id in (row.get("before_observation_id"), row.get("after_observation_id")):
-                if obs_id and str(obs_id) not in item["execution_observation_ids"]:
-                    item["execution_observation_ids"].append(str(obs_id))
-                if obs_id:
-                    matched_time = next((stamp for stamp, candidate_id in available_screenshots
-                        if candidate_id == str(obs_id)), None)
-                    if matched_time is not None:
-                        item["execution_observation_timestamps"][str(obs_id)] = matched_time
-            if isinstance(row.get("t"), (int, float)):
-                item["execution_source_timestamps"].append(float(row["t"]))
-            before_id = str(row.get("before_observation_id") or "")
-            after_id = str(row.get("after_observation_id") or "")
-            if (before_id and after_id and before_id in screenshot_ids and
-                    after_id in screenshot_ids):
-                pair = {"before_observation_id": before_id,
-                    "after_observation_id": after_id}
-                if pair not in item["screenshot_pairs"]:
-                    item["screenshot_pairs"].append(pair)
-            if (isinstance(row.get("visual_response"), (int, float)) and
-                    str(row.get("after_observation_id") or "") in screenshot_ids):
-                item["visual_pixel_changes"].append({
-                    "observation_id": row.get("after_observation_id"),
-                    "pixel_change": row["visual_response"]})
-        for item in grouped.values():
-            execution_id = item["execution_id"]
-            for text_record in snapshot.get("gameplay_text", getattr(
-                    self, "_gameplay_text_observations", ())):
-                if not isinstance(text_record, Mapping):
-                    continue
-                if not window_start <= float(text_record.get("source_timestamp_s", -1)) <= float(now):
-                    continue
-                source_id = str(text_record.get("source_observation_id") or "")
-                if source_id not in screenshot_ids:
-                    continue
-                for failure in text_record.get("failure_feedback", ()):
-                    if (isinstance(failure, Mapping) and
-                            str(failure.get("execution_id") or "") == execution_id):
-                        item["explicit_failure_messages"].append({
-                            "text": failure.get("message"),
-                            "source_observation_id": source_id,
-                            "source_timestamp_s": text_record.get("source_timestamp_s"),
-                            "target_coordinates": failure.get("target_coordinates"),
-                            "association_status": failure.get("association_status")})
-            for change in snapshot.get("score_changes", getattr(self, "_debug_score_changes", ())):
-                candidates = change.get("candidate_execution_ids") or ()
-                if execution_id in {str(value) for value in candidates}:
-                    item["score_changes"].append({key: change.get(key) for key in (
-                        "previous_score", "current_score", "score_delta", "source_observation_id",
-                        "attribution_status")})
-                    source_id = change.get("source_observation_id")
-                    if source_id and str(source_id) in screenshot_ids and str(source_id) not in item[
-                            "supporting_observation_ids"]:
-                        item["supporting_observation_ids"].append(str(source_id))
-            for change in snapshot.get("indicator_changes",
-                    getattr(self, "_debug_indicator_changes", ())):
-                execution_matches = any(str(execution.get("execution_id")) == execution_id
-                    for execution in change.get("executions", ()))
-                if not execution_matches and change.get("progress_attribution") != "passive":
-                    continue
-                item["indicator_changes"].append({key: change.get(key) for key in (
-                    "indicator_name", "indicator_kind", "previous_value", "current_value",
-                    "delta", "progress_attribution", "previous_source_observation_id",
-                    "source_observation_id", "previous_source_timestamp_s",
-                    "source_timestamp_s")})
-                for field in ("previous_source_observation_id", "source_observation_id"):
-                    source_id = change.get(field)
-                    if source_id and str(source_id) in screenshot_ids and str(source_id) not in item[
-                            "supporting_observation_ids"]:
-                        item["supporting_observation_ids"].append(str(source_id))
-            item["visual_evidence_available"] = bool(item["supporting_observation_ids"])
-        return list(grouped.values())
-
-    def _record_v2_execution_assessments(self, assessments: Any, *, request_id: str,
-            evidence: Any, submitted_screenshot_ids: Any = ()) -> list[dict[str, Any]]:
-        """Log only assessments matching an execution and screenshots in this request."""
-        if (getattr(self, "debug_dump_writer", None) is None or
-                not isinstance(assessments, list) or not isinstance(evidence, list)):
-            return []
-        known = {str(row.get("execution_id")): row for row in evidence
-            if isinstance(row, Mapping) and row.get("execution_id")}
-        submitted_ids = {str(value) for value in submitted_screenshot_ids if value}
-        keys = getattr(self, "_execution_assessment_keys", None)
-        if keys is None:
-            keys = self._execution_assessment_keys = set()
-        status_keys = getattr(self, "_execution_assessment_status_keys", None)
-        if status_keys is None:
-            status_keys = self._execution_assessment_status_keys = set()
-        accepted = []
-        accepted_ids: set[str] = set()
-        for item in assessments:
-            if not isinstance(item, Mapping):
-                self._emit_v2_debug_event("gcastarter.gameplay_outcome_reference_issue", {
-                    "request_id": request_id, "reference_status": "invalid",
-                    "reason": "assessment is not an object"})
-                continue
-            execution_id = str(item.get("execution_id") or "")
-            source = known.get(execution_id)
-            observation_ids = item.get("supporting_observation_ids")
-            issue = None
-            issue_status = "invalid"
-            if not execution_id:
-                issue = "missing execution ID"
-            elif source is None:
-                issue = "execution ID was not supplied"
-            elif str(item.get("script_id") or "") != source.get("script_id"):
-                issue = "script ID does not match execution evidence"
-            elif item.get("outcome") not in {"effective", "ineffective", "neutral", "uncertain"}:
-                issue = "unsupported outcome value"
-            elif not isinstance(item.get("explanation"), str) or not item["explanation"].strip():
-                issue = "missing outcome explanation"
-            elif not isinstance(observation_ids, list):
-                issue, issue_status = "supporting observation IDs are not a list", "invalid"
-            elif not observation_ids and item.get("outcome") != "uncertain":
-                issue, issue_status = "no supporting observation IDs cited", "unreviewed"
-            elif any(str(value) not in source.get("supporting_observation_ids", ())
-                    for value in observation_ids):
-                issue = "observation ID does not belong to execution evidence"
-            elif any(str(value) not in submitted_ids for value in observation_ids):
-                issue = "observation ID was not submitted in this request"
-            if issue:
-                self._emit_v2_debug_event("gcastarter.gameplay_outcome_reference_issue", {
-                    "request_id": request_id,
-                    "execution_request_id": (source.get("execution_request_id")
-                        if isinstance(source, Mapping) else None),
-                    "script_id": item.get("script_id"), "execution_id": execution_id or None,
-                    "referenced_observation_ids": list(observation_ids)
-                        if isinstance(observation_ids, list) else [],
-                    "reference_status": issue_status, "reason": issue})
-                continue
-            if execution_id in keys:
-                self._emit_v2_debug_event("gcastarter.gameplay_outcome_reference_issue", {
-                    "request_id": request_id,
-                    "execution_request_id": source.get("execution_request_id"),
-                    "script_id": source.get("script_id"), "execution_id": execution_id,
-                    "referenced_observation_ids": list(observation_ids),
-                    "reference_status": "ambiguous",
-                    "reason": "execution was already assessed"})
-                continue
-            keys.add(execution_id)
-            accepted_ids.add(execution_id)
-            has_visual_evidence = bool(observation_ids)
-            payload = {"request_id": request_id,
-                "assessment_request_id": request_id,
-                "execution_request_id": source.get("execution_request_id"),
-                "script_id": source["script_id"],
-                "execution_id": execution_id, "execution_ids": [execution_id],
-                "outcome": item["outcome"],
-                "evidence_reference_status": ("directly_reviewed" if has_visual_evidence else
-                    "inferred_without_visual_evidence"),
-                "outcome_basis": ("inferred_from_directly_reviewed_evidence" if
-                    has_visual_evidence else "uncertain_insufficient_visual_evidence"),
-                "explanation": item["explanation"].strip()[:500],
-                "supporting_observation_ids": list(dict.fromkeys(
-                    str(value) for value in observation_ids)),
-                "evidence_snapshot": dict(source),
-                "submitted_screenshot_observation_ids": sorted(submitted_ids)}
-            self._emit_v2_debug_event("gcastarter.gameplay_outcome_assessment", payload)
-            accepted.append(payload)
-        for execution_id, source in known.items():
-            key = (request_id, execution_id)
-            if execution_id in accepted_ids or key in status_keys:
-                continue
-            status_keys.add(key)
-            self._emit_v2_debug_event("gcastarter.gameplay_outcome_evidence_status", {
-                "request_id": request_id,
-                "execution_request_id": source.get("execution_request_id"),
-                "script_id": source.get("script_id"), "execution_id": execution_id,
-                "observation_ids": list(source.get("supporting_observation_ids", ())),
-                "evidence_status": "unreviewed",
-                "reason": "no accepted A03 assessment referenced this execution"})
-        return accepted
-
     def _record_v2_score_execution(self, previous, physical: str,
                                    completed_at_s: float) -> None:
         """Retain verified CPU execution intervals for score-delta attribution."""
@@ -1213,9 +975,15 @@ class GcaStarterGameplayMixin:
                 "verified_executions": tuple(dict(item) for item in
                     getattr(self, "_score_execution_history", ()))})
             if score is not None:
-                self._latest_valid_score_reading = {"value": score,
-                    "source_observation_id": source_id,
-                    "source_timestamp_s": source_time}
+                previous_latest = getattr(self, "_latest_valid_score_reading", None)
+                previous_time = (previous_latest.get("source_timestamp_s")
+                    if isinstance(previous_latest, Mapping) else None)
+                if (not isinstance(previous_time, (int, float)) or
+                        (isinstance(source_time, (int, float)) and
+                         float(source_time) >= float(previous_time))):
+                    self._latest_valid_score_reading = {"value": score,
+                        "source_observation_id": source_id,
+                        "source_timestamp_s": source_time}
         readings.sort(key=lambda item: (item["source_timestamp_s"] is None,
             item["source_timestamp_s"] if item["source_timestamp_s"] is not None else 0.0))
         return tuple(readings)
@@ -1729,7 +1497,6 @@ class GcaStarterGameplayMixin:
                 source = path
             prepared_screenshots.append((timestamp, observation_id, Path(source)))
         screenshots = prepared_screenshots
-        self._last_strategic_execution_assessment_evidence = []
         history = [dict(row) for row in snapshot.get("history", tuple(self._strategic_history))
                    if window_start <= float(row.get("t", -1)) <= now]
         # Keep the exact structured history used both in the prompt and in the

@@ -89,9 +89,9 @@ def test_postmortem_gameplay_outcome_metrics_deduplicate_invocations_and_render_
             "script_id": "dodge", "execution_id": "inv-2", "outcome": "uncertain"}},
     ]
     metrics = calculate_gameplay_outcome_metrics(events)
-    assert metrics["eligible_execution_count"] == 2
+    assert metrics["eligible_execution_count"] == 3
     assert metrics["assessed_execution_count"] == 2
-    assert metrics["assessed_percentage"] == 100.0
+    assert metrics["assessed_percentage"] == 200 / 3
     assert metrics["outcome_counts"] == {
         "effective": 1, "ineffective": 0, "neutral": 0, "uncertain": 1}
     assert metrics["outcome_percentages"] == {
@@ -103,7 +103,7 @@ def test_postmortem_gameplay_outcome_metrics_deduplicate_invocations_and_render_
         {"game_id": "test", "episode_id": "ep-2", "duration_s": 4,
             "trace_metrics": {"strategic_llm": {}}, "gameplay_outcome_metrics": metrics}]})
     assert "Gameplay outcome assessments" in rendered
-    assert "| test | 4/4 (100.0%)" in rendered
+    assert "| test | 4/6 (66.7%)" in rendered
     assert "dodge: 0/0; fire: 2/0" in rendered
 
 
@@ -149,7 +149,232 @@ def test_postmortem_outcome_chapter_summarizes_measurement_coverage_and_limits()
     assert "| test | 1/1 (100.0%) | 1/1 (100.0%)" in rendered
 
 
-def test_recommendation_freshness_requires_correlated_response_execution_and_a03_outcome():
+def test_postmortem_gpt_assessment_uses_verified_execution_and_screenshots(tmp_path):
+    from PIL import Image
+    from tools.gga_postmortem import analyze_visual_response, prepare_visual_evidence
+
+    screenshot_rows = []
+    for index, observation_id in enumerate(("before", "after")):
+        path = tmp_path / f"{observation_id}.jpg"
+        Image.new("RGB", (16, 16), (index * 100, 0, 0)).save(path)
+        screenshot_rows.append({"event_type": "evidence.screenshot_retained",
+            "elapsed_gameplay_s": index + 1,
+            "payload": {"observation_id": observation_id, "path": path.name}})
+    events = [*screenshot_rows, {"event_type": "gcastarter.gameplay_execution_evidence",
+        "elapsed_gameplay_s": 1.5, "payload": {"execution_id": "exec-1",
+            "script_id": "move-right", "physical_execution_status": "completed",
+            "physical_execution_verified": True,
+            "physical_execution_record": {"status": "completed",
+                "actual_duration_ms": 200, "requested_inputs": {"keys": ["d"]}},
+            "before_observation_id": "before", "after_observation_id": "after",
+            "visual_pixel_change": .15}}]
+    evidence = prepare_visual_evidence(events, tmp_path, game_id="game", duration_s=3)
+    assert [row["execution_id"] for row in evidence["verified_executions"]] == ["exec-1"]
+    response = {"state_assessments": [
+        {"screenshot_id": "before", "state": "active_gameplay",
+         "visible_progress": False, "action_correlated_change": False, "summary": "Before."},
+        {"screenshot_id": "after", "state": "active_gameplay",
+         "visible_progress": True, "action_correlated_change": True, "summary": "Moved."}],
+        "execution_assessments": [{"execution_id": "exec-1", "script_id": "move-right",
+            "outcome": "effective", "explanation": "The player moved right after the input.",
+            "supporting_observation_ids": ["before", "after"]}],
+        "problems": [], "overall_summary": "The verified input moved the player.",
+        "strategic_memory_analysis": {"useful_discoveries": "Movement worked.",
+            "redundant_or_stale_information": "None.", "incorrect_observations": "None.",
+            "useful_knowledge_retained": "Movement worked.",
+            "recommended_improvements": "Continue testing movement."}}
+    analysis = analyze_visual_response(response, evidence)
+    assert analysis["execution_assessments"][0]["execution_id"] == "exec-1"
+    assert analysis["gameplay_outcome_metrics"]["eligible_execution_count"] == 1
+    assert analysis["gameplay_outcome_metrics"]["assessed_percentage"] == 100.0
+    assert analysis["gameplay_outcome_metrics"]["outcome_counts"]["effective"] == 1
+
+
+def test_postmortem_execution_evidence_keeps_unverified_invocations_and_measures_coverage(tmp_path):
+    from PIL import Image
+    from tools.gga_postmortem import prepare_visual_evidence, calculate_postmortem_measurement_coverage
+
+    for name in ("before", "after"):
+        Image.new("RGB", (8, 8), (0, 0, 0)).save(tmp_path / f"{name}.jpg")
+    events = [
+        {"event_type": "evidence.screenshot_retained", "elapsed_gameplay_s": 1,
+         "payload": {"observation_id": "before", "path": "before.jpg"}},
+        {"event_type": "evidence.screenshot_retained", "elapsed_gameplay_s": 2,
+         "payload": {"observation_id": "after", "path": "after.jpg"}},
+        {"event_type": "gcastarter.gameplay_execution_evidence", "elapsed_gameplay_s": 1.2,
+         "payload": {"execution_id": "e1", "script_id": "move", "physical_execution_status": "completed",
+             "physical_execution_record": {"status": "completed", "requested_inputs": {"keys": ["d"]},
+                 "confirmed_physical_inputs": {"keys": ["d"]}, "actual_duration_ms": 200},
+             "before_observation_id": "before", "after_observation_id": "after",
+             "visual_pixel_change": 0.0}},
+        {"event_type": "gcastarter.gameplay_execution_evidence", "elapsed_gameplay_s": 2.2,
+         "payload": {"execution_id": "e2", "script_id": "idle", "physical_execution_status": "unverified",
+             "physical_execution_record": {"status": "unverified", "requested_inputs": {"keys": []}}}},
+    ]
+    evidence = prepare_visual_evidence(events, tmp_path, game_id="game", duration_s=3)
+
+    assert [row["execution_id"] for row in evidence["eligible_executions"]] == ["e1", "e2"]
+    assert evidence["eligible_executions"][0]["completion_s"] == 1.2
+    assert evidence["eligible_executions"][0]["start_s"] == 1.2
+    coverage = calculate_postmortem_measurement_coverage(evidence["eligible_executions"])
+    assert coverage["eligible_execution_count"] == 2
+    assert coverage["physical_execution"] == {"count": 1, "percentage": 50.0}
+    assert coverage["pixel_change"] == {"count": 1, "percentage": 50.0}
+    assert coverage["before_after_screenshots"] == {"count": 1, "percentage": 50.0}
+
+
+def test_postmortem_reconstructs_script_invocations_from_native_execution_events(tmp_path):
+    from tools.gga_postmortem import prepare_visual_evidence
+
+    events = [
+        {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": 1.0,
+         "correlations": {"script_execution_id": "inv-1", "observation_id": "obs-before"},
+         "payload": {"script_id": "fire", "step_index": 0,
+             "requested_inputs": {"keys": [], "mouse_buttons": ["left"], "wheel": 0},
+             "selected_source": "gcastarter_cpu_script", "lifecycle_owner": "cpu"}},
+        {"event_type": "action.execution", "elapsed_gameplay_s": 1.0,
+         "correlations": {"execution_id": "native-1", "script_execution_id": "inv-1"},
+         "payload": {"state": "started", "script_id": "fire"}},
+        {"event_type": "input.dispatched", "elapsed_gameplay_s": 1.05,
+         "correlations": {"execution_id": "native-1", "script_execution_id": "inv-1"},
+         "payload": {"event": "mousedown", "button": "left"}},
+        {"event_type": "action.execution", "elapsed_gameplay_s": 1.2,
+         "correlations": {"execution_id": "native-1", "script_execution_id": "inv-1"},
+         "payload": {"state": "completed", "script_id": "fire"}},
+    ]
+
+    evidence = prepare_visual_evidence(events, tmp_path, game_id="game", duration_s=2)
+
+    assert len(evidence["eligible_executions"]) == 1
+    execution = evidence["eligible_executions"][0]
+    assert execution["execution_id"] == "inv-1"
+    assert execution["script_id"] == "fire"
+    assert execution["physical_execution_confirmed"] is True
+    assert execution["physically_executed_inputs"]["mouse_buttons"] == ["left"]
+    assert execution["start_s"] == 1.0
+    assert execution["completion_s"] == 1.2
+
+
+def test_strategic_source_screenshots_and_vlm_requests_are_indexed(tmp_path):
+    from PIL import Image
+    from tools.gga_postmortem import prepare_visual_evidence, collect_strategic_request_evidence
+
+    for name in ("source", "later"):
+        Image.new("RGB", (8, 8), (1, 1, 1)).save(tmp_path / f"{name}.jpg")
+    events = [
+        {"event_type": "evidence.screenshot_retained", "elapsed_gameplay_s": 1,
+         "payload": {"observation_id": "source", "path": "source.jpg"}},
+        {"event_type": "evidence.screenshot_retained", "elapsed_gameplay_s": 2,
+         "payload": {"observation_id": "later", "path": "later.jpg"}},
+        {"event_type": "gcastarter.strategic_request_evidence", "elapsed_gameplay_s": 1,
+         "payload": {"source_observation_id": "source", "source_timestamp_s": 1,
+             "execution_evidence": [{"execution_id": "e1"}]}},
+        {"event_type": "vlm.request", "timestamp_monotonic": 100,
+         "request_id": "r1", "payload": {"request_type": "strategic_scripts",
+             "status": "valid", "parsed": {"recommended_script_ids": ["move"]},
+             "screenshot_refs": []}},
+        {"event_type": "vlm.response", "timestamp_monotonic": 102,
+         "elapsed_gameplay_s": 3, "request_id": "r1",
+         "payload": {"request_type": "strategic_scripts", "status": "valid",
+             "parsed": {"recommended_script_ids": ["move"]}}},
+        {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": 4,
+         "payload": {"selected_source": "gcastarter_strategic_script", "request_id": "r1",
+             "script_id": "move", "script_execution_id": "e1"}},
+        {"event_type": "gcastarter.gameplay_execution_evidence", "elapsed_gameplay_s": 5,
+         "payload": {"request_id": "r1", "execution_id": "e1", "script_id": "move",
+             "physical_execution_status": "completed", "physical_execution_record": {"status": "completed"}}},
+    ]
+    evidence = prepare_visual_evidence(events, tmp_path, game_id="game", duration_s=6,
+        max_screenshots=1)
+    requests = collect_strategic_request_evidence(events, evidence)
+
+    assert len(evidence["screenshots"]) == 1
+    assert requests[0]["request_id"] == "r1"
+    assert requests[0]["source_observation_ids"] == ["source"]
+    assert requests[0]["source_screenshot_paths"] == [str((tmp_path / "source.jpg").resolve())]
+    assert requests[0]["execution_id"] == "e1"
+
+
+def test_p07_requires_deadline_activation_pair_and_p09_uses_submission_intervals():
+    from tools.gga_postmortem import calculate_strategic_performance_metrics
+
+    events = [
+        {"event_type": "model.request.created", "timestamp_monotonic": 10,
+         "payload": {"request_id": "r1", "request_type": "strategic_scripts"}},
+        {"event_type": "model.request.created", "timestamp_monotonic": 20,
+         "payload": {"request_id": "r2", "request_type": "strategic_scripts"}},
+        {"event_type": "gcastarter.performance", "payload": {"metric_id": "P07",
+             "value": 91.9, "intended_deadline_monotonic": 100,
+             "scheduler_activation_monotonic": 101.25}, "correlations": {"request_id": "r2"}},
+        {"event_type": "gcastarter.performance", "payload": {"metric_id": "P07", "value": 91.9},
+         "correlations": {"request_id": "r1"}},
+    ]
+    metrics = calculate_strategic_performance_metrics(events)
+
+    assert metrics["measurements"]["P07"]["samples"] == [1.25]
+    assert metrics["measurements"]["P09"]["samples"] == [10.0]
+
+
+def test_lifecycle_interval_ends_at_confirmed_active_sample_and_recovery_uses_id():
+    from tools.gga_postmortem import analyze_visual_response, calculate_start_restart_metrics
+
+    evidence = {"game_id": "g", "duration_s": 20,
+        "screenshots": [{"screenshot_id": "s0", "elapsed_s": 0},
+            {"screenshot_id": "s1", "elapsed_s": 5}, {"screenshot_id": "s2", "elapsed_s": 8}],
+        "action_ids": [], "action_events": [], "verified_executions": []}
+    response = {"state_assessments": [
+        {"screenshot_id": "s0", "state": "active_gameplay", "visible_progress": True,
+         "action_correlated_change": False, "summary": "Gameplay."},
+        {"screenshot_id": "s1", "state": "death_or_restart", "visible_progress": False,
+         "action_correlated_change": False, "summary": "Restart screen."},
+        {"screenshot_id": "s2", "state": "active_gameplay", "visible_progress": True,
+         "action_correlated_change": False, "summary": "Gameplay resumed."}],
+        "execution_assessments": [], "problems": [], "overall_summary": "Recovered.",
+        "strategic_memory_analysis": {"useful_discoveries": "", "redundant_or_stale_information": "",
+            "incorrect_observations": "", "useful_knowledge_retained": "",
+            "recommended_improvements": ""}}
+    analysis = analyze_visual_response(response, evidence)
+    recovery = calculate_start_restart_metrics([
+        {"event_type": "gcastarter.start_restart", "timestamp_monotonic": 100,
+         "payload": {"phase": "recovery_started", "kind": "restart", "recovery_id": "r"}},
+        {"event_type": "gcastarter.start_restart", "timestamp_monotonic": 106.5,
+         "payload": {"phase": "recovery_succeeded", "kind": "active", "recovery_id": "r"}},
+    ])
+
+    restart = next(row for row in analysis["state_intervals_approx"]
+        if row["state"] == "death_or_restart")
+    assert restart["start_s"] == 5 and restart["end_s"] == 8
+    assert recovery["restart_durations_s"] == [6.5]
+
+
+def test_causal_claim_without_evidence_is_downgraded_and_partial_refs_are_kept():
+    from tools.gga_postmortem import analyze_visual_response
+
+    evidence = {"game_id": "g", "duration_s": 5,
+        "screenshots": [{"screenshot_id": "s0", "elapsed_s": 0},
+            {"screenshot_id": "s1", "elapsed_s": 5}],
+        "action_ids": ["e1"], "action_events": [{"execution_id": "e1", "elapsed_s": 2}],
+        "verified_executions": []}
+    response = {"state_assessments": [{"screenshot_id": "s0", "state": "active_gameplay",
+            "visible_progress": False, "action_correlated_change": False, "summary": "Start."},
+        {"screenshot_id": "s1", "state": "active_gameplay", "visible_progress": True,
+            "action_correlated_change": False, "summary": "End."}],
+        "execution_assessments": [], "overall_summary": "No conclusion.",
+        "strategic_memory_analysis": {"useful_discoveries": "", "redundant_or_stale_information": "",
+            "incorrect_observations": "", "useful_knowledge_retained": "",
+            "recommended_improvements": ""},
+        "problems": [{"category": "other", "start_s": 1, "end_s": 3, "duration_s": 2,
+            "description": "Problem.", "screenshot_ids": ["s0", "bad"],
+            "execution_ids": ["e1", "bad-exec"], "confirmed_cause": "Unknown mechanism",
+            "cause_confidence": "confirmed"}]}
+    analysis = analyze_visual_response(response, evidence)
+
+    assert analysis["problems"][0]["screenshot_ids"] == ["s0"]
+    assert analysis["problems"][0]["execution_ids"] == ["e1"]
+    assert analysis["problems"][0]["cause_confidence"] == "unknown"
+
+
+def test_recommendation_freshness_does_not_require_a03_outcome():
     from tools.gga_postmortem import calculate_recommendation_freshness_metrics
 
     events = []
@@ -165,7 +390,7 @@ def test_recommendation_freshness_requires_correlated_response_execution_and_a03
                     "source_observation_id": f"obs-{index}"}},
             {"event_type": "model.response", "elapsed_gameplay_s": response_t,
                 "payload": {"request_id": request_id, "request_type": "strategic_scripts",
-                    "status": "valid"}},
+                    "status": "valid", "recommended_script_ids": [script_id]}},
             {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": execution_t,
                 "payload": {"selected_source": "gcastarter_strategic_script",
                     "request_id": request_id, "script_id": script_id,
@@ -179,12 +404,13 @@ def test_recommendation_freshness_requires_correlated_response_execution_and_a03
                 "payload": {"request_id": request_id, "script_id": script_id,
                     "execution_id": execution_id, "outcome": outcome}},
         ])
-    # A selected but unassessed execution has no fully correlated A04.1 measurement.
+    # Outcome coverage is separate from request-to-execution freshness coverage.
     events.extend([
         {"event_type": "model.request.created", "elapsed_gameplay_s": 20.0,
             "payload": {"request_id": "req-c", "request_type": "strategic_scripts"}},
         {"event_type": "model.response", "elapsed_gameplay_s": 21.0,
-            "payload": {"request_id": "req-c", "request_type": "strategic_scripts", "status": "valid"}},
+            "payload": {"request_id": "req-c", "request_type": "strategic_scripts",
+                "status": "valid", "recommended_script_ids": ["script-c"]}},
         {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": 23.0,
             "payload": {"selected_source": "gcastarter_strategic_script",
                 "request_id": "req-c", "script_id": "script-c", "script_execution_id": "exec-c"}},
@@ -201,23 +427,45 @@ def test_recommendation_freshness_requires_correlated_response_execution_and_a03
 
     metrics = calculate_recommendation_freshness_metrics(events)
 
-    assert metrics["correlated_execution_count"] == 2
-    assert metrics["delay_s"]["source_to_response"]["median"] == 3.0
+    assert metrics["correlated_execution_count"] == 3
+    assert metrics["delay_s"]["source_to_response"]["median"] == 2.0
     assert metrics["delay_s"]["source_to_response"]["p95"] == 4.0
-    assert metrics["delay_s"]["response_to_execution"]["median"] == 1.5
-    assert metrics["delay_s"]["source_to_execution"]["median"] == 4.5
+    assert metrics["delay_s"]["response_to_execution"]["median"] == 2.0
+    assert metrics["delay_s"]["source_to_execution"]["median"] == 4.0
     assert metrics["recommendation_age_by_outcome"]["effective"]["median"] == 4.0
     assert metrics["recommendation_age_by_outcome"]["ineffective"]["median"] == 5.0
     assert {(row["request_id"], row["script_id"], row["execution_id"])
         for row in metrics["measurements"]} == {
-            ("req-a", "script-a", "exec-a"), ("req-b", "script-b", "exec-b")}
+            ("req-a", "script-a", "exec-a"), ("req-b", "script-b", "exec-b"),
+            ("req-c", "script-c", "exec-c")}
 
     rendered = render_postmortem({"episodes": [{"game_id": "freshness-game",
         "episode_id": "ep1", "duration_s": 1, "trace_metrics": {"strategic_llm": {}},
         "recommendation_freshness_metrics": metrics}]})
     assert "Strategic recommendation freshness" in rendered
-    assert "| freshness-game | 2 | 3.00s / 4.00s | 1.50s / 2.00s | 4.50s / 5.00s |" in rendered
+    assert "| freshness-game | 3 | 2.00s / 4.00s | 2.00s / 2.00s | 4.00s / 5.00s |" in rendered
     assert "effective: 4.00s" in rendered
+
+
+def test_recommendation_freshness_requires_response_script_link():
+    from tools.gga_postmortem import calculate_recommendation_freshness_metrics
+
+    events = [
+        {"event_type": "model.request.created", "elapsed_gameplay_s": 1,
+         "payload": {"request_id": "r", "request_type": "strategic_scripts"}},
+        {"event_type": "model.response", "elapsed_gameplay_s": 2,
+         "payload": {"request_id": "r", "request_type": "strategic_scripts", "status": "valid",
+             "recommended_script_ids": ["recommended"]}},
+        {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": 3,
+         "payload": {"selected_source": "gcastarter_strategic_script", "request_id": "r",
+             "script_id": "other", "script_execution_id": "e"}},
+        {"event_type": "gcastarter.gameplay_execution_evidence", "payload": {
+            "request_id": "r", "script_id": "other", "execution_id": "e",
+            "physical_execution_status": "completed",
+            "physical_execution_record": {"confirmed_physical_inputs": {"keys": ["a"]}}}},
+    ]
+
+    assert calculate_recommendation_freshness_metrics(events)["correlated_execution_count"] == 0
 
 
 def test_spatial_recommendation_freshness_uses_source_age_and_execution_observation():
@@ -228,7 +476,8 @@ def test_spatial_recommendation_freshness_uses_source_age_and_execution_observat
             "payload": {"request_id": "r", "request_type": "strategic_scripts",
                 "source_observation_id": "obs-source"}},
         {"event_type": "model.response", "elapsed_gameplay_s": 2,
-            "payload": {"request_id": "r", "request_type": "strategic_scripts", "status": "valid"}},
+            "payload": {"request_id": "r", "request_type": "strategic_scripts",
+                "status": "valid", "recommended_script_ids": ["aim"]}},
         {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": 13,
             "payload": {"selected_source": "gcastarter_strategic_script", "request_id": "r",
                 "script_id": "aim", "script_execution_id": "e", "spatial_recommendation": True,
@@ -349,7 +598,7 @@ def test_postmortem_counts_failure_messages_scripts_and_repeated_executions():
     rendered = _render_episode({"game_id": "cavebots", "run_id": "run", "duration_s": 4,
         "visual_status": "unavailable", "trace_metrics": {"strategic_llm": {}},
         "gameplay_failure_metrics": metrics})
-    assert "Detected 2 explicit OCR failure-message assessment(s)" in rendered
+    assert "explicit failures identified by GPT Luna: 2" in rendered
     assert "Cannot reach that block: 2" in rendered
     assert "mine: 2" in rendered
     assert "2 distinct executions" in rendered
@@ -1030,17 +1279,21 @@ def test_strategic_performance_metrics_summarize_and_correlate_delayed_requests(
     from tools.gga_postmortem import calculate_strategic_performance_metrics
 
     events = [
-        {"event_type": "model.request.created", "correlations": {"request_id": "r1"},
-         "payload": {"request_type": "strategic_scripts", "source_observation_id": "o1"}},
-        {"event_type": "gcastarter.performance", "correlations": {"request_id": "r1"},
+        {"event_type": "model.request.created", "timestamp_monotonic": 100,
+         "correlations": {"request_id": "r1"}, "payload": {"request_type": "strategic_scripts",
+             "source_observation_id": "o1"}},
+        {"event_type": "model.request.created", "timestamp_monotonic": 112,
+         "correlations": {"request_id": "r2"}, "payload": {"request_type": "strategic_scripts",
+             "source_observation_id": "o2"}},
+        {"event_type": "gcastarter.performance", "correlations": {"request_id": "r2"},
          "payload": {"metric_id": "P09", "value": 12.0, "expected_interval_s": 10.0}},
-        {"event_type": "gcastarter.performance", "correlations": {"observation_id": "o1"},
+        {"event_type": "gcastarter.performance", "correlations": {"observation_id": "o2"},
          "payload": {"metric_id": "P06", "value": 0.25}},
-        {"event_type": "gcastarter.performance", "correlations": {"observation_id": "o1"},
+        {"event_type": "gcastarter.performance", "correlations": {"observation_id": "o2"},
          "payload": {"metric_id": "P04", "value": 0.05}},
-        {"event_type": "gcastarter.performance", "correlations": {"observation_id": "o1"},
+        {"event_type": "gcastarter.performance", "correlations": {"observation_id": "o2"},
          "payload": {"metric_id": "P08", "value": 3, "processing_duration_s": 0.02}},
-        {"event_type": "gcastarter.performance", "correlations": {"observation_id": "o1"},
+        {"event_type": "gcastarter.performance", "correlations": {"observation_id": "o2"},
          "payload": {"metric_id": "P12", "value": 57.0,
              "process_role": "ppocr_worker_process"}},
     ]

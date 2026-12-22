@@ -60,6 +60,30 @@ def test_recovery_score_ocr_is_drained_without_entering_reward_context():
     assert [reading["source_observation_id"] for reading in readings] == ["new-game"]
 
 
+def test_latest_valid_score_retains_null_and_ignores_out_of_order_ocr():
+    import queue
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._pending_score_results = queue.SimpleQueue()
+    policy._pending_indicator_results = queue.SimpleQueue()
+    policy._score_context_generation = 0
+    policy._lifecycle_state = "active"
+    policy._gameplay_confirmed = True
+    policy._score_execution_history = ()
+    policy._latest_valid_score_reading = {"value": 10, "source_observation_id": "old",
+        "source_timestamp_s": 2.0}
+    policy._pending_score_results.put((0, None, 3.0, "missing", None))
+    policy._pending_score_results.put((0, 20, 4.0, "latest", None))
+    policy._pending_score_results.put((0, 15, 3.5, "late-old", None))
+
+    readings = policy._collect_v2_score_readings(4.1)
+
+    assert [row["value"] for row in readings] == [None, 15, 20]
+    assert policy._latest_valid_score_reading == {"value": 20,
+        "source_observation_id": "latest", "source_timestamp_s": 4.0}
+
+
 def test_explicit_ocr_failure_is_attributed_only_to_one_verified_execution():
     import queue
     import threading
@@ -178,26 +202,6 @@ def test_pending_strategic_request_gets_terminal_trace_on_episode_end():
     assert payload["status"] == "cancelled"
     assert payload["terminal"] is True
     assert not policy._strategic_submissions
-
-
-def test_outcome_evidence_does_not_attach_nearest_unrelated_screenshot():
-    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
-
-    policy = object.__new__(GcaStarterGameplayMixin)
-    policy._strategic_screenshots = deque([(2.0, "near-but-not-correlated", b"frame")])
-    policy._strategic_history = deque([{"t": 2.1, "script_id": "move",
-        "script_execution_id": "exec-1", "physical_execution_status": "completed",
-        "execution_request_id": "request-1", "before_observation_id": None,
-        "after_observation_id": None, "execution_record": {"status": "completed"}}])
-    policy._debug_score_changes = deque()
-    policy._debug_indicator_changes = deque()
-
-    evidence = policy._debug_execution_assessment_evidence(3.0,
-        {"near-but-not-correlated"})
-
-    assert len(evidence) == 1
-    assert evidence[0]["supporting_observation_ids"] == []
-    assert evidence[0]["visual_evidence_available"] is False
 
 
 def test_indicator_progress_distinguishes_passive_single_action_and_ambiguous_changes():
@@ -538,112 +542,6 @@ def test_strategic_response_schema_excludes_debug_only_assessments():
     properties = strategic_response_schema()["properties"]
     assert "failure_assessments" not in properties
     assert "execution_assessments" not in properties
-
-
-def test_uncertain_execution_assessment_can_have_no_visual_references():
-    from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
-    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
-    from types import SimpleNamespace
-
-    response = {"recommended_script_ids": [], "new_scripts": [], "findings": "",
-        "execution_assessments": [{"script_id": "move", "execution_id": "exec-1",
-            "outcome": "uncertain", "explanation": "No visual evidence was available.",
-            "supporting_observation_ids": []}]}
-    try:
-        validate_response(response, ScriptLibrary(allowed_keys={"d"}, allow_mouse=False))
-    except ValueError as exc:
-        assert "optional objective_indicators" in str(exc)
-    else:
-        raise AssertionError("debug outcome assessments were accepted in strategic responses")
-
-    policy = SimpleNamespace(debug_dump_writer=object(), _execution_assessment_keys=set(),
-        _execution_assessment_status_keys=set())
-    emitted = []
-    policy._emit_v2_debug_event = lambda event_type, payload: emitted.append((event_type, payload))
-    accepted = GcaStarterGameplayMixin._record_v2_execution_assessments(policy,
-        response["execution_assessments"], request_id="req", evidence=[{
-            "script_id": "move", "execution_id": "exec-1", "supporting_observation_ids": [],
-            "physical_execution_statuses": ["completed"]}], submitted_screenshot_ids=[])
-    assert len(accepted) == 1
-    assert accepted[0]["evidence_reference_status"] == "inferred_without_visual_evidence"
-    assert accepted[0]["outcome"] == "uncertain"
-    assert emitted[0][1]["outcome_basis"] == "uncertain_insufficient_visual_evidence"
-
-
-def test_outcome_evidence_includes_verified_execution_without_exact_observation_match():
-    from types import SimpleNamespace
-    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
-
-    policy = SimpleNamespace(_strategic_history=[{
-        "t": 3.0, "script_execution_id": "exec-1", "script_id": "move",
-        "physical_execution_status": "completed", "before_observation_id": "old-before",
-        "after_observation_id": "old-after", "execution_record": {"status": "completed"}}],
-        _debug_score_changes=(), _debug_indicator_changes=())
-    evidence = GcaStarterGameplayMixin._debug_execution_assessment_evidence(
-        policy, 4.0, set())
-    assert len(evidence) == 1
-    assert evidence[0]["execution_id"] == "exec-1"
-    assert evidence[0]["supporting_observation_ids"] == []
-    assert evidence[0]["visual_evidence_available"] is False
-
-
-def test_incomplete_execution_is_not_included_in_verified_outcome_assessment():
-    from types import SimpleNamespace
-    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
-
-    policy = SimpleNamespace(_strategic_history=[{
-        "t": 3.0, "script_execution_id": "exec-1", "script_id": "move",
-        "physical_execution_status": "partial"}], _debug_score_changes=(),
-        _debug_indicator_changes=())
-    assert GcaStarterGameplayMixin._debug_execution_assessment_evidence(
-        policy, 4.0, set()) == []
-
-
-def test_debug_outcome_assessments_require_matching_execution_and_supplied_screenshots():
-    from types import SimpleNamespace
-    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
-
-    policy = SimpleNamespace(debug_dump_writer=object(), _execution_assessment_keys=set(),
-        _execution_assessment_status_keys=set())
-    emitted = []
-    policy._emit_v2_debug_event = lambda event_type, payload: emitted.append((event_type, payload))
-    evidence = [{"script_id": "fire-right", "execution_id": "inv-1",
-        "execution_request_id": "origin-1",
-        "supporting_observation_ids": ["before-1", "after-1"]},
-        {"script_id": "move", "execution_id": "inv-2",
-            "execution_request_id": "origin-2", "supporting_observation_ids": ["before-2"]}]
-    assessments = [
-        {"script_id": "fire-right", "execution_id": "inv-1", "outcome": "effective",
-         "explanation": "Score increased.", "supporting_observation_ids": ["after-1"]},
-        {"script_id": "other", "execution_id": "inv-1", "outcome": "effective",
-         "explanation": "Wrong script.", "supporting_observation_ids": ["after-1"]},
-        {"script_id": "fire-right", "execution_id": "inv-1", "outcome": "effective",
-         "explanation": "Unsupported screenshot.", "supporting_observation_ids": ["not-sent"]},
-        {"script_id": "fire-right", "execution_id": "inv-1", "outcome": "effective",
-         "explanation": "Duplicate assessment.", "supporting_observation_ids": ["after-1"]},
-    ]
-
-    accepted = GcaStarterGameplayMixin._record_v2_execution_assessments(
-        policy, assessments, request_id="req-1", evidence=evidence,
-        submitted_screenshot_ids=["before-1", "after-1", "unrelated"])
-
-    assert len(accepted) == 1
-    assert accepted[0]["execution_id"] == "inv-1"
-    assert accepted[0]["execution_request_id"] == "origin-1"
-    assert accepted[0]["evidence_reference_status"] == "directly_reviewed"
-    assert accepted[0]["outcome_basis"] == "inferred_from_directly_reviewed_evidence"
-    assert [event[0] for event in emitted] == [
-        "gcastarter.gameplay_outcome_assessment",
-        "gcastarter.gameplay_outcome_reference_issue",
-        "gcastarter.gameplay_outcome_reference_issue",
-        "gcastarter.gameplay_outcome_reference_issue",
-        "gcastarter.gameplay_outcome_evidence_status"]
-    assert emitted[0][1]["evidence_snapshot"] == evidence[0]
-    assert emitted[0][1]["submitted_screenshot_observation_ids"] == [
-        "after-1", "before-1", "unrelated"]
-    assert emitted[-1][1]["execution_id"] == "inv-2"
-    assert emitted[-1][1]["evidence_status"] == "unreviewed"
-    assert emitted[-2][1]["reference_status"] == "ambiguous"
 
 
 def test_strategic_prompt_keeps_execution_history_outcome_neutral():
@@ -3008,6 +2906,7 @@ def test_p07_measures_scheduler_activation_after_inference_deadline():
     async def run():
         measured = asyncio.Event()
         values = []
+        measurements = []
         observation = SimpleNamespace(t=1.0, observation_id="p07")
         policy = SimpleNamespace(cpu_only=False, client=object(), _script_library=object(),
             _gameplay_confirmed=True, _lifecycle_state="active", _next_strategic_at=1.0,
@@ -3026,17 +2925,46 @@ def test_p07_measures_scheduler_activation_after_inference_deadline():
         def emit(metric, value, **_kwargs):
             if metric == "P07":
                 values.append(value)
+                measurements.append(dict(_kwargs))
                 measured.set()
         policy._emit_performance_measurement = emit
         scheduler = asyncio.create_task(GcaStarterGameplayMixin._run_strategic_scheduler(policy))
         try:
             await asyncio.wait_for(measured.wait(), 1)
             assert values[0] >= .02
+            assert measurements[0]["observation_id"] == "p07"
+            assert measurements[0]["extra"]["scheduler_activation_monotonic"] >= \
+                measurements[0]["extra"]["intended_deadline_monotonic"]
+            assert measurements[0]["extra"]["delay_s"] == values[0]
         finally:
             scheduler.cancel()
             await asyncio.gather(scheduler, return_exceptions=True)
 
     asyncio.run(run())
+
+
+def test_strategic_deadlines_reset_for_episode_and_lifecycle_context(monkeypatch):
+    import agents._gcastarter.gameplay as gameplay
+    from collections import deque
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    now = 100.0
+    monkeypatch.setattr(gameplay.time, "monotonic", lambda: now)
+    policy = SimpleNamespace(_strategic_screenshots=deque([(1, "old", b"x")]),
+        _strategic_history=deque([{"t": 1}]), _script_queue=None,
+        _previous_recommended_script_ids=["old"], _newly_registered_script_ids=["old"],
+        _previous_strategic_findings="OBSERVED: a durable fact", _strategic_max_words=300,
+        _strategic_interval_s=10.0, _lifecycle_last_elapsed_s=20.0,
+        _strategic_initial_wait_s=4.0, _strategic_request_started_at=1,
+        _strategic_submission={"request_id": "old"})
+
+    GcaStarterGameplayMixin._invalidate_stale_gameplay_recommendations(policy)
+    assert policy._next_strategic_deadline_monotonic == 110.0
+    assert policy._next_strategic_at == 30.0
+    GcaStarterGameplayMixin._reset_short_term_strategic_context(policy, 0.0)
+    assert policy._next_strategic_deadline_monotonic == 104.0
+    assert policy._next_strategic_at == 4.0
+    assert policy._next_recovery_strategic_deadline_monotonic is None
 
 
 def test_strategic_request_preparation_keeps_history_without_live_outcome_assessment(monkeypatch):

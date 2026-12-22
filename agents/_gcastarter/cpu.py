@@ -50,7 +50,7 @@ def _parse_brief(text: str, *, viewport: tuple[int, int] | None = None) -> dict[
         mouse_buttons.append("left")
     mouse_targets: list[tuple[float, float]] = []
     coordinate_pattern = re.compile(
-        r"\b(?:click|tap|aim|point|move|target)(?:\s+the\s+cursor)?\s+"
+        r"\b(?:click|tap|aim|point|move|target|fire|shoot|attack)(?:\s+the\s+cursor)?\s+"
         r"(?:at|to|toward|towards)\s*[(\[]?\s*"
         r"([0-9]+(?:\.[0-9]+)?)\s*[,; ]\s*"
         r"([0-9]+(?:\.[0-9]+)?)\s*[)\]]?", re.I)
@@ -145,7 +145,18 @@ class NotebookExplorer:
             self.brief["mouse_targets"] = list(dict.fromkeys([
                 *self.brief.get("mouse_targets", ()), *parsed["mouse_targets"]]))
             self.brief["fire"] = bool(self.brief.get("fire") or parsed["fire"])
-        self.arms = list(dict.fromkeys([*self.arms, *self._build_arms()]))
+        new_arms = self._build_arms()
+        if allow_mouse and parsed["fire"] and parsed["mouse_targets"]:
+            buttons = parsed["mouse_buttons"] or ["left"]
+            movement = [key for key in self.brief["keys"] if key in ARROWS or key in WASD]
+            for target in parsed["mouse_targets"]:
+                for button in buttons:
+                    new_arms.append(("fire", target) if button == "left" else
+                        ("fire", target, button))
+                    for key in movement:
+                        new_arms.append(("firekey", (*target, key)) if button == "left" else
+                            ("firekey", (*target, key), button))
+        self.arms = list(dict.fromkeys([*self.arms, *new_arms]))
         return [arm for arm in self.arms if arm not in before]
 
     def take_score_debug_events(self) -> tuple[dict[str, Any], ...]:

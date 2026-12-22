@@ -2030,6 +2030,11 @@ _VERSION_EXECUTION_PROFILES["V3.2.34-GCA-Starter"] = {
     "starter_version": "V3.2.34",
     "profile_description": "GCA Starter V3.2.34 fixes strategic request freshness, recovery handoff, input budgeting and memory consolidation",
 }
+_VERSION_EXECUTION_PROFILES["V3.2.35-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.34-GCA-Starter"],
+    "starter_version": "V3.2.35",
+    "profile_description": "GCA Starter V3.2.35 fixes recovery target grounding, strategic recovery candidate retries, post-game outcome assessment, score extraction, control registration, token budgeting, objective context and scheduler timing",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -2188,7 +2193,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.34"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.35"}
 
 
 def latest_registered_version(agent: str,
