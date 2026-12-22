@@ -752,7 +752,7 @@ def test_a03_metrics_separate_reviewed_inferred_unreviewed_and_bad_references():
         "duration_s": 0, "trace_metrics": {"strategic_llm": {}},
         "gameplay_outcome_metrics": metrics}]})
     assert "### Evidence reference status" in rendered
-    assert "| sample | 1 | 1 | 0 | 1 | 1 | 1 |" in rendered
+    assert "| Game | Eligible | Directly reviewed | Inferred | Unreviewed | Unavailable | " in rendered
 
 
 def test_postmortem_counts_failure_messages_scripts_and_repeated_executions():
@@ -1346,6 +1346,167 @@ def test_failure_metrics_keep_ocr_messages_separate_from_strategic_classificatio
         "timestamps_s": [1, 2], "persistent_observation_count": 2}]
 
 
+def test_measurement_coverage_deduplicates_eligible_invocations_and_never_exceeds_100():
+    from tools.gga_postmortem import calculate_postmortem_measurement_coverage
+
+    rows = [
+        {"execution_id": "e1", "physical_execution_confirmed": True,
+         "score_change": 0, "visual_pixel_change": 0.0,
+         "indicator_changes": [{"indicator_kind": "score", "indicator_name": "score"}]},
+        {"execution_id": "e1", "physical_execution_confirmed": True},
+        {"execution_id": "e2", "physical_execution_confirmed": False},
+    ]
+    coverage = calculate_postmortem_measurement_coverage(rows)
+    assert coverage["eligible_execution_count"] == 2
+    assert coverage["physical_execution"] == {"count": 1, "percentage": 50.0}
+    assert coverage["score_change"] == {"count": 1, "percentage": 50.0}
+    assert coverage["resource_change"] == {"count": 0, "percentage": 0.0}
+    assert all(value["percentage"] <= 100 for key, value in coverage.items()
+        if key != "eligible_execution_count" and isinstance(value, dict))
+
+
+def test_ocr_evidence_is_canonical_counted_and_consolidated_by_region():
+    from tools.gga_postmortem import (calculate_gameplay_failure_metrics,
+        consolidate_ocr_evidence)
+
+    events = [
+        {"event_type": "gcastarter.gameplay_text_observation", "payload": {
+            "source_observation_id": "o1", "source_timestamp_s": 1,
+            "regions": [{"text": "PRESS R TO RESTART", "bbox": [10, 10, 90, 30]},
+                {"text": "Created by studio", "bbox": [10, 80, 90, 100]}]}},
+        {"event_type": "gcastarter.ppocrv5", "payload": {
+            "source_observation_id": "o2", "source_timestamp_s": 2,
+            "regions": [{"text": "Press R to restart!", "bbox": [11, 11, 91, 31]}]}},
+    ]
+    metrics = calculate_gameplay_failure_metrics(events)
+    assert metrics["ocr_text_region_count"] == 3
+    assert metrics["ocr_recognized_message_count"] == 3
+    consolidated = consolidate_ocr_evidence([
+        {"source_observation_id": "o1", "source_timestamp_s": 1,
+         "regions": events[0]["payload"]["regions"]},
+        {"source_observation_id": "o2", "source_timestamp_s": 2,
+         "regions": events[1]["payload"]["regions"]}])
+    restart = next(row for row in consolidated if row["kind"] == "gameplay_instruction")
+    assert restart["occurrence_count"] == 2
+    assert restart["first_observation_id"] == "o1"
+    assert restart["last_observation_id"] == "o2"
+    assert next(row for row in consolidated if row["message"] == "Created by studio")["kind"] == "credits"
+
+
+def test_postmortem_request_size_counts_images_schema_and_prompt(tmp_path):
+    from tools.gga_postmortem import _SYSTEM_PROMPT, serialized_request_characters
+
+    image = tmp_path / "screen.bin"
+    image.write_bytes(b"x" * 300)
+    size = serialized_request_characters("prompt", [image], {"type": "object"})
+    assert size >= 400 + len("prompt") + len(_SYSTEM_PROMPT) + len('{"type":"object"}')
+
+
+def test_checked_postmortem_request_rejects_oversize_before_app_server_call(tmp_path):
+    import pytest
+    from tools.gga_postmortem import (POSTMORTEM_MAX_SERIALIZED_CHARS,
+        _run_checked_structured)
+
+    image = tmp_path / "oversize.bin"
+    image.write_bytes(b"x" * POSTMORTEM_MAX_SERIALIZED_CHARS)
+
+    class Client:
+        called = False
+
+        def run_structured(self, **_kwargs):
+            self.called = True
+
+    client = Client()
+    with pytest.raises(ValueError, match="input_too_large"):
+        _run_checked_structured(client, prompt="request", image_paths=[str(image)],
+            schema={"type": "object"})
+    assert not client.called
+
+
+def test_analyze_visual_response_keeps_execution_assessment_when_visual_set_is_empty():
+    from tools.gga_postmortem import analyze_visual_response
+
+    value = {"state_assessments": [], "execution_assessments": [{
+        "execution_id": "e1", "script_id": "move", "outcome": "uncertain",
+        "explanation": "No visual evidence is available.",
+        "supporting_observation_ids": [], "assessment_source": "gpt"}],
+        "failure_assessments": [], "strategic_assessments": [], "problems": [],
+        "overall_summary": "Visual review was unavailable.",
+        "strategic_memory_analysis": {field: "" for field in (
+            "useful_discoveries", "redundant_or_stale_information",
+            "incorrect_observations", "useful_knowledge_retained",
+            "recommended_improvements")}}
+    evidence = {"screenshots": [], "review_screenshots": [], "action_ids": [],
+        "eligible_executions": [{"execution_id": "e1", "script_id": "move",
+            "supporting_observation_ids": [], "physical_execution_status": "completed"}],
+        "duration_s": 1.0, "input_activity": {}, "score_progression": [],
+        "recognized_gameplay_text": []}
+    result = analyze_visual_response(value, evidence)
+    assert result["gameplay_outcome_metrics"]["assessed_execution_count"] == 1
+
+
+def test_oversized_execution_batch_is_split_using_actual_batch_length():
+    from tools.gga_postmortem import _assess_execution_batches
+
+    class Client:
+        calls = 0
+
+        def run_structured(self, *, prompt, image_paths, schema):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("input_too_large")
+            marker = "Execution evidence batch:\n"
+            batch = json.loads(prompt.split(marker, 1)[1].split(
+                "\nScreenshots", 1)[0])
+            return {"parsed": {"execution_assessments": [{
+                "execution_id": row["execution_id"], "script_id": row["script_id"],
+                "outcome": "uncertain", "explanation": "Evidence is insufficient.",
+                "supporting_observation_ids": []} for row in batch]}}, 0.1
+
+    evidence = {"game_id": "sample", "eligible_executions": [
+        {"execution_id": "e1", "script_id": "s1", "supporting_observation_ids": []},
+        {"execution_id": "e2", "script_id": "s2", "supporting_observation_ids": []}]}
+    client = Client()
+    rows, errors, _latency = _assess_execution_batches(client, evidence)
+    assert client.calls == 3
+    assert {row["execution_id"] for row in rows} == {"e1", "e2"}
+    assert all(row["assessment_source"] == "gpt" for row in rows)
+    assert errors == []
+
+
+def test_outcome_reference_status_counts_reconcile_with_eligible_population():
+    from tools.gga_postmortem import _postmortem_outcome_metrics
+
+    eligible = [{"execution_id": f"e{i}", "script_id": "s",
+        "physical_execution_status": "completed"} for i in range(4)]
+    assessments = [
+        {"execution_id": "e0", "script_id": "s", "outcome": "effective",
+         "assessment_source": "gpt", "supporting_observation_ids": ["o1"]},
+        {"execution_id": "e1", "script_id": "s", "outcome": "uncertain",
+         "assessment_source": "gpt", "supporting_observation_ids": []},
+        {"execution_id": "e2", "script_id": "s", "outcome": "uncertain",
+         "assessment_source": "fallback", "supporting_observation_ids": []},
+    ]
+    metrics = _postmortem_outcome_metrics(eligible, assessments,
+        rejected_assessments=[{"execution_id": "e3", "reason": "unknown observation"}])
+    assert metrics["assessment_status_counts"] == {
+        "directly_reviewed": 1, "inferred": 1, "unreviewed": 0,
+        "unavailable": 1, "invalid_reference": 1}
+    assert metrics["assessment_status_total"] == metrics["eligible_execution_count"] == 4
+
+
+def test_valid_assessment_wins_over_duplicate_invalid_reference_for_status():
+    from tools.gga_postmortem import _postmortem_outcome_metrics
+
+    metrics = _postmortem_outcome_metrics([
+        {"execution_id": "e1", "script_id": "move"}], [{
+            "execution_id": "e1", "script_id": "move", "outcome": "uncertain",
+            "assessment_source": "gpt", "supporting_observation_ids": []}],
+        rejected_assessments=[{"execution_id": "e1", "reason": "duplicate bad reference"}])
+    assert metrics["assessment_status_by_execution"] == {"e1": "inferred"}
+    assert metrics["assessment_status_total"] == 1
+
+
 def test_failure_message_association_requires_preceding_execution_timestamps():
     from tools.gga_postmortem import validate_failure_assessments
 
@@ -1484,9 +1645,9 @@ def test_run_postmortem_writes_per_evaluation_report_with_codex_visual_review(tm
     result = run_postmortem(tmp_path, client_factory=lambda: client)
 
     assert result["status"] == "complete"
-    assert client.calls[0][2] == POSTMORTEM_SCHEMA
-    assert "Trace-derived input gaps" in client.calls[0][0]
-    assert "Strategic LLM findings" in client.calls[0][0]
+    assert client.calls[0][2]["required"] == [
+        "state_assessments", "problems", "overall_summary"]
+    assert "Screenshot IDs and times" in client.calls[0][0]
     report_path = tmp_path / "postmortem" / "postmortem.md"
     assert report_path.is_file()
     assert "start_screen ~10.0s" in report_path.read_text()

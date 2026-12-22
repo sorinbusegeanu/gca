@@ -385,7 +385,7 @@ def test_recovery_ownership_ends_only_after_active_gameplay_confirmation(monkeyp
     controller.observe(title, elapsed_s=1.0, observation_id="returned-title-2", **controls)
     returned_title = controller.observe(title, elapsed_s=1.2,
         observation_id="returned-title-3", **controls)
-    assert returned_title.state == "start"
+    assert returned_title.state == "restart"
     assert returned_title.action["keys"] == ["Space"]
 
 
@@ -1203,6 +1203,27 @@ def test_button_localization_rejects_similar_word_outside_button_context():
     assert feature._button_from_boxes([("PLAY", (40, 40, 60, 50))], (100, 100)) == (.5, .45)
 
 
+def test_grounded_play_button_alone_classifies_initial_start_screen():
+    recognition = feature._classify_lifecycle("BUTTON:play", [
+        ("BUTTON:play", (700, 560, 900, 680))], (1280, 720))
+    assert recognition.state == "start"
+    assert recognition.button == (0.625, 0.8611111111111112)
+
+
+def test_previous_successful_click_is_not_reused_without_current_screen_grounding():
+    from agents._gcastarter.start_restart import LifecycleRecognition
+
+    candidates = feature.StartRestart._build_candidates(
+        LifecycleRecognition("restart", "PLAY", (0.625, 0.86)),
+        allowed_keys=(), lifecycle_keys=(), start_keys=(), restart_keys=(),
+        allow_mouse=True, instructions="",
+        preferred_action={"keys": [], "buttons": ["left"],
+            "mouse_position": [0.25, 0.694], "wheel": 0, "duration_ms": 50})
+    assert candidates[0]["mouse_position"] == [0.625, 0.86]
+    assert all(candidate.get("mouse_position") != [0.25, 0.694]
+        for candidate in candidates)
+
+
 def test_visual_reference_matching_tolerates_localized_animated_regions():
     reference = Image.new("RGB", (160, 90), (30, 30, 30))
     changed = reference.copy()
@@ -1658,7 +1679,7 @@ def test_fresh_strategic_click_can_add_new_candidate_inside_current_visual_butto
             "click_coordinates": [.8, .5], "source_observation_id": "recovery-obs"})
 
     assert decision.reason == "strategic recovery recommendation"
-    assert decision.action["mouse_position"] == [.8, .5]
+    assert decision.action["mouse_position"] == [.775, .5]
     assert decision.action["buttons"] == ["left"]
 
 
@@ -1673,6 +1694,14 @@ def test_failed_strategic_recovery_coordinate_yields_to_untried_visible_target()
         unsuccessful_actions=[failed])
 
     assert result is None
+
+
+def test_strategic_click_inside_visual_target_dispatches_at_button_center():
+    result = feature.StartRestart._ground_strategic_recovery_action(
+        {"click_coordinates": [.78, .61]}, [], allow_mouse=True,
+        button_regions=(("play", (.60, .50, .90, .75)),))
+    assert result is not None
+    assert result["mouse_position"] == [.75, .625]
 
 
 def test_failed_recovery_click_reassesses_and_uses_relocalized_button(monkeypatch):

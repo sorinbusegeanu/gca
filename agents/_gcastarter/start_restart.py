@@ -126,7 +126,11 @@ def _classify_lifecycle(text: str, boxes, image_size) -> LifecycleRecognition:
         state = "start"
     elif active_hud:
         state = "active"
-    elif button is not None and _has_start_context(text):
+    elif button is not None and (re.search(r"\b(?:play|start|begin|continue)\b", text, re.I)
+            or _has_start_context(text)):
+        # A labeled button is positive lifecycle evidence only when it is
+        # visually grounded by a detected button rectangle above. This accepts
+        # a sparse initial screen whose only OCR text is "Play".
         state = "start"
     else:
         state = "unknown"
@@ -792,6 +796,7 @@ class StartRestart:
         if pending is not None and not pending.done():
             pending.cancel()
         self.state = "unknown"
+        self._has_been_active = False
         self._samples: list[tuple[float, Image.Image]] = []
         self._last_assessment_at: float | None = None
         self._reference_start: Image.Image | None = None
@@ -947,8 +952,26 @@ class StartRestart:
         if role == "restart" and preferred_action is not None:
             preferred_keys = [str(value) for value in preferred_action.get("keys", ()) or ()]
             preferred_buttons = [str(value) for value in preferred_action.get("buttons", ()) or ()]
+            preferred_position = preferred_action.get("mouse_position")
+            # Successful actions may be reused as a preference only when the
+            # current screenshot independently grounds that same target. A
+            # coordinate from a previous screen must never outrank (or stand in
+            # for) the button visible on this recovery screen.
+            current_buttons = tuple(position for position in (
+                recognition.button, *recognition.alternative_buttons) if position is not None)
+            try:
+                preferred_position_pair = (tuple(float(value) for value in preferred_position)
+                    if isinstance(preferred_position, (list, tuple)) and
+                    len(preferred_position) == 2 else None)
+            except (TypeError, ValueError):
+                preferred_position_pair = None
+            preferred_is_currently_grounded = (preferred_position is None or
+                preferred_position_pair is not None and any(
+                    all(abs(preferred_position_pair[i] - float(position[i])) <= .02
+                        for i in (0, 1)) for position in current_buttons))
             if (all(value.casefold() in allowed for value in preferred_keys) and
-                    (not preferred_buttons or allow_mouse)):
+                    (not preferred_buttons or allow_mouse) and
+                    preferred_is_currently_grounded):
                 preferred = {"keys": preferred_keys, "buttons": preferred_buttons,
                     "wheel": int(preferred_action.get("wheel", 0)),
                     "duration_ms": int(preferred_action.get("duration_ms", 100))}
@@ -1272,6 +1295,8 @@ class StartRestart:
             self.state = recognition.state
             if self.state == "start":
                 self._reference_start = image.copy()
+            elif self.state == "active":
+                self._has_been_active = True
         elif self.state == "active":
             returned_to_start = (self._reference_start is not None and
                 _visual_similarity(self._reference_start, image) >= self.similarity_threshold)
@@ -1279,7 +1304,9 @@ class StartRestart:
                 (returned_to_start or (stable and
                     not _ACTIVE_HUD.search(recognition.text))))
             if recognition.state == "restart" or recognized_start_screen or returned_to_start:
-                self.state = recognition.state if recognition.state in {"restart", "start"} else "restart"
+                self.state = ("restart" if self._has_been_active and
+                    (recognized_start_screen or returned_to_start) else
+                    recognition.state if recognition.state in {"restart", "start"} else "restart")
                 # Capture the new opportunity before the pending-native-action
                 # gate below can return. On the next observation prior_state
                 # already equals this lifecycle state, so deferred candidate
@@ -1327,6 +1354,7 @@ class StartRestart:
                             "script_id": self._last_confirmed_script_id})
                         self._learned_recovery_references = self._learned_recovery_references[-16:]
                     self.state = "active"
+                    self._has_been_active = True
                     self._previous_attempt = None
                     self._deferred_execution_feedback = None
                     self._candidates = []
@@ -1592,6 +1620,11 @@ class StartRestart:
                 if box[0] <= x <= box[2] and box[1] <= y <= box[3]), None)
             if matching_region is None:
                 return None
+            # A recommendation may point anywhere inside a target rectangle,
+            # but dispatch the geometric center to avoid edge coordinates and
+            # keep the executed click grounded in the actual localized control.
+            x = (float(matching_region[0]) + float(matching_region[2])) / 2
+            y = (float(matching_region[1]) + float(matching_region[3])) / 2
             action_candidate = {"keys": [], "buttons": ["left"],
                 "mouse_position": [x, y], "wheel": 0, "duration_ms": 50}
             failed = [item for item in unsuccessful_actions if isinstance(item, Mapping) and

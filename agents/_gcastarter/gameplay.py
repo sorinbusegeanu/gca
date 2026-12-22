@@ -159,6 +159,7 @@ class GcaStarterGameplayMixin:
         self._strategic_completed = None
         self._strategic_completed_queue = deque()
         self._strategic_scheduler_task = None
+        self._strategic_last_scheduler_trace_key = None
         self._strategic_scheduler_wake = asyncio.Event()
         self._strategic_response_processed = asyncio.Event()
         self._strategic_latest_snapshot = None
@@ -1953,6 +1954,43 @@ class GcaStarterGameplayMixin:
         self._strategic_scheduler_wake_monotonic = time.monotonic()
         self._strategic_scheduler_wake.set()
 
+    def _trace_strategic_scheduler_state(self, reason: str, observation=None, **details) -> None:
+        """Keep a compact trace of why the independent scheduler did or did not submit."""
+        episode_id = str(getattr(observation, "episode_id", "") or "")
+        lifecycle = str(getattr(self, "_lifecycle_state", "unknown"))
+        if reason in {"cpu_only", "client_unavailable", "script_library_unavailable",
+                "lifecycle_not_eligible"}:
+            # These states repeat at each observation; one event per episode and
+            # lifecycle state is enough to explain why requests are suppressed.
+            key = (str(reason), episode_id, lifecycle)
+        else:
+            # Submission outcomes are per attempt. Include request/recovery IDs
+            # so repeated cadence events are never collapsed into one sample.
+            key = (str(reason), episode_id, lifecycle,
+                str(details.get("request_id") or ""),
+                str(details.get("recovery_id") or ""),
+                str(getattr(observation, "observation_id", "") or ""))
+        if key == getattr(self, "_strategic_last_scheduler_trace_key", None):
+            return
+        self._strategic_last_scheduler_trace_key = key
+        writer = getattr(self, "_trace_writer", None)
+        if writer is not None:
+            try:
+                writer.emit("gcastarter.strategic_scheduler", {"status": str(reason),
+                    "lifecycle_state": str(getattr(self, "_lifecycle_state", "unknown")),
+                    "active_gameplay": bool(getattr(self, "_gameplay_confirmed", False)),
+                    "cpu_only": bool(getattr(self, "cpu_only", False)),
+                    "client_available": getattr(self, "client", None) is not None,
+                    "script_library_available": getattr(self, "_script_library", None) is not None,
+                    **details}, elapsed_s=float(getattr(observation, "t", 0.0)),
+                    correlations={key: value for key, value in {
+                        "observation_id": getattr(observation, "observation_id", None),
+                        "episode_id": getattr(observation, "episode_id", None)}.items()
+                        if value is not None}, critical=False)
+            except Exception:
+                # Diagnostic trace failure must not block the scheduler itself.
+                return
+
     def _current_strategic_objective_values(self) -> list[dict[str, Any]]:
         values = []
         score = getattr(self, "_latest_valid_score_reading", None)
@@ -2005,6 +2043,11 @@ class GcaStarterGameplayMixin:
             if (getattr(self, "cpu_only", False) or
                     (hasattr(self, "client") and self.client is None) or
                     not getattr(self, "_script_library", None)):
+                reason = ("cpu_only" if getattr(self, "cpu_only", False) else
+                    "client_unavailable" if hasattr(self, "client") and self.client is None else
+                    "script_library_unavailable")
+                GcaStarterGameplayMixin._trace_strategic_scheduler_state(
+                    self, reason, observation)
                 continue
             if active_gameplay and bool(getattr(self, "_gameplay_confirmed", False)):
                 due_game_time = float(getattr(self, "_next_strategic_at", 0.0))
@@ -2021,6 +2064,9 @@ class GcaStarterGameplayMixin:
                 due = deadline is None or time.monotonic() >= float(deadline)
                 request_recovery_id = recovery_id
             else:
+                GcaStarterGameplayMixin._trace_strategic_scheduler_state(
+                    self, "lifecycle_not_eligible", observation,
+                    recovery_id=recovery_id, recovery_ready=recovery_ready)
                 continue
             if not due:
                 try:
@@ -2081,6 +2127,9 @@ class GcaStarterGameplayMixin:
             if not self._submit_strategic_request_internal(observation,
                     recovery_id=request_recovery_id, prepared=prepared,
                     scheduled_monotonic=scheduled):
+                GcaStarterGameplayMixin._trace_strategic_scheduler_state(
+                    self, "submission_rejected", observation,
+                    recovery_id=request_recovery_id)
                 self._defer_strategic_retry(request_recovery_id)
                 continue
             submission = self._strategic_submission or {}
@@ -2092,6 +2141,9 @@ class GcaStarterGameplayMixin:
                     extra={"intended_deadline_monotonic": intended_deadline,
                         "scheduler_activation_monotonic": scheduled,
                         "delay_s": loop_delay})
+            GcaStarterGameplayMixin._trace_strategic_scheduler_state(
+                self, "request_submitted", observation, request_id=request_id,
+                recovery_id=request_recovery_id)
             if request_recovery_id is None:
                 while self._next_strategic_at <= float(observation.t):
                     self._next_strategic_at += self._strategic_interval_s

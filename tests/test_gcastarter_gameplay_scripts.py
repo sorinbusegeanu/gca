@@ -2771,6 +2771,85 @@ def test_scheduler_reprepares_when_recovery_identity_changes_during_preparation(
     asyncio.run(run())
 
 
+def test_independent_scheduler_submits_during_eligible_unresolved_recovery():
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    async def run():
+        submitted = asyncio.Event()
+        submissions = []
+        policy = SimpleNamespace(cpu_only=False, client=object(), _script_library=object(),
+            _gameplay_confirmed=False, _lifecycle_state="restart", _strategic_task=None,
+            _strategic_submission=None, _strategic_interval_s=10.0,
+            _strategic_latest_snapshot=None, _strategic_scheduler_wake=asyncio.Event(),
+            _strategic_worker_tasks=set(), _strategic_context_generation=2,
+            _next_recovery_strategic_deadline_monotonic=None, _trace_writer=None)
+        observation = SimpleNamespace(t=12.0, observation_id="obs-recovery",
+            episode_id="episode-recovery")
+        snapshot = {"episode_id": "episode-recovery", "context_generation": 2,
+            "lifecycle_state": "restart", "recovery_id": "recovery-7"}
+        policy._strategic_latest_snapshot = (observation, False, "recovery-7", True, snapshot)
+        policy._strategic_scheduler_wake.set()
+        policy._prepare_strategic_request = lambda *_args: (
+            "recovery prompt", [], [], [], {"prompt_construction_s": 0.0,
+                "screenshot_preparation_s": 0.0})
+
+        def submit(obs, *, recovery_id=None, **_kwargs):
+            submissions.append((obs.observation_id, recovery_id))
+            policy._strategic_submission = {"request_id": "req-recovery",
+                "request_type": "strategic_recovery"}
+            policy._strategic_task = asyncio.create_task(asyncio.sleep(0))
+            submitted.set()
+            return True
+
+        policy._submit_strategic_request_internal = submit
+        task = asyncio.create_task(GcaStarterGameplayMixin._run_strategic_scheduler(policy))
+        try:
+            await asyncio.wait_for(submitted.wait(), 1.0)
+            assert submissions == [("obs-recovery", "recovery-7")]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_scheduler_trace_keeps_each_request_submission_sample():
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    class Writer:
+        events = []
+
+        def emit(self, event_type, payload, **_kwargs):
+            self.events.append((event_type, payload))
+
+    writer = Writer()
+    policy = SimpleNamespace(_trace_writer=writer, _lifecycle_state="active",
+        _gameplay_confirmed=True, cpu_only=False, client=object(),
+        _script_library=object(), _strategic_last_scheduler_trace_key=None)
+    for index in (1, 2):
+        GcaStarterGameplayMixin._trace_strategic_scheduler_state(policy,
+            "request_submitted", SimpleNamespace(t=index, episode_id="ep",
+                observation_id=f"obs-{index}"), request_id=f"req-{index}")
+    assert [row[1]["request_id"] for row in writer.events] == ["req-1", "req-2"]
+
+
+def test_scheduler_trace_sink_failure_does_not_break_request_scheduling():
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    class BrokenWriter:
+        def emit(self, *_args, **_kwargs):
+            raise OSError("trace unavailable")
+
+    policy = SimpleNamespace(_trace_writer=BrokenWriter(), _lifecycle_state="active",
+        _gameplay_confirmed=True, cpu_only=False, client=object(), _script_library=object())
+    GcaStarterGameplayMixin._trace_strategic_scheduler_state(policy, "request_submitted",
+        SimpleNamespace(t=1.0, episode_id="ep", observation_id="obs"), request_id="req")
+
+
 def test_scheduler_fires_on_monotonic_deadline_without_new_observation():
     import asyncio
     import time
