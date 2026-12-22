@@ -68,7 +68,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("gcastarter_agent57_strategy_selection", "Opt-in score-driven GCA Starter strategy selection", "use_agent57"),
     CapabilityDefinition("gcastarter_visible_score_feedback", "Asynchronous visible-score extraction and strategy reward feedback", "use_agent57"),
     CapabilityDefinition("gcastarter_debug_evidence", "Optional correlated GCA Starter debug evidence capture", "gcastarter_debug"),
-    CapabilityDefinition("gcastarter_ppocr_shadow", "Debug-only PP-OCRv5 shadow screenshot extraction", "gcastarter_debug"),
+    CapabilityDefinition("gcastarter_ppocr_shadow", "Debug-only PP-OCRv5 shadow extraction of text, score and named gameplay indicators", "gcastarter_debug"),
 )
 
 _CAPABILITY_BY_ID = {item.capability_id: item for item in CAPABILITY_CATALOGUE}

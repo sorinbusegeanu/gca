@@ -54,7 +54,11 @@ def test_gcastarter_ppocr_shadow_uses_debug_configuration_and_correlated_results
             "state": "started", "source_observation_id": "ep-1:4"}, 1),
         _event("gcastarter.ppocrv5", "off_line", {
             "state": "complete", "source_observation_id": "ep-1:4",
-            "regions": [], "capabilities": {}}, 2),
+            "regions": [], "capabilities": {}, "tool_results": {
+                "GetScore": {"status": "missing"}, "GetHealth": {
+                    "status": "found", "measurements": {"indicators": [
+                        {"kind": "iron", "value": None},
+                        {"kind": "stone", "value": "3"}]}}}}, 2),
         _event("gcastarter.ppocrv5", "off_line", {
             "state": "started", "source_observation_id": "ep-1:5"}, 3),
         _event("gcastarter.ppocrv5", "off_line", {

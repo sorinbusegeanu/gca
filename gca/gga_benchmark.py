@@ -1835,6 +1835,16 @@ _VERSION_EXECUTION_PROFILES["V3.1.4-GCA-Starter"] = {
     "starter_version": "V3.1.4",
     "profile_description": "GCA Starter V3.1.4 recognizes dollar, pound and euro-prefixed numeric HUD values as score identifiers in addition to labeled score text",
 }
+_VERSION_EXECUTION_PROFILES["V3.1.5-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.1.4-GCA-Starter"],
+    "starter_version": "V3.1.5",
+    "profile_description": "GCA Starter V3.1.5 recognizes labeled scores, currency values, point-suffixed values, and a unique standalone numeric score counter without guessing between multiple standalone counters",
+}
+_VERSION_EXECUTION_PROFILES["V3.1.6-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.1.5-GCA-Starter"],
+    "starter_version": "V3.1.6",
+    "profile_description": "GCA Starter V3.1.6 reports common resource counters through GetHealth, including Energy, Iron and Stone, preserves named indicators when OCR cannot read the number, and leaves resource-only screenshots without a score as missing",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1993,7 +2003,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.1.4"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.1.6"}
 
 
 def latest_registered_version(agent: str,

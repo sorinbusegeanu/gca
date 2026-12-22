@@ -133,6 +133,38 @@ def test_score_extraction_runs_without_debug_output_and_keeps_source_observation
     assert source.timestamp_s == 1.4
 
 
+def test_resource_counters_are_health_indicators_and_not_score():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    result = extract_capabilities([
+        {"text": "Energy: 24 (+1.0)", "bbox": [10, 10, 160, 30]},
+        {"text": "Iron: 0", "bbox": [170, 50, 230, 70]},
+        {"text": "Stone: 7", "bbox": [240, 90, 310, 110]},
+        {"text": "Wood: 12", "bbox": [320, 130, 400, 150]},
+    ], (640, 480))
+
+    assert result["GetScore"]["status"] == "missing"
+    health = result["GetHealth"]
+    assert health["status"] == "found"
+    assert [(item["kind"].casefold(), item["value"]) for item in health["indicators"]] == [
+        ("energy", "24"), ("iron", "0"), ("stone", "7"), ("wood", "12")]
+    assert health["indicators"][1]["source_bbox"] == [170, 50, 230, 70]
+
+
+def test_resource_label_is_reported_when_ocr_cannot_read_its_number():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    result = extract_capabilities([
+        {"text": "Iron:", "bbox": [10, 10, 60, 30]},
+        {"text": "日", "bbox": [62, 10, 82, 30]},
+    ], (640, 480))
+
+    assert result["GetScore"]["status"] == "missing"
+    assert result["GetHealth"]["status"] == "found"
+    assert result["GetHealth"]["indicators"][0]["kind"].casefold() == "iron"
+    assert result["GetHealth"]["indicators"][0]["value"] is None
+
+
 def test_standalone_v2_debug_policy_starts_ppocr_and_captures_observation(monkeypatch, tmp_path):
     import asyncio
 

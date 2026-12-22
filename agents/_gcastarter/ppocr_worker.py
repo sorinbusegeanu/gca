@@ -111,7 +111,9 @@ def extract_capabilities(regions, image_size):
             score = {"status": "missing", "value": None, "text": None,
                 "source_region_indices": [], "source_bbox": None}
     health_pattern = re.compile(
-        r"\b(battery|nutrients?|energy|health|lives?)\s*[:：]?\s*([0-9]+)\b", re.I)
+        r"\b(battery|nutrients?|energy|health|lives?|iron|stone|wood|gold|coins?|"
+        r"fuel|food|water|ore|crystals?|ammo|ammunition|mana)\b"
+        r"(?:\s*[:：]?\s*([0-9]+)\b)?", re.I)
     indicators = []
     for line in lines:
         for match in health_pattern.finditer(line["text"]):
