@@ -2593,7 +2593,6 @@ def test_scheduler_fires_on_monotonic_deadline_without_new_observation():
 
 def test_inference_cancellation_does_not_stop_scheduler():
     import asyncio
-    import time
     from types import SimpleNamespace
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
 
@@ -2603,7 +2602,7 @@ def test_inference_cancellation_does_not_stop_scheduler():
         observation = SimpleNamespace(t=1.0, observation_id="cancel-case")
         policy = SimpleNamespace(cpu_only=False, client=object(), _script_library=object(),
             _gameplay_confirmed=True, _lifecycle_state="active", _next_strategic_at=1.0,
-            _strategic_interval_s=30.0, _strategic_task=None, _strategic_submission=None,
+            _strategic_interval_s=.02, _strategic_task=None, _strategic_submission=None,
             _strategic_scheduler_wake=asyncio.Event(),
             _strategic_latest_snapshot=(observation, True, None, False, {}),
             _strategic_worker_tasks=set())
@@ -2633,12 +2632,140 @@ def test_inference_cancellation_does_not_stop_scheduler():
                     f"prep={getattr(policy, '_strategic_last_prepare_error', None)}")
             first_request = policy._strategic_task
             first_request.cancel()
-            await asyncio.sleep(0)
-            policy._next_strategic_deadline_monotonic = time.monotonic() - 1
-            policy._strategic_scheduler_wake.set()
             await asyncio.wait_for(second_submitted.wait(), 1)
             assert not scheduler.done()
             assert count == 2
+        finally:
+            scheduler.cancel()
+            await asyncio.gather(scheduler, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_preparation_failure_retries_after_interval_without_callback():
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    async def run():
+        submitted = asyncio.Event()
+        attempts = []
+        attempt_times = []
+        observation = SimpleNamespace(t=1.0, observation_id="prep-retry")
+        policy = SimpleNamespace(cpu_only=False, client=object(), _script_library=object(),
+            _gameplay_confirmed=True, _lifecycle_state="active", _next_strategic_at=1.0,
+            _strategic_interval_s=.02, _strategic_task=None, _strategic_submission=None,
+            _strategic_scheduler_wake=asyncio.Event(),
+            _strategic_latest_snapshot=(observation, True, None, False, {}),
+            _strategic_worker_tasks=set())
+        policy._strategic_scheduler_wake.set()
+        policy._defer_strategic_retry = lambda rid=None: \
+            GcaStarterGameplayMixin._defer_strategic_retry(policy, rid)
+        def prepare(*_args):
+            attempts.append("prepare")
+            attempt_times.append(time.monotonic())
+            if len(attempts) == 1:
+                raise OSError("temporary preparation failure")
+            return ("prompt", ["image"], [], [], {"prompt_construction_s": 0,
+                "screenshot_preparation_s": 0})
+        policy._prepare_strategic_request = prepare
+        def submit(*_args, **_kwargs):
+            submitted.set()
+            policy._strategic_task = asyncio.create_task(asyncio.sleep(0))
+            policy._strategic_submission = {"request_id": "prep-retry"}
+            return True
+        policy._submit_strategic_request_internal = submit
+        scheduler = asyncio.create_task(GcaStarterGameplayMixin._run_strategic_scheduler(policy))
+        try:
+            await asyncio.wait_for(submitted.wait(), 1)
+            assert len(attempts) == 2
+            assert attempt_times[1] - attempt_times[0] >= .015
+        finally:
+            scheduler.cancel()
+            await asyncio.gather(scheduler, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_false_submission_retries_after_interval_without_callback():
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    async def run():
+        submitted = asyncio.Event()
+        attempts = []
+        attempt_times = []
+        observation = SimpleNamespace(t=1.0, observation_id="submit-retry")
+        policy = SimpleNamespace(cpu_only=False, client=object(), _script_library=object(),
+            _gameplay_confirmed=True, _lifecycle_state="active", _next_strategic_at=1.0,
+            _strategic_interval_s=.02, _strategic_task=None, _strategic_submission=None,
+            _strategic_scheduler_wake=asyncio.Event(),
+            _strategic_latest_snapshot=(observation, True, None, False, {}),
+            _strategic_worker_tasks=set())
+        policy._strategic_scheduler_wake.set()
+        policy._defer_strategic_retry = lambda rid=None: \
+            GcaStarterGameplayMixin._defer_strategic_retry(policy, rid)
+        policy._prepare_strategic_request = lambda *_args: (
+            "prompt", ["image"], [], [], {"prompt_construction_s": 0,
+                "screenshot_preparation_s": 0})
+        def submit(*_args, **_kwargs):
+            attempts.append("submit")
+            attempt_times.append(time.monotonic())
+            if len(attempts) == 1:
+                return False
+            policy._strategic_task = asyncio.create_task(asyncio.sleep(0))
+            policy._strategic_submission = {"request_id": "submit-retry"}
+            submitted.set()
+            return True
+        policy._submit_strategic_request_internal = submit
+        scheduler = asyncio.create_task(GcaStarterGameplayMixin._run_strategic_scheduler(policy))
+        try:
+            await asyncio.wait_for(submitted.wait(), 1)
+            assert len(attempts) == 2
+            assert attempt_times[1] - attempt_times[0] >= .015
+        finally:
+            scheduler.cancel()
+            await asyncio.gather(scheduler, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_p07_measures_scheduler_activation_after_inference_deadline():
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    async def run():
+        measured = asyncio.Event()
+        values = []
+        observation = SimpleNamespace(t=1.0, observation_id="p07")
+        policy = SimpleNamespace(cpu_only=False, client=object(), _script_library=object(),
+            _gameplay_confirmed=True, _lifecycle_state="active", _next_strategic_at=1.0,
+            _next_strategic_deadline_monotonic=time.monotonic() - .03,
+            _strategic_interval_s=30.0, _strategic_task=None, _strategic_submission=None,
+            _strategic_scheduler_wake=asyncio.Event(),
+            _strategic_latest_snapshot=(observation, True, None, False, {}),
+            _strategic_worker_tasks=set(), debug_dump_writer=object())
+        policy._strategic_scheduler_wake.set()
+        policy._prepare_strategic_request = lambda *_args: (
+            "prompt", ["image"], [], [], {"prompt_construction_s": 0,
+                "screenshot_preparation_s": 0})
+        policy._submit_strategic_request_internal = lambda *_args, **_kwargs: (
+            setattr(policy, "_strategic_task", asyncio.create_task(asyncio.sleep(0))) or
+            setattr(policy, "_strategic_submission", {"request_id": "p07"}) or True)
+        def emit(metric, value, **_kwargs):
+            if metric == "P07":
+                values.append(value)
+                measured.set()
+        policy._emit_performance_measurement = emit
+        scheduler = asyncio.create_task(GcaStarterGameplayMixin._run_strategic_scheduler(policy))
+        try:
+            await asyncio.wait_for(measured.wait(), 1)
+            assert values[0] >= .02
         finally:
             scheduler.cancel()
             await asyncio.gather(scheduler, return_exceptions=True)

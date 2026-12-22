@@ -1950,6 +1950,19 @@ class GcaStarterGameplayMixin:
         if not hasattr(self, "_strategic_worker_tasks"):
             self._strategic_worker_tasks = set()
 
+    def _defer_strategic_retry(self, recovery_id=None) -> None:
+        """Set the independent retry deadline after a failed preparation/submission."""
+        interval = max(0.0, float(getattr(self, "_strategic_interval_s",
+            STRATEGIC_INTERVAL_S)))
+        deadline = time.monotonic() + interval
+        if recovery_id is None:
+            self._next_strategic_deadline_monotonic = deadline
+        else:
+            self._next_recovery_strategic_deadline_monotonic = deadline
+        wake = getattr(self, "_strategic_scheduler_wake", None)
+        if wake is not None:
+            wake.set()
+
     async def _run_strategic_scheduler(self):
         """Schedule eligible model calls independently of CPU decisions."""
         GcaStarterGameplayMixin._ensure_strategic_scheduler_state(self)
@@ -1988,16 +2001,23 @@ class GcaStarterGameplayMixin:
                     self._strategic_scheduler_wake.set()
                 continue
             if self._strategic_task is not None:
+                existing_task = self._strategic_task
                 try:
-                    await self._strategic_task
+                    await existing_task
                 except (asyncio.CancelledError, Exception):
                     if asyncio.current_task().cancelling():
                         raise
+                finally:
+                    if (getattr(self, "_strategic_task", None) is existing_task and
+                            existing_task.done()):
+                        self._strategic_task = None
+                    if not asyncio.current_task().cancelling():
+                        self._strategic_scheduler_wake.set()
                 continue
             scheduled = time.monotonic()
             self._strategic_schedule_due_monotonic = scheduled
-            wake_at = getattr(self, "_strategic_scheduler_wake_monotonic", None)
-            loop_delay = max(0.0, scheduled - float(wake_at or scheduled))
+            intended_deadline = (float(deadline) if deadline is not None else scheduled)
+            loop_delay = max(0.0, scheduled - intended_deadline)
             try:
                 preparation_task = asyncio.create_task(asyncio.to_thread(
                     self._prepare_strategic_request, observation,
@@ -2007,6 +2027,7 @@ class GcaStarterGameplayMixin:
                 prepared = await asyncio.shield(preparation_task)
             except Exception as exc:
                 self._strategic_last_prepare_error = f"{type(exc).__name__}: {exc}"
+                self._defer_strategic_retry(request_recovery_id)
                 continue
             # Preparation may have outlived the recovery opportunity or gameplay context.
             latest = self._strategic_latest_snapshot
@@ -2024,6 +2045,7 @@ class GcaStarterGameplayMixin:
             if not self._submit_strategic_request_internal(observation,
                     recovery_id=request_recovery_id, prepared=prepared,
                     scheduled_monotonic=scheduled):
+                self._defer_strategic_retry(request_recovery_id)
                 continue
             if request_recovery_id is None:
                 while self._next_strategic_at <= float(observation.t):

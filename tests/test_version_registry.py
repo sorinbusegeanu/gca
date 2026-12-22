@@ -70,12 +70,12 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.2.25"
-    assert BENCHMARK_VERSION == "V3.2.25-GCA-Starter"
+    assert VERSION == "V3.2.26"
+    assert BENCHMARK_VERSION == "V3.2.26-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
-    assert "first model advertised" in profile["profile_description"]
+    assert "retries preparation and submission failures" in profile["profile_description"]
     assert "fixes B38-B45" in _version_execution_profile(
         "V3.2.23-GCA-Starter")["profile_description"]
 

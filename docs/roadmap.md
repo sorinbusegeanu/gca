@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 7.59
+# GCA Development Roadmap — Revision 7.60
 
 **Revision date:** 2026-12-22
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,7 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 7.60 | 2026-12-22 | Registers GCA Starter V3.2.26 as active and fixes B46–B49. The independent scheduler rearms after inference completion, cancellation and failure; preparation and false-submission retries receive monotonic deadlines at the configured strategic interval; P07 measures scheduler activation delay against the intended inference deadline. Existing cadence, context validation and action arbitration are preserved. Focused scheduler, gameplay and version-registry tests pass; no gameplay benchmark was run, so score impact is unvalidated. See the V3.2.26 experiment record. |
 | 7.59 | 2026-12-22 | Registers GCA Starter V3.2.25 as active. Qwen4 now resolves its request model ID from the first model advertised by the configured OpenAI-compatible endpoint, matching Glimmer behavior. Qwen3.8 retains exact-ID validation. Focused runner and version-registry tests pass; no gameplay benchmark was run. See `docs/experiments/GCA-Starter-V3.2.25-qwen4-endpoint-model-discovery.md`. |
 | 7.58 | 2026-12-22 | Registers GCA Starter V3.2.24 as active. Glimmer now selects the first model ID advertised by its configured OpenAI-compatible endpoint instead of requiring the configured ID to match `/v1/models`; Qwen endpoint model-name validation is unchanged. Focused runner and version-registry tests pass. No gameplay benchmark was run. See `docs/experiments/GCA-Starter-V3.2.24-glimmer-endpoint-model-discovery.md`. |
 | 7.57 | 2026-12-22 | Registers GCA Starter V3.2.23 as active and fixes B38–B45 in the V3.2.22 asynchronous strategic pipeline. Prepared requests remain valid across newer observations when episode, context generation and recovery identity still match. Monotonic deadlines drive an independent scheduler; later inference does not wait for gameplay response harvesting, while recommendations are applied at a decision boundary. Inference cancellation no longer terminates the scheduler, and completed scheduler tasks restart. Prepared requests carry their own execution evidence and measure preparation from worker start through readiness. Episode reset cancels and reconciles inference before prior context metadata is cleared. Recovery grounding receives actual mouse permission, and executed strategic click recommendations are classified and consumed. B36 was left unchanged. Focused gameplay, lifecycle and version-registry tests pass (230 passed); no gameplay benchmark was run, so score impact is unvalidated. See the V3.2.23 experiment record. |
