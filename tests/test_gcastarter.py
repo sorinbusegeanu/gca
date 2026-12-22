@@ -32,6 +32,38 @@ def test_notebook_arm_set_includes_space_combinations_and_aim_fire_arms():
     assert explorer.arms[0] == ("idle",)
 
 
+def test_notebook_preserves_right_mouse_instructions_in_generated_scripts():
+    from agents._gcastarter.cpu import NotebookExplorer
+    from agents._gcastarter.strategic_scripts import cpu_arm_to_script
+
+    explorer = NotebookExplorer(seed=7)
+    explorer.reset_game({"controls": "Right mouse button (RMB) to move; left mouse button to dig."},
+        allowed_keys=set(), allow_mouse=True)
+
+    right = ("click", (0.5, 0.6), "right")
+    left = ("click", (0.5, 0.6))
+    assert right in explorer.arms
+    assert left in explorer.arms
+    assert explorer._action({"width": 100, "height": 100}, right)["button"] == "right"
+    assert cpu_arm_to_script(right)["steps"][0]["mouse_buttons"] == ["right"]
+
+
+def test_notebook_explicit_failure_penalizes_only_the_identified_arm():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    arm = ("script", "dig-right")
+    other = ("script", "move-left")
+    explorer.arms = [arm, other]
+
+    assert explorer.penalize_action(arm, message="Error: can't dig here",
+        target_coordinates=(0.75, 0.6))
+
+    assert explorer.stats[arm][0] < 0
+    assert other not in explorer.stats
+    assert explorer.failure_evidence[-1]["target_coordinates"] == (0.75, 0.6)
+
+
 def test_notebook_explorer_decays_novelty_and_reselection_from_elapsed_time():
     from agents._gcastarter.cpu import NotebookExplorer
 
@@ -125,6 +157,21 @@ def test_notebook_control_discovery_parses_gameplay_controls():
     assert controls["keys"] == ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown",
                                  "Space", "1", "3", "2"]
     assert controls["mouse"] and controls["fire"]
+
+
+def test_control_discovery_preserves_mouse_button_and_explicit_target_coordinates():
+    from agents._gcastarter.cpu import NotebookExplorer, _parse_brief
+
+    controls = _parse_brief(
+        "Use the middle mouse button to interact; click at (320, 500).",
+        viewport=(1280, 1000))
+    assert controls["mouse_buttons"] == ["middle"]
+    assert controls["mouse_targets"] == [(0.25, 0.5)]
+
+    explorer = NotebookExplorer()
+    explorer.reset_game({"width": 1280, "height": 1000,
+        "controls": "Use the middle mouse button to interact; click at (320, 500)."})
+    assert ("click", (0.25, 0.5), "middle") in explorer.arms
 
 
 def test_notebook_static_observations_do_not_enter_recovery_mode():
@@ -1074,7 +1121,8 @@ def test_strategic_prompt_v2_is_gameplay_only():
     assert "lifecycle_recommendations" not in full_prompt
     for instruction in ("scoring objective", "controllable player", "threats",
             "concrete gameplay objective", "coordinated timed inputs", "observed game speed",
-            "meaningful behavioural difference", "several seconds", "preceding 10s",
+            "meaningful behavioural difference", "several seconds",
+            "preceding {llm_frequency_s:g}s",
             "sampled every {screenshot_frequency_s:g}s", "latest 10", "Call cadence: {llm_frequency_s:g}s",
             "Compatible script catalogue (max {max_scripts}", "script_id and steps only",
             "strict V2 response schema", "populating recommended_script_ids",

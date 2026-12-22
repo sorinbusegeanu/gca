@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 import queue
@@ -9,8 +10,10 @@ import re
 import subprocess
 import threading
 import time
+import uuid
 from typing import Any, Callable, Mapping
 from dataclasses import asdict
+from types import SimpleNamespace
 
 from agents._gcastarter.observation_tools import (
     GetHealth, GetScore, GetTextRegions, OCRToolInput, ReadInstructions,
@@ -218,7 +221,9 @@ class PPOCRShadowWorker:
                     if child_cpu_started is not None and child_cpu_finished is not None:
                         cpu_pct = max(0.0, (child_cpu_finished - child_cpu_started) /
                             duration * 100.0)
-                        process_role = "ppocr_worker_process"
+                        process_role = ("ppocr_standalone_server" if getattr(
+                            processor, "is_standalone_server", False) else
+                            "ppocr_worker_process")
                     else:
                         cpu_pct = max(0.0, (time.thread_time() - started_cpu) /
                             duration * 100.0)
@@ -243,10 +248,35 @@ class PPOCRShadowWorker:
 
 
 class _PPOCRProcess:
-    """Persistent subprocess using the experiment's isolated PaddleOCR env."""
+    """Use a running standalone OCR server, or launch the isolated worker locally."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, standalone_timeout_s: float | None = None):
         self.root = Path(root)
+        self.using_standalone_server = False
+        self._standalone = None
+        mode = os.environ.get("GCA_PPOCR_STANDALONE", "auto").strip().casefold()
+        if mode not in {"auto", "on", "off", "1", "0", "true", "false"}:
+            raise ValueError("GCA_PPOCR_STANDALONE must be auto, on or off")
+        if mode in {"on", "1", "true"}:
+            require_server = True
+        elif mode in {"off", "0", "false"}:
+            require_server = False
+        else:
+            require_server = False
+        server_pid = (_standalone_server_pid(self.root)
+            if mode not in {"off", "0", "false"} else None)
+        if server_pid is not None:
+            timeout_s = (float(standalone_timeout_s) if standalone_timeout_s is not None else
+                float(os.environ.get("GCA_PPOCR_SERVER_TIMEOUT_S", "120")))
+            self._standalone = _PPOCRStandaloneServer(self.root, server_pid,
+                timeout_s=timeout_s)
+            self.process = SimpleNamespace(pid=server_pid)
+            self.using_standalone_server = True
+            self.is_standalone_server = True
+            return
+        if require_server:
+            raise RuntimeError("standalone PP-OCR server is not running; launch tools/start_ppocr.sh")
+        self.is_standalone_server = False
         python = Path(os.environ.get("GCA_PPOCR_PYTHON", str(
             self.root / "data/experiments/.ppocrv5-venv/bin/python")))
         worker = Path(__file__).with_name("ppocr_worker.py")
@@ -275,6 +305,8 @@ class _PPOCRProcess:
     def __call__(self, image: bytes, *, objective_indicators=()) -> Mapping[str, Any]:
         import json
         import base64
+        if self._standalone is not None:
+            return self._standalone(image, objective_indicators=objective_indicators)
         if self.process.poll() is not None or self.process.stdin is None or self.process.stdout is None:
             raise RuntimeError("PP-OCRv5 worker exited")
         self.process.stdin.write(json.dumps({"image_b64": base64.b64encode(image).decode("ascii"),
@@ -289,6 +321,8 @@ class _PPOCRProcess:
         return result
 
     def close(self) -> None:
+        if self._standalone is not None:
+            return
         if self.process.poll() is None:
             self.process.terminate()
             try:
@@ -296,4 +330,95 @@ class _PPOCRProcess:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
+
+
+def _standalone_server_pid(root: Path) -> int | None:
+    state = Path(root) / ".cache/ppocr-standalone"
+    pid_path, requests_path = state / "server.pid", state / "requests.jsonl"
+    try:
+        pid = int(pid_path.read_text(encoding="ascii").strip())
+        if pid <= 0 or not requests_path.is_fifo():
+            return None
+        os.kill(pid, 0)
+        return pid
+    except (OSError, ValueError):
+        return None
+
+
+class _PPOCRStandaloneServer:
+    """Client for tools/start_ppocr.sh's request FIFO and correlated JSON log."""
+
+    def __init__(self, root: Path, pid: int, *, timeout_s: float):
+        self.state = Path(root) / ".cache/ppocr-standalone"
+        self.requests_path = self.state / "requests.jsonl"
+        self.log_path = self.state / "server.jsonl"
+        self.lock_path = self.state / "client.lock"
+        self.pid = int(pid)
+        self.timeout_s = float(timeout_s)
+        if self.timeout_s <= 0:
+            raise ValueError("standalone PP-OCR request timeout must be positive")
+        self._lock = threading.Lock()
+        self._wait_until_ready()
+
+    def _wait_until_ready(self) -> None:
+        deadline = time.monotonic() + self.timeout_s
+        while time.monotonic() < deadline:
+            try:
+                with self.log_path.open("r", encoding="utf-8") as stream:
+                    line = stream.readline()
+                status = json.loads(line) if line else None
+            except (OSError, json.JSONDecodeError):
+                status = None
+            if isinstance(status, Mapping) and status.get("ready") is True:
+                return
+            if isinstance(status, Mapping) and status.get("ready") is False:
+                raise RuntimeError(str(status.get("error") or
+                    "standalone PP-OCR server initialization failed"))
+            try:
+                os.kill(self.pid, 0)
+            except OSError as exc:
+                raise RuntimeError("standalone PP-OCR server exited during initialization") from exc
+            time.sleep(.05)
+        raise TimeoutError(f"standalone PP-OCR server did not become ready in {self.timeout_s:g}s")
+
+    def __call__(self, image: bytes, *, objective_indicators=()) -> Mapping[str, Any]:
+        import base64
+        import fcntl
+        import json
+
+        request_id = uuid.uuid4().hex
+        request = {"request_id": request_id,
+            "image_b64": base64.b64encode(image).decode("ascii"),
+            "objective_indicators": list(objective_indicators)}
+        with self._lock, self.lock_path.open("a", encoding="ascii") as lock_stream:
+            fcntl.flock(lock_stream.fileno(), fcntl.LOCK_EX)
+            log_offset = self.log_path.stat().st_size
+            with self.requests_path.open("w", encoding="utf-8") as stream:
+                stream.write(json.dumps(request, ensure_ascii=False, separators=(",", ":")) + "\n")
+                stream.flush()
+            deadline = time.monotonic() + self.timeout_s
+            while time.monotonic() < deadline:
+                try:
+                    with self.log_path.open("r", encoding="utf-8") as stream:
+                        stream.seek(log_offset)
+                        line = stream.readline()
+                except OSError as exc:
+                    raise RuntimeError(f"cannot read standalone PP-OCR response log: {exc}") from exc
+                if line:
+                    log_offset += len(line.encode("utf-8"))
+                    try:
+                        response = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(response, Mapping) and response.get("request_id") == request_id:
+                        if response.get("error"):
+                            raise RuntimeError(str(response["error"]))
+                        return response
+                    continue
+                try:
+                    os.kill(self.pid, 0)
+                except OSError as exc:
+                    raise RuntimeError("standalone PP-OCR server exited while processing a request") from exc
+                time.sleep(.01)
+            raise TimeoutError(f"standalone PP-OCR request timed out after {self.timeout_s:g}s")
 

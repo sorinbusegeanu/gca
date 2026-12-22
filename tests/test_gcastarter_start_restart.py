@@ -598,7 +598,7 @@ def test_restart_key_quotes_and_retries_until_screen_transition(monkeypatch):
     assert second_attempt.action["keys"] == ["Space"]
 
 
-def test_fresh_strategic_click_adds_and_selects_new_recovery_candidate(monkeypatch):
+def test_fresh_strategic_click_without_visible_target_is_rejected(monkeypatch):
     _recognition(monkeypatch,
         feature.LifecycleRecognition("restart", "GAME OVER"))
     controller = feature.StartRestart()
@@ -608,8 +608,8 @@ def test_fresh_strategic_click_adds_and_selects_new_recovery_candidate(monkeypat
         strategic_recovery_action={"click_coordinates": [.72, .64],
             "source_observation_id": "restart-screen"})
 
-    assert result.action == {"keys": [], "buttons": ["left"],
-        "mouse_position": [.72, .64], "wheel": 0, "duration_ms": 50}
+    assert result.action == {"keys": ["r"], "buttons": [], "wheel": 0,
+        "duration_ms": 100}
     assert controller._candidates[controller._candidate_index] == result.action
 
 
@@ -1647,6 +1647,25 @@ def test_fresh_strategic_recovery_click_must_match_visible_button(monkeypatch):
     assert decision.action is not None
     assert decision.action["mouse_position"] == [0.5, 0.5]
     assert decision.reason == "grounded lifecycle recovery"
+
+
+def test_failed_recovery_click_reassesses_and_uses_relocalized_button(monkeypatch):
+    rows = iter((feature.LifecycleRecognition("start", "PLAY", button=(0.5, 0.5)),
+        feature.LifecycleRecognition("start", "PLAY", button=(0.72, 0.55))))
+    monkeypatch.setattr(feature, "recognize_lifecycle", lambda _image: next(rows))
+    controller = feature.StartRestart()
+    first = controller.observe(_frame((1, 1, 1)), elapsed_s=0.0,
+        observation_id="start-1", allow_mouse=True)
+
+    second = controller.observe(_frame((40, 10, 10)), elapsed_s=0.2,
+        observation_id="start-2", allow_mouse=True,
+        previous_execution_status="failed",
+        previous_execution_attempt_id=first.attempt_id)
+
+    assert first.action["mouse_position"] == [0.5, 0.5]
+    assert second.action is not None
+    assert second.action["mouse_position"] == [0.72, 0.55]
+    assert second.attempt_id != first.attempt_id
 
 
 def test_strategic_mouse_recommendation_is_classified_when_mouse_is_allowed(monkeypatch):

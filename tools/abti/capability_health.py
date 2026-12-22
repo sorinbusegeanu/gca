@@ -69,7 +69,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("gcastarter_agent57_strategy_selection", "Opt-in score-driven GCA Starter strategy selection", "use_agent57"),
     CapabilityDefinition("gcastarter_visible_score_feedback", "Asynchronous visible-score extraction and strategy reward feedback", "use_agent57"),
     CapabilityDefinition("gcastarter_debug_evidence", "Optional correlated GCA Starter debug evidence capture", "gcastarter_debug"),
-    CapabilityDefinition("gcastarter_ppocr_shadow", "Debug-only PP-OCRv5 shadow extraction of text, score and named gameplay indicators", "gcastarter_debug"),
+    CapabilityDefinition("gcastarter_ppocr_shadow", "Asynchronous PP-OCRv5 shadow extraction using CUDA when available, with CPU fallback", "gcastarter_debug"),
     CapabilityDefinition("gcastarter_objective_indicator_change_logging", "Source-correlated changes in valid OCR resource indicator values with overlapping executed scripts", "gcastarter_debug"),
     CapabilityDefinition("gcastarter_gameplay_failure_feedback", "Debug-only OCR messages assessed by the strategic model against correlated script executions", "gcastarter_debug"),
     CapabilityDefinition("gcastarter_gameplay_outcome_assessment", "Debug-only strategic assessment of executed script outcomes against physical and visual evidence", "gcastarter_debug"),
@@ -297,7 +297,8 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
                 bool(payload.get("script_id")))
     if capability_id == "gcastarter_training_memory_consolidation":
         return (kind == "gcastarter.strategic_memory" and
-                str(payload.get("status") or "").casefold() == "updated")
+                str(payload.get("status") or "").casefold() in {
+                    "updated", "no_new_knowledge"})
     if capability_id == "gcastarter_model_execution_history":
         indices = payload.get("history_observation_indices")
         return (kind == "gamescaling.inference_attempt" and state in {"completed", "completed_empty"}
@@ -318,7 +319,8 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
                 _integer(payload.get("screenshot_count")) > 0 and
                 _integer(payload.get("event_count")) > 0)
     if capability_id == "gcastarter_ppocr_shadow":
-        return kind == "gcastarter.ppocrv5" and state == "complete"
+        return (kind == "gcastarter.ppocrv5" and state == "complete" and
+                payload.get("inference_device") in {"gpu:0", "cpu"})
     if capability_id == "gcastarter_objective_indicator_change_logging":
         return (kind == "gcastarter.objective_indicator_change" and
                 bool(payload.get("indicator_name")) and

@@ -251,23 +251,38 @@ def extract_capabilities(regions, image_size):
         "ReadInstructions": instructions}
 
 
+def _inference_device(paddle_module):
+    """Use the installed Paddle CUDA backend when it exposes a device."""
+    try:
+        if (paddle_module.is_compiled_with_cuda() and
+                int(paddle_module.device.cuda.device_count()) > 0):
+            return "gpu:0"
+    except Exception:
+        pass
+    return "cpu"
+
+
 def main():
     root = Path(__file__).resolve().parents[2]
     models = root / "data/experiments/ppocrv5_score_recognition/models"
     try:
+        import paddle
         from paddleocr import TextDetection, TextRecognition
+        device = _inference_device(paddle)
         with redirect_stdout(sys.stderr):
             detector = TextDetection(model_name="PP-OCRv5_mobile_det",
-                model_dir=str(models / "PP-OCRv5_mobile_det_infer"), device="cpu")
+                model_dir=str(models / "PP-OCRv5_mobile_det_infer"), device=device)
             recognizer = TextRecognition(model_name="PP-OCRv5_mobile_rec",
-                model_dir=str(models / "PP-OCRv5_mobile_rec_infer"), device="cpu")
-        print(json.dumps({"ready": True}), flush=True)
+                model_dir=str(models / "PP-OCRv5_mobile_rec_infer"), device=device)
+        print(json.dumps({"ready": True, "inference_device": device}), flush=True)
     except Exception as exc:
         print(json.dumps({"ready": False, "error": f"{type(exc).__name__}: {exc}"}), flush=True)
         return 1
     for line in sys.stdin:
+        request_id = None
         try:
             request = json.loads(line)
+            request_id = request.get("request_id")
             image_bytes = base64.b64decode(request["image_b64"])
             total_started = time.perf_counter()
             inference_started_at_utc = utc_now()
@@ -280,6 +295,7 @@ def main():
             extraction_ms = (time.perf_counter() - extraction_started) * 1000
             result = {"status": "complete", "inference_started_at_utc": inference_started_at_utc,
                 "inference_completed_at_utc": utc_now(), "image_width": size[0],
+                "inference_device": device,
                 "image_height": size[1], "regions": regions, "capabilities": capabilities,
                 "latency_ms": {"detection": round(detection_ms, 3),
                     "recognition": round(recognition_ms, 3),
@@ -287,6 +303,8 @@ def main():
                     "total": round((time.perf_counter() - total_started) * 1000, 3)}}
         except Exception as exc:
             result = {"error": f"{type(exc).__name__}: {exc}"}
+        if request_id is not None:
+            result["request_id"] = str(request_id)
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")), flush=True)
 
 

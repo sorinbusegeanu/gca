@@ -164,6 +164,7 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
             self._ppocr_shadow = PPOCRShadowWorker(
                 self.debug_dump_writer, root=Path(__file__).resolve().parents[2],
                 trace_writer=self._trace_writer if self.debug_dump_enabled else None,
+                score_callback=self._receive_v2_score_result,
                 lifecycle_callback=self._receive_v2_lifecycle_result,
                 indicator_callback=self._receive_v2_indicator_result,
                 text_callback=self._receive_v2_gameplay_text_result)

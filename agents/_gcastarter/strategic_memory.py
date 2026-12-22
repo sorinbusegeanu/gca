@@ -6,10 +6,44 @@ import os
 from pathlib import Path
 import tempfile
 import re
+from collections.abc import Iterable, Sequence
 
 
 DEFAULT_MEMORY_PATH = Path(__file__).with_name("memory.md")
 MAX_MEMORY_WORDS = 1200
+
+STRATEGIC_PRINCIPLES = (
+    "Identify the scoring objective from game instructions and observed score changes before optimizing movement or activity.",
+    "Treat action acceptance and visual change as execution evidence, not proof of score improvement; compare outcomes against the scoring objective.",
+    "Prefer short, controlled experiments that change one behaviour at a time; retain strategies only after repeated outcomes or a clear causal link.",
+    "Reassess threats, opportunities and the immediate objective after major state changes; discard position-specific assumptions when the scene changes.",
+)
+
+_SEMANTIC_ALIASES = {
+    "scoring": "score", "scored": "score", "scores": "score",
+    "goals": "objective", "goal": "objective", "objectives": "objective",
+    "instructions": "rule", "rules": "rule", "gameplay": "game",
+    "movement": "action", "moves": "action", "moving": "action",
+    "activities": "action", "activity": "action", "behaviour": "action",
+    "behaviours": "action", "behavior": "action", "behaviors": "action",
+    "accepted": "accept", "acceptance": "accept", "visual": "screen",
+    "pixels": "screen", "changes": "change", "changed": "change",
+    "improvement": "improve", "improved": "improve", "improving": "improve",
+    "outcomes": "outcome", "results": "outcome", "result": "outcome",
+    "proof": "evidence", "proves": "evidence", "causal": "cause",
+    "causation": "cause", "experiments": "experiment", "experimental": "experiment",
+    "brief": "short", "briefly": "short", "routes": "route", "path": "route",
+    "paths": "route", "chasing": "pursuit", "chase": "pursuit",
+    "pursuits": "pursuit", "unsafe": "risk", "dangerous": "risk",
+    "threats": "threat", "hazards": "threat", "opportunities": "opportunity",
+    "assumptions": "assumption", "positions": "position", "scenes": "scene",
+    "reassess": "reassess", "reevaluate": "reassess", "re-evaluate": "reassess",
+}
+_SEMANTIC_STOP_WORDS = {
+    "a", "an", "and", "as", "at", "be", "before", "by", "can", "for", "from",
+    "in", "into", "is", "it", "of", "on", "only", "or", "the", "their", "then",
+    "this", "to", "when", "with", "without", "that", "after", "each", "one",
+}
 
 
 def _bounded_markdown_memory(content: str, max_words: int) -> str:
@@ -65,6 +99,86 @@ def load_memory(path: Path = DEFAULT_MEMORY_PATH, *,
         return _bounded_markdown_memory(content, max_words)
     except FileNotFoundError:
         return ""
+
+
+def _semantic_tokens(text: str) -> set[str]:
+    words = re.findall(r"[a-z0-9]+", str(text or "").casefold())
+    return {_SEMANTIC_ALIASES.get(word, word) for word in words
+        if word not in _SEMANTIC_STOP_WORDS and len(word) > 1}
+
+
+def _knowledge_units(content: str) -> list[str]:
+    units = []
+    for line in str(content or "").splitlines():
+        value = re.sub(r"^\s*(?:[-*+] |\d+[.)] )", "", line).strip()
+        if not value or re.match(r"^#{1,6}\s", value):
+            continue
+        units.extend(part.strip() for part in re.split(r"(?<=[.!?;])\s+", value)
+                     if part.strip())
+    return units
+
+
+def _semantically_duplicate(candidate: str, references: Iterable[str]) -> bool:
+    candidate_tokens = _semantic_tokens(candidate)
+    if len(candidate_tokens) < 4:
+        return False
+    for reference in references:
+        reference_tokens = _semantic_tokens(reference)
+        if len(reference_tokens) < 4:
+            continue
+        overlap = len(candidate_tokens & reference_tokens)
+        containment = overlap / min(len(candidate_tokens), len(reference_tokens))
+        union = len(candidate_tokens | reference_tokens)
+        jaccard = overlap / union if union else 0.0
+        if containment >= 0.7 or jaccard >= 0.5:
+            return True
+    return False
+
+
+def add_transferable_lessons(path: Path, proposals: Iterable[str], *,
+        system_prompts: Sequence[str] = (),
+        max_words: int = MAX_MEMORY_WORDS) -> dict[str, object]:
+    """Append only lessons that add information beyond prompt guidance and memory."""
+    if max_words < 0:
+        raise ValueError("memory word limit must be non-negative")
+    target = Path(path)
+    existing = load_memory(target, max_words=max_words)
+    references = [*_knowledge_units("\n".join(system_prompts)),
+        *_knowledge_units(existing)]
+    added: list[str] = []
+    duplicates: list[str] = []
+    for raw in proposals:
+        lesson = " ".join(str(raw or "").strip().split())
+        lesson = re.sub(r"^(?:[-*+] |\d+[.)] )", "", lesson).strip()
+        if not lesson:
+            continue
+        if _semantically_duplicate(lesson, [*references, *added]):
+            duplicates.append(lesson)
+        else:
+            added.append(lesson)
+    combined = existing.strip()
+    if added:
+        addition = "\n".join(f"- {lesson}" for lesson in added)
+        combined = f"{combined}\n{addition}" if combined else addition
+    normalized = _bounded_markdown_memory(combined, max_words)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(normalized + ("\n" if normalized else ""))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary_name, target)
+    except BaseException:
+        try:
+            os.unlink(temporary_name)
+        except FileNotFoundError:
+            pass
+        raise
+    persisted = set(_knowledge_units(normalized))
+    return {"memory": normalized,
+        "added_lessons": [lesson for lesson in added if lesson in persisted],
+        "duplicate_lessons": duplicates}
 
 
 def consolidate_memory(path: Path, content: str, *, max_words: int = MAX_MEMORY_WORDS) -> str:

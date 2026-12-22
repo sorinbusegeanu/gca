@@ -16,7 +16,7 @@ ARROWS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]
 WASD = ["a", "d", "w", "s"]
 
 
-def _parse_brief(text: str) -> dict[str, Any]:
+def _parse_brief(text: str, *, viewport: tuple[int, int] | None = None) -> dict[str, Any]:
     low = text.lower()
     keys: list[str] = []
     if "wasd" in low:
@@ -42,12 +42,33 @@ def _parse_brief(text: str) -> dict[str, Any]:
     mouse_buttons = []
     if re.search(r"\b(?:right[ -]mouse(?: button)?|rmb|secondary mouse button)\b", low):
         mouse_buttons.append("right")
+    if re.search(r"\b(?:middle[ -]mouse(?: button)?|mmb|middle button)\b", low):
+        mouse_buttons.append("middle")
     if re.search(r"\b(?:left[ -]mouse(?: button)?|lmb|primary mouse button)\b", low):
         mouse_buttons.append("left")
     if mouse and not mouse_buttons:
         mouse_buttons.append("left")
+    mouse_targets: list[tuple[float, float]] = []
+    coordinate_pattern = re.compile(
+        r"\b(?:click|tap|aim|point|move|target)(?:\s+the\s+cursor)?\s+"
+        r"(?:at|to|toward|towards)\s*[(\[]?\s*"
+        r"([0-9]+(?:\.[0-9]+)?)\s*[,; ]\s*"
+        r"([0-9]+(?:\.[0-9]+)?)\s*[)\]]?", re.I)
+    for match in coordinate_pattern.finditer(text):
+        x, y = (float(match.group(1)), float(match.group(2)))
+        if x <= 1.0 and y <= 1.0:
+            point = (x, y)
+        elif viewport and viewport[0] > 0 and viewport[1] > 0 and \
+                0 <= x < viewport[0] and 0 <= y < viewport[1]:
+            point = (x / viewport[0], y / viewport[1])
+        else:
+            continue
+        if point not in mouse_targets:
+            mouse_targets.append(point)
+    if mouse_targets:
+        mouse = True
     return {"keys": list(dict.fromkeys(keys)), "mouse": mouse,
-            "mouse_buttons": mouse_buttons,
+            "mouse_buttons": mouse_buttons, "mouse_targets": mouse_targets,
             "fire": bool(re.search(
             r"hold (?:down )?the (?:(?:left|right) )?mouse|hold the (?:left|right)|"
             r"continuously|fire", low))}
@@ -83,8 +104,11 @@ class NotebookExplorer:
         self._selection_info: Mapping[str, Any] = {}
         self.rng = random.Random(self.seed)
         self._use_default_keys = allowed_keys is None
+        viewport = (int((info or {}).get("width", 1600)),
+                    int((info or {}).get("height", 1000)))
         self.brief = _parse_brief(" ".join((str((info or {}).get("controls") or ""),
-                                             str((info or {}).get("description") or ""))))
+                                             str((info or {}).get("description") or ""))),
+                                  viewport=viewport)
         if allowed_keys is not None:
             self.brief["keys"] = sorted({str(key) for key in allowed_keys})
         if allow_mouse is not None:
@@ -242,14 +266,20 @@ class NotebookExplorer:
             arms.extend(("keys", (key, "Space")) for key in movement[:4])
         if self.brief["mouse"]:
             buttons = self.brief.get("mouse_buttons") or ["left"]
-            arms.extend(("click", (x / 8, y), button) for x in range(1, 8)
-                        for y in (0.2, 0.4, 0.6, 0.625, 0.8) for button in buttons)
+            arms.extend(("click", target) if button == "left" else
+                ("click", target, button) for target in self.brief.get("mouse_targets", ())
+                for button in buttons)
+            arms.extend(("click", (x / 8, y)) if button == "left" else
+                ("click", (x / 8, y), button) for x in range(1, 8)
+                for y in (0.2, 0.4, 0.6, 0.625, 0.8) for button in buttons)
             if self.brief["fire"]:
                 for x in (0.2, 0.5, 0.8):
                     for y in (0.25, 0.5, 0.75):
                         for button in buttons:
-                            arms.append(("fire", (x, y), button))
-                            arms.extend(("firekey", (x, y, key), button)
+                            arms.append(("fire", (x, y)) if button == "left" else
+                                ("fire", (x, y), button))
+                            arms.extend(("firekey", (x, y, key)) if button == "left" else
+                                ("firekey", (x, y, key), button)
                                 for key in movement[:4])
         return arms
 

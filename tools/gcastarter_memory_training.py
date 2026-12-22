@@ -11,14 +11,26 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from agents._gcastarter.strategic_memory import (
-    DEFAULT_MEMORY_PATH, consolidate_memory, load_memory)
+    DEFAULT_MEMORY_PATH, add_transferable_lessons, load_memory)
 
 
 SYSTEM_PROMPT = (
     "You consolidate strategic lessons across unfamiliar games for GCA. Return only the requested "
     "memory schema. The memory is transferable advice, never executable gameplay instructions.")
-MEMORY_SCHEMA = {"type": "object", "properties": {"memory": {"type": "string"}},
-    "required": ["memory"], "additionalProperties": False}
+MEMORY_SCHEMA = {"type": "object", "properties": {"lessons": {
+    "type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1}}},
+    "required": ["lessons"], "additionalProperties": False}
+
+
+def _strategic_system_prompts() -> list[str]:
+    root = Path(__file__).resolve().parents[1] / "agents/_gcastarter/prompt_profiles"
+    prompts = []
+    for path in sorted(root.glob("strategic_scripts_v2_v*.json")):
+        value = json.loads(path.read_text(encoding="utf-8"))
+        prompt = value.get("system_prompt")
+        if isinstance(prompt, str) and prompt.strip():
+            prompts.append(prompt)
+    return prompts
 
 
 def _episode_evidence(trace_path: Path) -> tuple[str, str, list[dict[str, Any]]]:
@@ -66,13 +78,16 @@ async def consolidate_training_episode(trace_path: Path, client: Any, *,
         return {"status": "no_findings", "game_id": game_id,
             "findings_count": 0, "outcome_count": len(outcomes), "events": []}
     previous = load_memory(Path(memory_path))
+    system_prompts = _strategic_system_prompts()
     prompt = (
-        "Review the existing transferable strategic knowledge using the completed training game's "
-        "cumulative findings and observed gameplay outcomes below. Retain validated advice, correct or "
-        "remove findings contradicted by the evidence, incorporate generalizable discoveries, and merge "
-        "duplicate advice. Express lessons as gameplay objectives, mechanics, strategies, or conditional "
-        "advice that could apply to different games. Do not include game-specific names, keys, coordinates, "
-        "script IDs, or executable steps. Return the complete updated Markdown memory, at most 1200 words.\n\n"
+        "Review the completed training game's cumulative findings and observed outcomes. Propose only "
+        "transferable gameplay lessons that add substantive information not already covered by either "
+        "the strategic system prompt principles below or the existing cross-game memory. Do not restate or paraphrase either "
+        "source. Prefer a concrete mechanic, conditional strategy or repeatable outcome supported by this "
+        "game. Do not include game-specific names, keys, coordinates, script IDs or executable steps. "
+        "Return an empty lessons list when the evidence adds nothing new.\n\n"
+        f"Strategic system prompt principles (already supplied to every strategic gameplay request):\n"
+        f"{json.dumps(system_prompts, ensure_ascii=False)}\n\n"
         f"Training game: {game_id}\n\nExisting transferable memory:\n{previous or '(empty)'}\n\n"
         f"Accumulated strategic findings (max 300 words):\n{findings}\n\n"
         f"Observed gameplay outcomes:\n{json.dumps(outcomes, ensure_ascii=False, separators=(',', ':'))}")
@@ -81,11 +96,17 @@ async def consolidate_training_episode(trace_path: Path, client: Any, *,
         result = await result
     payload, latency = result
     parsed = payload.get("parsed", payload) if isinstance(payload, Mapping) else None
-    if not isinstance(parsed, Mapping) or not isinstance(parsed.get("memory"), str):
-        raise ValueError("training memory response must contain a memory string")
-    updated = consolidate_memory(Path(memory_path), parsed["memory"], max_words=1200)
-    return {"status": "updated", "game_id": game_id,
+    lessons = parsed.get("lessons") if isinstance(parsed, Mapping) else None
+    if not isinstance(lessons, list) or any(not isinstance(item, str) for item in lessons):
+        raise ValueError("training memory response must contain a lessons array of strings")
+    update = add_transferable_lessons(Path(memory_path), lessons,
+        system_prompts=system_prompts, max_words=1200)
+    updated = str(update["memory"])
+    return {"status": "updated" if update["added_lessons"] else "no_new_knowledge",
+        "game_id": game_id,
         "findings_count": 1, "outcome_count": len(outcomes),
+        "new_lessons_count": len(update["added_lessons"]),
+        "duplicate_lessons_count": len(update["duplicate_lessons"]),
         "memory_word_count": len(updated.split()), "latency_s": float(latency)}
 
 
@@ -133,7 +154,9 @@ async def _main_async(args) -> int:
             {"event_type": "gcastarter.strategic_memory",
              "payload": {"status": "review_started"}},
             {"event_type": "gcastarter.strategic_memory",
-             "payload": {"status": "updated", "word_count": result["memory_word_count"]}},
+             "payload": {"status": result["status"],
+                 "word_count": result["memory_word_count"],
+                 "new_lessons_count": result["new_lessons_count"]}},
         ]
         if args.report:
             report = Path(args.report)

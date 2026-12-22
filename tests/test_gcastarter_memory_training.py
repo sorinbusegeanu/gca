@@ -1,10 +1,11 @@
 import asyncio
 import json
+from pathlib import Path
 
 from tools.gcastarter_memory_training import consolidate_training_episode
 
 
-def test_training_consolidator_reads_episode_findings_outcomes_and_updates_memory(tmp_path):
+def test_training_consolidator_persists_only_lessons_new_to_prompt_and_memory(tmp_path):
     trace_path = tmp_path / "trace.jsonl"
     events = [
         {"record_type": "trace.header", "game_id": "training-game"},
@@ -19,14 +20,16 @@ def test_training_consolidator_reads_episode_findings_outcomes_and_updates_memor
     ]
     trace_path.write_text("\n".join(json.dumps(event) for event in events), encoding="utf-8")
     memory_path = tmp_path / "memory.md"
-    memory_path.write_text("- Verify that a strategy improves the scoring objective.\n",
+    memory_path.write_text("- Change routes when persistent enemy pursuit makes the current route unsafe.\n",
                            encoding="utf-8")
 
     class Client:
         async def run_structured(self, *, prompt, image_paths, schema):
             self.prompt, self.image_paths, self.schema = prompt, image_paths, schema
-            return ({"parsed": {"memory": "- Verify that a strategy improves the scoring objective.\n"
-                "- Break pursuit by changing routes when pressure persists."}}, 0.4)
+            return ({"parsed": {"lessons": [
+                "Change routes when enemies keep chasing and the current route is unsafe.",
+                "Use a short attack burst before moving when a target enters range."
+            ]}}, 0.4)
 
     client = Client()
     result = asyncio.run(consolidate_training_episode(trace_path, client,
@@ -39,10 +42,76 @@ def test_training_consolidator_reads_episode_findings_outcomes_and_updates_memor
     assert "Repeated enemy pursuit" in client.prompt
     assert "route-left" in client.prompt
     assert "normalized_score" in client.prompt
+    assert "Strategic system prompt principles" in client.prompt
+    assert "already covered by either" in client.prompt
     assert client.image_paths == []
-    assert client.schema["required"] == ["memory"]
-    assert memory_path.read_text(encoding="utf-8").count(
-        "Verify that a strategy improves the scoring objective") == 1
+    assert client.schema["required"] == ["lessons"]
+    saved = memory_path.read_text(encoding="utf-8")
+    assert saved.count("Change routes when persistent enemy pursuit") == 1
+    assert "short attack burst" in saved
+    assert result["new_lessons_count"] == 1
+
+
+def test_strategic_prompt_profiles_contain_all_transferable_principles_and_memory_does_not():
+    profiles = Path("agents/_gcastarter/prompt_profiles")
+    prompt_text = "\n".join(json.loads(path.read_text(encoding="utf-8"))["system_prompt"]
+        for path in sorted(profiles.glob("strategic_scripts_v2_v*.json")))
+    memory = Path("agents/_gcastarter/memory.md").read_text(encoding="utf-8")
+    required_concepts = (
+        ("scoring objective", "score changes", "optimizing movement"),
+        ("action acceptance", "visual change", "score improvement"),
+        ("controlled experiments", "one behaviour at a time", "causal link"),
+        ("state changes", "position-specific", "scene changes"),
+    )
+    for concepts in required_concepts:
+        assert all(concept in prompt_text.casefold() for concept in concepts)
+    assert not memory.strip()
+
+
+def test_semantic_memory_deduplication_checks_prompt_and_existing_knowledge(tmp_path):
+    from agents._gcastarter.strategic_memory import add_transferable_lessons
+    path = tmp_path / "memory.md"
+    path.write_text("- Change routes when persistent enemy pursuit makes the current route unsafe.\n",
+                    encoding="utf-8")
+    system_prompt = ("Identify the score objective before optimizing movement. "
+        "Treat visual changes as execution evidence, not proof of score improvement.")
+
+    result = add_transferable_lessons(path, [
+        "Before changing movement, identify the scoring objective.",
+        "Screen changes show execution but do not prove the score improved.",
+        "Change the route when enemies continue chasing and the current path is unsafe.",
+        "A low energy budget may require alternating brief attacks and recovery periods."
+    ], system_prompts=[system_prompt])
+
+    assert result["added_lessons"] == [
+        "A low energy budget may require alternating brief attacks and recovery periods."]
+    saved = path.read_text(encoding="utf-8")
+    assert saved.count("current path is unsafe") == 0
+    assert saved.count("current route unsafe") == 1
+    assert "brief attacks and recovery periods" in saved
+
+
+def test_training_consolidator_accepts_empty_lesson_list_without_overwriting_memory(tmp_path):
+    trace_path = tmp_path / "trace.jsonl"
+    trace_path.write_text("\n".join(json.dumps(event) for event in [
+        {"record_type": "trace.header", "game_id": "training-game"},
+        {"event_type": "gcastarter.strategic_scripts", "payload": {
+            "findings": "The available evidence did not establish a transferable lesson."}},
+    ]), encoding="utf-8")
+    memory_path = tmp_path / "memory.md"
+    original = "- Short attack bursts were more effective than prolonged fire.\n"
+    memory_path.write_text(original, encoding="utf-8")
+
+    class Client:
+        async def run_structured(self, **_kwargs):
+            return ({"parsed": {"lessons": []}}, 0.2)
+
+    result = asyncio.run(consolidate_training_episode(trace_path, Client(),
+        memory_path=memory_path))
+
+    assert result["status"] == "no_new_knowledge"
+    assert result["new_lessons_count"] == 0
+    assert memory_path.read_text(encoding="utf-8") == original
 
 
 def test_training_consolidator_skips_games_without_findings(tmp_path):

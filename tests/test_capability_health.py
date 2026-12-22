@@ -58,6 +58,7 @@ def test_gcastarter_ppocr_shadow_uses_debug_configuration_and_correlated_results
             "state": "started", "source_observation_id": "ep-1:4"}, 1),
         _event("gcastarter.ppocrv5", "off_line", {
             "state": "complete", "source_observation_id": "ep-1:4",
+            "inference_device": "gpu:0",
             "regions": [], "capabilities": {}, "tool_results": {
                 "GetScore": {"status": "missing"}, "GetHealth": {
                     "status": "found", "measurements": {"indicators": [
@@ -960,5 +961,20 @@ def test_gcastarter_training_memory_requires_traced_successful_consolidation():
 
     assert row["enabled"] is True
     assert row["activation_opportunities"] == 1
+    assert row["successful_outputs"] == 1
+    assert row["status"] == "PASS"
+
+
+def test_gcastarter_training_memory_treats_no_new_knowledge_as_successful_review():
+    config = {"agent": "gcastarter", "games": ["example"],
+        "gcastarter_training_memory": True}
+    trace = {"episode": [
+        _event("gcastarter.strategic_memory", "example", {"status": "review_started"}, 1),
+        _event("gcastarter.strategic_memory", "example", {
+            "status": "no_new_knowledge", "word_count": 24, "new_lessons_count": 0}, 2),
+    ]}
+    row = next(item for item in build_capability_health(trace, config)["aggregate"]
+        if item["capability_id"] == "gcastarter_training_memory_consolidation")
+
     assert row["successful_outputs"] == 1
     assert row["status"] == "PASS"

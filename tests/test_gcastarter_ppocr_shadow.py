@@ -60,6 +60,97 @@ def test_shadow_ocr_preserves_source_observation_correlation():
     assert kwargs["screenshot_bytes"] == b"screenshot-A"
 
 
+def test_ppocr_worker_selects_gpu_only_when_cuda_device_is_available():
+    from types import SimpleNamespace
+    from agents._gcastarter.ppocr_worker import _inference_device
+
+    gpu = SimpleNamespace(is_compiled_with_cuda=lambda: True,
+        device=SimpleNamespace(cuda=SimpleNamespace(device_count=lambda: 1)))
+    cpu = SimpleNamespace(is_compiled_with_cuda=lambda: False,
+        device=SimpleNamespace(cuda=SimpleNamespace(device_count=lambda: 0)))
+
+    assert _inference_device(gpu) == "gpu:0"
+    assert _inference_device(cpu) == "cpu"
+
+
+def test_ppocr_process_uses_tools_start_server_and_correlates_response(tmp_path):
+    import json
+    import os
+    from pathlib import Path
+    import threading
+    from agents._gcastarter.ppocr_shadow import _PPOCRProcess
+
+    state = tmp_path / ".cache/ppocr-standalone"
+    state.mkdir(parents=True)
+    requests = state / "requests.jsonl"
+    os.mkfifo(requests)
+    log = state / "server.jsonl"
+    log.write_text('{"ready": true}\n', encoding="utf-8")
+    (state / "server.pid").write_text(f"{os.getpid()}\n", encoding="ascii")
+    stop = threading.Event()
+
+    def fake_server():
+        with requests.open("r", encoding="utf-8") as stream:
+            line = stream.readline()
+            request = json.loads(line)
+            with log.open("a", encoding="utf-8") as output:
+                output.write(json.dumps({"request_id": request["request_id"],
+                    "status": "complete", "echo": request["image_b64"]}) + "\n")
+                output.flush()
+        stop.set()
+
+    server_thread = threading.Thread(target=fake_server, daemon=True)
+    server_thread.start()
+    processor = _PPOCRProcess(tmp_path, standalone_timeout_s=1.0)
+    try:
+        result = processor(b"frame-bytes", objective_indicators=[{
+            "name": "Score", "kind": "score", "bbox_normalized": [.7, .1, .9, .2]}])
+    finally:
+        processor.close()
+        server_thread.join(timeout=1)
+
+    assert stop.is_set()
+    assert result["echo"] == "ZnJhbWUtYnl0ZXM="
+    assert processor.using_standalone_server is True
+
+
+def test_ppocr_standalone_mode_requires_start_script_server(monkeypatch, tmp_path):
+    import pytest
+    from agents._gcastarter.ppocr_shadow import _PPOCRProcess
+    monkeypatch.setenv("GCA_PPOCR_STANDALONE", "on")
+
+    with pytest.raises(RuntimeError, match="tools/start_ppocr.sh"):
+        _PPOCRProcess(tmp_path)
+
+
+def test_ppocr_worker_echoes_request_id_for_server_correlation(monkeypatch):
+    import io
+    import json
+    import sys
+    from types import SimpleNamespace
+    from agents._gcastarter import ppocr_worker
+
+    paddle = SimpleNamespace(is_compiled_with_cuda=lambda: False,
+        device=SimpleNamespace(cuda=SimpleNamespace(device_count=lambda: 0)))
+    paddleocr = SimpleNamespace(TextDetection=lambda **_kwargs: object(),
+        TextRecognition=lambda **_kwargs: object())
+    monkeypatch.setitem(sys.modules, "paddle", paddle)
+    monkeypatch.setitem(sys.modules, "paddleocr", paddleocr)
+    monkeypatch.setattr(ppocr_worker, "_regions_and_text",
+        lambda *_args, **_kwargs: ((20, 10), [], 1.0, 2.0))
+    monkeypatch.setattr(ppocr_worker, "extract_capabilities", lambda *_args: {})
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
+        "request_id": "request-7", "image_b64": "ZnJhbWU="}) + "\n"))
+    output = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", output)
+
+    ppocr_worker.main()
+
+    ready_line, response_line = output.getvalue().splitlines()
+    assert json.loads(ready_line)["ready"] is True
+    assert json.loads(response_line)["request_id"] == "request-7"
+
+
 def test_shadow_worker_delivers_source_correlated_resource_indicators():
     from agents._gcastarter.observation_tools import ScreenshotEvidence, ToolResult
     delivered = []
@@ -169,7 +260,8 @@ def test_indicator_change_logging_preserves_missing_values_and_correlates_script
     assert changes[0]["previous_source_observation_id"] == "o1"
     assert changes[0]["source_observation_id"] == "o3"
     assert changes[0]["executions"] == [{"script_id": "script-A",
-        "execution_id": "exec-1", "started_at_s": 1.1, "completed_at_s": 1.8}]
+        "execution_id": "exec-1", "started_at_s": 1.1, "completed_at_s": 1.8,
+        "input_bearing": None, "physical_execution_status": None}]
     policy._indicator_source_generations["o4"] = 0
     GcaStarterGameplayMixin._receive_v2_indicator_result(policy,
         SimpleNamespace(measurements={"indicators": [{"name": "Iron", "value": "9"}]}),
@@ -226,7 +318,7 @@ def test_gameplay_text_observation_preserves_ocr_and_overlapping_execution_evide
     assert payload["source_timestamp_s"] == 2.2
     assert payload["regions"][0]["text"] == "Cannot reach that block"
     assert payload["executions"] == [{"script_id": "script-A", "execution_id": "exec-1",
-        "started_at_s": 1.0, "completed_at_s": 2.0}]
+        "started_at_s": 1.0, "completed_at_s": 2.0, "requested_inputs": None}]
 
 
 def test_lifecycle_context_invalidation_clears_queued_text_and_failure_dedup_state():

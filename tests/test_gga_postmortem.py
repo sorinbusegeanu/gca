@@ -423,6 +423,8 @@ def test_trace_metrics_report_latency_errors_scripts_and_execution_discrepancies
     assert report["strategic_llm"] == {
         "request_count": 2, "response_count": 1, "failed_count": 0,
         "timeout_count": 1, "invalid_response_count": 0, "unanswered_count": 0,
+        "cancelled_count": 0, "completed_unharvested_count": 0,
+        "terminal_count": 2,
         "findings_count": 1, "average_findings_words": 4.0,
         "latency_s": {"count": 1, "mean": 1.0, "p95": 1.0, "max": 1.0},
         "errors": [{"request_id": "req-2", "status": "timeout", "error": None}],
@@ -433,6 +435,23 @@ def test_trace_metrics_report_latency_errors_scripts_and_execution_discrepancies
     assert discrepancy["execution_id"] == "exec-1"
     assert discrepancy["missing_buttons"] == ["left"]
     assert discrepancy["native_execution_status"] == "unverified"
+
+
+def test_cancelled_model_request_is_terminal_not_unanswered():
+    metrics = calculate_trace_metrics([
+        {"event_type": "model.request.created", "elapsed_gameplay_s": 9,
+            "correlations": {"request_id": "req-cancel"},
+            "payload": {"request_type": "strategic_scripts"}},
+        {"event_type": "model.response", "elapsed_gameplay_s": 10,
+            "correlations": {"request_id": "req-cancel"},
+            "payload": {"request_type": "strategic_scripts", "status": "cancelled",
+                "terminal": True, "error": "episode ended"}},
+    ])["strategic_llm"]
+
+    assert metrics["terminal_count"] == 1
+    assert metrics["cancelled_count"] == 1
+    assert metrics["unanswered_count"] == 0
+    assert metrics["response_count"] == 0
 
 
 def test_trace_metrics_find_repeated_action_runs_and_input_gaps_for_visual_review():

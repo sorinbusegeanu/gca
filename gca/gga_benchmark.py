@@ -1995,6 +1995,31 @@ _VERSION_EXECUTION_PROFILES["V3.2.27-GCA-Starter"] = {
     "starter_version": "V3.2.27",
     "profile_description": "GCA Starter V3.2.27 adds --ppocr-off to disable PP-OCR processing for a run; PP-OCR remains enabled by default and other OCR capabilities are unchanged",
 }
+_VERSION_EXECUTION_PROFILES["V3.2.28-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.27-GCA-Starter"],
+    "starter_version": "V3.2.28",
+    "profile_description": "GCA Starter V3.2.28 retains --ppocr-off and fixes standalone PP-OCR score feedback wiring, converts explicitly instructed mouse buttons and coordinates into CPU candidates, grounds lifecycle clicks in current visible controls, and selects the installed Paddle CUDA device for asynchronous PP-OCRv5 with CPU fallback",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.29-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.28-GCA-Starter"],
+    "starter_version": "V3.2.29",
+    "profile_description": "GCA Starter V3.2.29 removes debug-only OCR and outcome assessments from strategic LLM requests and response schemas, uses the configured llm-freq interval for temporal evidence, supplies compact harness-extracted gameplay feedback, and bounds estimated system, text, schema and image input to 3000 tokens while retaining raw evidence in debug logs",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.30-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.29-GCA-Starter"],
+    "starter_version": "V3.2.30",
+    "profile_description": "GCA Starter V3.2.30 grounds recovery clicks in visible UI targets, associates OCR failure feedback conservatively with one verified action, connects standalone PP-OCR score extraction to cumulative CPU reward, preserves exact execution evidence references, parses specified mouse buttons and explicit target coordinates into CPU candidates, and runs asynchronous PP-OCRv5 on an available Paddle CUDA device with CPU fallback",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.31-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.30-GCA-Starter"],
+    "starter_version": "V3.2.31",
+    "profile_description": "GCA Starter V3.2.31 moves four transferable strategic principles from cross-game memory into every strategic prompt profile and consolidates training memory as structured lessons filtered against prompt principles and existing memory with semantic deduplication",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.32-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.31-GCA-Starter"],
+    "starter_version": "V3.2.32",
+    "profile_description": "GCA Starter V3.2.32 automatically connects PP-OCR workers to the resident server launched by tools/start_ppocr.sh, correlates FIFO requests with JSON-log responses, supports auto/on/off server selection through GCA_PPOCR_STANDALONE, and falls back to a local worker when auto mode finds no server",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -2153,7 +2178,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.27"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.32"}
 
 
 def latest_registered_version(agent: str,
