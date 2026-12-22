@@ -166,6 +166,14 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
         self._activate_v2_episode(context, game, player_context)
 
     async def finish_episode(self) -> None:
+        recovery = getattr(self, "_lifecycle_recovery", None)
+        if isinstance(recovery, dict) and self._trace_writer is not None:
+            self._trace_writer.emit("gcastarter.start_restart", {
+                "phase": "recovery_unconfirmed", "kind": recovery.get("kind"),
+                "recovery_id": recovery.get("recovery_id"),
+                "reason": "episode ended before active gameplay was confirmed"},
+                elapsed_s=float(getattr(self, "_start_restart_eval_last_elapsed", 0.0)))
+            self._lifecycle_recovery = None
         evaluator = getattr(self, "_start_restart_eval", None)
         if evaluator is not None:
             record = evaluator.finish(elapsed_s=getattr(

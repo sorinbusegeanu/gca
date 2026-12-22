@@ -713,12 +713,7 @@ class GcaStarterGameplayMixin:
             self._lifecycle_recovery = None
             return False, None
         recovery = getattr(self, "_lifecycle_recovery", None)
-        if not isinstance(recovery, dict) or recovery.get("kind") != result.state:
-            if isinstance(recovery, dict) and writer is not None:
-                writer.emit("gcastarter.start_restart", {
-                    "phase": "recovery_unconfirmed", "kind": recovery.get("kind"),
-                    "recovery_id": recovery.get("recovery_id"),
-                    "reason": "lifecycle recovery state changed"}, elapsed_s=float(observation.t))
+        if not isinstance(recovery, dict):
             recovery = {"kind": result.state, "started_at": float(observation.t),
                 "recovery_id": uuid.uuid4().hex}
             self._lifecycle_recovery = recovery
@@ -733,6 +728,11 @@ class GcaStarterGameplayMixin:
                     "recovery_id": recovery["recovery_id"], "owns_input": True,
                     "source": "initial_observation" if prior_lifecycle_state == "start"
                         else "stable_lifecycle_screen"}, elapsed_s=float(observation.t))
+        elif recovery.get("kind") != result.state:
+            # Lifecycle labels can change while one screen is being recovered
+            # (for example, a defeat panel advancing to its menu). Keep one
+            # opportunity identity and emit a single terminal outcome later.
+            recovery["kind"] = result.state
         self.explorer.arm = None
         if native_execution_pending:
             return result.owns_input, None

@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from concurrent.futures import Future, ThreadPoolExecutor
 from io import BytesIO
+import json
 from pathlib import Path
 import re
 import shutil
@@ -102,12 +103,14 @@ def _classify_lifecycle(text: str, boxes, image_size) -> LifecycleRecognition:
     restart_cue, start_cue = _lifecycle_cues(text)
     menu_start = bool(re.search(r"\b(?:play|continue)\b", text, re.I) and re.search(
         r"\b(?:settings|credits|exit|main menu)\b", text, re.I))
+    defeat_context = _fuzzy_phrase(text, "defeat")
     verified_buttons = [(token.removeprefix("BUTTON:"), box)
-        for token, box in boxes if token.startswith("BUTTON:") or menu_start]
+        for token, box in boxes
+        if token.startswith("BUTTON:") or menu_start or restart_cue or defeat_context]
     button_candidates = _button_candidates_from_boxes(verified_buttons, image_size)
     button = button_candidates[0][1] if button_candidates else None
     ok_button = any(label == "ok" for label, _position in button_candidates)
-    defeat_result = (_fuzzy_phrase(text, "defeat") and (ok_button or
+    defeat_result = (defeat_context and (ok_button or
         (re.search(r"\bgame\s+duration\b", text, re.I) and
          re.search(r"\btiles?\s+excavated\b", text, re.I))))
     active_hud = bool(_ACTIVE_HUD.search(text))
@@ -720,6 +723,7 @@ class StartRestart:
         self._last_assessment_at: float | None = None
         self._reference_start: Image.Image | None = None
         self._recovery_from: Image.Image | None = None
+        self._recovery_screen_image: Image.Image | None = None
         self._candidates: list[dict[str, Any]] = []
         self._candidate_index = 0
         self._candidate_failures = 0
@@ -761,11 +765,10 @@ class StartRestart:
         return True
 
     def _owns_recovery_input(self) -> bool:
-        if self.state not in {"start", "restart"}:
-            return False
-        if self._yield_gameplay_after_attempt:
-            return False
-        return not (self._candidates and self._candidate_index >= len(self._candidates))
+        # Recovery ownership follows the recognized lifecycle state, including
+        # the interval after an input completes while the screen transition is
+        # still being assessed. Gameplay resumes only after active is confirmed.
+        return self.state in {"start", "restart"}
 
     def _stable(self, image: Image.Image, elapsed_s: float) -> bool:
         if (self._last_assessment_at is not None and
@@ -928,24 +931,32 @@ class StartRestart:
         if tesseract.state in {"start", "restart"} or ppocr.state in {"start", "restart"}:
             state = ("restart" if "restart" in {tesseract.state, ppocr.state}
                 else "start")
-            matches = [candidate for candidate in (tesseract, ppocr)
+            recovery_evidence = [candidate for candidate in (tesseract, ppocr)
+                if candidate.state in {"start", "restart"}]
+            matches = [candidate for candidate in recovery_evidence
                 if candidate.state == state]
             primary = matches[0]
-            secondary = matches[1] if len(matches) > 1 else None
-            alternate_restart = tuple(dict.fromkeys(key for candidate in matches
-                if candidate is not primary for key in (
-                    candidate.restart_key, *candidate.alternative_restart_keys) if key))
-            alternate_start = tuple(dict.fromkeys(key for candidate in matches
-                if candidate is not primary for key in (
-                    candidate.start_key, *candidate.alternative_start_keys) if key))
+            secondary = next((candidate for candidate in recovery_evidence
+                if candidate is not primary), None)
+            all_buttons = tuple(dict.fromkeys(position for candidate in recovery_evidence
+                for position in (candidate.button, *candidate.alternative_buttons)
+                if position is not None))
+            all_keys = tuple(dict.fromkeys(key for candidate in recovery_evidence
+                for key in (candidate.restart_key, candidate.start_key,
+                    *candidate.alternative_restart_keys,
+                    *candidate.alternative_start_keys) if key))
+            resolved_key = (primary.restart_key or primary.start_key)
+            alternate_keys = tuple(key for key in all_keys if key != resolved_key)
+            primary_button = primary.button or (secondary.button if secondary else None)
             return LifecycleRecognition(state,
                 " ".join(text for text in (tesseract.text, ppocr.text) if text),
-                primary.button or (secondary.button if secondary else None),
-                primary.restart_key, primary.start_key,
-                alternate_restart, alternate_start,
-                tuple(dict.fromkeys(position for candidate in matches
-                    for position in (candidate.button, *candidate.alternative_buttons)
-                    if position is not None and position != primary.button)))
+                primary_button,
+                resolved_key if state == "restart" else None,
+                resolved_key if state == "start" else None,
+                alternate_keys if state == "restart" else (),
+                alternate_keys if state == "start" else (),
+                tuple(position for position in all_buttons
+                    if position != primary_button))
         if tesseract.state == "active" or ppocr.state == "active":
             active = tesseract if tesseract.state == "active" else ppocr
             other = ppocr if active is tesseract else tesseract
@@ -1123,12 +1134,19 @@ class StartRestart:
                 # already equals this lifecycle state, so deferred candidate
                 # initialization cannot reliably detect the context change.
                 self._recovery_from = image.copy()
+                self._recovery_screen_image = image.copy()
                 self._recovery_started_at = float(elapsed_s)
                 # Confirmed input from the previous lifecycle cycle cannot
                 # establish progress for this new recovery opportunity.
                 self._last_confirmed_script_id = None
                 self._last_confirmed_action = None
         elif self.state in {"start", "restart"}:
+            if recognition.state in {"start", "restart"}:
+                # Distinct lifecycle screens can be sequential steps in one
+                # recovery opportunity, such as a defeat dialog followed by a
+                # menu. Keep the opportunity reference, but use the new screen
+                # classification to select its next control.
+                self.state = recognition.state
             active_evidence = (recognition.state == "active" and
                 bool(_ACTIVE_HUD.search(recognition.text)))
             if (not active_evidence and self.state == "start" and
@@ -1190,9 +1208,10 @@ class StartRestart:
             return StartRestartDecision(self.state, True,
                 reason="waiting for prior native execution")
 
-        if (prior_state != self.state or
-                not self._candidates and self._candidate_index == 0):
-            recovery_context_changed = prior_state != self.state
+        new_recovery_context = (not was_recovering or
+            self._recovery_screen_image is None)
+        if new_recovery_context:
+            recovery_context_changed = not was_recovering
             if recovery_context_changed:
                 self._deferred_execution_feedback = None
             self._candidates = self._candidates_for_current(recognition, allowed_keys,
@@ -1205,11 +1224,16 @@ class StartRestart:
             self._active_confirmations = 0
             self._active_observation_id = None
             self._last_recovery_observation_id = observation_key
-            self._last_confirmed_script_id = None
-            self._last_confirmed_action = None
             if recovery_context_changed or self._recovery_from is None:
                 self._recovery_from = image.copy()
                 self._recovery_started_at = float(elapsed_s)
+                self._last_confirmed_script_id = None
+                self._last_confirmed_action = None
+            self._recovery_screen_image = image.copy()
+
+        screen_changed = (self._recovery_screen_image is not None and
+            not _ocr_cache_matches(self._recovery_screen_image, image,
+                self.similarity_threshold))
 
         if self._previous_attempt is not None:
             matched_attempt = (previous_execution_attempt_id ==
@@ -1217,6 +1241,14 @@ class StartRestart:
             if not matched_attempt:
                 return StartRestartDecision(self.state, True,
                     reason="execution evidence belongs to another recovery action")
+            if screen_changed and previous_execution_status in terminal_statuses:
+                # The current screen has changed since this action was chosen.
+                # Retire its correlation before deriving a new candidate pool
+                # from the new screen, rather than retrying an obsolete target.
+                self._previous_attempt = None
+                if (self._deferred_execution_feedback is not None and
+                        self._deferred_execution_feedback.get("attempt_id") == deferred_attempt_id):
+                    self._deferred_execution_feedback = None
             if previous_execution_status == "completed":
                 # The state classifier above has already had a chance to confirm
                 # a transition. If the old lifecycle cue remains, retry this
@@ -1252,11 +1284,33 @@ class StartRestart:
                 return StartRestartDecision(self.state, self._owns_recovery_input(),
                     reason="waiting for recovery transition")
 
+        if screen_changed:
+            refreshed = self._candidates_for_current(recognition, allowed_keys,
+                lifecycle_keys, start_keys, restart_keys, allow_mouse, instructions)
+            self._candidates = refreshed
+            self._candidate_index = 0
+            self._candidate_failures = 0
+            self._awaiting_transition = 0
+            self._recovery_screen_image = image.copy()
+        else:
+            refreshed = self._candidates_for_current(recognition, allowed_keys,
+                lifecycle_keys, start_keys, restart_keys, allow_mouse, instructions)
+            existing = {json.dumps(candidate, sort_keys=True) for candidate in self._candidates}
+            additions = [candidate for candidate in refreshed
+                if json.dumps(candidate, sort_keys=True) not in existing]
+            if additions:
+                resume_index = len(self._candidates)
+                self._candidates.extend(additions)
+                if self._candidate_index >= resume_index:
+                    self._candidate_index = resume_index
+                    self._candidate_failures = 0
+                    self._awaiting_transition = 0
+
         if self._candidates and self._candidate_index >= len(self._candidates):
-            return StartRestartDecision(self.state, False,
+            return StartRestartDecision(self.state, True,
                 reason="recovery candidates exhausted")
         if not self._candidates:
-            return StartRestartDecision(self.state, False, reason="no supported recovery control")
+            return StartRestartDecision(self.state, True, reason="no supported recovery control")
         if (self._deferred_execution_feedback is not None and
                 self._deferred_execution_feedback.get("attempt_id") !=
                 (self._previous_attempt or {}).get("attempt_id")):
