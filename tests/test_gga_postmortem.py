@@ -692,6 +692,37 @@ def test_repeated_actions_are_not_reported_as_result_free_when_score_changes():
     assert report["rejected_visual_problems"][0]["reason"].startswith("screenshot or score evidence")
 
 
+def test_unrelated_score_change_does_not_invalidate_ineffective_action_finding():
+    evidence = {"duration_s": 5, "screenshots": [
+        {"screenshot_id": "obs-1", "elapsed_s": 0},
+        {"screenshot_id": "obs-2", "elapsed_s": 5}],
+        "action_ids": ["exec-1"], "action_events": [{"execution_id": "exec-1", "elapsed_s": 2}],
+        "score_progression": [{"elapsed_s": 1, "score": 0}, {"elapsed_s": 4, "score": 1}],
+        "input_activity": {"no_input_intervals_requiring_visual_state_check": [],
+            "repeated_action_candidates_requiring_visual_result_check": [
+                {"start_s": 1, "end_s": 4, "execution_ids": ["exec-1"]}]}}
+    response = {"state_assessments": [
+        {"screenshot_id": "obs-1", "state": "active_gameplay", "visible_progress": False,
+         "action_correlated_change": False, "summary": "Player is still blocked."},
+        {"screenshot_id": "obs-2", "state": "active_gameplay", "visible_progress": True,
+         "action_correlated_change": False,
+         "summary": "Score increased from passive resource accumulation; player remains blocked."}],
+        "problems": [{"category": "repeating_actions_no_visible_result", "start_s": 1,
+            "end_s": 4, "duration_s": 3, "description": "Repeated movement is blocked.",
+            "screenshot_ids": ["obs-1", "obs-2"], "execution_ids": ["exec-1"],
+            "confirmed_cause": "Movement is blocked at the target.",
+            "cause_confidence": "likely"}],
+        "overall_summary": "The score changed, but the movement remains blocked.",
+        "strategic_memory_analysis": {"useful_discoveries": "None.",
+            "redundant_or_stale_information": "None.", "incorrect_observations": "None.",
+            "useful_knowledge_retained": "None.", "recommended_improvements": "None."}}
+
+    report = analyze_visual_response(response, evidence)
+
+    assert any(row["category"] == "repeating_actions_no_visible_result"
+        for row in report["problems"])
+
+
 def test_schema_and_render_include_all_requested_postmortem_categories():
     assert POSTMORTEM_SCHEMA["properties"]["problems"]["items"]["properties"]["category"]["enum"]
     markdown = render_postmortem({"episodes": [{"game_id": "game", "duration_s": 10,

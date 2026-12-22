@@ -169,6 +169,7 @@ class PPOCRShadowWorker:
                         processor_error = f"{type(exc).__name__}: {exc}"
                 started_utc = _utc_now()
                 started_mono = time.monotonic()
+                started_cpu = time.thread_time()
                 if processor_error:
                     result = {"status": "error", "error": processor_error,
                         "inference_started_at_utc": started_utc,
@@ -196,6 +197,16 @@ class PPOCRShadowWorker:
                                 "extraction": None,
                                 "total": round((time.monotonic()-started_mono)*1000, 3)}}
                 self._emit(job, result)
+                if self.trace_writer is not None and self.debug_writer is not None:
+                    duration = max(1e-9, time.monotonic() - started_mono)
+                    self.trace_writer.emit("gcastarter.performance", {
+                        "metric_id": "P12",
+                        "value": max(0.0, (time.thread_time() - started_cpu) /
+                            duration * 100.0),
+                        "process_role": "ppocr_worker_thread"},
+                        elapsed_s=job.get("game_timestamp_s"),
+                        correlations={"observation_id": job.get("source_observation_id")},
+                        critical=False)
             finally:
                 self._queue.task_done()
 

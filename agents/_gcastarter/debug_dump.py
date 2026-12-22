@@ -39,6 +39,7 @@ class AsyncDebugDumpWriter:
         self._screenshot_by_hash: dict[str, str] = {}
         self._screenshot_by_observation: dict[str, str] = {}
         self._screenshot_by_index: dict[tuple[str, int], str] = {}
+        self._last_processing_duration_s = 0.0
         self._thread = threading.Thread(target=self._run, name="gcastarter-debug-dump",
                                         daemon=True)
         self._thread.start()
@@ -222,6 +223,7 @@ class AsyncDebugDumpWriter:
     def _run(self) -> None:
         while True:
             item = self._queue.get()
+            started = time.monotonic()
             try:
                 if item is self._STOP:
                     self._write_json(self.directory / "manifest.json", {
@@ -237,7 +239,13 @@ class AsyncDebugDumpWriter:
             except BaseException as exc:
                 self._errors.append(exc)
             finally:
+                self._last_processing_duration_s = time.monotonic() - started
                 self._queue.task_done()
+
+    def performance_stats(self) -> dict[str, float | int]:
+        """Return cheap async writer health counters for debug telemetry."""
+        return {"queue_backlog": self._queue.qsize(),
+            "processing_duration_s": float(self._last_processing_duration_s)}
 
     def close(self) -> None:
         with self._lock:

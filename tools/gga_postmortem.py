@@ -62,7 +62,7 @@ POSTMORTEM_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-_SYSTEM_PROMPT = """You are a gameplay post-mortem analyst. Use only the supplied screenshots, public game context, and execution trace excerpts. Analyze visual state changes over time and identify concrete periods of ineffective gameplay. Screenshot-based intervals are approximate and must be bounded by adjacent sample times. Cite only supplied screenshot IDs and execution IDs from the reported interval. Mark a cause confirmed only when visible evidence and executed inputs establish it; otherwise use likely or unknown. Distinguish no input during active gameplay from intentional waiting, menus, pauses, and lifecycle screens. Label a start screen only before the first active gameplay; a title/restart screen after active gameplay is death_or_restart. For each screenshot, mark action_correlated_change true when score, objective, player position, or lifecycle changes relative to the prior sample in a way plausibly affected by input; ignore ambient animation. Do not classify repeated actions as having no visible result when score, objective state, player position, or lifecycle visibly changes, even if the change is negative. Do not treat unrelated animation as score/objective progress. Return only the required structured JSON."""
+_SYSTEM_PROMPT = """You are a gameplay post-mortem analyst. Use only the supplied screenshots, public game context, and execution trace excerpts. Analyze visual state changes over time and identify concrete periods of ineffective gameplay. Screenshot-based intervals are approximate and must be bounded by adjacent sample times. Cite only supplied screenshot IDs and execution IDs from the reported interval. Mark a cause confirmed only when visible evidence and executed inputs establish it; otherwise use likely or unknown. Distinguish no input during active gameplay from intentional waiting, menus, pauses, and lifecycle screens. Label a start screen only before the first active gameplay; a title/restart screen after active gameplay is death_or_restart. For each screenshot, mark action_correlated_change true only when the specific inputs executed between this screenshot and its predecessor plausibly caused an objective-relevant change. Score/resource increases, passive accumulation, camera motion, and unrelated animation do not establish that an action was effective. Judge each repeated action against what that action was intended to accomplish. Preserve explicit blocking/failure evidence when unrelated progress occurs; when the causal link or intended outcome is unclear, report uncertainty instead of inferring effectiveness. Return only the required structured JSON."""
 
 
 def _payload(event: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -779,6 +779,11 @@ def analyze_visual_response(value: Any, evidence: Mapping[str, Any]) -> dict[str
     action_times = {str(row["execution_id"]): float(row["elapsed_s"])
                     for row in evidence.get("action_events", [])}
     ordered_screenshots = sorted(screenshot_times.items(), key=lambda item: item[1])
+    previous_screenshot_time = {}
+    prior_time = float("-inf")
+    for screenshot_id, screenshot_time in ordered_screenshots:
+        previous_screenshot_time[screenshot_id] = prior_time
+        prior_time = screenshot_time
     sample_tolerance = (duration / max(1, len(ordered_screenshots) - 1) + 1.0
                         if ordered_screenshots else 0.0)
     rejected_problems = []
@@ -904,21 +909,21 @@ def analyze_visual_response(value: Any, evidence: Mapping[str, Any]) -> dict[str
             problem["execution_ids"] = [str(row["execution_id"]) for row in
                 evidence.get("action_events", []) if start - 5.0 <= float(row["elapsed_s"]) <= end + 5.0]
         elif category == "repeating_actions_no_visible_result":
-            correlated_change = any(row["action_correlated_change"] or row["visible_progress"]
+            relevant_ids = set(problem["execution_ids"])
+            correlated_change = any(
+                row["action_correlated_change"] and any(
+                    execution_id in relevant_ids and
+                    previous_screenshot_time.get(str(row["screenshot_id"]), float("inf")) < at <=
+                    float(row["elapsed_s"])
+                    for execution_id, at in action_times.items())
                 for row in assessments
                 if problem["start_s"] - sample_tolerance <= row["elapsed_s"] <=
                    problem["end_s"] + sample_tolerance)
-            score_rows = [row for row in score_progression
-                if problem["start_s"] - sample_tolerance <= float(row["elapsed_s"]) <=
-                   problem["end_s"] + sample_tolerance]
-            score_change = any(float(after["score"]) != float(before["score"])
-                for before, after in zip(score_rows, score_rows[1:]))
-            if correlated_change or score_change:
+            if correlated_change:
                 rejected_problems.append({"category": category,
                     "start_s": problem["start_s"], "end_s": problem["end_s"],
-                    "reason": "screenshot or score evidence shows a gameplay-relevant change"})
+                    "reason": "a change plausibly caused by a cited execution is visible"})
                 continue
-            relevant_ids = set(problem["execution_ids"])
             relevant_candidates = [candidate for candidate in repeated_candidates
                 if candidate["start_s"] <= problem["end_s"] and
                 candidate["end_s"] >= problem["start_s"] and
@@ -1005,7 +1010,9 @@ def _build_prompt(evidence: Mapping[str, Any], metrics: Mapping[str, Any], *,
         "relative to the prior sample in a way plausibly affected by input; ignore ambient animation. "
         "A no-input interval "
         "may be intentional; explain the evidence. Do not classify repeated actions as having no result "
-        "when the screenshot shows score, objective, player-position, or lifecycle change. Use the deterministic "
+        "when an action-correlated change plausibly caused by those exact executions is visible. Passive score/resource "
+        "changes, unrelated camera movement and ambient animation do not invalidate an ineffective-action finding. "
+        "When cause or intended outcome is unclear, preserve uncertainty. Use the deterministic "
         "metrics for model latency and execution discrepancies; do not estimate or replace them. Compare requested action signatures "
         "with confirmed physical-input feedback when supplied.\n\n"
         f"Game: {evidence['game_id']}\nEpisode duration: {evidence['duration_s']:.2f} seconds\n"

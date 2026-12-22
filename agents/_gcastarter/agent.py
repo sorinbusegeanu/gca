@@ -168,6 +168,7 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
         self._activate_v2_episode(context, game, player_context)
 
     async def finish_episode(self) -> None:
+        await self._stop_strategic_background_work()
         recovery = getattr(self, "_lifecycle_recovery", None)
         if isinstance(recovery, dict) and self._trace_writer is not None:
             self._trace_writer.emit("gcastarter.start_restart", {

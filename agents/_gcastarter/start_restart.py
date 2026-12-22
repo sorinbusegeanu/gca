@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from concurrent.futures import Future, ThreadPoolExecutor
 from io import BytesIO
 import json
+import math
 from pathlib import Path
 import re
 import shutil
@@ -1353,14 +1354,20 @@ class StartRestart:
                     self._candidate_failures = 0
                     self._awaiting_transition = 0
 
-        if (strategic_recovery_action is not None and self._candidates and
-                self._ground_strategic_recovery_action(
-                    strategic_recovery_action, self._candidates) is not None and
-                self._previous_attempt is None and self._awaiting_transition == 0):
-            # A fresh recommendation can reopen an exhausted candidate pool,
-            # but only after it has been grounded against this screenshot.
-            self._candidate_index = 0
-            self._candidate_failures = 0
+        recommended = self._ground_strategic_recovery_action(
+            strategic_recovery_action, self._candidates, allow_mouse=allow_mouse)
+        if recommended is not None:
+            recommended_index = next((index for index, candidate in
+                enumerate(self._candidates) if candidate == recommended), None)
+            if recommended_index is None:
+                self._candidates.append(recommended)
+                recommended_index = len(self._candidates) - 1
+            if (self._previous_attempt is None and self._awaiting_transition == 0):
+                # Select the exact recommended action, not whichever candidate
+                # happens to occupy index zero. Appending a novel click also
+                # reopens an otherwise exhausted candidate pool.
+                self._candidate_index = recommended_index
+                self._candidate_failures = 0
 
         if self._awaiting_transition > 0:
             self._awaiting_transition -= 1
@@ -1405,14 +1412,14 @@ class StartRestart:
             restart_keys=restart_keys, allow_mouse=allow_mouse, instructions=instructions,
             preferred_action=preferred)
         recommendation = self._ground_strategic_recovery_action(
-            strategic_recovery_action, candidates)
+            strategic_recovery_action, candidates, allow_mouse=allow_mouse)
         if recommendation is not None:
             return [recommendation, *(item for item in candidates if item != recommendation)]
         return candidates
 
     @staticmethod
-    def _ground_strategic_recovery_action(action, candidates):
-        """Accept a recommendation only when it matches a live grounded candidate."""
+    def _ground_strategic_recovery_action(action, candidates, *, allow_mouse=False):
+        """Match supported keys or create a bounded click for this recovery screen."""
         if not isinstance(action, Mapping) or not isinstance(candidates, list):
             return None
         key = action.get("key")
@@ -1422,16 +1429,22 @@ class StartRestart:
                 if len(candidate.get("keys", ())) == 1 and
                 str(candidate["keys"][0]).casefold() == normalized), None)
         coordinates = action.get("click_coordinates")
-        if isinstance(coordinates, (list, tuple)) and len(coordinates) == 2:
+        if allow_mouse and isinstance(coordinates, (list, tuple)) and len(coordinates) == 2:
+            if any(not isinstance(value, (int, float)) or isinstance(value, bool)
+                    for value in coordinates):
+                return None
             try:
                 x, y = float(coordinates[0]), float(coordinates[1])
             except (TypeError, ValueError):
                 return None
-            if not (0 <= x <= 1 and 0 <= y <= 1):
+            if not (math.isfinite(x) and math.isfinite(y) and
+                    0 <= x <= 1 and 0 <= y <= 1):
                 return None
-            return next((dict(candidate) for candidate in candidates
+            existing = next((dict(candidate) for candidate in candidates
                 if candidate.get("mouse_position") is not None and
                 abs(float(candidate["mouse_position"][0]) - x) <= .02 and
                 abs(float(candidate["mouse_position"][1]) - y) <= .02), None)
+            return existing or {"keys": [], "buttons": ["left"],
+                "mouse_position": [x, y], "wheel": 0, "duration_ms": 50}
         return None
 

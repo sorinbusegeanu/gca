@@ -148,6 +148,16 @@ class GcaStarterGameplayMixin:
         self._strategic_recovery_recommendation = None
         self._strategic_task = None
         self._strategic_completed = None
+        self._strategic_scheduler_task = None
+        self._strategic_scheduler_wake = asyncio.Event()
+        self._strategic_response_processed = asyncio.Event()
+        self._strategic_latest_snapshot = None
+        self._strategic_previous_submit_monotonic = None
+        self._strategic_schedule_due_monotonic = None
+        self._strategic_scheduler_wake_monotonic = None
+        self._strategic_callback_cpu_started = None
+        self._strategic_last_prep_metrics = {}
+        self._strategic_debug_tasks = set()
         self._strategic_request_id = None
         self._strategic_request_started_at = None
         self._next_strategic_at = self._strategic_initial_wait_s
@@ -1658,20 +1668,37 @@ class GcaStarterGameplayMixin:
         return prompt, [Path(image_path)], [{"t": float(observation.t),
             "observation_id": getattr(observation, "observation_id", None)}]
 
-    def _submit_strategic_request_internal(self, observation, *, recovery_id=None) -> bool:
-        if self._strategic_task is not None or self._script_library is None:
-            return False
-        request_type = "strategic_recovery" if recovery_id is not None else "strategic_scripts"
+    def _prepare_strategic_request(self, observation, recovery_id=None):
+        """Build prompt and prepare images away from the gameplay callback."""
+        prompt_started = time.monotonic()
         if recovery_id is not None:
             prompt, images, image_index = self._strategic_recovery_prompt(observation)
         else:
             prompt, images, image_index = self._strategic_prompt(float(observation.t))
+        prompt_duration = time.monotonic() - prompt_started
+        screenshot_started = time.monotonic()
+        llm_images = [prepare_strategic_screenshot(path, self._strategic_temp.name)
+                      for path in images]
+        screenshot_duration = time.monotonic() - screenshot_started
+        return prompt, images, image_index, llm_images, {
+            "prompt_construction_s": prompt_duration,
+            "screenshot_preparation_s": screenshot_duration}
+
+    def _submit_strategic_request_internal(self, observation, *, recovery_id=None,
+                                           prepared=None, scheduled_monotonic=None) -> bool:
+        if self._strategic_task is not None or self._script_library is None:
+            return False
+        request_type = "strategic_recovery" if recovery_id is not None else "strategic_scripts"
+        prep_started = time.monotonic()
+        if prepared is not None:
+            prompt, images, image_index, llm_images, prep_metrics = prepared
+        else:
+            prompt, images, image_index, llm_images, prep_metrics = \
+                self._prepare_strategic_request(observation, recovery_id)
         if not images:
             self._metrics["gcastarter_strategic_skipped_no_screenshots"] = int(
                 self._metrics.get("gcastarter_strategic_skipped_no_screenshots", 0)) + 1
             return False
-        llm_images = [prepare_strategic_screenshot(path, self._strategic_temp.name)
-                      for path in images]
         request_id = uuid.uuid4().hex
         self._strategic_request_id = request_id
         self._strategic_request_started_at = time.monotonic()
@@ -1691,7 +1718,10 @@ class GcaStarterGameplayMixin:
                 for item in image_index if item.get("observation_id")],
             "request_type": request_type, "recovery_id": recovery_id,
             "context_generation": int(getattr(self, "_strategic_context_generation", 0)),
-            "request_started_monotonic": self._strategic_request_started_at}
+            "request_started_monotonic": self._strategic_request_started_at,
+            "scheduled_monotonic": scheduled_monotonic,
+            "preparation_duration_s": time.monotonic() - prep_started,
+            **prep_metrics}
         request_sources = getattr(self, "_strategic_request_sources", None)
         if not isinstance(request_sources, dict):
             request_sources = self._strategic_request_sources = {}
@@ -1716,6 +1746,22 @@ class GcaStarterGameplayMixin:
                 critical=False)
         self._metrics["gcastarter_strategic_requests"] = int(
             self._metrics.get("gcastarter_strategic_requests", 0)) + 1
+        if getattr(self, "debug_dump_writer", None) is not None:
+            elapsed = float(observation.t)
+            for metric, value in (
+                    ("P01", prep_metrics.get("screenshot_preparation_s", 0.0)),
+                    ("P02", prep_metrics.get("prompt_construction_s", 0.0)),
+                    ("P03", max(0.0, self._strategic_request_started_at -
+                        float(scheduled_monotonic or self._strategic_request_started_at))),
+                    ("P09", max(0.0, self._strategic_request_started_at -
+                        float(getattr(self, "_strategic_previous_submit_monotonic", None) or
+                            self._strategic_request_started_at))) if
+                        self._strategic_previous_submit_monotonic is not None else ("", 0.0)):
+                if metric:
+                    self._emit_performance_measurement(metric, float(value),
+                        observation_id=getattr(observation, "observation_id", None),
+                        request_id=request_id, elapsed_s=elapsed)
+        self._strategic_previous_submit_monotonic = self._strategic_request_started_at
         self._strategic_task = asyncio.create_task(self.client.run_structured(
             prompt=prompt, image_paths=llm_images, schema=strategic_response_schema(
                 max_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
@@ -1726,6 +1772,139 @@ class GcaStarterGameplayMixin:
         task.add_done_callback(lambda completed: self._strategic_request_finished(
             completed, request_id, float(observation.t)))
         return True
+
+    def _publish_strategic_scheduler_snapshot(self, observation, *, active_gameplay):
+        """Publish only references and scalar eligibility from the latest callback."""
+        recovery = getattr(self, "_lifecycle_recovery", None)
+        controller = getattr(self, "_start_restart", None)
+        self._strategic_latest_snapshot = (observation, bool(active_gameplay),
+            str(recovery.get("recovery_id") or "") if isinstance(recovery, Mapping) else None,
+            bool(controller is not None and getattr(controller,
+                "needs_strategic_assistance", False)))
+        self._strategic_scheduler_wake_monotonic = time.monotonic()
+        self._strategic_scheduler_wake.set()
+
+    def _ensure_strategic_scheduler_state(self):
+        if not hasattr(self, "_strategic_scheduler_wake"):
+            self._strategic_scheduler_wake = asyncio.Event()
+        if not hasattr(self, "_strategic_response_processed"):
+            self._strategic_response_processed = asyncio.Event()
+        if not hasattr(self, "_strategic_latest_snapshot"):
+            self._strategic_latest_snapshot = None
+        if not hasattr(self, "_strategic_debug_tasks"):
+            self._strategic_debug_tasks = set()
+
+    async def _run_strategic_scheduler(self):
+        """Schedule eligible model calls independently of CPU decisions."""
+        while True:
+            await self._strategic_scheduler_wake.wait()
+            self._strategic_scheduler_wake.clear()
+            snapshot = self._strategic_latest_snapshot
+            if snapshot is None:
+                continue
+            observation, active_gameplay, recovery_id, recovery_ready = snapshot
+            if (getattr(self, "cpu_only", False) or
+                    (hasattr(self, "client") and self.client is None) or
+                    not getattr(self, "_script_library", None)):
+                continue
+            if active_gameplay and bool(getattr(self, "_gameplay_confirmed", False)):
+                due_game_time = float(getattr(self, "_next_strategic_at", 0.0))
+                due = float(observation.t) >= due_game_time
+                request_recovery_id = None
+            elif (not active_gameplay and recovery_id and recovery_ready and
+                    getattr(self, "_lifecycle_state", "unknown") in {"start", "restart"}):
+                next_due = getattr(self, "_next_recovery_strategic_at", None)
+                due = next_due is None or float(observation.t) >= float(next_due)
+                request_recovery_id = recovery_id
+            else:
+                continue
+            if not due or self._strategic_task is not None:
+                continue
+            scheduled = time.monotonic()
+            self._strategic_schedule_due_monotonic = scheduled
+            wake_at = getattr(self, "_strategic_scheduler_wake_monotonic", None)
+            loop_delay = max(0.0, scheduled - float(wake_at or scheduled))
+            try:
+                prepared = await asyncio.to_thread(self._prepare_strategic_request,
+                    observation, request_recovery_id)
+            except Exception:
+                continue
+            # Preparation may have outlived the recovery opportunity or gameplay context.
+            latest = self._strategic_latest_snapshot
+            if latest is None or latest[0] is not observation:
+                self._strategic_scheduler_wake.set()
+                continue
+            if not self._submit_strategic_request_internal(observation,
+                    recovery_id=request_recovery_id, prepared=prepared,
+                    scheduled_monotonic=scheduled):
+                continue
+            request_task = self._strategic_task
+            submission = self._strategic_submission or {}
+            request_id = submission.get("request_id")
+            try:
+                await request_task
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+            # Preserve the established done-callback -> gameplay harvest handoff.
+            await self._strategic_response_processed.wait()
+            self._strategic_response_processed.clear()
+            latest = self._strategic_latest_snapshot
+            if latest and latest[0] is not None:
+                current_t = float(latest[0].t)
+                if request_recovery_id is None:
+                    while self._next_strategic_at <= current_t:
+                        self._next_strategic_at += self._strategic_interval_s
+                else:
+                    self._next_recovery_strategic_at = current_t + self._strategic_interval_s
+            if getattr(self, "debug_dump_writer", None) is not None:
+                observation_id = (getattr(latest[0], "observation_id", None)
+                    if latest else None)
+                self._emit_performance_measurement("P07", loop_delay,
+                    observation_id=observation_id, request_id=request_id,
+                    elapsed_s=float(latest[0].t) if latest else None)
+            self._strategic_scheduler_wake.set()
+
+    def _emit_performance_measurement(self, metric_id, value, *, observation_id=None,
+                                      request_id=None, elapsed_s=None, extra=None):
+        writer = getattr(self, "_trace_writer", None)
+        if writer is None or getattr(self, "debug_dump_writer", None) is None:
+            return
+        writer.emit("gcastarter.performance", {"metric_id": metric_id,
+            "value": float(value), **(dict(extra or {}))}, elapsed_s=elapsed_s,
+            correlations={key: value for key, value in {
+                "observation_id": observation_id, "request_id": request_id}.items()
+                if value is not None}, critical=False)
+
+    def _schedule_strategic_debug_dump(self, submission, answer, metadata):
+        writer = getattr(self, "debug_dump_writer", None)
+        if writer is None:
+            return
+        def submit_on_worker():
+            started = time.monotonic()
+            body = {"system_prompt": submission.get("system_prompt"),
+                "prompt": submission.get("prompt"),
+                "images": [{"type": "localImage", "path": str(path)}
+                    for path in submission.get("images", [])]}
+            writer.submit(body, answer, metadata=metadata)
+            self._emit_performance_measurement("P05", time.monotonic() - started,
+                observation_id=metadata.get("observation_id"),
+                request_id=metadata.get("request_id"),
+                elapsed_s=metadata.get("response_elapsed_s", metadata.get("elapsed_s")))
+        task = asyncio.create_task(asyncio.to_thread(submit_on_worker))
+        self._strategic_debug_tasks.add(task)
+        task.add_done_callback(self._strategic_debug_tasks.discard)
+
+    async def _stop_strategic_background_work(self):
+        scheduler = getattr(self, "_strategic_scheduler_task", None)
+        self._strategic_scheduler_task = None
+        if scheduler is not None and not scheduler.done():
+            scheduler.cancel()
+            await asyncio.gather(scheduler, return_exceptions=True)
+        tasks = list(getattr(self, "_strategic_debug_tasks", ()))
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     def _schedule_strategic_request(self, observation) -> None:
         """Submit an overdue request and advance only after a real submission.
@@ -1793,6 +1972,18 @@ class GcaStarterGameplayMixin:
         self._strategic_submission = None
         request_type = str(submission.get("request_type") or "strategic_scripts")
         writer = getattr(self, "_trace_writer", None)
+        if getattr(self, "debug_dump_writer", None) is not None:
+            inference_duration = max(0.0, float(response_arrived) - float(
+                submission.get("request_started_monotonic") or response_arrived))
+            total_duration = max(0.0, float(response_arrived) - float(
+                submission.get("scheduled_monotonic") or
+                submission.get("request_started_monotonic") or response_arrived))
+            self._emit_performance_measurement("P10", inference_duration,
+                observation_id=submission.get("source_observation_id"),
+                request_id=request_id, elapsed_s=float(observation.t))
+            self._emit_performance_measurement("P11", total_duration,
+                observation_id=submission.get("source_observation_id"),
+                request_id=request_id, elapsed_s=float(observation.t))
         if error:
             self._metrics["gcastarter_strategic_errors"] = int(
                 self._metrics.get("gcastarter_strategic_errors", 0)) + 1
@@ -1806,12 +1997,8 @@ class GcaStarterGameplayMixin:
                     correlations={"request_id": request_id,
                         "observation_id": submission.get("source_observation_id")}, critical=False)
             if getattr(self, "debug_dump_writer", None) is not None:
-                self.debug_dump_writer.submit({
-                    "system_prompt": submission.get("system_prompt"),
-                    "prompt": submission.get("prompt"),
-                    "images": [{"type": "localImage", "path": str(path)}
-                               for path in submission.get("images", [])]}, None,
-                    metadata={"episode_id": observation.episode_id,
+                self._schedule_strategic_debug_dump(submission, None,
+                    {"episode_id": observation.episode_id,
                         "observation_id": submission.get("source_observation_id"),
                         "request_id": request_id, "request_type": request_type,
                         "model": self.strategic_model_id,
@@ -1885,17 +2072,14 @@ class GcaStarterGameplayMixin:
                         "observation_id": submission.get("source_observation_id")},
                     critical=False)
             if getattr(self, "debug_dump_writer", None) is not None:
-                self.debug_dump_writer.submit({
-                    "system_prompt": submission.get("system_prompt"),
-                    "prompt": submission.get("prompt"),
-                    "images": [{"type": "localImage", "path": str(path)}
-                        for path in submission.get("images", [])]},
+                self._schedule_strategic_debug_dump(submission,
                     {"raw_text": result.get("text") if isinstance(result, Mapping) else None,
                      "parsed": result.get("parsed") if isinstance(result, Mapping) else result,
-                     "validation": event}, metadata={"episode_id": observation.episode_id,
+                     "validation": event}, {"episode_id": observation.episode_id,
                         "observation_id": submission.get("source_observation_id"),
                         "request_id": request_id, "request_type": request_type,
-                        "model": self.strategic_model_id})
+                        "model": self.strategic_model_id,
+                        "response_elapsed_s": observation.t})
             return
         try:
             parsed = dict(result["parsed"]) if isinstance(result, Mapping) and isinstance(
@@ -2208,6 +2392,13 @@ class GcaStarterGameplayMixin:
         return False
 
     async def _decide_script_v2(self, observation):
+        callback_started = time.monotonic()
+        callback_cpu_started = time.process_time()
+        if getattr(self, "_strategic_scheduler_task", None) is None and not getattr(
+                self, "cpu_only", False):
+            self._ensure_strategic_scheduler_state()
+            self._strategic_scheduler_task = asyncio.create_task(
+                self._run_strategic_scheduler(), name="gcastarter-strategic-scheduler")
         if getattr(self, "debug_dump_writer", None) is not None:
             self.debug_dump_writer.capture_observation(observation)
         info = dict(observation.public_info or {})
@@ -2260,11 +2451,17 @@ class GcaStarterGameplayMixin:
             physical_execution_record=execution_record)
         if getattr(self, "_lifecycle_state", "unknown") not in {"start", "restart"}:
             self._record_v2_score_execution(previous, physical, float(observation.t))
+        ocr_processing_started = time.monotonic()
         self._submit_ppocr_shadow(observation, previous=previous,
             reward_eligible=reward_eligible)
         self._collect_v2_indicator_changes(float(observation.t))
         self._collect_v2_gameplay_text_observations(float(observation.t))
         score_readings = self._collect_v2_score_readings(float(observation.t))
+        if getattr(self, "debug_dump_writer", None) is not None:
+            self._emit_performance_measurement("P04",
+                time.monotonic() - ocr_processing_started,
+                observation_id=getattr(observation, "observation_id", None),
+                elapsed_s=float(observation.t))
         explorer_observed = self._observe_v2_explorer(cpu_observation, previous,
             reward_eligible, score_readings)
         self._emit_a05_current_state(observation, score_readings=score_readings,
@@ -2356,11 +2553,12 @@ class GcaStarterGameplayMixin:
                                 "after_observation_id"),
                             "source_timestamp_s": now})
         if not getattr(self, "cpu_only", False):
+            strategic_result_ready = self._strategic_completed is not None
             self._harvest_strategic_response(observation)
-            if active_gameplay:
-                self._schedule_strategic_request(observation)
-            else:
-                self._schedule_recovery_strategic_request(observation)
+            if strategic_result_ready:
+                self._strategic_response_processed.set()
+        self._publish_strategic_scheduler_snapshot(observation,
+            active_gameplay=active_gameplay)
         action_id = None
         if lifecycle_handled:
             if native_execution_pending and previous is not None:
@@ -2566,6 +2764,21 @@ class GcaStarterGameplayMixin:
                     **({"request_id": self._previous_script["request_id"]}
                        if self._previous_script and self._previous_script.get("request_id") else {})},
                 critical=False)
+        if getattr(self, "debug_dump_writer", None) is not None:
+            cpu_pct = max(0.0, (time.process_time() - callback_cpu_started) /
+                max(1e-9, time.monotonic() - callback_started) * 100.0)
+            self._emit_performance_measurement("P12", cpu_pct,
+                observation_id=getattr(observation, "observation_id", None),
+                elapsed_s=float(observation.t), extra={"process_role": "agent_process"})
+            self._emit_performance_measurement("P06",
+                time.monotonic() - callback_started,
+                observation_id=getattr(observation, "observation_id", None),
+                elapsed_s=float(observation.t))
+            dump_writer = self.debug_dump_writer
+            stats = dump_writer.performance_stats()
+            self._emit_performance_measurement("P08", stats["processing_duration_s"],
+                observation_id=getattr(observation, "observation_id", None),
+                elapsed_s=float(observation.t), extra={"queue_backlog": stats["queue_backlog"]})
         return SimpleNamespace(controller_id="gcastarter_cpu",
             decision=Decision(plan=ActionPlan(actions=[chosen] if chosen is not None else []),
                 note=source, provider_metadata={

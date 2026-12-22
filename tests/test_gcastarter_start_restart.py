@@ -598,6 +598,33 @@ def test_restart_key_quotes_and_retries_until_screen_transition(monkeypatch):
     assert second_attempt.action["keys"] == ["Space"]
 
 
+def test_fresh_strategic_click_adds_and_selects_new_recovery_candidate(monkeypatch):
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition("restart", "GAME OVER"))
+    controller = feature.StartRestart()
+
+    result = controller.observe(_frame(), elapsed_s=0, observation_id="restart-screen",
+        allowed_keys=("r",), restart_keys=("r",), allow_mouse=True,
+        strategic_recovery_action={"click_coordinates": [.72, .64],
+            "source_observation_id": "restart-screen"})
+
+    assert result.action == {"keys": [], "buttons": ["left"],
+        "mouse_position": [.72, .64], "wheel": 0, "duration_ms": 50}
+    assert controller._candidates[controller._candidate_index] == result.action
+
+
+def test_strategic_recovery_click_outside_normalized_screen_is_rejected(monkeypatch):
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition("restart", "GAME OVER"))
+    controller = feature.StartRestart()
+
+    result = controller.observe(_frame(), elapsed_s=0, observation_id="restart-screen",
+        allowed_keys=("r",), restart_keys=("r",), allow_mouse=True,
+        strategic_recovery_action={"click_coordinates": [1.01, .5]})
+
+    assert result.action["keys"] == ["r"]
+
+
 def test_recovery_candidates_exhaust_without_restarting_the_same_cycle(monkeypatch):
     _recognition(monkeypatch,
         feature.LifecycleRecognition("restart", "GAME OVER"),

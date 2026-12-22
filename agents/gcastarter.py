@@ -425,6 +425,7 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
             self._activate_v2_episode(context, game, player_context)
 
     async def finish_episode(self) -> None:
+        await self._stop_strategic_background_work()
         debugging = getattr(self, "debug_dump_writer", None) is not None
         pending = self._invalidate_episode_requests()
         if pending is not None and debugging:
