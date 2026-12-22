@@ -973,7 +973,11 @@ def prepare_visual_evidence(events: Iterable[Mapping[str, Any]], artifact_root: 
         observed = actual_inputs.get(execution_id, {"confirmed": False,
             "keys": set(), "buttons": set(), "wheel": 0})
         action_events.append({"execution_id": execution_id,
+            "native_execution_id": execution_id,
+            "script_execution_id": (_correlations(event).get("script_execution_id") or
+                payload.get("script_execution_id")),
             "execution_type": "native_action", "elapsed_s": _time(event) or 0.0,
+            "timestamp_monotonic": event.get("timestamp_monotonic"),
             "keys": sorted(keys), "mouse_buttons": sorted(buttons), "wheel": wheel,
             "actions": [_action_description(action) for action in payload.get("actions", [])
                         if isinstance(action, Mapping)],
@@ -1263,7 +1267,9 @@ def prepare_visual_evidence(events: Iterable[Mapping[str, Any]], artifact_root: 
             if data.get("physical_execution_status") == "completed" or
             (isinstance(data.get("physical_execution_record"), Mapping) and
              data["physical_execution_record"].get("status") == "completed")), None)
-        completion_s = _time(completion_event) if completion_event is not None else None
+        script_invocation_completion_s = (
+            _time(completion_event) if completion_event is not None else None)
+        completion_s = script_invocation_completion_s
         requested_inputs = (physical_record.get("requested_inputs") or payload.get("requested_inputs") or {})
         confirmed_inputs = physical_record.get("confirmed_physical_inputs")
         native_ids = [str(value) for value in physical_record.get("native_execution_ids", ())]
@@ -1354,8 +1360,8 @@ def prepare_visual_evidence(events: Iterable[Mapping[str, Any]], artifact_root: 
             "actual_duration_ms": physical_record.get("actual_duration_ms"),
             "start_s": start_s,
             "completion_s": completion_s,
-            "script_invocation_start_s": start_s,
-            "script_invocation_completion_s": completion_s,
+            "script_invocation_start_s": started_at,
+            "script_invocation_completion_s": script_invocation_completion_s,
             "script_invocation_start_monotonic": invocation_start_event.get(
                 "timestamp_monotonic") if isinstance(invocation_start_event, Mapping) else None,
             "script_invocation_completion_monotonic": (completion_event.get(
@@ -1652,11 +1658,6 @@ def analyze_visual_response(value: Any, evidence: Mapping[str, Any]) -> dict[str
     action_times.update({str(row["execution_id"]): float(row["elapsed_s"])
                     for row in evidence.get("action_events", [])})
     ordered_screenshots = sorted(screenshot_times.items(), key=lambda item: item[1])
-    previous_screenshot_time = {}
-    prior_time = float("-inf")
-    for screenshot_id, screenshot_time in ordered_screenshots:
-        previous_screenshot_time[screenshot_id] = prior_time
-        prior_time = screenshot_time
     sample_tolerance = (duration / max(1, len(ordered_screenshots) - 1) + 1.0
                         if ordered_screenshots else 0.0)
     rejected_problems = []
@@ -2946,8 +2947,8 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
             episode.get("gameplay_outcome_metrics") or {})
     lines += ["## Gameplay outcome assessments and measurement effectiveness", "",
         "Percentages by outcome use assessed executions; coverage uses eligible execution IDs.", "",
-        "| Game | Assessed / executed | Effective | Ineffective | Neutral | Uncertain | Effective / ineffective by script |",
-        "|---|---:|---:|---:|---:|---:|---|"]
+        "| Game | Assessed / executed | GPT / fallback | Effective | Ineffective | Neutral | Uncertain | Effective / ineffective by script |",
+        "|---|---:|---:|---:|---:|---:|---:|---|"]
     episodes_by_game: dict[str, list[Mapping[str, Any]]] = {}
     for episode in report.get("episodes", []):
         episodes_by_game.setdefault(str(episode.get("game_id") or "unknown"), []).append(episode)
@@ -2984,7 +2985,12 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
         script_text = "; ".join(f"{script}: {value['effective']}/{value['ineffective']}"
             for script, value in sorted(per_script.items())) or "none"
         coverage = 100.0 * assessed / eligible if eligible else 0.0
-        lines.append(f"| {game_id} | {assessed}/{eligible} ({coverage:.1f}%)")
+        gpt_count = sum(int((episode.get("execution_assessment_sources") or {}).get("gpt", 0))
+            for episode in game_episodes)
+        fallback_count = sum(int((episode.get("execution_assessment_sources") or {}).get(
+            "fallback", 0)) for episode in game_episodes)
+        lines.append(f"| {game_id} | {assessed}/{eligible} ({coverage:.1f}%) | "
+            f"{gpt_count} / {fallback_count}")
         lines[-1] += " | " + " | ".join(outcome_cell(name) for name in
             ("effective", "ineffective", "neutral", "uncertain")) + f" | {script_text} |"
         evidence_names = ("physical_execution", "pixel_change", "score_change",

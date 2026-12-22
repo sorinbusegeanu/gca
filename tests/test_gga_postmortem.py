@@ -227,6 +227,10 @@ def test_execution_invocation_and_native_timing_ids_remain_distinct(tmp_path):
     from tools.gga_postmortem import prepare_visual_evidence
 
     events = [
+        {"event_type": "gcastarter.gameplay_execution_evidence",
+         "elapsed_gameplay_s": 1.0, "timestamp_monotonic": 900.0,
+         "payload": {"execution_id": "invocation-1", "script_id": "move",
+             "physical_execution_status": "started"}},
         {"event_type": "action.execution", "elapsed_gameplay_s": 1.1,
          "timestamp_monotonic": 900.1, "correlations": {"execution_id": "native-1",
              "script_execution_id": "invocation-1"},
@@ -236,8 +240,9 @@ def test_execution_invocation_and_native_timing_ids_remain_distinct(tmp_path):
              "script_execution_id": "invocation-1"},
          "payload": {"state": "completed"}},
         {"event_type": "gcastarter.gameplay_execution_evidence",
-         "elapsed_gameplay_s": 1.8, "payload": {"execution_id": "invocation-1",
-             "script_id": "move", "physical_execution_status": "completed",
+         "elapsed_gameplay_s": 2.0, "timestamp_monotonic": 901.0,
+         "payload": {"execution_id": "invocation-1", "script_id": "move",
+             "physical_execution_status": "completed",
              "physical_execution_record": {"status": "completed",
                  "native_execution_ids": ["native-1"], "actual_duration_ms": 600}}},
     ]
@@ -247,12 +252,18 @@ def test_execution_invocation_and_native_timing_ids_remain_distinct(tmp_path):
 
     assert execution["execution_id"] == "invocation-1"
     assert execution["execution_type"] == "script_invocation"
-    assert execution["script_invocation_start_s"] == 1.1
-    assert execution["script_invocation_completion_s"] == 1.7
+    assert execution["script_invocation_start_s"] == 1.0
+    assert execution["script_invocation_completion_s"] == 2.0
+    assert execution["script_invocation_start_monotonic"] == 900.0
+    assert execution["script_invocation_completion_monotonic"] == 901.0
     assert execution["native_execution_timing"] == [{
         "native_execution_id": "native-1", "start_elapsed_s": 1.1,
         "completion_elapsed_s": 1.7, "start_monotonic": 900.1,
         "completion_monotonic": 900.7, "status": "completed"}]
+    native_action = next(row for row in evidence["action_events"]
+        if row["native_execution_id"] == "native-1")
+    assert native_action["execution_type"] == "native_action"
+    assert native_action["script_execution_id"] == "invocation-1"
 
 
 def test_execution_assessment_rejects_native_id_for_invocation_assessment():
@@ -1191,12 +1202,14 @@ def test_schema_and_render_include_all_requested_postmortem_categories():
                 "incorrect_observations": "None confirmed.",
                 "useful_knowledge_retained": "The later response kept the start mechanic.",
                 "recommended_improvements": "Keep the finding evidence grounded."}},
+        "execution_assessment_sources": {"gpt": 4, "fallback": 1},
         "strategic_performance_metrics": {"measurements": {"P06": {
             "count": 1, "median": .2, "p95": .2, "maximum": .2, "samples": [.2]}},
             "delayed_request_count": 0, "delayed_requests": []}}]})
     for category in ("start screen", "death or restart", "menus",
                      "repeating actions", "without input", "Strategic LLM Memory",
                      "49.0 words", "Useful discoveries", "response r1",
+                     "4 / 1",
                      "Strategic and debug performance", "Gameplay callback duration (P06)"):
         assert category.casefold() in markdown.casefold()
     for log_heading in ("Trace metrics are deterministic", "### Trace metrics",

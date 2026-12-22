@@ -29,6 +29,6 @@ was run; runtime score impact is unvalidated.
 
 ## Validation
 
-- Focused regression suites: pending.
-- Full repository suite: pending.
+- Focused regression suites: 250 passed.
+- Full repository suite: 2,303 passed, 14 skipped.
 - Gameplay benchmark: not run.

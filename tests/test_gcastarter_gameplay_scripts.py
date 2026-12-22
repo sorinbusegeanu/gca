@@ -2717,6 +2717,60 @@ def test_scheduler_submits_prepared_request_when_newer_observation_has_same_cont
     asyncio.run(run())
 
 
+def test_scheduler_reprepares_when_recovery_identity_changes_during_preparation():
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    async def run():
+        submitted = asyncio.Event()
+        policy = SimpleNamespace(cpu_only=False, client=object(), _script_library=object(),
+            _gameplay_confirmed=False, _lifecycle_state="restart", _next_strategic_at=0.0,
+            _strategic_interval_s=10.0, _strategic_task=None, _strategic_submission=None,
+            _strategic_context_generation=3, _strategic_scheduler_wake=asyncio.Event(),
+            _strategic_latest_snapshot=None, _strategic_worker_tasks=set())
+        old = SimpleNamespace(t=4.0, observation_id="old", episode_id="episode-1")
+        new = SimpleNamespace(t=5.0, observation_id="new", episode_id="episode-1")
+        def snapshot(obs, recovery_id, state):
+            return (obs, False, recovery_id, True, {"context_generation": 3,
+                "episode_id": "episode-1", "lifecycle_state": state,
+                "recovery_id": recovery_id})
+        policy._strategic_latest_snapshot = snapshot(old, "recovery-1", "restart")
+        policy._strategic_scheduler_wake.set()
+        release = threading.Event()
+        prepared = []
+        def prepare(obs, recovery_id, request_snapshot=None):
+            prepared.append((obs.observation_id, recovery_id))
+            if obs.observation_id == "old":
+                release.wait(timeout=1)
+            return ("prompt", [], [], [], {"prompt_construction_s": 0,
+                "screenshot_preparation_s": 0})
+        policy._prepare_strategic_request = prepare
+        def submit(obs, **kwargs):
+            policy._submission_observation = obs
+            policy._strategic_submission = {"request_id": "recovery-request"}
+            policy._strategic_task = asyncio.create_task(asyncio.sleep(0))
+            submitted.set()
+            return True
+        policy._submit_strategic_request_internal = submit
+        task = asyncio.create_task(GcaStarterGameplayMixin._run_strategic_scheduler(policy))
+        try:
+            await asyncio.sleep(.02)
+            policy._lifecycle_state = "restart"
+            policy._strategic_latest_snapshot = snapshot(new, "recovery-2", "restart")
+            policy._strategic_scheduler_wake.set()
+            release.set()
+            await asyncio.wait_for(submitted.wait(), 1)
+            assert prepared == [("old", "recovery-1"), ("new", "recovery-2")]
+            assert policy._submission_observation is new
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+
+
 def test_scheduler_fires_on_monotonic_deadline_without_new_observation():
     import asyncio
     import time
@@ -3030,6 +3084,7 @@ def test_context_reset_terminalizes_single_submission_before_metadata_clear():
                 "request_type": "strategic_scripts"},
             _strategic_submissions={}, _strategic_completed=None,
             _strategic_completed_queue=__import__("collections").deque(),
+            _strategic_latest_snapshot=(object(), True, None, False, {}),
             _trace_writer=trace, _lifecycle_last_elapsed_s=8.0)
         await GcaStarterGameplayMixin._cancel_strategic_inference_for_context_reset(policy)
         responses = [payload for kind, payload in trace.events if kind == "model.response"]
@@ -3039,6 +3094,39 @@ def test_context_reset_terminalizes_single_submission_before_metadata_clear():
         assert responses[0]["status"] == "cancelled"
         assert task.cancelled()
         assert policy._strategic_submission is None
+        assert policy._strategic_latest_snapshot is None
+
+    asyncio.run(run())
+
+
+def test_context_reset_preserves_completed_unharvested_request_attribution():
+    import asyncio
+    from types import SimpleNamespace
+    from collections import deque
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    class Trace:
+        def __init__(self):
+            self.events = []
+        def emit(self, event_type, payload, **kwargs):
+            self.events.append((event_type, dict(payload)))
+
+    async def run():
+        trace = Trace()
+        policy = SimpleNamespace(_strategic_task=None,
+            _strategic_submission={"request_id": "done-request",
+                "source_observation_id": "source-9"},
+            _strategic_submissions={"done-request": {"request_id": "done-request",
+                "source_observation_id": "source-9"}},
+            _strategic_completed=("done-request", {"parsed": {}}, .4, None, 9.0, 9.4),
+            _strategic_completed_queue=deque(), _trace_writer=trace,
+            _lifecycle_last_elapsed_s=10.0)
+        await GcaStarterGameplayMixin._cancel_strategic_inference_for_context_reset(policy)
+        response = next(payload for kind, payload in trace.events
+            if kind == "model.response")
+        assert response["request_id"] == "done-request"
+        assert response["source_observation_id"] == "source-9"
+        assert response["status"] == "completed_unharvested"
 
     asyncio.run(run())
 

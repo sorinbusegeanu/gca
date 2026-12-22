@@ -2159,7 +2159,8 @@ class GcaStarterGameplayMixin:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    def _terminalize_v2_strategic_requests(self, reason: str) -> None:
+    def _terminalize_v2_strategic_requests(self, reason: str, *,
+            request_task: asyncio.Task | None = None) -> None:
         """Write one terminal trace event for every submitted, unharvested request."""
         submissions = getattr(self, "_strategic_submissions", None)
         if not isinstance(submissions, dict):
@@ -2170,13 +2171,27 @@ class GcaStarterGameplayMixin:
             submissions.setdefault(str(current["request_id"]), current)
         if not submissions:
             return
-        task = getattr(self, "_strategic_task", None)
+        task = request_task if request_task is not None else getattr(
+            self, "_strategic_task", None)
+        completed_by_id = {}
+        completed_rows = [getattr(self, "_strategic_completed", None),
+            *list(getattr(self, "_strategic_completed_queue", ()) or ())]
+        for completed in completed_rows:
+            if isinstance(completed, tuple) and len(completed) >= 4:
+                completed_by_id[str(completed[0])] = completed
         for request_id, submission in list(submissions.items()):
             if not isinstance(submission, Mapping):
                 submission = {}
             status = "cancelled"
             error = str(reason)
-            if task is not None and task.done() and not task.cancelled():
+            completed = completed_by_id.get(str(request_id))
+            if completed is not None:
+                completed_error = completed[3]
+                status = ("cancelled" if completed_error == "cancelled" else
+                    "failed" if completed_error else "completed_unharvested")
+                if completed_error:
+                    error = str(completed_error)
+            elif task is not None and task.done() and not task.cancelled():
                 try:
                     task.result()
                 except Exception as exc:
@@ -2206,16 +2221,19 @@ class GcaStarterGameplayMixin:
     async def _cancel_strategic_inference_for_context_reset(self) -> None:
         """Finish cancellation bookkeeping before clearing prior-context metadata."""
         task = getattr(self, "_strategic_task", None)
-        terminalize = getattr(self, "_terminalize_v2_strategic_requests", None)
-        if callable(terminalize):
-            terminalize("game time or episode context reset")
-        else:
-            GcaStarterGameplayMixin._terminalize_v2_strategic_requests(
-                self, "game time or episode context reset")
+        # Block the done callback from publishing an obsolete completion, then
+        # settle the request before emitting its terminal event and clearing IDs.
         self._strategic_task = None
+        self._strategic_latest_snapshot = None
         if task is not None and not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        terminalize = getattr(self, "_terminalize_v2_strategic_requests", None)
+        if callable(terminalize):
+            terminalize("game time or episode context reset", request_task=task)
+        else:
+            GcaStarterGameplayMixin._terminalize_v2_strategic_requests(
+                self, "game time or episode context reset", request_task=task)
         self._strategic_completed = None
         getattr(self, "_strategic_completed_queue", deque()).clear()
         self._strategic_submission = None
