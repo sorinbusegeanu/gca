@@ -2,7 +2,7 @@
 
 GCA plays unfamiliar browser games from screenshots and public instructions. Its job is to improve gameplay score, not to maximize model calls, action counts, or enabled capabilities.
 
-**Architecture status:** Sections 1–5 describe the established V1 runtime. Section 6 documents the implemented V2 script-based strategic gameplay architecture. The current GCA Starter release is **V2.8.1**. Official benchmark action totals use completed execution IDs from trace correlations and deduplicate paired execution and feedback events. CPU `select_action()` returns an executable action for every request, continuing the current arm between UCB reselections; registering a dispatched script no longer resets arm age. Held-step progress uses verified input duration, while idle and non-holding pointer or wheel steps use verified elapsed duration. Start_Restart recovery events are emitted only after the tool acquires input ownership and are correlated by recovery ID; each new owned recovery transition invalidates stale gameplay recommendations without clearing durable findings. Lifecycle script IDs include a digest of the selected action so registered scripts cannot substitute coordinates from earlier actions. Debug runs can process PP-OCRv5 Mobile screenshots asynchronously in shadow mode; OCR capabilities and their source screenshot, observation identity, processing latency and errors are retained in debug artifacts and do not influence gameplay. The CPU explorer's novelty reward and random reselection probability share an exponential 30-second decay that resets at episode initialization. The independent CPU `Start_Restart` feature uses the historical fast OCR pass first, bounded alternative preprocessing for unclear evidence, public controls, learned localized recovery-screen references, and action-correlated transition checks. After a start attempt terminates, gameplay receives input while Start_Restart assesses fresh screenshots. Two fresh changed screens confirm the gameplay transition; if the screen remains unchanged, gameplay still receives input during the assessment interval and the existing retry can reacquire input. Persistent start text is ignored during active gameplay unless the screenshot matches the saved start reference. `--eval-start-restart` runs CPU-only lifecycle evaluation and skips strategic post-game analysis. See the [V2.3.0 feature record](experiments/GCA-Starter-V2.3.0-start-restart.md), [V2.4.0 evaluation record](experiments/GCA-Starter-V2.4.0-eval-start-restart.md), [V2.4.1 recognition and recovery record](experiments/GCA-Starter-V2.4.1-recognition-recovery.md), [V2.4.2 recognition corrections](experiments/GCA-Starter-V2.4.2-start-restart-corrections.md), [V2.4.3 pending-action correction](experiments/GCA-Starter-V2.4.3-pending-gameplay-execution.md), [V2.4.4 active-transition evidence](experiments/GCA-Starter-V2.4.4-active-transition-evidence.md), and [V2.4.5 restart dispatch and correlation](experiments/GCA-Starter-V2.4.5-restart-dispatch-correlation.md). V2.4.6 binds asynchronous OCR results to their submitted screenshot, retains matched deferred execution feedback until recovery processing completes, and preserves lifecycle references across retries. V2.4.7 captures each newly recognized lifecycle opportunity's screenshot before an in-flight execution can delay recovery initialization. V2.5.0 processes execution feedback before learning and selection, updates CPU visual feedback independently of selecting a new action, lets the explorer rank strategic recommendations alongside gameplay scripts, and keeps native execution and lifecycle ownership ahead of new gameplay selection. Recovery candidates exhaust after their existing retries instead of restarting the same cycle; normal CPU selection resumes afterward. No gameplay evaluation was run for V2.5.0.
+**Architecture status:** Sections 1–5 describe the established V1 runtime. Section 6 documents the V3 script-based strategic gameplay architecture; Section 7 describes its six-block agent harness. The G1–G9 corrections are the intended V3.0.1 design. Official benchmark action totals use completed execution IDs from trace correlations and deduplicate paired execution and feedback events. CPU `select_action()` returns an executable action for every request, continuing the current arm between UCB reselections; registering a dispatched script no longer resets arm age. Held-step progress uses verified input duration, while idle and non-holding pointer or wheel steps use verified elapsed duration. Start_Restart recovery events are emitted only after the tool acquires input ownership and are correlated by recovery ID; each new owned recovery transition invalidates stale gameplay recommendations without clearing durable findings. Lifecycle script IDs include a digest of the selected action so registered scripts cannot substitute coordinates from earlier actions. Debug runs can process PP-OCRv5 Mobile screenshots asynchronously in shadow mode; OCR capabilities and their source screenshot, observation identity, processing latency and errors are retained in debug artifacts and do not influence gameplay. The CPU explorer's novelty reward and random reselection probability share an exponential 30-second decay that resets at episode initialization. The independent CPU `Start_Restart` feature uses the historical fast OCR pass first, bounded alternative preprocessing for unclear evidence, public controls, learned localized recovery-screen references, and action-correlated transition checks. After a start attempt terminates, gameplay receives input while Start_Restart assesses fresh screenshots. Two fresh changed screens confirm the gameplay transition; if the screen remains unchanged, gameplay still receives input during the assessment interval and the existing retry can reacquire input. Persistent start text is ignored during active gameplay unless the screenshot matches the saved start reference. `--eval-start-restart` runs CPU-only lifecycle evaluation and skips strategic post-game analysis. See the [V2.3.0 feature record](experiments/GCA-Starter-V2.3.0-start-restart.md), [V2.4.0 evaluation record](experiments/GCA-Starter-V2.4.0-eval-start-restart.md), [V2.4.1 recognition and recovery record](experiments/GCA-Starter-V2.4.1-recognition-recovery.md), [V2.4.2 recognition corrections](experiments/GCA-Starter-V2.4.2-start-restart-corrections.md), [V2.4.3 pending-action correction](experiments/GCA-Starter-V2.4.3-pending-gameplay-execution.md), [V2.4.4 active-transition evidence](experiments/GCA-Starter-V2.4.4-active-transition-evidence.md), and [V2.4.5 restart dispatch and correlation](experiments/GCA-Starter-V2.4.5-restart-dispatch-correlation.md). V2.4.6 binds asynchronous OCR results to their submitted screenshot, retains matched deferred execution feedback until recovery processing completes, and preserves lifecycle references across retries. V2.4.7 captures each newly recognized lifecycle opportunity's screenshot before an in-flight execution can delay recovery initialization. V2.5.0 processes execution feedback before learning and selection, updates CPU visual feedback independently of selecting a new action, lets the explorer rank strategic recommendations alongside gameplay scripts, and keeps native execution and lifecycle ownership ahead of new gameplay selection. Recovery candidates exhaust after their existing retries instead of restarting the same cycle; normal CPU selection resumes afterward. No gameplay evaluation was run for V2.5.0.
 
 ## 1. Runtime boundary
 
@@ -79,7 +79,7 @@ See [ABTI methodology](trace-analysis/ABTI.md) for evidence collection, the [sco
 
 ## 6. V3 — Script-based adaptive gameplay
 
-V2 is implemented as an independent runtime in `agents/_gcastarter/agent.py` and `agents/_gcastarter/v2.py`, configured through `agents/_gcastarter/config.py`. A CPU agent continuously selects and executes scripts from a library. An optional strategic LLM asynchronously analyzes gameplay and supplies recommendations; it is not on the action-dispatch path. The standalone policy does not initialize legacy tactical inference, Agent57 or adaptive-strategy state.
+GCA Starter V3 uses the independent script-based runtime in `agents/_gcastarter/agent.py` and `agents/_gcastarter/v2.py`, configured through `agents/_gcastarter/config.py`. A CPU agent continuously selects and executes scripts from a library. An optional strategic LLM asynchronously analyzes gameplay and supplies recommendations; it is not on the action-dispatch path. The standalone policy does not initialize legacy tactical inference, Agent57 or adaptive-strategy state.
 
 ### 6.1 Episode-local scripts and transferable knowledge
 
@@ -201,11 +201,11 @@ humans select any entries for later manual addition.
 
 ### 6.4 Gameplay loop and boundaries
 
-1. CPU selects and executes scripts using its adaptive exploration mechanism; the first strategic request waits for `--wait-llm-call` seconds (10 by default).
-2. At each `--llm-freq` boundary (10 seconds by default), the Strategic LLM asynchronously reviews recent screenshots and execution history while CPU execution continues. A scheduled request is skipped while an earlier request is pending.
-3. The agent validates and registers new scripts, then replaces the pending FIFO queue with recommended IDs followed by generated IDs, preserving each response list's order.
-4. CPU completes its currently executing script, then executes the next queued script. A newer response replaces only the unstarted queue; it never interrupts the active script.
-5. Every executed script contributes confirmed outcomes to the existing CPU effectiveness statistics. When the queue is empty, CPU resumes adaptive selection across the updated script library.
+1. CPU selects and executes scripts using adaptive exploration; the first strategic request waits for the configured initial delay.
+2. Strategic inference runs asynchronously at the configured cadence while CPU gameplay continues. Overdue requests resume when the previous response is harvested.
+3. Validated recommendations and newly registered scripts enter the CPU preference pool.
+4. CPU ranks recommended and other eligible scripts using adaptive exploration at script selection boundaries.
+5. Execution feedback and visual effects inform subsequent CPU selection and strategic reasoning.
 
 `agents/_gcastarter/start_restart.py` implements the independent CPU `Start_Restart` feature. It assesses each episode's first screenshot and re-runs OCR only after three sufficiently similar samples. The sample cadence is 200 ms, matching the retained lifecycle OCR startup interval; visual stability is a trigger for reassessment and never alone means a start or restart screen. Similarity uses the historic V2 tile rule: at least 80% of 8×6 pixel tiles have grayscale mean absolute error no greater than 10. OCR detects generic title, play, failure and completion cues, extracts keyboard instructions with straight or typographic quotes, and localizes visible start/restart button text for normalized mouse clicks. Public start/restart controls and supported keys provide keyboard candidates when OCR gives no key. Candidate execution uses the existing native GGA script executor and shared physical execution verifier. A transition requires two fresh observations with active-game evidence after the input. Recovery retains CPU input ownership until that transition; then ordinary script selection resumes. Active stationary gameplay remains active because stability alone does not seize input.
 
@@ -222,3 +222,57 @@ and reviews candidate gameplay problems; every reported problem cites source
 screenshots and executed action IDs. Screenshot-derived states and durations are
 approximate. A failed visual request leaves the deterministic trace report intact
 and does not change the gameplay score or model-call totals.
+
+## 7. GCA Starter V3 — Agent harness
+
+**Agent = Model + Harness.** The strategic LLM provides reasoning; the harness provides perception, execution, coordination, memory and feedback. This section describes the intended V3.0.1 design, including the requested G1–G9 corrections. Their implementation and gameplay impact require verification.
+
+### 7.1 Instructions and memory
+
+- Strategic system prompts, public game objectives, rules and controls.
+- Short-term screenshot and execution history covering the preceding ten seconds.
+- Game-specific strategic findings of up to 300 words, reviewed at each strategic call. Preserve durable knowledge across in-game restarts and reset it for a new game.
+- Dynamic game-local script library, seeded from engine controls and expanded through CPU exploration and strategic proposals.
+- Cross-game `agents/_gcastarter/memory.md`, containing up to 1,200 words of transferable strategic advice accumulated during training and supplied to strategic prompts.
+
+### 7.2 Tools
+
+Screenshot capture and preprocessing, OpenCV visual change analysis, OCR-based lifecycle recognition, keyboard and mouse execution, script registration and execution, and the strategic inference interface.
+
+### 7.3 Execution environment
+
+The official GGA engine owns browser execution, public observations, control definitions and the game clock. The CPU executes gameplay continuously while the strategic backend runs asynchronously. Training and competition use the same gameplay policy.
+
+### 7.4 Control flow
+
+```mermaid
+flowchart TD
+    O[Observation and prior execution feedback] --> L[Start_Restart assessment]
+    L -->|Recovery owns input| X[Native execution]
+    L -->|Active gameplay| C[CPU adaptive exploration and selection]
+    L -->|Active gameplay| S[Asynchronous strategic reasoning]
+    M[Game findings and cross-game memory] --> S
+    S --> V[Validate response and context]
+    V --> M
+    V --> B[Game-local script library and recommendations]
+    B --> C
+    C --> X
+    X --> O
+    O --> F[Execution verification and visual feedback]
+    F --> C
+    F --> S
+    F -. training only: after game .-> T[Cross-game consolidation]
+    T --> M
+```
+
+Start_Restart owns lifecycle decisions. CPU owns ordinary gameplay selection. The strategic LLM discovers mechanics, proposes scripts and reviews findings. Context changes invalidate obsolete recommendations and short-term evidence while retaining durable findings and learned scripts. The training-only consolidation process reviews gameplay findings and observed outcomes after each training game and updates cross-game memory. Competition consumes the prefilled memory and learns game-specific behaviour during play.
+
+### 7.5 Checks
+
+Structured response validation, script and control validation, physical execution verification, visual response and reward assessment, lifecycle transition verification, benchmark scoring and regression tests. Visual change is evidence of interaction; objective progress requires appropriate supporting evidence.
+
+### 7.6 Enforcement
+
+Engine-permitted controls, exclusive lifecycle ownership, CPU gameplay ownership, strategic context-generation checks, bounded memory and observation windows, native action duration constraints and benchmark deadlines.
+
+The six blocks support continuous CPU gameplay, asynchronous strategic reasoning, dynamic script discovery and transferable strategic memory.
