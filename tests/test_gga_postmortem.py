@@ -255,6 +255,50 @@ def test_postmortem_reconstructs_script_invocations_from_native_execution_events
     assert execution["completion_s"] == 1.2
 
 
+def test_postmortem_prompt_includes_public_objective_and_controls():
+    from tools.gga_postmortem import _build_prompt
+
+    prompt = _build_prompt({"game_id": "sample", "duration_s": 2,
+        "game_context": {"objective": "maximize score", "controls": "press left"},
+        "timeline": [], "eligible_executions": [], "recognized_gameplay_text": [],
+        "strategic_request_evidence": [], "score_progression": [],
+        "review_screenshots": [], "screenshots": []},
+        {"input_activity": {}})
+
+    assert '"objective":"maximize score"' in prompt
+    assert '"controls":"press left"' in prompt
+
+
+def test_execution_assessments_are_requested_in_bounded_complete_batches():
+    from tools.gga_postmortem import _assess_execution_batches
+
+    executions = [{"execution_id": f"e{index}", "script_id": "move",
+        "supporting_observation_ids": []} for index in range(13)]
+
+    class FakeClient:
+        def __init__(self):
+            self.prompts = []
+
+        def run_structured(self, *, prompt, image_paths, schema):
+            self.prompts.append(prompt)
+            marker = "Execution evidence batch:\n"
+            batch = json.loads(prompt.split(marker, 1)[1].split(
+                "\nScreenshots are identified", 1)[0])
+            return ({"parsed": {"execution_assessments": [{
+                "execution_id": row["execution_id"], "script_id": row["script_id"],
+                "outcome": "uncertain", "explanation": "Insufficient evidence.",
+                "supporting_observation_ids": []} for row in batch]}}, 0.25)
+
+    client = FakeClient()
+    assessments, errors, latency = _assess_execution_batches(client, {
+        "game_id": "sample", "eligible_executions": executions})
+
+    assert len(client.prompts) == 2
+    assert len(assessments) == 13
+    assert not errors
+    assert latency == 0.5
+
+
 def test_strategic_source_screenshots_and_vlm_requests_are_indexed(tmp_path):
     from PIL import Image
     from tools.gga_postmortem import prepare_visual_evidence, collect_strategic_request_evidence
@@ -466,6 +510,33 @@ def test_recommendation_freshness_requires_response_script_link():
     ]
 
     assert calculate_recommendation_freshness_metrics(events)["correlated_execution_count"] == 0
+
+
+def test_recommendation_execution_delay_uses_native_start_not_selection_time():
+    from tools.gga_postmortem import calculate_recommendation_freshness_metrics
+
+    events = [
+        {"event_type": "model.request.created", "elapsed_gameplay_s": 1,
+         "payload": {"request_id": "r", "request_type": "strategic_scripts"}},
+        {"event_type": "model.response", "elapsed_gameplay_s": 2,
+         "payload": {"request_id": "r", "request_type": "strategic_scripts", "status": "valid",
+             "recommended_script_ids": ["move"]}},
+        {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": 5,
+         "correlations": {"script_execution_id": "e", "request_id": "r"},
+         "payload": {"selected_source": "gcastarter_strategic_script", "script_id": "move"}},
+        {"event_type": "action.execution", "elapsed_gameplay_s": 4.5,
+         "correlations": {"script_execution_id": "e", "execution_id": "native"},
+         "payload": {"state": "started"}},
+        {"event_type": "gcastarter.gameplay_execution_evidence", "elapsed_gameplay_s": 5.1,
+         "payload": {"request_id": "r", "script_id": "move", "execution_id": "e",
+             "physical_execution_status": "completed",
+             "physical_execution_record": {"status": "completed", "confirmed": True}}},
+    ]
+
+    result = calculate_recommendation_freshness_metrics(events)
+
+    assert result["measurements"][0]["response_to_execution_s"] == 2.5
+    assert result["measurements"][0]["source_to_execution_s"] == 3.5
 
 
 def test_spatial_recommendation_freshness_uses_source_age_and_execution_observation():
@@ -1126,7 +1197,8 @@ def test_strategic_execution_history_distinguishes_unavailable_from_empty(tmp_pa
 
 
 def test_failure_metrics_keep_ocr_messages_separate_from_strategic_classification():
-    from tools.gga_postmortem import calculate_gameplay_failure_metrics
+    from tools.gga_postmortem import (calculate_gameplay_failure_metrics,
+        calculate_postmortem_failure_metrics)
 
     events = [{"event_type": "gcastarter.gameplay_text_observation",
         "payload": {"source_observation_id": "obs-76", "source_timestamp_s": 3.8,
@@ -1138,6 +1210,35 @@ def test_failure_metrics_keep_ocr_messages_separate_from_strategic_classificatio
     assert metrics["awaiting_strategic_assessment_count"] == 2
     assert {row["text"] for row in metrics["awaiting_strategic_assessment_messages"]} == {
         "Error: can't dig here", "Unreachable block"}
+
+    postmortem = calculate_postmortem_failure_metrics([
+        {"source_observation_id": "obs-1", "source_timestamp_s": 1,
+         "regions": [{"text": "Mission failed"}]},
+        {"source_observation_id": "obs-2", "source_timestamp_s": 2,
+         "regions": [{"text": "Mission failed"}]},
+        {"source_observation_id": "obs-3", "source_timestamp_s": 3,
+         "regions": [{"text": "Continue"}]},
+    ], [], [])
+    assert postmortem["ocr_recognized_message_count"] == 3
+    assert postmortem["persistent_ocr_messages"] == [{
+        "text": "Mission failed", "observation_ids": ["obs-1", "obs-2"],
+        "timestamps_s": [1, 2], "persistent_observation_count": 2}]
+
+
+def test_failure_message_association_requires_preceding_execution_timestamps():
+    from tools.gga_postmortem import validate_failure_assessments
+
+    evidence = {"recognized_gameplay_text": [{"source_observation_id": "obs",
+        "source_timestamp_s": 2.0, "regions": [{"text": "Blocked"}]}],
+        "eligible_executions": [
+            {"execution_id": "before", "script_id": "move", "start_s": 1.0},
+            {"execution_id": "after", "script_id": "move", "start_s": 3.0},
+            {"execution_id": "unknown-time", "script_id": "move", "start_s": None}]}
+    result = validate_failure_assessments([{"observation_id": "obs", "message": "Blocked",
+        "classification": "explicit_failure", "relevant_execution_ids": [
+            "before", "after", "unknown-time"], "explanation": "The message is visible."}], evidence)
+
+    assert result[0]["relevant_execution_ids"] == ["before"]
 
 
 def test_postmortem_counts_and_describes_registered_llm_scripts_and_execution(tmp_path):

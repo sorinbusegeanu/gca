@@ -14,6 +14,9 @@ Gameplay decisions, strategic prompts and runtime scheduling are unchanged.
 - Sends per-execution inputs, physical status, timing, observations, screenshots,
   score/indicator measurements and OCR text to GPT Luna. Aggregates validated
   outcomes and coverage by game and script.
+- Sends execution outcome reviews in bounded batches so large episodes do not
+  require one oversized multimodal response. The main review retains sampled
+  lifecycle screenshots and all available strategic request source screenshots.
 - Includes Tesseract and PP-OCR text without keyword prefiltering. GPT classifies
   each region as failure, non-failure or uncertain and links only preceding,
   canonical execution IDs. The old in-game A03 assessment is no longer used as
@@ -32,7 +35,8 @@ Gameplay decisions, strategic prompts and runtime scheduling are unchanged.
 
 ## Verification
 
-- `tests/test_gga_postmortem.py`: 41 passed.
+- `tests/test_gga_postmortem.py`: 45 passed.
+- Full suite: 2,294 passed, 14 skipped.
 - Deterministic reference-artifact processing found eligible invocations in all
   four V3.2.33 games, including native-event reconstructions. P07 had zero valid
   deadline/activation pairs, so the historical 91.9-second value is now omitted.
