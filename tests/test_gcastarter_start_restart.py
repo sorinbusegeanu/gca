@@ -1545,6 +1545,33 @@ def test_strategic_recovery_key_is_grounded_and_prioritized(monkeypatch):
     assert decision.reason == "strategic recovery recommendation"
 
 
+def test_delayed_strategic_recovery_response_is_rejected_after_screen_changes(tmp_path,
+                                                                               monkeypatch):
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition("restart", "GAME OVER Press Space to restart"))
+    controller = feature.StartRestart()
+    source_path = tmp_path / "recovery-source.png"
+    source_path.write_bytes(_frame())
+
+    first = controller.observe(_frame(), elapsed_s=0.0, observation_id="recovery-1",
+        allowed_keys=("Space",), allow_mouse=False)
+    # The opportunity and lifecycle label persist, but a new menu is now shown.
+    changed = _frame((220, 220, 220))
+    decision = controller.observe(changed, elapsed_s=.2, observation_id="recovery-2",
+        allowed_keys=("Space",), allow_mouse=False,
+        previous_execution_status="completed",
+        previous_execution_attempt_id=first.attempt_id,
+        strategic_recovery_action={"key": "Space",
+            "source_screenshot_path": str(source_path),
+            "source_observation_id": "recovery-1"})
+
+    assert first.state == decision.state == "restart"
+    assert controller._recovery_from is not None
+    assert decision.action is not None
+    assert decision.action["keys"] == ["Space"]
+    assert decision.reason == "grounded lifecycle recovery"
+
+
 def test_strategic_recovery_click_must_match_current_visible_button(monkeypatch):
     _recognition(monkeypatch, feature.LifecycleRecognition(
         "restart", "GAME OVER Play", button=(0.5, 0.5)))

@@ -84,6 +84,23 @@ _FAILURE_ASSESSMENT_SCHEMA = {
     "additionalProperties": False,
 }
 
+_EXECUTION_ASSESSMENT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "script_id": {"type": "string", "minLength": 1},
+        "execution_id": {"type": "string", "minLength": 1},
+        "outcome": {"type": "string", "enum": [
+            "effective", "ineffective", "neutral", "uncertain"]},
+        "explanation": {"type": "string", "minLength": 1, "maxLength": 500},
+        "supporting_observation_ids": {"type": "array", "items": {
+            "type": "string", "minLength": 1}, "minItems": 1,
+            "uniqueItems": True, "maxItems": 10},
+    },
+    "required": ["script_id", "execution_id", "outcome", "explanation",
+        "supporting_observation_ids"],
+    "additionalProperties": False,
+}
+
 SCRIPT_LIBRARY_SCHEMA = {
     **GAMEPLAY_SCRIPT_SCHEMA,
     "properties": {**GAMEPLAY_SCRIPT_SCHEMA["properties"],
@@ -124,13 +141,17 @@ def _is_number(value: Any) -> bool:
 
 
 def strategic_response_schema(*, max_scripts: int = DEFAULT_STRATEGIC_MAX_SCRIPTS,
-                              max_words: int = DEFAULT_STRATEGIC_MAX_WORDS) -> dict[str, Any]:
+                              max_words: int = DEFAULT_STRATEGIC_MAX_WORDS,
+                              include_debug_execution_assessments: bool = False) -> dict[str, Any]:
     """Return a response schema bounded by the active CLI output limits."""
     if (not isinstance(max_scripts, int) or isinstance(max_scripts, bool) or max_scripts < 0 or
             not isinstance(max_words, int) or isinstance(max_words, bool) or max_words < 0 or
             max_words > MAX_STRATEGIC_FINDINGS_WORDS):
         raise ValueError("strategic response limits must be non-negative integers with findings <= 300")
     schema = deepcopy(STRATEGIC_RESPONSE_SCHEMA)
+    if include_debug_execution_assessments:
+        schema["properties"]["execution_assessments"] = {"type": "array",
+            "items": deepcopy(_EXECUTION_ASSESSMENT_SCHEMA), "maxItems": 64}
     schema["properties"]["new_scripts"]["maxItems"] = max_scripts
     schema["properties"]["findings"]["pattern"] = (
         r"^\s*$" if max_words == 0 else
@@ -353,6 +374,7 @@ class ResponseValidation:
     findings: str
     objective_indicators: list[dict[str, Any]]
     recovery_action: dict[str, Any] | None = None
+    execution_assessments: list[dict[str, Any]] | None = None
 
 
 class ScriptLibrary:
@@ -395,7 +417,8 @@ def validate_response(response: Any, library: ScriptLibrary, *,
                       forbidden_keys: set[str] | frozenset[str] = frozenset()
                       ) -> ResponseValidation:
     base_fields = {"recommended_script_ids", "new_scripts", "findings"}
-    optional_fields = {"objective_indicators", "failure_assessments", "recovery_action"}
+    optional_fields = {"objective_indicators", "failure_assessments", "recovery_action",
+        "execution_assessments"}
     if not isinstance(response, Mapping) or not frozenset(base_fields) <= frozenset(response) or \
             not frozenset(response) <= frozenset(base_fields | optional_fields):
         raise ValueError("strategic response must contain the script fields and optional objective_indicators")
@@ -449,9 +472,34 @@ def validate_response(response: Any, library: ScriptLibrary, *,
             rejected[candidate_id] = str(exc)
     valid_recommendations = [item for item in recommendations if item in library.scripts]
     rejected_recommendations = [item for item in recommendations if item not in library.scripts]
+    execution_assessments = []
+    raw_assessments = response.get("execution_assessments", [])
+    if isinstance(raw_assessments, list):
+        for item in raw_assessments:
+            if (not isinstance(item, Mapping) or set(item) != {
+                    "script_id", "execution_id", "outcome", "explanation",
+                    "supporting_observation_ids"}):
+                continue
+            script_id, execution_id, outcome = (item.get("script_id"),
+                item.get("execution_id"), item.get("outcome"))
+            explanation = item.get("explanation")
+            observation_ids = item.get("supporting_observation_ids")
+            if (not isinstance(script_id, str) or not script_id or
+                    not isinstance(execution_id, str) or not execution_id or
+                    outcome not in {"effective", "ineffective", "neutral", "uncertain"} or
+                    not isinstance(explanation, str) or not explanation.strip() or
+                    len(explanation) > 500 or not isinstance(observation_ids, list) or
+                    not observation_ids or len(observation_ids) > 10 or
+                    any(not isinstance(value, str) or not value for value in observation_ids) or
+                    len(set(observation_ids)) != len(observation_ids)):
+                continue
+            execution_assessments.append({"script_id": script_id,
+                "execution_id": execution_id, "outcome": outcome,
+                "explanation": explanation.strip(),
+                "supporting_observation_ids": list(observation_ids)})
     return ResponseValidation(valid_recommendations, registered, rejected,
                               rejected_recommendations, findings, objective_indicators,
-                              recovery_action)
+                              recovery_action, execution_assessments)
 
 
 def validate_recovery_action(value: Any) -> dict[str, Any] | None:

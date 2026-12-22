@@ -1930,6 +1930,11 @@ _VERSION_EXECUTION_PROFILES["V3.2.14-GCA-Starter"] = {
     "starter_version": "V3.2.14",
     "profile_description": "GCA Starter V3.2.14 permits asynchronous strategic LLM recovery assistance after StartRestart exhausts grounded controls or cannot confirm an executed recovery attempt, supplies the current screen, controls, lifecycle assessment and attempt history, and passes an optional validated key or visible-button click back to StartRestart for execution; normal gameplay reasoning and rewards are unchanged",
 }
+_VERSION_EXECUTION_PROFILES["V3.2.15-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.14-GCA-Starter"],
+    "starter_version": "V3.2.15",
+    "profile_description": "GCA Starter V3.2.15 binds each strategic recovery recommendation to its source screenshot and rejects it when StartRestart's existing visual similarity checks detect a changed recovery screen, allowing fresh assistance within the same recovery opportunity; recovery ownership and gameplay behavior remain unchanged",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -2088,7 +2093,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.14"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.15"}
 
 
 def latest_registered_version(agent: str,

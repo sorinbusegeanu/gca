@@ -175,6 +175,8 @@ StartRestart wraps the independent stateful recovery controller. Tesseract retai
 
 V3.2.14 allows the asynchronous strategic model to assist when StartRestart has exhausted its grounded controls or a completed recovery attempt has not confirmed active play. A recovery request contains the latest screenshot, supported controls, current lifecycle assessment and attempts in the current recovery opportunity. An optional key or normalized click recommendation is returned through the existing response schema; StartRestart accepts it only if it matches a candidate grounded on the current screenshot and supported controls. StartRestart remains the only recovery input owner and executor. It reassesses screenshots after execution and can request further assistance while recovery remains unresolved. Gameplay reasoning resumes only after active gameplay is confirmed.
 
+V3.2.15 retains the source screenshot reference for each strategic recovery recommendation. StartRestart uses its existing global and local visual similarity checks to compare that source against the current recovery screenshot before grounding or executing the recommendation. A changed screen invalidates the recommendation even within the same lifecycle state and recovery opportunity; the existing scheduler can request fresh assistance for the current screen.
+
 DetectVisualChange uses the CPU thumbnail delta calculation. DetectScreenStability and MatchVisualReference reuse existing tile and localized similarity implementations. Tools supply evidence; the lifecycle controller and CPU retain input ownership. Postmortem duration uses evaluator score timestamps with observation timestamps as fallback, excluding cleanup.
 
 ### 2.3 Execution environment

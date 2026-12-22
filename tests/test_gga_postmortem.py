@@ -34,6 +34,36 @@ def test_postmortem_reports_identified_resource_changes_and_numeric_direction():
     assert "benefit is not inferred" in report
 
 
+def test_postmortem_gameplay_outcome_metrics_deduplicate_invocations_and_render_rates():
+    from tools.gga_postmortem import calculate_gameplay_outcome_metrics, _render_episode
+
+    events = [
+        {"event_type": "gcastarter.gameplay_execution_evidence", "payload": {
+            "script_id": "fire", "execution_id": "inv-1", "physical_execution_status": "completed"}},
+        {"event_type": "gcastarter.gameplay_execution_evidence", "payload": {
+            "script_id": "fire", "execution_id": "inv-1", "physical_execution_status": "completed"}},
+        {"event_type": "gcastarter.gameplay_execution_evidence", "payload": {
+            "script_id": "dodge", "execution_id": "inv-2", "physical_execution_status": "partial"}},
+        {"event_type": "gcastarter.gameplay_outcome_assessment", "payload": {
+            "script_id": "fire", "execution_id": "inv-1", "outcome": "effective"}},
+        {"event_type": "gcastarter.gameplay_outcome_assessment", "payload": {
+            "script_id": "fire", "execution_id": "inv-1", "outcome": "effective"}},
+        {"event_type": "gcastarter.gameplay_outcome_assessment", "payload": {
+            "script_id": "dodge", "execution_id": "inv-2", "outcome": "uncertain"}},
+    ]
+    metrics = calculate_gameplay_outcome_metrics(events)
+    assert metrics["eligible_execution_count"] == 2
+    assert metrics["assessed_execution_count"] == 2
+    assert metrics["assessed_percentage"] == 100.0
+    assert metrics["outcome_counts"] == {
+        "effective": 1, "ineffective": 0, "neutral": 0, "uncertain": 1}
+    assert metrics["outcome_percentages"] == {
+        "effective": 50.0, "ineffective": 0.0, "neutral": 0.0, "uncertain": 50.0}
+    assert metrics["by_script"]["fire"]["effective"] == 1
+    assert "Gameplay outcome assessments" in _render_episode({
+        "game_id": "test", "duration_s": 4, "gameplay_outcome_metrics": metrics})
+
+
 def test_postmortem_counts_failure_messages_scripts_and_repeated_executions():
     events = [
         {"event_type": "gcastarter.gameplay_text_observation", "payload": {

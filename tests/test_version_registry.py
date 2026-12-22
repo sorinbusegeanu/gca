@@ -66,16 +66,16 @@ def test_gcastarter_v3_2_13_profile_remains_registered_as_predecessor():
     assert "adds debug-only PP-OCR gameplay text capture" in profile["profile_description"]
 
 
-def test_gcastarter_v3_2_14_is_registered_as_active_cli_profile():
+def test_gcastarter_v3_2_15_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.2.14"
-    assert BENCHMARK_VERSION == "V3.2.14-GCA-Starter"
+    assert VERSION == "V3.2.15"
+    assert BENCHMARK_VERSION == "V3.2.15-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
-    assert "permits asynchronous strategic LLM recovery assistance" in profile["profile_description"]
+    assert "binds each strategic recovery recommendation to its source screenshot" in profile["profile_description"]
 
 
 def test_explicit_version_still_enforces_registered_agent_compatibility():

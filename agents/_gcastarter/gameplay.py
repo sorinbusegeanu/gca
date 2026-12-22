@@ -167,6 +167,9 @@ class GcaStarterGameplayMixin:
         self._indicator_baselines: dict[str, dict[str, Any]] = {}
         self._gameplay_text_observations = deque(maxlen=64)
         self._failure_assessment_keys: set[tuple[Any, ...]] = set()
+        self._execution_assessment_keys: set[str] = set()
+        self._debug_score_changes = deque(maxlen=256)
+        self._debug_indicator_changes = deque(maxlen=256)
 
     def _activate_v2_episode(self, context, game, player_context) -> None:
         self._reset_v2_episode_state()
@@ -464,6 +467,15 @@ class GcaStarterGameplayMixin:
                         "started_at_s": item.get("started_at_s"),
                         "completed_at_s": item.get("completed_at_s")}
                         for item in executions]})
+                if getattr(self, "debug_dump_writer", None) is not None:
+                    self._debug_indicator_changes.append({
+                        "indicator_name": name, "previous_value": previous["value"],
+                        "current_value": value, "delta": delta,
+                        "previous_source_observation_id": previous.get("source_observation_id"),
+                        "source_observation_id": source_id,
+                        "executions": [{"script_id": item.get("arm", [None, None])[1],
+                            "execution_id": item.get("execution_id")}
+                            for item in executions if item.get("execution_id")]})
                 self._indicator_baselines[key] = {"name": name, "value": value,
                     "max_value": maximum,
                     "source_observation_id": source_id,
@@ -669,6 +681,10 @@ class GcaStarterGameplayMixin:
             if debug_writer is not None:
                 debug_writer.submit_event(event_type, payload, elapsed_s=elapsed_s,
                     observation_id=source_id)
+                if event_type == "gcastarter.score_reward_calculated":
+                    self._debug_score_changes.append({key: payload.get(key) for key in (
+                        "previous_score", "current_score", "score_delta", "applied_reward",
+                        "source_observation_id", "candidate_execution_ids", "attribution_status")})
 
     def _collect_v2_score_readings(self, now: float) -> tuple[float | int | None, ...]:
         """Collect source-valid scalar readings for the reward function to process."""
@@ -910,7 +926,12 @@ class GcaStarterGameplayMixin:
             ppocr_source_image_bytes=(ppocr_record.get("source_image_bytes")
                 if ppocr_record else None),
             strategic_recovery_action=(
-                self._strategic_recovery_recommendation.get("action")
+                {**self._strategic_recovery_recommendation.get("action", {}),
+                    **{key: value for key, value in {
+                        "source_screenshot_path": self._strategic_recovery_recommendation.get(
+                            "source_screenshot_path"),
+                        "source_observation_id": self._strategic_recovery_recommendation.get(
+                            "source_observation_id")}.items() if value is not None}}
                 if isinstance(getattr(self, "_strategic_recovery_recommendation", None), dict) and
                 isinstance(prior_recovery, dict) and
                 self._strategic_recovery_recommendation.get("recovery_id") ==
@@ -1494,6 +1515,9 @@ class GcaStarterGameplayMixin:
                         "recovery_id": recovery_id, "action": action,
                         "request_id": request_id,
                         "source_observation_id": submission.get("source_observation_id")}
+                    if submission.get("images"):
+                        self._strategic_recovery_recommendation[
+                            "source_screenshot_path"] = str(submission["images"][0])
                 event = {"request_id": request_id, "request_type": request_type,
                     "model": self.strategic_model_id, "status": "valid",
                     "latency_s": latency, "recovery_id": recovery_id,

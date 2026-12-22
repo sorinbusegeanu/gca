@@ -321,6 +321,50 @@ def test_strategic_response_schema_accepts_optional_diagnostic_failure_assessmen
     validate_response(response, ScriptLibrary(allowed_keys=set(), allow_mouse=True))
 
 
+def test_debug_response_schema_and_validator_include_outcome_assessments_only_when_enabled():
+    from agents._gcastarter.strategic_scripts import (
+        ScriptLibrary, strategic_response_schema, validate_response)
+
+    normal = strategic_response_schema()
+    debug = strategic_response_schema(include_debug_execution_assessments=True)
+    assert "execution_assessments" not in normal["properties"]
+    assert "execution_assessments" in debug["properties"]
+    assert "execution_assessments" not in debug["required"]
+    response = {"recommended_script_ids": [], "new_scripts": [], "findings": "",
+        "execution_assessments": [{"script_id": "fire-right", "execution_id": "inv-1",
+            "outcome": "effective", "explanation": "Score increased during the verified run.",
+            "supporting_observation_ids": ["obs-1", "obs-2"]}]}
+    validated = validate_response(response,
+        ScriptLibrary(allowed_keys={"d"}, allow_mouse=False))
+    assert validated.execution_assessments == response["execution_assessments"]
+
+
+def test_debug_outcome_assessments_require_matching_execution_and_supplied_screenshots():
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = SimpleNamespace(debug_dump_writer=object(), _execution_assessment_keys=set())
+    emitted = []
+    policy._emit_v2_debug_event = lambda event_type, payload: emitted.append((event_type, payload))
+    evidence = [{"script_id": "fire-right", "execution_id": "inv-1",
+        "supporting_observation_ids": ["before-1", "after-1"]}]
+    assessments = [
+        {"script_id": "fire-right", "execution_id": "inv-1", "outcome": "effective",
+         "explanation": "Score increased.", "supporting_observation_ids": ["after-1"]},
+        {"script_id": "other", "execution_id": "inv-1", "outcome": "effective",
+         "explanation": "Wrong script.", "supporting_observation_ids": ["after-1"]},
+        {"script_id": "fire-right", "execution_id": "inv-1", "outcome": "effective",
+         "explanation": "Unsupported screenshot.", "supporting_observation_ids": ["not-sent"]},
+    ]
+
+    accepted = GcaStarterGameplayMixin._record_v2_execution_assessments(
+        policy, assessments, request_id="req-1", evidence=evidence)
+
+    assert len(accepted) == 1
+    assert accepted[0]["execution_id"] == "inv-1"
+    assert [event[0] for event in emitted] == ["gcastarter.gameplay_outcome_assessment"]
+
+
 def test_debug_strategic_prompt_includes_ocr_failure_context_without_changing_action_fields():
     from collections import deque
     from pathlib import Path

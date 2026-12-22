@@ -1019,6 +1019,18 @@ class StartRestart:
             image = Image.open(BytesIO(image_bytes)).convert("RGB")
         except (OSError, ValueError):
             return StartRestartDecision(self.state, self._owns_recovery_input(), reason="invalid screenshot")
+        if (isinstance(strategic_recovery_action, Mapping) and
+                strategic_recovery_action.get("source_screenshot_path")):
+            # A recovery ID covers the whole recovery opportunity, while a
+            # recommendation is grounded in one particular screen. Retire it
+            # when that source screen no longer matches the current screenshot.
+            try:
+                with Image.open(strategic_recovery_action["source_screenshot_path"]) as source:
+                    source_image = source.convert("RGB")
+                if not _ocr_cache_matches(source_image, image, self.similarity_threshold):
+                    strategic_recovery_action = None
+            except (OSError, TypeError, ValueError):
+                strategic_recovery_action = None
         initial = not self._samples
         if initial:
             self._samples = [(float(elapsed_s), image.copy())]
