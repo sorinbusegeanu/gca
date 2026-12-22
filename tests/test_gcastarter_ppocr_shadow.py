@@ -905,3 +905,67 @@ def test_ppocr_worker_recreates_failed_subprocess_processor(monkeypatch):
     assert recovered.is_set()
     assert len(processors) == 2 and processors[0].closed
     assert [row["status"] for row in published] == ["error", "complete"]
+
+
+def test_ppocr_subprocess_init_and_inference_reads_are_bounded(monkeypatch, tmp_path):
+    import queue
+    import pytest
+    import agents._gcastarter.ppocr_shadow as shadow
+
+    class Stream:
+        def __init__(self, initial=()):
+            self.lines = queue.Queue()
+            for line in initial:
+                self.lines.put(line)
+        def readline(self):
+            value = self.lines.get()
+            return value or ""
+        def close(self):
+            self.lines.put(None)
+
+    class Input:
+        def write(self, _value):
+            pass
+        def flush(self):
+            pass
+        def close(self):
+            pass
+
+    class Process:
+        next_stdout = None
+        instances = []
+        def __init__(self, *_args, **_kwargs):
+            self.stdout = self.next_stdout
+            self.stdin = Input()
+            self.returncode = None
+            self.instances.append(self)
+        def poll(self):
+            return self.returncode
+        def terminate(self):
+            self.returncode = -15
+            self.stdout.close()
+        def kill(self):
+            self.returncode = -9
+            self.stdout.close()
+        def wait(self, timeout=None):
+            assert timeout is not None
+            return self.returncode
+
+    monkeypatch.setattr(shadow.subprocess, "Popen", Process)
+    monkeypatch.setattr(shadow, "PPOCR_PROCESS_INIT_TIMEOUT_S", .02, raising=False)
+    monkeypatch.setattr(shadow, "PPOCR_PROCESS_INFERENCE_TIMEOUT_S", .02, raising=False)
+    python = tmp_path / "python"
+    python.touch()
+    monkeypatch.setenv("GCA_PPOCR_PYTHON", str(python))
+
+    Process.next_stdout = Stream()
+    with pytest.raises(TimeoutError, match="initialization timed out"):
+        shadow._PPOCRProcess(tmp_path)
+    assert Process.instances[-1].returncode is not None
+
+    Process.next_stdout = Stream(['{"ready":true}\n'])
+    processor = shadow._PPOCRProcess(tmp_path)
+    with pytest.raises(TimeoutError, match="inference response timed out"):
+        processor(b"image")
+    processor.close()
+    assert Process.instances[-1].returncode is not None

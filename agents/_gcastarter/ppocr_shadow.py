@@ -20,6 +20,8 @@ from agents._gcastarter.observation_tools import (
 
 
 PPOCR_INITIALIZATION_RETRY_INTERVAL_S = 5.0
+PPOCR_PROCESS_INIT_TIMEOUT_S = 60.0
+PPOCR_PROCESS_INFERENCE_TIMEOUT_S = 30.0
 
 
 def _utc_now() -> str:
@@ -343,7 +345,17 @@ class _PPOCRProcess:
         self.process = subprocess.Popen([str(python), str(worker)], cwd=self.root,
             env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, encoding="utf-8", bufsize=1)
-        ready_line = self.process.stdout.readline() if self.process.stdout else ""
+        self._stdout_lines: queue.Queue[str | None] = queue.Queue()
+        self._stdout_reader = threading.Thread(target=self._read_stdout,
+            name="gcastarter-ppocr-subprocess-reader", daemon=True)
+        self._stdout_reader.start()
+        try:
+            ready_line = self._stdout_lines.get(timeout=max(0.01,
+                float(PPOCR_PROCESS_INIT_TIMEOUT_S)))
+        except queue.Empty as exc:
+            self.close()
+            raise TimeoutError("PP-OCRv5 subprocess initialization timed out") from exc
+        ready_line = ready_line or ""
         if not ready_line:
             self.close()
             raise RuntimeError("PP-OCRv5 worker did not initialize")
@@ -357,6 +369,17 @@ class _PPOCRProcess:
             reason = ready.get("error") if isinstance(ready, Mapping) else None
             raise RuntimeError(str(reason or "PP-OCRv5 worker initialization failed"))
 
+    def _read_stdout(self) -> None:
+        try:
+            stream = self.process.stdout
+            if stream is not None:
+                for line in iter(stream.readline, ""):
+                    self._stdout_lines.put(line)
+        except Exception:
+            pass
+        finally:
+            self._stdout_lines.put(None)
+
     def __call__(self, image: bytes, *, objective_indicators=()) -> Mapping[str, Any]:
         import json
         import base64
@@ -365,7 +388,11 @@ class _PPOCRProcess:
         self.process.stdin.write(json.dumps({"image_b64": base64.b64encode(image).decode("ascii"),
             "objective_indicators": list(objective_indicators)}) + "\n")
         self.process.stdin.flush()
-        line = self.process.stdout.readline()
+        try:
+            line = self._stdout_lines.get(timeout=max(0.01,
+                float(PPOCR_PROCESS_INFERENCE_TIMEOUT_S)))
+        except queue.Empty as exc:
+            raise TimeoutError("PP-OCRv5 inference response timed out") from exc
         if not line:
             raise RuntimeError("PP-OCRv5 worker returned no result")
         result = json.loads(line)
@@ -374,11 +401,22 @@ class _PPOCRProcess:
         return result
 
     def close(self) -> None:
-        if self.process.poll() is None:
-            self.process.terminate()
+        process = self.process
+        if process.poll() is None:
+            process.terminate()
             try:
-                self.process.wait(timeout=2)
+                process.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
+                process.kill()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+        for stream_name in ("stdin", "stdout"):
+            stream = getattr(process, stream_name, None)
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
 

@@ -2060,6 +2060,16 @@ _VERSION_EXECUTION_PROFILES["V3.2.40-GCA-Starter"] = {
     "starter_version": "V3.2.40",
     "profile_description": "GCA Starter V3.2.40 salvages valid per-screenshot visual assessments and retries only missing rows; grounds strategic applicability in source and execution-time screenshots; validates execution IDs, script IDs and observation references before acceptance and retries only unresolved executions; reports GPT, fallback and unassessed coverage against the canonical eligible population; preserves distinct OCR regions with stable region IDs; recreates failed PP-OCR subprocess processors after the bounded retry interval; and verifies Codex app-server postmortem stage isolation for parallel sessions",
 }
+_VERSION_EXECUTION_PROFILES["V3.2.41-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.40-GCA-Starter"],
+    "starter_version": "V3.2.41",
+    "profile_description": "GCA Starter V3.2.41 rebuilds strategic retry screenshot payloads from only unresolved recommendations and preserves accepted rows across splits; validates, evidence-checks and consolidates visual problems against accepted screenshot states; keeps execution validation failure reasons per invocation; supplies OCR classifications with temporally relevant executed-action evidence and retries bad execution associations without discarding valid message classifications; splits reappearing OCR text into separate consecutive-presence intervals; and applies bounded PP-OCR subprocess startup and inference read timeouts with process termination and retry. Parallel app-server stages remain enabled because isolated backend instances are supported and no local evidence confirmed contention",
+}
+_VERSION_EXECUTION_PROFILES["V3.3.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.41-GCA-Starter"],
+    "starter_version": "V3.3.0",
+    "profile_description": "GCA Starter V3.3.0 replaces the multi-stage postmortem LLM fan-out with at most one structured representative assessment per game and one cross-game synthesis. Deterministic trace metrics remain complete; up to eight event-selected screenshots and correlated execution, lifecycle, OCR, strategy, memory and script evidence feed each game assessment. Four game requests run in isolated Codex sessions concurrently, the cross-game request follows, all serialized inputs are bounded by the app-server limit, and failed calls are recorded unavailable without retries. Exact per-execution GPT assessments are no longer requested",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -2218,7 +2228,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.40"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.0"}
 
 
 def latest_registered_version(agent: str,

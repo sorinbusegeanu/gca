@@ -428,6 +428,31 @@ def test_execution_assessment_retries_only_invalid_or_missing_ids_and_refs():
     assert errors == []
 
 
+def test_execution_fallback_keeps_validation_history_per_execution():
+    from tools.gga_postmortem import _assess_execution_batches
+
+    calls = 0
+    class Client:
+        def run_structured(self, *, prompt, image_paths, schema):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return {"parsed": {"execution_assessments": [
+                    {"execution_id": "e1", "script_id": "wrong", "outcome": "uncertain",
+                        "explanation": "No", "supporting_observation_ids": []}]}}, .1
+            return {"parsed": {"execution_assessments": []}}, .1
+
+    rows, errors, _ = _assess_execution_batches(Client(), {"eligible_executions": [
+        {"execution_id": "e1", "script_id": "s1", "supporting_observation_ids": []},
+        {"execution_id": "e2", "script_id": "s2", "supporting_observation_ids": []}]})
+    failure_by_id = {row["execution_id"]: row["assessment_failure_reason"] for row in rows}
+    assert calls == 2
+    assert "script ID mismatch" in failure_by_id["e1"]
+    assert "missing" in failure_by_id["e2"].casefold()
+    assert "script ID mismatch" not in failure_by_id["e2"]
+    assert len(errors) == 2
+
+
 def test_visual_batches_keep_valid_rows_and_retry_only_missing_screenshot():
     from tools.gga_postmortem import _review_visual_batches
 
@@ -475,6 +500,122 @@ def test_visual_batches_assign_unknown_when_screenshot_remains_unassessed():
         "timeline": []}, image_cache=Path("/tmp/gca-visual-test"))
     assert rows["state_assessments"][0]["state"] == "unknown"
     assert errors
+
+
+def test_strategic_retry_rebuilds_images_from_only_unresolved_records(tmp_path):
+    from PIL import Image
+    from tools.gga_postmortem import _assess_strategic_batches
+
+    screenshots = {}
+    for name in ("source-1", "exec-1", "source-2", "exec-2"):
+        path = tmp_path / f"{name}.jpg"
+        Image.new("RGB", (10, 10), "white").save(path)
+        screenshots[name] = {"screenshot_id": name, "elapsed_s": 1,
+            "image_path": str(path)}
+    records = [{"request_id": f"r{i}", "script_id": f"s{i}",
+        "execution_id": f"e{i}", "source_observation_ids": [f"source-{i}"],
+        "execution_observation_ids": [f"exec-{i}"]} for i in (1, 2)]
+    calls = []
+
+    class Client:
+        def run_structured(self, *, prompt, image_paths, schema):
+            rows = json.loads(prompt.split("Records: ", 1)[1])
+            calls.append((rows, list(image_paths)))
+            selected = rows[0] if len(calls) == 1 else rows[-1]
+            if len(calls) == 1:
+                outputs = [{"request_id": "r1", "script_id": "s1", "execution_id": "e1",
+                    "spatial_applicability": "applicable", "explanation": "Supported at execution.",
+                    "supporting_observation_ids": ["exec-1"]}]
+            else:
+                outputs = [{"request_id": selected["request_id"],
+                    "script_id": selected["script_id"], "execution_id": selected["execution_id"],
+                    "spatial_applicability": "uncertain", "explanation": "Unclear.",
+                    "supporting_observation_ids": []}]
+            return {"parsed": {"strategic_assessments": outputs}}, .1
+
+    output, errors, _ = _assess_strategic_batches(Client(), {
+        "strategic_request_evidence": records,
+        "all_screenshots": list(screenshots.values())}, image_cache=tmp_path / "cache")
+    assert [row["request_id"] for row in output] == ["r1", "r2"]
+    assert not errors
+    assert len(calls) == 2
+    assert {Path(path).name for path in calls[0][1]} == {
+        "source-1.jpg", "exec-1.jpg", "source-2.jpg", "exec-2.jpg"}
+    assert [row["request_id"] for row in calls[1][0]] == ["r2"]
+    assert {Path(path).name for path in calls[1][1]} == {"source-2.jpg", "exec-2.jpg"}
+
+
+def test_strategic_oversized_retry_splits_only_unresolved_and_keeps_accepted():
+    from tools.gga_postmortem import _assess_strategic_batches
+
+    records = [{"request_id": f"r{i}", "script_id": f"s{i}",
+        "execution_id": f"e{i}", "source_observation_ids": [],
+        "execution_observation_ids": []} for i in (1, 2, 3)]
+    calls = []
+    class Client:
+        def run_structured(self, *, prompt, image_paths, schema):
+            rows = json.loads(prompt.split("Records: ", 1)[1])
+            calls.append([row["request_id"] for row in rows])
+            if len(calls) == 1:
+                return {"parsed": {"strategic_assessments": [{"request_id": "r1",
+                    "script_id": "s1", "execution_id": "e1",
+                    "spatial_applicability": "uncertain", "explanation": "Unclear.",
+                    "supporting_observation_ids": []}]}}, .1
+            if len(calls) == 2:
+                raise RuntimeError("input_too_large")
+            row = rows[0]
+            return {"parsed": {"strategic_assessments": [{"request_id": row["request_id"],
+                "script_id": row["script_id"], "execution_id": row["execution_id"],
+                "spatial_applicability": "uncertain", "explanation": "Unclear.",
+                "supporting_observation_ids": []}]}}, .1
+
+    output, errors, _ = _assess_strategic_batches(Client(), {
+        "strategic_request_evidence": records}, image_cache=Path("/tmp/gca-strategic-split"))
+    assert calls == [["r1", "r2", "r3"], ["r2", "r3"], ["r2"], ["r3"]]
+    assert [row["request_id"] for row in output] == ["r1", "r2", "r3"]
+    assert all(row["assessment_source"] == "gpt" for row in output)
+    assert not errors
+
+
+def test_visual_retry_consolidates_overlapping_findings_against_accepted_screenshots():
+    from tools.gga_postmortem import _review_visual_batches
+
+    def state(screenshot_id):
+        return {"screenshot_id": screenshot_id, "state": "active_gameplay",
+            "visible_progress": False, "action_correlated_change": False,
+            "summary": "Gameplay remains active."}
+
+    def problem(screenshot_ids, description):
+        return {"category": "repeating_actions_no_visible_result", "start_s": 1,
+            "end_s": 2, "duration_s": 1, "description": description,
+            "screenshot_ids": screenshot_ids, "execution_ids": ["e1"],
+            "confirmed_cause": "The repeated movement produced no visible progress.",
+            "cause_confidence": "likely"}
+
+    class Client:
+        calls = 0
+        def run_structured(self, *, prompt, image_paths, schema):
+            self.calls += 1
+            rows = json.loads(prompt.split("Screenshot IDs and times: ", 1)[1].split(
+                "\nActions between", 1)[0])
+            if self.calls == 1:
+                return {"parsed": {"state_assessments": [state("o1")],
+                    "problems": [problem(["o1", "unknown"], "Repeated movement stalls.")],
+                    "overall_summary": "Stalled."}}, .1
+            return {"parsed": {"state_assessments": [state("o2")],
+                "problems": [problem(["o2"], "Movement still produces no progress.")],
+                "overall_summary": "Still stalled."}}, .1
+
+    result, errors, _ = _review_visual_batches(Client(), {"review_screenshots": [
+        {"screenshot_id": "o1", "elapsed_s": 1, "image_path": "/tmp/o1.jpg"},
+        {"screenshot_id": "o2", "elapsed_s": 2, "image_path": "/tmp/o2.jpg"}],
+        "eligible_executions": [{"execution_id": "e1", "start_s": 1,
+            "completion_s": 2}]}, image_cache=Path("/tmp/gca-visual-problem-test"))
+    assert not errors
+    assert len(result["problems"]) == 1
+    assert result["problems"][0]["screenshot_ids"] == ["o1", "o2"]
+    assert result["problems"][0]["execution_ids"] == ["e1"]
+    assert "no progress" in result["problems"][0]["description"].casefold()
 
 
 def test_strategic_assessment_prompt_includes_execution_state_and_screenshots(tmp_path):
@@ -1677,6 +1818,46 @@ def test_ocr_assessment_retries_missing_records_and_marks_persistent_omission():
     assert errors
 
 
+def test_ocr_assessment_supplies_and_retries_temporally_invalid_execution_links(tmp_path):
+    from tools.gga_postmortem import _assess_ocr_messages
+
+    calls = []
+    class Client:
+        def run_structured(self, *, prompt, image_paths, schema):
+            records = json.loads(prompt.split("Evidence: ", 1)[1])
+            calls.append((records, prompt))
+            row = records[0]
+            refs = ["e2"] if len(calls) == 1 else ["e1"]
+            return {"parsed": {"failure_assessments": [{
+                "observation_id": row["observation_id"], "region_id": row["region_id"],
+                "message": row["message"], "classification": "explicit_failure",
+                "message_kind": "gameplay_failure", "relevant_execution_ids": refs,
+                "explanation": "The message explicitly reports a failed action."}]}}, .1
+
+    screenshots = [{"screenshot_id": name, "elapsed_s": timestamp,
+        "image_path": str(tmp_path / f"{name}.jpg")} for name, timestamp in (
+            ("before", 1), ("failure", 3), ("later", 5))]
+    evidence = {"recognized_gameplay_text": [{"source_observation_id": "failure",
+        "source_timestamp_s": 3, "regions": [{"text": "Cannot reach target",
+            "bbox": [10, 10, 90, 30]}]}], "review_screenshots": screenshots,
+        "eligible_executions": [
+            {"execution_id": "e1", "script_id": "move", "start_s": 1.5,
+                "completion_s": 2.0, "requested_inputs": {"keys": ["d"]}},
+            {"execution_id": "e2", "script_id": "jump", "start_s": 4,
+                "completion_s": 4.5, "requested_inputs": {"keys": ["w"]}}]}
+    rows, errors, _ = _assess_ocr_messages(Client(), evidence, image_cache=tmp_path / "cache")
+
+    assert len(calls) == 2
+    supplied = calls[0][0][0]["relevant_execution_evidence"]
+    assert [row["execution_id"] for row in supplied] == ["e1"]
+    assert supplied[0]["requested_inputs"] == {"keys": ["d"]}
+    assert calls[0][0] == calls[1][0]
+    assert rows[0]["classification"] == "explicit_failure"
+    assert rows[0]["relevant_execution_ids"] == ["e1"]
+    assert rows[0]["association_status"] == "verified"
+    assert not errors
+
+
 def test_strategic_assessments_are_correlated_by_full_identity_and_fallback_missing():
     from tools.gga_postmortem import _assess_strategic_batches
 
@@ -1815,6 +1996,27 @@ def test_ocr_regions_without_geometry_do_not_merge_with_located_region():
     ])
     assert len(records) == 2
     assert records[0]["region_id"] != records[1]["region_id"]
+
+
+def test_ocr_consolidation_closes_disappeared_messages_and_starts_new_occurrence():
+    from tools.gga_postmortem import consolidate_ocr_evidence
+
+    observations = [
+        {"source_observation_id": "o1", "source_timestamp_s": 1,
+            "regions": [{"text": "Target blocked", "bbox": [10, 10, 80, 30]}]},
+        {"source_observation_id": "o2", "source_timestamp_s": 2,
+            "regions": [{"text": "Target blocked", "bbox": [11, 10, 81, 30]}]},
+        {"source_observation_id": "o3", "source_timestamp_s": 3, "regions": []},
+        {"source_observation_id": "o4", "source_timestamp_s": 4,
+            "regions": [{"text": "Target blocked", "bbox": [11, 10, 81, 30]}]},
+    ]
+    rows = consolidate_ocr_evidence(observations)
+    assert len(rows) == 2
+    assert rows[0]["observation_ids"] == ["o1", "o2"]
+    assert rows[0]["occurrence_count"] == 2
+    assert rows[0]["first_timestamp_s"] == 1 and rows[0]["last_timestamp_s"] == 2
+    assert rows[1]["observation_ids"] == ["o4"]
+    assert rows[1]["occurrence_count"] == 1
 
 
 def test_postmortem_codex_stages_use_independent_concurrent_sessions(monkeypatch):
@@ -2047,23 +2249,11 @@ def test_run_postmortem_writes_per_evaluation_report_with_codex_visual_review(tm
 
         def run_structured(self, *, prompt, image_paths, schema):
             self.calls.append((prompt, image_paths, schema))
-            return ({"parsed": {"execution_assessments": [], "state_assessments": [
-                {"screenshot_id": "obs-1", "state": "start_screen",
-                 "visible_progress": False, "action_correlated_change": False,
-                 "summary": "Menu"},
-                {"screenshot_id": "obs-2", "state": "active_gameplay",
-                 "visible_progress": True, "action_correlated_change": True,
-                 "summary": "Gameplay"}],
-                "problems": [{"category": "start_screen", "start_s": 0, "end_s": 10,
-                    "duration_s": 10, "description": "Start screen persisted until the end of the sample.",
-                    "screenshot_ids": ["obs-1", "obs-2"], "execution_ids": [],
-                    "confirmed_cause": None, "cause_confidence": "unknown"}],
-                "overall_summary": "The first sample shows a menu.",
-                "strategic_memory_analysis": {"useful_discoveries": "No strategic findings were returned.",
-                    "redundant_or_stale_information": "None available.",
-                    "incorrect_observations": "None available.",
-                    "useful_knowledge_retained": "Cannot assess without findings.",
-                    "recommended_improvements": "Record findings with each response."}}}, 0.5)
+            if "recommendations" in schema["properties"]:
+                return ({"parsed": {**{name: {"summary": f"assessed {name}",
+                    "evidence_ids": []} for name in ("gameplay", "recovery", "execution",
+                    "strategic_llm", "ocr", "memory")}, "recommendations": []}}, 0.5)
+            return ({"parsed": {name: [] for name in schema["required"]}}, 0.4)
 
         def close(self):
             pass
@@ -2072,17 +2262,110 @@ def test_run_postmortem_writes_per_evaluation_report_with_codex_visual_review(tm
     result = run_postmortem(tmp_path, client_factory=lambda: client)
 
     assert result["status"] == "complete"
-    assert client.calls[0][2]["required"] == [
-        "state_assessments", "problems", "overall_summary"]
-    assert "Screenshot IDs and times" in client.calls[0][0]
+    assert result["llm_request_count"] == 2
+    assert client.calls[0][2]["required"] == ["gameplay", "recovery", "execution",
+        "strategic_llm", "ocr", "memory", "recommendations"]
+    assert "GAME EVIDENCE JSON" in client.calls[0][0]
     report_path = tmp_path / "postmortem" / "postmortem.md"
     assert report_path.is_file()
-    assert "start_screen ~10.0s" in report_path.read_text()
+    assert "Per-game assessments" in report_path.read_text()
+    assert "Cross-game assessment" in report_path.read_text()
     assert "### Strategic LLM Memory" in report_path.read_text()
     consolidation_path = tmp_path / "postmortem" / "script_consolidation.md"
     assert consolidation_path.is_file()
     assert "Executable scripts remain local to their game episode" in consolidation_path.read_text()
     assert result["script_consolidation"]["status"] == "game_local_scripts"
+
+
+def test_postmortem_limits_llm_requests_to_four_games_plus_cross_game(tmp_path):
+    from tools.gga_postmortem import run_postmortem
+
+    for index in range(6):
+        episode = tmp_path / "episodes" / f"episode-{index}"
+        episode.mkdir(parents=True)
+        event = {"event_type": "evaluator.score", "game_id": f"game-{index}",
+            "run_id": "run", "episode_id": f"episode-{index}", "elapsed_gameplay_s": 1,
+            "payload": {"score": index}}
+        (episode / "trace.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+
+    class FakeClient:
+        def __init__(self):
+            self.calls = []
+
+        def start_episode(self, *, system_prompt):
+            pass
+
+        def run_structured(self, *, prompt, image_paths, schema):
+            self.calls.append((prompt, image_paths, schema))
+            if "recommendations" in schema["properties"]:
+                parsed = {**{name: {"summary": name, "evidence_ids": []}
+                    for name in ("gameplay", "recovery", "execution", "strategic_llm", "ocr", "memory")},
+                    "recommendations": []}
+            else:
+                parsed = {name: [] for name in schema["required"]}
+            return {"parsed": parsed}, 0.01
+
+        def close(self):
+            pass
+
+    client = FakeClient()
+    result = run_postmortem(tmp_path, client_factory=lambda: client)
+    assert result["llm_request_count"] == 5
+    assert result["llm_request_limit"] == 5
+    assert len(client.calls) == 5
+    assert len([row for row in client.calls if "recommendations" in row[2]["properties"]]) == 4
+    saved = json.loads((tmp_path / "postmortem" / "postmortem.json").read_text())
+    assert saved["game_assessments"]["game-4"]["status"] == "unavailable"
+    assert saved["cross_game_assessment"]["status"] == "complete"
+
+
+def test_postmortem_keeps_failed_game_assessment_unavailable_without_retry(tmp_path):
+    from PIL import Image
+    from tools.gga_postmortem import (AGGREGATE_POSTMORTEM_PROMPT,
+        CROSS_GAME_ASSESSMENT_SCHEMA, GAME_ASSESSMENT_SCHEMA,
+        POSTMORTEM_MAX_SERIALIZED_CHARS, run_postmortem, serialized_request_characters)
+
+    episode = tmp_path / "episodes" / "episode-1"
+    episode.mkdir(parents=True)
+    events = []
+    for index in range(10):
+        image = episode / f"frame-{index}.jpg"
+        Image.new("RGB", (8, 8), (index, index, index)).save(image)
+        events.append({"event_type": "evidence.screenshot_retained", "game_id": "sample",
+            "run_id": "run", "episode_id": "episode-1", "elapsed_gameplay_s": index,
+            "correlations": {"observation_id": f"obs-{index}"},
+            "payload": {"observation_id": f"obs-{index}", "path": str(image.relative_to(tmp_path))}})
+    (episode / "trace.jsonl").write_text("\n".join(json.dumps(row) for row in events),
+        encoding="utf-8")
+
+    class FakeClient:
+        def __init__(self):
+            self.calls = []
+
+        def start_episode(self, *, system_prompt):
+            pass
+
+        def run_structured(self, *, prompt, image_paths, schema):
+            self.calls.append((prompt, image_paths, schema))
+            assert len(image_paths) <= 8
+            assert serialized_request_characters(prompt, image_paths, schema,
+                system_prompt=AGGREGATE_POSTMORTEM_PROMPT) <= POSTMORTEM_MAX_SERIALIZED_CHARS
+            if schema == GAME_ASSESSMENT_SCHEMA:
+                raise RuntimeError("inference unavailable")
+            assert schema == CROSS_GAME_ASSESSMENT_SCHEMA
+            return {"parsed": {key: [] for key in schema["required"]}}, 0.01
+
+        def close(self):
+            pass
+
+    client = FakeClient()
+    result = run_postmortem(tmp_path, client_factory=lambda: client)
+    saved = json.loads((tmp_path / "postmortem" / "postmortem.json").read_text())
+    assert len(client.calls) == 2
+    assert sum(call[2] == GAME_ASSESSMENT_SCHEMA for call in client.calls) == 1
+    assert result["llm_request_count"] == 2
+    assert saved["game_assessments"]["sample"]["status"] == "unavailable"
+    assert saved["cross_game_assessment"]["status"] == "complete"
 
 
 def test_strategic_performance_metrics_summarize_and_correlate_delayed_requests():

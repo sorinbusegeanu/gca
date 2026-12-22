@@ -61,6 +61,8 @@ POSTMORTEM_SCHEMA: dict[str, Any] = {
                 "explanation": {"type": "string"},
                 "assessment_source": {"type": "string", "enum": ["gpt", "fallback"]},
                 "assessment_failure_reason": {"type": "string"},
+                "association_status": {"type": "string", "enum": ["verified", "none", "unverified"]},
+                "association_failure_reason": {"type": "string"},
             }, "required": ["observation_id", "message", "classification",
                 "relevant_execution_ids", "explanation"], "additionalProperties": False,
         }},
@@ -150,6 +152,37 @@ STRATEGIC_ASSESSMENT_SCHEMA: dict[str, Any] = {"type": "object", "properties": {
                 "properties"], "assessment_source": {"type": "string",
                 "enum": ["gpt", "fallback"]}, "assessment_failure_reason": {"type": "string"}}}},
     }, "required": ["strategic_assessments"], "additionalProperties": False}
+
+GAME_ASSESSMENT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {**{name: {"type": "object", "properties": {
+        "summary": {"type": "string"},
+        "evidence_ids": {"type": "array", "items": {"type": "string"},
+            "uniqueItems": True}}, "required": ["summary", "evidence_ids"],
+        "additionalProperties": False} for name in (
+            "gameplay", "recovery", "execution", "strategic_llm", "ocr", "memory")},
+        "recommendations": {"type": "array", "items": {"type": "object",
+            "properties": {"priority": {"type": "integer", "minimum": 1},
+                "recommendation": {"type": "string", "minLength": 1},
+                "evidence_ids": {"type": "array", "items": {"type": "string"},
+                    "uniqueItems": True}},
+            "required": ["priority", "recommendation", "evidence_ids"],
+            "additionalProperties": False}}},
+    "required": ["gameplay", "recovery", "execution", "strategic_llm", "ocr",
+        "memory", "recommendations"], "additionalProperties": False}
+
+CROSS_GAME_ASSESSMENT_SCHEMA: dict[str, Any] = {
+    "type": "object", "properties": {
+        "common_harness_defects": {"type": "array", "items": {"type": "string"}},
+        "game_specific_problems": {"type": "array", "items": {"type": "string"}},
+        "transferable_gameplay_knowledge": {"type": "array", "items": {"type": "string"}},
+        "script_consolidation_decisions": {"type": "array", "items": {"type": "string"}},
+        "prioritized_recommendations": {"type": "array", "items": {"type": "string"}}},
+    "required": ["common_harness_defects", "game_specific_problems",
+        "transferable_gameplay_knowledge", "script_consolidation_decisions",
+        "prioritized_recommendations"], "additionalProperties": False}
+
+AGGREGATE_POSTMORTEM_PROMPT = """You assess completed gameplay runs. The supplied deterministic trace metrics are authoritative counts; screenshots provide visual context. Separate observed facts from hypotheses and cite only supplied evidence IDs. Do not infer causality from pixel changes alone. Return concise structured assessments and prioritize changes likely to improve score."""
 
 
 def _finite_number(value: Any) -> float | None:
@@ -251,6 +284,7 @@ def consolidate_ocr_evidence(observations: Iterable[Mapping[str, Any]]) -> list[
     interface = re.compile(r"\b(play|continue|start|restart|settings|menu|resume|exit|ok)\b", re.I)
     credits = re.compile(r"\b(created by|credits?|copyright|thanks to|assets by)\b", re.I)
     groups: list[dict[str, Any]] = []
+    active_groups: list[dict[str, Any]] = []
     ordered = sorted((row for row in observations if isinstance(row, Mapping)),
         key=lambda row: (_finite_number(row.get("source_timestamp_s"))
             if _finite_number(row.get("source_timestamp_s")) is not None else float("inf"),
@@ -258,6 +292,8 @@ def consolidate_ocr_evidence(observations: Iterable[Mapping[str, Any]]) -> list[
     for observation in ordered:
         observation_id = str(observation.get("source_observation_id") or "")
         timestamp = _finite_number(observation.get("source_timestamp_s"))
+        current_groups: list[dict[str, Any]] = []
+        used_groups: set[int] = set()
         for region_index, region in enumerate(observation.get("regions", ()) or ()):
             if not isinstance(region, Mapping):
                 continue
@@ -273,7 +309,8 @@ def consolidate_ocr_evidence(observations: Iterable[Mapping[str, Any]]) -> list[
                     center = ((x0 + x1) / 2, (y0 + y1) / 2)
                 except (TypeError, ValueError):
                     center = None
-            match = next((item for item in groups
+            match = next((item for item in active_groups
+                if id(item) not in used_groups
                 if SequenceMatcher(None, item["normalized_text"], normalized).ratio() >= .90
                 and ((center is None and item.get("center") is None and
                         item.get("region_index") == region_index) or
@@ -293,6 +330,8 @@ def consolidate_ocr_evidence(observations: Iterable[Mapping[str, Any]]) -> list[
                     "bbox": list(bbox) if isinstance(bbox, (list, tuple)) else None,
                     "occurrence_count": 0, "observation_ids": [], "center": center}
                 groups.append(match)
+            used_groups.add(id(match))
+            current_groups.append(match)
             match["occurrence_count"] += 1
             match["last_observation_id"] = observation_id
             match["last_timestamp_s"] = timestamp
@@ -301,6 +340,7 @@ def consolidate_ocr_evidence(observations: Iterable[Mapping[str, Any]]) -> list[
                 match["observation_ids"].append(observation_id)
             if center is not None and match.get("center") is None:
                 match["center"] = center
+        active_groups = current_groups
     return [{key: value for key, value in item.items() if key != "center"}
         for item in groups]
 
@@ -1660,7 +1700,9 @@ def validate_failure_assessments(value: Any, evidence: Mapping[str, Any]) -> lis
         results.append({"observation_id": observation_id, "region_id": key[2], "message": message,
             "classification": item.get("classification", "uncertain"),
             "relevant_execution_ids": list(dict.fromkeys(related)),
-            "explanation": str(item.get("explanation") or "")})
+            "explanation": str(item.get("explanation") or ""),
+            **{name: item[name] for name in ("assessment_source", "assessment_failure_reason",
+                "association_status", "association_failure_reason") if name in item}})
         seen.add(key)
     return results
 
@@ -2282,7 +2324,7 @@ def _assess_execution_batches(client: Any, evidence: Mapping[str, Any], *,
         batch = executions[start:start + batch_size]
         expected = {str(row.get("execution_id")): row for row in batch}
         accepted: dict[str, dict[str, Any]] = {}
-        attempt_failures: list[str] = []
+        failure_history: dict[str, list[str]] = {execution_id: [] for execution_id in expected}
         split_batch = False
         for _attempt in range(2):
             pending_rows = [row for execution_id, row in expected.items()
@@ -2339,26 +2381,26 @@ def _assess_execution_batches(client: Any, evidence: Mapping[str, Any], *,
                         invalid.append(f"unknown execution ID {execution_id!r}")
                         continue
                     if execution_id in seen:
-                        invalid.append(f"duplicate execution ID {execution_id!r}")
+                        failure_history[execution_id].append("duplicate execution assessment")
                         continue
                     try:
                         Draft202012Validator(EXECUTION_ASSESSMENT_SCHEMA["properties"][
                             "execution_assessments"]["items"]).validate(item)
                     except Exception as exc:
-                        invalid.append(f"execution {execution_id}: invalid schema: {exc}")
+                        failure_history[execution_id].append(f"invalid schema: {exc}")
                         continue
                     if str(item.get("script_id") or "") != str(source.get("script_id") or ""):
-                        invalid.append(f"execution {execution_id}: script ID mismatch")
+                        failure_history[execution_id].append("script ID mismatch")
                         continue
                     allowed = {str(value) for value in source.get(
                         "supporting_observation_ids", ()) if str(value) in screenshots}
                     cited = [str(value) for value in item.get(
                         "supporting_observation_ids", ())]
                     if any(value not in allowed for value in cited):
-                        invalid.append(f"execution {execution_id}: unsupported observation reference")
+                        failure_history[execution_id].append("unsupported observation reference")
                         continue
                     if item.get("outcome") != "uncertain" and not cited:
-                        invalid.append(f"execution {execution_id}: outcome lacks supporting evidence")
+                        failure_history[execution_id].append("outcome lacks supporting evidence")
                         continue
                     seen.add(execution_id)
                     item["assessment_source"] = "gpt"
@@ -2368,12 +2410,15 @@ def _assess_execution_batches(client: Any, evidence: Mapping[str, Any], *,
                 if invalid:
                     attempt_reason = "; ".join(invalid)
                 if missing:
-                    missing_reason = "missing or invalid assessment(s): " + ", ".join(sorted(missing))
+                    missing_reason = "assessment missing after this response"
+                    for execution_id in missing:
+                        failure_history[execution_id].append(missing_reason)
                     attempt_reason = f"{attempt_reason}; {missing_reason}" if attempt_reason else missing_reason
             except Exception as exc:
                 attempt_reason = f"{type(exc).__name__}: {exc}"
+                for execution_id in pending_ids:
+                    failure_history[execution_id].append(attempt_reason)
             if attempt_reason:
-                attempt_failures.append(attempt_reason)
                 if "input_too_large" in attempt_reason.casefold() and len(batch) > 1:
                     batch_size = max(1, min(batch_size // 2, len(batch) // 2))
                     split_batch = True
@@ -2384,7 +2429,8 @@ def _assess_execution_batches(client: Any, evidence: Mapping[str, Any], *,
             if execution_id in accepted:
                 results.append(accepted[execution_id])
             else:
-                full_failure_reason = "; retry history: ".join(attempt_failures) or \
+                full_failure_reason = "; retry history: ".join(dict.fromkeys(
+                    failure_history[execution_id])) or \
                     "assessment response omitted eligible execution"
                 results.append({"execution_id": execution_id,
                     "script_id": str(source.get("script_id") or "unknown"),
@@ -2398,12 +2444,95 @@ def _assess_execution_batches(client: Any, evidence: Mapping[str, Any], *,
     return results, errors, total_latency_s
 
 
+def _consolidate_visual_problems(candidates: Iterable[Mapping[str, Any]],
+        state_rows: Iterable[Mapping[str, Any]], evidence: Mapping[str, Any], *,
+        accepted_screenshot_ids: Iterable[str]
+        ) -> list[dict[str, Any]]:
+    accepted_screens = {str(value) for value in accepted_screenshot_ids}
+    screenshot_times = {str(row.get("screenshot_id")): _finite_number(row.get("elapsed_s"))
+        for row in evidence.get("review_screenshots", ()) if isinstance(row, Mapping)}
+    executions = {str(row.get("execution_id")): row for row in
+        evidence.get("eligible_executions", ()) if isinstance(row, Mapping)}
+    results: list[dict[str, Any]] = []
+    for candidate in candidates:
+        try:
+            problem = dict(candidate)
+            Draft202012Validator(VISUAL_REVIEW_SCHEMA["properties"]["problems"][
+                "items"]).validate(problem)
+        except Exception:
+            continue
+        start, end = float(problem["start_s"]), float(problem["end_s"])
+        if end < start:
+            continue
+        cited_screens = [str(value) for value in problem.get("screenshot_ids", ())
+            if str(value) in accepted_screens and
+                screenshot_times.get(str(value)) is not None and
+                start <= float(screenshot_times[str(value)]) <= end]
+        if not cited_screens:
+            cited_screens = [screen_id for screen_id in accepted_screens
+                if screenshot_times.get(screen_id) is not None and
+                start <= float(screenshot_times[screen_id]) <= end]
+        if not cited_screens:
+            continue
+        cited_executions = []
+        for execution_id in map(str, problem.get("execution_ids", ())):
+            execution = executions.get(execution_id)
+            if execution is None:
+                continue
+            execution_start = _finite_number(execution.get("start_s"))
+            execution_end = _finite_number(execution.get("completion_s"))
+            if ((execution_start is None and execution_end is None) or
+                    (execution_start is not None and execution_start <= end and
+                        (execution_end is None or execution_end >= start))):
+                cited_executions.append(execution_id)
+        problem["screenshot_ids"] = list(dict.fromkeys(cited_screens))
+        problem["execution_ids"] = list(dict.fromkeys(cited_executions))
+        confidence = str(problem.get("cause_confidence") or "unknown")
+        cause = str(problem.get("confirmed_cause") or "").strip()
+        if confidence in {"confirmed", "likely"} and (not cause or not (
+                problem["screenshot_ids"] or problem["execution_ids"])):
+            problem["cause_confidence"], problem["confirmed_cause"] = "unknown", None
+        elif confidence == "unknown":
+            problem["confirmed_cause"] = None
+        duplicate = next((row for row in results if row["category"] == problem["category"]
+            and max(float(row["start_s"]), start) <= min(float(row["end_s"]), end)
+            and (set(row["execution_ids"]).intersection(problem["execution_ids"]) or
+                SequenceMatcher(None, row["description"].casefold(),
+                    problem["description"].casefold()).ratio() >= .45)), None)
+        if duplicate is None:
+            results.append(problem)
+            continue
+        duplicate["start_s"] = min(float(duplicate["start_s"]), start)
+        duplicate["end_s"] = max(float(duplicate["end_s"]), end)
+        duplicate["duration_s"] = duplicate["end_s"] - duplicate["start_s"]
+        duplicate["screenshot_ids"] = list(dict.fromkeys(
+            [*duplicate["screenshot_ids"], *problem["screenshot_ids"]]))
+        duplicate["execution_ids"] = list(dict.fromkeys(
+            [*duplicate["execution_ids"], *problem["execution_ids"]]))
+        existing_text, new_text = duplicate["description"], problem["description"]
+        if new_text.casefold() not in existing_text.casefold():
+            duplicate["description"] = (existing_text if len(existing_text) >= len(new_text)
+                else new_text) if SequenceMatcher(None, existing_text.casefold(),
+                    new_text.casefold()).ratio() >= .45 else f"{existing_text}; {new_text}"
+        old_cause = str(duplicate.get("confirmed_cause") or "").strip()
+        new_cause = str(problem.get("confirmed_cause") or "").strip()
+        if old_cause and new_cause and old_cause.casefold() != new_cause.casefold():
+            duplicate["cause_confidence"], duplicate["confirmed_cause"] = "unknown", None
+        elif problem["cause_confidence"] == "confirmed" or (
+                duplicate["cause_confidence"] == "unknown" and
+                problem["cause_confidence"] == "likely"):
+            duplicate["cause_confidence"] = problem["cause_confidence"]
+            duplicate["confirmed_cause"] = problem["confirmed_cause"]
+    return results
+
+
 def _review_visual_batches(client: Any, evidence: Mapping[str, Any], *,
                            image_cache: Path) -> tuple[dict[str, Any], list[str], float]:
     screenshots = list(evidence.get("review_screenshots", ()))
     by_id = {str(row.get("screenshot_id")): row for row in screenshots}
     timeline = list(evidence.get("timeline", ()))
-    state_rows, problems, errors, summaries = [], [], [], []
+    state_rows, problem_candidates, accepted_screenshot_ids = [], [], set()
+    errors, summaries = [], []
     latency_total = 0.0
     batches = [screenshots[index:index + 4]
         for index in range(0, len(screenshots), 4)]
@@ -2413,7 +2542,6 @@ def _review_visual_batches(client: Any, evidence: Mapping[str, Any], *,
         batch = batches.pop(0)
         expected = {str(row.get("screenshot_id")): row for row in batch}
         accepted: dict[str, dict[str, Any]] = {}
-        batch_problems: list[dict[str, Any]] = []
         batch_summaries: list[str] = []
         reasons: list[str] = []
         split = False
@@ -2477,7 +2605,7 @@ def _review_visual_batches(client: Any, evidence: Mapping[str, Any], *,
                     for raw_problem in raw_problems:
                         try:
                             Draft202012Validator(problem_item_schema).validate(raw_problem)
-                            batch_problems.append(dict(raw_problem))
+                            problem_candidates.append(dict(raw_problem))
                         except Exception:
                             continue
                 if parsed.get("overall_summary"):
@@ -2499,14 +2627,18 @@ def _review_visual_batches(client: Any, evidence: Mapping[str, Any], *,
         for screenshot_id, row in expected.items():
             if screenshot_id in accepted:
                 state_rows.append(accepted[screenshot_id])
+                accepted_screenshot_ids.add(screenshot_id)
             else:
                 state_rows.append({"screenshot_id": screenshot_id, "state": "unknown",
                     "visible_progress": False, "action_correlated_change": False,
                     "summary": "Screenshot remained unassessed after retry."})
                 errors.append(f"screenshot {screenshot_id}: " + "; ".join(reasons or [
                     "missing assessment after retry"]))
-        problems.extend(batch_problems)
         summaries.extend(batch_summaries)
+    state_rows.sort(key=lambda row: (float(by_id.get(str(row.get("screenshot_id")), {}).get(
+        "elapsed_s", 0)), str(row.get("screenshot_id"))))
+    problems = _consolidate_visual_problems(problem_candidates, state_rows, evidence,
+        accepted_screenshot_ids=accepted_screenshot_ids)
     return {"state_assessments": state_rows, "problems": problems,
         "overall_summary": " ".join(value for value in summaries if value)}, errors, latency_total
 
@@ -2516,6 +2648,10 @@ def _assess_ocr_messages(client: Any, evidence: Mapping[str, Any], *, image_cach
     messages = consolidate_ocr_evidence(evidence.get("recognized_gameplay_text", ()))
     screenshots = {str(row.get("screenshot_id")): row for row in
         evidence.get("review_screenshots", ()) if isinstance(row, Mapping)}
+    ordered_screenshots = sorted((row for row in screenshots.values()
+        if _finite_number(row.get("elapsed_s")) is not None),
+        key=lambda row: float(row["elapsed_s"]))
+    executions = list(evidence.get("eligible_executions", ()))
     records = [{"observation_id": row.get("first_observation_id"),
         "region_id": row.get("region_id"),
         "message": row["message"], "kind_hint": row["kind"],
@@ -2526,6 +2662,34 @@ def _assess_ocr_messages(client: Any, evidence: Mapping[str, Any], *, image_cach
         "representative_observation_ids": list(dict.fromkeys(value for value in (
             row.get("first_observation_id"), row.get("last_observation_id")) if value))}
         for row in messages]
+    for record in records:
+        observation_id = str(record.get("observation_id") or "")
+        timestamp = _finite_number(record.get("timestamp_s"))
+        previous_times = [float(screen["elapsed_s"]) for screen in ordered_screenshots
+            if timestamp is not None and float(screen["elapsed_s"]) < timestamp]
+        previous_time = max(previous_times) if previous_times else None
+        relevant = []
+        for execution in executions:
+            if not isinstance(execution, Mapping):
+                continue
+            start = _finite_number(execution.get("start_s"))
+            end = _finite_number(execution.get("completion_s"))
+            source_ids = {str(value) for value in execution.get(
+                "supporting_observation_ids", ())}
+            source_match = (observation_id in source_ids and timestamp is not None and
+                end is not None and end <= timestamp and (start is None or start <= timestamp))
+            interval_match = (timestamp is not None and end is not None and end <= timestamp and
+                (start is None or start <= timestamp) and
+                (previous_time is None or end > previous_time))
+            if not (source_match or interval_match):
+                continue
+            relevant.append({key: execution.get(key) for key in (
+                "execution_id", "script_id", "start_s", "completion_s",
+                "physical_execution_status", "requested_inputs",
+                "physically_executed_inputs", "actual_duration_ms",
+                "action_parameters", "physical_execution_record")
+                if execution.get(key) is not None})
+        record["relevant_execution_evidence"] = relevant
     results, errors = [], []
     latency_total = 0.0
     cursor, batch_size = 0, 20
@@ -2533,6 +2697,8 @@ def _assess_ocr_messages(client: Any, evidence: Mapping[str, Any], *, image_cach
         batch = records[cursor:cursor + batch_size]
         expected = {_ocr_assessment_identity(row): row for row in batch}
         accepted: dict[tuple[str, str, str], dict[str, Any]] = {}
+        association_pending: set[tuple[str, str, str]] = set()
+        association_failures: dict[tuple[str, str, str], list[str]] = {}
         failure_reasons: list[str] = []
         split_batch = False
         pending = list(batch)
@@ -2551,8 +2717,7 @@ def _assess_ocr_messages(client: Any, evidence: Mapping[str, Any], *, image_cach
                 "gameplay_instruction, interface_label, credits, or other, and classification as "
                 "explicit_failure only for a direct gameplay failure message, not_failure for other "
                 "text, or uncertain when unclear. Preserve its supplied first observation ID and "
-                "exact OCR message and exact supplied region_id; do not infer failure from a button label. Associate only directly "
-                "relevant preceding execution IDs, otherwise return an empty list. Evidence: " +
+                "exact OCR message and exact supplied region_id; do not infer failure from a button label. Associate only execution IDs listed in that record's relevant_execution_evidence. Each candidate includes timestamps and executed action details. Never cite an action that occurred after the message. Return an empty list when no supplied execution is relevant. Evidence: " +
                 json.dumps(pending, ensure_ascii=False, separators=(",", ":")))
             paths = _images_that_fit_request(prompt, paths, FAILURE_ASSESSMENT_SCHEMA, image_cache)
             try:
@@ -2562,7 +2727,7 @@ def _assess_ocr_messages(client: Any, evidence: Mapping[str, Any], *, image_cach
                     latency_total += max(0.0, float(latency))
                 parsed = response.get("parsed") if isinstance(response, Mapping) else response
                 Draft202012Validator(FAILURE_ASSESSMENT_SCHEMA).validate(parsed)
-                seen: set[tuple[str, str]] = set()
+                seen: set[tuple[str, str, str]] = set()
                 unknown_count = duplicate_count = 0
                 for raw in parsed["failure_assessments"]:
                     identity = _ocr_assessment_identity(raw)
@@ -2576,16 +2741,45 @@ def _assess_ocr_messages(client: Any, evidence: Mapping[str, Any], *, image_cach
                         duplicate_count += 1
                     else:
                         seen.add(identity)
-                        item = dict(raw)
+                        source = expected[identity]
+                        allowed = {str(item.get("execution_id"))
+                            for item in source.get("relevant_execution_evidence", ())}
+                        execution_times = {str(item.get("execution_id")): _finite_number(
+                            item.get("start_s")) for item in source.get(
+                                "relevant_execution_evidence", ())}
+                        returned = list(dict.fromkeys(str(value) for value in
+                            raw.get("relevant_execution_ids", ())))
+                        message_time = _finite_number(source.get("timestamp_s"))
+                        invalid_refs = [value for value in returned if value not in allowed or
+                            (message_time is not None and execution_times.get(value) is not None
+                                and execution_times[value] > message_time)]
+                        valid_refs = [value for value in returned if value in allowed and
+                            value not in invalid_refs]
+                        previous = accepted.get(identity)
+                        item = dict(raw) if previous is None else dict(previous)
+                        item["relevant_execution_ids"] = valid_refs
                         item["assessment_source"] = "gpt"
+                        if invalid_refs:
+                            association_pending.add(identity)
+                            reason = "invalid or temporally unsupported execution references: " + \
+                                ", ".join(invalid_refs)
+                            association_failures.setdefault(identity, []).append(reason)
+                            item["association_status"] = "unverified"
+                        else:
+                            association_pending.discard(identity)
+                            item["association_status"] = "verified" if valid_refs else "none"
+                            item.pop("association_failure_reason", None)
                         accepted[identity] = item
                 if unknown_count or duplicate_count:
                     failure_reasons.append(f"ignored {unknown_count} unknown and "
                         f"{duplicate_count} duplicate OCR classifications")
-                pending = [row for row in batch if _ocr_assessment_identity(row) not in accepted]
+                pending = [row for row in batch if (
+                    _ocr_assessment_identity(row) not in accepted or
+                    _ocr_assessment_identity(row) in association_pending)]
                 if pending:
-                    failure_reasons.append("model omitted OCR identities: " + ", ".join(
-                        f"{key[0]}:{key[1]}" for key in map(_ocr_assessment_identity, pending)))
+                    failure_reasons.append("model omitted OCR identities or left execution associations unresolved: " +
+                        ", ".join(f"{key[0]}:{key[1]}" for key in
+                            map(_ocr_assessment_identity, pending)))
             except Exception as exc:
                 failure = f"{type(exc).__name__}: {exc}"
                 if "input_too_large" in failure.casefold() and len(batch) > 1:
@@ -2601,7 +2795,14 @@ def _assess_ocr_messages(client: Any, evidence: Mapping[str, Any], *, image_cach
         for row in batch:
             identity = _ocr_assessment_identity(row)
             if identity in accepted:
-                results.append(accepted[identity])
+                result = accepted[identity]
+                if identity in association_pending:
+                    reason = "; ".join(dict.fromkeys(association_failures.get(identity, ()))) or \
+                        "execution association remained unresolved after retry"
+                    result["association_status"] = "unverified"
+                    result["association_failure_reason"] = reason
+                    errors.append(f"OCR record {identity[0]}:{identity[1]}:{identity[2]}: {reason}")
+                results.append(result)
             else:
                 reason = "; ".join(failure_reasons) or "assessment missing after retry"
                 results.append({"observation_id": row.get("observation_id"),
@@ -2643,10 +2844,12 @@ def _assess_strategic_batches(client: Any, evidence: Mapping[str, Any], *, image
         end_s = _finite_number(execution.get("completion_s"))
         source_ids = [str(value) for value in record.get("source_observation_ids", ())
             if str(value) in screenshots]
-        execution_ids = list(dict.fromkeys(str(value) for value in (
+        execution_ids = list(dict.fromkeys([*(str(value) for value in
+            record.get("execution_observation_ids", ()) if str(value) in screenshots),
+            *(str(value) for value in (
             execution.get("before_observation_id"), execution.get("execution_observation_id"),
             execution.get("after_observation_id"), *execution.get(
-                "supporting_observation_ids", ())) if value and str(value) in screenshots))
+                "supporting_observation_ids", ())) if value and str(value) in screenshots)]))
         temporal_ids = []
         if start_s is not None or end_s is not None:
             ordered = sorted((row for row in screenshots.values()
@@ -2671,35 +2874,32 @@ def _assess_strategic_batches(client: Any, evidence: Mapping[str, Any], *, image
         record["execution_observation_ids"] = execution_ids
         record["source_observation_ids"] = source_ids
         records.append(record)
-    output, errors = [], []
+    output_by_identity: dict[tuple[str, str, str], dict[str, Any]] = {}
+    errors = []
     latency_total = 0.0
-    cursor, batch_size = 0, 8
-    while cursor < len(records):
-        batch = records[cursor:cursor + batch_size]
-        ids = list(dict.fromkeys(str(value) for row in batch for value in (
-            *row.get("source_observation_ids", ()), *row.get("execution_observation_ids", ()))
-            if str(value) in screenshots))
-        paths = list(dict.fromkeys(_bounded_image(screenshots[value]["image_path"], image_cache)
-            for value in ids if screenshots[value].get("image_path")))
-        prompt = ("Assess whether each strategic recommendation remained applicable when its "
-            "script executed. Use the exact request, response, source observations, execution IDs "
-            "and timestamps supplied. Return uncertain when evidence is insufficient. Records: " +
-            json.dumps(batch, ensure_ascii=False, separators=(",", ":")))
-        paths = _images_that_fit_request(prompt, paths, STRATEGIC_ASSESSMENT_SCHEMA, image_cache)
+    pending_batches = [records[index:index + 8] for index in range(0, len(records), 8)]
+    while pending_batches:
+        batch = pending_batches.pop(0)
         expected = {_strategic_assessment_identity(row): row for row in batch}
         accepted: dict[tuple[str, str, str], dict[str, Any]] = {}
         failure_reasons: list[str] = []
-        split_batch = False
+        split_rows: list[dict[str, Any]] | None = None
         for _attempt in range(2):
             missing_rows = [row for row in batch
                 if _strategic_assessment_identity(row) not in accepted]
             if not missing_rows:
                 break
-            retry_prompt = prompt if len(missing_rows) == len(batch) else (
-                "Assess only these still-unassessed strategic recommendations. " +
-                "Use request_id, script_id and execution_id exactly. Records: " +
+            ids = list(dict.fromkeys(str(value) for row in missing_rows for value in (
+                *row.get("source_observation_ids", ()), *row.get("execution_observation_ids", ()))
+                if str(value) in screenshots))
+            retry_prompt = ("Assess only these unresolved strategic recommendations. Use their "
+                "source and execution-time screenshots, timestamps and executed-action evidence. "
+                "Return uncertain when the execution-state evidence is insufficient. Records: " +
                 json.dumps(missing_rows, ensure_ascii=False, separators=(",", ":")))
-            retry_paths = _images_that_fit_request(retry_prompt, paths,
+            retry_paths = list(dict.fromkeys(_bounded_image(
+                screenshots[value]["image_path"], image_cache) for value in ids
+                if screenshots[value].get("image_path")))
+            retry_paths = _images_that_fit_request(retry_prompt, retry_paths,
                 STRATEGIC_ASSESSMENT_SCHEMA, image_cache)
             try:
                 response, latency = _run_checked_structured(client, prompt=retry_prompt,
@@ -2744,28 +2944,40 @@ def _assess_strategic_batches(client: Any, evidence: Mapping[str, Any], *, image
             except Exception as exc:
                 failure = f"{type(exc).__name__}: {exc}"
                 if "input_too_large" in failure.casefold() and len(batch) > 1:
-                    batch_size = max(1, min(batch_size // 2, len(batch) // 2))
-                    split_batch = True
+                    split_rows = [row for row in batch
+                        if _strategic_assessment_identity(row) not in accepted]
+                    failure_reasons.append(failure)
                     break
                 failure_reasons.append(failure)
-        if split_batch:
+        if split_rows and len(split_rows) > 1:
+            midpoint = len(split_rows) // 2
+            pending_batches[0:0] = [split_rows[:midpoint], split_rows[midpoint:]]
+            for identity, assessment in accepted.items():
+                output_by_identity[identity] = assessment
+            continue
+        if split_rows is not None and not split_rows:
+            # The oversized request contained no unresolved records; accepted rows
+            # remain valid and do not need another model call.
+            output_by_identity.update(accepted)
             continue
         for reason in failure_reasons:
             if reason.startswith("ignored "):
-                errors.append(f"strategic batch at {cursor}: {reason}")
+                batch_label = "/".join(next(iter(expected))) if expected else "empty"
+                errors.append(f"strategic batch {batch_label}: {reason}")
         for identity, source in expected.items():
             if identity in accepted:
-                output.append(accepted[identity])
+                output_by_identity[identity] = accepted[identity]
             else:
                 reason = "; ".join(failure_reasons) or "assessment missing after retry"
-                output.append({"request_id": identity[0], "script_id": identity[1],
+                output_by_identity[identity] = {"request_id": identity[0], "script_id": identity[1],
                     "execution_id": identity[2], "spatial_applicability": "uncertain",
                     "explanation": "Strategic recommendation remained unassessed after retry.",
                     "supporting_observation_ids": [], "assessment_source": "fallback",
-                    "assessment_failure_reason": reason})
+                    "assessment_failure_reason": reason}
                 errors.append(f"strategic record {'/'.join(identity)}: {reason[:240]}")
-        cursor += len(batch)
-    return output, errors, latency_total
+    ordered_output = [output_by_identity[_strategic_assessment_identity(record)]
+        for record in records if _strategic_assessment_identity(record) in output_by_identity]
+    return ordered_output, errors, latency_total
 
 
 def _strategic_assessment_identity(row: Mapping[str, Any]) -> tuple[str, str, str]:
@@ -2813,7 +3025,8 @@ def _render_episode(report: Mapping[str, Any]) -> str:
     llm = report["trace_metrics"]["strategic_llm"]
     visual = report.get("visual_analysis") or {}
     lines = [f"## {report['game_id']} — {report.get('run_id', '')}", "",
-        f"Duration: {report['duration_s']:.2f}s; visual review: `{report.get('visual_status', 'unavailable')}`.", "",
+        f"Duration: {report['duration_s']:.2f}s; representative visual assessment: "
+        f"`{report.get('assessment_status', 'pending')}`.", "",
         "### Post-mortem analysis checklist", ""]
     stages = report.get("analysis_stage_status")
     if isinstance(stages, Mapping) and stages:
@@ -2939,19 +3152,25 @@ def _render_episode(report: Mapping[str, Any]) -> str:
             lines.extend(f"- {row['category']}: {row['reason']}" for row in rejected)
             lines.append("")
     else:
-        lines += ["", "### Visual summary", "", report.get("visual_error", "Visual review unavailable."), ""]
-    memory = (visual.get("strategic_memory_analysis") if isinstance(visual, Mapping) else None) or {}
+        lines += ["", "### Visual summary", "",
+            "See the representative per-game assessment above; this report does not request "
+            "separate per-screenshot LLM reviews.", ""]
     memory_words = llm.get("average_findings_words")
     memory_word_label = "unavailable" if memory_words is None else f"{memory_words:.1f} words"
     lines += ["### Strategic LLM Memory", "",
-        f"- **Average findings length:** {memory_word_label} across {llm.get('findings_count', 0)} response(s)."]
-    for key, label in (
-        ("useful_discoveries", "Useful discoveries"),
-        ("redundant_or_stale_information", "Redundant or stale information"),
-        ("incorrect_observations", "Incorrect observations"),
-        ("useful_knowledge_retained", "Useful knowledge retained across calls"),
-        ("recommended_improvements", "Recommended improvements")):
-        lines.append(f"- **{label}:** {memory.get(key, 'Unavailable.')}")
+        f"- Average findings length: {memory_word_label} across "
+        f"{llm.get('findings_count', 0)} response(s)."]
+    memory = (visual.get("strategic_memory_analysis") if isinstance(visual, Mapping) else None) or {}
+    if memory:
+        for key, label in (("useful_discoveries", "Useful discoveries"),
+                ("redundant_or_stale_information", "Redundant or stale information"),
+                ("incorrect_observations", "Incorrect observations"),
+                ("useful_knowledge_retained", "Useful knowledge retained across calls"),
+                ("recommended_improvements", "Recommended improvements")):
+            lines.append(f"- **{label}:** {memory.get(key, 'Unavailable.')}")
+    else:
+        lines.append("- Memory quality and retained knowledge are assessed once in the "
+            "representative per-game assessment above.")
     lines.append("")
     return "\n".join(lines)
 
@@ -3734,7 +3953,52 @@ def calculate_recommendation_freshness_metrics(
 
 
 def render_postmortem(report: Mapping[str, Any]) -> str:
-    lines = ["# Gameplay post-mortem analysis", ""]
+    lines = ["# Gameplay post-mortem analysis", "",
+        f"LLM assessment requests: {report.get('llm_request_count', 0)}/"
+        f"{report.get('llm_request_limit', 5)} (including failed requests).",
+        "Execution, lifecycle, score, resource and scheduling metrics below are calculated "
+        "deterministically from traces; GPT assessments are representative, not per-execution.", "",
+        "## Per-game assessments", ""]
+    for game_id, record in sorted((report.get("game_assessments") or {}).items()):
+        lines += [f"### {game_id}", "", f"**Status:** {record.get('status', 'unavailable')}", ""]
+        assessment = record.get("assessment") if isinstance(record, Mapping) else None
+        if not isinstance(assessment, Mapping):
+            lines += [f"Unavailable: {record.get('error', 'assessment not returned')}", ""]
+            continue
+        for field, title in (("gameplay", "Gameplay"), ("recovery", "Recovery"),
+                ("execution", "Execution"), ("strategic_llm", "Strategic LLM"),
+                ("ocr", "OCR"), ("memory", "Memory")):
+            section = assessment.get(field) or {}
+            lines += [f"#### {title}", "", section.get("summary", "No assessment returned.")]
+            ids = section.get("evidence_ids") or []
+            if ids:
+                lines.append(f"Evidence: {', '.join(str(value) for value in ids)}")
+            lines.append("")
+        lines += ["#### Prioritized recommendations", ""]
+        recommendations = assessment.get("recommendations") or []
+        if recommendations:
+            lines.extend(f"{item.get('priority')}. {item.get('recommendation')} "
+                f"(evidence: {', '.join(item.get('evidence_ids') or []) or 'none'})"
+                for item in recommendations)
+        else:
+            lines.append("No recommendations returned.")
+        lines.append("")
+    cross = report.get("cross_game_assessment") or {}
+    lines += ["## Cross-game assessment", "", f"**Status:** {cross.get('status', 'unavailable')}", ""]
+    cross_value = cross.get("assessment") if isinstance(cross, Mapping) else None
+    if isinstance(cross_value, Mapping):
+        for field, title in (("common_harness_defects", "Common harness defects"),
+                ("game_specific_problems", "Game-specific problems"),
+                ("transferable_gameplay_knowledge", "Transferable gameplay knowledge"),
+                ("script_consolidation_decisions", "Script consolidation decisions"),
+                ("prioritized_recommendations", "Prioritized recommendations")):
+            lines += [f"### {title}", ""]
+            values = cross_value.get(field) or []
+            lines.extend(f"- {value}" for value in values) if values else lines.append("- None returned.")
+            lines.append("")
+    else:
+        lines += [f"Unavailable: {cross.get('error', 'assessment not returned')}", ""]
+    lines += ["## Deterministic evidence and metrics", ""]
     for episode in report.get("episodes", []):
         lines.append(_render_episode(episode))
     by_game: dict[str, list[Mapping[str, Any]]] = {}
@@ -3790,9 +4054,11 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
     for episode in report.get("episodes", []):
         outcome_by_game.setdefault(str(episode.get("game_id") or "unknown"), []).append(
             episode.get("gameplay_outcome_metrics") or {})
-    lines += ["## Gameplay outcome assessments and measurement effectiveness", "",
-        "GPT coverage counts only validated GPT Luna assessments. Fallback and unassessed executions are separate; GPT uncertain outcomes remain GPT assessments.", "",
-        "| Game | GPT / eligible | Fallback | Unassessed | GPT effective | GPT ineffective | GPT neutral | GPT uncertain | Effective / ineffective by script |",
+    lines += ["## Gameplay outcome assessments (recorded A03) and measurement effectiveness", "",
+        "Per-execution counts below use assessments already present in the runtime trace, if any; "
+        "they are not new per-execution postmortem requests. GPT Luna's execution discussion "
+        "is representative at game level.", "",
+        "| Game | GPT / eligible (recorded A03) | Fallback | Unreviewed | GPT effective | GPT ineffective | GPT neutral | GPT uncertain | Effective / ineffective by script |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---|"]
     episodes_by_game: dict[str, list[Mapping[str, Any]]] = {}
     for episode in report.get("episodes", []):
@@ -4026,8 +4292,129 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+
+def _representative_screenshots(evidence: Mapping[str, Any], events: Iterable[Mapping[str, Any]], *,
+                                limit: int = 8) -> list[dict[str, Any]]:
+    """Choose a small timeline around recovery, failure, progress and execution problems."""
+    screenshots = list(evidence.get("all_screenshots", ()))
+    by_id = {str(row.get("screenshot_id")): row for row in screenshots}
+    priority: list[str] = []
+    def add(value: Any) -> None:
+        if value is not None and str(value) in by_id and str(value) not in priority:
+            priority.append(str(value))
+    rows = list(events)
+    for event in rows:
+        kind = str(event.get("event_type") or "")
+        payload = _payload(event)
+        if kind in {"gcastarter.start_restart", "gcastarter.lifecycle"}:
+            phase = str(payload.get("phase") or payload.get("status") or "").casefold()
+            if any(word in phase for word in ("start", "restart", "fail", "confirm", "recover")):
+                add(payload.get("source_observation_id") or payload.get("observation_id") or
+                    _correlations(event).get("observation_id"))
+        if kind == "gcastarter.current_game_state":
+            lifecycle = payload.get("lifecycle")
+            state = lifecycle.get("state") if isinstance(lifecycle, Mapping) else payload.get("lifecycle_state")
+            if state and str(state).casefold() not in {"active", "active_gameplay", "unknown"}:
+                add((lifecycle.get("source_observation_id") if isinstance(lifecycle, Mapping) else None) or
+                    payload.get("source_observation_id"))
+        if kind == "gcastarter.ocr":
+            text = str(payload.get("text") or payload.get("recognized_text") or "").casefold()
+            if any(word in text for word in ("fail", "game over", "restart", "dead", "lost")):
+                add(payload.get("observation_id") or _correlations(event).get("observation_id"))
+    for execution in evidence.get("eligible_executions", ()):
+        if (execution.get("physical_execution_status") != "completed" or
+                execution.get("score_change") not in (None, 0) or execution.get("health_changes") or
+                execution.get("resource_changes")):
+            add(execution.get("before_observation_id"))
+            add(execution.get("after_observation_id"))
+    for item in evidence.get("score_progression", ()):
+        add(item.get("observation_id"))
+    selected = [by_id[value] for value in priority[:limit]]
+    if len(selected) < limit:
+        remaining = [row for row in screenshots if str(row.get("screenshot_id")) not in priority]
+        slots = limit - len(selected)
+        if len(remaining) <= slots:
+            selected.extend(remaining)
+        elif slots > 0:
+            indices = sorted({round(i * (len(remaining) - 1) / max(1, slots - 1))
+                for i in range(slots)})
+            selected.extend(remaining[index] for index in indices[:slots])
+    return sorted(selected[:limit], key=lambda row: (float(row.get("elapsed_s", 0)),
+        str(row.get("screenshot_id", ""))))
+
+
+def _compact_game_payload(game_id: str, episodes: list[Mapping[str, Any]],
+                          evidence_by_episode: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """Build deterministic, trace-derived metrics plus bounded correlated examples."""
+    metrics_fields = ("trace_metrics", "start_restart_metrics", "objective_indicator_metrics",
+        "strategic_performance_metrics", "current_state_metrics", "gameplay_failure_metrics",
+        "gameplay_outcome_metrics", "recommendation_freshness_metrics")
+    aggregate: dict[str, Any] = {"game_id": game_id, "episode_count": len(episodes),
+        "episodes": []}
+    for episode in episodes:
+        episode_id = str(episode.get("episode_id") or "unknown")
+        evidence_key = f"{episode.get('run_id')}/{game_id}/{episode_id}"
+        evidence = evidence_by_episode.get(evidence_key, {})
+        executions = list(evidence.get("eligible_executions", ()))
+        # Keep problematic and objective-changing examples first; deterministic metrics
+        # retain full counts for every invocation.
+        ranked = sorted(executions, key=lambda row: (
+            row.get("physical_execution_status") == "completed",
+            row.get("score_change") in (None, 0),
+            not bool(row.get("health_changes") or row.get("resource_changes")),
+            float(row.get("start_s") or 0)))[:40]
+        selected_shots = list(evidence.get("selected_screenshots", ()))
+        episode_data = {"run_id": episode.get("run_id"), "episode_id": episode_id,
+            "duration_s": episode.get("duration_s"),
+            "game_context": episode.get("game_context"),
+            "benchmark_score": episode.get("benchmark_score"),
+            "metrics": {field: episode.get(field) for field in metrics_fields},
+            "score_progression": evidence.get("score_progression", []),
+            "executions": [{key: row.get(key) for key in (
+                "execution_id", "script_id", "request_id", "source", "physical_execution_status",
+                "physical_execution_confirmed", "requested_inputs", "physically_executed_inputs",
+                "actual_duration_ms", "start_s", "completion_s", "score_change", "health_changes",
+                "resource_changes", "before_observation_id", "after_observation_id",
+                "supporting_observation_ids")} for row in ranked],
+            "eligible_execution_count": len(executions),
+            "representative_ocr_messages": list(evidence.get("recognized_gameplay_text", ()))[:50],
+            "strategic_requests": list(evidence.get("strategic_request_evidence", ()))[:30],
+            "strategic_memory": episode.get("strategic_memory_evidence", []),
+            "script_changes": episode.get("llm_scripts", {}),
+            "representative_screenshots": [{"observation_id": row.get("screenshot_id"),
+                "elapsed_s": row.get("elapsed_s"), "lifecycle_state": row.get("lifecycle_state")}
+                for row in selected_shots]}
+        aggregate["episodes"].append(episode_data)
+    return aggregate
+
+
+def _assessment_request(prompt: str, image_paths: list[str], schema: Mapping[str, Any],
+                        client: Any) -> tuple[dict[str, Any], float]:
+    response, latency = _run_checked_structured(client, prompt=prompt,
+        image_paths=image_paths, schema=schema)
+    parsed = response.get("parsed") if isinstance(response, Mapping) else None
+    if not isinstance(parsed, Mapping):
+        raise ValueError("structured response has no parsed object")
+    errors = list(Draft202012Validator(schema).iter_errors(parsed))
+    if errors:
+        raise ValueError("invalid structured response: " + "; ".join(
+            error.message for error in errors[:4]))
+    return dict(parsed), float(latency)
+
+
+def _run_isolated_aggregate(stage, *, model: str, effort: str, timeout_s: float):
+    """Run one aggregate assessment in a fresh, isolated Codex app-server session."""
+    from agents.codex_app_server import CodexAppServerBackend
+    backend = CodexAppServerBackend(model=model, effort=effort, timeout_s=timeout_s)
+    try:
+        backend.start_episode(system_prompt=AGGREGATE_POSTMORTEM_PROMPT)
+        return stage(backend)
+    finally:
+        backend.close()
+
+
 def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
-    """Review every evaluated episode and write a separate post-mortem artifact."""
+    """Write deterministic trace metrics plus at most four game and one cross-game assessment."""
     root = Path(output_root).resolve()
     trace_paths = sorted((root / "episodes").glob("*/trace.jsonl"))
     grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
@@ -4037,276 +4424,304 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
         if not events:
             continue
         first = events[0]
-        run_id = str(first.get("run_id") or trace_path.parent.name)
-        game_id = str(first.get("game_id") or "unknown")
-        episode_id = str(first.get("episode_id") or trace_path.parent.name)
-        grouped[(run_id, game_id, episode_id)] = events
+        grouped[(str(first.get("run_id") or trace_path.parent.name),
+            str(first.get("game_id") or "unknown"),
+            str(first.get("episode_id") or trace_path.parent.name))] = events
 
-    reports = []
-    client = None
-    client_error = None
+    reports: list[dict[str, Any]] = []
+    evidence_by_episode: dict[str, Mapping[str, Any]] = {}
+    image_paths_by_game: dict[str, list[str]] = {}
+    evidence_ids_by_game: dict[str, set[str]] = {}
     for (run_id, game_id, episode_id), events in grouped.items():
         duration_s = episode_gameplay_duration(events)
         metrics = calculate_trace_metrics(events, duration_s=duration_s)
-        start_restart_metrics = calculate_start_restart_metrics(events)
         evidence = prepare_visual_evidence(events, root, game_id=game_id, duration_s=duration_s)
+        evidence["input_activity"] = metrics["input_activity"]
+        evidence["verified_script_steps"] = metrics["script_execution"]["verified_steps"]
+        evidence["strategic_request_evidence"] = collect_strategic_request_evidence(events, evidence)
+        evidence["eligible_executions"] = list(evidence.get("eligible_executions", ()))
+        selected_screens = _representative_screenshots(evidence, events)
+        evidence["selected_screenshots"] = selected_screens
+        evidence_key = f"{run_id}/{game_id}/{episode_id}"
+        evidence_by_episode[evidence_key] = evidence
+        image_paths_by_game.setdefault(game_id, []).extend(
+            str(row["image_path"]) for row in selected_screens if row.get("image_path"))
+        ids = evidence_ids_by_game.setdefault(game_id, set())
+        ids.update(str(row.get("screenshot_id")) for row in evidence.get("all_screenshots", ()))
+        ids.update(str(row.get("execution_id")) for row in evidence.get("eligible_executions", ()))
+        ids.update(str(row.get("request_id")) for row in evidence.get("strategic_request_evidence", ()))
+        strategic_memory = collect_strategic_memory_evidence(events, root, episode_id=episode_id)
+        evaluator_scores = []
+        for event in events:
+            if event.get("event_type") != "evaluator.score":
+                continue
+            payload = _payload(event)
+            evaluator_scores.append({"elapsed_s": _time(event),
+                "raw_score": payload.get("raw_score", payload.get("current_score",
+                    payload.get("score"))),
+                "normalized_score": payload.get("normalized_score"),
+                "score": payload.get("score")})
         try:
             from gca.gga import load_practice_games
             game = load_practice_games().get(game_id)
         except (OSError, ValueError, KeyError):
             game = None
-        if game is not None:
-            evidence["game_context"] = {"title": game.title, "genre": game.genre,
-                "objective": game.description, "controls": game.controls,
-                "score_metric": game.metric, "score_direction": game.direction,
-                "score_reference": game.reference}
-        evidence["input_activity"] = metrics["input_activity"]
-        evidence["verified_script_steps"] = metrics["script_execution"]["verified_steps"]
-        evidence["strategic_request_evidence"] = collect_strategic_request_evidence(
-            events, evidence)
-        review_by_id = {str(row["screenshot_id"]): row for row in evidence["screenshots"]}
-        for execution in evidence.get("eligible_executions", ()):
-            for observation_id in execution.get("supporting_observation_ids", ()):
-                row = next((item for item in evidence["all_screenshots"]
-                    if str(item.get("screenshot_id")) == str(observation_id)), None)
-                if row:
-                    review_by_id[str(observation_id)] = row
-        all_screenshot_by_id = {str(row["screenshot_id"]): row
-            for row in evidence["all_screenshots"]}
-        for request in evidence["strategic_request_evidence"]:
-            for observation_id in request.get("source_observation_ids", ()):
-                row = all_screenshot_by_id.get(str(observation_id))
-                if row:
-                    review_by_id[str(observation_id)] = row
-        evidence["review_screenshots"] = sorted(review_by_id.values(),
-            key=lambda row: (float(row.get("elapsed_s", 0.0)), str(row.get("screenshot_id"))))
-        strategic_memory = collect_strategic_memory_evidence(events, root,
-            episode_id=episode_id)
         base_outcomes = calculate_gameplay_outcome_metrics(events)
         base_outcomes["measurement_coverage"] = calculate_postmortem_measurement_coverage(
             evidence.get("eligible_executions", ()))
-        report: dict[str, Any] = {"run_id": run_id, "game_id": game_id,
-            "episode_id": episode_id,
-            "duration_s": duration_s, "trace_metrics": metrics,
-            "start_restart_metrics": start_restart_metrics,
+        reports.append({"run_id": run_id, "game_id": game_id, "episode_id": episode_id,
+            "duration_s": duration_s, "game_context": ({"title": game.title,
+                "genre": game.genre, "objective": game.description, "controls": game.controls}
+                if game else None), "trace_metrics": metrics,
+            "start_restart_metrics": calculate_start_restart_metrics(events),
             "objective_indicator_metrics": calculate_objective_indicator_metrics(events),
             "strategic_performance_metrics": calculate_strategic_performance_metrics(events),
             "current_state_metrics": calculate_current_state_metrics(events),
             "gameplay_failure_metrics": calculate_gameplay_failure_metrics(events),
             "gameplay_outcome_metrics": base_outcomes,
+            "benchmark_score": {"scoring_records": evaluator_scores,
+                "raw_score": next((row["raw_score"] for row in reversed(evaluator_scores)
+                    if isinstance(row.get("raw_score"), (int, float))), None),
+                "normalized_score": next((row["normalized_score"] for row in
+                    reversed(evaluator_scores) if isinstance(row.get("normalized_score"),
+                    (int, float))), None)},
             "recommendation_freshness_metrics": calculate_recommendation_freshness_metrics(events),
             "strategic_memory_evidence": strategic_memory,
-            "visual_status": "unavailable", "visual_analysis": None,
-            "visual_latency_s": None, "llm_scripts": summarize_llm_scripts(events, root)}
-        stage_status: dict[str, dict[str, Any]] = {}
-        visual_value: dict[str, Any] = {"state_assessments": [], "problems": [],
-            "overall_summary": "No visual review was available."}
-        execution_assessments: list[dict[str, Any]] = []
-        failure_assessments: list[dict[str, Any]] = []
-        strategic_assessments: list[dict[str, Any]] = []
-        memory_assessment: dict[str, str] = {field: "" for field in (
-            "useful_discoveries", "redundant_or_stale_information",
-            "incorrect_observations", "useful_knowledge_retained",
-            "recommended_improvements")}
-        stage_latency = 0.0
-        parallel_codex = False
-        need_client = bool(evidence.get("review_screenshots") or
-            evidence.get("eligible_executions") or evidence.get("recognized_gameplay_text") or
-            evidence.get("strategic_request_evidence") or strategic_memory)
-        if need_client:
-            try:
-                if client_factory is None:
-                    if client is None:
-                        from agents.codex_app_server import CodexAppServerBackend
-                        client = CodexAppServerBackend(model="gpt-6-luna", effort="medium",
-                            timeout_s=180.0)
-                else:
-                    client = client or client_factory()
-                client.start_episode(system_prompt=_SYSTEM_PROMPT)
-                parallel_codex = bool(client_factory is None and getattr(
-                    client, "supports_parallel_sessions", False))
-                client_error = None
-                stage_status["client"] = {"status": "complete"}
-            except Exception as exc:
-                client_error = f"{type(exc).__name__}: {exc}"
-                stage_status["client"] = {"status": "failed", "error": client_error}
-        image_cache = Path(tempfile.mkdtemp(prefix="postmortem-requests-"))
-        stage_jobs = {}
-        if client is not None and evidence.get("eligible_executions"):
-            stage_jobs["execution_assessment"] = lambda stage_client: _assess_execution_batches(
-                stage_client, evidence, image_cache=image_cache / "execution")
-        else:
-            stage_status["execution_assessment"] = {"status": "unavailable" if need_client else "not_needed"}
-        if client is not None and evidence.get("review_screenshots"):
-            stage_jobs["visual_review"] = lambda stage_client: _review_visual_batches(
-                stage_client, evidence, image_cache=image_cache / "visual")
-        else:
-            stage_status["visual_review"] = {"status": "unavailable"}
-        if client is not None and evidence.get("recognized_gameplay_text"):
-            stage_jobs["ocr_classification"] = lambda stage_client: _assess_ocr_messages(
-                stage_client, evidence, image_cache=image_cache / "ocr")
-        else:
-            stage_status["ocr_classification"] = {"status": "unavailable"}
-        if client is not None and evidence.get("strategic_request_evidence"):
-            stage_jobs["strategic_recommendation_assessment"] = lambda stage_client: \
-                _assess_strategic_batches(stage_client, evidence,
-                    image_cache=image_cache / "strategic")
-        else:
-            stage_status["strategic_recommendation_assessment"] = {"status": "not_needed"}
-        if client is not None and strategic_memory:
-            stage_jobs["strategic_memory_analysis"] = lambda stage_client: \
-                _assess_strategic_memory_batches(stage_client, strategic_memory)
-        else:
-            stage_status["strategic_memory_analysis"] = {"status": "not_needed"}
+            "llm_scripts": summarize_llm_scripts(events, root),
+            "assessment_status": "pending"})
 
-        def _stage_call(name, stage_fn):
-            try:
-                if parallel_codex:
-                    value = _run_isolated_codex_stage(stage_fn, model=client.model,
-                        effort=client.effort, timeout_s=client.timeout_s)
-                else:
-                    value = stage_fn(client)
-                return name, value, None
-            except Exception as exc:
-                return name, None, f"{type(exc).__name__}: {exc}"[:300]
-
-        if parallel_codex and len(stage_jobs) > 1:
-            from concurrent.futures import ThreadPoolExecutor, as_completed
-            with ThreadPoolExecutor(max_workers=len(stage_jobs),
-                    thread_name_prefix="gca-postmortem") as pool:
-                futures = [pool.submit(_stage_call, name, fn)
-                    for name, fn in stage_jobs.items()]
-                stage_results = [future.result() for future in as_completed(futures)]
-        else:
-            stage_results = [_stage_call(name, fn) for name, fn in stage_jobs.items()]
-        for name, stage_result, stage_error in stage_results:
-            if stage_error:
-                stage_status[name] = {"status": "failed", "error": stage_error}
-                continue
-            value, errors, latency = stage_result
-            stage_latency += latency
-            status = "partial" if errors else "complete"
-            stage_status[name] = {"status": status, "error_count": len(errors)}
-            if errors:
-                report[{"execution_assessment": "execution_assessment_errors",
-                    "ocr_classification": "ocr_classification_errors",
-                    "strategic_recommendation_assessment": "strategic_assessment_errors"}.get(
-                        name, f"{name}_errors")] = errors
-            if name == "execution_assessment":
-                execution_assessments = value
-            elif name == "visual_review":
-                visual_value = value
-            elif name == "ocr_classification":
-                failure_assessments = value
-            elif name == "strategic_recommendation_assessment":
-                strategic_assessments = value
-            elif name == "strategic_memory_analysis":
-                memory_assessment = value
-        if evidence.get("eligible_executions") and not execution_assessments:
-            execution_assessments = [{"execution_id": str(row["execution_id"]),
-                "script_id": str(row.get("script_id") or "unknown"), "outcome": "uncertain",
-                "explanation": "Post-mortem execution assessment stage was unavailable.",
-                "supporting_observation_ids": [], "assessment_source": "fallback",
-                "assessment_failure_reason": stage_status.get("execution_assessment", {}).get(
-                    "error", "analysis stage unavailable")}
-                for row in evidence["eligible_executions"]]
-        analysis_evidence = {**evidence,
-            "screenshots": evidence.get("review_screenshots", evidence.get("screenshots", [])),
-            "review_screenshots": evidence.get("review_screenshots", evidence.get("screenshots", []))}
-        visual_value.update({"execution_assessments": execution_assessments,
-            "failure_assessments": failure_assessments,
-            "strategic_assessments": strategic_assessments,
-            "strategic_memory_analysis": memory_assessment})
-        # Missing visual batches remain explicit unknowns so successful execution,
-        # OCR and strategic stages can still populate the report.
-        returned_ids = {str(row.get("screenshot_id")) for row in
-            visual_value.get("state_assessments", ()) if isinstance(row, Mapping)}
-        for row in analysis_evidence.get("screenshots", ()):
-            screenshot_id = str(row.get("screenshot_id"))
-            if screenshot_id not in returned_ids:
-                visual_value["state_assessments"].append({"screenshot_id": screenshot_id,
-                    "state": "unknown", "visible_progress": False,
-                    "action_correlated_change": False,
-                    "summary": "Visual review unavailable for this screenshot."})
-        # Finalize all independently completed stages even when visual review
-        # had no screenshots or failed entirely. This keeps successful execution,
-        # OCR and strategic assessments in the report without inventing visual
-        # evidence.
+    by_game: dict[str, list[dict[str, Any]]] = {}
+    for row in reports:
+        by_game.setdefault(str(row["game_id"]), []).append(row)
+    game_ids = sorted(by_game)
+    assessed_game_ids = game_ids[:4]
+    image_cache = Path(tempfile.mkdtemp(prefix="postmortem-aggregate-"))
+    game_assessments: dict[str, dict[str, Any]] = {game_id: {"status": "pending",
+        "request_evidence": {"source_observation_ids": [str(row.get("screenshot_id"))
+            for episode in by_game[game_id]
+            for row in evidence_by_episode[
+                f"{episode.get('run_id')}/{game_id}/{episode.get('episode_id')}"]
+                .get("selected_screenshots", ())][:8]}} for game_id in assessed_game_ids}
+    request_attempts = 0
+    request_limit = 5
+    backend = None
+    backend_error = None
+    is_isolated_backend = client_factory is None
+    if assessed_game_ids or game_ids:
         try:
-            report["visual_analysis"] = analyze_visual_response(visual_value,
-                analysis_evidence)
-            stage_status["validation"] = {"status": "complete"}
+            if client_factory is not None:
+                backend = client_factory()
+                backend.start_episode(system_prompt=AGGREGATE_POSTMORTEM_PROMPT)
+            else:
+                from agents.codex_app_server import CodexAppServerBackend
+                backend = CodexAppServerBackend(model="gpt-6-luna", effort="medium", timeout_s=180.0)
+            backend_error = None
         except Exception as exc:
-            stage_status["validation"] = {"status": "failed",
-                "error": f"{type(exc).__name__}: {exc}"[:300]}
-        report["analysis_stage_status"] = stage_status
-        report["execution_assessment_status"] = stage_status.get(
-            "execution_assessment", {}).get("status", "unavailable")
-        report["execution_assessment_sources"] = {
-            "gpt": sum(row.get("assessment_source") == "gpt" for row in execution_assessments),
-            "fallback": sum(row.get("assessment_source") == "fallback" for row in execution_assessments)}
-        if report.get("visual_analysis") is not None:
-            report["gameplay_outcome_metrics"] = report["visual_analysis"][
-                "gameplay_outcome_metrics"]
-            report["gameplay_failure_metrics"] = report["visual_analysis"][
-                "gameplay_failure_metrics"]
-            report["visual_status"] = ("failed" if stage_status.get("validation", {}).get(
-                "status") == "failed" else
-                stage_status.get("visual_review", {}).get("status", "failed"))
-            report["visual_latency_s"] = stage_latency
-            spatial_by_execution = {(str(row.get("request_id")), str(row.get("script_id")),
-                str(row.get("execution_id"))): row.get("spatial_applicability")
-                for row in report["visual_analysis"].get("strategic_assessments", ())}
-            for freshness in report.get("recommendation_freshness_metrics", {}).get("measurements", ()):
-                key = (str(freshness.get("request_id")), str(freshness.get("script_id")),
-                    str(freshness.get("execution_id")))
-                if key in spatial_by_execution:
-                    freshness["spatial_information_status"] = spatial_by_execution[key]
+            backend_error = f"{type(exc).__name__}: {exc}"[:300]
+
+    def perform_game(game_id: str, target_client: Any) -> tuple[str, dict[str, Any], float, dict[str, Any]]:
+        payload = _compact_game_payload(game_id, by_game[game_id], evidence_by_episode)
+        raw_paths = list(dict.fromkeys(image_paths_by_game.get(game_id, ())))[:8]
+        included_paths = set(raw_paths)
+        for episode in payload["episodes"]:
+            key = f"{episode.get('run_id')}/{game_id}/{episode.get('episode_id')}"
+            available = evidence_by_episode.get(key, {}).get("selected_screenshots", ())
+            episode["representative_screenshots"] = [{"observation_id": row.get("screenshot_id"),
+                "elapsed_s": row.get("elapsed_s"), "lifecycle_state": row.get("lifecycle_state")}
+                for row in available if row.get("image_path") in included_paths]
+        def make_prompt() -> str:
+            return ("Assess this game using the deterministic trace metrics and correlated evidence. "
+                "Cover gameplay problems; start/restart effectiveness; effective and ineffective action "
+                "patterns; strategic recommendation quality and contribution; significant instructions "
+                "and failure messages; useful and retained memory; and prioritized score-improving "
+                "recommendations. Cite supplied IDs in evidence_ids. Unknown conclusions should be stated "
+                "as uncertainty.\n\nGAME EVIDENCE JSON:\n" +
+                json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+        prompt = make_prompt()
+        # Deterministic aggregates stay complete. Only correlated examples and verbose
+        # text are compacted if trace volume alone would exceed the transport limit.
+        for _ in range(5):
+            if serialized_request_characters(prompt, [], GAME_ASSESSMENT_SCHEMA,
+                    system_prompt=AGGREGATE_POSTMORTEM_PROMPT) <= POSTMORTEM_MAX_SERIALIZED_CHARS:
+                break
+            for episode in payload["episodes"]:
+                episode["executions"] = episode["executions"][:max(2, len(episode["executions"]) // 2)]
+                episode["representative_ocr_messages"] = episode[
+                    "representative_ocr_messages"][:max(2, len(episode[
+                    "representative_ocr_messages"]) // 2)]
+                episode["strategic_requests"] = episode["strategic_requests"][:max(2, len(
+                    episode["strategic_requests"]) // 2)]
+                episode["strategic_memory"] = episode["strategic_memory"][:max(1, len(
+                    episode["strategic_memory"]) // 2)]
+            prompt = make_prompt()
+        images = _images_that_fit_request(prompt, raw_paths,
+            GAME_ASSESSMENT_SCHEMA, image_cache / game_id)
+        size = serialized_request_characters(prompt, images, GAME_ASSESSMENT_SCHEMA,
+            system_prompt=AGGREGATE_POSTMORTEM_PROMPT)
+        if size > POSTMORTEM_MAX_SERIALIZED_CHARS:
+            raise ValueError(f"input_too_large: {size} characters after image fitting")
+        value, latency = _assessment_request(prompt, images, GAME_ASSESSMENT_SCHEMA, target_client)
+        screenshot_ids = [str(row.get("screenshot_id")) for episode in payload["episodes"]
+            for row in evidence_by_episode.get(
+                f"{episode.get('run_id')}/{game_id}/{episode.get('episode_id')}", {}).get(
+                "selected_screenshots", ()) if row.get("image_path") in included_paths]
+        return game_id, value, latency, {"source_observation_ids": screenshot_ids[:8],
+            "screenshot_count": len(images), "serialized_request_characters": size}
+
+    per_game_latencies: dict[str, float] = {}
+    if backend is not None:
+        use_isolated_sessions = bool(is_isolated_backend and getattr(
+            backend, "supports_parallel_sessions", False))
+        if is_isolated_backend and not use_isolated_sessions:
+            backend.start_episode(system_prompt=AGGREGATE_POSTMORTEM_PROMPT)
+        if use_isolated_sessions:
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+            def isolated_call(game_id: str):
+                return _run_isolated_aggregate(lambda local: perform_game(game_id, local),
+                    model=backend.model, effort=backend.effort, timeout_s=backend.timeout_s)
+            with ThreadPoolExecutor(max_workers=min(4, len(assessed_game_ids)),
+                    thread_name_prefix="gca-postmortem-game") as pool:
+                futures = {pool.submit(isolated_call, game_id): game_id
+                    for game_id in assessed_game_ids}
+                for future in as_completed(futures):
+                    request_attempts += 1
+                    game_id = futures[future]
+                    try:
+                        result_game_id, value, latency, request_evidence = future.result()
+                        game_assessments[result_game_id] = {"status": "complete",
+                            "assessment": value, "request_evidence": request_evidence}
+                        per_game_latencies[result_game_id] = latency
+                    except Exception as exc:
+                        game_assessments[game_id].update({"status": "unavailable",
+                            "error": f"{type(exc).__name__}: {exc}"[:300]}
+                        )
         else:
-            report["visual_status"] = stage_status.get("visual_review", {}).get("status", "unavailable")
-            report["visual_error"] = client_error or stage_status.get("visual_review", {}).get(
-                "error", "No retained screenshots were available for visual review.")
+            for game_id in assessed_game_ids:
+                request_attempts += 1
+                try:
+                    result_game_id, value, latency, request_evidence = perform_game(game_id, backend)
+                    game_assessments[result_game_id] = {"status": "complete",
+                        "assessment": value, "request_evidence": request_evidence}
+                    per_game_latencies[result_game_id] = latency
+                except Exception as exc:
+                    game_assessments[game_id].update({"status": "unavailable",
+                        "error": f"{type(exc).__name__}: {exc}"[:300]}
+                    )
+    else:
+        for game_id in assessed_game_ids:
+            game_assessments[game_id].update({"status": "unavailable", "error": backend_error or
+                "postmortem backend unavailable"})
+
+    for game_id in game_ids[4:]:
+        game_assessments[game_id] = {"status": "unavailable",
+            "error": "per-game assessment request limit is four"}
+    for episode in reports:
+        episode["assessment_status"] = game_assessments.get(episode["game_id"], {}).get(
+            "status", "unavailable")
+
+    cross_assessment: dict[str, Any] = {"status": "unavailable", "error": "not attempted"}
+    cross_latency = None
+    if game_ids and request_attempts < request_limit:
+        cross_payload = {"benchmark_results": [{"game_id": game_id,
+            "episodes": [{"episode_id": episode["episode_id"], "duration_s": episode["duration_s"],
+                "score_progression": evidence_by_episode[
+                    f"{episode['run_id']}/{game_id}/{episode['episode_id']}"].get(
+                    "score_progression", []), "benchmark_score": episode.get("benchmark_score"),
+                "measurement_coverage": episode[
+                    "gameplay_outcome_metrics"].get("measurement_coverage")}
+                for episode in by_game[game_id]]} for game_id in game_ids],
+            "game_assessments": {game_id: game_assessments.get(game_id, {
+                "status": "unavailable", "error": "not attempted within request limit"})
+                for game_id in game_ids}}
+        cross_prompt = ("Synthesize the per-game assessments and deterministic benchmark evidence. "
+            "Identify common harness defects, game-specific problems, transferable gameplay knowledge, "
+            "script consolidation decisions, and prioritized score-improvement recommendations. "
+            "Avoid restating evidence without a decision.\n\nCROSS-GAME EVIDENCE JSON:\n" +
+            json.dumps(cross_payload, ensure_ascii=False, separators=(",", ":")))
+        cross_size = serialized_request_characters(cross_prompt, [], CROSS_GAME_ASSESSMENT_SCHEMA,
+            system_prompt=AGGREGATE_POSTMORTEM_PROMPT)
+        if serialized_request_characters(cross_prompt, [], CROSS_GAME_ASSESSMENT_SCHEMA,
+                system_prompt=AGGREGATE_POSTMORTEM_PROMPT) > POSTMORTEM_MAX_SERIALIZED_CHARS:
+            # The cross-game input contains only already summarized assessments. Bound
+            # unusually verbose model text without dropping game or benchmark identities.
+            for record in cross_payload["game_assessments"].values():
+                assessment = record.get("assessment") if isinstance(record, Mapping) else None
+                if isinstance(assessment, Mapping):
+                    for key, value in assessment.items():
+                        if isinstance(value, str):
+                            assessment[key] = value[:1200]
+                        elif isinstance(value, list):
+                            assessment[key] = [str(item)[:1200] for item in value[:20]]
+            cross_prompt = ("Synthesize the per-game assessments and deterministic benchmark evidence. "
+                "Identify common harness defects, game-specific problems, transferable gameplay knowledge, "
+                "script consolidation decisions, and prioritized score-improvement recommendations. "
+                "Avoid restating evidence without a decision.\n\nCROSS-GAME EVIDENCE JSON:\n" +
+                json.dumps(cross_payload, ensure_ascii=False, separators=(",", ":")))
+            cross_size = serialized_request_characters(cross_prompt, [],
+                CROSS_GAME_ASSESSMENT_SCHEMA, system_prompt=AGGREGATE_POSTMORTEM_PROMPT)
+        if backend is None:
+            cross_assessment = {"status": "unavailable", "error": backend_error or
+                "postmortem backend unavailable"}
+        elif cross_size > POSTMORTEM_MAX_SERIALIZED_CHARS:
+            cross_assessment = {"status": "unavailable", "error":
+                f"input_too_large: {cross_size} characters after compaction"}
+        else:
+            request_attempts += 1
+            try:
+                if is_isolated_backend:
+                    value, cross_latency = _run_isolated_aggregate(
+                        lambda local: _assessment_request(cross_prompt, [],
+                            CROSS_GAME_ASSESSMENT_SCHEMA, local), model=backend.model,
+                        effort=backend.effort, timeout_s=backend.timeout_s)
+                else:
+                    value, cross_latency = _assessment_request(cross_prompt, [],
+                        CROSS_GAME_ASSESSMENT_SCHEMA, backend)
+                cross_assessment = {"status": "complete", "assessment": value,
+                    "latency_s": cross_latency,
+                    "request_evidence": {"serialized_request_characters": cross_size,
+                        "screenshot_count": 0}}
+            except Exception as exc:
+                cross_assessment = {"status": "unavailable",
+                    "error": f"{type(exc).__name__}: {exc}"[:300]}
+    if backend is not None:
         try:
-            image_cache_path = Path(image_cache)
-            if image_cache_path.is_dir() and image_cache_path.name.startswith("postmortem-requests-"):
-                import shutil
-                shutil.rmtree(image_cache_path, ignore_errors=True)
-        except OSError:
+            backend.close()
+        except Exception:
             pass
-        reports.append(report)
+
     from tools.gga_script_consolidation import run_script_consolidation
     consolidation_episodes = [{"game_id": game_id, "events": events}
         for (_run_id, game_id, _episode_id), events in grouped.items()]
     try:
-        consolidation = run_script_consolidation(consolidation_episodes, root, client,
+        consolidation = run_script_consolidation(consolidation_episodes, root, None,
             postmortems=reports)
     except Exception as exc:
         message = f"{type(exc).__name__}: {exc}"[:300]
-        consolidation_path = root / "postmortem" / "script_consolidation.md"
-        consolidation_path.parent.mkdir(parents=True, exist_ok=True)
-        consolidation_path.write_text(
-            "# Script Consolidation\n\nAnalysis unavailable: " + message + "\n",
+        path = root / "postmortem" / "script_consolidation.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# Script Consolidation\n\nAnalysis unavailable: " + message + "\n",
             encoding="utf-8")
         consolidation = {"status": "failed", "report": "postmortem/script_consolidation.md",
-            "error": message, "recommendation_count": 0, "latency_s": None}
-
-    if client is not None:
-        try:
-            client.close()
-        except Exception:
-            pass
-
+            "error": message}
+    import shutil
+    shutil.rmtree(image_cache, ignore_errors=True)
+    result = {"schema_version": 2, "provider": "codex_app_server", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "episodes": reports,
+        "game_assessments": game_assessments, "cross_game_assessment": cross_assessment,
+        "llm_request_count": request_attempts, "llm_request_limit": request_limit,
+        "llm_request_latencies_s": {**per_game_latencies,
+            **({"cross_game": cross_latency} if cross_latency is not None else {})},
+        "script_consolidation": consolidation}
     report_root = root / "postmortem"
     report_root.mkdir(parents=True, exist_ok=True)
-    result = {"schema_version": 1, "provider": "codex_app_server", "model": "gpt-6-luna",
-        "reasoning_effort": "medium", "episodes": reports,
-        "visual_review_failures": sum(row["visual_status"] != "complete" for row in reports),
-        "script_consolidation": consolidation}
     (report_root / "postmortem.json").write_text(json.dumps(result, ensure_ascii=False,
         indent=2, allow_nan=False) + "\n", encoding="utf-8")
     (report_root / "postmortem.md").write_text(render_postmortem(result), encoding="utf-8")
-    return {"status": "complete" if result["visual_review_failures"] == 0 else "partial",
+    failed = sum(value.get("status") != "complete" for value in game_assessments.values()) + int(
+        cross_assessment.get("status") != "complete")
+    return {"status": "complete" if failed == 0 else "partial",
         "report": "postmortem/postmortem.md", "episodes": len(reports),
-        "visual_review_failures": result["visual_review_failures"],
-        "script_consolidation": consolidation,
-        "last_error": client_error}
+        "game_assessments": len(game_assessments), "cross_game_status": cross_assessment["status"],
+        "llm_request_count": request_attempts, "llm_request_limit": request_limit,
+        "assessment_failures": failed, "script_consolidation": consolidation,
+        "last_error": backend_error}

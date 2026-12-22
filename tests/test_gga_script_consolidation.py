@@ -408,7 +408,8 @@ def test_rejected_assessments_never_appear_as_recommended_scripts():
 def test_run_postmortem_calls_consolidation_after_visual_review_and_writes_report(tmp_path):
     from PIL import Image
 
-    from tools.gga_postmortem import VISUAL_REVIEW_SCHEMA, run_postmortem
+    from tools.gga_postmortem import (CROSS_GAME_ASSESSMENT_SCHEMA, GAME_ASSESSMENT_SCHEMA,
+        run_postmortem)
 
     episode = tmp_path / "episodes" / "episode-1"
     episode.mkdir(parents=True)
@@ -476,19 +477,12 @@ def test_run_postmortem_calls_consolidation_after_visual_review_and_writes_repor
 
         def run_structured(self, *, prompt, image_paths, schema):
             self.calls.append((prompt, image_paths, schema))
-            if schema == VISUAL_REVIEW_SCHEMA:
-                return ({"parsed": {"state_assessments": [
-                    {"screenshot_id": key, "state": "active_gameplay",
-                     "visible_progress": key == "obs-after", "action_correlated_change": key == "obs-after",
-                     "summary": "Active gameplay"} for key in ("obs-before", "obs-during", "obs-after")],
-                    "problems": [], "overall_summary": "Score rises after the generated script."}}, 0.2)
-            return ({"parsed": {"assessments": [{"script_id": "exp-fire-move",
-                "decision": "retain",
-                "observed_outcome": "Score rose from 0 to 10.",
-                "retention_reason": "Combines motion and firing.",
-                "transferability": "May transfer to shooters.",
-                "dependencies": "Left mouse must fire.",
-                "equivalent_library_script_ids": [], "confidence": "Medium"}]}}, 0.3)
+            if schema == GAME_ASSESSMENT_SCHEMA:
+                return ({"parsed": {**{name: {"summary": name, "evidence_ids": []}
+                    for name in ("gameplay", "recovery", "execution", "strategic_llm", "ocr", "memory")},
+                    "recommendations": []}}, 0.2)
+            assert schema == CROSS_GAME_ASSESSMENT_SCHEMA
+            return ({"parsed": {name: [] for name in schema["required"]}}, 0.3)
 
         def close(self):
             pass
@@ -499,7 +493,9 @@ def test_run_postmortem_calls_consolidation_after_visual_review_and_writes_repor
     assert result["script_consolidation"]["status"] == "game_local_scripts"
     assert result["script_consolidation"]["recommendation_count"] == 0
     assert result["script_consolidation"]["assessment_count"] == 0
-    assert len(client.calls) == 1
+    assert len(client.calls) == 2
+    assert client.calls[0][2] == GAME_ASSESSMENT_SCHEMA
+    assert client.calls[1][2] == CROSS_GAME_ASSESSMENT_SCHEMA
     report = (tmp_path / "postmortem" / "script_consolidation.md").read_text()
     assert "Executable scripts remain local to their game episode" in report
     assert "memory.md" in report
