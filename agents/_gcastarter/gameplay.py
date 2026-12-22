@@ -148,6 +148,7 @@ class GcaStarterGameplayMixin:
         self._strategic_recovery_recommendation = None
         self._strategic_task = None
         self._strategic_completed = None
+        self._strategic_completed_queue = deque()
         self._strategic_scheduler_task = None
         self._strategic_scheduler_wake = asyncio.Event()
         self._strategic_response_processed = asyncio.Event()
@@ -180,6 +181,7 @@ class GcaStarterGameplayMixin:
         self._active_step_remaining_frames = 0
         self._active_step_fps = 20.0
         self._strategic_submission = None
+        self._strategic_submissions = {}
         self._strategic_context_generation = 0
         self._gameplay_title_invalidated = False
         self._strategic_scene_id = None
@@ -1547,7 +1549,7 @@ class GcaStarterGameplayMixin:
         self._strategic_screenshots.append((elapsed,
             str(getattr(observation, "observation_id", "")), screenshot))
 
-    def _strategic_prompt(self, now: float, *, snapshot=None
+    def _strategic_prompt(self, now: float, *, snapshot=None, return_request_evidence=False
                           ) -> tuple[str, list[Path], list[dict[str, Any]]]:
         snapshot = snapshot if isinstance(snapshot, Mapping) else {}
         context = self._context
@@ -1634,6 +1636,7 @@ class GcaStarterGameplayMixin:
                 "changes, and return the complete known set in objective_indicators. "
                 "Use kind score for the current score and resource for gameplay counters.\n"
                 f"{json.dumps(snapshot.get('objective_indicators', getattr(self, '_objective_indicators', [])), ensure_ascii=False)}")
+        outcome_evidence = []
         if getattr(self, "debug_dump_writer", None) is not None:
             screenshot_ids = {str(oid) for _elapsed, oid, _path in screenshots}
             text_window = [row for row in snapshot.get("gameplay_text",
@@ -1674,8 +1677,11 @@ class GcaStarterGameplayMixin:
                     "gameplay recommendations or findings. Return them in the optional "
                     "execution_assessments field.\n" + json.dumps(outcome_evidence,
                         ensure_ascii=False, separators=(",", ":")))
-        return prompt, [path for _, _, path in screenshots], [
-            {"t": t, "observation_id": oid} for t, oid, _ in screenshots]
+        result = (prompt, [path for _, _, path in screenshots], [
+            {"t": t, "observation_id": oid} for t, oid, _ in screenshots])
+        if return_request_evidence:
+            return (*result, list(outcome_evidence), [dict(row) for row in history])
+        return result
 
     def _submit_strategic_request(self, observation, *, recovery_id=None) -> bool:
         return self._submit_strategic_request_internal(observation, recovery_id=recovery_id)
@@ -1710,7 +1716,8 @@ class GcaStarterGameplayMixin:
             "lifecycle_keys": list(getattr(controls, "lifecycle_keys", ()) or ()),
             "start_keys": list(getattr(controls, "start_keys", ()) or ()),
             "restart_keys": list(getattr(controls, "restart_keys", ()) or ()),
-            "allow_mouse": bool(getattr(controls, "allow_mouse", True))}
+            "allow_mouse": bool(getattr(controls, "allow_mouse",
+                getattr(self, "_allow_mouse", True)))}
         recognition = getattr(getattr(self, "_start_restart", None),
             "_last_recognition", None)
         lifecycle = {"state": getattr(self, "_lifecycle_state", "unknown"),
@@ -1736,6 +1743,7 @@ class GcaStarterGameplayMixin:
 
     def _prepare_strategic_request(self, observation, recovery_id=None, snapshot=None):
         """Build prompt and prepare images away from the gameplay callback."""
+        preparation_started = time.monotonic()
         file_started = time.monotonic()
         if recovery_id is None:
             snapshot = self._materialize_strategic_snapshot_screenshots(snapshot,
@@ -1755,9 +1763,11 @@ class GcaStarterGameplayMixin:
         if recovery_id is not None:
             prompt, images, image_index = self._strategic_recovery_prompt(observation,
                 snapshot=snapshot)
+            execution_evidence, execution_history = [], []
         else:
-            prompt, images, image_index = self._strategic_prompt(float(observation.t),
-                snapshot=snapshot)
+            prompt, images, image_index, execution_evidence, execution_history = \
+                self._strategic_prompt(float(observation.t), snapshot=snapshot,
+                    return_request_evidence=True)
         prompt_duration = time.monotonic() - prompt_started
         screenshot_started = time.monotonic()
         llm_images = [prepare_strategic_screenshot(path, self._strategic_temp.name)
@@ -1765,7 +1775,11 @@ class GcaStarterGameplayMixin:
         screenshot_duration = time.monotonic() - screenshot_started
         return prompt, images, image_index, llm_images, {
             "prompt_construction_s": prompt_duration,
-            "screenshot_preparation_s": file_preparation_duration + screenshot_duration}
+            "screenshot_preparation_s": file_preparation_duration + screenshot_duration,
+            "preparation_started_monotonic": preparation_started,
+            "preparation_duration_s": time.monotonic() - preparation_started,
+            "execution_assessment_evidence": execution_evidence,
+            "execution_history": execution_history}
 
     def _materialize_strategic_snapshot_screenshots(self, snapshot, *, now=None):
         """Write in-memory observation frames from the shallow snapshot off-loop."""
@@ -1792,7 +1806,6 @@ class GcaStarterGameplayMixin:
         if self._strategic_task is not None or self._script_library is None:
             return False
         request_type = "strategic_recovery" if recovery_id is not None else "strategic_scripts"
-        prep_started = time.monotonic()
         if prepared is not None:
             prompt, images, image_index, llm_images, prep_metrics = prepared
         else:
@@ -1814,12 +1827,12 @@ class GcaStarterGameplayMixin:
             "images": images, "image_index": image_index, "observation": observation,
             "source_observation_id": getattr(observation, "observation_id", None),
             "execution_assessment_evidence": (list(
-                getattr(self, "_last_strategic_execution_assessment_evidence", ()))
+                prep_metrics.get("execution_assessment_evidence", ()))
                 if request_type == "strategic_scripts" and
                 getattr(self, "debug_dump_writer", None) is not None else []),
             "execution_history_available": request_type == "strategic_scripts",
             "execution_history_submitted": ([dict(row) for row in
-                getattr(self, "_last_strategic_execution_history", ())]
+                prep_metrics.get("execution_history", ())]
                 if request_type == "strategic_scripts" else None),
             "submitted_screenshot_observation_ids": [str(item["observation_id"])
                 for item in image_index if item.get("observation_id")],
@@ -1827,8 +1840,9 @@ class GcaStarterGameplayMixin:
             "context_generation": int(getattr(self, "_strategic_context_generation", 0)),
             "request_started_monotonic": self._strategic_request_started_at,
             "scheduled_monotonic": scheduled_monotonic,
-            "preparation_duration_s": time.monotonic() - prep_started,
             **prep_metrics}
+        self._strategic_submissions = getattr(self, "_strategic_submissions", {})
+        self._strategic_submissions[request_id] = self._strategic_submission
         request_sources = getattr(self, "_strategic_request_sources", None)
         if not isinstance(request_sources, dict):
             request_sources = self._strategic_request_sources = {}
@@ -1918,7 +1932,9 @@ class GcaStarterGameplayMixin:
                 "score_changes": tuple(dict(row) for row in getattr(
                     self, "_debug_score_changes", ())),
                 "indicator_changes": tuple(dict(row) for row in getattr(
-                    self, "_debug_indicator_changes", ()))})
+                    self, "_debug_indicator_changes", ())),
+                "context_generation": int(getattr(self, "_strategic_context_generation", 0)),
+                "episode_id": getattr(observation, "episode_id", None)})
         self._strategic_scheduler_wake_monotonic = time.monotonic()
         self._strategic_scheduler_wake.set()
 
@@ -1950,16 +1966,33 @@ class GcaStarterGameplayMixin:
                 continue
             if active_gameplay and bool(getattr(self, "_gameplay_confirmed", False)):
                 due_game_time = float(getattr(self, "_next_strategic_at", 0.0))
-                due = float(observation.t) >= due_game_time
+                deadline = getattr(self, "_next_strategic_deadline_monotonic", None)
+                if deadline is None:
+                    remaining = max(0.0, due_game_time - float(observation.t))
+                    deadline = time.monotonic() + remaining
+                    self._next_strategic_deadline_monotonic = deadline
+                due = time.monotonic() >= deadline
                 request_recovery_id = None
             elif (not active_gameplay and recovery_id and recovery_ready and
                     getattr(self, "_lifecycle_state", "unknown") in {"start", "restart"}):
-                next_due = getattr(self, "_next_recovery_strategic_at", None)
-                due = next_due is None or float(observation.t) >= float(next_due)
+                deadline = getattr(self, "_next_recovery_strategic_deadline_monotonic", None)
+                due = deadline is None or time.monotonic() >= float(deadline)
                 request_recovery_id = recovery_id
             else:
                 continue
-            if not due or self._strategic_task is not None:
+            if not due:
+                try:
+                    await asyncio.wait_for(self._strategic_scheduler_wake.wait(),
+                        timeout=max(0.0, float(deadline) - time.monotonic()))
+                except asyncio.TimeoutError:
+                    self._strategic_scheduler_wake.set()
+                continue
+            if self._strategic_task is not None:
+                try:
+                    await self._strategic_task
+                except (asyncio.CancelledError, Exception):
+                    if asyncio.current_task().cancelling():
+                        raise
                 continue
             scheduled = time.monotonic()
             self._strategic_schedule_due_monotonic = scheduled
@@ -1977,7 +2010,15 @@ class GcaStarterGameplayMixin:
                 continue
             # Preparation may have outlived the recovery opportunity or gameplay context.
             latest = self._strategic_latest_snapshot
-            if latest is None or latest[0] is not observation:
+            if (latest is None or latest[4].get("context_generation") !=
+                    request_snapshot.get("context_generation") or
+                    latest[4].get("episode_id") != request_snapshot.get("episode_id") or
+                    (request_recovery_id is None and
+                        (not latest[1] or not getattr(self, "_gameplay_confirmed", False))) or
+                    (request_recovery_id is not None and
+                        (latest[2] != request_recovery_id or not latest[3] or
+                         getattr(self, "_lifecycle_state", "unknown") not in
+                            {"start", "restart"}))):
                 self._strategic_scheduler_wake.set()
                 continue
             if not self._submit_strategic_request_internal(observation,
@@ -1987,8 +2028,12 @@ class GcaStarterGameplayMixin:
             if request_recovery_id is None:
                 while self._next_strategic_at <= float(observation.t):
                     self._next_strategic_at += self._strategic_interval_s
+                self._next_strategic_deadline_monotonic = time.monotonic() + \
+                    self._strategic_interval_s
             else:
                 self._next_recovery_strategic_at = float(observation.t) + \
+                    self._strategic_interval_s
+                self._next_recovery_strategic_deadline_monotonic = time.monotonic() + \
                     self._strategic_interval_s
             request_task = self._strategic_task
             submission = self._strategic_submission or {}
@@ -1996,12 +2041,10 @@ class GcaStarterGameplayMixin:
             try:
                 await request_task
             except asyncio.CancelledError:
-                raise
+                if asyncio.current_task().cancelling():
+                    raise
             except Exception:
                 pass
-            # Preserve the established done-callback -> gameplay harvest handoff.
-            await self._strategic_response_processed.wait()
-            self._strategic_response_processed.clear()
             latest = self._strategic_latest_snapshot
             if getattr(self, "debug_dump_writer", None) is not None:
                 observation_id = (getattr(latest[0], "observation_id", None)
@@ -2058,6 +2101,19 @@ class GcaStarterGameplayMixin:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def _cancel_strategic_inference_for_context_reset(self) -> None:
+        """Finish cancellation bookkeeping before clearing prior-context metadata."""
+        task = getattr(self, "_strategic_task", None)
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            # Let the request done callback publish its cancellation outcome.
+            await asyncio.sleep(0)
+        self._strategic_completed = None
+        getattr(self, "_strategic_completed_queue", deque()).clear()
+        self._strategic_submission = None
+        self._strategic_submissions = {}
+
     def _schedule_strategic_request(self, observation) -> None:
         """Submit an overdue request and advance only after a real submission.
 
@@ -2106,21 +2162,36 @@ class GcaStarterGameplayMixin:
         self._strategic_task = None
         try:
             payload, latency = task.result()
-            self._strategic_completed = (request_id, payload, float(latency), None,
-                                         source_elapsed, time.monotonic())
+            completed = (request_id, payload, float(latency), None,
+                         source_elapsed, time.monotonic())
         except asyncio.CancelledError:
-            self._strategic_completed = (request_id, None, 0.0, "cancelled", source_elapsed,
-                                         time.monotonic())
+            completed = (request_id, None, 0.0, "cancelled", source_elapsed,
+                         time.monotonic())
         except Exception as exc:
-            self._strategic_completed = (request_id, None, 0.0,
+            completed = (request_id, None, 0.0,
                 f"{type(exc).__name__}: {exc}"[:240], source_elapsed, time.monotonic())
+        if getattr(self, "_strategic_completed", None) is None:
+            self._strategic_completed = completed
+        else:
+            queue = getattr(self, "_strategic_completed_queue", None)
+            if queue is None:
+                queue = self._strategic_completed_queue = deque()
+            queue.append(completed)
+        wake = getattr(self, "_strategic_scheduler_wake", None)
+        if wake is not None:
+            wake.set()
 
     def _harvest_strategic_response(self, observation) -> None:
         completed, self._strategic_completed = self._strategic_completed, None
         if completed is None:
+            queue = getattr(self, "_strategic_completed_queue", None)
+            if queue:
+                completed = queue.popleft()
+        if completed is None:
             return
         request_id, result, latency, error, source_elapsed, response_arrived = completed
-        submission = self._strategic_submission or {}
+        submissions = getattr(self, "_strategic_submissions", {})
+        submission = submissions.pop(request_id, None) or self._strategic_submission or {}
         self._strategic_submission = None
         request_type = str(submission.get("request_type") or "strategic_scripts")
         writer = getattr(self, "_trace_writer", None)
@@ -2538,8 +2609,8 @@ class GcaStarterGameplayMixin:
     async def _decide_script_v2(self, observation):
         callback_started = time.monotonic()
         callback_cpu_started = time.process_time()
-        if getattr(self, "_strategic_scheduler_task", None) is None and not getattr(
-                self, "cpu_only", False):
+        scheduler = getattr(self, "_strategic_scheduler_task", None)
+        if (scheduler is None or scheduler.done()) and not getattr(self, "cpu_only", False):
             self._ensure_strategic_scheduler_state()
             self._strategic_scheduler_task = asyncio.create_task(
                 self._run_strategic_scheduler(), name="gcastarter-strategic-scheduler")
@@ -2558,6 +2629,9 @@ class GcaStarterGameplayMixin:
                 float(observation.t) == float(self.explorer.last_elapsed) and
                 not observation.previous_result)
         if episode_restarted:
+            # Block the old snapshot before yielding to inference cancellation.
+            self._gameplay_confirmed = False
+            await self._cancel_strategic_inference_for_context_reset()
             previous_score = getattr(self.explorer, "last_cumulative_score", None)
             self._reset_v2_explorer(info, float(observation.t))
             self._invalidate_v2_score_context(reason="episode_restart",

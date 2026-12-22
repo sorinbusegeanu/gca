@@ -26,8 +26,8 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V3.2.22"
-BENCHMARK_VERSION = "V3.2.22-GCA-Starter"
+VERSION = "V3.2.25"
+BENCHMARK_VERSION = "V3.2.25-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -155,8 +155,8 @@ def _models_endpoint(base_url: str | None = None) -> str:
     return base + "/models" if base.endswith("/v1") else base + "/v1/models"
 
 
-def _preflight_model(model: str, base_url: str | None = None) -> tuple[bool, str | None]:
-    """Verify the OpenAI-compatible endpoint is up and advertises the requested model."""
+def _fetch_endpoint_models(base_url: str | None = None) -> tuple[list[str] | None, str | None]:
+    """Return model IDs advertised by an OpenAI-compatible endpoint."""
     request = urllib.request.Request(_models_endpoint(base_url), method="GET")
     api_key = os.environ.get("GAMESCALING_API_KEY") or os.environ.get("MODEL_API_KEY")
     if api_key:
@@ -165,13 +165,36 @@ def _preflight_model(model: str, base_url: str | None = None) -> tuple[bool, str
         with urllib.request.urlopen(request, timeout=5.0) as response:
             body = json.loads(response.read())
     except urllib.error.HTTPError as exc:
-        return False, f"model endpoint preflight failed: HTTP {exc.code} from /v1/models"
+        return None, f"model endpoint preflight failed: HTTP {exc.code} from /v1/models"
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        return False, f"model endpoint preflight failed: {type(exc).__name__}"
+        return None, f"model endpoint preflight failed: {type(exc).__name__}"
     except (json.JSONDecodeError, TypeError, ValueError) as exc:
-        return False, f"model endpoint preflight failed: invalid /v1/models response ({type(exc).__name__})"
-    available = [item.get("id") for item in body.get("data", ())
+        return None, f"model endpoint preflight failed: invalid /v1/models response ({type(exc).__name__})"
+    if not isinstance(body, dict):
+        return None, "model endpoint preflight failed: invalid /v1/models response (object required)"
+    entries = body.get("data")
+    if not isinstance(entries, list):
+        return None, "model endpoint preflight failed: invalid /v1/models response (data list required)"
+    available = [item.get("id") for item in entries
                  if isinstance(item, dict) and isinstance(item.get("id"), str)]
+    return available, None
+
+
+def _preflight_available_model(base_url: str | None = None) -> tuple[str | None, str | None]:
+    """Resolve the endpoint's first advertised model for flexible local backends."""
+    available, error = _fetch_endpoint_models(base_url)
+    if error:
+        return None, error
+    if not available:
+        return None, "model endpoint advertises no available models"
+    return available[0], None
+
+
+def _preflight_model(model: str, base_url: str | None = None) -> tuple[bool, str | None]:
+    """Verify the endpoint is up and advertises a specific configured model."""
+    available, error = _fetch_endpoint_models(base_url)
+    if error:
+        return False, error
     if model not in available:
         offered = ", ".join(available) if available else "none"
         return False, f"model endpoint does not advertise requested model {model!r}; available: {offered}"
@@ -460,7 +483,11 @@ def main(argv: list[str] | None = None) -> int:
     endpoint = (GLIMMER_ENDPOINT if cli.glimmer else QWEN4_ENDPOINT if cli.qwen4 else
                 QWEN38_ENDPOINT if cli.qwen3_8 else None)
     eval_start_restart = bool(cli.eval_start_restart)
-    if use_local_model_api and not cli.cpu and not eval_start_restart:
+    if (cli.glimmer or cli.qwen4) and not cli.cpu and not eval_start_restart:
+        model_id, error = _preflight_available_model(endpoint)
+        if model_id is None:
+            parser.error(error or "model endpoint preflight failed")
+    elif use_local_model_api and not cli.cpu and not eval_start_restart:
         ready, error = _preflight_model(model_id, endpoint)
         if not ready:
             parser.error(error or "model endpoint preflight failed")

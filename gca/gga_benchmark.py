@@ -1970,6 +1970,21 @@ _VERSION_EXECUTION_PROFILES["V3.2.22-GCA-Starter"] = {
     "starter_version": "V3.2.22",
     "profile_description": "GCA Starter V3.2.22 schedules strategic requests independently of CPU decisions, prepares screenshots and prompts in background workers from the latest observation/execution snapshot, and records correlated P01-P12 scheduling, preparation, OCR, callback, inference, debug queue and CPU measurements for per-game postmortem; gameplay prompts, selection, recovery and reward remain unchanged",
 }
+_VERSION_EXECUTION_PROFILES["V3.2.23-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.22-GCA-Starter"],
+    "starter_version": "V3.2.23",
+    "profile_description": "GCA Starter V3.2.23 fixes B38-B45: accepts prepared requests across same-context observations, schedules by monotonic deadlines without waiting for gameplay harvest, survives inference cancellation and can restart, carries request-scoped execution evidence and full preparation timing, cancels and invalidates prior-context inference on episode reset, and consistently grounds and classifies strategic mouse recovery actions; gameplay behavior and reward calculation are unchanged",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.24-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.23-GCA-Starter"],
+    "starter_version": "V3.2.24",
+    "profile_description": "GCA Starter V3.2.24 retains opt-in Meta Muse-Glimmer 1.5 30B and resolves the Glimmer backend to the first model advertised by its configured OpenAI-compatible endpoint rather than requiring a fixed model ID; other model preflight behavior is unchanged",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.25-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.24-GCA-Starter"],
+    "starter_version": "V3.2.25",
+    "profile_description": "GCA Starter V3.2.25 resolves both Qwen4 and Glimmer model IDs from the first model advertised by their configured OpenAI-compatible endpoints rather than requiring fixed IDs; Qwen3.8 validation is unchanged",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -2128,7 +2143,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.22"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.25"}
 
 
 def latest_registered_version(agent: str,

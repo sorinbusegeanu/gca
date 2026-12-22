@@ -716,6 +716,21 @@ def test_model_preflight_checks_advertised_vllm_model(monkeypatch):
     assert "available: Qwen/Qwen3.5-0.8B" in error
 
 
+def test_gcastarter_resolves_first_advertised_model_without_name_match(monkeypatch):
+    import io
+    import urllib.request
+    import tools.gcastarter as runner
+
+    class Response(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *_args): self.close()
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout:
+        Response(b'{"data":[{"id":"strata-current-model"},{"id":"other"}]}'))
+    assert runner._preflight_available_model("http://strata.test/v1") == (
+        "strata-current-model", None)
+
+
 def test_v2_runner_rejects_non_codex_models():
     import tools.gcastarter as runner
 
@@ -1141,8 +1156,8 @@ def test_gcastarter_qwen4_runner_uses_strata_endpoint(
 
     observed = {}
     monkeypatch.setattr(runner, "ROOT", tmp_path)
-    monkeypatch.setattr(runner, "_preflight_model", lambda model, endpoint=None:
-        (observed.update(preflight=(model, endpoint)) or (True, None)))
+    monkeypatch.setattr(runner, "_preflight_available_model", lambda endpoint=None:
+        (observed.update(preflight_endpoint=endpoint) or ("qwen4-server-alias", None)))
 
     async def fake_benchmark(args, *, game_started=None):
         observed.update(model=args.strategic_model.model_id, backend=args.strategic_model.backend,
@@ -1161,8 +1176,8 @@ def test_gcastarter_qwen4_runner_uses_strata_endpoint(
 
     assert runner.main(["--qwen4", "--fasteval", "--strategic-prompt", "v2"]) == 0
     expected_endpoint = "http://127.0.0.1:8080/v1"
-    assert observed == {"preflight": ("qwen4-35b-a3b-compact", expected_endpoint),
-        "model": "qwen4-35b-a3b-compact", "backend": "gamescaling",
+    assert observed == {"preflight_endpoint": expected_endpoint,
+        "model": "qwen4-server-alias", "backend": "gamescaling",
         "endpoint": expected_endpoint, "version": runner.BENCHMARK_VERSION,
         "strategic_prompt": "v2", "reasoning_effort": "low"}
     assert f"version={runner.VERSION}" in capsys.readouterr().out
@@ -1176,8 +1191,8 @@ def test_gcastarter_glimmer_runner_uses_strata_endpoint(
 
     observed = {}
     monkeypatch.setattr(runner, "ROOT", tmp_path)
-    monkeypatch.setattr(runner, "_preflight_model", lambda model, endpoint=None:
-        (observed.update(preflight=(model, endpoint)) or (True, None)))
+    monkeypatch.setattr(runner, "_preflight_available_model", lambda endpoint=None:
+        (observed.update(preflight_endpoint=endpoint) or ("strata-current-model", None)))
 
     async def fake_benchmark(args, *, game_started=None):
         observed.update(model=args.strategic_model.model_id,
@@ -1195,8 +1210,8 @@ def test_gcastarter_glimmer_runner_uses_strata_endpoint(
 
     assert runner.main(["--glimmer", "--fasteval", "--strategic-prompt", "v3"]) == 0
     expected_endpoint = "http://127.0.0.1:8080/v1"
-    assert observed == {"preflight": ("glimmer-nvfp4", expected_endpoint),
-        "model": "glimmer-nvfp4", "backend": "gamescaling",
+    assert observed == {"preflight_endpoint": expected_endpoint,
+        "model": "strata-current-model", "backend": "gamescaling",
         "endpoint": expected_endpoint, "reasoning_effort": None}
     assert f"version={runner.VERSION}" in capsys.readouterr().out
 

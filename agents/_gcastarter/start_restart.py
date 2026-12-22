@@ -1399,7 +1399,7 @@ class StartRestart:
             self._deferred_execution_feedback = None
         action = self._candidates[self._candidate_index]
         recommended = self._ground_strategic_recovery_action(
-            strategic_recovery_action, self._candidates)
+            strategic_recovery_action, self._candidates, allow_mouse=allow_mouse)
         is_recommended = recommended is not None and action == recommended
         attempt_id = uuid.uuid4().hex
         self._yield_gameplay_after_attempt = False

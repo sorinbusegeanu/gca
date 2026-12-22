@@ -1635,6 +1635,36 @@ def test_strategic_recovery_click_must_match_current_visible_button(monkeypatch)
     assert decision.reason == "grounded lifecycle recovery"
 
 
+def test_strategic_mouse_recommendation_is_classified_when_mouse_is_allowed(monkeypatch):
+    _recognition(monkeypatch, feature.LifecycleRecognition("restart", "GAME OVER Play",
+        button=(0.4, 0.6)))
+    controller = feature.StartRestart()
+    original_ground = feature.StartRestart._ground_strategic_recovery_action
+    mouse_permissions = []
+    def ground(action, candidates, *, allow_mouse=False):
+        mouse_permissions.append(allow_mouse)
+        return original_ground(action, candidates, allow_mouse=allow_mouse)
+    monkeypatch.setattr(feature.StartRestart, "_ground_strategic_recovery_action",
+        staticmethod(ground))
+    first = controller.observe(_frame(), elapsed_s=0.0, observation_id="mouse-rec-1",
+        allow_mouse=True)
+    controller.observe(_frame(), elapsed_s=.2, observation_id="mouse-rec-2",
+        allow_mouse=True, previous_execution_status="failed",
+        previous_execution_attempt_id=first.attempt_id)
+    decision = controller.observe(_frame(), elapsed_s=.4, observation_id="mouse-rec-3",
+        allow_mouse=True, strategic_recovery_action={"click_coordinates": [0.4, 0.6]})
+    assert mouse_permissions and all(mouse_permissions)
+
+
+def test_strategic_mouse_recommendation_is_rejected_when_mouse_is_not_allowed(monkeypatch):
+    _recognition(monkeypatch, feature.LifecycleRecognition("restart", "GAME OVER Play",
+        button=(0.4, 0.6)))
+    controller = feature.StartRestart()
+    decision = controller.observe(_frame(), elapsed_s=0.0, observation_id="mouse-denied",
+        allow_mouse=False, strategic_recovery_action={"click_coordinates": [0.4, 0.6]})
+    assert decision.action is None or decision.action.get("mouse_position") is None
+
+
 def test_strategic_recovery_reopens_exhausted_candidate_pool_after_failed_attempt(monkeypatch):
     _recognition(monkeypatch, feature.LifecycleRecognition(
         "restart", "GAME OVER Press Space to restart", restart_key="Space"))
