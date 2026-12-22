@@ -1935,6 +1935,26 @@ _VERSION_EXECUTION_PROFILES["V3.2.15-GCA-Starter"] = {
     "starter_version": "V3.2.15",
     "profile_description": "GCA Starter V3.2.15 binds each strategic recovery recommendation to its source screenshot and rejects it when StartRestart's existing visual similarity checks detect a changed recovery screen, allowing fresh assistance within the same recovery opportunity; recovery ownership and gameplay behavior remain unchanged",
 }
+_VERSION_EXECUTION_PROFILES["V3.2.16-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.15-GCA-Starter"],
+    "starter_version": "V3.2.16",
+    "profile_description": "GCA Starter V3.2.16 adds debug-only strategic assessment of recent script executions using verified physical status, pixel changes, source-correlated score and health/resource indicator deltas, and before/after observation screenshots; postmortem reports per-game assessment coverage, outcome counts and effective/ineffective counts per script; gameplay decisions, rewards and recovery are unchanged",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.17-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.16-GCA-Starter"],
+    "starter_version": "V3.2.17",
+    "profile_description": "GCA Starter V3.2.17 extends debug postmortem output with per-game coverage of physical, visual, score, health, resource and paired screenshot evidence for strategic script outcome assessments, and clarifies that model outcome labels and evidence availability are not causal or validated measures of script effectiveness; gameplay behavior is unchanged",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.18-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.17-GCA-Starter"],
+    "starter_version": "V3.2.18",
+    "profile_description": "GCA Starter V3.2.18 adds debug-only recommendation freshness metrics correlated by original strategic request, script and execution IDs; the per-game postmortem reports median and P95 request-to-response, response-to-execution and total recommendation age, plus total age by A03 outcome; gameplay behavior is unchanged",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.19-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.18-GCA-Starter"],
+    "starter_version": "V3.2.19",
+    "profile_description": "GCA Starter V3.2.19 extends debug-only observation evidence with passive/action-associated/uncertain indicator progress attribution, source-grounded current game state, stale spatial recommendation checks, repeated ineffective script/failure patterns, and validated execution/outcome evidence references; gameplay behavior, rewards, selection and recovery are unchanged",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -2093,7 +2113,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.15"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.19"}
 
 
 def latest_registered_version(agent: str,

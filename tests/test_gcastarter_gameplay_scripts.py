@@ -60,6 +60,92 @@ def test_recovery_score_ocr_is_drained_without_entering_reward_context():
     assert [reading["source_observation_id"] for reading in readings] == ["new-game"]
 
 
+def test_indicator_progress_distinguishes_passive_single_action_and_ambiguous_changes():
+    from agents._gcastarter.gameplay import _indicator_progress_attribution
+
+    assert _indicator_progress_attribution([]) == "passive"
+    assert _indicator_progress_attribution([{"input_bearing": False,
+        "physical_execution_status": "completed"}]) == "passive"
+    assert _indicator_progress_attribution([{"input_bearing": True,
+        "physical_execution_status": "completed"}]) == "action-associated"
+    assert _indicator_progress_attribution([
+        {"input_bearing": True, "physical_execution_status": "completed"},
+        {"input_bearing": True, "physical_execution_status": "completed"}]) == "uncertain"
+    assert _indicator_progress_attribution([{"physical_execution_status": "partial"}]) == "uncertain"
+
+
+def test_debug_current_state_keeps_source_evidence_and_lifecycle_reset():
+    from agents.gcastarter import GcaStarterPolicy
+    from types import SimpleNamespace
+
+    class Writer:
+        def __init__(self):
+            self.events = []
+
+        def submit_event(self, event_type, payload, **kwargs):
+            self.events.append((event_type, payload, kwargs))
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.debug_dump_writer = Writer()
+    policy._trace_writer = None
+    policy._score_context_generation = 2
+    policy._indicator_baselines = {"energy": {"name": "Energy", "kind": "resource",
+        "value": 7, "max_value": 10, "source_observation_id": "obs-h",
+        "source_timestamp_s": 1.5}}
+    policy._debug_failure_assessments = deque([{"identified_failure_message": "blocked",
+        "source_observation_id": "obs-f", "target_coordinates": [{
+            "coordinates": [0.2, 0.7], "coordinate_space": "normalized"}]}])
+    policy._a05_current_state = {"context_generation": 2, "score": None,
+        "indicators": {}, "failure_messages": []}
+    observation = SimpleNamespace(observation_id="obs-current", t=3.0)
+
+    policy._emit_a05_current_state(observation, score_readings=[{
+        "value": 11, "source_observation_id": "obs-score", "source_timestamp_s": 2.8}],
+        history_record={"script_id": "move", "script_execution_id": "exec-1",
+            "request_id": "req-1", "physical_execution_status": "completed",
+            "after_observation_id": "obs-after", "t": 2.6,
+            "execution_record": {"requested_inputs": {"keys": ["d"]}}})
+
+    event_type, payload, _kwargs = policy.debug_dump_writer.events[-1]
+    assert event_type == "gcastarter.current_game_state"
+    assert payload["score"] == {"value": 11, "source_observation_id": "obs-score",
+        "source_timestamp_s": 2.8}
+    assert payload["health_resources"][0]["source_observation_id"] == "obs-h"
+    assert payload["execution"]["execution_id"] == "exec-1"
+    assert payload["observed_failure_messages"][0]["target_coordinates"][0][
+        "coordinates"] == [0.2, 0.7]
+
+    policy._reset_a05_current_state(reason="restart")
+    assert policy._a05_current_state["score"] is None
+    assert policy._a05_current_state["indicators"] == {}
+    assert not policy._debug_failure_assessments
+
+
+def test_failure_assessment_retains_associated_target_coordinates():
+    from collections import deque
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = SimpleNamespace(debug_dump_writer=object(),
+        _gameplay_text_observations=deque([{"source_observation_id": "obs-f",
+            "source_timestamp_s": 2.0, "regions": [{"text": "Blocked by wall",
+                "bbox": [20, 30, 80, 60]}], "executions": [{"execution_id": "exec-1",
+                "script_id": "aim", "requested_inputs": {
+                    "mouse_position": [0.25, 0.75]}}]}]),
+        _failure_assessment_keys=set(), _debug_failure_assessments=deque())
+    policy._emit_v2_debug_event = lambda *_args: None
+
+    result = GcaStarterGameplayMixin._record_v2_failure_assessments(policy, [{
+        "source_observation_id": "obs-f", "failure_message": "Blocked by wall",
+        "script_relevance": "relevant", "associated_execution_ids": ["exec-1"]}],
+        request_id="assessment-request", request_source_observation_id="obs-new",
+        response_timestamp_s=3.0)
+
+    assert result[0]["target_coordinates"] == [{"execution_id": "exec-1",
+        "coordinates": [0.25, 0.75], "coordinate_space": "normalized"}]
+    assert policy._debug_failure_assessments[0]["source_observation_id"] == "obs-f"
+
+
 def test_gameplay_script_conversion_preserves_inputs_and_converts_normalized_position():
     from agents._gcastarter.strategic_scripts import script_step_to_action
 
@@ -343,11 +429,15 @@ def test_debug_outcome_assessments_require_matching_execution_and_supplied_scree
     from types import SimpleNamespace
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
 
-    policy = SimpleNamespace(debug_dump_writer=object(), _execution_assessment_keys=set())
+    policy = SimpleNamespace(debug_dump_writer=object(), _execution_assessment_keys=set(),
+        _execution_assessment_status_keys=set())
     emitted = []
     policy._emit_v2_debug_event = lambda event_type, payload: emitted.append((event_type, payload))
     evidence = [{"script_id": "fire-right", "execution_id": "inv-1",
-        "supporting_observation_ids": ["before-1", "after-1"]}]
+        "execution_request_id": "origin-1",
+        "supporting_observation_ids": ["before-1", "after-1"]},
+        {"script_id": "move", "execution_id": "inv-2",
+            "execution_request_id": "origin-2", "supporting_observation_ids": ["before-2"]}]
     assessments = [
         {"script_id": "fire-right", "execution_id": "inv-1", "outcome": "effective",
          "explanation": "Score increased.", "supporting_observation_ids": ["after-1"]},
@@ -355,14 +445,86 @@ def test_debug_outcome_assessments_require_matching_execution_and_supplied_scree
          "explanation": "Wrong script.", "supporting_observation_ids": ["after-1"]},
         {"script_id": "fire-right", "execution_id": "inv-1", "outcome": "effective",
          "explanation": "Unsupported screenshot.", "supporting_observation_ids": ["not-sent"]},
+        {"script_id": "fire-right", "execution_id": "inv-1", "outcome": "effective",
+         "explanation": "Duplicate assessment.", "supporting_observation_ids": ["after-1"]},
     ]
 
     accepted = GcaStarterGameplayMixin._record_v2_execution_assessments(
-        policy, assessments, request_id="req-1", evidence=evidence)
+        policy, assessments, request_id="req-1", evidence=evidence,
+        submitted_screenshot_ids=["before-1", "after-1", "unrelated"])
 
     assert len(accepted) == 1
     assert accepted[0]["execution_id"] == "inv-1"
-    assert [event[0] for event in emitted] == ["gcastarter.gameplay_outcome_assessment"]
+    assert accepted[0]["execution_request_id"] == "origin-1"
+    assert accepted[0]["evidence_reference_status"] == "directly_reviewed"
+    assert accepted[0]["outcome_basis"] == "inferred_from_directly_reviewed_evidence"
+    assert [event[0] for event in emitted] == [
+        "gcastarter.gameplay_outcome_assessment",
+        "gcastarter.gameplay_outcome_reference_issue",
+        "gcastarter.gameplay_outcome_reference_issue",
+        "gcastarter.gameplay_outcome_reference_issue",
+        "gcastarter.gameplay_outcome_evidence_status"]
+    assert emitted[0][1]["evidence_snapshot"] == evidence[0]
+    assert emitted[0][1]["submitted_screenshot_observation_ids"] == [
+        "after-1", "before-1", "unrelated"]
+    assert emitted[-1][1]["execution_id"] == "inv-2"
+    assert emitted[-1][1]["evidence_status"] == "unreviewed"
+    assert emitted[-2][1]["reference_status"] == "ambiguous"
+
+
+def test_debug_strategic_prompt_associates_script_with_physical_visual_and_indicator_evidence():
+    from collections import deque
+    from pathlib import Path
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = object.__new__(GcaStarterPolicy)
+    policy.strategic_prompt_variant = "v1"
+    policy._context = SimpleNamespace(game=SimpleNamespace(game_id="test", game_name="Test",
+        game_rules="Score points.", description="", player=SimpleNamespace(
+        controls=SimpleNamespace(), context=SimpleNamespace(control_notes="Press D."))))
+    policy._strategic_interval_s = 10
+    policy._strategic_screenshot_frequency_s = 1
+    policy._strategic_screenshots = deque([
+        (8.0, "obs-before", Path("/tmp/before.jpg")),
+        (9.0, "obs-after", Path("/tmp/after.jpg"))])
+    policy._strategic_history = deque([{"t": 8.5, "script_id": "fire-right",
+        "script_execution_id": "inv-1", "source": "gcastarter_cpu_script",
+        "physical_execution_status": "completed", "physical_execution_verified": True,
+        "before_observation_id": "obs-before", "after_observation_id": "obs-after",
+        "visual_response": 0.12}])
+    policy._script_library = None
+    policy._previous_recommended_script_ids = []
+    policy._newly_registered_script_ids = []
+    policy._previous_strategic_findings = ""
+    policy._gameplay_text_observations = deque()
+    policy._debug_score_changes = deque([{"previous_score": 10, "current_score": 15,
+        "score_delta": 5, "source_observation_id": "obs-after",
+        "candidate_execution_ids": ["inv-1"], "attribution_status": "ambiguous_interval"}])
+    policy._debug_indicator_changes = deque([{"indicator_name": "Health",
+        "indicator_kind": "resource", "previous_value": 3, "current_value": 2,
+        "progress_attribution": "action-associated",
+        "delta": -1, "source_observation_id": "obs-after",
+        "executions": [{"execution_id": "inv-1"}]}, {"indicator_name": "Coins",
+        "indicator_kind": "score", "previous_value": 10, "current_value": 11,
+        "progress_attribution": "passive", "delta": 1,
+        "previous_source_observation_id": "obs-before",
+        "source_observation_id": "obs-after", "executions": []}])
+    policy.debug_dump_writer = object()
+
+    prompt, images, index = GcaStarterGameplayMixin._strategic_prompt(policy, 9.5)
+
+    assert "Debug-only gameplay outcome evidence" in prompt
+    assert '"execution_id":"inv-1"' in prompt
+    assert '"physical_execution_statuses":["completed"]' in prompt
+    assert '"score_delta":5' in prompt
+    assert '"indicator_name":"Health"' in prompt
+    assert '"indicator_name":"Coins"' in prompt
+    assert '"progress_attribution":"passive"' in prompt
+    assert '"screenshot_pairs":[{"before_observation_id":"obs-before","after_observation_id":"obs-after"}]' in prompt
+    assert "obs-before" in prompt and "obs-after" in prompt
+    assert len(images) == len(index) == 2
 
 
 def test_debug_strategic_prompt_includes_ocr_failure_context_without_changing_action_fields():
@@ -2057,6 +2219,10 @@ def test_strategic_call_uses_structured_schema_and_samples_screenshots():
     asyncio.run(submit_and_drain())
     original_submission_images = list(policy._strategic_submission["images"])
     original_submission_index = list(policy._strategic_submission["image_index"])
+    assert policy._strategic_request_sources[policy._strategic_request_id][
+        "source_observation_id"] == "obs-30"
+    assert policy._strategic_request_sources[policy._strategic_request_id][
+        "screenshot_observation_ids"] == [f"obs-{t}" for t in range(21, 31)]
     policy._harvest_strategic_response(observation)
 
     sent_images = policy.client.call["image_paths"]
@@ -2261,6 +2427,19 @@ def test_execution_history_distinguishes_acceptance_from_physical_verification()
     assert "accepted=Y" in rendered
     assert "physical=unverified" in rendered
     assert "confirmed=Y" not in rendered
+
+
+def test_execution_history_preserves_exact_request_execution_and_observation_ids():
+    from agents._gcastarter.strategic_scripts import format_execution_history
+
+    rendered = format_execution_history([{"script_id": "aim", "t": 1,
+        "accepted": True, "physical_execution_status": "completed",
+        "request_id": "req-1", "script_execution_id": "exec-1",
+        "before_observation_id": "obs-before", "after_observation_id": "obs-after"}])
+
+    assert "request_ids=req-1" in rendered
+    assert "execution_ids=exec-1" in rendered
+    assert "observation_ids=obs-before,obs-after" in rendered
 
 
 def test_findings_are_bounded_when_stored_and_prompt_has_required_memory_contract():

@@ -20,30 +20,67 @@ def test_postmortem_reports_identified_resource_changes_and_numeric_direction():
             "executions": [{"script_id": "collect", "execution_id": "exec-1"}]}},
         {"event_type": "gcastarter.objective_indicator_change", "payload": {
             "indicator_name": "Energy", "direction": "negative", "executions": []}},
+        {"event_type": "gcastarter.objective_indicator_change", "payload": {
+            "indicator_name": "Health", "direction": "negative",
+            "progress_attribution": "action-associated", "executions": [
+                {"script_id": "collect", "execution_id": "exec-2"}]}},
     ])
-    assert metrics == {"change_count": 2, "indicator_names": ["Energy", "Stone"],
-        "positive_change_count": 1, "negative_change_count": 1,
+    assert metrics == {"change_count": 3, "indicator_names": ["Energy", "Health", "Stone"],
+        "positive_change_count": 1, "negative_change_count": 2,
         "maximum_changed_count": 0,
-        "execution_correlated_change_count": 1}
+        "execution_correlated_change_count": 2,
+        "progress_attribution_counts": {"passive": 0, "action-associated": 1, "uncertain": 0}}
     from tools.gga_postmortem import _render_episode
     report = _render_episode({"game_id": "cavebots", "run_id": "run", "duration_s": 4,
         "visual_status": "unavailable", "trace_metrics": {"strategic_llm": {}},
         "objective_indicator_metrics": metrics})
     assert "Stone" in report and "Energy" in report
-    assert "1 increased and 1 decreased" in report
+    assert "1 increased and 2 decreased" in report
+    assert "1 action-associated" in report
     assert "benefit is not inferred" in report
 
 
+def test_current_state_metrics_count_source_grounded_score_resource_and_failures():
+    from tools.gga_postmortem import calculate_current_state_metrics, render_postmortem
+
+    metrics = calculate_current_state_metrics([
+        {"event_type": "gcastarter.current_game_state", "payload": {
+            "source_observation_id": "obs-1", "score": {"value": 4,
+                "source_observation_id": "score-1", "source_timestamp_s": 1.0},
+            "health_resources": [{"name": "Energy", "value": 8,
+                "source_observation_id": "energy-1", "source_timestamp_s": 1.0}],
+            "observed_failure_messages": [{"identified_failure_message": "blocked",
+                "target_coordinates": [{"coordinates": [0.2, 0.3]}]}]}}])
+
+    assert metrics["record_count"] == 1
+    assert metrics["score_value_count"] == 1
+    assert metrics["indicator_value_count"] == 1
+    assert metrics["failure_message_count"] == 1
+    assert metrics["failure_messages_with_target_coordinates"] == 1
+    rendered = render_postmortem({"episodes": [{"game_id": "sample", "episode_id": "ep",
+        "duration_s": 0, "trace_metrics": {"strategic_llm": {}},
+        "current_state_metrics": metrics}]})
+    assert "## Current game state evidence" in rendered
+    assert "| sample | 1 | 1 | 1 | 1 | 1 |" in rendered
+
+
 def test_postmortem_gameplay_outcome_metrics_deduplicate_invocations_and_render_rates():
-    from tools.gga_postmortem import calculate_gameplay_outcome_metrics, _render_episode
+    from tools.gga_postmortem import calculate_gameplay_outcome_metrics, render_postmortem
 
     events = [
         {"event_type": "gcastarter.gameplay_execution_evidence", "payload": {
-            "script_id": "fire", "execution_id": "inv-1", "physical_execution_status": "completed"}},
+            "script_id": "fire", "execution_id": "inv-1", "physical_execution_status": "completed",
+            "physical_execution_record": {"native_execution_ids": ["native-1"]}}},
         {"event_type": "gcastarter.gameplay_execution_evidence", "payload": {
-            "script_id": "fire", "execution_id": "inv-1", "physical_execution_status": "completed"}},
+            "script_id": "fire", "execution_id": "inv-1", "physical_execution_status": "completed",
+            "physical_execution_record": {"native_execution_ids": ["native-1"]}}},
         {"event_type": "gcastarter.gameplay_execution_evidence", "payload": {
-            "script_id": "dodge", "execution_id": "inv-2", "physical_execution_status": "partial"}},
+            "script_id": "dodge", "execution_id": "inv-2", "physical_execution_status": "partial",
+            "physical_execution_record": {"native_execution_ids": ["native-2"],
+                "confirmed_physical_inputs": {"keys": ["s"]}}}},
+        {"event_type": "gcastarter.gameplay_execution_evidence", "payload": {
+            "script_id": "unknown", "execution_id": "inv-3",
+            "physical_execution_status": "unverified", "physical_execution_record": {}}},
         {"event_type": "gcastarter.gameplay_outcome_assessment", "payload": {
             "script_id": "fire", "execution_id": "inv-1", "outcome": "effective"}},
         {"event_type": "gcastarter.gameplay_outcome_assessment", "payload": {
@@ -60,8 +97,229 @@ def test_postmortem_gameplay_outcome_metrics_deduplicate_invocations_and_render_
     assert metrics["outcome_percentages"] == {
         "effective": 50.0, "ineffective": 0.0, "neutral": 0.0, "uncertain": 50.0}
     assert metrics["by_script"]["fire"]["effective"] == 1
-    assert "Gameplay outcome assessments" in _render_episode({
-        "game_id": "test", "duration_s": 4, "gameplay_outcome_metrics": metrics})
+    rendered = render_postmortem({"episodes": [
+        {"game_id": "test", "episode_id": "ep-1", "duration_s": 4,
+            "trace_metrics": {"strategic_llm": {}}, "gameplay_outcome_metrics": metrics},
+        {"game_id": "test", "episode_id": "ep-2", "duration_s": 4,
+            "trace_metrics": {"strategic_llm": {}}, "gameplay_outcome_metrics": metrics}]})
+    assert "Gameplay outcome assessments" in rendered
+    assert "| test | 4/4 (100.0%)" in rendered
+    assert "dodge: 0/0; fire: 2/0" in rendered
+
+
+def test_postmortem_outcome_chapter_summarizes_measurement_coverage_and_limits():
+    from tools.gga_postmortem import calculate_gameplay_outcome_metrics, render_postmortem
+
+    physical = {"step_index": 0, "native_execution_ids": ["native-1"],
+        "confirmed_physical_inputs": {"keys": ["d"]}, "status": "completed"}
+    snapshot = {"script_id": "fire", "execution_id": "inv-1",
+        "physical_execution_statuses": ["completed"],
+        "physical_execution_records": [physical],
+        "visual_pixel_changes": [{"pixel_change": 0.2}],
+        "score_changes": [{"score_delta": 5}],
+        "indicator_changes": [
+            {"indicator_name": "Health", "indicator_kind": "resource", "delta": -1},
+            {"indicator_name": "Coins", "indicator_kind": "resource", "delta": 3}],
+        "screenshot_pairs": [{"before_observation_id": "obs-1",
+            "after_observation_id": "obs-2"}]}
+    events = [
+        {"event_type": "gcastarter.gameplay_execution_evidence", "payload": {
+            "script_id": "fire", "execution_id": "inv-1",
+            "physical_execution_status": "completed",
+            "physical_execution_record": physical}},
+        {"event_type": "gcastarter.gameplay_outcome_assessment", "payload": {
+            "script_id": "fire", "execution_id": "inv-1", "outcome": "effective",
+            "evidence_snapshot": snapshot}},
+    ]
+    metrics = calculate_gameplay_outcome_metrics(events)
+    assert metrics["evidence_coverage"] == {
+        "physical_execution": {"count": 1, "percentage": 100.0},
+        "pixel_change": {"count": 1, "percentage": 100.0},
+        "score_change": {"count": 1, "percentage": 100.0},
+        "health_change": {"count": 1, "percentage": 100.0},
+        "resource_change": {"count": 1, "percentage": 100.0},
+        "before_after_screenshots": {"count": 1, "percentage": 100.0},
+    }
+    rendered = render_postmortem({"episodes": [{"game_id": "test", "episode_id": "ep1",
+        "duration_s": 1, "trace_metrics": {"strategic_llm": {}},
+        "gameplay_outcome_metrics": metrics}]})
+    assert "Measurement coverage" in rendered
+    assert "model assessments, not causal validation" in rendered
+    assert "pixel change only shows visual activity" in rendered
+    assert "| test | 1/1 (100.0%) | 1/1 (100.0%)" in rendered
+
+
+def test_recommendation_freshness_requires_correlated_response_execution_and_a03_outcome():
+    from tools.gga_postmortem import calculate_recommendation_freshness_metrics
+
+    events = []
+    rows = [
+        ("req-a", "script-a", "exec-a", 1.0, 3.0, 5.0, "effective"),
+        ("req-b", "script-b", "exec-b", 10.0, 14.0, 15.0, "ineffective"),
+    ]
+    for index, (request_id, script_id, execution_id, source_t, response_t,
+                execution_t, outcome) in enumerate(rows):
+        events.extend([
+            {"event_type": "model.request.created", "elapsed_gameplay_s": source_t,
+                "payload": {"request_id": request_id, "request_type": "strategic_scripts",
+                    "source_observation_id": f"obs-{index}"}},
+            {"event_type": "model.response", "elapsed_gameplay_s": response_t,
+                "payload": {"request_id": request_id, "request_type": "strategic_scripts",
+                    "status": "valid"}},
+            {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": execution_t,
+                "payload": {"selected_source": "gcastarter_strategic_script",
+                    "request_id": request_id, "script_id": script_id,
+                    "script_execution_id": execution_id}},
+            {"event_type": "gcastarter.gameplay_execution_evidence",
+                "payload": {"request_id": request_id, "physical_execution_status": "completed",
+                    "script_id": script_id,
+                    "execution_id": execution_id,
+                    "physical_execution_record": {"native_execution_ids": [f"native-{index}"]}}},
+            {"event_type": "gcastarter.gameplay_outcome_assessment",
+                "payload": {"request_id": request_id, "script_id": script_id,
+                    "execution_id": execution_id, "outcome": outcome}},
+        ])
+    # A selected but unassessed execution has no fully correlated A04.1 measurement.
+    events.extend([
+        {"event_type": "model.request.created", "elapsed_gameplay_s": 20.0,
+            "payload": {"request_id": "req-c", "request_type": "strategic_scripts"}},
+        {"event_type": "model.response", "elapsed_gameplay_s": 21.0,
+            "payload": {"request_id": "req-c", "request_type": "strategic_scripts", "status": "valid"}},
+        {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": 23.0,
+            "payload": {"selected_source": "gcastarter_strategic_script",
+                "request_id": "req-c", "script_id": "script-c", "script_execution_id": "exec-c"}},
+        {"event_type": "gcastarter.gameplay_execution_evidence", "payload": {
+            "request_id": "req-c", "physical_execution_status": "completed",
+            "script_id": "script-c", "execution_id": "exec-c",
+            "physical_execution_record": {"native_execution_ids": ["native-c"]}}},
+        # Continuing the same invocation must not move its execution start time.
+        {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": 8.0,
+            "payload": {"selected_source": "gcastarter_strategic_script",
+                "request_id": "req-a", "script_id": "script-a",
+                "script_execution_id": "exec-a"}},
+    ])
+
+    metrics = calculate_recommendation_freshness_metrics(events)
+
+    assert metrics["correlated_execution_count"] == 2
+    assert metrics["delay_s"]["source_to_response"]["median"] == 3.0
+    assert metrics["delay_s"]["source_to_response"]["p95"] == 4.0
+    assert metrics["delay_s"]["response_to_execution"]["median"] == 1.5
+    assert metrics["delay_s"]["source_to_execution"]["median"] == 4.5
+    assert metrics["recommendation_age_by_outcome"]["effective"]["median"] == 4.0
+    assert metrics["recommendation_age_by_outcome"]["ineffective"]["median"] == 5.0
+    assert {(row["request_id"], row["script_id"], row["execution_id"])
+        for row in metrics["measurements"]} == {
+            ("req-a", "script-a", "exec-a"), ("req-b", "script-b", "exec-b")}
+
+    rendered = render_postmortem({"episodes": [{"game_id": "freshness-game",
+        "episode_id": "ep1", "duration_s": 1, "trace_metrics": {"strategic_llm": {}},
+        "recommendation_freshness_metrics": metrics}]})
+    assert "Strategic recommendation freshness" in rendered
+    assert "| freshness-game | 2 | 3.00s / 4.00s | 1.50s / 2.00s | 4.50s / 5.00s |" in rendered
+    assert "effective: 4.00s" in rendered
+
+
+def test_spatial_recommendation_freshness_uses_source_age_and_execution_observation():
+    from tools.gga_postmortem import calculate_recommendation_freshness_metrics
+
+    events = [
+        {"event_type": "model.request.created", "elapsed_gameplay_s": 1,
+            "payload": {"request_id": "r", "request_type": "strategic_scripts",
+                "source_observation_id": "obs-source"}},
+        {"event_type": "model.response", "elapsed_gameplay_s": 2,
+            "payload": {"request_id": "r", "request_type": "strategic_scripts", "status": "valid"}},
+        {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": 13,
+            "payload": {"selected_source": "gcastarter_strategic_script", "request_id": "r",
+                "script_id": "aim", "script_execution_id": "e", "spatial_recommendation": True,
+                "recommendation_source_observation_id": "obs-source",
+                "recommendation_source_timestamp_s": 1,
+                "recommendation_screenshot_observation_ids": ["obs-source"],
+                "execution_observation_id": "obs-now"}},
+        {"event_type": "gcastarter.gameplay_execution_evidence", "payload": {
+            "request_id": "r", "script_id": "aim", "execution_id": "e",
+            "physical_execution_status": "completed",
+            "physical_execution_record": {"confirmed_physical_inputs": {"mouse": True}}}},
+        {"event_type": "gcastarter.gameplay_outcome_assessment", "payload": {
+            "execution_request_id": "r", "script_id": "aim", "execution_id": "e",
+            "outcome": "uncertain"}},
+    ]
+
+    metrics = calculate_recommendation_freshness_metrics(events)
+
+    assert metrics["correlated_execution_count"] == 1
+    assert metrics["measurements"][0]["source_observation_id"] == "obs-source"
+    assert metrics["measurements"][0]["spatial_information_status"] == "stale"
+    assert metrics["spatial_information_status_counts"]["stale"] == 1
+
+
+def test_shadow_metrics_group_repeated_ineffective_executions_by_message_and_target():
+    from tools.gga_postmortem import calculate_gameplay_outcome_metrics, render_postmortem
+
+    events = []
+    for execution_id in ("e1", "e2"):
+        events.extend([
+            {"event_type": "gcastarter.gameplay_execution_evidence", "payload": {
+                "script_id": "click-target", "execution_id": execution_id,
+                "physical_execution_status": "completed",
+                "physical_execution_record": {"confirmed_physical_inputs": {"mouse": True}}}},
+            {"event_type": "gcastarter.gameplay_outcome_assessment", "payload": {
+                "script_id": "click-target", "execution_id": execution_id,
+                "outcome": "ineffective"}},
+        ])
+    events.append({"event_type": "gcastarter.gameplay_failure_assessment", "payload": {
+        "identified_failure_message": "Target is blocked", "script_relevance": "relevant",
+        "associated_executions": [{"script_id": "click-target", "execution_id": "e1"},
+            {"script_id": "click-target", "execution_id": "e2"}],
+        "target_coordinates": [{"execution_id": "e1", "coordinates": [0.4, 0.6]},
+            {"execution_id": "e2", "coordinates": [0.4, 0.6]}]}})
+
+    metrics = calculate_gameplay_outcome_metrics(events)
+
+    assert metrics["repeated_ineffective_failure_patterns"] == [{
+        "script_id": "click-target", "target_coordinates": "0.4,0.6",
+        "failure_message": "Target is blocked", "ineffective_execution_count": 2,
+        "execution_ids": ["e1", "e2"]}]
+    rendered = render_postmortem({"episodes": [{"game_id": "sample", "episode_id": "ep",
+        "duration_s": 0, "trace_metrics": {"strategic_llm": {}},
+        "gameplay_outcome_metrics": metrics}]})
+    assert "## Repeated ineffective executions" in rendered
+    assert "Target is blocked" in rendered and "0.4,0.6" in rendered
+
+    events[-1]["payload"]["target_coordinates"][1]["coordinates"] = ["invalid", 0.6]
+    invalid_metrics = calculate_gameplay_outcome_metrics(events)
+    assert invalid_metrics["repeated_ineffective_failure_patterns"] == []
+
+
+def test_a03_metrics_separate_reviewed_inferred_unreviewed_and_bad_references():
+    from tools.gga_postmortem import calculate_gameplay_outcome_metrics, render_postmortem
+
+    events = [
+        {"event_type": "gcastarter.gameplay_execution_evidence", "payload": {
+            "script_id": "move", "execution_id": "e1",
+            "physical_execution_status": "completed"}},
+        {"event_type": "gcastarter.gameplay_outcome_assessment", "payload": {
+            "script_id": "move", "execution_id": "e1", "outcome": "effective",
+            "evidence_reference_status": "directly_reviewed",
+            "outcome_basis": "inferred_from_directly_reviewed_evidence"}},
+        {"event_type": "gcastarter.gameplay_outcome_evidence_status", "payload": {
+            "script_id": "jump", "execution_id": "e2", "evidence_status": "unreviewed"}},
+        {"event_type": "gcastarter.gameplay_outcome_reference_issue", "payload": {
+            "execution_id": "missing", "reference_status": "invalid"}},
+        {"event_type": "gcastarter.gameplay_outcome_reference_issue", "payload": {
+            "execution_id": "e1", "reference_status": "ambiguous"}},
+    ]
+
+    metrics = calculate_gameplay_outcome_metrics(events)
+
+    assert metrics["evidence_reference_status_counts"] == {
+        "directly_reviewed": 1, "inferred_outcome": 1, "unreviewed": 1,
+        "invalid": 1, "ambiguous": 1}
+    rendered = render_postmortem({"episodes": [{"game_id": "sample", "episode_id": "ep",
+        "duration_s": 0, "trace_metrics": {"strategic_llm": {}},
+        "gameplay_outcome_metrics": metrics}]})
+    assert "### Evidence reference status" in rendered
+    assert "| sample | 1 | 1 | 1 | 1 | 1 |" in rendered
 
 
 def test_postmortem_counts_failure_messages_scripts_and_repeated_executions():

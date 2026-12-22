@@ -72,6 +72,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("gcastarter_ppocr_shadow", "Debug-only PP-OCRv5 shadow extraction of text, score and named gameplay indicators", "gcastarter_debug"),
     CapabilityDefinition("gcastarter_objective_indicator_change_logging", "Source-correlated changes in valid OCR resource indicator values with overlapping executed scripts", "gcastarter_debug"),
     CapabilityDefinition("gcastarter_gameplay_failure_feedback", "Debug-only OCR messages assessed by the strategic model against correlated script executions", "gcastarter_debug"),
+    CapabilityDefinition("gcastarter_gameplay_outcome_assessment", "Debug-only strategic assessment of executed script outcomes against physical and visual evidence", "gcastarter_debug"),
 )
 
 _CAPABILITY_BY_ID = {item.capability_id: item for item in CAPABILITY_CATALOGUE}
@@ -188,6 +189,10 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
         if definition.capability_id == "gcastarter_gameplay_failure_feedback":
             return bool(config.get("gcastarter_debug", False) and
                 config.get("gcastarter_architecture") == "script_v2")
+        if definition.capability_id == "gcastarter_gameplay_outcome_assessment":
+            return bool(config.get("gcastarter_debug", False) and
+                config.get("gcastarter_architecture") == "script_v2" and
+                not bool(config.get("cpu_only", False)))
         return definition.capability_id in {
             "runtime_initialization", "visual_capture_processing",
             "cpu_exploration_action_execution", "lifecycle_recognition_recovery",
@@ -321,6 +326,11 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
                 bool(payload.get("original_ocr_text")) and
                 bool(payload.get("identified_failure_message")) and
                 bool(payload.get("source_observation_id")))
+    if capability_id == "gcastarter_gameplay_outcome_assessment":
+        return (kind == "gcastarter.gameplay_outcome_assessment" and
+            payload.get("outcome") in {"effective", "ineffective", "neutral", "uncertain"} and
+            bool(payload.get("script_id")) and bool(payload.get("execution_id")) and
+            bool(payload.get("supporting_observation_ids")))
     if capability_id == "async_visual_semantic_observation":
         return (kind == "visual.semantic_observation" and state == "completed" and
             (_integer(payload.get("matched_track_count")) > 0 or
@@ -550,6 +560,9 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
             "gcastarter.objective_indicator_change"}
     if capability_id == "gcastarter_gameplay_failure_feedback":
         return kind == "gcastarter.gameplay_text_observation" and bool(payload.get("regions"))
+    if capability_id == "gcastarter_gameplay_outcome_assessment":
+        return (kind == "gcastarter.gameplay_outcome_assessment" and
+            bool(payload.get("script_id")) and bool(payload.get("execution_id")))
     if capability_id == "lumine_dynamic_prompt_composition":
         return kind == "lumine.prompt_composition"
     if capability_id == "lumine_cpu_visual_monitoring":
@@ -647,6 +660,9 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
             "gcastarter.objective_indicator_change"}
     if capability_id == "gcastarter_gameplay_failure_feedback":
         return kind == "gcastarter.gameplay_text_observation" and bool(payload.get("regions"))
+    if capability_id == "gcastarter_gameplay_outcome_assessment":
+        return (kind == "gcastarter.gameplay_execution_evidence" and
+            bool(payload.get("script_id")) and bool(payload.get("execution_id")))
     if capability_id == "lifecycle_recognition_recovery":
         return ((kind == "gcastarter.start_restart" and
                  payload.get("phase") == "recovery_started") or
@@ -778,6 +794,11 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
         return kind == "visual.semantic_observation" and str(payload.get("state")) in {
             "invalid_response"}
     state = str(payload.get("state") or payload.get("status") or "").casefold()
+    if capability_id == "gcastarter_gameplay_outcome_assessment":
+        return (kind == "gcastarter.gameplay_outcome_assessment_rejected" or
+            kind == "model.response" and state in {
+                "failed", "invalid", "timeout", "timed_out"} and
+            str(payload.get("request_type") or "") == "strategic_scripts")
     if capability_id == "gcastarter_strategic_recovery_assistance":
         return (kind == "model.response" and
             str(payload.get("request_type") or "") == "strategic_recovery" and

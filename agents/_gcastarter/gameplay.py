@@ -81,6 +81,22 @@ def _verified_script_step_outcome(observation: Any, previous: Mapping[str, Any])
     return str(_verified_script_step_record(observation, previous)["status"])
 
 
+def _indicator_progress_attribution(executions: list[Mapping[str, Any]]) -> str:
+    """Attribute a delta conservatively to overlapping verified input executions."""
+    input_executions = []
+    for execution in executions:
+        if execution.get("physical_execution_status", "completed") != "completed":
+            return "uncertain"
+        input_bearing = execution.get("input_bearing")
+        if input_bearing is None:
+            return "uncertain"
+        if input_bearing:
+            input_executions.append(execution)
+    if not input_executions:
+        return "passive"
+    return "action-associated" if len(input_executions) == 1 else "uncertain"
+
+
 class GcaStarterGameplayMixin:
     """V2-only strategic scripts, lifecycle and execution decisions."""
 
@@ -148,6 +164,7 @@ class GcaStarterGameplayMixin:
         self._active_script_execution_id = None
         self._queued_batch_request_id = None
         self._script_origin_request_ids = {}
+        self._strategic_request_sources: dict[str, dict[str, Any]] = {}
         self._active_step_total_frames = 0
         self._active_step_remaining_frames = 0
         self._active_step_fps = 20.0
@@ -168,8 +185,13 @@ class GcaStarterGameplayMixin:
         self._gameplay_text_observations = deque(maxlen=64)
         self._failure_assessment_keys: set[tuple[Any, ...]] = set()
         self._execution_assessment_keys: set[str] = set()
+        self._execution_assessment_status_keys: set[tuple[str, str]] = set()
+        self._last_strategic_execution_assessment_evidence: list[dict[str, Any]] = []
         self._debug_score_changes = deque(maxlen=256)
         self._debug_indicator_changes = deque(maxlen=256)
+        self._debug_failure_assessments = deque(maxlen=128)
+        self._a05_current_state = {"context_generation": self._score_context_generation,
+            "score": None, "indicators": {}, "failure_messages": []}
 
     def _activate_v2_episode(self, context, game, player_context) -> None:
         self._reset_v2_episode_state()
@@ -386,6 +408,66 @@ class GcaStarterGameplayMixin:
             debug.submit_event(event_type, dict(payload), elapsed_s=timestamp,
                 observation_id=source_id)
 
+    def _reset_a05_current_state(self, *, reason: str) -> None:
+        self._a05_current_state = {"context_generation": int(
+            getattr(self, "_score_context_generation", 0)), "reset_reason": reason,
+            "score": None, "indicators": {}, "failure_messages": []}
+        failures = getattr(self, "_debug_failure_assessments", None)
+        if failures is not None:
+            failures.clear()
+
+    def _emit_a05_current_state(self, observation: Any, *, score_readings: Any = (),
+            history_record: Mapping[str, Any] | None = None) -> None:
+        """Emit a debug-only source-grounded snapshot of currently observed game state."""
+        if getattr(self, "debug_dump_writer", None) is None:
+            return
+        generation = int(getattr(self, "_score_context_generation", 0))
+        state = getattr(self, "_a05_current_state", None)
+        if not isinstance(state, dict) or state.get("context_generation") != generation:
+            self._reset_a05_current_state(reason="context_generation_changed")
+            state = self._a05_current_state
+        for reading in score_readings or ():
+            if not isinstance(reading, Mapping) or reading.get("value") is None:
+                continue
+            state["score"] = {"value": reading.get("value"),
+                "source_observation_id": reading.get("source_observation_id"),
+                "source_timestamp_s": reading.get("source_timestamp_s")}
+        state["indicators"] = {key: {"name": value.get("name"),
+            "kind": value.get("kind"), "value": value.get("value"),
+            "max_value": value.get("max_value"),
+            "source_observation_id": value.get("source_observation_id"),
+            "source_timestamp_s": value.get("source_timestamp_s")}
+            for key, value in getattr(self, "_indicator_baselines", {}).items()
+            if isinstance(value, Mapping)}
+        state["failure_messages"] = [dict(item) for item in getattr(
+            self, "_debug_failure_assessments", ())]
+        execution = None
+        if isinstance(history_record, Mapping):
+            execution = {"script_id": history_record.get("script_id"),
+                "execution_id": history_record.get("script_execution_id"),
+                "request_id": history_record.get("request_id"),
+                "status": history_record.get("physical_execution_status"),
+                "source_observation_id": history_record.get("before_observation_id"),
+                "source_timestamp_s": history_record.get("t"),
+                "result_observation_id": history_record.get("after_observation_id") or
+                    getattr(observation, "observation_id", None),
+                "result_timestamp_s": float(observation.t),
+                "requested_inputs": history_record.get("execution_record", {}).get(
+                    "requested_inputs") if isinstance(history_record.get(
+                        "execution_record"), Mapping) else None}
+        observation_id = getattr(observation, "observation_id", None)
+        self._emit_v2_debug_event("gcastarter.current_game_state", {
+            "source_observation_id": observation_id,
+            "source_timestamp_s": float(observation.t),
+            "context_generation": generation,
+            "lifecycle": {"state": getattr(self, "_lifecycle_state", "unknown"),
+                "source_observation_id": observation_id,
+                "source_timestamp_s": float(observation.t)},
+            "score": dict(state["score"]) if isinstance(state.get("score"), Mapping) else None,
+            "health_resources": list(state["indicators"].values()),
+            "execution": execution,
+            "observed_failure_messages": list(state["failure_messages"])})
+
     def _collect_v2_indicator_changes(self, now: float) -> None:
         pending = getattr(self, "_pending_indicator_results", None)
         if pending is None:
@@ -423,6 +505,7 @@ class GcaStarterGameplayMixin:
                 previous = self._indicator_baselines.get(key)
                 if previous is None:
                     self._indicator_baselines[key] = {"name": name, "value": value,
+                        "kind": indicator.get("kind"),
                         "max_value": maximum,
                         "source_observation_id": source_id,
                         "source_timestamp_s": source_time}
@@ -446,12 +529,14 @@ class GcaStarterGameplayMixin:
                     if isinstance(start, (int, float)) and isinstance(end, (int, float))
                     and float(item.get("started_at_s", float("inf"))) <= float(end)
                     and float(item.get("completed_at_s", float("-inf"))) >= float(start)]
+                progress_attribution = _indicator_progress_attribution(executions)
                 delta = value - float(previous["value"])
                 previous_maximum = previous.get("max_value")
                 maximum_delta = (maximum - float(previous_maximum)
                     if maximum is not None and previous_maximum is not None else None)
                 self._emit_v2_debug_event("gcastarter.objective_indicator_change", {
                     "indicator_name": name,
+                    "indicator_kind": indicator.get("kind", previous.get("kind")),
                     "previous_value": previous["value"], "current_value": value,
                     "previous_max_value": previous_maximum,
                     "current_max_value": maximum, "maximum_delta": maximum_delta,
@@ -462,21 +547,29 @@ class GcaStarterGameplayMixin:
                     "source_observation_id": source_id,
                     "previous_source_timestamp_s": start,
                     "source_timestamp_s": source_time,
+                    "progress_attribution": progress_attribution,
                     "executions": [{"script_id": item.get("arm", [None, None])[1],
                         "execution_id": item.get("execution_id"),
                         "started_at_s": item.get("started_at_s"),
-                        "completed_at_s": item.get("completed_at_s")}
+                        "completed_at_s": item.get("completed_at_s"),
+                        "input_bearing": item.get("input_bearing"),
+                        "physical_execution_status": item.get("physical_execution_status")}
                         for item in executions]})
                 if getattr(self, "debug_dump_writer", None) is not None:
                     self._debug_indicator_changes.append({
                         "indicator_name": name, "previous_value": previous["value"],
+                        "indicator_kind": indicator.get("kind", previous.get("kind")),
                         "current_value": value, "delta": delta,
+                        "progress_attribution": progress_attribution,
                         "previous_source_observation_id": previous.get("source_observation_id"),
                         "source_observation_id": source_id,
                         "executions": [{"script_id": item.get("arm", [None, None])[1],
-                            "execution_id": item.get("execution_id")}
+                            "execution_id": item.get("execution_id"),
+                            "input_bearing": item.get("input_bearing"),
+                            "physical_execution_status": item.get("physical_execution_status")}
                             for item in executions if item.get("execution_id")]})
                 self._indicator_baselines[key] = {"name": name, "value": value,
+                    "kind": indicator.get("kind", previous.get("kind")),
                     "max_value": maximum,
                     "source_observation_id": source_id,
                     "source_timestamp_s": source_time}
@@ -533,7 +626,8 @@ class GcaStarterGameplayMixin:
                 "executions": [{"script_id": row.get("arm", [None, None])[1],
                     "execution_id": row.get("execution_id"),
                     "started_at_s": row.get("started_at_s"),
-                    "completed_at_s": row.get("completed_at_s")}
+                    "completed_at_s": row.get("completed_at_s"),
+                    "requested_inputs": row.get("requested_inputs")}
                     for row in executions]}
             self._gameplay_text_observations.append(record)
             self._emit_v2_debug_event("gcastarter.gameplay_text_observation", record)
@@ -554,9 +648,10 @@ class GcaStarterGameplayMixin:
             quoted = " ".join(str(item.get("failure_message") or "").split())
             if not record or not quoted:
                 continue
-            original = next((str(region.get("text") or "") for region in
-                record.get("regions", ()) if quoted.casefold() in " ".join(
+            matched_region = next((region for region in record.get("regions", ())
+                if quoted.casefold() in " ".join(
                     str(region.get("text") or "").split()).casefold()), None)
+            original = str(matched_region.get("text") or "") if matched_region else None
             relevance = str(item.get("script_relevance") or "uncertain")
             if original is None or relevance not in {"relevant", "unrelated", "uncertain"}:
                 continue
@@ -567,6 +662,13 @@ class GcaStarterGameplayMixin:
                 requested_ids = []
             associated = [dict(candidate_executions[value]) for value in requested_ids
                 if isinstance(value, str) and value in candidate_executions]
+            target_coordinates = []
+            for execution in associated:
+                inputs = execution.get("requested_inputs")
+                position = inputs.get("mouse_position") if isinstance(inputs, Mapping) else None
+                if isinstance(position, (list, tuple)) and len(position) == 2:
+                    target_coordinates.append({"execution_id": execution.get("execution_id"),
+                        "coordinates": list(position), "coordinate_space": "normalized"})
             key = (source_id, quoted.casefold(), tuple(sorted(
                 str(row.get("execution_id")) for row in associated)))
             if key in self._failure_assessment_keys:
@@ -580,9 +682,205 @@ class GcaStarterGameplayMixin:
                 "original_ocr_text": original, "identified_failure_message": quoted,
                 "script_relevance": relevance,
                 "relevance_assessment": str(item.get("relevance_assessment") or "")[:500],
-                "associated_executions": associated}
+                "associated_executions": associated,
+                "target_coordinates": target_coordinates}
             self._emit_v2_debug_event("gcastarter.gameplay_failure_assessment", payload)
+            getattr(self, "_debug_failure_assessments", deque(maxlen=128)).append(payload)
             accepted.append(payload)
+        return accepted
+
+    def _debug_execution_assessment_evidence(self, now: float,
+            screenshot_ids: set[str]) -> list[dict[str, Any]]:
+        """Build source-grounded evidence for debug-only outcome assessment."""
+        window_start = float(now) - STRATEGIC_CONTEXT_WINDOW_S
+        grouped: dict[str, dict[str, Any]] = {}
+        for row in getattr(self, "_strategic_history", ()):
+            if not isinstance(row, Mapping) or not window_start <= float(
+                    row.get("t", -1)) <= float(now):
+                continue
+            execution_id = str(row.get("script_execution_id") or "")
+            script_id = str(row.get("script_id") or "")
+            if not execution_id or not script_id:
+                continue
+            item = grouped.setdefault(execution_id, {"script_id": script_id,
+                "execution_id": execution_id, "source": row.get("source"),
+                "execution_request_id": row.get("request_id"),
+                "physical_execution_statuses": [], "visual_pixel_changes": [],
+                "physical_execution_records": [],
+                "score_changes": [], "indicator_changes": [],
+                "screenshot_pairs": [],
+                "supporting_observation_ids": []})
+            if item["script_id"] != script_id:
+                continue
+            if row.get("request_id") and not item.get("execution_request_id"):
+                item["execution_request_id"] = row.get("request_id")
+            if row.get("recommendation_source_observation_id"):
+                item["recommendation_source_observation_id"] = row.get(
+                    "recommendation_source_observation_id")
+            if isinstance(row.get("recommendation_source_timestamp_s"), (int, float)):
+                item["recommendation_source_timestamp_s"] = row.get(
+                    "recommendation_source_timestamp_s")
+            item.setdefault("recommendation_screenshot_observation_ids", [])
+            for source_id in row.get("recommendation_screenshot_observation_ids", ()):
+                if source_id and str(source_id) not in item[
+                        "recommendation_screenshot_observation_ids"]:
+                    item["recommendation_screenshot_observation_ids"].append(str(source_id))
+            status = row.get("physical_execution_status")
+            if status and status not in item["physical_execution_statuses"]:
+                item["physical_execution_statuses"].append(status)
+            execution_record = row.get("execution_record")
+            if isinstance(execution_record, Mapping):
+                item["physical_execution_records"].append({key: execution_record.get(key)
+                    for key in ("step_index", "native_execution_ids", "requested_inputs",
+                        "confirmed_physical_inputs", "requested_duration_ms",
+                        "actual_duration_ms", "actual_hold_duration_ms", "status")})
+            for field in ("before_observation_id", "after_observation_id"):
+                obs_id = row.get(field)
+                if obs_id and str(obs_id) in screenshot_ids and str(obs_id) not in item[
+                        "supporting_observation_ids"]:
+                    item["supporting_observation_ids"].append(str(obs_id))
+            item.setdefault("execution_observation_ids", [])
+            item.setdefault("execution_source_timestamps", [])
+            for obs_id in (row.get("before_observation_id"), row.get("after_observation_id")):
+                if obs_id and str(obs_id) not in item["execution_observation_ids"]:
+                    item["execution_observation_ids"].append(str(obs_id))
+            if isinstance(row.get("t"), (int, float)):
+                item["execution_source_timestamps"].append(float(row["t"]))
+            before_id = str(row.get("before_observation_id") or "")
+            after_id = str(row.get("after_observation_id") or "")
+            if (before_id and after_id and before_id in screenshot_ids and
+                    after_id in screenshot_ids):
+                pair = {"before_observation_id": before_id,
+                    "after_observation_id": after_id}
+                if pair not in item["screenshot_pairs"]:
+                    item["screenshot_pairs"].append(pair)
+            if (isinstance(row.get("visual_response"), (int, float)) and
+                    str(row.get("after_observation_id") or "") in screenshot_ids):
+                item["visual_pixel_changes"].append({
+                    "observation_id": row.get("after_observation_id"),
+                    "pixel_change": row["visual_response"]})
+        for item in grouped.values():
+            execution_id = item["execution_id"]
+            for change in getattr(self, "_debug_score_changes", ()):
+                candidates = change.get("candidate_execution_ids") or ()
+                if execution_id in {str(value) for value in candidates}:
+                    item["score_changes"].append({key: change.get(key) for key in (
+                        "previous_score", "current_score", "score_delta", "source_observation_id",
+                        "attribution_status")})
+                    source_id = change.get("source_observation_id")
+                    if source_id and str(source_id) in screenshot_ids and str(source_id) not in item[
+                            "supporting_observation_ids"]:
+                        item["supporting_observation_ids"].append(str(source_id))
+            for change in getattr(self, "_debug_indicator_changes", ()):
+                execution_matches = any(str(execution.get("execution_id")) == execution_id
+                    for execution in change.get("executions", ()))
+                if not execution_matches and change.get("progress_attribution") != "passive":
+                    continue
+                item["indicator_changes"].append({key: change.get(key) for key in (
+                    "indicator_name", "indicator_kind", "previous_value", "current_value",
+                    "delta", "progress_attribution", "previous_source_observation_id",
+                    "source_observation_id", "previous_source_timestamp_s",
+                    "source_timestamp_s")})
+                for field in ("previous_source_observation_id", "source_observation_id"):
+                    source_id = change.get(field)
+                    if source_id and str(source_id) in screenshot_ids and str(source_id) not in item[
+                            "supporting_observation_ids"]:
+                        item["supporting_observation_ids"].append(str(source_id))
+        return [item for item in grouped.values() if item["supporting_observation_ids"]]
+
+    def _record_v2_execution_assessments(self, assessments: Any, *, request_id: str,
+            evidence: Any, submitted_screenshot_ids: Any = ()) -> list[dict[str, Any]]:
+        """Log only assessments matching an execution and screenshots in this request."""
+        if (getattr(self, "debug_dump_writer", None) is None or
+                not isinstance(assessments, list) or not isinstance(evidence, list)):
+            return []
+        known = {str(row.get("execution_id")): row for row in evidence
+            if isinstance(row, Mapping) and row.get("execution_id")}
+        submitted_ids = {str(value) for value in submitted_screenshot_ids if value}
+        keys = getattr(self, "_execution_assessment_keys", None)
+        if keys is None:
+            keys = self._execution_assessment_keys = set()
+        status_keys = getattr(self, "_execution_assessment_status_keys", None)
+        if status_keys is None:
+            status_keys = self._execution_assessment_status_keys = set()
+        accepted = []
+        accepted_ids: set[str] = set()
+        for item in assessments:
+            if not isinstance(item, Mapping):
+                self._emit_v2_debug_event("gcastarter.gameplay_outcome_reference_issue", {
+                    "request_id": request_id, "reference_status": "invalid",
+                    "reason": "assessment is not an object"})
+                continue
+            execution_id = str(item.get("execution_id") or "")
+            source = known.get(execution_id)
+            observation_ids = item.get("supporting_observation_ids")
+            issue = None
+            issue_status = "invalid"
+            if not execution_id:
+                issue = "missing execution ID"
+            elif source is None:
+                issue = "execution ID was not supplied"
+            elif str(item.get("script_id") or "") != source.get("script_id"):
+                issue = "script ID does not match execution evidence"
+            elif item.get("outcome") not in {"effective", "ineffective", "neutral", "uncertain"}:
+                issue = "unsupported outcome value"
+            elif not isinstance(item.get("explanation"), str) or not item["explanation"].strip():
+                issue = "missing outcome explanation"
+            elif not isinstance(observation_ids, list) or not observation_ids:
+                issue, issue_status = "no supporting observation IDs cited", "unreviewed"
+            elif any(str(value) not in source.get("supporting_observation_ids", ())
+                    for value in observation_ids):
+                issue = "observation ID does not belong to execution evidence"
+            elif any(str(value) not in submitted_ids for value in observation_ids):
+                issue = "observation ID was not submitted in this request"
+            if issue:
+                self._emit_v2_debug_event("gcastarter.gameplay_outcome_reference_issue", {
+                    "request_id": request_id,
+                    "execution_request_id": (source.get("execution_request_id")
+                        if isinstance(source, Mapping) else None),
+                    "script_id": item.get("script_id"), "execution_id": execution_id or None,
+                    "referenced_observation_ids": list(observation_ids)
+                        if isinstance(observation_ids, list) else [],
+                    "reference_status": issue_status, "reason": issue})
+                continue
+            if execution_id in keys:
+                self._emit_v2_debug_event("gcastarter.gameplay_outcome_reference_issue", {
+                    "request_id": request_id,
+                    "execution_request_id": source.get("execution_request_id"),
+                    "script_id": source.get("script_id"), "execution_id": execution_id,
+                    "referenced_observation_ids": list(observation_ids),
+                    "reference_status": "ambiguous",
+                    "reason": "execution was already assessed"})
+                continue
+            keys.add(execution_id)
+            accepted_ids.add(execution_id)
+            payload = {"request_id": request_id,
+                "assessment_request_id": request_id,
+                "execution_request_id": source.get("execution_request_id"),
+                "script_id": source["script_id"],
+                "execution_id": execution_id, "execution_ids": [execution_id],
+                "outcome": item["outcome"],
+                "evidence_reference_status": "directly_reviewed",
+                "outcome_basis": "inferred_from_directly_reviewed_evidence",
+                "explanation": item["explanation"].strip()[:500],
+                "supporting_observation_ids": list(dict.fromkeys(
+                    str(value) for value in observation_ids)),
+                "evidence_snapshot": dict(source),
+                "submitted_screenshot_observation_ids": sorted(submitted_ids)}
+            self._emit_v2_debug_event("gcastarter.gameplay_outcome_assessment", payload)
+            accepted.append(payload)
+        for execution_id, source in known.items():
+            key = (request_id, execution_id)
+            if execution_id in accepted_ids or key in status_keys:
+                continue
+            status_keys.add(key)
+            self._emit_v2_debug_event("gcastarter.gameplay_outcome_evidence_status", {
+                "request_id": request_id,
+                "execution_request_id": source.get("execution_request_id"),
+                "script_id": source.get("script_id"), "execution_id": execution_id,
+                "observation_ids": list(source.get("supporting_observation_ids", ())),
+                "evidence_status": "unreviewed",
+                "reason": "no accepted A03 assessment referenced this execution"})
         return accepted
 
     def _record_v2_score_execution(self, previous, physical: str,
@@ -599,10 +897,19 @@ class GcaStarterGameplayMixin:
         if (not execution_id or not script_id or
                 not isinstance(start_time, (int, float))):
             return
+        step = previous.get("step") if isinstance(previous.get("step"), Mapping) else {}
+        input_bearing = bool(step.get("keys") or step.get("mouse_buttons") or
+            step.get("wheel") or step.get("mouse_position") is not None)
+        requested_inputs = {"keys": list(step.get("keys", ()) or ()),
+            "mouse_buttons": list(step.get("mouse_buttons", ()) or ()),
+            "mouse_position": step.get("mouse_position"), "wheel": step.get("wheel", 0)}
         interval = {"execution_id": execution_id,
             "arm": ("script", script_id),
             "started_at_s": float(start_time),
-            "completed_at_s": float(completed_at_s)}
+            "completed_at_s": float(completed_at_s),
+            "input_bearing": input_bearing,
+            "requested_inputs": requested_inputs,
+            "physical_execution_status": physical}
         history = getattr(self, "_score_execution_history", None)
         if history is None:
             history = self._score_execution_history = deque(maxlen=512)
@@ -612,6 +919,8 @@ class GcaStarterGameplayMixin:
                     interval["started_at_s"])
                 recorded["completed_at_s"] = max(recorded["completed_at_s"],
                     interval["completed_at_s"])
+                recorded["input_bearing"] = bool(recorded.get("input_bearing") or input_bearing)
+                recorded["requested_inputs"] = requested_inputs
                 return
         history.append(interval)
 
@@ -620,6 +929,7 @@ class GcaStarterGameplayMixin:
             source_timestamp_s: float | None = None,
             previous_score: float | None = None) -> None:
         self._score_context_generation += 1
+        self._reset_a05_current_state(reason=str(reason))
         with self._score_source_lock:
             self._score_source_generations.clear()
             self._indicator_source_generations.clear()
@@ -638,6 +948,8 @@ class GcaStarterGameplayMixin:
             except queue.Empty:
                 break
         self._indicator_baselines.clear()
+        getattr(self, "_debug_score_changes", deque()).clear()
+        getattr(self, "_debug_indicator_changes", deque()).clear()
         with self._score_source_lock:
             getattr(self, "_gameplay_text_source_generations", {}).clear()
         while True:
@@ -682,9 +994,17 @@ class GcaStarterGameplayMixin:
                 debug_writer.submit_event(event_type, payload, elapsed_s=elapsed_s,
                     observation_id=source_id)
                 if event_type == "gcastarter.score_reward_calculated":
-                    self._debug_score_changes.append({key: payload.get(key) for key in (
-                        "previous_score", "current_score", "score_delta", "applied_reward",
-                        "source_observation_id", "candidate_execution_ids", "attribution_status")})
+                    self._debug_score_changes.append({
+                        "previous_score": payload.get("previous_score"),
+                        "current_score": payload.get("current_score"),
+                        "score_delta": (float(payload["current_score"]) -
+                            float(payload["previous_score"]) if isinstance(
+                                payload.get("current_score"), (int, float)) and isinstance(
+                                payload.get("previous_score"), (int, float)) else None),
+                        "applied_reward": payload.get("applied_reward"),
+                        "source_observation_id": payload.get("source_observation_id"),
+                        "candidate_execution_ids": payload.get("candidate_execution_ids"),
+                        "attribution_status": payload.get("attribution_status")})
 
     def _collect_v2_score_readings(self, now: float) -> tuple[float | int | None, ...]:
         """Collect source-valid scalar readings for the reward function to process."""
@@ -1196,6 +1516,7 @@ class GcaStarterGameplayMixin:
             ((t, oid, path) for t, oid, path in self._strategic_screenshots
              if window_start <= t <= now),
             key=lambda item: item[0])[-10:]
+        self._last_strategic_execution_assessment_evidence = []
         history = [dict(row) for row in self._strategic_history
                    if window_start <= float(row.get("t", -1)) <= now]
         script_library = getattr(self, "_script_library", None)
@@ -1261,6 +1582,24 @@ class GcaStarterGameplayMixin:
                 "execution IDs. This assessment is logged for later analysis and cannot affect "
                 "script recommendations.\n" +
                 json.dumps(text_window, ensure_ascii=False, separators=(",", ":")))
+            outcome_evidence = self._debug_execution_assessment_evidence(
+                now, screenshot_ids)
+            self._last_strategic_execution_assessment_evidence = outcome_evidence
+            if outcome_evidence:
+                prompt += ("\n\n## Debug-only gameplay outcome evidence\n"
+                    "Assess each listed script invocation as effective, ineffective, neutral, "
+                    "or uncertain using only verified physical execution status, pixel change, "
+                    "score readings, health/resource indicator changes and cited screenshots. "
+                    "Indicator progress_attribution is passive when no input-bearing execution "
+                    "overlaps, action-associated for one verified input-bearing execution, and "
+                    "uncertain when overlapping execution evidence is ambiguous. "
+                    "A score/indicator interval may overlap several executions; do not claim "
+                    "single-script causality without evidence. Pixel change and runtime "
+                    "acceptance alone are not success. Cite only supplied screenshot observation "
+                    "IDs. These assessments are diagnostic measurements and must not alter "
+                    "gameplay recommendations or findings. Return them in the optional "
+                    "execution_assessments field.\n" + json.dumps(outcome_evidence,
+                        ensure_ascii=False, separators=(",", ":")))
         return prompt, [path for _, _, path in screenshots], [
             {"t": t, "observation_id": oid} for t, oid, _ in screenshots]
 
@@ -1344,9 +1683,25 @@ class GcaStarterGameplayMixin:
                 getattr(self.client, "reasoning_effort", None)),
             "images": images, "image_index": image_index, "observation": observation,
             "source_observation_id": getattr(observation, "observation_id", None),
+            "execution_assessment_evidence": (list(
+                getattr(self, "_last_strategic_execution_assessment_evidence", ()))
+                if request_type == "strategic_scripts" and
+                getattr(self, "debug_dump_writer", None) is not None else []),
+            "submitted_screenshot_observation_ids": [str(item["observation_id"])
+                for item in image_index if item.get("observation_id")],
             "request_type": request_type, "recovery_id": recovery_id,
             "context_generation": int(getattr(self, "_strategic_context_generation", 0)),
             "request_started_monotonic": self._strategic_request_started_at}
+        request_sources = getattr(self, "_strategic_request_sources", None)
+        if not isinstance(request_sources, dict):
+            request_sources = self._strategic_request_sources = {}
+        request_sources[request_id] = {
+            "source_observation_id": getattr(observation, "observation_id", None),
+            "source_timestamp_s": float(observation.t),
+            "screenshot_observation_ids": list(
+                self._strategic_submission["submitted_screenshot_observation_ids"]),
+            "spatial_findings_present": bool(re.search(r"(?im)^\s*SPATIAL:",
+                str(getattr(self, "_previous_strategic_findings", ""))))}
         writer = getattr(self, "_trace_writer", None)
         if writer is not None:
             writer.emit("model.request.created", {"request_id": request_id,
@@ -1364,7 +1719,9 @@ class GcaStarterGameplayMixin:
         self._strategic_task = asyncio.create_task(self.client.run_structured(
             prompt=prompt, image_paths=llm_images, schema=strategic_response_schema(
                 max_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
-                max_words=int(getattr(self, "_strategic_max_words", 300)))))
+                max_words=int(getattr(self, "_strategic_max_words", 300)),
+                include_debug_execution_assessments=bool(
+                    getattr(self, "debug_dump_writer", None) is not None))))
         task = self._strategic_task
         task.add_done_callback(lambda completed: self._strategic_request_finished(
             completed, request_id, float(observation.t)))
@@ -1554,6 +1911,11 @@ class GcaStarterGameplayMixin:
                 max_new_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
                 max_findings_words=int(getattr(self, "_strategic_max_words", 300)),
                 forbidden_keys=getattr(self, "_lifecycle_keys", set()))
+            self._record_v2_execution_assessments(
+                validation.execution_assessments or [], request_id=request_id,
+                evidence=submission.get("execution_assessment_evidence", []),
+                submitted_screenshot_ids=submission.get(
+                    "submitted_screenshot_observation_ids", []))
             queue_ids = [script_id for script_id in validation.recommended_script_ids
                          if script_id not in getattr(self, "_lifecycle_script_ids", set()) and not
                          self._script_uses_declared_lifecycle_key(
@@ -1772,6 +2134,9 @@ class GcaStarterGameplayMixin:
                 "gcastarter_repetition_cpu_fallback", "gcastarter_cpu_script",
                 "gcastarter_strategic_script"})
             record = {"t": previous["t"], "script_id": previous["script_id"],
+                "script_execution_id": previous.get("script_execution_id"),
+                "before_observation_id": previous.get("before_observation_id"),
+                "after_observation_id": getattr(observation, "observation_id", None),
                 "step_index": previous["step_index"], "accepted": succeeded,
                 "physical_execution_status": physical,
                 "physical_execution_verified": physical == "completed",
@@ -1902,6 +2267,8 @@ class GcaStarterGameplayMixin:
         score_readings = self._collect_v2_score_readings(float(observation.t))
         explorer_observed = self._observe_v2_explorer(cpu_observation, previous,
             reward_eligible, score_readings)
+        self._emit_a05_current_state(observation, score_readings=score_readings,
+            history_record=history_record)
         # Lifecycle transitions invalidate stale context before any asynchronous
         # response is consumed or successor request is submitted.
         active_gameplay = bool(getattr(self, "_gameplay_confirmed", False))
@@ -1910,9 +2277,84 @@ class GcaStarterGameplayMixin:
             self._record_strategic_screenshot(observation)
             if history_record is not None:
                 history_record["visual_response"] = round(float(self.explorer.diff), 4)
+                request_source = self._strategic_request_sources.get(
+                    str(history_record.get("request_id") or ""), {})
+                history_record["recommendation_source_observation_id"] = request_source.get(
+                    "source_observation_id")
+                history_record["recommendation_source_timestamp_s"] = request_source.get(
+                    "source_timestamp_s")
+                history_record["recommendation_screenshot_observation_ids"] = list(
+                    request_source.get("screenshot_observation_ids", ()))
+                history_record["execution_observation_ids"] = list(dict.fromkeys(
+                    str(value) for value in (history_record.get("before_observation_id"),
+                        history_record.get("after_observation_id")) if value))
                 if now - STRATEGIC_CONTEXT_WINDOW_S <= float(
                         history_record.get("t", -1)) <= now:
                     self._strategic_history.append(history_record)
+                    if getattr(self, "debug_dump_writer", None) is not None:
+                        origin_id = str(history_record.get("request_id") or "")
+                        origin = self._strategic_request_sources.get(origin_id, {})
+                        step = history_record.get("step")
+                        spatial = (isinstance(step, Mapping) and
+                            (step.get("mouse_position") is not None or
+                                origin.get("spatial_findings_present")))
+                        if origin_id and spatial:
+                            source_time = origin.get("source_timestamp_s")
+                            age_s = (now - float(source_time)
+                                if isinstance(source_time, (int, float)) else None)
+                            source_ids = list(origin.get("screenshot_observation_ids", ()))
+                            execution_id = getattr(observation, "observation_id", None)
+                            spatial_status = ("uncertain" if age_s is None else
+                                "stale" if age_s > STRATEGIC_CONTEXT_WINDOW_S else
+                                "applicable_source_frame" if execution_id in source_ids else
+                                "uncertain")
+                            self._emit_v2_debug_event(
+                                "gcastarter.spatial_recommendation_freshness", {
+                                    "request_id": origin_id,
+                                    "script_id": history_record.get("script_id"),
+                                    "execution_id": history_record.get("script_execution_id"),
+                                    "source_observation_id": origin.get("source_observation_id"),
+                                    "source_timestamp_s": source_time,
+                                    "source_screenshot_observation_ids": source_ids,
+                                    "execution_observation_id": execution_id,
+                                    "execution_timestamp_s": now,
+                                    "recommendation_age_s": age_s,
+                                    "spatial_information_status": spatial_status,
+                                    "target_coordinates": (step.get("mouse_position")
+                                        if isinstance(step, Mapping) else None)})
+                        self._emit_v2_debug_event("gcastarter.gameplay_execution_evidence", {
+                            "request_id": history_record.get("request_id"),
+                            "recommendation_source_observation_id": (
+                                self._strategic_request_sources.get(
+                                    str(history_record.get("request_id") or ""), {}).get(
+                                        "source_observation_id")),
+                            "recommendation_source_timestamp_s": (
+                                self._strategic_request_sources.get(
+                                    str(history_record.get("request_id") or ""), {}).get(
+                                        "source_timestamp_s")),
+                            "recommendation_screenshot_observation_ids": (
+                                self._strategic_request_sources.get(
+                                    str(history_record.get("request_id") or ""), {}).get(
+                                        "screenshot_observation_ids", [])),
+                            "execution_observation_id": getattr(
+                                observation, "observation_id", None),
+                            "script_id": history_record.get("script_id"),
+                            "execution_id": history_record.get("script_execution_id"),
+                            "source": history_record.get("source"),
+                            "physical_execution_status": history_record.get(
+                                "physical_execution_status"),
+                            "physical_execution_verified": history_record.get(
+                                "physical_execution_verified"),
+                            "physical_execution_record": history_record.get("execution_record"),
+                            "visual_pixel_change": history_record.get("visual_response"),
+                            "before_observation_id": history_record.get(
+                                "before_observation_id"),
+                            "after_observation_id": history_record.get(
+                                "after_observation_id"),
+                            "step_index": history_record.get("step_index"),
+                            "source_observation_id": history_record.get(
+                                "after_observation_id"),
+                            "source_timestamp_s": now})
         if not getattr(self, "cpu_only", False):
             self._harvest_strategic_response(observation)
             if active_gameplay:
@@ -2049,7 +2491,8 @@ class GcaStarterGameplayMixin:
                             self._active_script["steps"][self._active_script_step].get("wheel") or
                             self._active_script["steps"][self._active_script_step].get("mouse_position") is not None),
                         "source": source, "request_id": request_id,
-                        "script_execution_id": self._active_script_execution_id}
+                        "script_execution_id": self._active_script_execution_id,
+                        "before_observation_id": getattr(observation, "observation_id", None)}
             else:
                 self.explorer.arm = None
                 chosen = None
@@ -2097,6 +2540,21 @@ class GcaStarterGameplayMixin:
                     if self._previous_script else None),
                 "request_id": (self._previous_script.get("request_id")
                     if self._previous_script else None),
+                "recommendation_source_observation_id": (
+                    self._strategic_request_sources.get(str(
+                        self._previous_script.get("request_id") or ""), {}).get(
+                            "source_observation_id") if self._previous_script else None),
+                "recommendation_source_timestamp_s": (
+                    self._strategic_request_sources.get(str(
+                        self._previous_script.get("request_id") or ""), {}).get(
+                            "source_timestamp_s") if self._previous_script else None),
+                "recommendation_screenshot_observation_ids": (
+                    self._strategic_request_sources.get(str(
+                        self._previous_script.get("request_id") or ""), {}).get(
+                            "screenshot_observation_ids", []) if self._previous_script else []),
+                "execution_observation_id": observation.observation_id,
+                "spatial_recommendation": bool(self._previous_script and
+                    self._previous_script.get("step", {}).get("mouse_position") is not None),
                 "script_execution_id": (self._previous_script.get("script_execution_id")
                     if self._previous_script else None),
                 "queue_depth": len(list(self._script_queue)),

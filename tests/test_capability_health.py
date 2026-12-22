@@ -44,6 +44,7 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
         "gcastarter_ppocr_shadow",
         "gcastarter_objective_indicator_change_logging",
         "gcastarter_gameplay_failure_feedback",
+        "gcastarter_gameplay_outcome_assessment",
     } <= ids
     assert "generated_controller_replay_validation" not in ids
     assert "controller_effectiveness_monitoring" not in ids
@@ -116,6 +117,26 @@ def test_gcastarter_failure_feedback_requires_ocr_input_and_grounded_llm_output(
     ]}
     row = next(item for item in build_capability_health(trace, config)["aggregate"]
         if item["capability_id"] == "gcastarter_gameplay_failure_feedback")
+    assert row["enabled"] is True
+    assert row["activation_opportunities"] == 1
+    assert row["activations"] == 1
+    assert row["successful_outputs"] == 1
+
+
+def test_gcastarter_outcome_assessment_requires_executed_and_grounded_response():
+    config = {"agent": "gcastarter", "games": ["off_line"],
+        "gcastarter_debug": True, "gcastarter_architecture": "script_v2",
+        "cpu_only": False}
+    trace = {"episode": [
+        _event("gcastarter.gameplay_execution_evidence", "off_line", {
+            "script_id": "fire", "execution_id": "inv-1",
+            "physical_execution_status": "completed"}, 1),
+        _event("gcastarter.gameplay_outcome_assessment", "off_line", {
+            "script_id": "fire", "execution_id": "inv-1", "outcome": "effective",
+            "supporting_observation_ids": ["obs-2"]}, 2),
+    ]}
+    row = next(item for item in build_capability_health(trace, config)["aggregate"]
+        if item["capability_id"] == "gcastarter_gameplay_outcome_assessment")
     assert row["enabled"] is True
     assert row["activation_opportunities"] == 1
     assert row["activations"] == 1

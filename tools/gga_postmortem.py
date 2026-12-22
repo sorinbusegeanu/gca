@@ -12,6 +12,7 @@ from jsonschema import Draft202012Validator
 
 
 MAX_SCREENSHOTS_PER_EPISODE = 24
+STRATEGIC_FRESHNESS_WINDOW_S = 10.0
 POSTMORTEM_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -1056,7 +1057,12 @@ def _render_episode(report: Mapping[str, Any]) -> str:
                 f"maximum values changed in {indicator_metrics.get('maximum_changed_count', 0)} "
                 f"reading(s); "
                 f"{indicator_metrics.get('execution_correlated_change_count', 0)} change(s) "
-                "overlap verified script executions. Positive and negative describe numeric "
+                "overlap verified script executions. Progress attribution: "
+                f"{(indicator_metrics.get('progress_attribution_counts') or {}).get('passive', 0)} passive, "
+                f"{(indicator_metrics.get('progress_attribution_counts') or {}).get('action-associated', 0)} "
+                f"action-associated, and "
+                f"{(indicator_metrics.get('progress_attribution_counts') or {}).get('uncertain', 0)} uncertain. "
+                "Positive and negative describe numeric "
                 "direction only; resource-specific gameplay benefit is not inferred.")
         else:
             lines.append("No valid resource indicator changes were logged.")
@@ -1249,6 +1255,8 @@ def calculate_objective_indicator_metrics(events: Iterable[Mapping[str, Any]]) -
         if event.get("event_type") == "gcastarter.objective_indicator_change"]
     names = sorted({str(row.get("indicator_name")) for row in changes
         if row.get("indicator_name")})
+    attribution_counts = {name: sum(row.get("progress_attribution") == name for row in changes)
+        for name in ("passive", "action-associated", "uncertain")}
     return {"change_count": len(changes), "indicator_names": names,
         "positive_change_count": sum(1 for row in changes
             if row.get("direction") == "positive"),
@@ -1257,7 +1265,26 @@ def calculate_objective_indicator_metrics(events: Iterable[Mapping[str, Any]]) -
         "maximum_changed_count": sum(1 for row in changes
             if row.get("maximum_delta") is not None and row.get("maximum_delta") != 0),
         "execution_correlated_change_count": sum(1 for row in changes
-            if row.get("executions"))}
+            if row.get("executions")),
+        "progress_attribution_counts": attribution_counts}
+
+
+def calculate_current_state_metrics(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    states = [_payload(event) for event in events
+        if event.get("event_type") == "gcastarter.current_game_state"]
+    latest = states[-1] if states else {}
+    indicators = [item for state in states for item in state.get("health_resources", ())
+        if isinstance(item, Mapping)]
+    failures = [item for state in states for item in state.get(
+        "observed_failure_messages", ()) if isinstance(item, Mapping)]
+    return {"record_count": len(states),
+        "score_value_count": sum(isinstance(state.get("score"), Mapping) and
+            state["score"].get("value") is not None for state in states),
+        "indicator_value_count": sum(item.get("value") is not None for item in indicators),
+        "failure_message_count": len(failures),
+        "failure_messages_with_target_coordinates": sum(bool(item.get("target_coordinates"))
+            for item in failures),
+        "latest_state": latest}
 
 
 def calculate_gameplay_failure_metrics(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
@@ -1296,6 +1323,271 @@ def calculate_gameplay_failure_metrics(events: Iterable[Mapping[str, Any]]) -> d
             row["repeated_execution_count"] for row in repeats)}
 
 
+def _repeated_ineffective_failure_patterns(events: Iterable[Mapping[str, Any]],
+        assessed: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+    grouped: dict[tuple[str, str, str], set[str]] = {}
+    for event in events:
+        if event.get("event_type") != "gcastarter.gameplay_failure_assessment":
+            continue
+        payload = _payload(event)
+        if payload.get("script_relevance") != "relevant":
+            continue
+        message = " ".join(str(payload.get("identified_failure_message") or "").split())
+        if not message:
+            continue
+        coordinates_by_execution = {}
+        invalid_coordinate_execution_ids = set()
+        for target in payload.get("target_coordinates", ()):
+            if not isinstance(target, Mapping):
+                continue
+            coords = target.get("coordinates")
+            execution_id = str(target.get("execution_id") or "")
+            if isinstance(coords, (list, tuple)) and len(coords) == 2:
+                valid_coords = all(isinstance(value, (int, float)) and
+                    not isinstance(value, bool) and math.isfinite(float(value))
+                    for value in coords)
+                if valid_coords:
+                    coordinates_by_execution[execution_id] = tuple(
+                        round(float(value), 4) for value in coords)
+                else:
+                    invalid_coordinate_execution_ids.add(execution_id)
+        for execution in payload.get("associated_executions", ()):
+            if not isinstance(execution, Mapping):
+                continue
+            execution_id = str(execution.get("execution_id") or "")
+            script_id = str(execution.get("script_id") or "")
+            assessment = assessed.get(execution_id)
+            if (not execution_id or not script_id or not isinstance(assessment, Mapping) or
+                    assessment.get("outcome") != "ineffective" or
+                    assessment.get("script_id") != script_id):
+                continue
+            if execution_id in invalid_coordinate_execution_ids:
+                continue
+            coordinates = coordinates_by_execution.get(execution_id, ())
+            coordinate_key = (f"{coordinates[0]:g},{coordinates[1]:g}"
+                if len(coordinates) == 2 else "unknown")
+            grouped.setdefault((script_id, coordinate_key, message), set()).add(execution_id)
+    return [{"script_id": script_id, "target_coordinates": coordinate_key,
+        "failure_message": message, "ineffective_execution_count": len(execution_ids),
+        "execution_ids": sorted(execution_ids)}
+        for (script_id, coordinate_key, message), execution_ids in sorted(grouped.items())
+        if len(execution_ids) >= 2]
+
+
+def calculate_gameplay_outcome_metrics(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Summarize debug-only assessments once per high-level script invocation."""
+    rows = list(events)
+    eligible: dict[str, str] = {}
+    for event in rows:
+        if event.get("event_type") != "gcastarter.gameplay_execution_evidence":
+            continue
+        payload = _payload(event)
+        execution_id = str(payload.get("execution_id") or "")
+        script_id = str(payload.get("script_id") or "")
+        record = payload.get("physical_execution_record")
+        record = record if isinstance(record, Mapping) else {}
+        has_physical_evidence = (
+            payload.get("physical_execution_status") == "completed" or
+            isinstance(record.get("confirmed_physical_inputs"), Mapping))
+        if execution_id and script_id and has_physical_evidence:
+            eligible.setdefault(execution_id, script_id)
+    assessed: dict[str, dict[str, str]] = {}
+    for event in rows:
+        if event.get("event_type") != "gcastarter.gameplay_outcome_assessment":
+            continue
+        payload = _payload(event)
+        execution_id = str(payload.get("execution_id") or "")
+        script_id = str(payload.get("script_id") or "")
+        outcome = str(payload.get("outcome") or "")
+        if (execution_id in eligible and eligible[execution_id] == script_id and
+                outcome in {"effective", "ineffective", "neutral", "uncertain"}):
+            snapshot = payload.get("evidence_snapshot")
+            assessed.setdefault(execution_id, {"script_id": script_id, "outcome": outcome,
+                "evidence_snapshot": snapshot if isinstance(snapshot, Mapping) else {}})
+    classifications = ("effective", "ineffective", "neutral", "uncertain")
+    counts = {name: sum(row["outcome"] == name for row in assessed.values())
+        for name in classifications}
+    assessed_count = len(assessed)
+    denominator = len(eligible)
+    percentages = {name: (100.0 * count / assessed_count if assessed_count else 0.0)
+        for name, count in counts.items()}
+    by_script: dict[str, dict[str, int]] = {}
+    for row in assessed.values():
+        script = by_script.setdefault(row["script_id"], {
+            "effective": 0, "ineffective": 0, "neutral": 0, "uncertain": 0})
+        script[row["outcome"]] += 1
+    evidence_categories = {name: 0 for name in ("physical_execution", "pixel_change",
+        "score_change", "health_change", "resource_change", "before_after_screenshots")}
+    for row in assessed.values():
+        evidence = row.get("evidence_snapshot") or {}
+        physical = evidence.get("physical_execution_records", ())
+        if any(isinstance(item, Mapping) and (
+                isinstance(item.get("confirmed_physical_inputs"), Mapping) or
+                item.get("status") == "completed") for item in physical):
+            evidence_categories["physical_execution"] += 1
+        if evidence.get("visual_pixel_changes"):
+            evidence_categories["pixel_change"] += 1
+        if evidence.get("score_changes"):
+            evidence_categories["score_change"] += 1
+        indicators = [item for item in evidence.get("indicator_changes", ())
+            if isinstance(item, Mapping)]
+        health_names = ("health", "hp", "life", "lives", "energy", "shield")
+        if any(str(item.get("indicator_name") or "").casefold() in health_names or
+                str(item.get("indicator_kind") or "").casefold() == "health"
+                for item in indicators):
+            evidence_categories["health_change"] += 1
+        if any(str(item.get("indicator_kind") or "").casefold() == "resource" and
+                str(item.get("indicator_name") or "").casefold() not in health_names
+                for item in indicators):
+            evidence_categories["resource_change"] += 1
+        if evidence.get("screenshot_pairs"):
+            evidence_categories["before_after_screenshots"] += 1
+    evidence_coverage = {name: {"count": count,
+        "percentage": (100.0 * count / assessed_count if assessed_count else 0.0)}
+        for name, count in evidence_categories.items()}
+    repeated_patterns = _repeated_ineffective_failure_patterns(rows, assessed)
+    reference_status_counts = {"directly_reviewed": assessed_count,
+        "inferred_outcome": assessed_count,
+        "unreviewed": sum(_payload(event).get("evidence_status") == "unreviewed"
+            for event in rows if event.get("event_type") ==
+                "gcastarter.gameplay_outcome_evidence_status"),
+        "invalid": sum(_payload(event).get("reference_status") == "invalid"
+            for event in rows if event.get("event_type") ==
+                "gcastarter.gameplay_outcome_reference_issue"),
+        "ambiguous": sum(_payload(event).get("reference_status") == "ambiguous"
+            for event in rows if event.get("event_type") ==
+                "gcastarter.gameplay_outcome_reference_issue")}
+    return {"eligible_execution_count": denominator,
+        "assessed_execution_count": assessed_count,
+        "assessed_percentage": (100.0 * assessed_count / denominator if denominator else 0.0),
+        "outcome_counts": counts, "outcome_percentages": percentages,
+        "evidence_coverage": evidence_coverage,
+        "eligible_execution_ids": sorted(eligible),
+        "assessed_outcomes": {execution_id: {"script_id": row["script_id"],
+            "outcome": row["outcome"],
+            "evidence_snapshot": row["evidence_snapshot"]}
+            for execution_id, row in sorted(assessed.items())},
+        "by_script": dict(sorted(by_script.items())),
+        "repeated_ineffective_failure_patterns": repeated_patterns,
+        "evidence_reference_status_counts": reference_status_counts}
+
+
+def calculate_recommendation_freshness_metrics(
+        events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Correlate strategic recommendation age with verified execution and A03 outcome."""
+    rows = list(events)
+    requests: dict[str, tuple[float, str | None]] = {}
+    responses: dict[str, float] = {}
+    selections: dict[tuple[str, str, str], dict[str, Any]] = {}
+    physical: set[tuple[str, str, str]] = set()
+    outcomes: dict[tuple[str, str, str], str] = {}
+
+    for event in rows:
+        kind = event.get("event_type")
+        payload = _payload(event)
+        timestamp = _time(event)
+        request_id = str(payload.get("request_id") or "")
+        if kind == "model.request.created" and request_id:
+            if str(payload.get("request_type") or "").casefold() == "strategic_scripts" and timestamp is not None:
+                source_id = payload.get("source_observation_id")
+                requests[request_id] = (timestamp,
+                    str(source_id) if source_id is not None else None)
+        elif kind == "model.response" and request_id:
+            if (str(payload.get("request_type") or "").casefold() == "strategic_scripts" and
+                    payload.get("status") == "valid" and timestamp is not None):
+                responses[request_id] = timestamp
+        elif kind == "gcastarter.script_arbitration":
+            if payload.get("selected_source") != "gcastarter_strategic_script":
+                continue
+            script_id = str(payload.get("script_id") or "")
+            execution_id = str(payload.get("script_execution_id") or "")
+            if request_id and script_id and execution_id and timestamp is not None:
+                # Arbitration is emitted again while a multi-step script continues;
+                # recommendation-to-execution age starts at its first dispatch.
+                selections.setdefault((request_id, script_id, execution_id), {
+                    "elapsed_s": timestamp,
+                    "spatial_recommendation": bool(payload.get("spatial_recommendation")),
+                    "source_observation_id": payload.get(
+                        "recommendation_source_observation_id"),
+                    "source_timestamp_s": payload.get(
+                        "recommendation_source_timestamp_s"),
+                    "source_screenshot_observation_ids": list(payload.get(
+                        "recommendation_screenshot_observation_ids", ()) or ()),
+                    "execution_observation_id": payload.get("execution_observation_id")})
+        elif kind == "gcastarter.gameplay_execution_evidence":
+            identity = (str(payload.get("request_id") or ""),
+                str(payload.get("script_id") or ""), str(payload.get("execution_id") or ""))
+            record = payload.get("physical_execution_record")
+            if (all(identity) and isinstance(record, Mapping) and (
+                    payload.get("physical_execution_status") == "completed" or
+                    isinstance(record.get("confirmed_physical_inputs"), Mapping))):
+                physical.add(identity)
+        elif kind == "gcastarter.gameplay_outcome_assessment":
+            script_id = str(payload.get("script_id") or "")
+            execution_id = str(payload.get("execution_id") or "")
+            snapshot = payload.get("evidence_snapshot")
+            snapshot = snapshot if isinstance(snapshot, Mapping) else {}
+            # request_id is the assessment call; use the execution's original request.
+            origin_id = str(payload.get("execution_request_id") or
+                snapshot.get("request_id") or payload.get("request_id") or "")
+            outcome = str(payload.get("outcome") or "")
+            if origin_id and script_id and execution_id and outcome in {
+                    "effective", "ineffective", "neutral", "uncertain"}:
+                outcomes[(origin_id, script_id, execution_id)] = outcome
+
+    measurements = []
+    for identity, selection in selections.items():
+        request_id, script_id, execution_id = identity
+        if request_id not in requests or request_id not in responses or identity not in physical or identity not in outcomes:
+            continue
+        source_time, source_observation_id = requests[request_id]
+        response_time = responses[request_id]
+        execution_time = float(selection["elapsed_s"])
+        if source_time > response_time or response_time > execution_time:
+            continue
+        recommendation_age = execution_time - source_time
+        source_screenshots = selection.get("source_screenshot_observation_ids", ())
+        execution_observation_id = selection.get("execution_observation_id")
+        if not selection.get("spatial_recommendation"):
+            spatial_status = "not_spatial"
+        elif recommendation_age > STRATEGIC_FRESHNESS_WINDOW_S:
+            spatial_status = "stale"
+        elif (execution_observation_id and execution_observation_id in source_screenshots):
+            spatial_status = "applicable_source_frame"
+        else:
+            spatial_status = "uncertain"
+        measurements.append({"request_id": request_id, "script_id": script_id,
+            "execution_id": execution_id, "source_observation_id": source_observation_id,
+            "outcome": outcomes[identity],
+            "source_to_response_s": response_time - source_time,
+            "response_to_execution_s": execution_time - response_time,
+            "source_to_execution_s": recommendation_age,
+            "spatial_recommendation": bool(selection.get("spatial_recommendation")),
+            "spatial_information_status": spatial_status,
+            "execution_observation_id": execution_observation_id,
+            "source_screenshot_observation_ids": source_screenshots})
+
+    delay_metrics = {}
+    for field in ("source_to_response_s", "response_to_execution_s", "source_to_execution_s"):
+        values = [float(row[field]) for row in measurements]
+        delay_metrics[field.removesuffix("_s")] = {
+            "median": statistics.median(values) if values else None,
+            "p95": _percentile95(values)}
+    by_outcome = {}
+    for outcome in ("effective", "ineffective", "neutral", "uncertain"):
+        values = [float(row["source_to_execution_s"]) for row in measurements
+            if row["outcome"] == outcome]
+        if values:
+            by_outcome[outcome] = {"median": statistics.median(values), "count": len(values)}
+    spatial_counts = {status: sum(row.get("spatial_information_status") == status
+        for row in measurements) for status in (
+            "applicable_source_frame", "stale", "uncertain", "not_spatial")}
+    return {"correlated_execution_count": len(measurements), "delay_s": delay_metrics,
+        "recommendation_age_by_outcome": by_outcome,
+        "spatial_information_status_counts": spatial_counts,
+        "measurements": measurements}
+
+
 def render_postmortem(report: Mapping[str, Any]) -> str:
     lines = ["# Gameplay post-mortem analysis", ""]
     for episode in report.get("episodes", []):
@@ -1331,6 +1623,175 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
             f"{confirmed} | {unconfirmed} |")
     if not by_game:
         lines.append("| No lifecycle timing events | N/A | N/A | N/A | 0 | 0 |")
+    lines.append("")
+    current_state_by_game: dict[str, list[Mapping[str, Any]]] = {}
+    for episode in report.get("episodes", []):
+        current_state_by_game.setdefault(str(episode.get("game_id") or "unknown"), []).append(
+            episode.get("current_state_metrics") or {})
+    lines += ["## Current game state evidence", "",
+        "| Game | State records | Records with score | Indicator readings | Failure messages | With target coordinates |",
+        "|---|---:|---:|---:|---:|---:|"]
+    for game_id, metrics in sorted(current_state_by_game.items()):
+        totals = {key: sum(int(row.get(key, 0)) for row in metrics if isinstance(row, Mapping))
+            for key in ("record_count", "score_value_count", "indicator_value_count",
+                "failure_message_count", "failure_messages_with_target_coordinates")}
+        lines.append(f"| {game_id} | {totals['record_count']} | {totals['score_value_count']} | "
+            f"{totals['indicator_value_count']} | {totals['failure_message_count']} | "
+            f"{totals['failure_messages_with_target_coordinates']} |")
+    if not current_state_by_game:
+        lines.append("| No game episodes | 0 | 0 | 0 | 0 | 0 |")
+    lines.append("")
+    outcome_by_game: dict[str, list[Mapping[str, Any]]] = {}
+    for episode in report.get("episodes", []):
+        outcome_by_game.setdefault(str(episode.get("game_id") or "unknown"), []).append(
+            episode.get("gameplay_outcome_metrics") or {})
+    lines += ["## Gameplay outcome assessments and measurement effectiveness", "",
+        "Percentages by outcome use assessed executions; coverage uses eligible execution IDs.", "",
+        "| Game | Assessed / executed | Effective | Ineffective | Neutral | Uncertain | Effective / ineffective by script |",
+        "|---|---:|---:|---:|---:|---:|---|"]
+    episodes_by_game: dict[str, list[Mapping[str, Any]]] = {}
+    for episode in report.get("episodes", []):
+        episodes_by_game.setdefault(str(episode.get("game_id") or "unknown"), []).append(episode)
+    coverage_by_game: dict[str, tuple[int, dict[str, int]]] = {}
+    for game_id, game_episodes in sorted(episodes_by_game.items()):
+        eligible_keys: set[tuple[str, str]] = set()
+        assessed_by_key: dict[tuple[str, str], dict[str, str]] = {}
+        for episode in game_episodes:
+            episode_key = str(episode.get("episode_id") or episode.get("run_id") or "unknown")
+            metrics = episode.get("gameplay_outcome_metrics") or {}
+            if not isinstance(metrics, Mapping):
+                continue
+            eligible_keys.update((episode_key, str(value)) for value in
+                metrics.get("eligible_execution_ids", ()) if value)
+            for execution_id, detail in (metrics.get("assessed_outcomes") or {}).items():
+                if isinstance(detail, Mapping):
+                    assessed_by_key[(episode_key, str(execution_id))] = {
+                        "script_id": str(detail.get("script_id") or ""),
+                        "outcome": str(detail.get("outcome") or ""),
+                        "evidence_snapshot": detail.get("evidence_snapshot") or {}}
+        eligible = len(eligible_keys)
+        assessed = len(assessed_by_key)
+        counts = {name: sum(row["outcome"] == name for row in assessed_by_key.values())
+            for name in ("effective", "ineffective", "neutral", "uncertain")}
+        def outcome_cell(name: str) -> str:
+            percent = 100.0 * counts[name] / assessed if assessed else 0.0
+            return f"{counts[name]} ({percent:.1f}%)"
+        per_script: dict[str, dict[str, int]] = {}
+        for row in assessed_by_key.values():
+            script_id, outcome = row["script_id"], row["outcome"]
+            target = per_script.setdefault(script_id, {"effective": 0, "ineffective": 0})
+            if outcome in target:
+                target[outcome] += 1
+        script_text = "; ".join(f"{script}: {value['effective']}/{value['ineffective']}"
+            for script, value in sorted(per_script.items())) or "none"
+        coverage = 100.0 * assessed / eligible if eligible else 0.0
+        lines.append(f"| {game_id} | {assessed}/{eligible} ({coverage:.1f}%)")
+        lines[-1] += " | " + " | ".join(outcome_cell(name) for name in
+            ("effective", "ineffective", "neutral", "uncertain")) + f" | {script_text} |"
+        evidence_names = ("physical_execution", "pixel_change", "score_change",
+            "health_change", "resource_change", "before_after_screenshots")
+        evidence_counts = {name: sum(int(((episode.get("gameplay_outcome_metrics") or {}).get(
+            "evidence_coverage") or {}).get(name, {}).get("count", 0))
+            for episode in game_episodes) for name in evidence_names}
+        coverage_by_game[game_id] = (assessed, evidence_counts)
+    lines += ["", "### Measurement coverage", "",
+        "| Game | Physical execution | Pixel change | Score change | Health change | Resource change | Before/after screenshots |",
+        "|---|---:|---:|---:|---:|---:|---:|"]
+    for game_id, (assessed, evidence_counts) in sorted(coverage_by_game.items()):
+        cells = [f"{evidence_counts[name]}/{assessed} ({100.0 * evidence_counts[name] / assessed:.1f}%)"
+            if assessed else "0/0 (0.0%)" for name in (
+                "physical_execution", "pixel_change", "score_change", "health_change",
+                "resource_change", "before_after_screenshots")]
+        lines.append(f"| {game_id} | " + " | ".join(cells) + " |")
+    lines += ["", "Physical execution confirms whether inputs ran; score changes are the "
+        "closest available performance signal when attribution is specific; health/resource "
+        "changes show tradeoffs; pixel change only shows visual activity; paired screenshots "
+        "provide context. Outcome classifications are model assessments, not causal validation. "
+        "Coverage shows whether a measurement was available, not whether it predicts success or "
+        "whether one script caused an overlapping score/resource change.", ""]
+    if not outcome_by_game:
+        lines.append("| No game episodes | 0/0 (0.0%) | 0 (0.0%) | 0 (0.0%) | 0 (0.0%) | 0 (0.0%) | none |")
+    lines.append("")
+    lines += ["### Evidence reference status", "",
+        "A03 outcome labels are inferences; directly reviewed means exact execution and "
+        "observation references passed validation.", "",
+        "| Game | Directly reviewed | Inferred outcomes | Unreviewed | Invalid references | Ambiguous references |",
+        "|---|---:|---:|---:|---:|---:|"]
+    for game_id, game_episodes in sorted(episodes_by_game.items()):
+        values = {name: sum(int(((episode.get("gameplay_outcome_metrics") or {}).get(
+            "evidence_reference_status_counts") or {}).get(name, 0))
+            for episode in game_episodes) for name in (
+                "directly_reviewed", "inferred_outcome", "unreviewed", "invalid", "ambiguous")}
+        lines.append(f"| {game_id} | {values['directly_reviewed']} | "
+            f"{values['inferred_outcome']} | {values['unreviewed']} | "
+            f"{values['invalid']} | {values['ambiguous']} |")
+    if not episodes_by_game:
+        lines.append("| No game episodes | 0 | 0 | 0 | 0 | 0 |")
+    lines.append("")
+    freshness_by_game: dict[str, list[Mapping[str, Any]]] = {}
+    for episode in report.get("episodes", []):
+        freshness_by_game.setdefault(str(episode.get("game_id") or "unknown"), []).append(
+            episode.get("recommendation_freshness_metrics") or {})
+    lines += ["## Strategic recommendation freshness", "",
+        "Trace-time delays include evidence/inference, CPU selection and total recommendation age. "
+        "Rows require matching request, script, execution, physical evidence and A03 outcome.", "",
+        "| Game | Correlated executions | Source → response median / P95 | Response → execution median / P95 | Source → execution median / P95 | Age median by A03 outcome |",
+        "|---|---:|---:|---:|---:|---|"]
+    for game_id, episode_metrics in sorted(freshness_by_game.items()):
+        measurements = [row for metric in episode_metrics if isinstance(metric, Mapping)
+            for row in metric.get("measurements", ()) if isinstance(row, Mapping)]
+        def delay_cell(field: str) -> str:
+            values = [float(row[field]) for row in measurements if isinstance(row.get(field), (int, float))]
+            if not values:
+                return "N/A"
+            return f"{statistics.median(values):.2f}s / {_percentile95(values):.2f}s"
+        by_outcome = []
+        for outcome in ("effective", "ineffective", "neutral", "uncertain"):
+            values = [float(row["source_to_execution_s"]) for row in measurements
+                if row.get("outcome") == outcome and isinstance(row.get("source_to_execution_s"), (int, float))]
+            if values:
+                by_outcome.append(f"{outcome}: {statistics.median(values):.2f}s")
+        lines.append(f"| {game_id} | {len(measurements)} | "
+            f"{delay_cell('source_to_response_s')} | {delay_cell('response_to_execution_s')} | "
+            f"{delay_cell('source_to_execution_s')} | {'; '.join(by_outcome) or 'N/A'} |")
+    if not freshness_by_game:
+        lines.append("| No game episodes | 0 | N/A | N/A | N/A | N/A |")
+    lines += ["", "Spatial recommendation checks", "",
+        "| Game | Applicable at source frame | Stale at execution | Uncertain applicability |",
+        "|---|---:|---:|---:|"]
+    for game_id, episode_metrics in sorted(freshness_by_game.items()):
+        measurements = [row for metric in episode_metrics if isinstance(metric, Mapping)
+            for row in metric.get("measurements", ()) if isinstance(row, Mapping)]
+        spatial_rows = [row for row in measurements if row.get("spatial_recommendation")]
+        applicable = sum(row.get("spatial_information_status") == "applicable_source_frame"
+            for row in spatial_rows)
+        stale = sum(row.get("spatial_information_status") == "stale" for row in spatial_rows)
+        uncertain = sum(row.get("spatial_information_status") == "uncertain" for row in spatial_rows)
+        lines.append(f"| {game_id} | {applicable} | {stale} | {uncertain} |")
+    if not freshness_by_game:
+        lines.append("| No game episodes | 0 | 0 | 0 |")
+    lines.append("")
+    repeated_by_game: dict[str, list[Mapping[str, Any]]] = {}
+    for episode in report.get("episodes", []):
+        game_id = str(episode.get("game_id") or "unknown")
+        metrics = episode.get("gameplay_outcome_metrics") or {}
+        repeated_by_game.setdefault(game_id, []).extend(
+            row for row in metrics.get("repeated_ineffective_failure_patterns", ())
+            if isinstance(row, Mapping))
+    lines += ["## Repeated ineffective executions", "",
+        "Patterns require an R02 relevant failure message and at least two distinct executions "
+        "classified ineffective by A03.", "",
+        "| Game | Script | Target coordinates | Failure message | Ineffective executions | Execution IDs |",
+        "|---|---|---|---|---:|---|"]
+    for game_id, patterns in sorted(repeated_by_game.items()):
+        for pattern in patterns:
+            ids = ", ".join(str(value) for value in pattern.get("execution_ids", ()))
+            lines.append(f"| {game_id} | {pattern.get('script_id', '')} | "
+                f"{pattern.get('target_coordinates', 'unknown')} | "
+                f"{pattern.get('failure_message', '')} | "
+                f"{pattern.get('ineffective_execution_count', 0)} | {ids} |")
+    if not any(repeated_by_game.values()):
+        lines.append("| No repeated confirmed patterns | N/A | N/A | N/A | 0 | N/A |")
     lines.append("")
     failure_by_game: dict[str, list[Mapping[str, Any]]] = {}
     for episode in report.get("episodes", []):
@@ -1384,7 +1845,10 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
             "duration_s": duration_s, "trace_metrics": metrics,
             "start_restart_metrics": start_restart_metrics,
             "objective_indicator_metrics": calculate_objective_indicator_metrics(events),
+            "current_state_metrics": calculate_current_state_metrics(events),
             "gameplay_failure_metrics": calculate_gameplay_failure_metrics(events),
+            "gameplay_outcome_metrics": calculate_gameplay_outcome_metrics(events),
+            "recommendation_freshness_metrics": calculate_recommendation_freshness_metrics(events),
             "strategic_memory_evidence": strategic_memory,
             "visual_status": "unavailable", "visual_analysis": None,
             "visual_latency_s": None, "llm_scripts": summarize_llm_scripts(events, root)}

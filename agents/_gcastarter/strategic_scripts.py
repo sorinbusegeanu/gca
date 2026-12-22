@@ -202,8 +202,24 @@ def format_execution_history(history: list[Mapping[str, Any]]) -> str:
         changes = ",".join(
             f"{float(row['visual_response']):g}" if _is_number(row.get("visual_response")) else "-"
             for row in group)
-        rendered.append(f"{group[0].get('script_id') or 'unknown'} n={len(group)} "
+        details = []
+        for label, getter in (
+                ("request_ids", lambda row: row.get("request_id")),
+                ("execution_ids", lambda row: row.get("script_execution_id") or row.get("execution_id")),
+                ("observation_ids", lambda row: (row.get("before_observation_id"),
+                    row.get("after_observation_id")))):
+            values = []
+            for row in group:
+                value = getter(row)
+                candidates = value if isinstance(value, (tuple, list)) else (value,)
+                for candidate in candidates:
+                    if candidate and str(candidate) not in values:
+                        values.append(str(candidate))
+            if values:
+                details.append(f"{label}={','.join(values)}")
+        base = (f"{group[0].get('script_id') or 'unknown'} n={len(group)} "
             f"t={times} accepted={accepted} physical={physical} pixel_change={changes}")
+        rendered.append(base + (" " + " ".join(details) if details else ""))
     return "\n".join(rendered) if rendered else "None"
 
 
