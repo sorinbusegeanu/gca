@@ -395,6 +395,16 @@ class GcaStarterV2Mixin:
         pending = getattr(self, "_pending_score_results", None)
         if pending is None:
             return ()
+        if (getattr(self, "_lifecycle_state", "active") != "active" or
+                not bool(getattr(self, "_gameplay_confirmed", True))):
+            # OCR remains active for lifecycle detection, but scores read from
+            # menus, results and recovery screens cannot establish reward state.
+            while True:
+                try:
+                    pending.get_nowait()
+                except queue.Empty:
+                    break
+            return ()
         while True:
             try:
                 result = pending.get_nowait()
@@ -636,8 +646,13 @@ class GcaStarterV2Mixin:
                     self._start_restart_eval_complete_emitted = True
         self._lifecycle_state = result.state
         self._gameplay_confirmed = result.state == "active"
-        if result.state == "restart" and prior_lifecycle_state != "restart":
-            self._invalidate_v2_score_context(reason="lifecycle_restart",
+        if ((prior_lifecycle_state == "active" and result.state in {
+                    "start", "restart", "success", "defeat", "menu"}) or
+                (result.state == "active" and prior_lifecycle_state in {
+                    "start", "restart", "success", "defeat", "menu"})):
+            score_context_reason = ("gameplay_resumed" if result.state == "active"
+                else f"lifecycle_{result.state}")
+            self._invalidate_v2_score_context(reason=score_context_reason,
                 source_observation_id=getattr(observation, "observation_id", None),
                 source_timestamp_s=float(observation.t),
                 previous_score=getattr(self.explorer, "last_cumulative_score", None))

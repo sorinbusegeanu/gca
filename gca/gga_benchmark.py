@@ -1880,6 +1880,11 @@ _VERSION_EXECUTION_PROFILES["V3.2.3-GCA-Starter"] = {
     "starter_version": "V3.2.3",
     "profile_description": "GCA Starter V3.2.3 combines source-correlated Tesseract and PP-OCR lifecycle evidence in the existing StartRestart controller; either engine's fresh recovery cue takes priority over generic active recognition, and stale PP-OCR results are rejected using the existing screenshot freshness check",
 }
+_VERSION_EXECUTION_PROFILES["V3.2.4-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.3-GCA-Starter"],
+    "starter_version": "V3.2.4",
+    "profile_description": "GCA Starter V3.2.4 ignores isolated OCR score decreases until lifecycle recognition resets the baseline, rejects score readings outside active gameplay, and attributes gains to verified script invocations that overlap the score interval even when they finish after the screenshot",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -2038,7 +2043,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.3"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.4"}
 
 
 def latest_registered_version(agent: str,

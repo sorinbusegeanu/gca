@@ -139,22 +139,25 @@ class NotebookExplorer:
                     status="stale_reading", candidate_ids=())
                 continue
             previous = self.last_cumulative_score
-            self.last_cumulative_score = score
-            self.last_score_source_timestamp = source_timestamp
             candidates = {}
             candidate_ids = ()
             status = "baseline_initialized" if previous is None else "no_score_change"
             applied = 0.0
             if previous is not None and score < previous:
-                status = "score_decreased"
-                self._score_debug_events.append({
-                    "event_type": "gcastarter.score_baseline_reset",
-                    "reason": "score_decreased", "previous_score": previous,
-                    "current_score": score,
-                    "source_observation_id": (reading.get("source_observation_id")
-                        if isinstance(reading, Mapping) else None),
-                    "source_timestamp_s": source_timestamp})
-            elif previous is not None and score > previous:
+                # A single low OCR result is not enough evidence that gameplay
+                # restarted. Keep both baseline and timestamp until lifecycle
+                # recognition explicitly invalidates this scoring context.
+                status = "score_decrease_ignored"
+                if isinstance(reading, dict):
+                    reading["candidate_execution_ids"] = ()
+                    reading["attribution_status"] = status
+                self._record_score_calculation(reading, previous=previous,
+                    current=score, applied=0.0, target_arm=None,
+                    status=status, candidate_ids=())
+                continue
+            self.last_cumulative_score = score
+            self.last_score_source_timestamp = source_timestamp
+            if previous is not None and score > previous:
                 if isinstance(reading, dict):
                     if previous_timestamp is not None and source_timestamp is not None:
                         for execution in execution_history:
@@ -163,11 +166,12 @@ class NotebookExplorer:
                             execution_id = str(execution.get("execution_id") or "")
                             started = execution.get("started_at_s")
                             completed = execution.get("completed_at_s")
+                            # Attribute against the score measurement interval.
+                            # A verified invocation may finish after its screenshot.
                             if (not execution_id or not isinstance(started, (int, float)) or
                                     not isinstance(completed, (int, float)) or
                                     float(started) > source_timestamp or
-                                    float(completed) <= previous_timestamp or
-                                    float(completed) > source_timestamp):
+                                    float(completed) <= previous_timestamp):
                                 continue
                             candidates[execution_id] = execution
                     candidate_ids = tuple(sorted(candidates))

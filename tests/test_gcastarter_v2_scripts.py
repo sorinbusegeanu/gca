@@ -35,6 +35,29 @@ def test_v2_response_validates_and_registers_scripts_independently():
     assert result.rejected_scripts == {"bad": "unsupported key: ArrowLeft"}
 
 
+def test_recovery_score_ocr_is_drained_without_entering_reward_context():
+    import queue
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._pending_score_results = queue.SimpleQueue()
+    policy._pending_score_results.put((0, 150, 1.2, "results-screen", None))
+    policy._score_context_generation = 0
+    policy._lifecycle_state = "restart"
+    policy._gameplay_confirmed = False
+
+    assert policy._collect_v2_score_readings(1.3) == ()
+    assert policy._pending_score_results.empty()
+
+    # Once active play resumes, only a score from the new gameplay context can
+    # initialize the baseline.
+    policy._lifecycle_state = "active"
+    policy._gameplay_confirmed = True
+    policy._pending_score_results.put((0, 0, 2.0, "new-game", None))
+    readings = policy._collect_v2_score_readings(2.1)
+    assert [reading["source_observation_id"] for reading in readings] == ["new-game"]
+
+
 def test_v2_script_conversion_preserves_inputs_and_converts_normalized_position():
     from agents._gcastarter.strategic_scripts import script_step_to_action
 

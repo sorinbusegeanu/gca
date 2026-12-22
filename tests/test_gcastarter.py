@@ -349,29 +349,47 @@ def test_score_baseline_reset_debug_event_records_reason_and_previous_value():
         "source_observation_id": "ep:9", "source_timestamp_s": 4.5}
 
 
-def test_notebook_score_drop_resets_baseline_without_negative_reward():
-    from agents.gcastarter import NotebookExplorer
+def test_temporary_score_drop_does_not_create_reward_when_ocr_recovers():
+    from agents._gcastarter.cpu import NotebookExplorer
 
     explorer = NotebookExplorer(seed=7)
     arm = ("keys", ("ArrowRight",))
-    explorer._selection_info = {"width": 32, "height": 24}
-    frame = _jpeg()
-    observation = lambda t: SimpleNamespace(image=frame, elapsed_s=t,
-        info={"width": 32, "height": 24}, last_action={})
-
-    explorer.observe(observation(0), reward_eligible=False, cumulative_score=20)
+    explorer.arms.append(arm)
+    explorer._score_reward((20,), False)
     explorer.arm = arm
-    for t, score in enumerate((25, 0, 3), start=1):
-        explorer.observe(observation(t * .2), reward_eligible=t in {1, 3},
-            cumulative_score=score)
+    explorer._score_reward((25,), True)
+    explorer._score_reward((0,), True)
+    explorer._score_reward((25,), True)
 
-    assert explorer.stats[arm][0] > 6.0
-    assert explorer.last_cumulative_score == 3
-    reset, = [event for event in explorer.take_score_debug_events()
-        if event["event_type"] == "gcastarter.score_baseline_reset" and
-        event["reason"] == "score_decreased"]
-    assert reset["previous_score"] == 25
-    assert reset["current_score"] == 0
+    assert explorer.last_cumulative_score == 25
+    events = explorer.take_score_debug_events()
+    score_events = [event for event in events
+        if event["event_type"] == "gcastarter.score_reward_calculated"]
+    assert sum(event["applied_reward"] for event in score_events) == pytest.approx(5)
+    ignored, = [event for event in score_events if event["current_score"] == 0]
+    assert ignored["previous_score"] == 25
+    assert ignored["applied_reward"] == 0
+    assert ignored["attribution_status"] == "score_decrease_ignored"
+
+
+def test_score_gain_attributes_invocation_that_finishes_after_screenshot():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    arm = ("script", "long-action")
+    explorer.arms.append(arm)
+    explorer._score_reward(({"value": 100, "source_timestamp_s": 1.0,
+        "verified_executions": ()},), False)
+    reading = {"value": 110, "source_timestamp_s": 1.5,
+        "source_observation_id": "obs-score",
+        "verified_executions": ({"execution_id": "long-exec", "arm": arm,
+            "started_at_s": 1.0, "completed_at_s": 1.8},)}
+
+    explorer._score_reward((reading,), False)
+
+    assert explorer.stats[arm][0] == pytest.approx(10)
+    assert reading["candidate_execution_ids"] == ("long-exec",)
+    assert reading["attribution_status"] == "credited"
 
 
 
