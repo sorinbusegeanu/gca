@@ -313,13 +313,14 @@ def test_a03_metrics_separate_reviewed_inferred_unreviewed_and_bad_references():
     metrics = calculate_gameplay_outcome_metrics(events)
 
     assert metrics["evidence_reference_status_counts"] == {
-        "directly_reviewed": 1, "inferred_outcome": 1, "unreviewed": 1,
+        "directly_reviewed": 1, "inferred_outcome": 1,
+        "inferred_without_visual_evidence": 0, "unreviewed": 1,
         "invalid": 1, "ambiguous": 1}
     rendered = render_postmortem({"episodes": [{"game_id": "sample", "episode_id": "ep",
         "duration_s": 0, "trace_metrics": {"strategic_llm": {}},
         "gameplay_outcome_metrics": metrics}]})
     assert "### Evidence reference status" in rendered
-    assert "| sample | 1 | 1 | 1 | 1 | 1 |" in rendered
+    assert "| sample | 1 | 1 | 0 | 1 | 1 | 1 |" in rendered
 
 
 def test_postmortem_counts_failure_messages_scripts_and_repeated_executions():
@@ -357,7 +358,7 @@ def test_postmortem_counts_failure_messages_scripts_and_repeated_executions():
         "trace_metrics": {"strategic_llm": {}}, "start_restart_metrics": {},
         "gameplay_failure_metrics": metrics}]})
     assert "Gameplay failure feedback by game" in report_md
-    assert "| cavebots | 2 | 1 |" in report_md
+    assert "| cavebots | 1 | 2 | 0 | 1 |" in report_md
 
 
 def test_existing_visual_outcome_prompt_receives_ocr_failure_messages_and_assessments(tmp_path):
@@ -689,7 +690,8 @@ def test_repeated_actions_are_not_reported_as_result_free_when_score_changes():
 
     assert not any(row["category"] == "repeating_actions_no_visible_result"
                    for row in report["problems"])
-    assert report["rejected_visual_problems"][0]["reason"].startswith("screenshot or score evidence")
+    assert report["rejected_visual_problems"][0]["reason"].startswith(
+        "a change plausibly caused by a cited execution")
 
 
 def test_unrelated_score_change_does_not_invalidate_ineffective_action_finding():
@@ -741,10 +743,14 @@ def test_schema_and_render_include_all_requested_postmortem_categories():
                 "redundant_or_stale_information": "None.",
                 "incorrect_observations": "None confirmed.",
                 "useful_knowledge_retained": "The later response kept the start mechanic.",
-                "recommended_improvements": "Keep the finding evidence grounded."}}}]})
+                "recommended_improvements": "Keep the finding evidence grounded."}},
+        "strategic_performance_metrics": {"measurements": {"P06": {
+            "count": 1, "median": .2, "p95": .2, "maximum": .2, "samples": [.2]}},
+            "delayed_request_count": 0, "delayed_requests": []}}]})
     for category in ("start screen", "death or restart", "menus",
                      "repeating actions", "without input", "Strategic LLM Memory",
-                     "49.0 words", "Useful discoveries", "response r1"):
+                     "49.0 words", "Useful discoveries", "response r1",
+                     "Strategic and debug performance", "Gameplay callback duration (P06)"):
         assert category.casefold() in markdown.casefold()
     for log_heading in ("Trace metrics are deterministic", "### Trace metrics",
                         "### LLM-generated scripts",
@@ -783,14 +789,18 @@ def test_strategic_memory_evidence_pairs_findings_prompts_and_confirmed_executio
         {"event_type": "model.request.created", "elapsed_gameplay_s": 1,
          "episode_id": "episode-1", "correlations": {"request_id": "req-1"},
          "payload": {"request_type": "strategic_scripts", "source_observation_id": "obs-1",
-             "screenshot_observation_ids": ["obs-1"]}},
+             "screenshot_observation_ids": ["obs-1"],
+             "execution_history_available": True,
+             "execution_history_submitted": [{"script_id": "cpu-start", "t": 0.5,
+                 "physical_execution_status": "completed"}]}},
         {"event_type": "model.response", "elapsed_gameplay_s": 2,
          "episode_id": "episode-1", "correlations": {"request_id": "req-1"},
          "payload": {"request_type": "strategic_scripts", "status": "valid",
              "findings": "Space starts gameplay and the title screen disappeared."}},
         {"event_type": "model.request.created", "elapsed_gameplay_s": 4,
          "episode_id": "episode-1", "correlations": {"request_id": "req-2"},
-         "payload": {"request_type": "strategic_scripts", "source_observation_id": "obs-4"}},
+         "payload": {"request_type": "strategic_scripts", "source_observation_id": "obs-4",
+             "execution_history_available": True, "execution_history_submitted": []}},
         {"event_type": "model.response", "elapsed_gameplay_s": 4.5,
          "episode_id": "episode-1", "correlations": {"request_id": "req-2"},
          "payload": {"request_type": "strategic_scripts", "status": "valid",
@@ -811,13 +821,55 @@ def test_strategic_memory_evidence_pairs_findings_prompts_and_confirmed_executio
     assert len(evidence) == 2
     assert evidence[0]["response_id"] == "req-1"
     assert evidence[0]["previous_findings"] == "Space starts gameplay."
-    assert evidence[0]["execution_history_submitted"] == "0.5s: cpu-start ×1 confirmed"
+    assert evidence[0]["execution_history_available"] is True
+    assert evidence[0]["execution_history_submitted"] == [{
+        "script_id": "cpu-start", "t": 0.5, "physical_execution_status": "completed"}]
     assert evidence[0]["request_screenshot_ids"] == ["obs-1"]
     assert evidence[0]["current_findings"].startswith("Space starts gameplay")
     assert [item["script_id"] for item in evidence[0]["strategic_scripts_executed"]] == [
         "start-space", "late-script"]
     assert evidence[0]["strategic_scripts_executed"][1]["request_id"] == "req-1"
     assert evidence[1]["strategic_scripts_executed"] == []
+    assert evidence[1]["execution_history_available"] is True
+    assert evidence[1]["execution_history_submitted"] == []
+
+
+def test_strategic_execution_history_distinguishes_unavailable_from_empty(tmp_path):
+    events = [
+        {"event_type": "model.request.created", "elapsed_gameplay_s": 1,
+         "episode_id": "episode-1", "correlations": {"request_id": "empty"},
+         "payload": {"request_type": "strategic_scripts", "execution_history_available": True,
+             "execution_history_submitted": []}},
+        {"event_type": "model.response", "elapsed_gameplay_s": 2,
+         "episode_id": "episode-1", "correlations": {"request_id": "empty"},
+         "payload": {"request_type": "strategic_scripts", "findings": "Updated."}},
+        {"event_type": "model.request.created", "elapsed_gameplay_s": 3,
+         "episode_id": "episode-1", "correlations": {"request_id": "missing"},
+         "payload": {"request_type": "strategic_scripts"}},
+        {"event_type": "model.response", "elapsed_gameplay_s": 4,
+         "episode_id": "episode-1", "correlations": {"request_id": "missing"},
+         "payload": {"request_type": "strategic_scripts", "findings": "Still updated."}},
+    ]
+    result = collect_strategic_memory_evidence(events, tmp_path, episode_id="episode-1")
+    assert result[0]["execution_history_available"] is True
+    assert result[0]["execution_history_submitted"] == []
+    assert result[1]["execution_history_available"] is False
+    assert result[1]["execution_history_submitted"] is None
+
+
+def test_failure_metrics_keep_ocr_messages_separate_from_strategic_classification():
+    from tools.gga_postmortem import calculate_gameplay_failure_metrics
+
+    events = [{"event_type": "gcastarter.gameplay_text_observation",
+        "payload": {"source_observation_id": "obs-76", "source_timestamp_s": 3.8,
+            "regions": [{"text": "Error: can't dig here", "confidence": .94},
+                {"text": "Unreachable block", "confidence": .98}]}}]
+    metrics = calculate_gameplay_failure_metrics(events)
+    assert metrics["ocr_recognized_message_count"] == 2
+    assert metrics["strategically_classified_message_count"] == 0
+    assert metrics["awaiting_strategic_assessment_count"] == 2
+    assert {row["text"] for row in metrics["awaiting_strategic_assessment_messages"]} == {
+        "Error: can't dig here", "Unreachable block"}
 
 
 def test_postmortem_counts_and_describes_registered_llm_scripts_and_execution(tmp_path):
@@ -953,3 +1005,36 @@ def test_run_postmortem_writes_per_evaluation_report_with_codex_visual_review(tm
     assert consolidation_path.is_file()
     assert "Executable scripts remain local to their game episode" in consolidation_path.read_text()
     assert result["script_consolidation"]["status"] == "game_local_scripts"
+
+
+def test_strategic_performance_metrics_summarize_and_correlate_delayed_requests():
+    from tools.gga_postmortem import calculate_strategic_performance_metrics
+
+    events = [
+        {"event_type": "model.request.created", "correlations": {"request_id": "r1"},
+         "payload": {"request_type": "strategic_scripts", "source_observation_id": "o1"}},
+        {"event_type": "gcastarter.performance", "correlations": {"request_id": "r1"},
+         "payload": {"metric_id": "P09", "value": 12.0, "expected_interval_s": 10.0}},
+        {"event_type": "gcastarter.performance", "correlations": {"observation_id": "o1"},
+         "payload": {"metric_id": "P06", "value": 0.25}},
+        {"event_type": "gcastarter.performance", "correlations": {"observation_id": "o1"},
+         "payload": {"metric_id": "P04", "value": 0.05}},
+        {"event_type": "gcastarter.performance", "correlations": {"observation_id": "o1"},
+         "payload": {"metric_id": "P08", "value": 3, "processing_duration_s": 0.02}},
+        {"event_type": "gcastarter.performance", "correlations": {"observation_id": "o1"},
+         "payload": {"metric_id": "P12", "value": 57.0,
+             "process_role": "ppocr_worker_process"}},
+    ]
+
+    metrics = calculate_strategic_performance_metrics(events)
+    assert metrics["measurements"]["P09"]["median"] == 12.0
+    assert metrics["measurements"]["P06"]["maximum"] == 0.25
+    assert metrics["measurements"]["P08"]["maximum"] == 3.0
+    assert metrics["measurements"]["P08_processing_duration"]["maximum"] == 0.02
+    assert metrics["measurements"]["P12_ppocr_worker_process"]["maximum"] == 57.0
+    assert metrics["delayed_request_count"] == 1
+    correlated = metrics["delayed_requests"][0]["correlated_measurements"]
+    assert correlated["P06"] == 0.25
+    assert correlated["P04"] == 0.05
+    assert correlated["P08_processing_duration"] == 0.02
+    assert correlated["P12_ppocr_worker_process"] == 57.0

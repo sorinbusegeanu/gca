@@ -1509,6 +1509,28 @@ def test_start_restart_metrics_deduplicate_and_pair_recovery_ids():
     assert metrics["unconfirmed_count"] == 1
 
 
+def test_start_restart_success_keeps_original_opportunity_class_after_reclassification():
+    from tools.gga_postmortem import calculate_start_restart_metrics
+
+    events = [
+        {"event_type": "gcastarter.start_restart", "elapsed_gameplay_s": 1,
+         "payload": {"phase": "recovery_started", "kind": "restart",
+             "recovery_id": "r1", "owns_input": True}},
+        {"event_type": "gcastarter.start_restart", "elapsed_gameplay_s": 2,
+         "payload": {"phase": "assessment", "kind": "start", "current_kind": "start",
+             "original_kind": "restart", "recovery_id": "r1"}},
+        {"event_type": "gcastarter.start_restart", "elapsed_gameplay_s": 4,
+         "payload": {"phase": "recovery_succeeded", "kind": "start",
+             "current_kind": "start", "original_kind": "restart",
+             "recovery_id": "r1", "duration_s": 3}},
+    ]
+    metrics = calculate_start_restart_metrics(events)
+    assert metrics["restart_count"] == 1
+    assert metrics["start_count"] == 0
+    assert metrics["confirmed_count"] == 1
+    assert metrics["restart_durations_s"] == [3.0]
+
+
 def test_start_restart_metrics_do_not_confirm_an_unmatched_success():
     from tools.gga_postmortem import calculate_start_restart_metrics
 
@@ -1565,7 +1587,8 @@ def test_strategic_recovery_key_is_grounded_and_prioritized(monkeypatch):
     controller = feature.StartRestart()
 
     decision = controller.observe(_frame(), elapsed_s=0.0, observation_id="obs-1",
-        allowed_keys=("Space", "r"), strategic_recovery_action={"key": "Space"})
+        allowed_keys=("Space", "r"), strategic_recovery_action={"key": "Space",
+            "source_observation_id": "obs-1"})
 
     assert decision.action is not None
     assert decision.action["keys"] == ["Space"]
@@ -1626,7 +1649,7 @@ def test_strategic_recovery_reopens_exhausted_candidate_pool_after_failed_attemp
     assert controller.needs_strategic_assistance
     recommended = controller.observe(_frame(), elapsed_s=.4, observation_id="obs-3",
         allowed_keys=("Space",), allow_mouse=False,
-        strategic_recovery_action={"key": "Space"})
+        strategic_recovery_action={"key": "Space", "source_observation_id": "obs-3"})
 
     assert recommended.action is not None
     assert recommended.reason == "strategic recovery recommendation"

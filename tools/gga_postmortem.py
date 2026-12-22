@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 import statistics
 from typing import Any, Iterable, Mapping
@@ -211,15 +212,17 @@ def collect_strategic_memory_evidence(events: Iterable[Mapping[str, Any]],
                 previous = sidecar_prompt[previous_start + 1:previous_end if previous_end >= 0 else None].strip()
         if not previous:
             previous = prior_findings or "None yet"
-        execution_history_start = sidecar_prompt.find("Execution history (")
-        execution_history = ""
-        if execution_history_start >= 0:
-            execution_history_start = sidecar_prompt.find("\n", execution_history_start)
-            if execution_history_start >= 0:
-                execution_history_end = sidecar_prompt.find(
-                    "\n\nCompatible script catalogue", execution_history_start + 1)
-                execution_history = sidecar_prompt[execution_history_start + 1:
-                    execution_history_end if execution_history_end >= 0 else None].strip()
+        history_available = request_payload.get("execution_history_available")
+        history_value = request_payload.get("execution_history_submitted")
+        if isinstance(history_available, bool):
+            history_available = history_available and isinstance(history_value, list)
+        else:
+            # Older traces did not record the structured request field. Keep
+            # their execution history explicitly unavailable; never infer it
+            # by scraping prompt prose.
+            history_available = False
+        execution_history = ([dict(item) for item in history_value
+            if isinstance(item, Mapping)] if history_available else None)
         strategic_payload = _payload(strategic_events.get(request_id, {}))
         request_screenshots = request_payload.get("screenshot_observation_ids", [])
         if not request_screenshots:
@@ -255,7 +258,8 @@ def collect_strategic_memory_evidence(events: Iterable[Mapping[str, Any]],
             "status": response_payload.get("status") or _payload(debug_references.get(request_id, (None, {}))[1]).get("status"),
             "request_screenshot_ids": request_screenshots,
             "previous_findings": previous[:4000],
-            "execution_history_submitted": execution_history[:5000],
+            "execution_history_available": history_available,
+            "execution_history_submitted": execution_history,
             "current_findings": findings[:6000],
             "recommended_script_ids": response_payload.get("recommended_script_ids") or
                 strategic_payload.get("recommended_script_ids") or [],
@@ -1181,7 +1185,7 @@ def calculate_start_restart_metrics(events: list[Mapping[str, Any]]) -> dict[str
         if str(event.get("event_type") or "") != "gcastarter.start_restart":
             continue
         payload = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
-        kind = str(payload.get("kind") or "")
+        kind = str(payload.get("original_kind") or payload.get("kind") or "")
         if kind not in durations:
             continue
         if payload.get("phase") == "recovery_started":
@@ -1205,11 +1209,11 @@ def calculate_start_restart_metrics(events: list[Mapping[str, Any]]) -> dict[str
             if recovery_id is None:
                 recovery_id = legacy_pending[kind]
             opportunity = opportunities.get(str(recovery_id)) if recovery_id is not None else None
-            if (opportunity is not None and opportunity["kind"] == kind and
-                    opportunity["status"] == "started" and isinstance(value, (int, float)) and
+            if (opportunity is not None and opportunity["status"] == "started" and
+                    opportunity["kind"] in durations and isinstance(value, (int, float)) and
                     math.isfinite(float(value)) and value >= 0):
                 opportunity["status"] = "confirmed"
-                durations[kind].append(float(value))
+                durations[opportunity["kind"]].append(float(value))
                 if str(recovery_id).startswith("legacy-"):
                     legacy_pending[kind] = None
         elif payload.get("phase") == "recovery_unconfirmed":
@@ -1294,10 +1298,113 @@ def calculate_current_state_metrics(events: Iterable[Mapping[str, Any]]) -> dict
         "latest_state": latest}
 
 
+def calculate_strategic_performance_metrics(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Summarize correlated debug performance measurements and delayed requests."""
+    rows = [_payload(event) for event in events
+        if event.get("event_type") == "gcastarter.performance"]
+    by_metric: dict[str, list[float]] = {}
+    by_observation: dict[str, dict[str, float]] = {}
+    by_request: dict[str, dict[str, float]] = {}
+    request_observations: dict[str, str] = {}
+    for event in events:
+        if event.get("event_type") != "model.request.created":
+            continue
+        request_id = _request_id(event)
+        source = _payload(event).get("source_observation_id") or \
+            _correlations(event).get("observation_id")
+        if request_id and source:
+            request_observations[request_id] = str(source)
+    for event in events:
+        if event.get("event_type") != "gcastarter.performance":
+            continue
+        payload = _payload(event)
+        metric = str(payload.get("metric_id") or "")
+        value = payload.get("value")
+        if not metric or not isinstance(value, (int, float)) or isinstance(value, bool):
+            continue
+        value = float(value)
+        by_metric.setdefault(metric, []).append(value)
+        process_metric = None
+        if metric == "P12" and payload.get("process_role"):
+            process_metric = "P12_" + re.sub(r"[^a-z0-9_]+", "_",
+                str(payload["process_role"]).casefold())
+            by_metric.setdefault(process_metric, []).append(value)
+        processing_duration = payload.get("processing_duration_s")
+        if metric == "P08" and isinstance(processing_duration, (int, float)):
+            by_metric.setdefault("P08_processing_duration", []).append(
+                float(processing_duration))
+        correlations = _correlations(event)
+        observation_id = correlations.get("observation_id")
+        request_id = correlations.get("request_id")
+        if observation_id:
+            by_observation.setdefault(str(observation_id), {})[metric] = value
+            if process_metric:
+                by_observation[str(observation_id)][process_metric] = value
+            if metric == "P08" and isinstance(processing_duration, (int, float)):
+                by_observation[str(observation_id)]["P08_processing_duration"] = float(
+                    processing_duration)
+        if request_id:
+            by_request.setdefault(str(request_id), {})[metric] = value
+            if process_metric:
+                by_request[str(request_id)][process_metric] = value
+            if metric == "P08" and isinstance(processing_duration, (int, float)):
+                by_request[str(request_id)]["P08_processing_duration"] = float(
+                    processing_duration)
+    summaries = {}
+    for metric, values in sorted(by_metric.items()):
+        ordered = sorted(values)
+        summaries[metric] = {"count": len(values),
+            "median": statistics.median(ordered),
+            "p95": ordered[max(0, math.ceil(.95 * len(ordered)) - 1)],
+            "maximum": max(ordered), "samples": ordered}
+    delayed = []
+    for request_id, measurements in by_request.items():
+        actual_interval = measurements.get("P09")
+        expected_interval = next((float(_payload(event).get("expected_interval_s"))
+            for event in events if event.get("event_type") == "gcastarter.performance" and
+            _request_id(event) == request_id and isinstance(_payload(event).get(
+                "expected_interval_s"), (int, float))), None)
+        if actual_interval is None or expected_interval is None or actual_interval <= expected_interval:
+            continue
+        source_observation = request_observations.get(request_id)
+        correlated = dict(measurements)
+        if source_observation:
+            correlated.update(by_observation.get(source_observation, {}))
+        delayed.append({"request_id": request_id,
+            "actual_interval_s": actual_interval,
+            "expected_interval_s": expected_interval,
+            "source_observation_id": source_observation,
+            "correlated_measurements": correlated})
+    return {"measurements": summaries,
+        "delayed_request_count": len(delayed),
+        "delayed_requests": sorted(delayed, key=lambda row: row["actual_interval_s"],
+            reverse=True)}
+
+
 def calculate_gameplay_failure_metrics(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
-    """Count explicit OCR failure assessments and their script associations."""
-    assessments = [_payload(event) for event in events
+    """Separate OCR-recognized messages from strategic classification status."""
+    event_rows = list(events)
+    assessments = [_payload(event) for event in event_rows
         if event.get("event_type") == "gcastarter.gameplay_failure_assessment"]
+    message_pattern = re.compile(
+        r"\b(?:error|failed|failure|can't|cannot|unreachable|blocked|invalid|"
+        r"not possible|unable to|out of)\b", re.IGNORECASE)
+    recognized_messages: list[dict[str, Any]] = []
+    for event in event_rows:
+        if event.get("event_type") != "gcastarter.gameplay_text_observation":
+            continue
+        payload = _payload(event)
+        source_id = str(payload.get("source_observation_id") or
+            _correlations(event).get("observation_id") or "")
+        for region in payload.get("regions", ()):
+            if not isinstance(region, Mapping):
+                continue
+            text = " ".join(str(region.get("text") or "").split())
+            if text and message_pattern.search(text):
+                recognized_messages.append({"text": text,
+                    "observation_id": source_id or None,
+                    "source_timestamp_s": payload.get("source_timestamp_s"),
+                    "confidence": region.get("confidence")})
     by_message: dict[str, int] = {}
     by_script: dict[str, int] = {}
     executions_by_message_script: dict[tuple[str, str], set[str]] = {}
@@ -1322,7 +1429,22 @@ def calculate_gameplay_failure_metrics(events: Iterable[Mapping[str, Any]]) -> d
         "repeated_execution_count": max(0, len(execution_ids) - 1)}
         for (message, script_id), execution_ids in sorted(executions_by_message_script.items())
         if len(execution_ids) > 1]
+    classified_keys = set()
+    for assessment in assessments:
+        text = " ".join(str(assessment.get("identified_failure_message") or "").split())
+        source_id = str(assessment.get("source_observation_id") or "")
+        if text:
+            classified_keys.add((source_id, text.casefold()))
+    awaiting_messages = [row for row in recognized_messages if not any(
+        (not source_id or row.get("observation_id") == source_id) and
+        (text in str(row["text"]).casefold() or str(row["text"]).casefold() in text)
+        for source_id, text in classified_keys)]
     return {"detected_failure_message_count": len(assessments),
+        "ocr_recognized_message_count": len(recognized_messages),
+        "strategically_classified_message_count": len(assessments),
+        "awaiting_strategic_assessment_count": len(awaiting_messages),
+        "ocr_recognized_messages": recognized_messages,
+        "awaiting_strategic_assessment_messages": awaiting_messages,
         "failure_counts_by_message": dict(sorted(by_message.items())),
         "failure_counts_by_script": dict(sorted(by_script.items())),
         "repeated_execution_associations": repeats,
@@ -1453,8 +1575,16 @@ def calculate_gameplay_outcome_metrics(events: Iterable[Mapping[str, Any]]) -> d
         "percentage": (100.0 * count / assessed_count if assessed_count else 0.0)}
         for name, count in evidence_categories.items()}
     repeated_patterns = _repeated_ineffective_failure_patterns(rows, assessed)
-    reference_status_counts = {"directly_reviewed": assessed_count,
+    reference_status_counts = {"directly_reviewed": sum(
+            _payload(event).get("evidence_reference_status") == "directly_reviewed"
+            for event in rows if event.get("event_type") ==
+                "gcastarter.gameplay_outcome_assessment"),
         "inferred_outcome": assessed_count,
+        "inferred_without_visual_evidence": sum(
+            _payload(event).get("evidence_reference_status") ==
+                "inferred_without_visual_evidence"
+            for event in rows if event.get("event_type") ==
+                "gcastarter.gameplay_outcome_assessment"),
         "unreviewed": sum(_payload(event).get("evidence_status") == "unreviewed"
             for event in rows if event.get("event_type") ==
                 "gcastarter.gameplay_outcome_evidence_status"),
@@ -1722,18 +1852,20 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
     lines += ["### Evidence reference status", "",
         "A03 outcome labels are inferences; directly reviewed means exact execution and "
         "observation references passed validation.", "",
-        "| Game | Directly reviewed | Inferred outcomes | Unreviewed | Invalid references | Ambiguous references |",
-        "|---|---:|---:|---:|---:|---:|"]
+        "| Game | Directly reviewed | Inferred outcomes | No visual evidence | Unreviewed | Invalid references | Ambiguous references |",
+        "|---|---:|---:|---:|---:|---:|---:|"]
     for game_id, game_episodes in sorted(episodes_by_game.items()):
         values = {name: sum(int(((episode.get("gameplay_outcome_metrics") or {}).get(
             "evidence_reference_status_counts") or {}).get(name, 0))
             for episode in game_episodes) for name in (
-                "directly_reviewed", "inferred_outcome", "unreviewed", "invalid", "ambiguous")}
+                "directly_reviewed", "inferred_outcome", "inferred_without_visual_evidence",
+                "unreviewed", "invalid", "ambiguous")}
         lines.append(f"| {game_id} | {values['directly_reviewed']} | "
-            f"{values['inferred_outcome']} | {values['unreviewed']} | "
+            f"{values['inferred_outcome']} | {values['inferred_without_visual_evidence']} | "
+            f"{values['unreviewed']} | "
             f"{values['invalid']} | {values['ambiguous']} |")
     if not episodes_by_game:
-        lines.append("| No game episodes | 0 | 0 | 0 | 0 | 0 |")
+        lines.append("| No game episodes | 0 | 0 | 0 | 0 | 0 | 0 |")
     lines.append("")
     freshness_by_game: dict[str, list[Mapping[str, Any]]] = {}
     for episode in report.get("episodes", []):
@@ -1800,21 +1932,76 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
     if not any(repeated_by_game.values()):
         lines.append("| No repeated confirmed patterns | N/A | N/A | N/A | 0 | N/A |")
     lines.append("")
+    performance_by_game: dict[str, list[Mapping[str, Any]]] = {}
+    for episode in report.get("episodes", []):
+        performance_by_game.setdefault(str(episode.get("game_id") or "unknown"), []).append(
+            episode.get("strategic_performance_metrics") or {})
+    lines += ["## Strategic and debug performance", "",
+        "Durations are seconds; P12 is process CPU utilization percent. P08 reports queue backlog.", "",
+        "| Game | Metric | Median | P95 | Maximum | Samples |",
+        "|---|---|---:|---:|---:|---:|"]
+    metric_descriptions = {"P01": "Strategic screenshot preparation",
+        "P02": "Strategic prompt construction", "P03": "Scheduled to inference submission",
+        "P04": "OCR result processing in gameplay callback",
+        "P05": "Debug evidence preparation and enqueue",
+        "P06": "Gameplay callback duration", "P07": "Event loop scheduling delay",
+        "P08": "Debug writer queue backlog", "P08_processing_duration":
+            "Debug writer processing duration", "P09": "Strategic request interval",
+        "P10": "Strategic inference duration", "P11": "Total strategic request duration",
+        "P12": "Agent/OCR worker CPU utilization",
+        "P12_agent_process": "Agent process CPU utilization",
+        "P12_ppocr_worker_process": "PP-OCR worker process CPU utilization",
+        "P12_ppocr_worker_thread": "PP-OCR worker thread CPU utilization"}
+    for game_id, episode_metrics in sorted(performance_by_game.items()):
+        pooled: dict[str, list[float]] = {}
+        delayed: list[Mapping[str, Any]] = []
+        for episode_metric in episode_metrics:
+            if not isinstance(episode_metric, Mapping):
+                continue
+            for metric, summary in (episode_metric.get("measurements") or {}).items():
+                if isinstance(summary, Mapping):
+                    pooled.setdefault(str(metric), []).extend(float(value)
+                        for value in summary.get("samples", ()))
+            delayed.extend(row for row in episode_metric.get("delayed_requests", ())
+                if isinstance(row, Mapping))
+        for metric, values in sorted(pooled.items()):
+            ordered = sorted(values)
+            p95 = ordered[max(0, math.ceil(.95 * len(ordered)) - 1)]
+            lines.append(f"| {game_id} | {metric_descriptions.get(metric, metric)} ({metric}) | "
+                f"{statistics.median(ordered):.4f} | {p95:.4f} | {max(ordered):.4f} | "
+                f"{len(ordered)} |")
+        lines.append(f"| {game_id} | Delayed strategic requests | N/A | N/A | "
+            f"{len(delayed)} | {len(delayed)} |")
+        for delayed_row in delayed:
+            correlated = delayed_row.get("correlated_measurements", {})
+            evidence = ", ".join(f"{metric}={value:.4f}" for metric, value in sorted(
+                correlated.items()) if isinstance(value, (int, float))) or "no correlated measurements"
+            lines.append(f"| {game_id} | Delayed `{delayed_row.get('request_id')}`: "
+                f"{delayed_row.get('actual_interval_s', 0):.3f}s vs "
+                f"{delayed_row.get('expected_interval_s', 0):.3f}s | N/A | N/A | "
+                f"{evidence} | 1 |")
+    if not performance_by_game:
+        lines.append("| No game episodes | N/A | N/A | N/A | 0 | 0 |")
+    lines.append("")
     failure_by_game: dict[str, list[Mapping[str, Any]]] = {}
     for episode in report.get("episodes", []):
         failure_by_game.setdefault(str(episode.get("game_id") or "unknown"), []).append(
             episode.get("gameplay_failure_metrics") or {})
     lines += ["## Gameplay failure feedback by game", "",
-        "| Game | Detected failure messages | Repeated executions on same message |",
-        "|---|---:|---:|"]
+        "| Game | OCR-recognized | Strategically classified | Awaiting assessment | Repeated executions |",
+        "|---|---:|---:|---:|---:|"]
     for game_id, metrics in sorted(failure_by_game.items()):
-        detected = sum(int(row.get("detected_failure_message_count", 0))
+        recognized = sum(int(row.get("ocr_recognized_message_count", 0))
+            for row in metrics if isinstance(row, Mapping))
+        classified = sum(int(row.get("strategically_classified_message_count", 0))
+            for row in metrics if isinstance(row, Mapping))
+        awaiting = sum(int(row.get("awaiting_strategic_assessment_count", 0))
             for row in metrics if isinstance(row, Mapping))
         repeated = sum(int(row.get("repeated_execution_association_count", 0))
             for row in metrics if isinstance(row, Mapping))
-        lines.append(f"| {game_id} | {detected} | {repeated} |")
+        lines.append(f"| {game_id} | {recognized} | {classified} | {awaiting} | {repeated} |")
     if not failure_by_game:
-        lines.append("| No game episodes | 0 | 0 |")
+        lines.append("| No game episodes | 0 | 0 | 0 | 0 |")
     lines.append("")
     return "\n".join(lines)
 
@@ -1852,6 +2039,7 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
             "duration_s": duration_s, "trace_metrics": metrics,
             "start_restart_metrics": start_restart_metrics,
             "objective_indicator_metrics": calculate_objective_indicator_metrics(events),
+            "strategic_performance_metrics": calculate_strategic_performance_metrics(events),
             "current_state_metrics": calculate_current_state_metrics(events),
             "gameplay_failure_metrics": calculate_gameplay_failure_metrics(events),
             "gameplay_outcome_metrics": calculate_gameplay_outcome_metrics(events),

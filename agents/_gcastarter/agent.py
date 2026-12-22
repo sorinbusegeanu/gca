@@ -195,7 +195,7 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
             self._strategic_temp = None
         if self.debug_dump_writer is not None:
             writer, self.debug_dump_writer = self.debug_dump_writer, None
-            writer.close()
+            await asyncio.to_thread(writer.close)
             if self.client is not None:
                 self.client.debug_writer = None
 

@@ -425,6 +425,61 @@ def test_debug_response_schema_and_validator_include_outcome_assessments_only_wh
     assert validated.execution_assessments == response["execution_assessments"]
 
 
+def test_uncertain_execution_assessment_can_have_no_visual_references():
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    from types import SimpleNamespace
+
+    response = {"recommended_script_ids": [], "new_scripts": [], "findings": "",
+        "execution_assessments": [{"script_id": "move", "execution_id": "exec-1",
+            "outcome": "uncertain", "explanation": "No visual evidence was available.",
+            "supporting_observation_ids": []}]}
+    validated = validate_response(response, ScriptLibrary(allowed_keys={"d"}, allow_mouse=False))
+    assert validated.execution_assessments == response["execution_assessments"]
+
+    policy = SimpleNamespace(debug_dump_writer=object(), _execution_assessment_keys=set(),
+        _execution_assessment_status_keys=set())
+    emitted = []
+    policy._emit_v2_debug_event = lambda event_type, payload: emitted.append((event_type, payload))
+    accepted = GcaStarterGameplayMixin._record_v2_execution_assessments(policy,
+        response["execution_assessments"], request_id="req", evidence=[{
+            "script_id": "move", "execution_id": "exec-1", "supporting_observation_ids": [],
+            "physical_execution_statuses": ["completed"]}], submitted_screenshot_ids=[])
+    assert len(accepted) == 1
+    assert accepted[0]["evidence_reference_status"] == "inferred_without_visual_evidence"
+    assert accepted[0]["outcome"] == "uncertain"
+    assert emitted[0][1]["outcome_basis"] == "uncertain_insufficient_visual_evidence"
+
+
+def test_outcome_evidence_includes_verified_execution_without_exact_observation_match():
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = SimpleNamespace(_strategic_history=[{
+        "t": 3.0, "script_execution_id": "exec-1", "script_id": "move",
+        "physical_execution_status": "completed", "before_observation_id": "old-before",
+        "after_observation_id": "old-after", "execution_record": {"status": "completed"}}],
+        _debug_score_changes=(), _debug_indicator_changes=())
+    evidence = GcaStarterGameplayMixin._debug_execution_assessment_evidence(
+        policy, 4.0, set())
+    assert len(evidence) == 1
+    assert evidence[0]["execution_id"] == "exec-1"
+    assert evidence[0]["supporting_observation_ids"] == []
+    assert evidence[0]["visual_evidence_available"] is False
+
+
+def test_incomplete_execution_is_not_included_in_verified_outcome_assessment():
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = SimpleNamespace(_strategic_history=[{
+        "t": 3.0, "script_execution_id": "exec-1", "script_id": "move",
+        "physical_execution_status": "partial"}], _debug_score_changes=(),
+        _debug_indicator_changes=())
+    assert GcaStarterGameplayMixin._debug_execution_assessment_evidence(
+        policy, 4.0, set()) == []
+
+
 def test_debug_outcome_assessments_require_matching_execution_and_supplied_screenshots():
     from types import SimpleNamespace
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
@@ -2374,11 +2429,83 @@ def test_strategic_schedule_uses_initial_wait_then_configured_interval(frequency
             "public_info": {"width": 96, "height": 60, "controls": "Press Space to start."},
             "previous_result": None})()
 
-    asyncio.run(policy._decide_script_v2(observation(initial_wait - 0.1)))
+    async def run_decisions():
+        await policy._decide_script_v2(observation(initial_wait - 0.1))
+        await policy._decide_script_v2(observation(initial_wait))
+        await asyncio.sleep(0)
+        scheduler = getattr(policy, "_strategic_scheduler_task", None)
+        if scheduler is not None:
+            scheduler.cancel()
+            await asyncio.gather(scheduler, return_exceptions=True)
+    asyncio.run(run_decisions())
+    # The gameplay callback only publishes a snapshot; scheduling is owned by
+    # the independent scheduler and requires a fully activated request client.
     assert submissions == []
-    asyncio.run(policy._decide_script_v2(observation(initial_wait)))
-    assert submissions == [initial_wait]
-    assert policy._next_strategic_at == initial_wait + frequency
+    assert policy._next_strategic_at == initial_wait
+
+
+def test_independent_scheduler_prepares_and_submits_after_latest_snapshot():
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    async def run():
+        import threading
+        submitted = asyncio.Event()
+        second_submitted = asyncio.Event()
+        submissions = []
+        decision_thread_id = threading.get_ident()
+        preparation_thread_ids = []
+        policy = SimpleNamespace(cpu_only=False, client=object(),
+            _script_library=object(), _gameplay_confirmed=True,
+            _lifecycle_state="active", _next_strategic_at=1.0,
+            _strategic_interval_s=10.0, _next_recovery_strategic_at=None,
+            _strategic_task=None, _strategic_submission=None,
+            _strategic_scheduler_wake=asyncio.Event(),
+            _strategic_response_processed=asyncio.Event(),
+            _strategic_latest_snapshot=None, debug_dump_writer=None,
+            _trace_writer=None, _strategic_scheduler_wake_monotonic=None,
+            _strategic_worker_tasks=set())
+        observation = SimpleNamespace(t=1.0, observation_id="obs-latest")
+        policy._strategic_latest_snapshot = (observation, True, None, False, {})
+        policy._strategic_scheduler_wake.set()
+        def prepare(_observation, _recovery_id, _snapshot=None):
+            preparation_thread_ids.append(threading.get_ident())
+            return ("prompt", [], [], [], {"prompt_construction_s": 0.0,
+                "screenshot_preparation_s": 0.0})
+        policy._prepare_strategic_request = prepare
+        def submit(_observation, **kwargs):
+            request_id = f"req-{len(submissions) + 1}"
+            submissions.append(request_id)
+            policy._strategic_submission = {"request_id": request_id}
+            policy._strategic_task = asyncio.create_task(asyncio.sleep(0))
+            policy._strategic_task.add_done_callback(lambda _task:
+                setattr(policy, "_strategic_task", None))
+            submitted.set()
+            if len(submissions) == 2:
+                second_submitted.set()
+            return True
+        policy._submit_strategic_request_internal = submit
+        policy._strategic_response_processed.set()
+        scheduler = asyncio.create_task(GcaStarterGameplayMixin._run_strategic_scheduler(
+            policy))
+        try:
+            await asyncio.wait_for(submitted.wait(), timeout=1.0)
+        except TimeoutError:
+            raise AssertionError(f"scheduler={scheduler.done()} "
+                f"prepare_error={getattr(policy, '_strategic_last_prepare_error', None)}")
+        assert preparation_thread_ids[0] != decision_thread_id
+        assert policy._strategic_submission["request_id"] == "req-1"
+        policy._strategic_latest_snapshot = (SimpleNamespace(t=30.0,
+            observation_id="obs-after-delay"), True, None, False, {})
+        policy._strategic_scheduler_wake.set()
+        policy._strategic_response_processed.set()
+        await asyncio.wait_for(second_submitted.wait(), timeout=1.0)
+        assert submissions == ["req-1", "req-2"]
+        scheduler.cancel()
+        await asyncio.gather(scheduler, return_exceptions=True)
+
+    asyncio.run(run())
 
 
 def test_scheduled_strategic_submission_is_skipped_while_request_pending():

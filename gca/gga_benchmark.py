@@ -1960,6 +1960,16 @@ _VERSION_EXECUTION_PROFILES["V3.2.20-GCA-Starter"] = {
     "starter_version": "V3.2.20",
     "profile_description": "GCA Starter V3.2.20 adds Meta Muse-Glimmer 1.5 30B through the existing OpenAI-compatible Strata endpoint as an opt-in strategic model; CPU gameplay and existing model choices are unchanged",
 }
+_VERSION_EXECUTION_PROFILES["V3.2.21-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.20-GCA-Starter"],
+    "starter_version": "V3.2.21",
+    "profile_description": "GCA Starter V3.2.21 retains opt-in Meta Muse-Glimmer 1.5 30B support and persists exact structured strategic execution history, validates fresh strategic recovery clicks as candidate additions, assesses all verified executions with explicit uncertainty for missing visual evidence, pairs recovery outcomes by stable recovery ID and original classification, and reports OCR-recognized messages separately from strategic failure assessments; gameplay selection and reward behavior are unchanged",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.22-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.21-GCA-Starter"],
+    "starter_version": "V3.2.22",
+    "profile_description": "GCA Starter V3.2.22 schedules strategic requests independently of CPU decisions, prepares screenshots and prompts in background workers from the latest observation/execution snapshot, and records correlated P01-P12 scheduling, preparation, OCR, callback, inference, debug queue and CPU measurements for per-game postmortem; gameplay prompts, selection, recovery and reward remain unchanged",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -2118,7 +2128,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.20"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.22"}
 
 
 def latest_registered_version(agent: str,

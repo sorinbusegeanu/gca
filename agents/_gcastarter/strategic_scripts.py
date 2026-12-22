@@ -93,7 +93,7 @@ _EXECUTION_ASSESSMENT_SCHEMA = {
             "effective", "ineffective", "neutral", "uncertain"]},
         "explanation": {"type": "string", "minLength": 1, "maxLength": 500},
         "supporting_observation_ids": {"type": "array", "items": {
-            "type": "string", "minLength": 1}, "minItems": 1,
+            "type": "string", "minLength": 1}, "minItems": 0,
             "uniqueItems": True, "maxItems": 10},
     },
     "required": ["script_id", "execution_id", "outcome", "explanation",
@@ -505,7 +505,7 @@ def validate_response(response: Any, library: ScriptLibrary, *,
                     outcome not in {"effective", "ineffective", "neutral", "uncertain"} or
                     not isinstance(explanation, str) or not explanation.strip() or
                     len(explanation) > 500 or not isinstance(observation_ids, list) or
-                    not observation_ids or len(observation_ids) > 10 or
+                    (not observation_ids and outcome != "uncertain") or len(observation_ids) > 10 or
                     any(not isinstance(value, str) or not value for value in observation_ids) or
                     len(set(observation_ids)) != len(observation_ids)):
                 continue

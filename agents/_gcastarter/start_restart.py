@@ -1020,6 +1020,19 @@ class StartRestart:
             image = Image.open(BytesIO(image_bytes)).convert("RGB")
         except (OSError, ValueError):
             return StartRestartDecision(self.state, self._owns_recovery_input(), reason="invalid screenshot")
+        if isinstance(strategic_recovery_action, Mapping):
+            source_id = strategic_recovery_action.get("source_observation_id")
+            source_path = strategic_recovery_action.get("source_screenshot_path")
+            source_matches = bool(source_id and str(source_id) == str(observation_id))
+            if source_path:
+                try:
+                    with Image.open(source_path) as source:
+                        source_matches = _ocr_cache_matches(source.convert("RGB"), image,
+                            self.similarity_threshold)
+                except (OSError, TypeError, ValueError):
+                    source_matches = False
+            if not source_matches:
+                strategic_recovery_action = None
         if (isinstance(strategic_recovery_action, Mapping) and
                 strategic_recovery_action.get("source_screenshot_path")):
             # A recovery ID covers the whole recovery opportunity, while a

@@ -177,6 +177,8 @@ V3.2.14 allows the asynchronous strategic model to assist when StartRestart has 
 
 V3.2.15 retains the source screenshot reference for each strategic recovery recommendation. StartRestart uses its existing global and local visual similarity checks to compare that source against the current recovery screenshot before grounding or executing the recommendation. A changed screen invalidates the recommendation even within the same lifecycle state and recovery opportunity; the existing scheduler can request fresh assistance for the current screen.
 
+V3.2.22 moves strategic request cadence to an episode-scoped asynchronous scheduler outside the CPU decision callback. It receives the latest observation and shallow snapshots of execution history, OCR evidence, indicators and scripts. Prompt construction and strategic screenshot file preparation run in background workers; completed inference continues through the established response handoff and gameplay/recovery eligibility checks. Debug traces record P01–P12 timing, queue and CPU measurements with observation/request correlations. The postmortem reports per-game median, P95 and maximum values and associates delayed requests with available request and callback evidence.
+
 DetectVisualChange uses the CPU thumbnail delta calculation. DetectScreenStability and MatchVisualReference reuse existing tile and localized similarity implementations. Tools supply evidence; the lifecycle controller and CPU retain input ownership. Postmortem duration uses evaluator score timestamps with observation timestamps as fallback, excluding cleanup.
 
 ### 2.3 Execution environment

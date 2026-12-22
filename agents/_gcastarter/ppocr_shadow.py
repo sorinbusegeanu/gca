@@ -22,6 +22,20 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _child_cpu_seconds(processor):
+    process = getattr(processor, "process", None)
+    pid = getattr(process, "pid", None)
+    stat_path = Path(f"/proc/{pid}/stat") if pid else None
+    if stat_path is None or not stat_path.is_file():
+        return None
+    try:
+        fields = stat_path.read_text(encoding="ascii").rsplit(")", 1)[1].split()
+        ticks = int(fields[11]) + int(fields[12])
+        return ticks / float(os.sysconf("SC_CLK_TCK"))
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 class PPOCRShadowWorker:
     """Process replaceable latest-frame jobs off the gameplay decision thread."""
 
@@ -170,6 +184,7 @@ class PPOCRShadowWorker:
                 started_utc = _utc_now()
                 started_mono = time.monotonic()
                 started_cpu = time.thread_time()
+                child_cpu_started = _child_cpu_seconds(processor)
                 if processor_error:
                     result = {"status": "error", "error": processor_error,
                         "inference_started_at_utc": started_utc,
@@ -199,11 +214,18 @@ class PPOCRShadowWorker:
                 self._emit(job, result)
                 if self.trace_writer is not None and self.debug_writer is not None:
                     duration = max(1e-9, time.monotonic() - started_mono)
+                    child_cpu_finished = _child_cpu_seconds(processor)
+                    if child_cpu_started is not None and child_cpu_finished is not None:
+                        cpu_pct = max(0.0, (child_cpu_finished - child_cpu_started) /
+                            duration * 100.0)
+                        process_role = "ppocr_worker_process"
+                    else:
+                        cpu_pct = max(0.0, (time.thread_time() - started_cpu) /
+                            duration * 100.0)
+                        process_role = "ppocr_worker_thread"
                     self.trace_writer.emit("gcastarter.performance", {
                         "metric_id": "P12",
-                        "value": max(0.0, (time.thread_time() - started_cpu) /
-                            duration * 100.0),
-                        "process_role": "ppocr_worker_thread"},
+                        "value": cpu_pct, "process_role": process_role},
                         elapsed_s=job.get("game_timestamp_s"),
                         correlations={"observation_id": job.get("source_observation_id")},
                         critical=False)

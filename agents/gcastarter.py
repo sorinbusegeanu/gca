@@ -439,7 +439,7 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
         if getattr(self, "debug_dump_writer", None) is not None:
             writer, self.debug_dump_writer = self.debug_dump_writer, None
             try:
-                writer.close()
+                await asyncio.to_thread(writer.close)
             except Exception as exc:
                 if getattr(self, "_trace_writer", None) is not None and not getattr(self, "script_v2", False):
                     self._trace_writer.emit("gcastarter.debug_evidence", {
