@@ -221,7 +221,8 @@ class GcaStarterV2Mixin:
     def _cpu_action(action: Mapping[str, Any]) -> dict[str, Any]:
         return dict(action)
 
-    def _submit_ppocr_shadow(self, observation) -> bool:
+    def _submit_ppocr_shadow(self, observation, *, previous=None,
+                             reward_eligible: bool = False) -> bool:
         """Submit the latest screen for asynchronous score OCR and debug shadowing."""
         writer = getattr(self, "debug_dump_writer", None)
         worker = getattr(self, "_ppocr_shadow", None)
@@ -235,8 +236,12 @@ class GcaStarterV2Mixin:
         observation_id = getattr(observation, "observation_id", None)
         if observation_id:
             with self._score_source_lock:
-                self._score_source_generations[str(observation_id)] = \
-                    self._score_context_generation
+                arm = ("script", str(previous.get("script_id") or "")) if (
+                    reward_eligible and previous is not None) else None
+                execution_id = (previous.get("script_execution_id") if arm else None)
+                self._score_source_generations[str(observation_id)] = (
+                    self._score_context_generation, arm, execution_id,
+                    bool(arm and execution_id))
                 while len(self._score_source_generations) > 8:
                     self._score_source_generations.pop(next(iter(
                         self._score_source_generations)))
@@ -252,10 +257,12 @@ class GcaStarterV2Mixin:
         if not source_id:
             return
         with self._score_source_lock:
-            generation = self._score_source_generations.pop(str(source_id), None)
-        if generation is not None:
+            source_context = self._score_source_generations.pop(str(source_id), None)
+        if source_context is not None:
+            generation, arm, execution_id, eligible = source_context
             self._pending_score_results.put((generation, score,
-                getattr(source, "timestamp_s", None)))
+                getattr(source, "timestamp_s", None), str(source_id),
+                arm, execution_id, eligible))
 
     def _invalidate_v2_score_context(self) -> None:
         self._score_context_generation += 1
@@ -276,14 +283,20 @@ class GcaStarterV2Mixin:
             return ()
         while True:
             try:
-                generation, score, source_time = pending.get_nowait()
+                generation, score, source_time, source_id, arm, execution_id, eligible = \
+                    pending.get_nowait()
             except queue.Empty:
                 break
             if generation != int(getattr(self, "_score_context_generation", 0)):
                 continue
             if source_time is not None and float(source_time) > float(now):
                 continue
-            readings.append(score)
+            readings.append({"value": score, "source_observation_id": source_id,
+                "source_timestamp_s": source_time,
+                "arm": arm if eligible else None,
+                "execution_id": execution_id if eligible else None})
+        readings.sort(key=lambda item: (item["source_timestamp_s"] is None,
+            item["source_timestamp_s"] if item["source_timestamp_s"] is not None else 0.0))
         return tuple(readings)
 
     def _previous_cpu_action_confirmed(self, observation) -> bool:
@@ -1167,7 +1180,6 @@ class GcaStarterV2Mixin:
     async def _decide_script_v2(self, observation):
         if getattr(self, "debug_dump_writer", None) is not None:
             self.debug_dump_writer.capture_observation(observation)
-        self._submit_ppocr_shadow(observation)
         info = dict(observation.public_info or {})
         self._viewport = (int(info.get("width", 1280)), int(info.get("height", 720)))
         image = observation.image_bytes
@@ -1207,6 +1219,8 @@ class GcaStarterV2Mixin:
         self._strategic_scene_id = scene_id
         previous, physical, native_execution_pending, execution_record, reward_eligible, history_record = \
             self._process_v2_execution_feedback(observation)
+        self._submit_ppocr_shadow(observation, previous=previous,
+            reward_eligible=reward_eligible)
         score_readings = self._collect_v2_score_readings(float(observation.t))
         explorer_observed = self._observe_v2_explorer(cpu_observation, previous,
             reward_eligible, score_readings)

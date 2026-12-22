@@ -219,7 +219,7 @@ def test_notebook_reward_adds_cumulative_score_delta_to_existing_reward():
     assert explorer.last_cumulative_score == 15
 
 
-def test_notebook_unchanged_and_null_score_keep_baseline_for_next_reading():
+def test_not_eligible_score_gain_is_not_buffered_for_a_different_action():
     from agents.gcastarter import NotebookExplorer
 
     explorer = NotebookExplorer(seed=7)
@@ -235,8 +235,29 @@ def test_notebook_unchanged_and_null_score_keep_baseline_for_next_reading():
     explorer.observe(observation(.4), reward_eligible=False, cumulative_score=None)
     explorer.observe(observation(.6), reward_eligible=True, cumulative_score=14)
 
-    assert explorer.stats[arm][0] == pytest.approx(4.0)
+    assert explorer.stats[arm][0] < 4.0
     assert explorer.last_cumulative_score == 14
+
+
+def test_delayed_score_gain_is_credited_to_its_correlated_arm():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    arm_a = ("script", "script-a")
+    arm_b = ("script", "script-b")
+    explorer.arm = arm_b
+    explorer._selection_info = {"width": 32, "height": 24}
+    frame = _jpeg()
+    observation = lambda t: SimpleNamespace(image=frame, elapsed_s=t,
+        info={"width": 32, "height": 24}, last_action={})
+
+    explorer.observe(observation(0), reward_eligible=False, cumulative_score=10)
+    explorer.arms.extend([arm_a, arm_b])
+    explorer.observe(observation(.2), reward_eligible=False, score_readings=(
+        {"value": 15, "arm": arm_a, "execution_id": "exec-a"},))
+
+    assert explorer.stats[arm_a][0] == pytest.approx(5.0)
+    assert explorer.stats.get(arm_b) is None
 
 
 def test_notebook_score_drop_resets_baseline_without_negative_reward():
@@ -255,7 +276,7 @@ def test_notebook_score_drop_resets_baseline_without_negative_reward():
         explorer.observe(observation(t * .2), reward_eligible=t in {1, 3},
             cumulative_score=score)
 
-    assert explorer.stats[arm][0] > 7.0
+    assert explorer.stats[arm][0] > 6.0
     assert explorer.last_cumulative_score == 3
 
 

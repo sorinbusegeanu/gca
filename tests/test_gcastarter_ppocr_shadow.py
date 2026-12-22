@@ -165,6 +165,47 @@ def test_resource_label_is_reported_when_ocr_cannot_read_its_number():
     assert result["GetHealth"]["indicators"][0]["value"] is None
 
 
+def test_high_score_is_separate_and_never_substitutes_for_current_score():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    for text, expected in (("Score: 10 High Score: 100", "10"),
+                           ("High Score: 100 Score: 10", "10")):
+        result = extract_capabilities([{"text": text, "bbox": [1, 2, 200, 30]}],
+            (640, 480))
+        assert result["GetScore"]["status"] == "found"
+        assert result["GetScore"]["value"] == expected
+        assert result["GetScore"]["high_score"] == "100"
+
+    high_only = extract_capabilities([{"text": "High Score: 100",
+        "bbox": [1, 2, 200, 30]}], (640, 480))["GetScore"]
+    assert high_only["status"] == "missing"
+    assert high_only["value"] is None
+    assert high_only["high_score"] == "100"
+
+
+def test_standalone_numeric_counter_is_not_assumed_to_be_score():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    result = extract_capabilities([
+        {"text": "Battery", "bbox": [10, 10, 60, 30]},
+        {"text": "50", "bbox": [10, 35, 30, 55]},
+    ], (640, 480))
+    assert result["GetScore"]["status"] == "missing"
+
+
+def test_resource_values_preserve_decimals_and_current_maximum():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    result = extract_capabilities([
+        {"text": "Energy: 1.5", "bbox": [10, 10, 100, 30]},
+        {"text": "Battery: 28/50", "bbox": [10, 50, 130, 70]},
+        {"text": "Energy: 0.5", "bbox": [10, 90, 100, 110]},
+    ], (640, 480))
+    assert [(item["value"], item.get("max_value")) for item in
+            result["GetHealth"]["indicators"]] == [
+        ("1.5", None), ("28", "50"), ("0.5", None)]
+
+
 def test_standalone_v2_debug_policy_starts_ppocr_and_captures_observation(monkeypatch, tmp_path):
     import asyncio
 
@@ -255,7 +296,7 @@ def test_shadow_score_extractor_accepts_currency_symbols_as_score_identifiers():
         assert result["GetScore"]["text"] == text
 
 
-def test_shadow_score_extractor_accepts_points_and_unique_standalone_counter():
+def test_shadow_score_extractor_accepts_points_and_rejects_standalone_counter():
     from agents._gcastarter.ppocr_worker import extract_capabilities
 
     for text in ("260 pts", "260 points", "260 pt"):
@@ -266,18 +307,18 @@ def test_shadow_score_extractor_accepts_points_and_unique_standalone_counter():
 
     standalone = extract_capabilities([{"text": "260", "bbox": [5, 5, 40, 22]}],
         (160, 100))["GetScore"]
-    assert standalone["status"] == "found"
-    assert standalone["value"] == "260"
+    assert standalone["status"] == "missing"
+    assert standalone["value"] is None
 
 
-def test_shadow_score_extractor_does_not_guess_between_standalone_counters():
+def test_shadow_score_extractor_ignores_unlabeled_numeric_counters():
     from agents._gcastarter.ppocr_worker import extract_capabilities
 
     score = extract_capabilities([
         {"text": "260", "bbox": [5, 5, 40, 22]},
         {"text": "3", "bbox": [5, 40, 20, 58]},
     ], (160, 100))["GetScore"]
-    assert score["status"] == "uncertain"
+    assert score["status"] == "missing"
     assert score["value"] is None
 
 

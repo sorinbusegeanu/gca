@@ -72,10 +72,41 @@ def test_v2_queues_scalar_score_readings_without_owning_score_history():
     for timestamp, value in ((1.0, "20"), (2.0, "24")):
         result = GetScore(OCRToolInput(source=_source(f"obs-{timestamp}", timestamp),
             capabilities={"GetScore": {"status": "found", "value": value}}))
-        policy._pending_score_results.put((0, result.measurements["value"], timestamp))
+        policy._pending_score_results.put((0, result.measurements["value"], timestamp,
+            f"obs-{timestamp}", ("script", "script-a"), f"exec-{timestamp}", True))
 
-    assert policy._collect_v2_score_readings(2.0) == (20, 24)
+    readings = policy._collect_v2_score_readings(2.0)
+    assert [item["value"] for item in readings] == [20, 24]
+    assert all(item["arm"] == ("script", "script-a") for item in readings)
+    assert all(item["execution_id"].startswith("exec-") for item in readings)
     assert policy.explorer.last_cumulative_score is None
+
+
+def test_v2_score_readings_keep_source_observation_and_execution_attribution(monkeypatch):
+    import queue
+    import threading
+    from agents._gcastarter.v2 import GcaStarterV2Mixin
+    from agents.gcastarter import NotebookExplorer
+
+    policy = object.__new__(GcaStarterV2Mixin)
+    policy.explorer = NotebookExplorer(seed=7)
+    policy._pending_score_results = queue.SimpleQueue()
+    policy._score_context_generation = 3
+    policy._score_source_generations = {}
+    policy._score_source_lock = threading.Lock()
+    policy._ppocr_shadow = SimpleNamespace(submit=lambda *args, **kwargs: True)
+    policy._context = SimpleNamespace(game=SimpleNamespace(game_id="game"))
+    monkeypatch.setenv("GCA_GGA_RUN_ID", "run")
+    observation = SimpleNamespace(observation_id="ep:22")
+    previous = {"script_id": "script-a", "script_execution_id": "exec-a"}
+    assert policy._submit_ppocr_shadow(observation, previous=previous,
+        reward_eligible=True)
+    policy._receive_v2_score_result(15, _source("ep:22", 2.2))
+
+    reading, = policy._collect_v2_score_readings(3.0)
+    assert reading == {"value": 15, "source_observation_id": "ep:22",
+        "source_timestamp_s": 2.2,
+        "arm": ("script", "script-a"), "execution_id": "exec-a"}
 
 
 def test_start_restart_tool_preserves_controller_result_and_source():

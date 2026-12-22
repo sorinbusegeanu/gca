@@ -58,7 +58,6 @@ class NotebookExplorer:
         self.previous = None
         self.previous_observation_id = None
         self.last_cumulative_score: float | None = None
-        self._pending_extrinsic_score_reward = 0.0
         self.seen: set[bytes] = set()
         self.arm: tuple[Any, ...] | None = None
         self.arm_age = 0
@@ -84,13 +83,19 @@ class NotebookExplorer:
     def reset_score_baseline(self) -> None:
         """Use the next valid OCR score as a fresh game-score baseline."""
         self.last_cumulative_score = None
-        self._pending_extrinsic_score_reward = 0.0
 
-    def _score_reward(self, readings: tuple[float | int | None, ...],
-                      reward_eligible: bool) -> float:
-        """Track cumulative score and release accumulated gains with script reward."""
-        added = 0.0
-        for cumulative_score in readings:
+    def _score_reward(self, readings, reward_eligible: bool) -> None:
+        """Apply each score delta only to the arm correlated with its source frame."""
+        for reading in readings:
+            if isinstance(reading, Mapping):
+                cumulative_score = reading.get("value")
+                target_arm = reading.get("arm")
+                execution_id = reading.get("execution_id")
+                if not execution_id:
+                    target_arm = None
+            else:
+                cumulative_score = reading
+                target_arm = self.arm if reward_eligible else None
             if cumulative_score is None:
                 continue
             try:
@@ -102,13 +107,8 @@ class NotebookExplorer:
             previous = self.last_cumulative_score
             self.last_cumulative_score = score
             if previous is not None and score >= previous:
-                added += score - previous
-        self._pending_extrinsic_score_reward += added
-        if not reward_eligible:
-            return 0.0
-        reward = self._pending_extrinsic_score_reward
-        self._pending_extrinsic_score_reward = 0.0
-        return reward
+                if target_arm is not None and target_arm in self.arms:
+                    self._credit_arm(target_arm, score - previous)
 
     @staticmethod
     def _elapsed_decay(elapsed_s: float) -> float:
@@ -221,9 +221,9 @@ class NotebookExplorer:
         if len(self.seen) < 4000:
             self.seen.add(signature)
         readings = (cumulative_score,) if score_readings is None else tuple(score_readings)
-        score_reward = self._score_reward(readings, reward_eligible)
+        self._score_reward(readings, reward_eligible)
         reward = (min(difference / 6.0, 1.0) +
-            (self.novelty_weight if novel else 0.0) + score_reward)
+            (self.novelty_weight if novel else 0.0))
         if reward_eligible:
             self._credit(reward)
 
@@ -246,7 +246,10 @@ class NotebookExplorer:
     def _credit(self, reward: float) -> None:
         if self.arm is None:
             return
-        row = self.stats.setdefault(self.arm, [0.0, 0.0])
+        self._credit_arm(self.arm, reward)
+
+    def _credit_arm(self, arm: tuple[Any, ...], reward: float) -> None:
+        row = self.stats.setdefault(arm, [0.0, 0.0])
         row[0] = row[0] * 0.92 + reward
         row[1] = row[1] * 0.92 + 1.0
 

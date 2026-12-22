@@ -84,6 +84,56 @@ def test_terminal_ocr_continues_during_unstable_active_screens(monkeypatch):
         "duration_ms": 100}
 
 
+def test_local_lifecycle_text_change_invalidates_similar_cached_ocr(monkeypatch):
+    from concurrent.futures import Future
+    from PIL import ImageDraw
+
+    source = Image.new("RGB", (1600, 1000), (8, 16, 24))
+    terminal = source.copy()
+    ImageDraw.Draw(terminal).text((80, 680),
+        "MISSION SUCCESS - Press R to restart!", fill=(255, 255, 255))
+    source_bytes = BytesIO()
+    source.save(source_bytes, format="PNG")
+    terminal_bytes = BytesIO()
+    terminal.save(terminal_bytes, format="PNG")
+    source_bytes = source_bytes.getvalue()
+    terminal_bytes = terminal_bytes.getvalue()
+    assert feature._visual_similarity(Image.open(BytesIO(source_bytes)),
+        Image.open(BytesIO(terminal_bytes))) >= feature.SIMILARITY_THRESHOLD
+
+    class ImmediateOcrPool:
+        def __init__(self):
+            self.calls = 0
+
+        def submit(self, _function, _image):
+            self.calls += 1
+            future = Future()
+            future.set_result(feature.LifecycleRecognition(
+                "restart", "MISSION SUCCESS Press R to restart"))
+            return future
+
+    pool = ImmediateOcrPool()
+    monkeypatch.setattr(feature, "_OCR_POOL", pool)
+    controller = feature.StartRestart(asynchronous_ocr=True)
+    controller.state = "active"
+    controller._recognition_cached = feature.LifecycleRecognition("active", "SCORE 1")
+    controller._recognized_image = Image.open(BytesIO(source_bytes)).convert("RGB")
+    controller._recognition_cached_source_observation_id = "active-source"
+    controls = {"allowed_keys": ("r",), "restart_keys": ("r",),
+        "allow_mouse": False}
+
+    pending = controller.observe(terminal_bytes, elapsed_s=1,
+        observation_id="restart-screen-1", **controls)
+    detected = controller.observe(terminal_bytes, elapsed_s=1.2,
+        observation_id="restart-screen-2", **controls)
+
+    assert pending.reason == "OCR assessment pending"
+    assert pool.calls == 1
+    assert detected.state == "restart"
+    assert detected.action == {"keys": ["r"], "buttons": [], "wheel": 0,
+        "duration_ms": 100}
+
+
 def test_cavebots_play_menu_is_lifecycle_start_context():
     recognition = feature._classify_lifecycle(
         "CaveBots PLAY SETTINGS CREDITS", [], (1600, 900))

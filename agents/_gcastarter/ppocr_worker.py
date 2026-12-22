@@ -87,37 +87,42 @@ def extract_capabilities(regions, image_size):
     lines = _joined_lines(regions)
     text = " ".join(line["text"] for line in lines)
     score = None
-    for pattern in (
-            r"\b(?:score|high\s*score)\s*[:#]?\s*([0-9]+)\b",
-            r"[$£€]\s*([0-9]+)\b",
-            r"\b([0-9]+)\s*(?:pts?\.?|points?)\b"):
+    high_score = None
+    score_label_pattern = re.compile(
+        r"\b(high\s*score|score)\s*[:#]?\s*([0-9]+(?:\.[0-9]+)?)\b", re.I)
+    for line in lines:
+        for match in score_label_pattern.finditer(line["text"]):
+            candidate = {"status": "found", "value": match.group(2),
+                "text": line["text"], "source_region_indices": line["region_indices"],
+                "source_bbox": line["bbox"]}
+            if "high" in match.group(1).casefold():
+                high_score = candidate
+            else:
+                score = candidate
+    for pattern in (r"[$£€]\s*([0-9]+(?:\.[0-9]+)?)\b",
+            r"\b([0-9]+(?:\.[0-9]+)?)\s*(?:pts?\.?|points?)\b"):
+        if score is not None:
+            break
         candidate = _field_capability(lines, pattern)
         if candidate["status"] == "found":
             score = candidate
             break
-    if score is None:
-        standalone = [(line, re.fullmatch(r"\s*([0-9]+)\s*", line["text"]))
-            for line in lines]
-        standalone = [(line, match) for line, match in standalone if match is not None]
-        if len(standalone) == 1:
-            line, match = standalone[0]
-            score = {"status": "found", "value": match.group(1),
-                "text": line["text"], "source_region_indices": line["region_indices"],
-                "source_bbox": line["bbox"]}
-        elif len(standalone) > 1:
-            score = {"status": "uncertain", "value": None, "text": None,
-                "source_region_indices": [], "source_bbox": None}
-        else:
-            score = {"status": "missing", "value": None, "text": None,
-                "source_region_indices": [], "source_bbox": None}
+    score = score or {"status": "missing", "value": None, "text": None,
+        "source_region_indices": [], "source_bbox": None}
+    score["high_score"] = high_score["value"] if high_score else None
+    score["high_score_text"] = high_score["text"] if high_score else None
+    score["high_score_source_region_indices"] = (high_score["source_region_indices"]
+        if high_score else [])
+    score["high_score_source_bbox"] = high_score["source_bbox"] if high_score else None
     health_pattern = re.compile(
         r"\b(battery|nutrients?|energy|health|lives?|iron|stone|wood|gold|coins?|"
         r"fuel|food|water|ore|crystals?|ammo|ammunition|mana)\b"
-        r"(?:\s*[:：]?\s*([0-9]+)\b)?", re.I)
+        r"(?:\s*[:：]?\s*([0-9]+(?:\.[0-9]+)?)(?:\s*/\s*([0-9]+(?:\.[0-9]+)?))?\b)?", re.I)
     indicators = []
     for line in lines:
         for match in health_pattern.finditer(line["text"]):
             indicators.append({"kind": match.group(1), "value": match.group(2),
+                "max_value": match.group(3),
                 "text": line["text"], "source_region_indices": line["region_indices"],
                 "source_bbox": line["bbox"]})
     health = {"status": "found" if indicators else "missing",
