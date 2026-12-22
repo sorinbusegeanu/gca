@@ -28,6 +28,8 @@ RECOVERY_REFERENCE_THRESHOLD = 0.80
 OCR_TOTAL_BUDGET_S = 2.0
 OCR_PASS_TIMEOUT_S = 1.2
 MAX_BUTTON_OCR_ATTEMPTS = 3
+OCR_LOCAL_REGION_SIZE = (90, 60)
+OCR_LOCAL_CHANGE_THRESHOLD = 10.0
 _OCR_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="gcastarter-start-restart")
 
 _KEY = r"space(?:bar)?|enter|return|escape|esc|[a-z]"
@@ -601,6 +603,54 @@ def _visual_similarity(first: Image.Image, second: Image.Image) -> float:
             "global_similarity"])
 
 
+def _ocr_cache_matches(first: Image.Image, second: Image.Image,
+                       threshold: float) -> bool:
+    """Reuse OCR only when the global image and every local change check agree."""
+    if _visual_similarity(first, second) < threshold:
+        return False
+    return not _has_local_ocr_change(first, second)
+
+
+def _has_local_ocr_change(first: Image.Image, second: Image.Image) -> bool:
+    """Detect meaningful changes in overlapping source-resolution 90x60 regions.
+
+    Whole-screen downsampling can erase small lifecycle instructions. This uses
+    the same per-region MAE limit as the existing screen matcher, but checks
+    overlapping regions before treating a cached OCR result as current.
+    """
+    if first.size != second.size:
+        return True
+
+    import numpy as np
+
+    a = np.asarray(ImageOps.grayscale(first), dtype=np.int16)
+    b = np.asarray(ImageOps.grayscale(second), dtype=np.int16)
+    height, width = a.shape
+    patch_width = min(OCR_LOCAL_REGION_SIZE[0], width)
+    patch_height = min(OCR_LOCAL_REGION_SIZE[1], height)
+    stride_x = max(1, patch_width // 2)
+    stride_y = max(1, patch_height // 2)
+    xs = list(range(0, max(1, width - patch_width + 1), stride_x))
+    ys = list(range(0, max(1, height - patch_height + 1), stride_y))
+    if not xs or xs[-1] != width - patch_width:
+        xs.append(width - patch_width)
+    if not ys or ys[-1] != height - patch_height:
+        ys.append(height - patch_height)
+
+    difference = np.abs(a - b).astype(np.int64)
+    integral = np.pad(difference.cumsum(axis=0).cumsum(axis=1),
+        ((1, 0), (1, 0)))
+    for top in ys:
+        bottom = top + patch_height
+        for left in xs:
+            right = left + patch_width
+            total = (integral[bottom, right] - integral[top, right] -
+                integral[bottom, left] + integral[top, left])
+            if total / (patch_width * patch_height) > OCR_LOCAL_CHANGE_THRESHOLD:
+                return True
+    return False
+
+
 class VisualTitleMatcher:
     """Compatibility view of the feature's historical tile similarity rule."""
 
@@ -845,7 +895,8 @@ class StartRestart:
         raw_source_observation_id = observation_key
         if self.asynchronous_ocr:
             if (self._recognition_cached is not None and self._recognized_image is not None and
-                    _visual_similarity(self._recognized_image, image) >= self.similarity_threshold):
+                    _ocr_cache_matches(self._recognized_image, image,
+                        self.similarity_threshold)):
                 recognition = self._recognition_cached
                 # The cached OCR is accepted for this frame only because the
                 # controller has just confirmed visual similarity.
@@ -872,7 +923,7 @@ class StartRestart:
                 self._ocr_future_observation_id = None
                 self._ocr_future_initial = False
                 source_matches_current = (source_image is not None and
-                    _visual_similarity(source_image, image) >= self.similarity_threshold)
+                    _ocr_cache_matches(source_image, image, self.similarity_threshold))
                 if not source_matches_current and not source_was_initial:
                     return StartRestartDecision(self.state, self._owns_recovery_input(),
                         reason="OCR source screenshot is stale")

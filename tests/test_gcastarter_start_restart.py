@@ -86,12 +86,13 @@ def test_terminal_ocr_continues_during_unstable_active_screens(monkeypatch):
 
 def test_local_lifecycle_text_change_invalidates_similar_cached_ocr(monkeypatch):
     from concurrent.futures import Future
-    from PIL import ImageDraw
+    from PIL import ImageDraw, ImageFont
 
     source = Image.new("RGB", (1600, 1000), (8, 16, 24))
     terminal = source.copy()
     ImageDraw.Draw(terminal).text((80, 680),
-        "MISSION SUCCESS - Press R to restart!", fill=(255, 255, 255))
+        "MISSION SUCCESS - Press R to restart!", fill=(255, 255, 255),
+        font=ImageFont.load_default(size=12))
     source_bytes = BytesIO()
     source.save(source_bytes, format="PNG")
     terminal_bytes = BytesIO()
