@@ -16,4 +16,6 @@ Correct strategic request cadence after slow inference, bound GPT execution-asse
 
 ## Validation
 
-Focused and full-suite test results will be recorded after the implementation test pass. No gameplay benchmark was run; gameplay score impact remains unvalidated.
+- Focused suites: 261 passed.
+- Full suite: 2,325 passed, 14 skipped.
+- No gameplay benchmark was run; gameplay score impact remains unvalidated.
