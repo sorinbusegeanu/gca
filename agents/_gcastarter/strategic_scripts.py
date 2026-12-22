@@ -146,34 +146,41 @@ def format_execution_history(history: list[Mapping[str, Any]]) -> str:
 
 
 def limit_findings_words(text: str, max_words: int = 50) -> str:
-    """Keep prior findings bounded, marking truncation inside the word budget."""
-    words = str(text or "").split()
+    """Bound findings without flattening their labeled Markdown fields."""
+    value = str(text or "").strip()
+    words = list(re.finditer(r"\S+", value))
     if len(words) <= max_words:
-        return " ".join(words)
+        return value
     if max_words <= 0:
         return ""
-    return " ".join([*words[:max_words - 1], "…"])
+    end = words[max_words - 2].end() if max_words > 1 else 0
+    prefix = value[:end].rstrip()
+    return (prefix + "\n…") if prefix else "…"
 
 
-def expire_position_specific_findings(text: str, max_words: int = 50) -> str:
-    """Drop stale spatial statements while retaining durable gameplay knowledge."""
-    location_terms = re.compile(
-        r"\b(?:coordinates?|(?:x|y)\s*=\s*\d+|"
-        r"(?:at|near|toward|towards|target(?:ing)?)\s+(?:the\s+)?"
-        r"(?:(?:upper|lower)-)?(?:left|right|top|bottom|center|centre|corner)|"
-        r"(?:upper|lower)-(?:left|right))\b",
-        re.IGNORECASE)
-    durable = []
+def expire_temporary_spatial_findings(text: str, max_words: int = 300) -> str:
+    """Remove only the explicitly temporary SPATIAL field from strategic memory."""
     memory = str(text or "")
-    headings = r"(?:OBSERVED|HYPOTHESIS|UNRESOLVED|MECHANICS|EFFECTIVE|INEFFECTIVE|OBJECTIVE)"
-    has_sections = re.search(rf"\b{headings}:", memory, re.IGNORECASE) is not None
-    sections = (re.split(rf"(?=\b{headings}:)", memory, flags=re.IGNORECASE)
-        if has_sections else re.split(r"(?<=[.!?])\s+", memory))
-    for line in sections:
-        if not line.strip() or location_terms.search(line):
-            continue
-        durable.append(line.strip())
-    return limit_findings_words(" ".join(durable), max_words)
+    labels = ("MECHANICS", "EFFECTIVE", "INEFFECTIVE", "OBJECTIVE",
+              "OBSERVED", "HYPOTHESIS", "UNRESOLVED", "SPATIAL")
+    heading = re.compile(rf"(?im)^\s*({'|'.join(labels)})\s*:")
+    matches = list(heading.finditer(memory))
+    if not matches:
+        return limit_findings_words(memory, max_words)
+    kept = []
+    if memory[:matches[0].start()].strip():
+        kept.append(memory[:matches[0].start()].strip())
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(memory)
+        if match.group(1).upper() != "SPATIAL":
+            section = memory[match.start():end].strip()
+            if section:
+                kept.append(section)
+    return limit_findings_words("\n".join(kept), max_words)
+
+
+# Kept as a compatibility name for existing call sites and downstream tools.
+expire_position_specific_findings = expire_temporary_spatial_findings
 
 
 def select_strategic_script_catalogue(
@@ -331,15 +338,18 @@ class ScriptLibrary:
 
     def validate_response(self, response: Any, *,
                           max_new_scripts: int = DEFAULT_STRATEGIC_MAX_SCRIPTS,
-                          max_findings_words: int = DEFAULT_STRATEGIC_MAX_WORDS
+                          max_findings_words: int = DEFAULT_STRATEGIC_MAX_WORDS,
+                          forbidden_keys: set[str] | frozenset[str] = frozenset()
                           ) -> ResponseValidation:
         return validate_response(response, self, max_new_scripts=max_new_scripts,
-                                 max_findings_words=max_findings_words)
+                                 max_findings_words=max_findings_words,
+                                 forbidden_keys=forbidden_keys)
 
 
 def validate_response(response: Any, library: ScriptLibrary, *,
                       max_new_scripts: int = DEFAULT_STRATEGIC_MAX_SCRIPTS,
-                      max_findings_words: int = DEFAULT_STRATEGIC_MAX_WORDS
+                      max_findings_words: int = DEFAULT_STRATEGIC_MAX_WORDS,
+                      forbidden_keys: set[str] | frozenset[str] = frozenset()
                       ) -> ResponseValidation:
     if not isinstance(response, Mapping) or set(response) != {
             "recommended_script_ids", "new_scripts", "findings"}:
@@ -367,6 +377,7 @@ def validate_response(response: Any, library: ScriptLibrary, *,
                 candidate["steps"]) > 4:
             raise ValueError(f"new_scripts item {index} may contain at most 4 steps")
     registered, rejected = [], {}
+    normalized_forbidden = {normalize_key(str(key)) for key in forbidden_keys}
     response_ids: set[str] = set()
     for index, candidate in enumerate(new_scripts):
         candidate_id = (str(candidate.get("script_id", f"<item-{index}>"))
@@ -375,6 +386,10 @@ def validate_response(response: Any, library: ScriptLibrary, *,
             valid = validate_script(candidate, allowed_keys=library.allowed_keys,
                                     allow_mouse=library.allow_mouse)
             candidate_id = valid["script_id"]
+            if normalized_forbidden and any(
+                    normalize_key(str(key)) in normalized_forbidden
+                    for step in valid["steps"] for key in step["keys"]):
+                raise ValueError("gameplay script uses an engine-declared lifecycle key")
             if candidate_id in response_ids:
                 raise ValueError(f"duplicate script_id in response: {candidate_id}")
             response_ids.add(candidate_id)

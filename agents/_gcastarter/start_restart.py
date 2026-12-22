@@ -293,7 +293,7 @@ class StartRestartEvaluationMonitor:
         visual_transition = bool(self.pending is not None and self._action_confirmed and
             image is not None and self._pending_source_image is not None and
             raw_state == "unknown" and
-            _screen_similarity(self._pending_source_image, image) < SIMILARITY_THRESHOLD)
+            _visual_similarity(self._pending_source_image, image) < SIMILARITY_THRESHOLD)
         active_candidate = raw_state == "active" or visual_transition
         fresh = observation_id != self._last_observation_id
         if fresh:
@@ -578,6 +578,15 @@ def _localized_similarity(first: Image.Image, second: Image.Image) -> float:
     return sum(stable_region) / len(stable_region)
 
 
+def _visual_similarity(first: Image.Image, second: Image.Image) -> float:
+    """Read the existing global similarity metric through its tool interface."""
+    from agents._gcastarter.observation_tools import (
+        MatchVisualReference, VisualReferenceInput)
+    return float(MatchVisualReference(VisualReferenceInput(screenshot=second,
+        reference=first, include_localized=False, global_threshold=0.0)).measurements[
+            "global_similarity"])
+
+
 class VisualTitleMatcher:
     """Compatibility view of the feature's historical tile similarity rule."""
 
@@ -597,7 +606,7 @@ class VisualTitleMatcher:
         if array.ndim != 2:
             return 0.0
         candidate = Image.fromarray(array, mode="L").convert("RGB")
-        return _screen_similarity(self.reference, candidate)
+        return _visual_similarity(self.reference, candidate)
 
     def matches(self, image) -> bool:
         return self.similarity(image) >= self.MATCH_FRACTION
@@ -675,7 +684,12 @@ class StartRestart:
                 elapsed_s - self._last_assessment_at + 1e-9 < self.sample_interval_s):
             return False
         self._last_assessment_at = elapsed_s
-        if self._samples and _screen_similarity(self._samples[-1][1], image) >= self.similarity_threshold:
+        from agents._gcastarter.observation_tools import (
+            DetectScreenStability, ScreenStabilityInput)
+        candidate = [sample for _, sample in self._samples[-2:]] + [image]
+        assessment = DetectScreenStability(ScreenStabilityInput(
+            screenshots=tuple(candidate), similarity_threshold=self.similarity_threshold))
+        if assessment.measurements["is_stable"]:
             self._samples.append((elapsed_s, image.copy()))
         else:
             self._samples = [(elapsed_s, image.copy())]
@@ -693,12 +707,16 @@ class StartRestart:
         return self._last_raw_recognition
 
     def _apply_visual_reference(self, recognition, image):
-        matches = [(reference, _localized_similarity(reference["image"], image))
+        from agents._gcastarter.observation_tools import (
+            MatchVisualReference, SourceEvidence, VisualReferenceInput)
+        matches = [(reference, MatchVisualReference(VisualReferenceInput(
+            screenshot=image, reference=reference["image"], source=SourceEvidence(),
+            localized_threshold=.94, global_threshold=RECOVERY_REFERENCE_THRESHOLD)))
             for reference in self._learned_recovery_references]
-        best, similarity = max(matches, key=lambda item: item[1], default=(None, 0.0))
-        global_match = (best is not None and
-            _screen_similarity(best["image"], image) >= RECOVERY_REFERENCE_THRESHOLD)
-        self._matched_recovery_reference = best if similarity >= .94 and global_match else None
+        best, assessment = max(matches, key=lambda item:
+            item[1].measurements["similarity"], default=(None, None))
+        self._matched_recovery_reference = (best if assessment is not None and
+            assessment.measurements["matches"] else None)
         if self._matched_recovery_reference is not None and recognition.state == "unknown":
             reference = self._matched_recovery_reference
             return LifecycleRecognition(reference["state"], recognition.text,
@@ -812,7 +830,7 @@ class StartRestart:
         raw_source_observation_id = observation_key
         if self.asynchronous_ocr:
             if (self._recognition_cached is not None and self._recognized_image is not None and
-                    _screen_similarity(self._recognized_image, image) >= self.similarity_threshold):
+                    _visual_similarity(self._recognized_image, image) >= self.similarity_threshold):
                 recognition = self._recognition_cached
                 # The cached OCR is accepted for this frame only because the
                 # controller has just confirmed visual similarity.
@@ -839,7 +857,7 @@ class StartRestart:
                 self._ocr_future_observation_id = None
                 self._ocr_future_initial = False
                 source_matches_current = (source_image is not None and
-                    _screen_similarity(source_image, image) >= self.similarity_threshold)
+                    _visual_similarity(source_image, image) >= self.similarity_threshold)
                 if not source_matches_current and not source_was_initial:
                     return StartRestartDecision(self.state, self._owns_recovery_input(),
                         reason="OCR source screenshot is stale")
@@ -888,7 +906,7 @@ class StartRestart:
                 self._reference_start = image.copy()
         elif self.state == "active":
             returned_to_start = (self._reference_start is not None and
-                _screen_similarity(self._reference_start, image) >= self.similarity_threshold)
+                _visual_similarity(self._reference_start, image) >= self.similarity_threshold)
             recognized_start_screen = (recognition.state == "start" and
                 (returned_to_start or (stable and
                     not _ACTIVE_HUD.search(recognition.text))))
@@ -905,7 +923,7 @@ class StartRestart:
                 bool(_ACTIVE_HUD.search(recognition.text)))
             if (not active_evidence and self.state == "start" and
                     self._yield_gameplay_after_attempt and self._recovery_from is not None):
-                active_evidence = (_screen_similarity(self._recovery_from, image) <
+                active_evidence = (_visual_similarity(self._recovery_from, image) <
                     self.similarity_threshold)
             if (not active_evidence and recognition.state == "unknown" and
                     self._last_confirmed_action is not None and
@@ -914,7 +932,7 @@ class StartRestart:
                 # visibly unlike the recognized lifecycle screen is contextual
                 # transition evidence. Requiring this on two observations avoids
                 # treating isolated OCR failure or a transient frame as gameplay.
-                active_evidence = (_screen_similarity(self._recovery_from, image) <
+                active_evidence = (_visual_similarity(self._recovery_from, image) <
                     self.similarity_threshold)
             if active_evidence:
                 if observation_id != self._active_observation_id:

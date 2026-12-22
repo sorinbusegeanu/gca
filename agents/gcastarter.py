@@ -374,11 +374,6 @@ class GcaStarterPolicy(GcaStarterV2Mixin):
             episode_id = str(getattr(context, "episode_id", None) or f"{run_id}:{game_id}")
             self.debug_dump_writer = AsyncDebugDumpWriter(
                 root / "gcastarter_debug" / f"{run_id}_{game_id}", episode_id=episode_id)
-            if getattr(self, "script_v2", False):
-                from agents._gcastarter.ppocr_shadow import PPOCRShadowWorker
-                self._ppocr_shadow = PPOCRShadowWorker(
-                    self.debug_dump_writer, root=Path(__file__).resolve().parents[1],
-                    trace_writer=getattr(self, "_trace_writer", None))
             if self.client is not None:
                 self.client.debug_writer = self.debug_dump_writer
             if getattr(self, "adaptive_strategy", None) is not None:
@@ -394,6 +389,13 @@ class GcaStarterPolicy(GcaStarterV2Mixin):
             score_reader = getattr(self.adaptive_strategy, "score_reader", None)
             if score_reader is not None:
                 score_reader.debug_writer = None
+        if getattr(self, "script_v2", False):
+            from agents._gcastarter.ppocr_shadow import PPOCRShadowWorker
+            self._ppocr_shadow = PPOCRShadowWorker(
+                getattr(self, "debug_dump_writer", None),
+                root=Path(__file__).resolve().parents[1],
+                trace_writer=getattr(self, "_trace_writer", None),
+                score_callback=self._receive_v2_score_result)
         if self.client is not None:
             if getattr(self, "script_v2", False):
                 await self.client.activate(context, system_prompt=self._strategic_system_prompt())

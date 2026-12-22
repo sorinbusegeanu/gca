@@ -26,9 +26,11 @@ def _regions_and_text(detector, recognizer, image_bytes):
     polygons = detected.get("dt_polys")
     if polygons is None:
         polygons = detected.get("rec_polys")
+    if polygons is None:
+        polygons = ()
     regions = []
     recognition_ms = 0.0
-    for polygon in polygons or ():
+    for polygon in polygons:
         points = [[int(point[0]), int(point[1])] for point in polygon]
         x0 = max(0, min(point[0] for point in points))
         y0 = max(0, min(point[1] for point in points))

@@ -56,6 +56,9 @@ class NotebookExplorer:
                    allow_mouse: bool | None = None) -> None:
         self.last_elapsed = float("inf")
         self.previous = None
+        self.previous_observation_id = None
+        self.last_cumulative_score: float | None = None
+        self._pending_extrinsic_score_reward = 0.0
         self.seen: set[bytes] = set()
         self.arm: tuple[Any, ...] | None = None
         self.arm_age = 0
@@ -77,6 +80,35 @@ class NotebookExplorer:
             self.brief["mouse"] = bool(allow_mouse)
         self.arms = self._build_arms()
         self.last_kind = "skip"
+
+    def reset_score_baseline(self) -> None:
+        """Use the next valid OCR score as a fresh game-score baseline."""
+        self.last_cumulative_score = None
+        self._pending_extrinsic_score_reward = 0.0
+
+    def _score_reward(self, readings: tuple[float | int | None, ...],
+                      reward_eligible: bool) -> float:
+        """Track cumulative score and release accumulated gains with script reward."""
+        added = 0.0
+        for cumulative_score in readings:
+            if cumulative_score is None:
+                continue
+            try:
+                score = float(cumulative_score)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(score):
+                continue
+            previous = self.last_cumulative_score
+            self.last_cumulative_score = score
+            if previous is not None and score >= previous:
+                added += score - previous
+        self._pending_extrinsic_score_reward += added
+        if not reward_eligible:
+            return 0.0
+        reward = self._pending_extrinsic_score_reward
+        self._pending_extrinsic_score_reward = 0.0
+        return reward
 
     @staticmethod
     def _elapsed_decay(elapsed_s: float) -> float:
@@ -154,7 +186,9 @@ class NotebookExplorer:
             "release_at_end": False,
             "gamescaling_native": True}
 
-    def observe(self, observation, *, reward_eligible: bool = True) -> None:
+    def observe(self, observation, *, reward_eligible: bool = True,
+                cumulative_score: float | int | None = None,
+                score_readings: tuple[float | int | None, ...] | None = None) -> None:
         """Update visual feedback and learning without advancing action selection."""
         info = observation.info
         if observation.elapsed_s < self.last_elapsed or (
@@ -166,19 +200,30 @@ class NotebookExplorer:
         self.reselection_probability = 0.08 * self.decay
         self._selection_info = info
         gray = _gray(observation.image)
-        difference = (0.0 if self.previous is None else
-                      float(np.abs(gray - self.previous).mean()))
-        self.change_fraction = (0.0 if self.previous is None else
-            float((np.abs(gray - self.previous) > 12.0).mean()))
+        if self.previous is None:
+            difference = 0.0
+            self.change_fraction = 0.0
+        else:
+            from agents._gcastarter.observation_tools import (
+                DetectVisualChange, VisualChangeInput)
+            measured = DetectVisualChange(VisualChangeInput(previous=self.previous,
+                current=gray, previous_observation_id=self.previous_observation_id,
+                observation_id=getattr(observation, "observation_id", None),
+                timestamp_s=float(observation.elapsed_s)))
+            difference = float(measured.measurements["mean_absolute_pixel_change"])
+            self.change_fraction = float(measured.measurements["changed_fraction"])
         self.previous = gray
+        self.previous_observation_id = getattr(observation, "observation_id", None)
         self.diff = difference
         self.recent_diffs.append(difference)
         signature = (gray[::10, ::10] // 32).astype(np.uint8).tobytes()
         novel = signature not in self.seen
         if len(self.seen) < 4000:
             self.seen.add(signature)
-        reward = min(difference / 6.0, 1.0) + (
-            self.novelty_weight if novel else 0.0)
+        readings = (cumulative_score,) if score_readings is None else tuple(score_readings)
+        score_reward = self._score_reward(readings, reward_eligible)
+        reward = (min(difference / 6.0, 1.0) +
+            (self.novelty_weight if novel else 0.0) + score_reward)
         if reward_eligible:
             self._credit(reward)
 

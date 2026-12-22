@@ -1805,6 +1805,26 @@ _VERSION_EXECUTION_PROFILES["V3.0.0-GCA-Starter"] = {
     "starter_version": "V3.0.0",
     "profile_description": "GCA Starter V3.0.0 uses empty per-game script libraries seeded by engine controls, retains discovered scripts through in-game restarts, assigns lifecycle decisions solely to StartRestart, maintains 300-word per-game strategic findings, and reads packaged transferable memory that is consolidated only by the separate training workflow",
 }
+_VERSION_EXECUTION_PROFILES["V3.0.1-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.0.0-GCA-Starter"],
+    "starter_version": "V3.0.1",
+    "profile_description": "GCA Starter V3.0.1 assesses lifecycle transitions before consuming strategic responses or scheduling requests, clears stale short-term evidence on game-time and context resets, preserves cumulative findings and durable memory, expires only explicit temporary SPATIAL findings, filters gameplay scripts using engine-declared lifecycle keys, and applies the configured script limit to the prompt catalogue and response",
+}
+_VERSION_EXECUTION_PROFILES["V3.1.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.0.1-GCA-Starter"],
+    "starter_version": "V3.1.0",
+    "profile_description": "GCA Starter V3.1.0 exposes OCR, lifecycle and visual analysis as typed game-independent tools with common structured evidence and uncertainty results; the harness invokes them through their interfaces while preserving CPU, asynchronous PP-OCR shadow and StartRestart cadence and ownership",
+}
+_VERSION_EXECUTION_PROFILES["V3.1.1-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.1.0-GCA-Starter"],
+    "starter_version": "V3.1.1",
+    "profile_description": "GCA Starter V3.1.1 extends typed game-independent tools with asynchronous visible cumulative score reads through GetScore and adds positive score deltas to verified CPU script rewards, preserving missing readings and resetting the score baseline when score decreases or restart recovery begins",
+}
+_VERSION_EXECUTION_PROFILES["V3.1.2-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.1.1-GCA-Starter"],
+    "starter_version": "V3.1.2",
+    "profile_description": "GCA Starter V3.1.2 extends typed game-independent tools with stateless GetScore extraction; the CPU reward function retains the last valid cumulative score, calculates score deltas, reuses the baseline for null readings, and resets it on score decrease or restart recovery",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -1963,7 +1983,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.0.0"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.1.2"}
 
 
 def latest_registered_version(agent: str,

@@ -103,6 +103,18 @@ def test_previous_findings_are_limited_to_fifty_words():
     assert result.split()[-1] == "…"
 
 
+def test_findings_word_limit_preserves_labeled_field_boundaries():
+    from agents._gcastarter.strategic_scripts import limit_findings_words
+    memory = ("MECHANICS: A B C.\nSPATIAL: Player at x=4.\n"
+        "EFFECTIVE: Firing increased the score.")
+    limited = limit_findings_words(memory, 8)
+
+    assert "MECHANICS:" in limited
+    assert "SPATIAL:" in limited
+    assert limited.index("SPATIAL:") > limited.index("MECHANICS:")
+    assert len(limited.split()) <= 8
+
+
 def test_strategic_catalogue_uses_full_limit_for_gameplay_context_and_diversity():
     from agents._gcastarter.strategic_scripts import select_strategic_script_catalogue
 
@@ -563,6 +575,8 @@ def test_declared_lifecycle_key_suppresses_strategic_lifecycle_script_options(mo
     assert policy._lifecycle_keys == {"Space"}
     assert not any(script_id.startswith(("start-", "restart-"))
                    for script_id in policy._script_library.scripts)
+    assert all("Space" not in step["keys"] for script in policy._script_library.scripts.values()
+               for step in script["steps"])
     assert policy._lifecycle_script_ids == set()
 
 
@@ -1804,9 +1818,14 @@ def test_strategic_schedule_uses_initial_wait_then_configured_interval(frequency
     policy._lifecycle_recovery = None
     policy._lifecycle_recovery_timeout_s = 10.0
     policy._lifecycle_blocked_until_non_title = False
-    policy._gameplay_confirmed = False
+    policy._gameplay_confirmed = True
     policy._trace_writer = None
     policy._strategic_submission = None
+    def active_lifecycle(*_args, **_kwargs):
+        policy._gameplay_confirmed = True
+        policy._lifecycle_state = "active"
+        return False, None
+    policy._lifecycle_decision = active_lifecycle
     submissions = []
     policy._submit_strategic_request = lambda observation: (
         submissions.append(observation.t) or True)
@@ -1850,6 +1869,7 @@ def test_pending_strategic_request_does_not_advance_cadence_deadline():
         return policy._strategic_task is None
 
     policy._submit_strategic_request = submit
+    policy._gameplay_confirmed = True
     policy._schedule_strategic_request(type("Observation", (), {"t": 16.0})())
     assert policy._next_strategic_at == 16.0
     assert submissions == [16.0]
@@ -1885,17 +1905,19 @@ def test_findings_are_bounded_when_stored_and_prompt_has_required_memory_contrac
 def test_position_specific_findings_expire_by_v3_memory_section():
     from agents._gcastarter.strategic_scripts import expire_position_specific_findings
 
-    memory = ("MECHANICS: W moves left; D moves right "
-        "EFFECTIVE: aiming at the upper-left hit targets and improved score "
-        "INEFFECTIVE: remaining idle did not improve score "
+    memory = ("MECHANICS: W moves left; D moves right\n"
+        "EFFECTIVE: aiming at the upper-left hit targets and improved score\n"
+        "SPATIAL: Player was at x=0.8.\n"
+        "INEFFECTIVE: remaining idle did not improve score\n"
         "OBJECTIVE: collect tokens and avoid losing lives")
     expired = expire_position_specific_findings(memory, 50)
 
     assert "MECHANICS:" in expired
     assert "INEFFECTIVE:" in expired
     assert "OBJECTIVE:" in expired
-    assert "EFFECTIVE:" not in expired.replace("INEFFECTIVE:", "")
-    assert "upper-left" not in expired
+    assert "EFFECTIVE:" in expired
+    assert "upper-left" in expired
+    assert "SPATIAL:" not in expired
 
 
 def test_v3_strategic_prompt_loads_the_requested_score_controller_contract():
@@ -1903,7 +1925,8 @@ def test_v3_strategic_prompt_loads_the_requested_score_controller_contract():
     from agents._gcastarter.agent import GcaStarterV2Policy
 
     policy = GcaStarterV2Policy({"gcastarter_cpu_only": True,
-        "gcastarter_strategic_prompt_variant": "v3", "gcastarter_max_words": 37})
+        "gcastarter_strategic_prompt_variant": "v3", "gcastarter_max_words": 37,
+        "gcastarter_max_scripts": 37})
     prompt = policy._strategic_system_prompt()
 
     assert policy.strategic_prompt_variant == "v3"
@@ -1933,6 +1956,8 @@ def test_v3_strategic_prompt_loads_the_requested_score_controller_contract():
     assert "## Execution history" in user_prompt
     assert "## Available scripts" in user_prompt
     assert "## Previous gameplay knowledge\n\nNone yet" in user_prompt
+    assert "up to 37 script IDs" in user_prompt
+    assert "at most 37 new scripts" in user_prompt
     assert "{game_name}" not in user_prompt
 
 
@@ -1972,7 +1997,248 @@ def test_lifecycle_change_expires_position_specific_findings_but_keeps_durable_m
     expired = expire_position_specific_findings(memory, 50)
     assert "Short vertical movement coincided with a score increase." in expired
     assert "Identify the scoring rule." in expired
-    assert "upper-left" not in expired
+    assert "upper-left" in expired
+
+
+def test_lifecycle_context_invalidation_clears_short_term_evidence_only():
+    from collections import deque
+    from agents.gcastarter import GcaStarterPolicy
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, ScriptPriorityQueue
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._strategic_context_generation = 4
+    policy._strategic_screenshots = deque([(1.0, "obs", "image")])
+    policy._strategic_history = deque([{"t": 1.0, "script_id": "move"}])
+    policy._script_queue = ScriptPriorityQueue()
+    policy._script_queue.replace(["move"])
+    policy._previous_recommended_script_ids = ["move"]
+    policy._strategic_max_words = 300
+    policy._previous_strategic_findings = (
+        "MECHANICS: D moves right.\nSPATIAL: Player is at x=0.8.\n"
+        "EFFECTIVE: Short bursts increased score.")
+    policy._script_library = ScriptLibrary(allowed_keys={"d"}, allow_mouse=False)
+    policy._script_library.register_cpu_script({"script_id": "move", "steps": [{
+        "keys": ["d"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 200}]})
+
+    policy._invalidate_stale_gameplay_recommendations()
+
+    assert policy._strategic_context_generation == 5
+    assert not policy._strategic_screenshots and not policy._strategic_history
+    assert not policy._script_queue and policy._script_library.scripts["move"]
+    assert "D moves right" in policy._previous_strategic_findings
+    assert "Short bursts increased score" in policy._previous_strategic_findings
+    assert "SPATIAL:" not in policy._previous_strategic_findings
+
+
+def test_game_time_reset_clears_history_and_delays_strategic_schedule():
+    from collections import deque
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._strategic_screenshots = deque([(9.0, "old", "image")])
+    policy._strategic_history = deque([{"t": 9.0}])
+    policy._strategic_initial_wait_s = 7.0
+    policy._next_strategic_at = 10.0
+    policy._strategic_submission = {"context_generation": 2}
+
+    policy._reset_short_term_strategic_context(0.0)
+
+    assert not policy._strategic_screenshots and not policy._strategic_history
+    assert policy._next_strategic_at == 7.0
+    assert policy._strategic_submission is None
+
+
+def test_strategic_scheduling_is_disabled_until_active_gameplay():
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.cpu_only = False
+    policy._gameplay_confirmed = False
+    policy._lifecycle_decision = lambda *_args, **_kwargs: (False, None)
+    policy._strategic_task = None
+    policy._script_library = object()
+    policy._next_strategic_at = 0.0
+    policy._submit_strategic_request = lambda _observation: (_ for _ in ()).throw(
+        AssertionError("request submitted outside active gameplay"))
+
+    policy._schedule_strategic_request(type("Observation", (), {"t": 100.0})())
+
+
+def test_lifecycle_is_assessed_before_response_harvest_or_request_scheduling():
+    import asyncio
+    import io
+    from collections import deque
+    from types import SimpleNamespace
+    from PIL import Image
+    from agents.gcastarter import GcaStarterPolicy
+    from agents._gcastarter.strategic_scripts import ScriptPriorityQueue
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.cpu_only = False
+    policy.debug_dump_writer = None
+    policy._trace_writer = None
+    policy._viewport = (96, 60)
+    policy._strategic_screenshots = deque()
+    policy._strategic_history = deque()
+    policy._script_queue = ScriptPriorityQueue()
+    policy._lifecycle_script_ids = set()
+    policy._lifecycle_state = "active"
+    policy._gameplay_confirmed = True
+    policy._previous_script = None
+    policy._active_script = None
+    policy._active_script_source = "gcastarter_cpu_script"
+    policy._active_script_request_id = None
+    policy._strategic_context_generation = 1
+    policy._strategic_max_words = 300
+    policy._previous_strategic_findings = "MECHANICS: Move to score."
+    policy.explorer = SimpleNamespace(last_elapsed=1.0, diff=0.0, arms=[], arm=None)
+    policy._process_v2_execution_feedback = lambda _obs: (None, "unverified", False,
+        None, False, None)
+    policy._observe_v2_explorer = lambda *_args: True
+    calls = []
+
+    def lifecycle(*_args, **_kwargs):
+        calls.append("lifecycle")
+        policy._gameplay_confirmed = False
+        policy._lifecycle_state = "restart"
+        policy._invalidate_stale_gameplay_recommendations()
+        return True, None
+
+    policy._lifecycle_decision = lifecycle
+    policy._harvest_strategic_response = lambda _obs: calls.append("harvest")
+    policy._schedule_strategic_request = lambda _obs: calls.append("schedule")
+    policy._debug_selected_action = lambda *_args, **_kwargs: None
+    stream = io.BytesIO()
+    Image.new("RGB", (96, 60), "#303030").save(stream, format="JPEG")
+    observation = SimpleNamespace(t=2.0, observation_id="obs-2", episode_id="ep",
+        public_info={"width": 96, "height": 60}, image_bytes=stream.getvalue(),
+        screenshot_path=None, previous_result=None, scene_id="scene")
+
+    asyncio.run(policy._decide_script_v2(observation))
+
+    assert calls == ["lifecycle", "harvest"]
+    assert not policy._strategic_screenshots and not policy._strategic_history
+
+
+def test_strategic_prompt_uses_configured_catalogue_and_timestamp_window(tmp_path):
+    from collections import deque
+    from types import SimpleNamespace
+    from agents.gcastarter import GcaStarterPolicy
+    from agents._gcastarter.strategic_scripts import ScriptLibrary
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.strategic_prompt_variant = "v1"
+    policy._strategic_max_scripts = 2
+    policy._strategic_max_words = 300
+    policy._strategic_interval_s = 10.0
+    policy._strategic_screenshot_frequency_s = 1.0
+    policy._context = SimpleNamespace(game=SimpleNamespace(game_id="test", game_name="Test",
+        game_rules="Move to score.", description="", player=SimpleNamespace(
+        controls=SimpleNamespace(), context=SimpleNamespace(control_notes="W moves."))))
+    policy._script_library = ScriptLibrary(allowed_keys={"w", "a", "d"}, allow_mouse=False)
+    for key in ("w", "a", "d"):
+        policy._script_library.register_cpu_script({"script_id": key, "steps": [{
+            "keys": [key], "mouse_buttons": [], "mouse_position": None,
+            "wheel": 0, "duration_ms": 200}]})
+    policy._strategic_screenshots = deque([
+        (9.9, "old", tmp_path / "old"), (20.0, "now", tmp_path / "now"),
+        (20.1, "future", tmp_path / "future")])
+    policy._strategic_history = deque([{"t": 19.0, "script_id": "old"},
+        {"t": 20.0, "script_id": "now"}, {"t": 20.1, "script_id": "future"}])
+    policy._previous_strategic_findings = ""
+    policy._lifecycle_keys = set()
+    policy._lifecycle_script_ids = set()
+    policy._previous_recommended_script_ids = []
+    policy._newly_registered_script_ids = []
+    policy._strategic_temp = __import__("tempfile").TemporaryDirectory()
+    policy._strategic_memory_path = tmp_path / "missing-memory.md"
+
+    prompt, images, index = policy._strategic_prompt(20.0)
+
+    assert [row["observation_id"] for row in index] == ["now"]
+    assert images == [tmp_path / "now"]
+    assert "future" not in prompt
+    assert len([line for line in prompt.splitlines() if line.startswith(("w:", "a:", "d:"))]) == 2
+    assert "max 2" in prompt
+    from agents._gcastarter.strategic_scripts import strategic_response_schema
+    assert strategic_response_schema(max_scripts=2)["properties"]["new_scripts"]["maxItems"] == 2
+
+
+def test_empty_strategic_findings_preserve_previous_knowledge():
+    from agents.gcastarter import GcaStarterPolicy
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, ScriptPriorityQueue
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._script_library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
+    policy._script_queue = ScriptPriorityQueue()
+    policy.explorer = type("Explorer", (), {"arms": []})()
+    policy._strategic_completed = ("req", {"parsed": {
+        "recommended_script_ids": [], "new_scripts": [], "findings": ""}},
+        .2, None, 1.0, 1.2)
+    policy._strategic_submission = {"context_generation": 0}
+    policy._strategic_context_generation = 0
+    policy._strategic_max_words = 300
+    policy._strategic_max_scripts = 0
+    policy._lifecycle_keys = set()
+    policy._lifecycle_script_ids = set()
+    policy._script_origin_request_ids = {}
+    policy._metrics = {}
+    policy._trace_writer = None
+    policy.debug_dump_writer = None
+    policy._queued_batch_request_id = None
+    policy._previous_recommended_script_ids = []
+    policy._newly_registered_script_ids = []
+    policy._previous_strategic_findings = "MECHANICS: Space restarts the game."
+
+    policy._harvest_strategic_response(type("Observation", (), {"t": 2.0})())
+
+    assert policy._previous_strategic_findings == "MECHANICS: Space restarts the game."
+
+
+def test_gameplay_response_rejects_engine_declared_lifecycle_keys():
+    from agents._gcastarter.strategic_scripts import ScriptLibrary
+    library = ScriptLibrary(allowed_keys={"w", "Space"}, allow_mouse=False)
+    response = {"recommended_script_ids": [], "new_scripts": [
+        {"script_id": "start-game", "steps": [{"keys": ["Space"],
+            "mouse_buttons": [], "mouse_position": None, "wheel": 0,
+            "duration_ms": 200}]},
+        {"script_id": "move", "steps": [{"keys": ["w"],
+            "mouse_buttons": [], "mouse_position": None, "wheel": 0,
+            "duration_ms": 200}]}], "findings": ""}
+
+    result = library.validate_response(response, forbidden_keys={"space"})
+
+    assert [script["script_id"] for script in result.registered_scripts] == ["move"]
+    assert "lifecycle key" in result.rejected_scripts["start-game"]
+
+
+def test_empty_spatial_field_expires_without_removing_durable_position_mechanics():
+    from agents._gcastarter.strategic_scripts import expire_temporary_spatial_findings
+    memory = ("MECHANICS: Targets near screen edges still count.\n"
+        "SPATIAL: Player was at (0.8, 0.2).\n"
+        "EFFECTIVE: Firing toward the upper-left increased the score.")
+
+    result = expire_temporary_spatial_findings(memory)
+
+    assert "SPATIAL:" not in result
+    assert "near screen edges" in result
+    assert "upper-left" in result
+
+
+def test_transferable_memory_limit_keeps_complete_markdown_lessons(tmp_path):
+    from agents._gcastarter.strategic_memory import consolidate_memory, load_memory
+    path = tmp_path / "memory.md"
+    content = "# Shared advice\n\n" + "\n".join(
+        f"- Lesson {index} has a complete useful action outcome." for index in range(200))
+
+    consolidated = consolidate_memory(path, content, max_words=50)
+    loaded = load_memory(path, max_words=50)
+
+    assert len(consolidated.split()) <= 50
+    assert len(loaded.split()) <= 50
+    assert consolidated == loaded
+    assert "complete useful action outcome." in loaded
+    assert loaded.startswith("# Shared advice")
 
 
 def test_response_from_obsolete_gameplay_context_cannot_restore_recommendations():
@@ -2148,7 +2414,7 @@ def test_partial_start_click_visual_transition_returns_to_cpu_script_exploration
     assert policy._lifecycle_state == "start"
     assert policy._previous_script is not None
     assert policy._previous_script["source"] == "gcastarter_cpu_script"
-    assert policy._strategic_history[-1]["physical_execution_status"] == "unverified"
+    assert not policy._strategic_history
     assert first_active_decision.decision.plan.actions
     policy.explorer.arm = None
 

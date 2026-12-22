@@ -10,6 +10,12 @@ import subprocess
 import threading
 import time
 from typing import Any, Callable, Mapping
+from dataclasses import asdict
+
+from agents._gcastarter.observation_tools import (
+    GetHealth, GetScore, GetTextRegions, OCRToolInput, ReadInstructions,
+    ScreenshotEvidence, SourceEvidence, StartRestart,
+)
 
 
 def _utc_now() -> str:
@@ -21,9 +27,11 @@ class PPOCRShadowWorker:
 
     def __init__(self, debug_writer: Any, *, root: Path | None = None,
                  processor_factory: Callable[[], Any] | None = None,
-                 trace_writer: Any = None):
+                 trace_writer: Any = None,
+                 score_callback: Callable[[float | int | None, SourceEvidence], None] | None = None):
         self.debug_writer = debug_writer
         self.trace_writer = trace_writer
+        self.score_callback = score_callback
         self.root = Path(root) if root is not None else Path(__file__).resolve().parents[2]
         self.processor_factory = processor_factory or (lambda: _PPOCRProcess(self.root))
         self._queue: queue.Queue[Any] = queue.Queue(maxsize=1)
@@ -84,14 +92,34 @@ class PPOCRShadowWorker:
         payload = {key: value for key, value in job.items()
             if key not in {"screenshot_bytes", "screenshot_extension"}}
         payload.update(dict(result))
+        source = ScreenshotEvidence(bytes(job.get("screenshot_bytes") or b""),
+            str(job.get("source_observation_id") or "") or None,
+            str(job.get("screenshot_path") or "") or None,
+            float(job["game_timestamp_s"]) if job.get("game_timestamp_s") is not None else None)
+        capability_input = OCRToolInput(source=source,
+            regions=tuple(result.get("regions", ()) or ()),
+            capabilities=(result.get("capabilities", {})
+                if isinstance(result.get("capabilities"), Mapping) else {}))
+        payload["tool_results"] = {"GetTextRegions": asdict(GetTextRegions(capability_input)),
+            "ReadInstructions": asdict(ReadInstructions(capability_input)),
+            "GetScore": asdict(GetScore(capability_input)),
+            "GetHealth": asdict(GetHealth(capability_input)),
+            "StartRestart": asdict(StartRestart(capability_input))}
         payload["screenshot_ref"] = "screenshots/" + re.sub(
             r"[^A-Za-z0-9_.-]", "_", str(job["source_observation_id"])) + "." + str(
                 job.get("screenshot_extension", "jpg"))
-        self.debug_writer.submit_event("gcastarter.ppocrv5", payload,
-            elapsed_s=job.get("game_timestamp_s"), episode_id=job.get("episode_id"),
-            observation_id=job.get("source_observation_id"),
-            screenshot_bytes=job.get("screenshot_bytes"),
-            screenshot_extension=job.get("screenshot_extension", "jpg"))
+        if self.score_callback is not None:
+            try:
+                score = GetScore(capability_input)
+                self.score_callback(score.measurements.get("value"), score.source)
+            except Exception:
+                pass
+        if self.debug_writer is not None:
+            self.debug_writer.submit_event("gcastarter.ppocrv5", payload,
+                elapsed_s=job.get("game_timestamp_s"), episode_id=job.get("episode_id"),
+                observation_id=job.get("source_observation_id"),
+                screenshot_bytes=job.get("screenshot_bytes"),
+                screenshot_extension=job.get("screenshot_extension", "jpg"))
         if self.trace_writer is not None:
             self.trace_writer.emit("gcastarter.ppocrv5", {**payload,
                 "state": payload.get("status")}, elapsed_s=job.get("game_timestamp_s"),

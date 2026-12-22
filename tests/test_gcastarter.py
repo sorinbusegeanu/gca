@@ -195,6 +195,70 @@ def test_notebook_reward_combines_visual_responsiveness_novelty_and_discounting(
         pytest.approx(3.76)]
 
 
+def test_notebook_reward_adds_cumulative_score_delta_to_existing_reward():
+    from agents.gcastarter import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    arm = ("keys", ("ArrowRight",))
+    explorer._selection_info = {"width": 32, "height": 24}
+    frame = _jpeg()
+    observation = lambda t: SimpleNamespace(image=frame, elapsed_s=t,
+        info={"width": 32, "height": 24}, last_action={})
+
+    explorer.observe(observation(0), reward_eligible=False, cumulative_score=10)
+    assert explorer.stats.get(arm) is None
+    explorer.arm = arm
+    from PIL import Image
+    import io
+    output = io.BytesIO()
+    Image.new("RGB", (320, 200), "white").save(output, format="JPEG")
+    explorer.observe(SimpleNamespace(image=output.getvalue(), elapsed_s=.2,
+        info={"width": 32, "height": 24}, last_action={}),
+        reward_eligible=True, cumulative_score=15)
+    assert explorer.stats[arm][0] > 5.0
+    assert explorer.last_cumulative_score == 15
+
+
+def test_notebook_unchanged_and_null_score_keep_baseline_for_next_reading():
+    from agents.gcastarter import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    arm = ("keys", ("ArrowRight",))
+    explorer._selection_info = {"width": 32, "height": 24}
+    frame = _jpeg()
+    observation = lambda t: SimpleNamespace(image=frame, elapsed_s=t,
+        info={"width": 32, "height": 24}, last_action={})
+
+    explorer.observe(observation(0), reward_eligible=False, cumulative_score=10)
+    explorer.arm = arm
+    explorer.observe(observation(.2), reward_eligible=False, cumulative_score=10)
+    explorer.observe(observation(.4), reward_eligible=False, cumulative_score=None)
+    explorer.observe(observation(.6), reward_eligible=True, cumulative_score=14)
+
+    assert explorer.stats[arm][0] == pytest.approx(4.0)
+    assert explorer.last_cumulative_score == 14
+
+
+def test_notebook_score_drop_resets_baseline_without_negative_reward():
+    from agents.gcastarter import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    arm = ("keys", ("ArrowRight",))
+    explorer._selection_info = {"width": 32, "height": 24}
+    frame = _jpeg()
+    observation = lambda t: SimpleNamespace(image=frame, elapsed_s=t,
+        info={"width": 32, "height": 24}, last_action={})
+
+    explorer.observe(observation(0), reward_eligible=False, cumulative_score=20)
+    explorer.arm = arm
+    for t, score in enumerate((25, 0, 3), start=1):
+        explorer.observe(observation(t * .2), reward_eligible=t in {1, 3},
+            cumulative_score=score)
+
+    assert explorer.stats[arm][0] > 7.0
+    assert explorer.last_cumulative_score == 3
+
+
 
 
 
@@ -851,14 +915,14 @@ def test_strategic_prompt_v2_is_gameplay_only():
             "concrete gameplay objective", "coordinated timed inputs", "observed game speed",
             "meaningful behavioural difference", "several seconds", "preceding 10s",
             "sampled every {screenshot_frequency_s:g}s", "latest 10", "Call cadence: {llm_frequency_s:g}s",
-            "Compatible script catalogue (max 30", "script_id and steps only",
+            "Compatible script catalogue (max {max_scripts}", "script_id and steps only",
             "strict V2 response schema", "populating recommended_script_ids",
             "CPU executes scripts to completion", "at most 5 existing gameplay scripts",
             "at most {max_scripts} new scripts", "at most 4 steps each",
             "at most {max_words} words",
             "Zero new scripts is valid", "Response limits: recommended_script_ids <= 5"):
         assert instruction in full_prompt
-    assert "Compatible script catalogue (max 30" in v1["user_prompt"]
+    assert "Compatible script catalogue (max {max_scripts}" in v1["user_prompt"]
     assert "controlled experiments" in v1["user_prompt"]
     assert "Response limits: recommended_script_ids <= 5" in v1["user_prompt"]
     for profile in (v1, v2):
@@ -872,7 +936,7 @@ def test_strategic_prompt_v2_is_gameplay_only():
         assert "State each new script's intended outcome by ID in findings" not in complete_prompt
         assert "Previous findings (max {max_words} words)" in profile["user_prompt"]
         assert "pixel_change is not score" in profile["user_prompt"]
-        assert "complete cumulative memory" in profile["user_prompt"]
+        assert "complete, reviewed replacement" in profile["user_prompt"]
         assert "sampled every {screenshot_frequency_s:g}s" in profile["user_prompt"]
         assert "new_scripts <= {max_scripts}" in profile["user_prompt"]
         assert "findings <= {max_words} words" in profile["user_prompt"]

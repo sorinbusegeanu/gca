@@ -54,6 +54,8 @@ def test_shadow_ocr_preserves_source_observation_correlation():
     assert payload["source_observation_id"] == "episode-A:17"
     assert payload["screenshot_path"] == "/a.jpg"
     assert payload["regions"][0]["text"] == "screenshot-A"
+    assert payload["tool_results"]["GetTextRegions"]["measurements"]["count"] == 1
+    assert payload["tool_results"]["GetScore"]["status"] == "missing"
     assert kwargs["observation_id"] == "episode-A:17"
     assert kwargs["screenshot_bytes"] == b"screenshot-A"
 
@@ -108,6 +110,29 @@ def test_shadow_ocr_submission_is_inert_without_debug_writer():
     assert policy._submit_ppocr_shadow(observation) is False
 
 
+def test_score_extraction_runs_without_debug_output_and_keeps_source_observation():
+    scores = []
+    worker = PPOCRShadowWorker(None, processor_factory=lambda: lambda _image: {
+        "regions": [{"text": "Score 37", "confidence": .95}],
+        "capabilities": {"GetScore": {"status": "found", "value": "37",
+            "source_bbox": [3, 4, 40, 18]}},
+        "latency_ms": {"total": 2}},
+        score_callback=lambda value, source: scores.append((value, source)))
+    observation = SimpleNamespace(image_bytes=b"latest", screenshot_path="/latest.jpg",
+        observation_id="episode:7", episode_id="episode", t=1.4,
+        captured_at_monotonic_s=11.2, public_info={})
+    try:
+        assert worker.submit(observation, run_id="run", game_id="game")
+        assert _wait_for(lambda: bool(scores))
+    finally:
+        worker.close()
+
+    score, source = scores[0]
+    assert score == 37
+    assert source.observation_id == "episode:7"
+    assert source.timestamp_s == 1.4
+
+
 def test_standalone_v2_debug_policy_starts_ppocr_and_captures_observation(monkeypatch, tmp_path):
     import asyncio
 
@@ -151,6 +176,7 @@ def test_standalone_v2_debug_policy_starts_ppocr_and_captures_observation(monkey
     assert event_type == "gcastarter.ppocrv5"
     assert payload["source_observation_id"] == "episode-1:1"
     assert payload["regions"][0]["text"] == "visible start screen"
+    assert payload["tool_results"]["StartRestart"]["status"] == "found"
     assert kwargs["observation_id"] == "episode-1:1"
     assert any(kind == "gcastarter.ppocrv5" and payload["state"] == "started"
         for kind, payload, _ in trace_events)
@@ -184,3 +210,37 @@ def test_shadow_extractor_reports_capabilities_with_regions_or_missing_status():
     assert missing["GetHealth"]["status"] == "missing"
     assert missing["StartRestart"]["status"] == "missing"
     assert missing["ReadInstructions"]["status"] == "missing"
+
+
+def test_ppocr_worker_iterates_numpy_detection_polygons_without_truth_check():
+    import io
+    import numpy as np
+    from PIL import Image
+
+    from agents._gcastarter.ppocr_worker import _regions_and_text
+
+    image = Image.new("RGB", (20, 20), "white")
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+
+    class Detector:
+        def __init__(self, polygons):
+            self.polygons = polygons
+
+        def predict(self, _array):
+            return [{"dt_polys": self.polygons}]
+
+    class Recognizer:
+        def predict(self, _crop):
+            return [{"rec_text": "score", "rec_score": .9}]
+
+    polygon = np.array([[[1, 1], [10, 1], [10, 8], [1, 8]]])
+    size, regions, _, _ = _regions_and_text(Detector(polygon), Recognizer(), buffer.getvalue())
+    assert size == (20, 20)
+    assert len(regions) == 1
+    assert regions[0]["text"] == "score"
+
+    size, regions, _, _ = _regions_and_text(Detector(np.empty((0, 4, 2))), Recognizer(),
+        buffer.getvalue())
+    assert size == (20, 20)
+    assert regions == []
