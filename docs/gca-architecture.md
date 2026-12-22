@@ -235,9 +235,24 @@ and does not change the gameplay score or model-call totals.
 - Dynamic game-local script library, seeded from engine controls and expanded through CPU exploration and strategic proposals.
 - Cross-game `agents/_gcastarter/memory.md`, containing up to 1,200 words of transferable strategic advice accumulated during training and supplied to strategic prompts.
 
-### 7.2 Tools
+### 7.2 Tools — V3.1.0 target
 
-Screenshot capture and preprocessing, OpenCV visual change analysis, OCR-based lifecycle recognition, keyboard and mouse execution, script registration and execution, and the strategic inference interface.
+Tools expose game-independent functional capabilities through consistently named Python functions with typed input and output contracts. The harness invokes them directly at the existing cadence to minimize latency. The strategic LLM can consume relevant results in its context.
+
+| Tool | Input | Output |
+|---|---|---|
+| `GetTextRegions` | Screenshot | Text regions, coordinates and recognition confidence |
+| `ReadInstructions` | Screenshot | Visible gameplay instructions and controls |
+| `GetScore` | Screenshot | Visible score and supporting evidence |
+| `GetHealth` | Screenshot | Health and resource indicators and supporting evidence |
+| `StartRestart` | Screenshot | Lifecycle state, recovery instructions, keys and button coordinates |
+| `DetectVisualChange` | Two screenshots | Visual change measurement |
+| `DetectScreenStability` | Screenshot sequence | Screen stability assessment |
+| `MatchVisualReference` | Screenshot and reference | Similarity and match result |
+
+The first five names correspond to existing PP-OCRv5 capability outputs in `agents/_gcastarter/ppocr_worker.py`. PP-OCRv5 currently operates in debug shadow mode. The active lifecycle recognition implementation in `start_restart.py` also supplies StartRestart functionality. The final three names formalize existing visual analysis capabilities as tools.
+
+V3.1.0 groups these capabilities behind typed interfaces, reusing existing implementations and preserving invocation cadence and execution ownership. Recognition and measurement results retain available source evidence and uncertainty. Keyboard and mouse dispatch and native script execution belong to the execution environment; script registration belongs to control flow. The strategic inference interface connects the harness to the model.
 
 ### 7.3 Execution environment
 
