@@ -1120,9 +1120,9 @@ def prepare_visual_evidence(events: Iterable[Mapping[str, Any]], artifact_root: 
             step_index = first_payload.get("script_step_index")
             request_id = _request_id(native_events[0])
             source_id = first_payload.get("source_observation_id")
+        requested = dict(requested_inputs) if isinstance(requested_inputs, Mapping) else {}
         if not script_id:
             continue
-            requested = dict(requested_inputs) if isinstance(requested_inputs, Mapping) else {}
         terminal_states = []
         terminal_by_native: dict[str, str] = {}
         dispatched = []

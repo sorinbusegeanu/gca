@@ -26,8 +26,8 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V3.2.35"
-BENCHMARK_VERSION = "V3.2.35-GCA-Starter"
+VERSION = "V3.2.36"
+BENCHMARK_VERSION = "V3.2.36-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
