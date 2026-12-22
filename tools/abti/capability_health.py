@@ -182,13 +182,16 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
             return bool(config.get("gcastarter_debug", False))
         if definition.capability_id == "gcastarter_ppocr_shadow":
             return bool(config.get("gcastarter_debug", False) and
-                config.get("gcastarter_architecture") == "script_v2")
+                config.get("gcastarter_architecture") == "script_v2" and
+                config.get("gcastarter_ppocr_enabled", True))
         if definition.capability_id == "gcastarter_objective_indicator_change_logging":
             return bool(config.get("gcastarter_debug", False) and
-                config.get("gcastarter_architecture") == "script_v2")
+                config.get("gcastarter_architecture") == "script_v2" and
+                config.get("gcastarter_ppocr_enabled", True))
         if definition.capability_id == "gcastarter_gameplay_failure_feedback":
             return bool(config.get("gcastarter_debug", False) and
-                config.get("gcastarter_architecture") == "script_v2")
+                config.get("gcastarter_architecture") == "script_v2" and
+                config.get("gcastarter_ppocr_enabled", True))
         if definition.capability_id == "gcastarter_gameplay_outcome_assessment":
             return bool(config.get("gcastarter_debug", False) and
                 config.get("gcastarter_architecture") == "script_v2" and

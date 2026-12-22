@@ -39,6 +39,14 @@ from agents._gcastarter.observation_tools import (
 STRATEGIC_INTERVAL_S = 10.0
 STRATEGIC_SCREENSHOT_INTERVAL_S = 0.6
 STRATEGIC_CONTEXT_WINDOW_S = 10.0
+_EXPLICIT_FAILURE_TEXT = re.compile(
+    r"(?:^|\b)(?:error\s*:|failed\b|failure\b|can't\b|cannot\b|unable\s+to\b|"
+    r"blocked\b|collision\b|hit\s+(?:a\s+)?wall\b|out\s+of\s+range\b|"
+    r"no\s+(?:path|space|room)\b|invalid\b)", re.I)
+
+
+def _is_explicit_failure_message(text: str) -> bool:
+    return bool(_EXPLICIT_FAILURE_TEXT.search(" ".join(str(text).split())))
 
 
 def _verified_script_step_record(observation: Any, previous: Mapping[str, Any],
@@ -196,6 +204,8 @@ class GcaStarterGameplayMixin:
         self._pending_gameplay_text_results = queue.SimpleQueue()
         self._indicator_baselines: dict[str, dict[str, Any]] = {}
         self._gameplay_text_observations = deque(maxlen=64)
+        self._last_ocr_failure_messages: set[str] = set()
+        self._pending_cpu_failure_feedback = deque(maxlen=128)
         self._failure_assessment_keys: set[tuple[Any, ...]] = set()
         self._execution_assessment_keys: set[str] = set()
         self._execution_assessment_status_keys: set[tuple[str, str]] = set()
@@ -294,12 +304,10 @@ class GcaStarterGameplayMixin:
                     self._score_context_generation
                 self._indicator_source_generations[str(observation_id)] = \
                     self._score_context_generation
-                if getattr(self, "debug_dump_writer", None) is not None:
-                    text_generations = getattr(self, "_gameplay_text_source_generations", None)
-                    if not isinstance(text_generations, dict):
-                        text_generations = self._gameplay_text_source_generations = {}
-                    text_generations[str(observation_id)] = \
-                        self._score_context_generation
+                text_generations = getattr(self, "_gameplay_text_source_generations", None)
+                if not isinstance(text_generations, dict):
+                    text_generations = self._gameplay_text_source_generations = {}
+                text_generations[str(observation_id)] = self._score_context_generation
                 while len(self._score_source_generations) > 8:
                     self._score_source_generations.pop(next(iter(
                         self._score_source_generations)))
@@ -590,8 +598,7 @@ class GcaStarterGameplayMixin:
     def _receive_v2_gameplay_text_result(self, text_regions: Any, source: Any) -> None:
         source_id = getattr(source, "observation_id", None)
         measurements = getattr(text_regions, "measurements", None)
-        if not source_id or not isinstance(measurements, Mapping) or getattr(
-                self, "debug_dump_writer", None) is None:
+        if not source_id or not isinstance(measurements, Mapping):
             return
         with self._score_source_lock:
             generation = self._gameplay_text_source_generations.pop(str(source_id), None)
@@ -606,7 +613,7 @@ class GcaStarterGameplayMixin:
 
     def _collect_v2_gameplay_text_observations(self, now: float) -> None:
         pending = getattr(self, "_pending_gameplay_text_results", None)
-        if pending is None or getattr(self, "debug_dump_writer", None) is None:
+        if pending is None:
             return
         if (getattr(self, "_lifecycle_state", "active") != "active" or
                 not bool(getattr(self, "_gameplay_confirmed", True))):
@@ -634,8 +641,48 @@ class GcaStarterGameplayMixin:
                 if float(row.get("started_at_s", float("inf"))) <= float(
                     source_time if source_time is not None else now) and
                 float(row.get("completed_at_s", float("-inf"))) >= window_start]
+            failure_regions = [region for region in regions
+                if _is_explicit_failure_message(str(region.get("text") or ""))]
+            previous_failure_messages = getattr(self, "_last_ocr_failure_messages", set())
+            current_failures = {" ".join(str(region.get("text") or "").split()).casefold()
+                for region in failure_regions}
+            prior = next((row for row in reversed(self._gameplay_text_observations)
+                if isinstance(row.get("source_timestamp_s"), (int, float))), None)
+            prior_time = prior.get("source_timestamp_s") if prior else None
+            failure_feedback = []
+            if (isinstance(source_time, (int, float)) and
+                    isinstance(prior_time, (int, float))):
+                candidates = [dict(row) for row in getattr(
+                    self, "_score_execution_history", ())
+                    if row.get("physical_execution_status") == "completed" and
+                    float(row.get("started_at_s", float("inf"))) >= float(prior_time) and
+                    float(row.get("completed_at_s", float("-inf"))) <= float(source_time)]
+                for region in failure_regions:
+                    message = " ".join(str(region.get("text") or "").split())
+                    normalized = message.casefold()
+                    if normalized in previous_failure_messages:
+                        continue
+                    associated = candidates if len(candidates) == 1 else []
+                    execution = associated[0] if associated else None
+                    requested = execution.get("requested_inputs", {}) if execution else {}
+                    position = requested.get("mouse_position") if isinstance(
+                        requested, Mapping) else None
+                    feedback = {"message": message,
+                        "source_observation_id": source_id,
+                        "source_timestamp_s": source_time,
+                        "execution_id": execution.get("execution_id") if execution else None,
+                        "script_id": (execution.get("arm", [None, None])[1]
+                            if execution else None),
+                        "target_coordinates": list(position) if isinstance(
+                            position, (list, tuple)) and len(position) == 2 else None,
+                        "association_status": "unique_verified_execution" if execution
+                            else "ambiguous_or_unavailable_execution"}
+                    failure_feedback.append(feedback)
+                    if execution is not None:
+                        self._pending_cpu_failure_feedback.append(feedback)
             record = {"source_observation_id": source_id,
                 "source_timestamp_s": source_time, "regions": regions,
+                "failure_feedback": failure_feedback,
                 "executions": [{"script_id": row.get("arm", [None, None])[1],
                     "execution_id": row.get("execution_id"),
                     "started_at_s": row.get("started_at_s"),
@@ -643,7 +690,29 @@ class GcaStarterGameplayMixin:
                     "requested_inputs": row.get("requested_inputs")}
                     for row in executions]}
             self._gameplay_text_observations.append(record)
-            self._emit_v2_debug_event("gcastarter.gameplay_text_observation", record)
+            self._last_ocr_failure_messages = current_failures
+            if getattr(self, "debug_dump_writer", None) is not None:
+                self._emit_v2_debug_event("gcastarter.gameplay_text_observation", record)
+
+    def _apply_v2_cpu_failure_feedback(self) -> None:
+        """Penalize only a uniquely correlated, physically completed execution."""
+        pending = getattr(self, "_pending_cpu_failure_feedback", None)
+        if pending is None:
+            return
+        while pending:
+            feedback = pending.popleft()
+            script_id = feedback.get("script_id")
+            arm = ("script", str(script_id or ""))
+            apply = getattr(self.explorer, "penalize_action", None)
+            coordinates = feedback.get("target_coordinates")
+            target = tuple(float(value) for value in coordinates) if isinstance(
+                coordinates, (list, tuple)) and len(coordinates) == 2 else None
+            applied = bool(callable(apply) and apply(arm,
+                message=str(feedback.get("message") or ""), target_coordinates=target))
+            payload = {**feedback, "penalty_applied": applied,
+                "penalty": -1.0 if applied else 0.0}
+            if getattr(self, "debug_dump_writer", None) is not None:
+                self._emit_v2_debug_event("gcastarter.cpu_failure_feedback", payload)
 
     def _record_v2_failure_assessments(self, assessments: Any, *, request_id: str,
             request_source_observation_id: str | None, response_timestamp_s: float) -> list[dict[str, Any]]:
@@ -729,7 +798,9 @@ class GcaStarterGameplayMixin:
                 "physical_execution_statuses": [], "visual_pixel_changes": [],
                 "physical_execution_records": [],
                 "score_changes": [], "indicator_changes": [],
+                "explicit_failure_messages": [],
                 "screenshot_pairs": [], "supporting_observation_ids": [],
+                "execution_observation_timestamps": {},
                 "visual_evidence_available": False})
             if item["script_id"] != script_id:
                 continue
@@ -765,6 +836,11 @@ class GcaStarterGameplayMixin:
             for obs_id in (row.get("before_observation_id"), row.get("after_observation_id")):
                 if obs_id and str(obs_id) not in item["execution_observation_ids"]:
                     item["execution_observation_ids"].append(str(obs_id))
+                if obs_id:
+                    matched_time = next((stamp for stamp, candidate_id in available_screenshots
+                        if candidate_id == str(obs_id)), None)
+                    if matched_time is not None:
+                        item["execution_observation_timestamps"][str(obs_id)] = matched_time
             if isinstance(row.get("t"), (int, float)):
                 item["execution_source_timestamps"].append(float(row["t"]))
             before_id = str(row.get("before_observation_id") or "")
@@ -782,6 +858,24 @@ class GcaStarterGameplayMixin:
                     "pixel_change": row["visual_response"]})
         for item in grouped.values():
             execution_id = item["execution_id"]
+            for text_record in snapshot.get("gameplay_text", getattr(
+                    self, "_gameplay_text_observations", ())):
+                if not isinstance(text_record, Mapping):
+                    continue
+                if not window_start <= float(text_record.get("source_timestamp_s", -1)) <= float(now):
+                    continue
+                source_id = str(text_record.get("source_observation_id") or "")
+                if source_id not in screenshot_ids:
+                    continue
+                for failure in text_record.get("failure_feedback", ()):
+                    if (isinstance(failure, Mapping) and
+                            str(failure.get("execution_id") or "") == execution_id):
+                        item["explicit_failure_messages"].append({
+                            "text": failure.get("message"),
+                            "source_observation_id": source_id,
+                            "source_timestamp_s": text_record.get("source_timestamp_s"),
+                            "target_coordinates": failure.get("target_coordinates"),
+                            "association_status": failure.get("association_status")})
             for change in snapshot.get("score_changes", getattr(self, "_debug_score_changes", ())):
                 candidates = change.get("candidate_execution_ids") or ()
                 if execution_id in {str(value) for value in candidates}:
@@ -808,11 +902,6 @@ class GcaStarterGameplayMixin:
                     if source_id and str(source_id) in screenshot_ids and str(source_id) not in item[
                             "supporting_observation_ids"]:
                         item["supporting_observation_ids"].append(str(source_id))
-            if not item["supporting_observation_ids"] and available_screenshots:
-                execution_time = min(item["execution_source_timestamps"] or [float(now)])
-                _timestamp, nearest_id = min(available_screenshots,
-                    key=lambda pair: abs(pair[0] - execution_time))
-                item["supporting_observation_ids"].append(nearest_id)
             item["visual_evidence_available"] = bool(item["supporting_observation_ids"])
         return list(grouped.values())
 
@@ -999,6 +1088,10 @@ class GcaStarterGameplayMixin:
         assessment_keys = getattr(self, "_failure_assessment_keys", None)
         if assessment_keys is not None:
             assessment_keys.clear()
+        self._last_ocr_failure_messages = set()
+        pending_failures = getattr(self, "_pending_cpu_failure_feedback", None)
+        if pending_failures is not None:
+            pending_failures.clear()
         self._emit_v2_debug_event("gcastarter.objective_indicator_baselines_reset", {
             "reason": str(reason), "source_observation_id": source_observation_id,
             "source_timestamp_s": source_timestamp_s})
@@ -1664,7 +1757,10 @@ class GcaStarterGameplayMixin:
                 prompt += ("\n\n## Debug-only gameplay outcome evidence\n"
                     "Assess each listed script invocation as effective, ineffective, neutral, "
                     "or uncertain using only verified physical execution status, pixel change, "
-                    "score readings, health/resource indicator changes and cited screenshots. "
+                    "score readings, health/resource indicator changes, explicit OCR failure "
+                    "messages and cited screenshots. A failure message is direct negative "
+                    "evidence only for its explicitly associated execution; ambiguous messages "
+                    "must not be attributed to a script. "
                     "Indicator progress_attribution is passive when no input-bearing execution "
                     "overlaps, action-associated for one verified input-bearing execution, and "
                     "uncertain when overlapping execution evidence is ambiguous. "
@@ -2123,14 +2219,51 @@ class GcaStarterGameplayMixin:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    def _terminalize_v2_strategic_requests(self, reason: str) -> None:
+        """Write one terminal trace event for every submitted, unharvested request."""
+        submissions = getattr(self, "_strategic_submissions", None)
+        if not isinstance(submissions, dict) or not submissions:
+            return
+        task = getattr(self, "_strategic_task", None)
+        for request_id, submission in list(submissions.items()):
+            if not isinstance(submission, Mapping):
+                submission = {}
+            status = "cancelled"
+            error = str(reason)
+            if task is not None and task.done() and not task.cancelled():
+                try:
+                    task.result()
+                except Exception as exc:
+                    status = "failed"
+                    error = f"{type(exc).__name__}: {exc}"[:240]
+                else:
+                    status = "completed_unharvested"
+                    error = str(reason)
+            writer = getattr(self, "_trace_writer", None)
+            if writer is not None:
+                writer.emit("model.response", {"request_id": str(request_id),
+                    "request_type": submission.get("request_type", "strategic_scripts"),
+                    "model": getattr(self, "strategic_model_id", None),
+                    "status": status, "terminal": True, "error": error,
+                    "source_observation_id": submission.get("source_observation_id")},
+                    elapsed_s=float(getattr(self, "_lifecycle_last_elapsed_s", 0.0)),
+                    correlations={key: value for key, value in {
+                        "request_id": str(request_id),
+                        "observation_id": submission.get("source_observation_id")}.items()
+                        if value is not None}, critical=False)
+            submissions.pop(request_id, None)
+        self._strategic_submission = None
+        self._strategic_completed = None
+        getattr(self, "_strategic_completed_queue", deque()).clear()
+
     async def _cancel_strategic_inference_for_context_reset(self) -> None:
         """Finish cancellation bookkeeping before clearing prior-context metadata."""
         task = getattr(self, "_strategic_task", None)
+        self._terminalize_v2_strategic_requests("game time or episode context reset")
+        self._strategic_task = None
         if task is not None and not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-            # Let the request done callback publish its cancellation outcome.
-            await asyncio.sleep(0)
         self._strategic_completed = None
         getattr(self, "_strategic_completed_queue", deque()).clear()
         self._strategic_submission = None
@@ -2704,6 +2837,7 @@ class GcaStarterGameplayMixin:
                 elapsed_s=float(observation.t))
         explorer_observed = self._observe_v2_explorer(cpu_observation, previous,
             reward_eligible, score_readings)
+        self._apply_v2_cpu_failure_feedback()
         self._emit_a05_current_state(observation, score_readings=score_readings,
             history_record=history_record)
         # Lifecycle transitions invalidate stale context before any asynchronous

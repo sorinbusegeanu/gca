@@ -375,9 +375,14 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
     latencies: list[float] = []
     failed: list[dict[str, Any]] = []
     timeouts = invalid = response_count = 0
+    cancelled = completed_unharvested = 0
     for request_id, event in responses.items():
         payload = _payload(event)
         status = str(payload.get("status") or payload.get("state") or "").casefold()
+        if status == "cancelled":
+            cancelled += 1
+        elif status == "completed_unharvested":
+            completed_unharvested += 1
         if payload.get("model_response_received") is True or status in {
                 "valid", "empty", "completed", "completed_empty", "invalid"}:
             response_count += 1
@@ -598,6 +603,9 @@ def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
             "request_count": len(requests), "response_count": response_count,
             "failed_count": sum(item["status"] in {"failed", "error"} for item in failed),
             "timeout_count": timeouts, "invalid_response_count": invalid,
+            "cancelled_count": cancelled,
+            "completed_unharvested_count": completed_unharvested,
+            "terminal_count": len(responses),
             "unanswered_count": sum(item["status"] == "unanswered" for item in failed),
             "findings_count": len(findings_word_counts),
             "average_findings_words": (statistics.fmean(findings_word_counts)

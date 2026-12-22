@@ -2813,6 +2813,29 @@ def test_episode_reset_cancels_inference_before_clearing_submission_metadata():
     asyncio.run(run())
 
 
+def test_ppocr_off_policy_does_not_start_the_worker(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
+    import agents._gcastarter.ppocr_shadow as ppocr_shadow
+
+    started = []
+    monkeypatch.setattr(ppocr_shadow, "PPOCRShadowWorker", lambda *_args, **_kwargs:
+        started.append(True))
+    controls = SimpleNamespace(allowed_keys=("space",), lifecycle_keys=(),
+        start_keys=(), restart_keys=(), allow_clicks=False)
+    player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
+    game = SimpleNamespace(player=player, game_id="test-game", game_rules="Move with Space",
+        description="", width=96, height=60)
+    context = SimpleNamespace(game=game, episode_id="episode")
+    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True,
+        "gcastarter_ppocr_enabled": False})
+
+    asyncio.run(policy.activate(context))
+    assert policy._ppocr_shadow is None
+    assert started == []
+
+
 def test_scheduled_strategic_submission_is_skipped_while_request_pending():
     from agents.gcastarter import GcaStarterPolicy
 

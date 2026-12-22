@@ -1432,7 +1432,7 @@ class StartRestart:
 
     @staticmethod
     def _ground_strategic_recovery_action(action, candidates, *, allow_mouse=False):
-        """Match supported keys or create a bounded click for this recovery screen."""
+        """Accept only a candidate already grounded in the current screen."""
         if not isinstance(action, Mapping) or not isinstance(candidates, list):
             return None
         key = action.get("key")
@@ -1457,7 +1457,8 @@ class StartRestart:
                 if candidate.get("mouse_position") is not None and
                 abs(float(candidate["mouse_position"][0]) - x) <= .02 and
                 abs(float(candidate["mouse_position"][1]) - y) <= .02), None)
-            return existing or {"keys": [], "buttons": ["left"],
-                "mouse_position": [x, y], "wheel": 0, "duration_ms": 50}
+            # A model-proposed coordinate is not visual evidence. The current
+            # OCR pass must have localized a visible button at that position.
+            return existing
         return None
 

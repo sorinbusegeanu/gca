@@ -601,7 +601,7 @@ def cpu_arm_to_script(arm: tuple[Any, ...]) -> dict[str, Any]:
         keys = [str(key) for key in arm[1]]
     elif kind in {"click", "fire", "firekey"}:
         position = [float(arm[1][0]), float(arm[1][1])]
-        buttons = ["left"]
+        buttons = [str(arm[2])] if len(arm) > 2 else ["left"]
         if kind == "firekey":
             keys = [str(arm[1][2])]
     step = {"keys": keys, "mouse_buttons": buttons, "mouse_position": position,

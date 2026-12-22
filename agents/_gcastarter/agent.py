@@ -18,6 +18,7 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
         self.script_v2 = True
         self.cpu_only = bool(config.get("gcastarter_cpu_only", False))
         self.eval_start_restart = bool(config.get("gcastarter_eval_start_restart", False))
+        self._ppocr_enabled = bool(config.get("gcastarter_ppocr_enabled", True))
         self._start_restart_eval_limit = int(config.get(
             "gcastarter_eval_start_restart_limit", 5))
         self.backend = "cpu" if self.cpu_only else str(
@@ -91,6 +92,8 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
     def _invalidate_episode_requests(self):
         if self.client is not None:
             self.client.invalidate_pending()
+        if getattr(self, "script_v2", False):
+            self._terminalize_v2_strategic_requests("episode ended")
         task, self._strategic_task = self._strategic_task, None
         if task is not None and not task.done():
             task.cancel()
@@ -156,13 +159,14 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
         # PP-OCR remains an independent asynchronous pass. Its non-lifecycle
         # capabilities retain their existing consumers; only StartRestart
         # receives the lifecycle result in the gameplay path.
-        from agents._gcastarter.ppocr_shadow import PPOCRShadowWorker
-        self._ppocr_shadow = PPOCRShadowWorker(
-            self.debug_dump_writer, root=Path(__file__).resolve().parents[2],
-            trace_writer=self._trace_writer if self.debug_dump_enabled else None,
-            lifecycle_callback=self._receive_v2_lifecycle_result,
-            indicator_callback=self._receive_v2_indicator_result,
-            text_callback=self._receive_v2_gameplay_text_result)
+        if self._ppocr_enabled:
+            from agents._gcastarter.ppocr_shadow import PPOCRShadowWorker
+            self._ppocr_shadow = PPOCRShadowWorker(
+                self.debug_dump_writer, root=Path(__file__).resolve().parents[2],
+                trace_writer=self._trace_writer if self.debug_dump_enabled else None,
+                lifecycle_callback=self._receive_v2_lifecycle_result,
+                indicator_callback=self._receive_v2_indicator_result,
+                text_callback=self._receive_v2_gameplay_text_result)
         if self.client is not None:
             await self.client.activate(context, system_prompt=self._strategic_system_prompt())
         self._activate_v2_episode(context, game, player_context)

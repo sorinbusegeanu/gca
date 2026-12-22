@@ -26,8 +26,8 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V3.2.26"
-BENCHMARK_VERSION = "V3.2.26-GCA-Starter"
+VERSION = "V3.2.27"
+BENCHMARK_VERSION = "V3.2.27-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -230,6 +230,8 @@ def _argument_parser() -> argparse.ArgumentParser:
         metavar="SECONDS", help="seconds between strategic screenshots (default: 0.6)")
     parser.add_argument("--debug", action="store_true",
         help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
+    parser.add_argument("--ppocr-off", action="store_true",
+        help="disable PP-OCR worker processing for this run")
     parser.add_argument("--no-postmortem", action="store_true",
         help="after gameplay, skip post-game analysis and report scores and model response times")
     parser.add_argument("--strategic-prompt", choices=("v1", "v2", "v3"), default="v1",
@@ -517,7 +519,8 @@ def main(argv: list[str] | None = None) -> int:
             run_id=run_id, output=output, eval_start_restart=eval_start_restart,
             start_restart_opportunity_limit=5, no_postmortem=cli.no_postmortem),
         strategic_model=model_settings, strategic_prompt=prompt_settings,
-        script_execution=ScriptExecutionSettings(), debug=DebugSettings(cli.debug))
+        script_execution=ScriptExecutionSettings(), debug=DebugSettings(cli.debug),
+        ppocr_enabled=not cli.ppocr_off)
     output_stream = sys.stdout
     stdout_lines: list[str] = []
     def emit_stdout(line: str) -> None:

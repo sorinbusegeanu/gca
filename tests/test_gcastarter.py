@@ -841,7 +841,8 @@ def test_v2_official_boundary_persists_only_v2_configuration(monkeypatch, tmp_pa
         strategic_model=StrategicModelSettings("gamescaling", "qwen4-35b-a3b-compact",
             "http://127.0.0.1:8080/v1", "off"),
         strategic_prompt=StrategicPromptSettings("v2", 10, 10, .6, 10, 50),
-        script_execution=ScriptExecutionSettings(), debug=DebugSettings(True))
+        script_execution=ScriptExecutionSettings(), debug=DebugSettings(True),
+        ppocr_enabled=False)
 
     assert asyncio.run(benchmark.run_gcastarter_v2_benchmark(config)) == 0
     persisted = observed["config"]
@@ -849,15 +850,18 @@ def test_v2_official_boundary_persists_only_v2_configuration(monkeypatch, tmp_pa
     assert set(persisted) == {"suite", "run_id", "benchmark_version", "games",
         "duration_s_per_game", "runs", "seed", "artifact_profile", "evaluation",
         "strategic_model", "strategic_prompt", "script_execution", "debug",
+        "ppocr_enabled",
         "agent", "model", "reasoning_effort", "evaluation_mode",
         "start_restart_opportunity_limit", "no_postmortem"}
     assert persisted["no_postmortem"] is True
+    assert persisted["ppocr_enabled"] is False
     assert "agent57" not in repr(persisted).casefold()
     assert "tactical" not in repr(persisted).casefold()
     assert "agent57" not in repr(agent).casefold()
     assert "tactical" not in repr(agent).casefold()
     assert agent["gcastarter_architecture"] == "script_v2"
     assert agent["gcastarter_strategic_backend"] == "gamescaling"
+    assert agent["gcastarter_ppocr_enabled"] is False
 
 
 def test_no_postmortem_cli_skips_analysis_and_keeps_score_response_summary(
@@ -957,6 +961,14 @@ def test_gcastarter_v2_runner_selects_codex_app_server():
     assert args.model == "codex"
     assert not args.qwen3_8
     assert args.strategic_prompt == "v1"
+
+
+def test_ppocr_off_cli_flag_disables_ppocr_and_defaults_on():
+    from tools.gcastarter import _argument_parser
+
+    parser = _argument_parser()
+    assert parser.parse_args([]).ppocr_off is False
+    assert parser.parse_args(["--ppocr-off"]).ppocr_off is True
 
 
 def test_gcastarter_v3_training_flag_and_findings_default():

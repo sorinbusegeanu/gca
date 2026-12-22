@@ -1990,6 +1990,11 @@ _VERSION_EXECUTION_PROFILES["V3.2.26-GCA-Starter"] = {
     "starter_version": "V3.2.26",
     "profile_description": "GCA Starter V3.2.26 fixes B46-B49: rearms the independent strategic scheduler after inference completion, cancellation or failure, retries preparation and submission failures only after the configured monotonic interval, and measures P07 from the intended inference deadline to actual scheduler activation; context validation and action arbitration are unchanged",
 }
+_VERSION_EXECUTION_PROFILES["V3.2.27-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.26-GCA-Starter"],
+    "starter_version": "V3.2.27",
+    "profile_description": "GCA Starter V3.2.27 adds --ppocr-off to disable PP-OCR processing for a run; PP-OCR remains enabled by default and other OCR capabilities are unchanged",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -2148,7 +2153,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.26"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.27"}
 
 
 def latest_registered_version(agent: str,

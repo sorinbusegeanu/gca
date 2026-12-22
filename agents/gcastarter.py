@@ -160,6 +160,7 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
         self.backend = ("cpu" if self.cpu_only else str(config.get(
             "gcastarter_strategic_backend", config.get("gcastarter_backend", "gamescaling"))))
         self.script_v2 = str(config.get("gcastarter_architecture", "v1")) == "script_v2"
+        self._ppocr_enabled = bool(config.get("gcastarter_ppocr_enabled", True))
         if self.script_v2:
             self.strategic_prompt_variant = str(
                 config.get("gcastarter_strategic_prompt_variant", "v1")).lower()
@@ -389,7 +390,8 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
             score_reader = getattr(self.adaptive_strategy, "score_reader", None)
             if score_reader is not None:
                 score_reader.debug_writer = None
-        if getattr(self, "script_v2", False):
+        if (getattr(self, "script_v2", False) and
+                getattr(self, "_ppocr_enabled", True)):
             from agents._gcastarter.ppocr_shadow import PPOCRShadowWorker
             self._ppocr_shadow = PPOCRShadowWorker(
                 getattr(self, "debug_dump_writer", None),
@@ -427,9 +429,12 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
     async def finish_episode(self) -> None:
         await self._stop_strategic_background_work()
         debugging = getattr(self, "debug_dump_writer", None) is not None
+        strategic = getattr(self, "_strategic_task", None)
         pending = self._invalidate_episode_requests()
-        if pending is not None and debugging:
-            await asyncio.gather(pending, return_exceptions=True)
+        cleanup_tasks = [task for task in (strategic, pending)
+            if task is not None and (task is strategic or debugging)]
+        if cleanup_tasks:
+            await asyncio.gather(*cleanup_tasks, return_exceptions=True)
         self._proposal = None
         ocr_worker, self._ppocr_shadow = getattr(self, "_ppocr_shadow", None), None
         if ocr_worker is not None:

@@ -1635,6 +1635,20 @@ def test_strategic_recovery_click_must_match_current_visible_button(monkeypatch)
     assert decision.reason == "grounded lifecycle recovery"
 
 
+def test_fresh_strategic_recovery_click_must_match_visible_button(monkeypatch):
+    _recognition(monkeypatch, feature.LifecycleRecognition(
+        "restart", "GAME OVER Play", button=(0.5, 0.5)))
+    controller = feature.StartRestart()
+
+    decision = controller.observe(_frame(), elapsed_s=0.0, observation_id="fresh-frame",
+        allow_mouse=True, strategic_recovery_action={
+            "click_coordinates": [0.1, 0.1], "source_observation_id": "fresh-frame"})
+
+    assert decision.action is not None
+    assert decision.action["mouse_position"] == [0.5, 0.5]
+    assert decision.reason == "grounded lifecycle recovery"
+
+
 def test_strategic_mouse_recommendation_is_classified_when_mouse_is_allowed(monkeypatch):
     _recognition(monkeypatch, feature.LifecycleRecognition("restart", "GAME OVER Play",
         button=(0.4, 0.6)))

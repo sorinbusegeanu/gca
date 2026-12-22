@@ -39,9 +39,18 @@ def _parse_brief(text: str) -> dict[str, Any]:
     for match in re.finditer(r"\b([1-9])\s*[-–]\s*([1-9])\b", text):
         keys.extend(str(value) for value in range(int(match.group(1)), int(match.group(2)) + 1))
     mouse = bool(re.search(r"mouse|click|cursor|drag|aim|pointer|hover|tap", low))
+    mouse_buttons = []
+    if re.search(r"\b(?:right[ -]mouse(?: button)?|rmb|secondary mouse button)\b", low):
+        mouse_buttons.append("right")
+    if re.search(r"\b(?:left[ -]mouse(?: button)?|lmb|primary mouse button)\b", low):
+        mouse_buttons.append("left")
+    if mouse and not mouse_buttons:
+        mouse_buttons.append("left")
     return {"keys": list(dict.fromkeys(keys)), "mouse": mouse,
+            "mouse_buttons": mouse_buttons,
             "fire": bool(re.search(
-                r"hold (?:down )?the (?:left )?mouse|hold the left|continuously|fire", low))}
+            r"hold (?:down )?the (?:(?:left|right) )?mouse|hold the (?:left|right)|"
+            r"continuously|fire", low))}
 
 
 class NotebookExplorer:
@@ -232,13 +241,16 @@ class NotebookExplorer:
         if "Space" in keys:
             arms.extend(("keys", (key, "Space")) for key in movement[:4])
         if self.brief["mouse"]:
-            arms.extend(("click", (x / 8, y)) for x in range(1, 8)
-                        for y in (0.2, 0.4, 0.6, 0.625, 0.8))
+            buttons = self.brief.get("mouse_buttons") or ["left"]
+            arms.extend(("click", (x / 8, y), button) for x in range(1, 8)
+                        for y in (0.2, 0.4, 0.6, 0.625, 0.8) for button in buttons)
             if self.brief["fire"]:
                 for x in (0.2, 0.5, 0.8):
                     for y in (0.25, 0.5, 0.75):
-                        arms.append(("fire", (x, y)))
-                        arms.extend(("firekey", (x, y, key)) for key in movement[:4])
+                        for button in buttons:
+                            arms.append(("fire", (x, y), button))
+                            arms.extend(("firekey", (x, y, key), button)
+                                for key in movement[:4])
         return arms
 
     @staticmethod
@@ -271,10 +283,24 @@ class NotebookExplorer:
         if arm[0] == "keys":
             return self._held_chunk(list(arm[1]))
         x, y = self._point(info, *arm[1][:2])
+        button = str(arm[2]) if len(arm) > 2 else "left"
         if arm[0] == "click":
-            return {"action": "click", "x": x, "y": y, "button": "left"}
+            return {"action": "click", "x": x, "y": y, "button": button}
         keys = [arm[1][2]] if arm[0] == "firekey" else []
-        return self._held_chunk(keys, ["left"], x, y)
+        return self._held_chunk(keys, [button], x, y)
+
+    def penalize_action(self, arm: tuple[Any, ...], *, message: str,
+                        target_coordinates: tuple[float, float] | None = None) -> bool:
+        """Record direct OCR failure evidence against one confirmed executed arm."""
+        if arm not in self.arms or not str(message).strip():
+            return False
+        self._credit_arm(arm, -1.0)
+        failures = getattr(self, "failure_evidence", None)
+        if failures is None:
+            failures = self.failure_evidence = deque(maxlen=128)
+        failures.append({"arm": arm, "message": str(message).strip(),
+            "target_coordinates": target_coordinates})
+        return True
 
     @staticmethod
     def _held_chunk(keys: list[str], buttons: list[str] | None = None,

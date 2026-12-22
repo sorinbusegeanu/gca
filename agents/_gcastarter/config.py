@@ -58,6 +58,7 @@ class GcaStarterV2Config:
     strategic_prompt: StrategicPromptSettings | None
     script_execution: ScriptExecutionSettings
     debug: DebugSettings
+    ppocr_enabled: bool = True
 
     @property
     def cpu_only(self) -> bool:

@@ -82,6 +82,17 @@ def test_gcastarter_ppocr_shadow_uses_debug_configuration_and_correlated_results
         if item["capability_id"] == "gcastarter_ppocr_shadow")
     assert disabled["status"] == "DISABLED"
 
+    ppocr_disabled = build_capability_health(trace, {
+        **config, "gcastarter_ppocr_enabled": False})["aggregate"]
+    assert next(item for item in ppocr_disabled
+        if item["capability_id"] == "gcastarter_ppocr_shadow")["status"] == "DISABLED"
+    assert next(item for item in ppocr_disabled
+        if item["capability_id"] == "gcastarter_objective_indicator_change_logging")[
+            "status"] == "DISABLED"
+    assert next(item for item in ppocr_disabled
+        if item["capability_id"] == "gcastarter_gameplay_failure_feedback")[
+            "status"] == "DISABLED"
+
 
 def test_gcastarter_indicator_logging_requires_a_source_correlated_change_output():
     config = {"agent": "gcastarter", "games": ["cavebots"],
