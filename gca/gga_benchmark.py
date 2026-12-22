@@ -2020,6 +2020,11 @@ _VERSION_EXECUTION_PROFILES["V3.2.32-GCA-Starter"] = {
     "starter_version": "V3.2.32",
     "profile_description": "GCA Starter V3.2.32 automatically connects PP-OCR workers to the resident server launched by tools/start_ppocr.sh, correlates FIFO requests with JSON-log responses, supports auto/on/off server selection through GCA_PPOCR_STANDALONE, and falls back to a local worker when auto mode finds no server",
 }
+_VERSION_EXECUTION_PROFILES["V3.2.33-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.32-GCA-Starter"],
+    "starter_version": "V3.2.33",
+    "profile_description": "GCA Starter V3.2.33 removes standalone PP-OCR server integration and reuses one local CUDA-capable PP-OCR worker across game episodes, closing it only when the agent closes",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -2178,7 +2183,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.32"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.33"}
 
 
 def latest_registered_version(agent: str,

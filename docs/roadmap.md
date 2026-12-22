@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 7.66
+# GCA Development Roadmap — Revision 7.67
 
 **Revision date:** 2026-12-22
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,7 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 7.67 | 2026-12-22 | Registers GCA Starter V3.2.33 as active. Removes standalone PP-OCR server integration and keeps one local PP-OCR worker alive across game episodes, flushing episode evidence before switching debug sinks and closing the worker only when the agent closes. Focused worker lifecycle, gameplay and version tests pass; no gameplay benchmark was run, so score impact is unvalidated. See the V3.2.33 experiment record. |
 | 7.66 | 2026-12-22 | Registers GCA Starter V3.2.32 as active. PP-OCR workers now auto-connect to the resident FIFO service launched by `tools/start_ppocr.sh`, correlate responses through request IDs in its JSON log, and can require or disable server use with `GCA_PPOCR_STANDALONE=on|off`; auto mode preserves the local worker fallback when no service is running. `--ppocr-off` still disables processing. Focused standalone protocol, correlation, worker, gameplay and version tests pass; no gameplay benchmark was run, so score impact is unvalidated. See the V3.2.32 experiment record. |
 | 7.65 | 2026-12-22 | Registers GCA Starter V3.2.31 as active. Moves four transferable strategic principles from `agents/_gcastarter/memory.md` into all V2 strategic system prompt profiles. Cross-game training consolidation now requests structured candidate lessons, compares them with prompt principles and existing memory, and persists only substantively new knowledge using semantic deduplication; an empty lesson list is a successful review. Focused memory and capability-health tests pass; full-suite validation is recorded in the experiment entry. No gameplay benchmark was run; score impact is unvalidated. See `docs/experiments/GCA-Starter-V3.2.31-strategic-memory-deduplication.md`. |
 | 7.64 | 2026-12-22 | Registers GCA Starter V3.2.30 as active, preserving V3.2.28 and V3.2.29 entries. It carries forward visible-target recovery click grounding, conservative OCR failure penalties tied to one verified execution, standalone PP-OCR GetScore reward wiring, exact execution/screenshot evidence references, declared mouse button and explicit target parsing, and asynchronous PP-OCRv5 CUDA selection with CPU fallback. Strategic recommendation selection, request terminalization, outcome-reference validation and lifecycle recovery were source-verified and retained. Full repository suite: 2,272 passed, 14 skipped. Actual Paddle 3.4.0 CUDA 13 inference on the RTX 5070 Ti reported `gpu:0` and detected 14 text regions. No gameplay benchmark was run; score impact is unvalidated. See the V3.2.30 experiment record. |

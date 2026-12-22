@@ -3032,7 +3032,53 @@ def test_ppocr_off_policy_does_not_start_the_worker(monkeypatch):
     assert started == []
 
 
-def test_standalone_v3_policy_connects_get_score_to_cpu_reward_queue(monkeypatch):
+def test_ppocr_local_worker_is_reused_across_episodes(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
+    import agents._gcastarter.ppocr_shadow as ppocr_shadow
+
+    workers = []
+    class Worker:
+        def __init__(self, writer, **kwargs):
+            self.debug_writer = writer
+            self.trace_writer = kwargs.get("trace_writer")
+            self.closed = 0
+            self.drained = 0
+            workers.append(self)
+        def flush(self):
+            self.drained += 1
+        def update_sinks(self, writer, trace_writer):
+            self.flush()
+            self.debug_writer = writer
+            self.trace_writer = trace_writer
+        def close(self):
+            self.closed += 1
+
+    monkeypatch.setattr(ppocr_shadow, "PPOCRShadowWorker", Worker)
+    controls = SimpleNamespace(allowed_keys=(), lifecycle_keys=(), start_keys=(),
+        restart_keys=(), allow_clicks=False)
+    player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
+    game = SimpleNamespace(player=player, game_id="test-game", game_rules="",
+        description="", width=96, height=60)
+    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True})
+
+    async def run():
+        await policy.activate(SimpleNamespace(game=game, episode_id="one"))
+        first_worker = policy._ppocr_shadow
+        await policy.finish_episode()
+        assert first_worker.closed == 0
+        await policy.activate(SimpleNamespace(game=game, episode_id="two"))
+        assert policy._ppocr_shadow is first_worker
+        assert first_worker.drained >= 2
+        await policy.close()
+        assert first_worker.closed == 1
+
+    asyncio.run(run())
+    assert len(workers) == 1
+
+
+def test_v3_policy_connects_local_get_score_to_cpu_reward_queue(monkeypatch):
     import asyncio
     import queue
     from types import SimpleNamespace

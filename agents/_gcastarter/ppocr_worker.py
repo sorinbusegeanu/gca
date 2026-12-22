@@ -279,10 +279,8 @@ def main():
         print(json.dumps({"ready": False, "error": f"{type(exc).__name__}: {exc}"}), flush=True)
         return 1
     for line in sys.stdin:
-        request_id = None
         try:
             request = json.loads(line)
-            request_id = request.get("request_id")
             image_bytes = base64.b64decode(request["image_b64"])
             total_started = time.perf_counter()
             inference_started_at_utc = utc_now()
@@ -303,8 +301,6 @@ def main():
                     "total": round((time.perf_counter() - total_started) * 1000, 3)}}
         except Exception as exc:
             result = {"error": f"{type(exc).__name__}: {exc}"}
-        if request_id is not None:
-            result["request_id"] = str(request_id)
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")), flush=True)
 
 
