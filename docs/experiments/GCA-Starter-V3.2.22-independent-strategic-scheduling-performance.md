@@ -10,4 +10,4 @@ Gameplay prompts, script selection, recovery eligibility/ownership and reward ca
 
 ## Validation
 
-Gameplay-script, postmortem, trace and version suites pass (188 passed). Selected PP-OCR and debug tests pass (20 passed). No gameplay benchmark was run; gameplay impact is unvalidated.
+Focused gameplay-script, postmortem, trace, version, PP-OCR worker and debug suites pass (210 passed). No gameplay benchmark was run; gameplay impact is unvalidated.

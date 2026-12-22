@@ -1686,7 +1686,8 @@ class GcaStarterGameplayMixin:
         recovery = snapshot.get("recovery", getattr(self, "_lifecycle_recovery", None))
         if not isinstance(recovery, Mapping):
             raise ValueError("recovery context is unavailable")
-        image_path = getattr(observation, "screenshot_path", None)
+        image_path = snapshot.get("recovery_screenshot_path") or getattr(
+            observation, "screenshot_path", None)
         if image_path is None or not Path(image_path).is_file():
             image = getattr(observation, "image_bytes", None)
             if not isinstance(image, (bytes, bytearray)):
@@ -1735,6 +1736,21 @@ class GcaStarterGameplayMixin:
 
     def _prepare_strategic_request(self, observation, recovery_id=None, snapshot=None):
         """Build prompt and prepare images away from the gameplay callback."""
+        file_started = time.monotonic()
+        if recovery_id is None:
+            snapshot = self._materialize_strategic_snapshot_screenshots(snapshot,
+                now=float(observation.t))
+        else:
+            current_path = getattr(observation, "screenshot_path", None)
+            if current_path is None or not Path(current_path).is_file():
+                image = getattr(observation, "image_bytes", None)
+                if not isinstance(image, (bytes, bytearray)):
+                    raise ValueError("current recovery screenshot is unavailable")
+                current_path = Path(self._strategic_temp.name) / (
+                    f"recovery-{getattr(observation, 'observation_id', 'latest')}.jpg")
+                Path(current_path).write_bytes(bytes(image))
+            snapshot = dict(snapshot or {}, recovery_screenshot_path=Path(current_path))
+        file_preparation_duration = time.monotonic() - file_started
         prompt_started = time.monotonic()
         if recovery_id is not None:
             prompt, images, image_index = self._strategic_recovery_prompt(observation,
@@ -1749,7 +1765,27 @@ class GcaStarterGameplayMixin:
         screenshot_duration = time.monotonic() - screenshot_started
         return prompt, images, image_index, llm_images, {
             "prompt_construction_s": prompt_duration,
-            "screenshot_preparation_s": screenshot_duration}
+            "screenshot_preparation_s": file_preparation_duration + screenshot_duration}
+
+    def _materialize_strategic_snapshot_screenshots(self, snapshot, *, now=None):
+        """Write in-memory observation frames from the shallow snapshot off-loop."""
+        snapshot = dict(snapshot or {})
+        materialized = []
+        entries = list(snapshot.get("screenshots", ()))
+        if now is not None:
+            entries = sorted((row for row in entries
+                if float(now) - STRATEGIC_CONTEXT_WINDOW_S <= float(row[0]) <= float(now)),
+                key=lambda row: row[0])[-10:]
+        for index, (timestamp, observation_id, source) in enumerate(entries):
+            if isinstance(source, (bytes, bytearray)):
+                path = Path(self._strategic_temp.name) / (
+                    f"strategic-{observation_id or index}.jpg")
+                path.write_bytes(bytes(source))
+                source = path
+            materialized.append((timestamp, observation_id, Path(source)))
+        if "screenshots" in snapshot:
+            snapshot["screenshots"] = tuple(materialized)
+        return snapshot
 
     def _submit_strategic_request_internal(self, observation, *, recovery_id=None,
                                            prepared=None, scheduled_monotonic=None) -> bool:

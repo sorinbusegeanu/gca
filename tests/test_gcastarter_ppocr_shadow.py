@@ -104,6 +104,35 @@ def test_shadow_worker_delivers_get_text_regions_with_source_evidence():
     assert source.timestamp_s == 4.25
 
 
+def test_shadow_worker_records_debug_cpu_utilization_with_observation_correlation():
+    class DebugSink:
+        def submit_event(self, *_args, **_kwargs):
+            pass
+
+    class TraceSink:
+        def __init__(self):
+            self.events = []
+        def emit(self, event_type, payload, **kwargs):
+            self.events.append((event_type, payload, kwargs))
+
+    trace = TraceSink()
+    worker = PPOCRShadowWorker(DebugSink(), trace_writer=trace,
+        processor_factory=lambda: lambda _image: {"regions": [], "capabilities": {}})
+    observation = SimpleNamespace(image_bytes=b"frame", screenshot_path="/frame.jpg",
+        observation_id="ep:cpu", episode_id="ep", t=3.0, public_info={})
+    try:
+        assert worker.submit(observation, run_id="run", game_id="game")
+        assert _wait_for(lambda: any(event[0] == "gcastarter.performance"
+            for event in trace.events))
+    finally:
+        worker.close()
+    event = next(event for event in trace.events
+        if event[0] == "gcastarter.performance")
+    assert event[1]["metric_id"] == "P12"
+    assert event[1]["process_role"] in {"ppocr_worker_process", "ppocr_worker_thread"}
+    assert event[2]["correlations"]["observation_id"] == "ep:cpu"
+
+
 def test_indicator_change_logging_preserves_missing_values_and_correlates_scripts():
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
     policy = SimpleNamespace(_pending_indicator_results=__import__("queue").SimpleQueue(),

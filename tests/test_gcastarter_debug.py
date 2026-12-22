@@ -39,6 +39,18 @@ def test_debug_writer_flushes_queued_calls_on_close(tmp_path):
     assert len(list(tmp_path.glob("answer_*.json"))) == 20
 
 
+def test_debug_writer_reports_queue_backlog_and_processing_duration(tmp_path):
+    from agents._gcastarter.debug_dump import AsyncDebugDumpWriter
+
+    writer = AsyncDebugDumpWriter(tmp_path, episode_id="ep")
+    writer.submit_event("debug.sample", {"value": 1}, episode_id="ep")
+    writer.close()
+
+    stats = writer.performance_stats()
+    assert stats["queue_backlog"] == 0
+    assert stats["processing_duration_s"] >= 0
+
+
 def test_debug_writer_correlates_inference_with_saved_screenshot(tmp_path):
     import base64
     from agents._gcastarter.debug_dump import AsyncDebugDumpWriter
