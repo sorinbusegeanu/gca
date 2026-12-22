@@ -41,6 +41,8 @@ def test_recovery_score_ocr_is_drained_without_entering_reward_context():
 
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
     policy._pending_score_results = queue.SimpleQueue()
+    policy._pending_indicator_results = queue.SimpleQueue()
+    policy._indicator_baselines = {}
     policy._pending_score_results.put((0, 150, 1.2, "results-screen", None))
     policy._score_context_generation = 0
     policy._lifecycle_state = "restart"
@@ -187,6 +189,8 @@ def test_strategic_prompt_receives_compact_script_catalogue():
         "wheel": 0, "duration_ms": 500}]})
     policy._strategic_screenshots = deque()
     policy._strategic_history = deque()
+    policy._previous_recommended_script_ids = []
+    policy._newly_registered_script_ids = []
     policy._previous_strategic_findings = ""
 
     prompt, images, _ = policy._strategic_prompt(10.0)
@@ -301,6 +305,222 @@ def test_strategic_response_schema_can_apply_cli_script_and_word_limits():
     pattern = schema["properties"]["findings"]["pattern"]
     assert re.fullmatch(pattern, " ".join(f"word{i}" for i in range(31)))
     assert not re.fullmatch(pattern, " ".join(f"word{i}" for i in range(32)))
+
+
+def test_strategic_response_schema_accepts_optional_diagnostic_failure_assessments():
+    from agents._gcastarter.strategic_scripts import (
+        ScriptLibrary, strategic_response_schema, validate_response)
+    schema = strategic_response_schema()
+    assert "failure_assessments" in schema["properties"]
+    assert "failure_assessments" not in schema["required"]
+    response = {"recommended_script_ids": [], "new_scripts": [], "findings": "",
+        "failure_assessments": [{"source_observation_id": "obs-1",
+            "failure_message": "Cannot reach that block",
+            "associated_execution_ids": ["exec-1"], "script_relevance": "relevant",
+            "relevance_assessment": "It directly names the attempted block action."}]}
+    validate_response(response, ScriptLibrary(allowed_keys=set(), allow_mouse=True))
+
+
+def test_debug_strategic_prompt_includes_ocr_failure_context_without_changing_action_fields():
+    from collections import deque
+    from pathlib import Path
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    from agents.gcastarter import GcaStarterPolicy
+    policy = object.__new__(GcaStarterPolicy)
+    policy.strategic_prompt_variant = "v1"
+    policy._context = SimpleNamespace(game=SimpleNamespace(game_id="test", game_name="Test",
+        game_rules="Move to score.", description="", player=SimpleNamespace(
+        controls=SimpleNamespace(), context=SimpleNamespace(control_notes="W moves."))))
+    policy._strategic_screenshots = deque([(2.0, "obs-2", Path("/tmp/obs-2.jpg"))])
+    policy._strategic_history = deque()
+    policy._script_library = None
+    policy._previous_recommended_script_ids = []
+    policy._newly_registered_script_ids = []
+    policy._gameplay_text_observations = deque([{"source_observation_id": "obs-2",
+        "source_timestamp_s": 2.0, "regions": [{"text": "Cannot reach that block"}],
+        "executions": [{"script_id": "mine", "execution_id": "exec-2"}]}])
+    policy.debug_dump_writer = object()
+    prompt, _, _ = GcaStarterGameplayMixin._strategic_prompt(policy, 3.0)
+    system_prompt = GcaStarterGameplayMixin._strategic_system_prompt(policy)
+    assert "Cannot reach that block" in prompt
+    assert "exec-2" in prompt
+    assert "Debug-only failure assessment" in system_prompt
+    assert "cannot affect script recommendations" in prompt
+
+
+def test_strategic_response_schema_and_validator_accept_optional_recovery_action():
+    from agents._gcastarter.strategic_scripts import strategic_response_schema, validate_response, ScriptLibrary
+
+    schema = strategic_response_schema()
+    assert "recovery_action" in schema["properties"]
+    assert "recovery_action" not in schema["required"]
+    library = ScriptLibrary(allowed_keys={"Space"}, allow_mouse=True)
+    result = validate_response({"recommended_script_ids": [], "new_scripts": [],
+        "findings": "", "recovery_action": {"key": "Space"}}, library)
+    assert result.recovery_action == {"key": "Space"}
+
+
+def test_recovery_strategic_request_uses_latest_screenshot_and_waits_for_recovery_help(monkeypatch):
+    import numpy as np
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"Space"},
+        control_notes="Press Space to start.")
+    observation = _production_observation(4.0,
+        _jpeg_image(np.zeros((60, 96), dtype=np.float32)))
+    policy._gameplay_confirmed = False
+    policy._lifecycle_state = "restart"
+    policy._lifecycle_recovery = {"recovery_id": "recovery-1", "kind": "restart",
+        "started_at": 2.0, "attempts": [{"action": {"keys": ["Space"]},
+            "status": "completed"}]}
+    policy._start_restart._candidates = [{"keys": ["Space"]}]
+    policy._start_restart._candidate_index = 1
+    policy._start_restart.state = "restart"
+    submitted = []
+    policy._submit_strategic_request = lambda obs, *, recovery_id=None: submitted.append(
+        (obs, recovery_id)) or True
+
+    policy._schedule_recovery_strategic_request(observation)
+
+    assert submitted == [(observation, "recovery-1")]
+
+
+def test_recovery_prompt_contains_current_screenshot_controls_assessment_and_attempts(monkeypatch):
+    import numpy as np
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"Space", "r"},
+        control_notes="Space starts; r restarts.")
+    observation = _production_observation(4.0,
+        _jpeg_image(np.zeros((60, 96), dtype=np.float32)))
+    policy._lifecycle_state = "restart"
+    policy._lifecycle_recovery = {"recovery_id": "recovery-2", "kind": "restart",
+        "started_at": 1.0, "attempts": [{"action": {"keys": ["r"]},
+            "status": "failed"}]}
+    prompt, images, index = policy._strategic_recovery_prompt(observation)
+
+    assert "restart" in prompt.casefold()
+    assert "Space" in prompt and "r" in prompt
+    assert "failed" in prompt
+    assert len(images) == 1 and images[0].is_file()
+    assert index == [{"t": 4.0, "observation_id": "obs-4.0"}]
+
+
+def test_recovery_response_is_cached_for_matching_recovery_and_not_added_to_gameplay_queue(monkeypatch):
+    from types import SimpleNamespace
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"Space"},
+        control_notes="Press Space to start.")
+    policy._lifecycle_state = "restart"
+    policy._lifecycle_recovery = {"recovery_id": "recovery-live", "kind": "restart",
+        "started_at": 1.0, "attempts": []}
+    queue_before = list(policy._script_queue)
+    policy._strategic_submission = {"request_type": "strategic_recovery",
+        "recovery_id": "recovery-live", "context_generation": 0,
+        "source_observation_id": "obs-source"}
+    policy._strategic_completed = ("request-recovery", {"parsed": {
+        "recommended_script_ids": [], "new_scripts": [], "findings": "",
+        "objective_indicators": [], "recovery_action": {"key": "Space"}}},
+        0.2, None, 4.0, 123.0)
+
+    policy._harvest_strategic_response(SimpleNamespace(t=4.2, episode_id="episode"))
+
+    assert policy._strategic_recovery_recommendation == {"recovery_id": "recovery-live",
+        "action": {"key": "Space"}, "request_id": "request-recovery",
+        "source_observation_id": "obs-source"}
+    assert list(policy._script_queue) == queue_before
+
+
+def test_recovery_request_uses_async_client_and_extended_response_schema(monkeypatch):
+    import asyncio
+    import numpy as np
+    from types import SimpleNamespace
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"Space"},
+        control_notes="Press Space to start.")
+    observation = _production_observation(7.0,
+        _jpeg_image(np.zeros((60, 96), dtype=np.float32)))
+    policy._lifecycle_recovery = {"recovery_id": "recovery-async", "kind": "restart",
+        "started_at": 5.0, "attempts": []}
+    calls = []
+
+    class Client:
+        reasoning_effort = "off"
+        async def run_structured(self, *, prompt, image_paths, schema):
+            calls.append((prompt, list(image_paths), schema))
+            return {"parsed": {"recommended_script_ids": [], "new_scripts": [],
+                "findings": "", "objective_indicators": [],
+                "recovery_action": {"key": "Space"}}, "text": "ok"}, .25
+
+    policy.client = Client()
+
+    async def run():
+        assert policy._submit_strategic_request(observation,
+            recovery_id="recovery-async")
+        await policy._strategic_task
+        await asyncio.sleep(0)
+        policy._harvest_strategic_response(observation)
+
+    asyncio.run(run())
+
+    assert len(calls) == 1
+    assert "Latest screenshot" in calls[0][0]
+    assert calls[0][1] and calls[0][2]["properties"]["recovery_action"]
+    assert policy._strategic_recovery_recommendation["action"] == {"key": "Space"}
+
+
+def test_stale_recovery_response_is_discarded_after_recovery_context_changes(monkeypatch):
+    from types import SimpleNamespace
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"Space"},
+        control_notes="Press Space to start.")
+    policy._lifecycle_state = "restart"
+    policy._lifecycle_recovery = {"recovery_id": "new-recovery", "kind": "restart",
+        "started_at": 5.0, "attempts": []}
+    policy._strategic_submission = {"request_type": "strategic_recovery",
+        "recovery_id": "old-recovery", "context_generation": 0,
+        "source_observation_id": "obs-old"}
+    policy._strategic_completed = ("request-old", {"parsed": {
+        "recovery_action": {"key": "Space"}}}, 0.2, None, 1.0, 123.0)
+
+    policy._harvest_strategic_response(SimpleNamespace(t=5.2, episode_id="episode"))
+
+    assert policy._strategic_recovery_recommendation is None
+
+
+def test_lifecycle_tool_receives_matching_strategic_recovery_action(monkeypatch):
+    import numpy as np
+    from types import SimpleNamespace
+    import agents._gcastarter.gameplay as gameplay
+    from agents._gcastarter.start_restart import StartRestartDecision
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"Space"},
+        control_notes="Press Space to restart.")
+    policy._lifecycle_state = "restart"
+    policy._lifecycle_recovery = {"recovery_id": "recovery-live", "kind": "restart",
+        "started_at": 1.0, "attempts": []}
+    policy._strategic_recovery_recommendation = {"recovery_id": "recovery-live",
+        "action": {"key": "Space"}}
+    captured = []
+
+    class Controller:
+        _candidate_index = 0
+        last_successful_script_id = None
+        def raw_recognition_for(self, _observation_id):
+            return None
+
+    controller = Controller()
+    policy._start_restart = controller
+    policy._fresh_v2_lifecycle_evidence = lambda *_args: None
+    monkeypatch.setattr(gameplay, "StartRestartTool", lambda request:
+        captured.append(request) or SimpleNamespace(value=StartRestartDecision(
+            "restart", True, reason="recovery candidates exhausted")))
+
+    handled, action = policy._lifecycle_decision(_production_observation(2.0,
+        _jpeg_image(np.zeros((60, 96), dtype=np.float32))), np.zeros((60, 96)),
+        None, "unverified")
+
+    assert handled and action is None
+    assert captured[0].strategic_recovery_action == {"key": "Space"}
 
 
 def test_gameplay_response_accepts_output_limits_and_zero_new_scripts():
@@ -609,9 +829,9 @@ def test_recovery_opportunity_id_survives_temporary_ownership_yield_and_retry(mo
     results = iter((
         StartRestartDecision("restart", True,
             action={"keys": ["Space"], "buttons": [], "duration_ms": 100}, attempt_id="a1"),
-        StartRestartDecision("restart", False,
+        StartRestartDecision("start", False,
             reason="awaiting fresh active-game confirmation"),
-        StartRestartDecision("restart", True,
+        StartRestartDecision("start", True,
             action={"keys": ["Space"], "buttons": [], "duration_ms": 100}, attempt_id="a2"),
         StartRestartDecision("active", False, transition_confirmed=True),
     ))
@@ -2210,8 +2430,11 @@ def test_lifecycle_is_assessed_before_response_harvest_or_request_scheduling():
         reset_score_baseline=lambda **_kwargs: calls.append("score-reset"))
     policy._pending_score_results = queue.SimpleQueue()
     policy._pending_score_results.put((0, 50, 1.9, "terminal-score", None, None, False))
+    policy._pending_indicator_results = queue.SimpleQueue()
+    policy._indicator_baselines = {}
     policy._score_context_generation = 0
     policy._score_source_generations = {}
+    policy._indicator_source_generations = {}
     policy._score_source_lock = threading.Lock()
     policy._score_execution_history = [{"execution_id": "stale-execution",
         "arm": ("script", "old"), "started_at_s": 1.0, "completed_at_s": 1.5}]
@@ -2552,15 +2775,17 @@ def test_partial_start_click_visual_transition_returns_to_cpu_script_exploration
         previous_result=incomplete_feedback)
     first_active_decision = asyncio.run(policy.decide(first_active))
     assert policy._lifecycle_state == "start"
-    assert policy._previous_script is not None
-    assert policy._previous_script["source"] == "gcastarter_cpu_script"
+    assert policy._previous_script is None
     assert not policy._strategic_history
-    assert first_active_decision.decision.plan.actions
-    policy.explorer.arm = None
+    assert first_active_decision.decision.plan.actions == []
 
     second_active = _production_observation(.4, active_bytes,
         previous_result={"ok": True, "tool": "sequence"})
-    asyncio.run(policy.decide(second_active))
+    resumed_decision = asyncio.run(policy.decide(second_active))
+    assert policy._lifecycle_state == "active"
+    assert policy._previous_script is not None
+    assert policy._previous_script["source"] == "gcastarter_cpu_script"
+    assert resumed_decision.decision.plan.actions
     asyncio.run(policy.decide(_production_observation(.6, active_bytes,
         previous_result={"ok": True, "tool": "sequence"})))
     gameplay_decision = asyncio.run(policy.decide(_production_observation(.8, active_bytes,

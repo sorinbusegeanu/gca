@@ -727,6 +727,7 @@ class StartRestart:
         self._candidates: list[dict[str, Any]] = []
         self._candidate_index = 0
         self._candidate_failures = 0
+        self._recovery_attempt_history: list[dict[str, Any]] = []
         self._awaiting_transition = 0
         self._previous_attempt: dict[str, Any] | None = None
         self._deferred_execution_feedback: dict[str, Any] | None = None
@@ -769,6 +770,14 @@ class StartRestart:
         # the interval after an input completes while the screen transition is
         # still being assessed. Gameplay resumes only after active is confirmed.
         return self.state in {"start", "restart"}
+
+    @property
+    def needs_strategic_assistance(self) -> bool:
+        """Whether recovery is exhausted or a completed attempt did not confirm play."""
+        exhausted = not self._candidates or self._candidate_index >= len(self._candidates)
+        unconfirmed = bool(self._recovery_attempt_history)
+        return (self.state in {"start", "restart"} and self._previous_attempt is None and
+            (exhausted or unconfirmed))
 
     def _stable(self, image: Image.Image, elapsed_s: float) -> bool:
         if (self._last_assessment_at is not None and
@@ -832,6 +841,14 @@ class StartRestart:
             keys.extend(["r", "Space", "Enter"])
         else:
             keys.extend(["Space", "Enter"])
+        unique_keys = []
+        seen_keys = set()
+        for key in keys:
+            normalized = str(key).casefold() if key else ""
+            if normalized and normalized not in seen_keys:
+                unique_keys.append(key)
+                seen_keys.add(normalized)
+        keys = unique_keys
         candidates: list[dict[str, Any]] = []
         # Lifecycle controls may intentionally be absent from ordinary gameplay
         # controls (Off Line declares arrows for play and Space for start).
@@ -839,14 +856,20 @@ class StartRestart:
         allowed = {str(value).casefold() for value in permitted if value}
         if lifecycle_keys:
             # A declared lifecycle key is the complete engine-provided recovery
-            # contract. Do not offer OCR guesses, common-key fallbacks or mouse
-            # clicks as competing lifecycle actions.
+            # contract. Keep those keys first and allow only separately grounded
+            # visible button coordinates as mouse alternatives.
             declared = list(restart_keys if role == "restart" else start_keys)
             keys = declared if declared else list(lifecycle_keys)
-            return [{"keys": [str(key)], "buttons": [], "wheel": 0,
+            key_candidates = [{"keys": [str(key)], "buttons": [], "wheel": 0,
                      "duration_ms": 100}
                     for key in dict.fromkeys(keys)
                     if key and str(key).casefold() in allowed]
+            button_candidates = ([{"keys": [], "buttons": ["left"],
+                    "mouse_position": list(position), "wheel": 0,
+                    "duration_ms": 50} for position in dict.fromkeys(
+                        (recognition.button, *recognition.alternative_buttons))
+                        if position is not None] if allow_mouse else [])
+            return [*key_candidates, *button_candidates]
         if role == "restart" and preferred_action is not None:
             preferred_keys = [str(value) for value in preferred_action.get("keys", ()) or ()]
             preferred_buttons = [str(value) for value in preferred_action.get("buttons", ()) or ()]
@@ -988,7 +1011,9 @@ class StartRestart:
                 previous_execution_pending: bool = False,
                 ppocr_lifecycle: Mapping[str, Any] | None = None,
                 ppocr_source_observation_id: str | None = None,
-                ppocr_source_image_bytes: bytes | None = None) -> StartRestartDecision:
+                ppocr_source_image_bytes: bytes | None = None,
+                strategic_recovery_action: Mapping[str, Any] | None = None
+                ) -> StartRestartDecision:
         """Assess lifecycle and return at most one grounded recovery input."""
         try:
             image = Image.open(BytesIO(image_bytes)).convert("RGB")
@@ -1113,6 +1138,14 @@ class StartRestart:
             deferred_attempt_id = str(deferred["attempt_id"])
         matched_attempt = (self._previous_attempt is not None and
             previous_execution_attempt_id == self._previous_attempt.get("attempt_id"))
+        if matched_attempt and previous_execution_status in terminal_statuses:
+            attempt_id = str(self._previous_attempt.get("attempt_id"))
+            if not any(item.get("attempt_id") == attempt_id
+                    for item in self._recovery_attempt_history):
+                self._recovery_attempt_history.append({"attempt_id": attempt_id,
+                    "action": dict(self._previous_attempt.get("action") or {}),
+                    "status": str(previous_execution_status),
+                    "script_id": previous_script_id})
         if matched_attempt and previous_execution_status == "completed" and previous_script_id:
             self._last_confirmed_script_id = str(previous_script_id)
             self._last_confirmed_action = dict(self._previous_attempt["action"])
@@ -1149,7 +1182,8 @@ class StartRestart:
                 self.state = recognition.state
             active_evidence = (recognition.state == "active" and
                 bool(_ACTIVE_HUD.search(recognition.text)))
-            if (not active_evidence and self.state == "start" and
+            if (not active_evidence and recognition.state == "unknown" and
+                    self.state == "start" and
                     self._yield_gameplay_after_attempt and self._recovery_from is not None):
                 active_evidence = (_visual_similarity(self._recovery_from, image) <
                     self.similarity_threshold)
@@ -1215,9 +1249,11 @@ class StartRestart:
             if recovery_context_changed:
                 self._deferred_execution_feedback = None
             self._candidates = self._candidates_for_current(recognition, allowed_keys,
-                lifecycle_keys, start_keys, restart_keys, allow_mouse, instructions)
+                lifecycle_keys, start_keys, restart_keys, allow_mouse, instructions,
+                strategic_recovery_action)
             self._candidate_index = 0
             self._candidate_failures = 0
+            self._recovery_attempt_history = []
             self._awaiting_transition = 0
             self._yield_gameplay_after_attempt = False
             self._previous_attempt = None
@@ -1249,7 +1285,10 @@ class StartRestart:
                 if (self._deferred_execution_feedback is not None and
                         self._deferred_execution_feedback.get("attempt_id") == deferred_attempt_id):
                     self._deferred_execution_feedback = None
-            if previous_execution_status == "completed":
+            if screen_changed and previous_execution_status in terminal_statuses:
+                # Candidate refresh below will replace the old screen's pool.
+                pass
+            elif previous_execution_status == "completed":
                 # The state classifier above has already had a chance to confirm
                 # a transition. If the old lifecycle cue remains, retry this
                 # candidate once, then move to another supported control.
@@ -1278,15 +1317,10 @@ class StartRestart:
                     self._deferred_execution_feedback.get("attempt_id") == deferred_attempt_id):
                 self._deferred_execution_feedback = None
 
-        if self._awaiting_transition > 0:
-            self._awaiting_transition -= 1
-            if self._awaiting_transition > 0:
-                return StartRestartDecision(self.state, self._owns_recovery_input(),
-                    reason="waiting for recovery transition")
-
         if screen_changed:
             refreshed = self._candidates_for_current(recognition, allowed_keys,
-                lifecycle_keys, start_keys, restart_keys, allow_mouse, instructions)
+                lifecycle_keys, start_keys, restart_keys, allow_mouse, instructions,
+                strategic_recovery_action)
             self._candidates = refreshed
             self._candidate_index = 0
             self._candidate_failures = 0
@@ -1294,7 +1328,8 @@ class StartRestart:
             self._recovery_screen_image = image.copy()
         else:
             refreshed = self._candidates_for_current(recognition, allowed_keys,
-                lifecycle_keys, start_keys, restart_keys, allow_mouse, instructions)
+                lifecycle_keys, start_keys, restart_keys, allow_mouse, instructions,
+                strategic_recovery_action)
             existing = {json.dumps(candidate, sort_keys=True) for candidate in self._candidates}
             additions = [candidate for candidate in refreshed
                 if json.dumps(candidate, sort_keys=True) not in existing]
@@ -1306,6 +1341,21 @@ class StartRestart:
                     self._candidate_failures = 0
                     self._awaiting_transition = 0
 
+        if (strategic_recovery_action is not None and self._candidates and
+                self._ground_strategic_recovery_action(
+                    strategic_recovery_action, self._candidates) is not None and
+                self._previous_attempt is None and self._awaiting_transition == 0):
+            # A fresh recommendation can reopen an exhausted candidate pool,
+            # but only after it has been grounded against this screenshot.
+            self._candidate_index = 0
+            self._candidate_failures = 0
+
+        if self._awaiting_transition > 0:
+            self._awaiting_transition -= 1
+            if self._awaiting_transition > 0:
+                return StartRestartDecision(self.state, self._owns_recovery_input(),
+                    reason="waiting for recovery transition")
+
         if self._candidates and self._candidate_index >= len(self._candidates):
             return StartRestartDecision(self.state, True,
                 reason="recovery candidates exhausted")
@@ -1316,19 +1366,60 @@ class StartRestart:
                 (self._previous_attempt or {}).get("attempt_id")):
             self._deferred_execution_feedback = None
         action = self._candidates[self._candidate_index]
+        recommended = self._ground_strategic_recovery_action(
+            strategic_recovery_action, self._candidates)
+        is_recommended = recommended is not None and action == recommended
         attempt_id = uuid.uuid4().hex
         self._yield_gameplay_after_attempt = False
         self._previous_attempt = {"action": action, "elapsed_s": float(elapsed_s),
             "attempt_id": attempt_id}
         return StartRestartDecision(self.state, True, action=action,
-            reason="grounded lifecycle recovery", attempt_id=attempt_id)
+            reason=("strategic recovery recommendation" if is_recommended else
+                "grounded lifecycle recovery"), attempt_id=attempt_id)
 
     def _candidates_for_current(self, recognition, allowed_keys, lifecycle_keys,
-                                start_keys, restart_keys, allow_mouse, instructions):
+                                start_keys, restart_keys, allow_mouse, instructions,
+                                strategic_recovery_action=None):
         preferred = (self._matched_recovery_reference.get("action")
             if self._matched_recovery_reference is not None else self.last_successful_action)
-        return self._build_candidates(recognition, allowed_keys=allowed_keys,
+        candidate_recognition = recognition
+        if recognition.state not in {"start", "restart"}:
+            candidate_recognition = LifecycleRecognition(self.state, recognition.text,
+                recognition.button, recognition.restart_key, recognition.start_key,
+                recognition.alternative_restart_keys, recognition.alternative_start_keys,
+                recognition.alternative_buttons)
+        candidates = self._build_candidates(candidate_recognition, allowed_keys=allowed_keys,
             lifecycle_keys=lifecycle_keys, start_keys=start_keys,
             restart_keys=restart_keys, allow_mouse=allow_mouse, instructions=instructions,
             preferred_action=preferred)
+        recommendation = self._ground_strategic_recovery_action(
+            strategic_recovery_action, candidates)
+        if recommendation is not None:
+            return [recommendation, *(item for item in candidates if item != recommendation)]
+        return candidates
+
+    @staticmethod
+    def _ground_strategic_recovery_action(action, candidates):
+        """Accept a recommendation only when it matches a live grounded candidate."""
+        if not isinstance(action, Mapping) or not isinstance(candidates, list):
+            return None
+        key = action.get("key")
+        if isinstance(key, str):
+            normalized = key.strip().casefold()
+            return next((dict(candidate) for candidate in candidates
+                if len(candidate.get("keys", ())) == 1 and
+                str(candidate["keys"][0]).casefold() == normalized), None)
+        coordinates = action.get("click_coordinates")
+        if isinstance(coordinates, (list, tuple)) and len(coordinates) == 2:
+            try:
+                x, y = float(coordinates[0]), float(coordinates[1])
+            except (TypeError, ValueError):
+                return None
+            if not (0 <= x <= 1 and 0 <= y <= 1):
+                return None
+            return next((dict(candidate) for candidate in candidates
+                if candidate.get("mouse_position") is not None and
+                abs(float(candidate["mouse_position"][0]) - x) <= .02 and
+                abs(float(candidate["mouse_position"][1]) - y) <= .02), None)
+        return None
 

@@ -702,6 +702,17 @@ def prepare_visual_evidence(events: Iterable[Mapping[str, Any]], artifact_root: 
             score_progression.append({"elapsed_s": _time(event), "score": float(score),
                 "sample_id": _correlations(event).get("evaluator_sample_id")})
     score_progression.sort(key=lambda row: row["elapsed_s"])
+    recognized_gameplay_text = []
+    gameplay_failure_assessments = []
+    for event in rows:
+        payload = _payload(event)
+        if event.get("event_type") == "gcastarter.gameplay_text_observation":
+            recognized_gameplay_text.append({"source_observation_id": payload.get(
+                "source_observation_id"), "source_timestamp_s": payload.get(
+                "source_timestamp_s"), "regions": payload.get("regions", []),
+                "executions": payload.get("executions", [])})
+        elif event.get("event_type") == "gcastarter.gameplay_failure_assessment":
+            gameplay_failure_assessments.append(payload)
 
     timeline = []
     previous_t = 0.0
@@ -737,6 +748,8 @@ def prepare_visual_evidence(events: Iterable[Mapping[str, Any]], artifact_root: 
     return {"game_id": str(game_id), "duration_s": max(0.0, float(duration_s)),
         "screenshots": captures, "timeline": timeline,
         "score_progression": score_progression,
+        "recognized_gameplay_text": recognized_gameplay_text,
+        "gameplay_failure_assessments": gameplay_failure_assessments,
         "action_ids": [row["execution_id"] for row in action_events],
         "action_events": action_events}
 
@@ -1004,6 +1017,11 @@ def _build_prompt(evidence: Mapping[str, Any], metrics: Mapping[str, Any], *,
         "\nTrace-derived input gaps and repeated-action candidates that need visual confirmation:\n" +
         json.dumps(input_activity, ensure_ascii=False,
                    separators=(",", ":")) +
+        "\nPP-OCR recognized gameplay text and explicit failure-message assessments, including "
+        "source observations and associated script executions:\n" +
+        json.dumps({"recognized_text": evidence.get("recognized_gameplay_text", []),
+            "failure_assessments": evidence.get("gameplay_failure_assessments", [])},
+            ensure_ascii=False, separators=(",", ":")) +
         "\nStrategic LLM findings, exact preceding memory and subsequent responses (chronological):\n" +
         json.dumps({"reviewed_screenshot_ids": [row["screenshot_id"]
             for row in evidence.get("screenshots", [])],
@@ -1025,6 +1043,49 @@ def _render_episode(report: Mapping[str, Any]) -> str:
     lines = [f"## {report['game_id']} — {report.get('run_id', '')}", "",
         f"Duration: {report['duration_s']:.2f}s; visual review: `{report.get('visual_status', 'unavailable')}`.", "",
         "### Post-mortem analysis checklist", ""]
+    indicator_metrics = report.get("objective_indicator_metrics")
+    lines += ["### Resource indicator changes", ""]
+    if isinstance(indicator_metrics, Mapping):
+        names = indicator_metrics.get("indicator_names", [])
+        count = int(indicator_metrics.get("change_count", 0))
+        if count:
+            lines.append(f"OCR logged {count} change(s) across "
+                f"{', '.join(names) or 'unnamed indicators'}: "
+                f"{indicator_metrics.get('positive_change_count', 0)} increased and "
+                f"{indicator_metrics.get('negative_change_count', 0)} decreased; "
+                f"maximum values changed in {indicator_metrics.get('maximum_changed_count', 0)} "
+                f"reading(s); "
+                f"{indicator_metrics.get('execution_correlated_change_count', 0)} change(s) "
+                "overlap verified script executions. Positive and negative describe numeric "
+                "direction only; resource-specific gameplay benefit is not inferred.")
+        else:
+            lines.append("No valid resource indicator changes were logged.")
+    else:
+        lines.append("Resource indicator change logging was unavailable in this trace.")
+    lines.append("")
+    failure_metrics = report.get("gameplay_failure_metrics")
+    lines += ["### Gameplay failure messages", ""]
+    if isinstance(failure_metrics, Mapping):
+        lines.append(f"Detected {failure_metrics.get('detected_failure_message_count', 0)} "
+            "explicit OCR failure-message assessment(s).")
+        for label, counts in (("By message", failure_metrics.get(
+                "failure_counts_by_message", {})), ("By script", failure_metrics.get(
+                "failure_counts_by_script", {}))):
+            if counts:
+                rendered = "; ".join(f"{name}: {count}" for name, count in counts.items())
+                lines.append(f"- **{label}:** {rendered}.")
+            else:
+                lines.append(f"- **{label}:** none recorded.")
+        repeats = failure_metrics.get("repeated_execution_associations", [])
+        if repeats:
+            lines.append(f"- **Repeated executions on the same message:** " + "; ".join(
+                f"{row['message']} / {row['script_id']}: {row['execution_count']} distinct "
+                "executions" for row in repeats) + ".")
+        else:
+            lines.append("- **Repeated executions on the same message:** none recorded.")
+    else:
+        lines.append("Gameplay failure-message assessment was unavailable in this trace.")
+    lines.append("")
     issue_by_category: dict[str, list[Mapping[str, Any]]] = {}
     for issue in visual.get("problems", []):
         issue_by_category.setdefault(issue["category"], []).append(issue)
@@ -1182,6 +1243,59 @@ def episode_gameplay_duration(events: Iterable[Mapping[str, Any]]) -> float:
     return max((_time(event) or 0.0 for event in rows), default=0.0)
 
 
+def calculate_objective_indicator_metrics(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Summarize logged OCR resource changes without assigning gameplay value."""
+    changes = [_payload(event) for event in events
+        if event.get("event_type") == "gcastarter.objective_indicator_change"]
+    names = sorted({str(row.get("indicator_name")) for row in changes
+        if row.get("indicator_name")})
+    return {"change_count": len(changes), "indicator_names": names,
+        "positive_change_count": sum(1 for row in changes
+            if row.get("direction") == "positive"),
+        "negative_change_count": sum(1 for row in changes
+            if row.get("direction") == "negative"),
+        "maximum_changed_count": sum(1 for row in changes
+            if row.get("maximum_delta") is not None and row.get("maximum_delta") != 0),
+        "execution_correlated_change_count": sum(1 for row in changes
+            if row.get("executions"))}
+
+
+def calculate_gameplay_failure_metrics(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Count explicit OCR failure assessments and their script associations."""
+    assessments = [_payload(event) for event in events
+        if event.get("event_type") == "gcastarter.gameplay_failure_assessment"]
+    by_message: dict[str, int] = {}
+    by_script: dict[str, int] = {}
+    executions_by_message_script: dict[tuple[str, str], set[str]] = {}
+    for row in assessments:
+        message = str(row.get("identified_failure_message") or "Unspecified message")
+        by_message[message] = by_message.get(message, 0) + 1
+        executions = row.get("associated_executions", ())
+        scripts = set()
+        for execution in executions if isinstance(executions, (list, tuple)) else ():
+            if not isinstance(execution, Mapping):
+                continue
+            script_id = str(execution.get("script_id") or "unassociated")
+            execution_id = str(execution.get("execution_id") or "")
+            scripts.add(script_id)
+            if execution_id:
+                executions_by_message_script.setdefault((message, script_id), set()).add(
+                    execution_id)
+        for script_id in scripts or {"unassociated"}:
+            by_script[script_id] = by_script.get(script_id, 0) + 1
+    repeats = [{"message": message, "script_id": script_id,
+        "execution_count": len(execution_ids),
+        "repeated_execution_count": max(0, len(execution_ids) - 1)}
+        for (message, script_id), execution_ids in sorted(executions_by_message_script.items())
+        if len(execution_ids) > 1]
+    return {"detected_failure_message_count": len(assessments),
+        "failure_counts_by_message": dict(sorted(by_message.items())),
+        "failure_counts_by_script": dict(sorted(by_script.items())),
+        "repeated_execution_associations": repeats,
+        "repeated_execution_association_count": sum(
+            row["repeated_execution_count"] for row in repeats)}
+
+
 def render_postmortem(report: Mapping[str, Any]) -> str:
     lines = ["# Gameplay post-mortem analysis", ""]
     for episode in report.get("episodes", []):
@@ -1218,6 +1332,22 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
     if not by_game:
         lines.append("| No lifecycle timing events | N/A | N/A | N/A | 0 | 0 |")
     lines.append("")
+    failure_by_game: dict[str, list[Mapping[str, Any]]] = {}
+    for episode in report.get("episodes", []):
+        failure_by_game.setdefault(str(episode.get("game_id") or "unknown"), []).append(
+            episode.get("gameplay_failure_metrics") or {})
+    lines += ["## Gameplay failure feedback by game", "",
+        "| Game | Detected failure messages | Repeated executions on same message |",
+        "|---|---:|---:|"]
+    for game_id, metrics in sorted(failure_by_game.items()):
+        detected = sum(int(row.get("detected_failure_message_count", 0))
+            for row in metrics if isinstance(row, Mapping))
+        repeated = sum(int(row.get("repeated_execution_association_count", 0))
+            for row in metrics if isinstance(row, Mapping))
+        lines.append(f"| {game_id} | {detected} | {repeated} |")
+    if not failure_by_game:
+        lines.append("| No game episodes | 0 | 0 |")
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -1253,6 +1383,8 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
             "episode_id": episode_id,
             "duration_s": duration_s, "trace_metrics": metrics,
             "start_restart_metrics": start_restart_metrics,
+            "objective_indicator_metrics": calculate_objective_indicator_metrics(events),
+            "gameplay_failure_metrics": calculate_gameplay_failure_metrics(events),
             "strategic_memory_evidence": strategic_memory,
             "visual_status": "unavailable", "visual_analysis": None,
             "visual_latency_s": None, "llm_scripts": summarize_llm_scripts(events, root)}

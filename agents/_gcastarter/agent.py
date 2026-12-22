@@ -160,7 +160,9 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
         self._ppocr_shadow = PPOCRShadowWorker(
             self.debug_dump_writer, root=Path(__file__).resolve().parents[2],
             trace_writer=self._trace_writer if self.debug_dump_enabled else None,
-            lifecycle_callback=self._receive_v2_lifecycle_result)
+            lifecycle_callback=self._receive_v2_lifecycle_result,
+            indicator_callback=self._receive_v2_indicator_result,
+            text_callback=self._receive_v2_gameplay_text_result)
         if self.client is not None:
             await self.client.activate(context, system_prompt=self._strategic_system_prompt())
         self._activate_v2_episode(context, game, player_context)
@@ -172,7 +174,7 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
                 "phase": "recovery_unconfirmed", "kind": recovery.get("kind"),
                 "recovery_id": recovery.get("recovery_id"),
                 "reason": "episode ended before active gameplay was confirmed"},
-                elapsed_s=float(getattr(self, "_start_restart_eval_last_elapsed", 0.0)))
+                elapsed_s=float(getattr(self, "_lifecycle_last_elapsed_s", 0.0)))
             self._lifecycle_recovery = None
         evaluator = getattr(self, "_start_restart_eval", None)
         if evaluator is not None:

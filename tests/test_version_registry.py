@@ -34,16 +34,48 @@ def test_gcastarter_v3_2_2_profile_remains_registered_as_predecessor():
     assert "records source-correlated score calculations" in profile["profile_description"]
 
 
-def test_gcastarter_v3_2_5_is_registered_as_active_cli_profile():
+def test_gcastarter_v3_2_5_profile_remains_registered_as_predecessor():
+    from gca.gga_benchmark import _version_execution_profile
+
+    profile = _version_execution_profile("V3.2.5-GCA-Starter")
+    assert profile["starter_version"] == "V3.2.5"
+    assert "renames the current gameplay coordinator module" in profile["profile_description"]
+
+
+def test_gcastarter_v3_2_9_profile_remains_registered_as_predecessor():
+    from gca.gga_benchmark import _version_execution_profile
+
+    profile = _version_execution_profile("V3.2.9-GCA-Starter")
+    assert profile["starter_version"] == "V3.2.9"
+    assert "tracks valid named PP-OCR objective indicator values and maxima" in profile["profile_description"]
+
+
+def test_gcastarter_v3_2_11_profile_remains_registered_as_predecessor():
+    from gca.gga_benchmark import _version_execution_profile
+
+    profile = _version_execution_profile("V3.2.11-GCA-Starter")
+    assert profile["starter_version"] == "V3.2.11"
+    assert "tracks valid named PP-OCR objective indicator values and maxima" in profile["profile_description"]
+
+
+def test_gcastarter_v3_2_13_profile_remains_registered_as_predecessor():
+    from gca.gga_benchmark import _version_execution_profile
+
+    profile = _version_execution_profile("V3.2.13-GCA-Starter")
+    assert profile["starter_version"] == "V3.2.13"
+    assert "adds debug-only PP-OCR gameplay text capture" in profile["profile_description"]
+
+
+def test_gcastarter_v3_2_14_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.2.5"
-    assert BENCHMARK_VERSION == "V3.2.5-GCA-Starter"
+    assert VERSION == "V3.2.14"
+    assert BENCHMARK_VERSION == "V3.2.14-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
-    assert "renames the current gameplay coordinator module" in profile["profile_description"]
+    assert "permits asynchronous strategic LLM recovery assistance" in profile["profile_description"]
 
 
 def test_explicit_version_still_enforces_registered_agent_compatibility():

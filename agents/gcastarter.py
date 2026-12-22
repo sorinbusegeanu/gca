@@ -395,7 +395,9 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
                 getattr(self, "debug_dump_writer", None),
                 root=Path(__file__).resolve().parents[1],
                 trace_writer=getattr(self, "_trace_writer", None),
-                score_callback=self._receive_v2_score_result)
+                score_callback=self._receive_v2_score_result,
+                indicator_callback=self._receive_v2_indicator_result,
+                text_callback=self._receive_v2_gameplay_text_result)
         if self.client is not None:
             if getattr(self, "script_v2", False):
                 await self.client.activate(context, system_prompt=self._strategic_system_prompt())

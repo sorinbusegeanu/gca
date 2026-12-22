@@ -96,6 +96,7 @@ def test_v2_score_readings_keep_source_observation_and_execution_attribution(mon
     policy._pending_score_results = queue.SimpleQueue()
     policy._score_context_generation = 3
     policy._score_source_generations = {}
+    policy._indicator_source_generations = {}
     policy._score_source_lock = threading.Lock()
     policy._score_execution_history = [{"execution_id": "exec-a",
         "arm": ("script", "script-a"), "started_at_s": 1.0,

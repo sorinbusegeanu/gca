@@ -4,11 +4,92 @@ from tools.gga_postmortem import (
     POSTMORTEM_SCHEMA,
     analyze_visual_response,
     calculate_trace_metrics,
+    calculate_objective_indicator_metrics,
+    calculate_gameplay_failure_metrics,
     collect_strategic_memory_evidence,
     prepare_visual_evidence,
     render_postmortem,
     summarize_llm_scripts,
 )
+
+
+def test_postmortem_reports_identified_resource_changes_and_numeric_direction():
+    metrics = calculate_objective_indicator_metrics([
+        {"event_type": "gcastarter.objective_indicator_change", "payload": {
+            "indicator_name": "Stone", "direction": "positive",
+            "executions": [{"script_id": "collect", "execution_id": "exec-1"}]}},
+        {"event_type": "gcastarter.objective_indicator_change", "payload": {
+            "indicator_name": "Energy", "direction": "negative", "executions": []}},
+    ])
+    assert metrics == {"change_count": 2, "indicator_names": ["Energy", "Stone"],
+        "positive_change_count": 1, "negative_change_count": 1,
+        "maximum_changed_count": 0,
+        "execution_correlated_change_count": 1}
+    from tools.gga_postmortem import _render_episode
+    report = _render_episode({"game_id": "cavebots", "run_id": "run", "duration_s": 4,
+        "visual_status": "unavailable", "trace_metrics": {"strategic_llm": {}},
+        "objective_indicator_metrics": metrics})
+    assert "Stone" in report and "Energy" in report
+    assert "1 increased and 1 decreased" in report
+    assert "benefit is not inferred" in report
+
+
+def test_postmortem_counts_failure_messages_scripts_and_repeated_executions():
+    events = [
+        {"event_type": "gcastarter.gameplay_text_observation", "payload": {
+            "source_observation_id": "o1", "source_timestamp_s": 1.0,
+            "regions": [{"text": "Cannot reach that block"}],
+            "executions": [{"script_id": "mine", "execution_id": "e1"}]}},
+        {"event_type": "gcastarter.gameplay_failure_assessment", "payload": {
+            "source_observation_id": "o1", "identified_failure_message": "Cannot reach that block",
+            "original_ocr_text": "Cannot reach that block", "script_relevance": "relevant",
+            "associated_executions": [{"script_id": "mine", "execution_id": "e1"}]}},
+        {"event_type": "gcastarter.gameplay_failure_assessment", "payload": {
+            "source_observation_id": "o2", "identified_failure_message": "Cannot reach that block",
+            "original_ocr_text": "Cannot reach that block", "script_relevance": "relevant",
+            "associated_executions": [{"script_id": "mine", "execution_id": "e2"}]}},
+    ]
+    metrics = calculate_gameplay_failure_metrics(events)
+    assert metrics["detected_failure_message_count"] == 2
+    assert metrics["failure_counts_by_message"] == {"Cannot reach that block": 2}
+    assert metrics["failure_counts_by_script"] == {"mine": 2}
+    assert metrics["repeated_execution_association_count"] == 1
+    assert metrics["repeated_execution_associations"] == [{"message": "Cannot reach that block",
+        "script_id": "mine", "execution_count": 2, "repeated_execution_count": 1}]
+    from tools.gga_postmortem import _render_episode
+    rendered = _render_episode({"game_id": "cavebots", "run_id": "run", "duration_s": 4,
+        "visual_status": "unavailable", "trace_metrics": {"strategic_llm": {}},
+        "gameplay_failure_metrics": metrics})
+    assert "Detected 2 explicit OCR failure-message assessment(s)" in rendered
+    assert "Cannot reach that block: 2" in rendered
+    assert "mine: 2" in rendered
+    assert "2 distinct executions" in rendered
+    report_md = render_postmortem({"episodes": [{"game_id": "cavebots", "run_id": "r",
+        "duration_s": 4, "visual_status": "unavailable",
+        "trace_metrics": {"strategic_llm": {}}, "start_restart_metrics": {},
+        "gameplay_failure_metrics": metrics}]})
+    assert "Gameplay failure feedback by game" in report_md
+    assert "| cavebots | 2 | 1 |" in report_md
+
+
+def test_existing_visual_outcome_prompt_receives_ocr_failure_messages_and_assessments(tmp_path):
+    from tools.gga_postmortem import _build_prompt
+    events = [
+        {"event_type": "gcastarter.gameplay_text_observation", "elapsed_gameplay_s": 2.0,
+         "payload": {"source_observation_id": "o2", "source_timestamp_s": 2.0,
+             "regions": [{"text": "Cannot reach that block"}],
+             "executions": [{"script_id": "mine", "execution_id": "e1"}]}},
+        {"event_type": "gcastarter.gameplay_failure_assessment", "elapsed_gameplay_s": 3.0,
+         "payload": {"source_observation_id": "o2", "source_timestamp_s": 2.0,
+             "original_ocr_text": "Cannot reach that block",
+             "identified_failure_message": "Cannot reach that block",
+             "associated_executions": [{"script_id": "mine", "execution_id": "e1"}]}}
+    ]
+    evidence = prepare_visual_evidence(events, tmp_path, game_id="cavebots", duration_s=5)
+    prompt = _build_prompt(evidence, {"input_activity": {}}, strategic_memory=[])
+    assert "Cannot reach that block" in prompt
+    assert '"execution_id":"e1"' in prompt
+    assert "gameplay_failure_assessments" in evidence
 
 
 def test_trace_metrics_report_latency_errors_scripts_and_execution_discrepancies():

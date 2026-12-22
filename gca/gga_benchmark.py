@@ -1890,6 +1890,46 @@ _VERSION_EXECUTION_PROFILES["V3.2.5-GCA-Starter"] = {
     "starter_version": "V3.2.5",
     "profile_description": "GCA Starter V3.2.5 renames the current gameplay coordinator module and policy mixin to descriptive gameplay names and gives retained-screenshot lifecycle and numeric-crop OCR subprocesses enough time to finish under the full test workload",
 }
+_VERSION_EXECUTION_PROFILES["V3.2.6-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.5-GCA-Starter"],
+    "starter_version": "V3.2.6",
+    "profile_description": "GCA Starter V3.2.6 keeps StartRestart ownership through recognized recovery and active-state confirmation, refreshes candidates from current same-state screens and combined Tesseract and PP-OCR controls, and records one recovery outcome across retries and intermediate screens",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.8-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.6-GCA-Starter"],
+    "starter_version": "V3.2.8",
+    "profile_description": "GCA Starter V3.2.8 keeps StartRestart input ownership throughout recognized recovery and active-state confirmation, refreshes candidates from current screens and newly combined Tesseract and PP-OCR controls, and records one recovery opportunity across sequential screens and retries",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.9-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.8-GCA-Starter"],
+    "starter_version": "V3.2.9",
+    "profile_description": "GCA Starter V3.2.9 tracks valid named PP-OCR objective indicator values and maxima across source screenshots, preserves baselines across missing readings, resets them on lifecycle context invalidation, and logs numeric direction alongside overlapping verified script executions; reward, CPU selection and strategic behavior are unchanged",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.10-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.9-GCA-Starter"],
+    "starter_version": "V3.2.10",
+    "profile_description": "GCA Starter V3.2.10 keeps StartRestart input ownership throughout recognized recovery and active-state confirmation, refreshes candidates from current screens and newly combined Tesseract and PP-OCR controls, and records one recovery opportunity across sequential screens and retries",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.11-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.10-GCA-Starter"],
+    "starter_version": "V3.2.11",
+    "profile_description": "GCA Starter V3.2.11 tracks valid named PP-OCR objective indicator values and maxima across source screenshots, preserves baselines across missing readings, resets them on lifecycle context invalidation, and logs numeric direction alongside overlapping verified script executions; reward, CPU selection and strategic behavior are unchanged",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.12-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.11-GCA-Starter"],
+    "starter_version": "V3.2.12",
+    "profile_description": "GCA Starter V3.2.12 keeps StartRestart input ownership throughout recognized recovery and active-state confirmation, refreshes candidates from current screens and newly combined Tesseract and PP-OCR controls, and records one recovery opportunity across sequential screens and retries",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.13-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.12-GCA-Starter"],
+    "starter_version": "V3.2.13",
+    "profile_description": "GCA Starter V3.2.13 adds debug-only PP-OCR gameplay text capture and strategic LLM assessment of explicit failure messages against source-correlated executed scripts; postmortem reports per-game message and script counts and repeated executions, while gameplay behavior remains unchanged",
+}
+_VERSION_EXECUTION_PROFILES["V3.2.14-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.13-GCA-Starter"],
+    "starter_version": "V3.2.14",
+    "profile_description": "GCA Starter V3.2.14 permits asynchronous strategic LLM recovery assistance after StartRestart exhausts grounded controls or cannot confirm an executed recovery attempt, supplies the current screen, controls, lifecycle assessment and attempt history, and passes an optional validated key or visible-button click back to StartRestart for execution; normal gameplay reasoning and rewards are unchanged",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -2048,7 +2088,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.5"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.14"}
 
 
 def latest_registered_version(agent: str,

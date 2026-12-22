@@ -69,6 +69,21 @@ _OBJECTIVE_INDICATOR_SCHEMA = {
     "additionalProperties": False,
 }
 
+_FAILURE_ASSESSMENT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "source_observation_id": {"type": "string", "minLength": 1},
+        "failure_message": {"type": "string", "minLength": 1, "maxLength": 300},
+        "associated_execution_ids": {"type": "array", "items": {"type": "string",
+            "minLength": 1}, "uniqueItems": True, "maxItems": 30},
+        "script_relevance": {"type": "string", "enum": ["relevant", "unrelated", "uncertain"]},
+        "relevance_assessment": {"type": "string", "maxLength": 500},
+    },
+    "required": ["source_observation_id", "failure_message", "associated_execution_ids",
+        "script_relevance", "relevance_assessment"],
+    "additionalProperties": False,
+}
+
 SCRIPT_LIBRARY_SCHEMA = {
     **GAMEPLAY_SCRIPT_SCHEMA,
     "properties": {**GAMEPLAY_SCRIPT_SCHEMA["properties"],
@@ -86,6 +101,17 @@ STRATEGIC_RESPONSE_SCHEMA = {
             "pattern": r"^\s*(?:\S+(?:\s+\S+){0,299})?\s*$"},
         "objective_indicators": {"type": "array", "items":
             _OBJECTIVE_INDICATOR_SCHEMA, "maxItems": 24},
+        "recovery_action": {"oneOf": [
+            {"type": "object", "properties": {
+                "key": {"type": "string", "minLength": 1}},
+             "required": ["key"], "additionalProperties": False},
+            {"type": "object", "properties": {
+                "click_coordinates": {"type": "array", "items": {
+                    "type": "number", "minimum": 0, "maximum": 1},
+                    "minItems": 2, "maxItems": 2}},
+             "required": ["click_coordinates"], "additionalProperties": False}]},
+        "failure_assessments": {"type": "array", "items":
+            _FAILURE_ASSESSMENT_SCHEMA, "maxItems": 24},
     },
     "required": ["recommended_script_ids", "new_scripts", "findings",
                  "objective_indicators"],
@@ -326,6 +352,7 @@ class ResponseValidation:
     rejected_recommendations: list[str]
     findings: str
     objective_indicators: list[dict[str, Any]]
+    recovery_action: dict[str, Any] | None = None
 
 
 class ScriptLibrary:
@@ -368,13 +395,15 @@ def validate_response(response: Any, library: ScriptLibrary, *,
                       forbidden_keys: set[str] | frozenset[str] = frozenset()
                       ) -> ResponseValidation:
     base_fields = {"recommended_script_ids", "new_scripts", "findings"}
-    if not isinstance(response, Mapping) or frozenset(response) not in {
-            frozenset(base_fields), frozenset(base_fields | {"objective_indicators"})}:
+    optional_fields = {"objective_indicators", "failure_assessments", "recovery_action"}
+    if not isinstance(response, Mapping) or not frozenset(base_fields) <= frozenset(response) or \
+            not frozenset(response) <= frozenset(base_fields | optional_fields):
         raise ValueError("strategic response must contain the script fields and optional objective_indicators")
     recommendations, new_scripts, findings = (response["recommended_script_ids"],
         response["new_scripts"], response["findings"])
     objective_indicators = validate_objective_indicators(
         response.get("objective_indicators", []))
+    recovery_action = validate_recovery_action(response.get("recovery_action"))
     if (not isinstance(recommendations, list) or any(not isinstance(item, str) or not item
             for item in recommendations) or len(set(recommendations)) != len(recommendations)):
         raise ValueError("recommended_script_ids must be unique non-empty strings")
@@ -421,7 +450,24 @@ def validate_response(response: Any, library: ScriptLibrary, *,
     valid_recommendations = [item for item in recommendations if item in library.scripts]
     rejected_recommendations = [item for item in recommendations if item not in library.scripts]
     return ResponseValidation(valid_recommendations, registered, rejected,
-                              rejected_recommendations, findings, objective_indicators)
+                              rejected_recommendations, findings, objective_indicators,
+                              recovery_action)
+
+
+def validate_recovery_action(value: Any) -> dict[str, Any] | None:
+    """Validate response shape; StartRestart applies live screen grounding."""
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise ValueError("recovery_action must be an object")
+    if set(value) == {"key"} and isinstance(value["key"], str) and value["key"].strip():
+        return {"key": value["key"].strip()}
+    coordinates = value.get("click_coordinates")
+    if (set(value) == {"click_coordinates"} and isinstance(coordinates, (list, tuple)) and
+            len(coordinates) == 2 and all(_is_number(item) and 0 <= float(item) <= 1
+                                          for item in coordinates)):
+        return {"click_coordinates": [float(coordinates[0]), float(coordinates[1])]}
+    raise ValueError("recovery_action must contain one supported key or normalized click_coordinates")
 
 
 def validate_objective_indicators(value: Any) -> list[dict[str, Any]]:

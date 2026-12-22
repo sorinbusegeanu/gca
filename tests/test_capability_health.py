@@ -38,9 +38,12 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
         "gcastarter_model_inference", "gcastarter_model_arbitration",
         "gcastarter_model_execution_history",
         "gcastarter_strategic_script_queue",
+        "gcastarter_strategic_recovery_assistance",
         "gcastarter_training_memory_consolidation",
         "gcastarter_debug_evidence",
         "gcastarter_ppocr_shadow",
+        "gcastarter_objective_indicator_change_logging",
+        "gcastarter_gameplay_failure_feedback",
     } <= ids
     assert "generated_controller_replay_validation" not in ids
     assert "controller_effectiveness_monitoring" not in ids
@@ -79,6 +82,46 @@ def test_gcastarter_ppocr_shadow_uses_debug_configuration_and_correlated_results
     assert disabled["status"] == "DISABLED"
 
 
+def test_gcastarter_indicator_logging_requires_a_source_correlated_change_output():
+    config = {"agent": "gcastarter", "games": ["cavebots"],
+        "gcastarter_debug": True, "gcastarter_architecture": "script_v2"}
+    trace = {"episode": [
+        _event("gcastarter.objective_indicator_baseline", "cavebots", {
+            "indicator_name": "Stone", "current_value": 4,
+            "source_observation_id": "ep:1"}, 1),
+        _event("gcastarter.objective_indicator_change", "cavebots", {
+            "indicator_name": "Stone", "previous_value": 4, "current_value": 6,
+            "direction": "positive", "source_observation_id": "ep:2",
+            "executions": [{"script_id": "mine", "execution_id": "exec-1"}]}, 2),
+    ]}
+    row = next(item for item in build_capability_health(trace, config)["aggregate"]
+        if item["capability_id"] == "gcastarter_objective_indicator_change_logging")
+    assert row["enabled"] is True
+    assert row["activation_opportunities"] == 2
+    assert row["activations"] == 2
+    assert row["successful_outputs"] == 1
+
+
+def test_gcastarter_failure_feedback_requires_ocr_input_and_grounded_llm_output():
+    config = {"agent": "gcastarter", "games": ["cavebots"],
+        "gcastarter_debug": True, "gcastarter_architecture": "script_v2"}
+    trace = {"episode": [
+        _event("gcastarter.gameplay_text_observation", "cavebots", {
+            "source_observation_id": "o1", "regions": [{"text": "Cannot reach that block"}],
+            "executions": [{"script_id": "mine", "execution_id": "e1"}]}, 1),
+        _event("gcastarter.gameplay_failure_assessment", "cavebots", {
+            "source_observation_id": "o1", "original_ocr_text": "Cannot reach that block",
+            "identified_failure_message": "Cannot reach that block",
+            "associated_executions": [{"script_id": "mine", "execution_id": "e1"}]}, 2),
+    ]}
+    row = next(item for item in build_capability_health(trace, config)["aggregate"]
+        if item["capability_id"] == "gcastarter_gameplay_failure_feedback")
+    assert row["enabled"] is True
+    assert row["activation_opportunities"] == 1
+    assert row["activations"] == 1
+    assert row["successful_outputs"] == 1
+
+
 def test_gcastarter_start_restart_events_provide_lifecycle_capability_evidence():
     config = {"agent": "gcastarter", "games": ["example"]}
     trace = {"episode": [
@@ -93,6 +136,28 @@ def test_gcastarter_start_restart_events_provide_lifecycle_capability_evidence()
     health = build_capability_health(trace, config)
     row = next(item for item in health["aggregate"]
                if item["capability_id"] == "lifecycle_recognition_recovery")
+    assert row["activation_opportunities"] == 1
+    assert row["activations"] == 1
+    assert row["successful_outputs"] == 1
+
+
+def test_gcastarter_strategic_recovery_assistance_requires_grounded_start_restart_selection():
+    config = {"agent": "gcastarter", "games": ["example"],
+        "gcastarter_architecture": "script_v2", "gcastarter_backend": "gamescaling"}
+    trace = {"episode": [
+        _event("model.request.created", "example", {
+            "request_type": "strategic_recovery", "request_id": "request-1"}, 1),
+        _event("model.response", "example", {
+            "request_type": "strategic_recovery", "request_id": "request-1",
+            "status": "valid", "recovery_action": {"key": "Space"}}, 2),
+        _event("gcastarter.start_restart", "example", {
+            "phase": "recovery_action_selected", "attempt_id": "attempt-1",
+            "recovery_action_source": "strategic_llm"}, 3),
+    ]}
+    row = next(item for item in build_capability_health(trace, config)["aggregate"]
+        if item["capability_id"] == "gcastarter_strategic_recovery_assistance")
+
+    assert row["enabled"] is True
     assert row["activation_opportunities"] == 1
     assert row["activations"] == 1
     assert row["successful_outputs"] == 1

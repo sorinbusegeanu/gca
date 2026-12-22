@@ -89,6 +89,7 @@ class StartRestartInput:
     ppocr_lifecycle: Mapping[str, Any] | None = None
     ppocr_source_observation_id: str | None = None
     ppocr_source_image_bytes: bytes | None = None
+    strategic_recovery_action: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -195,7 +196,8 @@ def StartRestart(request: StartRestartInput | OCRToolInput) -> ToolResult[Lifecy
         previous_execution_pending=request.previous_execution_pending,
         ppocr_lifecycle=request.ppocr_lifecycle,
         ppocr_source_observation_id=request.ppocr_source_observation_id,
-        ppocr_source_image_bytes=request.ppocr_source_image_bytes)
+        ppocr_source_image_bytes=request.ppocr_source_image_bytes,
+        strategic_recovery_action=request.strategic_recovery_action)
     state = str(getattr(result, "state", "unknown"))
     reason = str(getattr(result, "reason", "") or "")
     status: ToolStatus = "uncertain" if state == "unknown" else "found"

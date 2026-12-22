@@ -60,6 +60,193 @@ def test_shadow_ocr_preserves_source_observation_correlation():
     assert kwargs["screenshot_bytes"] == b"screenshot-A"
 
 
+def test_shadow_worker_delivers_source_correlated_resource_indicators():
+    from agents._gcastarter.observation_tools import ScreenshotEvidence, ToolResult
+    delivered = []
+    worker = PPOCRShadowWorker(None, processor_factory=lambda: lambda image: {
+        "regions": [], "capabilities": {"GetHealth": {"status": "found",
+            "indicators": [{"name": "Stone", "value": "12"}]}}},
+        indicator_callback=lambda result, source: delivered.append((result, source)))
+    observation = SimpleNamespace(image_bytes=b"frame", screenshot_path="/frame.jpg",
+        observation_id="ep:4", episode_id="ep", t=2.0, public_info={})
+    try:
+        assert worker.submit(observation, run_id="run", game_id="game")
+        assert _wait_for(lambda: bool(delivered))
+    finally:
+        worker.close()
+    result, source = delivered[0]
+    assert isinstance(result, ToolResult)
+    assert result.measurements["indicators"] == [{"name": "Stone", "value": "12"}]
+    assert isinstance(source, ScreenshotEvidence)
+    assert source.observation_id == "ep:4"
+    assert source.timestamp_s == 2.0
+
+
+def test_shadow_worker_delivers_get_text_regions_with_source_evidence():
+    from agents._gcastarter.observation_tools import ScreenshotEvidence, ToolResult
+    delivered = []
+    worker = PPOCRShadowWorker(None, processor_factory=lambda: lambda image: {
+        "regions": [{"text": "Cannot reach that block", "bbox": [5, 8, 120, 22],
+            "confidence": .91}], "capabilities": {}},
+        text_callback=lambda result, source: delivered.append((result, source)))
+    observation = SimpleNamespace(image_bytes=b"frame", screenshot_path="/frame.jpg",
+        observation_id="ep:8", episode_id="ep", t=4.25, public_info={})
+    try:
+        assert worker.submit(observation, run_id="run", game_id="game")
+        assert _wait_for(lambda: bool(delivered))
+    finally:
+        worker.close()
+    result, source = delivered[0]
+    assert isinstance(result, ToolResult)
+    assert result.measurements["regions"][0]["text"] == "Cannot reach that block"
+    assert isinstance(source, ScreenshotEvidence)
+    assert source.observation_id == "ep:8"
+    assert source.timestamp_s == 4.25
+
+
+def test_indicator_change_logging_preserves_missing_values_and_correlates_scripts():
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    policy = SimpleNamespace(_pending_indicator_results=__import__("queue").SimpleQueue(),
+        _indicator_baselines={}, _score_context_generation=0,
+        _indicator_source_generations={}, _score_source_lock=threading.Lock(),
+        _lifecycle_state="active", _gameplay_confirmed=True,
+        _score_execution_history=[{"execution_id": "exec-1", "arm": ("script", "script-A"),
+            "started_at_s": 1.1, "completed_at_s": 1.8}], events=[])
+    policy._indicator_numeric_value = GcaStarterGameplayMixin._indicator_numeric_value
+    policy._emit_v2_debug_event = lambda kind, payload: policy.events.append((kind, dict(payload)))
+    policy._emit_score_debug_events = lambda *_args: None
+    policy._indicator_source_generations["o1"] = 0
+    GcaStarterGameplayMixin._receive_v2_indicator_result(policy,
+        SimpleNamespace(measurements={"indicators": [{"name": "Iron", "value": "10"}]}),
+        SimpleNamespace(observation_id="o1", timestamp_s=1.0))
+    GcaStarterGameplayMixin._collect_v2_indicator_changes(policy, 1.0)
+    policy._indicator_source_generations["o2"] = 0
+    GcaStarterGameplayMixin._receive_v2_indicator_result(policy,
+        SimpleNamespace(measurements={"indicators": [{"name": "Iron", "value": None}]}),
+        SimpleNamespace(observation_id="o2", timestamp_s=1.5))
+    GcaStarterGameplayMixin._collect_v2_indicator_changes(policy, 1.5)
+    policy._indicator_source_generations["o3"] = 0
+    GcaStarterGameplayMixin._receive_v2_indicator_result(policy,
+        SimpleNamespace(measurements={"indicators": [{"name": "Iron", "value": "13"}]}),
+        SimpleNamespace(observation_id="o3", timestamp_s=2.0))
+    GcaStarterGameplayMixin._collect_v2_indicator_changes(policy, 2.0)
+    changes = [payload for kind, payload in policy.events
+        if kind == "gcastarter.objective_indicator_change"]
+    assert len(changes) == 1
+    assert changes[0]["indicator_name"] == "Iron"
+    assert changes[0]["previous_value"] == 10.0
+    assert changes[0]["current_value"] == 13.0
+    assert changes[0]["direction"] == "positive"
+    assert changes[0]["previous_source_observation_id"] == "o1"
+    assert changes[0]["source_observation_id"] == "o3"
+    assert changes[0]["executions"] == [{"script_id": "script-A",
+        "execution_id": "exec-1", "started_at_s": 1.1, "completed_at_s": 1.8}]
+    policy._indicator_source_generations["o4"] = 0
+    GcaStarterGameplayMixin._receive_v2_indicator_result(policy,
+        SimpleNamespace(measurements={"indicators": [{"name": "Iron", "value": "9"}]}),
+        SimpleNamespace(observation_id="o4", timestamp_s=3.0))
+    GcaStarterGameplayMixin._collect_v2_indicator_changes(policy, 3.0)
+    changes = [payload for kind, payload in policy.events
+        if kind == "gcastarter.objective_indicator_change"]
+    assert changes[1]["direction"] == "negative"
+    assert changes[1]["delta"] == -4.0
+
+
+def test_indicator_baseline_is_reset_with_lifecycle_score_context():
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    resets = []
+    policy = SimpleNamespace(_score_context_generation=0,
+        _score_source_lock=threading.Lock(), _score_source_generations={"s": 0},
+        _indicator_source_generations={"i": 0},
+        _pending_score_results=__import__("queue").SimpleQueue(),
+        _pending_indicator_results=__import__("queue").SimpleQueue(),
+        _indicator_baselines={"iron": {"value": 10}},
+        _score_execution_history=[], events=[], debug_dump_writer=None,
+        _trace_writer=None,
+        explorer=SimpleNamespace(reset_score_baseline=lambda **kwargs: resets.append(kwargs),
+            take_score_debug_events=lambda: []))
+    policy._emit_v2_debug_event = lambda kind, payload: policy.events.append((kind, dict(payload)))
+    policy._emit_score_debug_events = lambda *_args: None
+    GcaStarterGameplayMixin._invalidate_v2_score_context(policy, reason="lifecycle_restart",
+        source_observation_id="o5", source_timestamp_s=4.0)
+    assert policy._indicator_baselines == {}
+    assert policy._indicator_source_generations == {}
+    assert policy.events[-1][0] == "gcastarter.objective_indicator_baselines_reset"
+    assert policy.events[-1][1]["reason"] == "lifecycle_restart"
+
+
+def test_gameplay_text_observation_preserves_ocr_and_overlapping_execution_evidence():
+    import queue
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    policy = SimpleNamespace(debug_dump_writer=object(), _score_context_generation=0,
+        _score_source_lock=threading.Lock(), _gameplay_text_source_generations={"o2": 0},
+        _pending_gameplay_text_results=queue.SimpleQueue(),
+        _gameplay_text_observations=__import__("collections").deque(maxlen=64),
+        _score_execution_history=[{"execution_id": "exec-1", "arm": ("script", "script-A"),
+            "started_at_s": 1.0, "completed_at_s": 2.0}],
+        _lifecycle_state="active", _gameplay_confirmed=True, events=[])
+    policy._emit_v2_debug_event = lambda kind, payload: policy.events.append((kind, dict(payload)))
+    GcaStarterGameplayMixin._receive_v2_gameplay_text_result(policy,
+        SimpleNamespace(measurements={"regions": [{"text": "Cannot reach that block",
+            "bbox": [1, 2, 3, 4], "confidence": .9}]}),
+        SimpleNamespace(observation_id="o2", timestamp_s=2.2))
+    GcaStarterGameplayMixin._collect_v2_gameplay_text_observations(policy, 2.2)
+    event_type, payload = policy.events[0]
+    assert event_type == "gcastarter.gameplay_text_observation"
+    assert payload["source_observation_id"] == "o2"
+    assert payload["source_timestamp_s"] == 2.2
+    assert payload["regions"][0]["text"] == "Cannot reach that block"
+    assert payload["executions"] == [{"script_id": "script-A", "execution_id": "exec-1",
+        "started_at_s": 1.0, "completed_at_s": 2.0}]
+
+
+def test_lifecycle_context_invalidation_clears_queued_text_and_failure_dedup_state():
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    policy = SimpleNamespace(_score_context_generation=0,
+        _score_source_lock=threading.Lock(), _score_source_generations={},
+        _indicator_source_generations={}, _gameplay_text_source_generations={"o1": 0},
+        _pending_score_results=__import__("queue").SimpleQueue(),
+        _pending_indicator_results=__import__("queue").SimpleQueue(),
+        _pending_gameplay_text_results=__import__("queue").SimpleQueue(),
+        _indicator_baselines={}, _gameplay_text_observations=__import__("collections").deque([
+            {"source_observation_id": "o1"}], maxlen=64),
+        _failure_assessment_keys={("o1", "x", ())}, _score_execution_history=[],
+        debug_dump_writer=None, _trace_writer=None,
+        explorer=SimpleNamespace(reset_score_baseline=lambda **kwargs: None,
+            take_score_debug_events=lambda: []))
+    policy._pending_gameplay_text_results.put((0, [{"text": "cannot"}], 1.0, "o1"))
+    policy._emit_score_debug_events = lambda *_args: None
+    policy._emit_v2_debug_event = lambda *_args: None
+    GcaStarterGameplayMixin._invalidate_v2_score_context(policy, reason="lifecycle_restart")
+    assert policy._pending_gameplay_text_results.empty()
+    assert not policy._gameplay_text_observations
+    assert not policy._failure_assessment_keys
+    assert not policy._gameplay_text_source_generations
+
+
+def test_failure_assessment_requires_exact_ocr_and_source_execution_evidence():
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    policy = SimpleNamespace(debug_dump_writer=object(), _failure_assessment_keys=set(), events=[],
+        _gameplay_text_observations=[{"source_observation_id": "o2",
+            "source_timestamp_s": 2.2, "regions": [{"text": "Cannot reach that block"}],
+            "executions": [{"script_id": "script-A", "execution_id": "exec-1"}]}])
+    policy._emit_v2_debug_event = lambda kind, payload: policy.events.append((kind, dict(payload)))
+    accepted = GcaStarterGameplayMixin._record_v2_failure_assessments(policy, [
+        {"source_observation_id": "o2", "failure_message": "Cannot reach that block",
+         "associated_execution_ids": ["exec-1", "fabricated"],
+         "script_relevance": "relevant", "relevance_assessment": "The message names a block interaction."},
+        {"source_observation_id": "o2", "failure_message": "Enemy defeated",
+         "associated_execution_ids": ["exec-1"], "script_relevance": "relevant",
+         "relevance_assessment": "unsupported quote."}], request_id="req-1",
+        request_source_observation_id="o3", response_timestamp_s=3.0)
+    assert len(accepted) == 1
+    assert accepted[0]["original_ocr_text"] == "Cannot reach that block"
+    assert accepted[0]["identified_failure_message"] == "Cannot reach that block"
+    assert accepted[0]["associated_executions"] == [{"script_id": "script-A",
+        "execution_id": "exec-1"}]
+    assert accepted[0]["request_source_observation_id"] == "o3"
+
+
 def test_shadow_worker_delivers_start_restart_with_its_source_screenshot():
     writer = _Writer()
     delivered = []
@@ -137,6 +324,7 @@ def test_v2_submits_retained_regions_to_shadow_worker(monkeypatch):
         "bbox_normalized": [.35, .9, .48, .98]}]
     policy._score_source_lock = threading.Lock()
     policy._score_source_generations = {}
+    policy._indicator_source_generations = {}
     policy._score_context_generation = 0
     observation = SimpleNamespace(observation_id="ep:12")
     monkeypatch.setenv("GCA_GGA_RUN_ID", "run")

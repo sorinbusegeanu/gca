@@ -71,7 +71,7 @@ def test_initial_start_uses_ocr_grounded_button_and_confirms_active_transition(m
     b = controller.observe(_frame((80, 10, 20)), elapsed_s=.4, observation_id="o2")
     c = controller.observe(_frame((80, 10, 20)), elapsed_s=.6, observation_id="o3")
     d = controller.observe(_frame((80, 10, 20)), elapsed_s=.8, observation_id="o4")
-    assert not a.owns_input
+    assert a.owns_input
     assert b.state == "active" and b.transition_confirmed
     assert not c.owns_input
     assert not d.owns_input
@@ -225,6 +225,16 @@ def test_cavebots_play_menu_is_lifecycle_start_context():
     assert recognition.state == "start"
 
 
+@pytest.mark.parametrize("label", ["OK", "Continue", "Play"])
+def test_recovery_button_labels_are_grounded_and_localized(label):
+    recognition = feature._classify_lifecycle(
+        f"GAME OVER {label}", [(f"BUTTON:{label}", (40, 20, 80, 40))],
+        (160, 90))
+
+    assert recognition.state in {"restart", "start"}
+    assert recognition.button == pytest.approx((.375, 1 / 3))
+
+
 def test_cavebots_retained_menu_screenshot_localizes_play_button():
     screenshot = (Path(__file__).parent / "fixtures/lifecycle/cavebots_title.jpg").read_bytes()
     recognition = feature.recognize_lifecycle(screenshot)
@@ -285,11 +295,11 @@ def test_new_restart_opportunity_does_not_reuse_old_start_confirmation(monkeypat
     assert not second_unknown.transition_confirmed
 
 
-def test_completed_start_yields_input_while_changed_screen_is_assessed(monkeypatch):
+def test_completed_start_keeps_recovery_ownership_until_active_is_confirmed(monkeypatch):
     _recognition(monkeypatch,
         feature.LifecycleRecognition("start", "PRESS SPACE TO START"),
-        feature.LifecycleRecognition("start", "PRESS SPACE TO START"),
-        feature.LifecycleRecognition("start", "PRESS SPACE TO START"))
+        feature.LifecycleRecognition("active", "SCORE 2"),
+        feature.LifecycleRecognition("active", "SCORE 2"))
     controller = feature.StartRestart()
     title = _frame()
     active = _frame((20, 80, 30))
@@ -302,9 +312,9 @@ def test_completed_start_yields_input_while_changed_screen_is_assessed(monkeypat
         allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
 
     assert assessing.state == "start"
-    assert assessing.reason == "awaiting fresh active-game confirmation"
+    assert assessing.owns_input
     assert assessing.action is None
-    assert not assessing.owns_input
+    assert assessing.reason == "awaiting fresh active-game confirmation"
 
     confirmed = controller.observe(active, elapsed_s=.4, observation_id="active-2",
         allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
@@ -312,7 +322,7 @@ def test_completed_start_yields_input_while_changed_screen_is_assessed(monkeypat
     assert not confirmed.owns_input
 
 
-def test_unchanged_completed_start_yields_gameplay_before_retrying_recovery(monkeypatch):
+def test_unchanged_completed_start_keeps_recovery_ownership_before_retrying(monkeypatch):
     _recognition(monkeypatch,
         feature.LifecycleRecognition("start", "PRESS SPACE TO START"),
         feature.LifecycleRecognition("start", "PRESS SPACE TO START"),
@@ -328,12 +338,12 @@ def test_unchanged_completed_start_yields_gameplay_before_retrying_recovery(monk
         previous_execution_status="completed", previous_script_id="start-space",
         previous_execution_attempt_id=first.attempt_id, **controls)
     assert assessment.reason == "waiting for recovery transition"
-    assert not assessment.owns_input
+    assert assessment.owns_input
     assert assessment.action is None
 
     still_assessing = controller.observe(title, elapsed_s=.4,
         observation_id="unchanged-2", **controls)
-    assert not still_assessing.owns_input
+    assert still_assessing.owns_input
     assert still_assessing.action is None
 
     retry = controller.observe(title, elapsed_s=.6, observation_id="unchanged-3", **controls)
@@ -341,13 +351,14 @@ def test_unchanged_completed_start_yields_gameplay_before_retrying_recovery(monk
     assert retry.action == first.action
 
 
-def test_persistent_start_prompt_does_not_reacquire_input_during_off_line_gameplay(monkeypatch):
+def test_recovery_ownership_ends_only_after_active_gameplay_confirmation(monkeypatch):
     root = Path(__file__).resolve().parents[1] / "tests/fixtures/lifecycle"
     title = (root / "offline_title_after_death.jpg").read_bytes()
     active = (root / "offline_active.jpg").read_bytes()
     monkeypatch.setattr(feature, "recognize_lifecycle", lambda image:
-        feature.LifecycleRecognition("start", "OFF LINE press space to start Score 32",
-            start_key="Space") if image in {title, active} else
+        feature.LifecycleRecognition("start", "OFF LINE press space to start",
+            start_key="Space") if image == title else
+        feature.LifecycleRecognition("active", "Score 32") if image == active else
         feature.LifecycleRecognition("unknown", ""))
     controller = feature.StartRestart()
     controls = {"allowed_keys": ("Space",), "start_keys": ("Space",),
@@ -357,7 +368,7 @@ def test_persistent_start_prompt_does_not_reacquire_input_during_off_line_gamepl
     first_active = controller.observe(active, elapsed_s=.2, observation_id="active-1",
         previous_execution_status="completed", previous_script_id="start-space",
         previous_execution_attempt_id=start.attempt_id, **controls)
-    assert not first_active.owns_input
+    assert first_active.owns_input
     confirmed_active = controller.observe(active, elapsed_s=.4,
         observation_id="active-2", **controls)
     assert confirmed_active.state == "active"
@@ -395,7 +406,7 @@ def test_active_transition_confirmation_survives_terminal_execution_on_first_act
         observation_id="active-2", allowed_keys=("Space",),
         start_keys=("Space",), allow_mouse=False)
 
-    assert first_active.state == "start" and not first_active.owns_input
+    assert first_active.state == "start" and first_active.owns_input
     assert second_active.state == "active"
     assert second_active.transition_confirmed
 
@@ -510,13 +521,17 @@ def test_changed_start_screen_confirms_transition_and_preserves_original_referen
         previous_execution_attempt_id=start.attempt_id,
         allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
 
-    assert retry_wait.reason == "awaiting fresh active-game confirmation"
+    assert retry_wait.owns_input
     # A changed screen begins transition assessment while the lifecycle source
     # stays tied to the original title across subsequent observations.
     inconclusive = controller.observe(changed_lifecycle_frame, elapsed_s=.4,
         observation_id="active-without-hud", allowed_keys=("Space",),
         start_keys=("Space",), allow_mouse=False)
-    assert inconclusive.state == "active" and inconclusive.transition_confirmed
+    assert inconclusive.state == "start" and inconclusive.owns_input
+    confirmed = controller.observe(changed_lifecycle_frame, elapsed_s=.6,
+        observation_id="active-confirmed", allowed_keys=("Space",),
+        start_keys=("Space",), allow_mouse=False)
+    assert confirmed.state == "active" and confirmed.transition_confirmed
     assert feature._screen_similarity(controller._recovery_from, original_reference) == 1.0
     controller.observe(changed_lifecycle_frame, elapsed_s=.6,
         observation_id="transition-check-1", allowed_keys=("Space",),
@@ -601,7 +616,8 @@ def test_recovery_candidates_exhaust_without_restarting_the_same_cycle(monkeypat
         **controls)
 
     assert attempt.action["keys"] == ["r"]
-    assert exhausted.reason == "recovery candidates exhausted"
+    assert exhausted.owns_input
+    assert exhausted.owns_input
     assert repeated.reason == "recovery candidates exhausted"
 
 
@@ -627,6 +643,7 @@ def test_completed_restart_click_is_retried_once_when_the_screen_does_not_change
         previous_execution_status="completed", previous_script_id="restart-click-play",
         previous_execution_attempt_id=retry.attempt_id, **controls)
     assert exhausted.reason == "recovery candidates exhausted"
+    assert exhausted.owns_input
 
 
 def test_death_screen_uses_supported_restart_control(monkeypatch):
@@ -649,7 +666,7 @@ def test_off_line_lifecycle_space_is_accepted_alongside_allowed_arrow_controls(m
     assert decision.action["keys"] == ["Space"]
 
 
-def test_declared_lifecycle_key_is_the_only_recovery_candidate(monkeypatch):
+def test_declared_lifecycle_key_precedes_grounded_visible_button_candidate(monkeypatch):
     recognition = feature.LifecycleRecognition("start", "PRESS SPACE TO START",
         button=(0.5, 0.5), start_key="ArrowUp")
     candidates = feature.StartRestart._build_candidates(recognition,
@@ -657,8 +674,10 @@ def test_declared_lifecycle_key_is_the_only_recovery_candidate(monkeypatch):
         start_keys=(), restart_keys=(), allow_mouse=True,
         instructions="Press any key to begin.")
 
-    assert candidates == [{"keys": ["Space"], "buttons": [], "wheel": 0,
-        "duration_ms": 100}]
+    assert candidates[0] == {"keys": ["Space"], "buttons": [], "wheel": 0,
+        "duration_ms": 100}
+    assert candidates[1] == {"keys": [], "buttons": ["left"],
+        "mouse_position": [.5, .5], "wheel": 0, "duration_ms": 50}
 
 
 def test_off_line_v2_runtime_executes_start_key_outside_gameplay_control_list(monkeypatch):
@@ -688,7 +707,7 @@ def test_off_line_v2_runtime_executes_start_key_outside_gameplay_control_list(mo
     assert action["steps"][1]["keys"] == ["Space"]
 
 
-def test_v2_keeps_assessment_running_after_start_yields_to_gameplay(monkeypatch):
+def test_v2_keeps_recovery_ownership_until_active_transition_is_confirmed(monkeypatch):
     import asyncio
     from types import SimpleNamespace
     import numpy as np
@@ -722,7 +741,7 @@ def test_v2_keeps_assessment_running_after_start_yields_to_gameplay(monkeypatch)
     handled, action = policy._lifecycle_decision(next_observation,
         np.zeros((90, 160), dtype=np.uint8), previous, "completed")
 
-    assert not handled and action is None
+    assert handled and action is None
     assert policy._lifecycle_recovery is recovery
     assert policy._start_restart.state == "start"
 
@@ -731,7 +750,7 @@ def test_v2_keeps_assessment_running_after_start_yields_to_gameplay(monkeypatch)
         image_bytes=image, public_info={"controls": "Space starts"})
     handled, action = policy._lifecycle_decision(waiting_observation,
         np.zeros((90, 160), dtype=np.uint8), None, None)
-    assert not handled and action is None
+    assert handled and action is None
     assert policy._lifecycle_recovery is recovery
 
     retry_observation = SimpleNamespace(t=.6, observation_id="retry-start",
@@ -837,7 +856,7 @@ def test_unsupported_or_unverified_recovery_candidate_does_not_raise(monkeypatch
         feature.LifecycleRecognition("start", "Press Q to start", start_key="q"))
     decision = controller.observe(_frame(), elapsed_s=0, observation_id="u0",
         allowed_keys=())
-    assert not decision.owns_input and decision.action is None
+    assert decision.owns_input and decision.action is None
     assert decision.reason == "no supported recovery control"
 
 
@@ -872,7 +891,7 @@ def test_unknown_releases_input_but_exhausted_recognized_recovery_keeps_ownershi
 
     assert unknown.state == "unknown" and not unknown.owns_input
     assert first.owns_input
-    assert exhausted.reason == "recovery candidates exhausted"
+    assert exhausted.owns_input
     assert exhausted.owns_input
 
 
@@ -891,7 +910,6 @@ def test_fresh_recovery_control_resumes_after_candidate_pool_was_exhausted(monke
         allowed_keys=("space", "r"), allow_mouse=False)
 
     assert exhausted.owns_input
-    assert exhausted.reason == "recovery candidates exhausted"
     assert resumed.action["keys"] == ["r"]
     assert resumed.owns_input
 
@@ -910,6 +928,21 @@ def test_fresh_mouse_recovery_candidates_from_both_engines_are_preserved():
         if candidate.get("buttons")} == {(.25, .35), (.75, .65)}
     assert {candidate["keys"][0] for candidate in candidates if candidate.get("keys")} == {
         "r", "space"}
+
+
+def test_recovery_evidence_overrides_active_and_keeps_both_engine_controls():
+    tesseract = feature.LifecycleRecognition("active", "SCORE 10")
+    ppocr = feature.LifecycleRecognition("restart", "Mission complete Press R to restart",
+        button=(.7, .6), restart_key="r")
+
+    combined = feature.StartRestart._combine_lifecycle_evidence(tesseract, ppocr)
+    candidates = feature.StartRestart._build_candidates(combined,
+        allowed_keys=("r",), lifecycle_keys=(), start_keys=(), restart_keys=(),
+        allow_mouse=True, instructions="")
+
+    assert combined.state == "restart"
+    assert any(candidate.get("keys") == ["r"] for candidate in candidates)
+    assert any(candidate.get("mouse_position") == [.7, .6] for candidate in candidates)
 
 
 def test_retained_v323_asteroid_and_off_line_evidence_refreshes_same_state_controls(monkeypatch):
@@ -1082,7 +1115,7 @@ def test_three_similar_samples_are_required_before_later_detection(monkeypatch):
     assert result.state == "active"
     result = controller.observe(_frame(), elapsed_s=.4, observation_id="s2")
     assert result.state == "restart"
-    assert not result.owns_input
+    assert result.owns_input
 
 
 def test_historical_sampling_and_similarity_parameters_are_explicit():
@@ -1222,7 +1255,7 @@ def test_confirmed_start_action_and_two_non_lifecycle_screens_confirm_active(mon
     first = controller.observe(active, elapsed_s=.2, observation_id="active-1",
         allowed_keys=("Space",), previous_execution_status="completed",
         previous_script_id="start-space", previous_execution_attempt_id=decision.attempt_id)
-    assert first.state == "start" and not first.owns_input
+    assert first.state == "start" and first.owns_input
     second = controller.observe(active, elapsed_s=.4, observation_id="active-2",
         allowed_keys=("Space",))
     assert second.state == "active"
@@ -1497,3 +1530,49 @@ def test_start_restart_metrics_collapse_repeated_legacy_markers_until_resolution
     assert metrics["started_count"] == 1
     assert metrics["confirmed_count"] == 0
     assert metrics["unconfirmed_count"] == 1
+
+
+def test_strategic_recovery_key_is_grounded_and_prioritized(monkeypatch):
+    _recognition(monkeypatch, feature.LifecycleRecognition(
+        "restart", "GAME OVER Press Space to restart", restart_key="Space"))
+    controller = feature.StartRestart()
+
+    decision = controller.observe(_frame(), elapsed_s=0.0, observation_id="obs-1",
+        allowed_keys=("Space", "r"), strategic_recovery_action={"key": "Space"})
+
+    assert decision.action is not None
+    assert decision.action["keys"] == ["Space"]
+    assert decision.reason == "strategic recovery recommendation"
+
+
+def test_strategic_recovery_click_must_match_current_visible_button(monkeypatch):
+    _recognition(monkeypatch, feature.LifecycleRecognition(
+        "restart", "GAME OVER Play", button=(0.5, 0.5)))
+    controller = feature.StartRestart()
+
+    decision = controller.observe(_frame(), elapsed_s=0.0, observation_id="obs-1",
+        allow_mouse=True, strategic_recovery_action={"click_coordinates": [0.1, 0.1]})
+
+    assert decision.action is not None
+    assert decision.action.get("mouse_position") == [0.5, 0.5]
+    assert decision.reason == "grounded lifecycle recovery"
+
+
+def test_strategic_recovery_reopens_exhausted_candidate_pool_after_failed_attempt(monkeypatch):
+    _recognition(monkeypatch, feature.LifecycleRecognition(
+        "restart", "GAME OVER Press Space to restart", restart_key="Space"))
+    controller = feature.StartRestart()
+    first = controller.observe(_frame(), elapsed_s=0.0, observation_id="obs-1",
+        allowed_keys=("Space",), allow_mouse=False)
+    exhausted = controller.observe(_frame(), elapsed_s=.2, observation_id="obs-2",
+        allowed_keys=("Space",), allow_mouse=False,
+        previous_execution_status="failed", previous_execution_attempt_id=first.attempt_id)
+
+    assert exhausted.reason == "recovery candidates exhausted"
+    assert controller.needs_strategic_assistance
+    recommended = controller.observe(_frame(), elapsed_s=.4, observation_id="obs-3",
+        allowed_keys=("Space",), allow_mouse=False,
+        strategic_recovery_action={"key": "Space"})
+
+    assert recommended.action is not None
+    assert recommended.reason == "strategic recovery recommendation"

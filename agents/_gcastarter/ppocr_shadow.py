@@ -29,10 +29,14 @@ class PPOCRShadowWorker:
                  processor_factory: Callable[[], Any] | None = None,
                  trace_writer: Any = None,
                  score_callback: Callable[[float | int | None, SourceEvidence], None] | None = None,
+                 indicator_callback: Callable[[Any, SourceEvidence], None] | None = None,
+                 text_callback: Callable[[Any, SourceEvidence], None] | None = None,
                  lifecycle_callback: Callable[[Any, SourceEvidence, bytes], None] | None = None):
         self.debug_writer = debug_writer
         self.trace_writer = trace_writer
         self.score_callback = score_callback
+        self.indicator_callback = indicator_callback
+        self.text_callback = text_callback
         self.lifecycle_callback = lifecycle_callback
         self.root = Path(root) if root is not None else Path(__file__).resolve().parents[2]
         self.processor_factory = processor_factory or (lambda: _PPOCRProcess(self.root))
@@ -118,6 +122,16 @@ class PPOCRShadowWorker:
             try:
                 score = GetScore(capability_input)
                 self.score_callback(score.measurements.get("value"), score.source)
+            except Exception:
+                pass
+        if self.indicator_callback is not None:
+            try:
+                self.indicator_callback(GetHealth(capability_input), source)
+            except Exception:
+                pass
+        if self.text_callback is not None:
+            try:
+                self.text_callback(GetTextRegions(capability_input), source)
             except Exception:
                 pass
         if self.lifecycle_callback is not None:
