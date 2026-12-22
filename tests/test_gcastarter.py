@@ -896,6 +896,7 @@ def test_postmortem_disabled_does_not_import_or_call_analysis(monkeypatch, tmp_p
 @pytest.mark.parametrize(("backend", "model", "endpoint"), [
     ("gamescaling", "qwen3.8-27b-iq3-s", "http://127.0.0.1:30002/v1"),
     ("gamescaling", "qwen4-35b-a3b-compact", "http://127.0.0.1:8080/v1"),
+    ("gamescaling", "glimmer-nvfp4", "http://127.0.0.1:8080/v1"),
 ])
 def test_v2_policy_builds_each_openai_compatible_model_client(
         backend, model, endpoint):
@@ -927,7 +928,7 @@ def test_v2_cli_help_contains_only_starter_options(capsys):
         runner.main(["--help"])
     assert raised.value.code == 0
     help_text = capsys.readouterr().out.casefold()
-    assert "--cpu" in help_text and "--qwen4" in help_text and "--fasteval3" in help_text
+    assert "--cpu" in help_text and "--qwen4" in help_text and "--glimmer" in help_text and "--fasteval3" in help_text
     assert "agent57" not in help_text
     assert "tactical" not in help_text
     assert "hybrid" not in help_text
@@ -1164,6 +1165,39 @@ def test_gcastarter_qwen4_runner_uses_strata_endpoint(
         "model": "qwen4-35b-a3b-compact", "backend": "gamescaling",
         "endpoint": expected_endpoint, "version": runner.BENCHMARK_VERSION,
         "strategic_prompt": "v2", "reasoning_effort": "low"}
+    assert f"version={runner.VERSION}" in capsys.readouterr().out
+
+
+def test_gcastarter_glimmer_runner_uses_strata_endpoint(
+        monkeypatch, tmp_path, capsys):
+    import json
+    from pathlib import Path
+    import tools.gcastarter as runner
+
+    observed = {}
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "_preflight_model", lambda model, endpoint=None:
+        (observed.update(preflight=(model, endpoint)) or (True, None)))
+
+    async def fake_benchmark(args, *, game_started=None):
+        observed.update(model=args.strategic_model.model_id,
+            backend=args.strategic_model.backend, endpoint=args.strategic_model.endpoint,
+            reasoning_effort=args.strategic_model.reasoning_effort)
+        output = Path(args.evaluation.output)
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "results.json").write_text(json.dumps({"aggregate_score": 0.0,
+            "runs": [{"games": [{"game_id": game, "raw_score": 0,
+                "normalized_score": 0.0, "status": "complete"}
+                for game in args.evaluation.game_ids]}]}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+
+    assert runner.main(["--glimmer", "--fasteval", "--strategic-prompt", "v3"]) == 0
+    expected_endpoint = "http://127.0.0.1:8080/v1"
+    assert observed == {"preflight": ("glimmer-nvfp4", expected_endpoint),
+        "model": "glimmer-nvfp4", "backend": "gamescaling",
+        "endpoint": expected_endpoint, "reasoning_effort": None}
     assert f"version={runner.VERSION}" in capsys.readouterr().out
 
 

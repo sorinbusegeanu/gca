@@ -66,16 +66,16 @@ def test_gcastarter_v3_2_13_profile_remains_registered_as_predecessor():
     assert "adds debug-only PP-OCR gameplay text capture" in profile["profile_description"]
 
 
-def test_gcastarter_v3_2_19_is_registered_as_active_cli_profile():
+def test_gcastarter_v3_2_20_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.2.19"
-    assert BENCHMARK_VERSION == "V3.2.19-GCA-Starter"
+    assert VERSION == "V3.2.20"
+    assert BENCHMARK_VERSION == "V3.2.20-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
-    assert "passive/action-associated/uncertain indicator progress attribution" in profile["profile_description"]
+    assert "Meta Muse-Glimmer 1.5 30B" in profile["profile_description"]
 
 
 def test_explicit_version_still_enforces_registered_agent_compatibility():

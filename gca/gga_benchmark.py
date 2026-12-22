@@ -1955,6 +1955,11 @@ _VERSION_EXECUTION_PROFILES["V3.2.19-GCA-Starter"] = {
     "starter_version": "V3.2.19",
     "profile_description": "GCA Starter V3.2.19 extends debug-only observation evidence with passive/action-associated/uncertain indicator progress attribution, source-grounded current game state, stale spatial recommendation checks, repeated ineffective script/failure patterns, and validated execution/outcome evidence references; gameplay behavior, rewards, selection and recovery are unchanged",
 }
+_VERSION_EXECUTION_PROFILES["V3.2.20-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.2.19-GCA-Starter"],
+    "starter_version": "V3.2.20",
+    "profile_description": "GCA Starter V3.2.20 adds Meta Muse-Glimmer 1.5 30B through the existing OpenAI-compatible Strata endpoint as an opt-in strategic model; CPU gameplay and existing model choices are unchanged",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -2113,7 +2118,7 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.19"}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.2.20"}
 
 
 def latest_registered_version(agent: str,

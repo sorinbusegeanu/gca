@@ -26,16 +26,18 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V3.2.19"
-BENCHMARK_VERSION = "V3.2.19-GCA-Starter"
+VERSION = "V3.2.20"
+BENCHMARK_VERSION = "V3.2.20-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
     "qwen3.8": "qwen3.8-27b-iq3-s",
     "qwen4": "qwen4-35b-a3b-compact",
+    "glimmer": "glimmer-nvfp4",
 }
 QWEN38_ENDPOINT = "http://127.0.0.1:30002/v1"
 QWEN4_ENDPOINT = "http://127.0.0.1:8080/v1"
+GLIMMER_ENDPOINT = QWEN4_ENDPOINT
 
 
 def score_line(row: dict) -> str:
@@ -185,6 +187,8 @@ def _argument_parser() -> argparse.ArgumentParser:
         help="use qwen3.8-27b-iq3-s through http://127.0.0.1:30002/v1")
     backend.add_argument("--qwen4", action="store_true",
         help="use qwen4-35b-a3b-compact through Strata at http://127.0.0.1:8080/v1")
+    backend.add_argument("--glimmer", action="store_true",
+        help="use Meta Muse-Glimmer 1.5 30B (glimmer-nvfp4) through Strata at http://127.0.0.1:8080/v1")
     parser.add_argument("--cpu", action="store_true",
         help="run CPU script selection only; strategic model settings are inactive")
     parser.add_argument("--reasoning", choices=("off", "low", "medium", "high", "xhigh"),
@@ -449,10 +453,11 @@ def main(argv: list[str] | None = None) -> int:
     if cli.train and (cli.cpu or cli.eval_start_restart or
                       cli.fasteval or cli.fasteval3 or cli.fasteval5):
         parser.error("--train requires a strategic model and does not combine with evaluation modes")
-    model_key = "qwen4" if cli.qwen4 else "qwen3.8" if cli.qwen3_8 else cli.model
+    model_key = ("glimmer" if cli.glimmer else "qwen4" if cli.qwen4 else
+                 "qwen3.8" if cli.qwen3_8 else cli.model)
     model_id = MODEL_NAMES[model_key]
-    use_local_model_api = cli.qwen3_8 or cli.qwen4
-    endpoint = (QWEN4_ENDPOINT if cli.qwen4 else
+    use_local_model_api = cli.qwen3_8 or cli.qwen4 or cli.glimmer
+    endpoint = (GLIMMER_ENDPOINT if cli.glimmer else QWEN4_ENDPOINT if cli.qwen4 else
                 QWEN38_ENDPOINT if cli.qwen3_8 else None)
     eval_start_restart = bool(cli.eval_start_restart)
     if use_local_model_api and not cli.cpu and not eval_start_restart:
