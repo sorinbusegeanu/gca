@@ -1516,7 +1516,7 @@ def test_button_region_ocr_attempts_are_bounded(monkeypatch):
     assert 0 < len(calls) <= feature.MAX_BUTTON_OCR_ATTEMPTS
 
 
-def test_postmortem_reports_per_game_verified_start_restart_average():
+def test_postmortem_renderer_includes_deterministic_recovery_counts():
     from tools.gga_postmortem import calculate_start_restart_metrics, render_postmortem
 
     events = [
@@ -1532,11 +1532,12 @@ def test_postmortem_reports_per_game_verified_start_restart_average():
     metrics = calculate_start_restart_metrics(events)
     assert metrics["start_average_s"] == 2.0
     assert metrics["restart_average_s"] == 4.0
-    report = render_postmortem({"episodes": [{"game_id": "example", "duration_s": 14,
-        "trace_metrics": {"strategic_llm": {"findings_count": 0}},
-        "start_restart_metrics": metrics}]})
-    assert "## Start_Restart timing" in report
-    assert "| example | 2.00s | 4.00s | 3.00s | 2 | 0 |" in report
+    report = render_postmortem({"episodes": [{"game_id": "example",
+        "episode_id": "episode-1", "benchmark_score": {},
+        "start_restart_metrics": {**metrics, "attempt_count": metrics["started_count"],
+            "successful_recovery_count": metrics["confirmed_count"],
+            "failed_recovery_count": metrics["unconfirmed_count"]}}], "games": []})
+    assert "Recovery attempts / confirmed / unconfirmed: 2 / 2 / 0" in report
 
 
 def test_start_restart_metrics_deduplicate_and_pair_recovery_ids():

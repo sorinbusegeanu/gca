@@ -35,6 +35,14 @@ The `gca-score-optimization` skill orchestrates these supporting workflows and g
 
 Read the latest and relevant historical postmortems for the selected game.
 
+Treat the deterministic postmortem as an index and measurement report, not a
+causal assessment. Use its event IDs, observation IDs, request IDs, execution IDs
+and artifact paths to inspect the referenced raw traces, screenshots, strategic
+prompt and response files, script definitions and current source. Establish the
+observed behavior, then confirm or reject its cause in the implementation. Keep
+ambiguous associations and unavailable evidence unresolved until raw artifacts or
+source establish the link; do not treat a measured correlation as a root cause.
+
 Prioritize gameplay problems according to their expected score impact. Verify findings against current source code, execution traces, screenshots and strategic responses.
 
 Focus on evidence-supported improvements to:

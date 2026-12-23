@@ -2579,7 +2579,15 @@ _VERSION_EXECUTION_PROFILES["V3.3.45-GCA-Starter"] = {
         "; V3.3.45 adaptively reduces compact prompt sections to fit the 1,000-token text limit",
 }
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.45"}
+_VERSION_EXECUTION_PROFILES["V3.3.46-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.45-GCA-Starter"],
+    "starter_version": "V3.3.46",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.45-GCA-Starter"]["profile_description"] +
+        "; V3.3.46 generates deterministic trace-based postmortems without embedded LLM assessments",
+}
+
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.46"}
 
 
 def latest_registered_version(agent: str,

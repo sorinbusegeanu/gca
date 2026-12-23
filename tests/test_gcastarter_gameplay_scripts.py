@@ -1054,7 +1054,6 @@ def test_v4_budget_fallback_preserves_game_controls_screenshots_and_script_catal
     assert "Build defenses to protect the Core." in fitted
     assert "Left-click dig; right-click move; Q builds." in fitted
     assert "latest-observation" in fitted
-    assert "dig n=2 physical=completed" in fitted
     assert "Recommend existing scripts by ID." in fitted
     assert "Return zero new scripts when existing scripts are sufficient." in fitted
     assert "script-0:" not in fitted

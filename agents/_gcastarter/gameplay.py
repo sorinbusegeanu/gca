@@ -2078,24 +2078,16 @@ class GcaStarterGameplayMixin:
                         break
                 return "\n".join(lines[start + 1:end]).strip()
 
-            def newest_records(source, heading, count, max_chars):
+            def newest_records(source, heading, count):
                 body = section_body(source, heading)
                 records = [line.strip() for line in body.splitlines()
                     if line.strip().startswith(("{", "["))]
                 if records:
-                    rows = records[-count:]
-                    return "\n".join(row if len(row) <= max_chars else
-                        row[:max_chars] + " …[truncated]" for row in rows)
-                lines = [line.strip() for line in body.splitlines()
-                    if line.strip() and not line.strip().casefold().startswith((
-                        "evaluate physical execution", "runtime acceptance indicates",
-                        "pixel change measures", "pixel change indicates"))]
-                if not lines:
-                    return ""
-                row = lines[-1]
-                return row if len(row) <= max_chars else row[:max_chars] + " …[truncated]"
+                    return "\n".join(records[-count:])
+                lines = [line.strip() for line in body.splitlines() if line.strip()]
+                return lines[-1] if lines else ""
 
-            def compact_catalogue(source, count, max_chars):
+            def compact_catalogue(source, count):
                 body = section_body(source, "Available scripts")
                 lines = [line.strip() for line in body.splitlines()]
                 if not lines:
@@ -2111,13 +2103,12 @@ class GcaStarterGameplayMixin:
                     if line and not line.casefold().startswith(
                         "compatible script catalogue")]
                 bounded_entries = []
-                remaining_chars = max_chars
+                remaining_chars = 1200
                 for entry in reversed(entries[-count:]):
                     if remaining_chars <= 0:
                         break
-                    excerpt = entry[:remaining_chars]
-                    bounded_entries.append(excerpt)
-                    remaining_chars -= len(excerpt)
+                    bounded_entries.append(entry[:remaining_chars])
+                    remaining_chars -= len(entry)
                 bounded_entries.reverse()
                 bounded_instructions = [line[:240] for line in instructions[:4]]
                 return "\n".join([*labels, *bounded_entries, *bounded_instructions])
@@ -2133,45 +2124,26 @@ class GcaStarterGameplayMixin:
                 if screenshot_match else "")
             response_contract = section_body(fallback_source_prompt,
                 "## Response contract")
-            # First keep the richest compact evidence. Tighten catalogue,
-            # screenshot index and evidence records only when the measured
-            # combined system/user text still exceeds the configured budget.
-            for script_count, script_chars, game_line_chars, screenshot_count, evidence_chars in (
-                    (10, 700, 600, 6, 260),
-                    (5, 450, 420, 4, 220),
-                    (3, 300, 320, 3, 180),
-                    (1, 180, 240, 2, 120)):
-                compact_parts = []
-                if game_context:
-                    bounded_game = "\n".join(line[:game_line_chars]
-                        for line in game_context.splitlines() if line.strip())
-                    compact_parts.append("## Game\n" + bounded_game)
-                if screenshot_index_text:
-                    screenshot_ids = screenshot_index_text.split()
-                    compact_parts.append("## Current screenshots\n" +
-                        " ".join(screenshot_ids[-screenshot_count:]))
-                if response_contract:
-                    compact_parts.append("## Response contract\n" +
-                        response_contract[:400])
-                catalogue = compact_catalogue(fallback_source_prompt,
-                    script_count, script_chars)
-                if catalogue:
-                    compact_parts.append("## Available scripts\n" + catalogue)
-                for heading, title in (
-                        ("Objective indicators", "## Known indicators"),
-                        ("Gameplay feedback", "## Recent failure feedback"),
-                        ("Execution history", "## Recent execution"),
-                        ("Current objective values", "## Current objective values")):
-                    records = newest_records(fallback_source_prompt, heading, 1,
-                        evidence_chars)
-                    if records:
-                        compact_parts.append(title + "\n" + records)
-                if not compact_parts:
-                    break
+            compact_parts = []
+            if game_context:
+                compact_parts.append("## Game\n" + game_context)
+            if screenshot_index_text:
+                compact_parts.append("## Current screenshots\n" + screenshot_index_text)
+            if response_contract:
+                compact_parts.append("## Response contract\n" + response_contract)
+            catalogue = compact_catalogue(fallback_source_prompt, 10)
+            if catalogue:
+                compact_parts.append("## Available scripts\n" + catalogue)
+            for heading, title in (
+                    ("Objective indicators", "## Known indicators"),
+                    ("Gameplay feedback", "## Recent failure feedback"),
+                    ("Current objective values", "## Current objective values")):
+                records = newest_records(fallback_source_prompt, heading, 1)
+                if records:
+                    compact_parts.append(title + "\n" + records)
+            if compact_parts:
                 prompt = "\n\n".join(compact_parts)
                 final_estimate = estimate(prompt)
-                if final_estimate.total_input_tokens <= STRATEGIC_TEXT_INPUT_TOKEN_LIMIT:
-                    break
         if final_estimate.total_input_tokens > STRATEGIC_TEXT_INPUT_TOKEN_LIMIT:
             raise ValueError("strategic system prompt, response schema and minimum request "
                 f"context exceed the {STRATEGIC_TEXT_INPUT_TOKEN_LIMIT}-token non-image "

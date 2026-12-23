@@ -175,3 +175,29 @@
 - Version: V3.3.44 / `V3.3.44-GCA-Starter`.
 - Tests: affected suites 281 passed, 1 unrelated command-count test deselected; `git diff --check` passed.
 - Matched FastEval3 validation: pending. Baseline for this iteration: V3.3.43 best validated mean normalized 0.325556 from `v3343-20261223_130052-gcastarter`.
+
+## Iteration 3 completed — V3.3.44
+
+- Scores: normalized mean 0.261667, raw mean 157.0, 3/3 episodes. Response P50/P95: 4.994214/7.007620 s.
+- Artifacts: `data/experiments/v3344-20261223_132147-gcastarter/`, `abti/v3344-20261223_132147-gcastarter/`.
+- Trace diagnosis: 57 normal strategic request preparations failed against the 1,000-token limit; only 35 requests submitted across the three episodes. This confirmed that retaining execution history without reducing the other fallback sections was not sufficient.
+- Decision: do not retain V3.3.44; V3.3.43 remains best validated. Implement a measured adaptive compaction attempt in V3.3.45.
+
+## Iteration 4 completed — V3.3.45
+
+- Correction: final fallback progressively reduces catalogue, screenshot-index and evidence text based on measured total system/user tokens. Actual full V4 system prompt and schema are covered by the regression test.
+- Tests: affected GCA Starter/gameplay/version suites 281 passed, 1 unrelated registry-forwarding command-count assertion deselected; `git diff --check` passed.
+- Two matched FastEval3 evaluations completed: raw 146/116/232 (mean 164.667, normalized 0.274444, P50/P95 5.167733/6.238296 s) and raw 172/165/209 (mean 182.000, normalized 0.303333, P50/P95 4.920104/6.798149 s). The latter postmortem stage failed, so only deterministic result/trace measures are used.
+- Artifacts: `data/experiments/v3345-20261223_133943-gcastarter/`, `abti/v3345-20261223_133943-gcastarter/`, `data/experiments/v3345-20261223_135910-gcastarter/`, `abti/v3345-20261223_135910-gcastarter/`.
+- Scheduler traces: zero prompt-preparation failures across both V3.3.45 FastEval3 runs; 187 strategic requests were submitted across six episodes. This corrects the V3.3.44 preparation failure, but score remains the primary criterion.
+- Comparison: V3.3.45 combined normalized mean 0.288889 is 0.004722 (1.6%) below V3.3.43 combined mean 0.293611. V3.3.43 also contains the highest individual FastEval3 mean, 0.325556. V3.3.45 did not establish a new best score.
+- Rollback: restore V3.3.43 prompt-budget fallback and set it as active default. Preserve V3.3.44/V3.3.45 registrations and artifacts as historical experiments. Do not run another benchmark.
+
+## Skill execution complete — 2026-12-23 14:19 UTC
+
+- Initial comparable V4 score: V3.3.42 normalized mean 0.232778.
+- Best validated implementation: V3.3.43. Its best FastEval3 mean is 0.325556; two-run combined mean is 0.293611, an improvement of 0.060833 normalized (+26.1%) over V3.3.42.
+- Final retained version: V3.3.43. V3.3.44 and V3.3.45 are retained as experiment registrations/artifacts only; active version is restored to V3.3.43.
+- Iterations: four (baseline, V3.3.43 fallback correction, V3.3.44 execution-history experiment, V3.3.45 measured-budget experiment), with matched confirmation runs as recorded above.
+- Duration: approximately 1 hour 55 minutes from 12:24 UTC to 14:19 UTC.
+- Remaining actionable evidence: V3.3.43 fallback requests still had 8 total preparation failures across six episodes; prompt preparation needs a narrower follow-up, but the more aggressive V3.3.45 representation did not score better. Cavebots continues to show stale/spatially speculative actions and weak early economy/defense transitions; the postmortems do not establish a new code-level cause. Postmortem prose also misstates some final evaluator scores, and one V3.3.45 postmortem stage failed. No further benchmark was run after the user's instruction.

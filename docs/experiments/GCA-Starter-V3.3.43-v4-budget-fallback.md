@@ -48,6 +48,19 @@ Artifacts:
 - `abti/v3343-20261223_124058-gcastarter/postmortem.md`
 - `abti/v3343-20261223_130052-gcastarter/postmortem.md`
 
-Follow-up iteration V3.3.44 also retains the latest execution-history record in
-the final V4 fallback, since the V3.3.43 prompt dump showed this section was
-still omitted. Its matched FastEval3 score validation is pending.
+Follow-up prompt-budget experiments:
+
+| Version/run | Mean raw | Mean normalized | Prompt preparation trace |
+|---|---:|---:|---|
+| V3.3.44, `v3344-20261223_132147-gcastarter` | 157.000 | 0.261667 | 57 preparation failures; 35 submitted requests |
+| V3.3.45, `v3345-20261223_133943-gcastarter` | 164.667 | 0.274444 | 0 preparation failures; 94 submitted requests |
+| V3.3.45, `v3345-20261223_135910-gcastarter` | 182.000 | 0.303333 | 0 preparation failures; 93 submitted requests |
+
+V3.3.44 added execution history but failed the 1,000-token limit on many
+ordinary requests. V3.3.45 adapted the fallback sections to the measured budget
+and restored request submission. Across the two V3.3.45 runs, the combined mean
+was 0.288889, below V3.3.43's combined 0.293611. V3.3.43 is therefore restored
+as the active version under the score-based selection rule. The V3.3.44 and
+V3.3.45 profile registrations and artifacts remain for historical comparison.
+No further benchmark was run after the user requested that no new benchmark be
+launched.
