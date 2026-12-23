@@ -1,0 +1,53 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+NOTEBOOK = Path('docs/gga-starter-qwen4-gcastarter-v3.3.29.ipynb')
+CODE_DATASET = 'zodrak/gcastarter-v3-3-29-source'
+QWEN_MODEL = 'huikang/qwen4-35b-a3b-fp8/transformers/default/2'
+
+
+def test_notebook_uses_versioned_gcastarter_source_and_qwen4_runtime():
+    notebook = json.loads(NOTEBOOK.read_text())
+    cells = notebook['cells']
+    code = '\n'.join(''.join(cell.get('source', ())) for cell in cells
+                    if cell.get('cell_type') == 'code')
+
+    assert notebook['metadata']['gca']['code_dataset'] == CODE_DATASET
+    assert CODE_DATASET in code
+    assert 'gcastarter-source-manifest.json' in code
+    assert 'expanded_root' in code
+    assert 'gcastarter-source.zip' in code
+    assert "from tools.gcastarter import" not in code
+    assert "ast.parse((GCA_SOURCE_ROOT / 'tools/gcastarter.py')" in code
+    assert QWEN_MODEL in json.dumps(notebook['metadata'])
+    assert "get('gcastarter_version')" in code
+    assert 'transformers==5.26.0' in code
+    assert "os.environ['USE_HUB_KERNELS'] = 'NO'" in code
+    assert 'use_kernels=False' in code
+    assert "quantization_config['dequantize'] = True" in code
+    assert 'dtype=torch.bfloat16' in code
+
+
+def test_notebook_routes_four_starter_specialists_and_other_games_to_gcastarter():
+    notebook = json.loads(NOTEBOOK.read_text())
+    code = '\n'.join(''.join(cell.get('source', ())) for cell in notebook['cells']
+                    if cell.get('cell_type') == 'code')
+
+    for specialist in ('off_line', 'blarglike', 'asteroid_capitalist', 'cavebots'):
+        assert f"'{specialist}'" in code
+    assert 'from agents.gga_adapter import Agent as GCAAgent' in code
+    assert "'agent_kind': 'gcastarter'" in code
+    assert "'gcastarter_architecture': 'script_v2'" in code
+    assert 'GGAInferenceServer().run()' in code
+    assert 'class Agent:' in code
+
+
+def test_four_specialist_implementation_cells_match_the_reference_notebook():
+    reference = json.loads(Path('docs/gga-starter-qwen4-35b-a3b.ipynb').read_text())
+    notebook = json.loads(NOTEBOOK.read_text())
+    reference_sources = [reference['cells'][index]['source'] for index in range(3, 8)]
+    packaged_sources = [notebook['cells'][index]['source'] for index in range(5, 10)]
+
+    assert packaged_sources == reference_sources

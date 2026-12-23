@@ -1,6 +1,7 @@
 """Build and verify the offline GCA source package used by the Kaggle notebook."""
 from __future__ import annotations
 
+import ast
 import argparse
 import hashlib
 import json
@@ -182,6 +183,80 @@ def verify_source_archive(path: Path) -> bool:
             if _sha256(data) != digest:
                 raise ValueError(f"source bundle checksum mismatch for {relative}")
     return True
+
+
+def build_gcastarter_source_dataset(root: Path, destination: Path, *,
+                                    dataset_id: str) -> dict[str, Any]:
+    """Build a Kaggle-uploadable source-only dataset for the active GCA Starter.
+
+    Keeping this separate from the model/dependency wheelhouse lets a notebook
+    remain pinned to one dataset slug while its code input advances by dataset
+    version. The manifest identifies both the Starter release and exact source
+    tree included in the archive.
+    """
+    root, destination = Path(root).resolve(), Path(destination).resolve()
+    if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", dataset_id):
+        raise ValueError(f"invalid Kaggle dataset ID: {dataset_id!r}")
+    version_source = root / "tools" / "gcastarter.py"
+    if not version_source.is_file():
+        raise ValueError(f"GCA Starter version source is missing: {version_source}")
+    tree = ast.parse(version_source.read_text(encoding="utf-8"), filename=str(version_source))
+    version_values: dict[str, str] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id in {"VERSION", "BENCHMARK_VERSION"}:
+                    value = ast.literal_eval(node.value)
+                    if isinstance(value, str):
+                        version_values[target.id] = value
+    starter_version = version_values.get("VERSION")
+    benchmark_version = version_values.get("BENCHMARK_VERSION")
+    if not starter_version or not benchmark_version:
+        raise ValueError("tools/gcastarter.py does not declare both release version constants")
+
+    destination.mkdir(parents=True, exist_ok=True)
+    archive_path = destination / "gcastarter-source.zip"
+    build_source_archive(root, archive_path)
+    verify_source_archive(archive_path)
+    with zipfile.ZipFile(archive_path) as archive:
+        embedded = json.loads(archive.read("gca_source/BUNDLE-MANIFEST.json"))
+    records = embedded["files"]
+    tree_payload = "".join(f"{name}\0{digest}\n" for name, digest in sorted(records.items()))
+    manifest = {
+        "format": 1,
+        "dataset_id": dataset_id,
+        "gcastarter_version": starter_version,
+        "benchmark_version": benchmark_version,
+        "source_revision": embedded["revision"],
+        "source_working_tree_dirty": embedded.get("working_tree_dirty"),
+        "source_tree_sha256": _sha256(tree_payload.encode("utf-8")),
+        "source_archive": archive_path.name,
+        "source_archive_sha256": _sha256_file(archive_path),
+        "source_file_count": len(records),
+    }
+    (destination / "gcastarter-source-manifest.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    title = f"GCA Starter {starter_version} Source"
+    dataset_slug = dataset_id.split("/", 1)[1]
+    metadata = {"title": title, "id": dataset_id, "licenses": [{"name": "apache-2.0"}]}
+    metadata_text = json.dumps(metadata, indent=2) + "\n"
+    # `datasets create` expects the singular filename while `datasets version`
+    # currently reads the plural spelling. Keep both identical for repeatable updates.
+    for metadata_name in ("dataset-metadata.json", "datasets-metadata.json"):
+        (destination / metadata_name).write_text(metadata_text, encoding="utf-8")
+    (destination / "README.md").write_text(
+        f"# {title}\n\n"
+        f"This source-only Kaggle dataset packages `{benchmark_version}` from the GCA working tree.\n"
+        "The archive carries an internal file checksum manifest; the adjacent dataset manifest\n"
+        "records the release, base Git revision, dirty-tree state, complete source-tree hash,\n"
+        "and archive checksum. Model weights and Python/CUDA dependencies remain in the\n"
+        "separate Qwen4 and official GGA inputs.\n\n"
+        "To update code without editing the notebook, rebuild this folder with\n"
+        f"`build_gcastarter_source_dataset(Path('.'), output, dataset_id='{dataset_id}')`\n"
+        "and publish it as a new version of this same Kaggle dataset. The notebook resolves\n"
+        f"the attached `{dataset_slug}` input and validates its manifest at startup.\n",
+        encoding="utf-8")
+    return manifest
 
 
 def _lumine_server_paths(root: Path) -> list[Path]:

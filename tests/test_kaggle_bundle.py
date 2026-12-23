@@ -12,6 +12,7 @@ import pytest
 from PIL import Image
 
 from tools.kaggle_bundle import (
+    build_gcastarter_source_dataset,
     build_lumine2_server_archive,
     build_source_archive,
     deployment_agent_config,
@@ -82,6 +83,30 @@ def test_source_archive_verification_rejects_tampered_payload(tmp_path):
             target.writestr(item, payload)
     with pytest.raises(ValueError, match="checksum"):
         verify_source_archive(tampered)
+
+
+def test_gcastarter_code_dataset_records_release_and_exact_source_tree(tmp_path):
+    source = tmp_path / "source"
+    (source / "tools").mkdir(parents=True)
+    (source / "agents").mkdir()
+    (source / "tools/gcastarter.py").write_text(
+        'VERSION = "V3.3.29"\nBENCHMARK_VERSION = "V3.3.29-GCA-Starter"\n')
+    (source / "agents/gcastarter.py").write_text("# packaged agent\n")
+    output = tmp_path / "dataset"
+
+    manifest = build_gcastarter_source_dataset(
+        source, output, dataset_id="zodrak/gcastarter-v3-3-29-source")
+
+    assert manifest["gcastarter_version"] == "V3.3.29"
+    assert manifest["benchmark_version"] == "V3.3.29-GCA-Starter"
+    assert manifest["source_tree_sha256"]
+    assert manifest["source_archive_sha256"] == hashlib.sha256(
+        (output / "gcastarter-source.zip").read_bytes()).hexdigest()
+    assert manifest["source_file_count"] == 2
+    assert json.loads((output / "datasets-metadata.json").read_text())["id"] == (
+        "zodrak/gcastarter-v3-3-29-source")
+    assert json.loads((output / "dataset-metadata.json").read_text())["id"] == (
+        "zodrak/gcastarter-v3-3-29-source")
 
 
 def test_lumine2_archive_preserves_current_server_tree_and_provenance(tmp_path):
