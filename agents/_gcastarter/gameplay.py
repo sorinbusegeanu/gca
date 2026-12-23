@@ -2127,6 +2127,7 @@ class GcaStarterGameplayMixin:
             llm_images = [prepare_strategic_screenshot(path, self._strategic_temp.name)
                           for path in images]
         request_id = uuid.uuid4().hex
+        attached_image_count = len(llm_images)
         self._strategic_request_id = request_id
         self._strategic_request_started_at = time.monotonic()
         self._strategic_submission = {"request_id": request_id, "prompt": prompt,
@@ -2143,6 +2144,7 @@ class GcaStarterGameplayMixin:
                 if request_type == "strategic_scripts" else None),
             "submitted_screenshot_observation_ids": [str(item["observation_id"])
                 for item in image_index if item.get("observation_id")],
+            "attached_image_count": attached_image_count,
             "estimated_input_tokens": input_tokens,
             "request_type": request_type, "recovery_id": recovery_id,
             "context_generation": int(getattr(self, "_strategic_context_generation", 0)),
@@ -2165,21 +2167,29 @@ class GcaStarterGameplayMixin:
             "spatial_findings_present": bool(re.search(r"(?im)^\s*SPATIAL:",
                 str(getattr(self, "_previous_strategic_findings", ""))))}
         writer = getattr(self, "_trace_writer", None)
+        request_event_payload = {"request_id": request_id,
+            "request_type": request_type, "model": self.strategic_model_id,
+            "strategic_prompt_variant": self.strategic_prompt_variant,
+            "reasoning_effort": self._strategic_submission["reasoning_effort"],
+            "source_observation_id": getattr(observation, "observation_id", None),
+            "attached_image_count": attached_image_count,
+            "screenshot_observation_ids": [item["observation_id"] for item in image_index],
+            "execution_history_available": self._strategic_submission[
+                "execution_history_available"],
+            "execution_history_submitted": self._strategic_submission[
+                "execution_history_submitted"]}
         if writer is not None:
-            writer.emit("model.request.created", {"request_id": request_id,
-                "request_type": request_type, "model": self.strategic_model_id,
-                "strategic_prompt_variant": self.strategic_prompt_variant,
-                "reasoning_effort": self._strategic_submission["reasoning_effort"],
-                "source_observation_id":
-                    getattr(observation, "observation_id", None),
-                "screenshot_observation_ids": [item["observation_id"] for item in image_index],
-                "execution_history_available": self._strategic_submission[
-                    "execution_history_available"],
-                "execution_history_submitted": self._strategic_submission[
-                    "execution_history_submitted"]},
+            writer.emit("model.request.created", request_event_payload,
                 elapsed_s=observation.t, correlations={"request_id": request_id,
                     "observation_id": getattr(observation, "observation_id", None)},
                 critical=False)
+        debug_writer = getattr(self, "debug_dump_writer", None)
+        submit_debug_event = getattr(debug_writer, "submit_event", None)
+        if callable(submit_debug_event):
+            submit_debug_event("model.request.created", request_event_payload,
+                elapsed_s=observation.t,
+                observation_id=getattr(observation, "observation_id", None),
+                request_id=request_id)
 
         self._metrics["gcastarter_strategic_requests"] = int(
             self._metrics.get("gcastarter_strategic_requests", 0)) + 1
@@ -2566,6 +2576,8 @@ class GcaStarterGameplayMixin:
         writer = getattr(self, "debug_dump_writer", None)
         if writer is None:
             return
+        metadata = {**metadata, "attached_image_count": submission.get(
+            "attached_image_count")}
         def submit_on_worker():
             started = time.monotonic()
             body = {"system_prompt": submission.get("system_prompt"),

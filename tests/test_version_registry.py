@@ -70,8 +70,8 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.3.37"
-    assert BENCHMARK_VERSION == "V3.3.37-GCA-Starter"
+    assert VERSION == "V3.3.38"
+    assert BENCHMARK_VERSION == "V3.3.38-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
@@ -83,6 +83,8 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     assert "reports runtime score-reward events independently of formal A03 assessments" in profile[
         "profile_description"]
     assert "removes pixel-change-only learning" in profile["profile_description"]
+    assert "records the exact image-path count passed with each strategic request" in profile[
+        "profile_description"]
     assert "accepts delayed PP-OCR lifecycle evidence" in profile["profile_description"]
     assert "excludes spatial LLM scripts at selection time" in profile["profile_description"]
     assert "content-derived IDs" in profile["profile_description"]

@@ -294,6 +294,84 @@ def test_pending_strategic_request_gets_terminal_trace_on_episode_end():
     assert not policy._strategic_submissions
 
 
+def test_strategic_request_trace_counts_images_passed_to_client():
+    import asyncio
+    from pathlib import Path
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    class Trace:
+        def __init__(self):
+            self.events = []
+        def emit(self, event_type, payload, **kwargs):
+            self.events.append((event_type, dict(payload), kwargs))
+
+    class Debug:
+        def __init__(self):
+            self.events = []
+        def submit_event(self, event_type, payload, **kwargs):
+            self.events.append((event_type, dict(payload), kwargs))
+
+    class Client:
+        model = "test-model"
+        reasoning_effort = "off"
+        def __init__(self):
+            self.image_paths = None
+            self.wait = asyncio.Event()
+        async def run_structured(self, *, prompt, image_paths, schema):
+            self.image_paths = list(image_paths)
+            await self.wait.wait()
+
+    async def run():
+        policy = object.__new__(GcaStarterGameplayMixin)
+        policy._strategic_task = None
+        policy._script_library = object()
+        policy._strategic_max_scripts = 10
+        policy._strategic_max_words = 50
+        policy.strategic_prompt_variant = "v3"
+        policy.strategic_model_id = "test-model"
+        policy.backend = "gamescaling"
+        policy.client = Client()
+        policy._strategic_context_generation = 2
+        policy._strategic_request_sources = {}
+        policy._strategic_submissions = {}
+        policy._strategic_previous_submit_monotonic = None
+        policy._strategic_request_started_at = None
+        policy._strategic_request_id = None
+        policy._script_queue = []
+        policy._previous_strategic_findings = ""
+        policy._strategic_observation_capture_monotonic = {}
+        policy._trace_writer = Trace()
+        policy.debug_dump_writer = Debug()
+        policy._metrics = {}
+        policy._strategic_request_finished = lambda *_args: None
+        observation = SimpleNamespace(t=12.0, observation_id="obs-12")
+        source_images = [Path("source-a.jpg"), Path("source-b.jpg"), Path("source-c.jpg")]
+        attached_images = [Path("prepared-a.jpg"), Path("prepared-b.jpg")]
+        image_index = [
+            {"t": 10.0, "observation_id": "obs-10"},
+            {"t": 11.0, "observation_id": "obs-11"},
+        ]
+        prepared = ("request prompt", source_images, image_index, attached_images,
+            {"system_prompt": "system", "schema": {"type": "object"},
+             "estimated_input_tokens": 100, "execution_history": []})
+
+        assert policy._submit_strategic_request_internal(observation,
+            prepared=prepared, scheduled_monotonic=0.0)
+        await asyncio.sleep(0)
+        request = next(row for row in policy._trace_writer.events
+            if row[0] == "model.request.created")
+        assert len(policy.client.image_paths) == 2
+        assert request[1]["attached_image_count"] == len(policy.client.image_paths)
+        debug_request = next(row for row in policy.debug_dump_writer.events
+            if row[0] == "model.request.created")
+        assert debug_request[1]["attached_image_count"] == len(policy.client.image_paths)
+        policy._strategic_task.cancel()
+        await asyncio.gather(policy._strategic_task, return_exceptions=True)
+
+    asyncio.run(run())
+
+
 def test_indicator_progress_distinguishes_passive_single_action_and_ambiguous_changes():
     from agents._gcastarter.gameplay import _indicator_progress_attribution
 

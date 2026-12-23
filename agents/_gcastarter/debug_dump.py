@@ -199,6 +199,7 @@ class AsyncDebugDumpWriter:
         common = {"request_type": metadata.get("request_type", "gameplay"),
             "model": metadata.get("model"), "prompt_ref": prompt_path,
             "response_ref": answer_path, "screenshot_refs": list(dict.fromkeys(refs)),
+            "attached_image_count": metadata.get("attached_image_count"),
             "request_started_monotonic": metadata.get("request_started_monotonic"),
             "response_arrived_monotonic": metadata.get("response_arrived_monotonic"),
             "status": metadata.get("status"), "raw_text": metadata.get("raw_text"),

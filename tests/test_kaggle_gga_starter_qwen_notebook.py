@@ -17,7 +17,10 @@ def test_qwen4_starter_notebook_has_offline_model_and_hardware_contract():
     assert "transformers==5.26.0" in code
     assert "--no-index" in code
     assert "--find-links" in code
-    assert "os.environ['USE_HUB_KERNELS'] = 'NO'" in code
+    assert "os.environ['USE_HUB_KERNELS'] = 'YES'" in code
+    assert "os.environ['HF_HUB_OFFLINE'] = '1'" in code
+    assert "load_finegrained_fp8_kernel()" in code
+    assert "Verified offline finegrained-FP8 grouped matmul kernel" in code
     assert "os.environ['KERNELS_CACHE'] = str(kernel_cache)" in code
     assert "finegrained-fp8-cache-manifest.json" in code
     assert "kernels==0.19.3" in code

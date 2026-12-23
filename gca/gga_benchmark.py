@@ -2515,7 +2515,15 @@ _VERSION_EXECUTION_PROFILES["V3.3.37-GCA-Starter"] = {
         "; V3.3.37 refreshes Start_Restart candidates when lifecycle classification changes during a pending native execution",
 }
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.37"}
+_VERSION_EXECUTION_PROFILES["V3.3.38-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.37-GCA-Starter"],
+    "starter_version": "V3.3.38",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.37-GCA-Starter"]["profile_description"] +
+        "; V3.3.38 records the exact image-path count passed with each strategic request in the request trace and debug inference events",
+}
+
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.38"}
 
 
 def latest_registered_version(agent: str,
