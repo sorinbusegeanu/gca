@@ -70,7 +70,9 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("gcastarter_visible_score_feedback", "Asynchronous visible-score extraction and strategy reward feedback", "use_agent57"),
     CapabilityDefinition("gcastarter_debug_evidence", "Optional correlated GCA Starter debug evidence capture", "gcastarter_debug"),
     CapabilityDefinition("gcastarter_ppocr_shadow", "Asynchronous PP-OCRv5 shadow extraction using CUDA when available, with CPU fallback", "gcastarter_debug"),
+    CapabilityDefinition("gcastarter_ocr_comparison", "Opt-in source-correlated Tesseract and PP-OCR paired comparison", "gcastarter_ocr_comparison_enabled"),
     CapabilityDefinition("gcastarter_objective_indicator_change_logging", "Source-correlated changes in valid OCR resource indicator values with overlapping executed scripts", "gcastarter_debug"),
+    CapabilityDefinition("gcastarter_objective_reward_learning", "Normalized objective-indicator rewards credited to verified GCA Starter scripts", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_gameplay_failure_feedback", "OCR failure messages correlated with completed executions and applied to CPU action learning", "gcastarter_debug"),
     CapabilityDefinition("gcastarter_gameplay_outcome_assessment", "Debug-only strategic assessment of executed script outcomes against physical and visual evidence", "gcastarter_debug"),
 )
@@ -184,10 +186,17 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
             return bool(config.get("gcastarter_debug", False) and
                 config.get("gcastarter_architecture") == "script_v2" and
                 config.get("gcastarter_ppocr_enabled", True))
+        if definition.capability_id == "gcastarter_ocr_comparison":
+            return bool(config.get("gcastarter_debug", False) and
+                config.get("gcastarter_architecture") == "script_v2" and
+                config.get("gcastarter_ppocr_enabled", True) and
+                config.get("gcastarter_ocr_comparison_enabled", False))
         if definition.capability_id == "gcastarter_objective_indicator_change_logging":
             return bool(config.get("gcastarter_debug", False) and
                 config.get("gcastarter_architecture") == "script_v2" and
                 config.get("gcastarter_ppocr_enabled", True))
+        if definition.capability_id == "gcastarter_objective_reward_learning":
+            return config.get("gcastarter_architecture") == "script_v2"
         if definition.capability_id == "gcastarter_gameplay_failure_feedback":
             return bool(config.get("gcastarter_debug", False) and
                 config.get("gcastarter_architecture") == "script_v2" and
@@ -321,11 +330,19 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "gcastarter_ppocr_shadow":
         return (kind == "gcastarter.ppocrv5" and state == "complete" and
                 payload.get("inference_device") in {"gpu:0", "cpu"})
+    if capability_id == "gcastarter_ocr_comparison":
+        return (kind == "gcastarter.ocr_comparison" and
+            state == "paired" and bool(payload.get("source_observation_id")))
     if capability_id == "gcastarter_objective_indicator_change_logging":
         return (kind == "gcastarter.objective_indicator_change" and
                 bool(payload.get("indicator_name")) and
                 payload.get("direction") in {"positive", "negative", "unchanged"} and
                 bool(payload.get("source_observation_id")))
+    if capability_id == "gcastarter_objective_reward_learning":
+        return (kind == "gcastarter.objective_reward_calculated" and
+                payload.get("learning_eligible") is True and
+                _finite_number(payload.get("applied_reward")) != 0 and
+                bool(payload.get("credited_script_ids")))
     if capability_id == "gcastarter_gameplay_failure_feedback":
         allocations = payload.get("penalty_allocations")
         return (kind == "gcastarter.cpu_failure_feedback" and
@@ -562,9 +579,15 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
         return kind == "gcastarter.debug_evidence" and str(payload.get("state")) == "started"
     if capability_id == "gcastarter_ppocr_shadow":
         return kind == "gcastarter.ppocrv5" and state == "started"
+    if capability_id == "gcastarter_ocr_comparison":
+        return kind == "gcastarter.ocr_comparison" and str(
+            payload.get("status") or state).casefold() in {
+            "paired", "comparison_error"}
     if capability_id == "gcastarter_objective_indicator_change_logging":
         return kind in {"gcastarter.objective_indicator_baseline",
             "gcastarter.objective_indicator_change"}
+    if capability_id == "gcastarter_objective_reward_learning":
+        return kind == "gcastarter.objective_reward_calculated"
     if capability_id == "gcastarter_gameplay_failure_feedback":
         return kind == "gcastarter.gameplay_text_observation" and bool(payload.get("regions"))
     if capability_id == "gcastarter_gameplay_outcome_assessment":
@@ -662,9 +685,14 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
     payload = _payload(event)
     if capability_id == "gcastarter_ppocr_shadow":
         return kind == "gcastarter.ppocrv5" and str(payload.get("state") or "").casefold() == "started"
+    if capability_id == "gcastarter_ocr_comparison":
+        return (kind == "gcastarter.ppocrv5" and
+            str(payload.get("state") or "").casefold() == "complete")
     if capability_id == "gcastarter_objective_indicator_change_logging":
         return kind in {"gcastarter.objective_indicator_baseline",
             "gcastarter.objective_indicator_change"}
+    if capability_id == "gcastarter_objective_reward_learning":
+        return kind == "gcastarter.objective_reward_calculated"
     if capability_id == "gcastarter_gameplay_failure_feedback":
         return kind == "gcastarter.gameplay_text_observation" and bool(payload.get("regions"))
     if capability_id == "gcastarter_gameplay_outcome_assessment":
@@ -811,7 +839,10 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
             str(payload.get("request_type") or "") == "strategic_recovery" and
             state in {"failed", "timeout", "timed_out", "invalid"})
     if capability_id == "gcastarter_ppocr_shadow":
-        return kind == "gcastarter.ppocrv5" and state in {"error", "failed", "timeout", "timed_out"}
+        return kind == "gcastarter.ppocrv5" and state in {
+            "error", "failed", "timeout", "timed_out"}
+    if capability_id == "gcastarter_ocr_comparison":
+        return kind == "gcastarter.ocr_comparison" and state == "comparison_error"
     if capability_id == "standalone_lumine_inference":
         return kind == "lumine.inference_attempt" and state in {
             "failed", "timeout", "timed_out", "connection_failed", "parsing_failed", "translation_failed"}

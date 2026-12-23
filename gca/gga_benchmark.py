@@ -2639,6 +2639,43 @@ _VERSION_EXECUTION_PROFILES["V3.3.52-GCA-Starter"] = {
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.52"}
 
+_VERSION_EXECUTION_PROFILES["V3.3.53-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.52-GCA-Starter"],
+    "starter_version": "V3.3.53",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.52-GCA-Starter"]["profile_description"] +
+        "; V3.3.53 records source-correlated OCR comparison failures",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.53"}
+
+_VERSION_EXECUTION_PROFILES["V3.3.54-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.53-GCA-Starter"],
+    "starter_version": "V3.3.54",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.53-GCA-Starter"]["profile_description"] +
+        "; V3.3.54 adds normalized score, objective-indicator and visual exploration CPU reward",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.54"}
+
+_VERSION_EXECUTION_PROFILES["V3.3.55-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.54-GCA-Starter"],
+    "starter_version": "V3.3.55",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.54-GCA-Starter"]["profile_description"] +
+        "; V3.3.55 tightens reward attribution and benchmark-comparison validity; "
+        "OCR comparison is opt-in with --debug --ocr-comparison",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.55"}
+
+_VERSION_EXECUTION_PROFILES["V3.3.56-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.55-GCA-Starter"],
+    "starter_version": "V3.3.56",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.55-GCA-Starter"]["profile_description"] +
+        "; V3.3.56 prevents visual exploration reward from resolving explicit action failures",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.56"}
+
 
 def latest_registered_version(agent: str,
                               registry: Mapping[str, Mapping[str, Any]] | None = None) -> str:

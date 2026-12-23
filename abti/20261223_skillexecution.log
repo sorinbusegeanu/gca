@@ -242,3 +242,15 @@
 - Regression test failed before the fix (139 reported versus 150 expected), then passed. The retained V3.3.50 postmortem was regenerated and its three benchmark raw scores now reconcile with `results.md`.
 - Registered V3.3.51 as active. This changes deterministic postmortem reporting only; gameplay configuration and behavior are unchanged, so no new gameplay benchmark was run.
 - Final retained source: V3.3.51. Best-performing gameplay reference remains V3.3.47; the current V3.3.50 score comparison is retained in the preceding section.
+
+## Execution started: 2026-12-23
+- Started: 2026-12-23 17:20 Europe/Zurich
+- Benchmark command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v4 --qwen4 --reasoning off --fasteval3 --max-scripts 10 --max-words 100 --llm-freq 15 --sample-freq 0.6 --llm-img 10 --duration 300 --game cavebots --debug`
+- Initial current version: V3.3.55
+- Historical comparable Cavebots results available before this execution: V3.3.52, 0.098333 and 0.243333 (two repetitions; exact setting match not established).
+- Plan: establish a current matched FastEval3 baseline, then complete up to ten postmortem-driven iterations using the exact command above.
+- Baseline pacing note: runtime trace for repetition 3 shows ~0.2 s gameplay advancement per step, ~3.05 s action wait and ~1.02 s observation. This makes a 300 s episode substantially longer than 300 s wall time. The user-specified duration is preserved; the run is in progress.
+- Baseline status: V3.3.55 FastEval3 was incomplete (2/3 complete). Both valid repetitions scored 0.150000 normalized; use n=2, mean=0.150000 as baseline per the skill's minimum. Third repetition had browser restart and screenshot-write ENOSPC; do not include its partial 0.038333 score.
+- Iteration 1 (V3.3.56): finding: visual exploration reward could mark explicit failure evidence resolved. Cause confirmed in `NotebookExplorer._credit_arm()`: all positive reward sources cleared matching failures. Changed visual component credit to update its reward without resolving failure; score and objective progress still resolve. Supporting workflows: TDD, debugging, code review.
+- Tests: focused regressions passed; full suite 2,348 passed, 14 skipped. Benchmark pending.
+- Iteration 1 result: V3.3.56 FastEval3 completed 3/3 at raw 174, 148, 164; normalized mean=0.270000 (+0.120000 vs baseline mean 0.150000). Postmortem comparison decision=retain (V3.3.55 n=2 vs V3.3.56 n=3; one-sided Welch p=0.99456 for candidate < baseline). The repeated failed-signature allocations fell from 58/57 per same script-target in baseline to at most 3 in each candidate episode. Code review confirmed only the visual component suppresses failure resolution; objective and score pathways keep it. Additional matched V3.3.56 FastEval3 confirmation is being run before treating the score increase as validated.

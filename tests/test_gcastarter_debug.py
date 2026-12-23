@@ -171,6 +171,8 @@ def test_gcastarter_cli_debug_is_opt_in():
 
     assert not _argument_parser().parse_args([]).debug
     assert _argument_parser().parse_args(["--debug"]).debug
+    assert not _argument_parser().parse_args([]).ocr_comparison
+    assert _argument_parser().parse_args(["--debug", "--ocr-comparison"]).ocr_comparison
 
 
 
@@ -261,16 +263,29 @@ def test_ppocr_shadow_report_uses_correlated_events_for_coverage_and_latency(tmp
         {"event_type": "gcastarter.ocr_comparison_summary", "episode_id": "ep",
          "payload": {"paired_observations": 2, "exact_text_agreement_pct": 50.0,
              "mean_character_similarity_pct": 75.0,
-             "text_coverage_pct": {"tesseract": 100.0, "ppocr": 50.0},
+             "nonempty_transcript_pct": {"tesseract": 100.0, "ppocr": 50.0},
+             "recognized_token_counts": {"tesseract": 8, "ppocr": 5},
+             "ppocr_region_count": 3,
+             "comparison_attempts": {"eligible_observations": 4,
+                 "submitted_observations": 2, "skipped_busy": 2,
+                 "comparison_errors": 0},
              "latency_ms": {"tesseract": {"p50": 20.0, "p95": 40.0},
                  "ppocr": {"p50": 90.0, "p95": 120.0}},
-             "lifecycle_decision_counts": {"tesseract_only": 1, "ppocr_only": 0,
+             "hypothetical_lifecycle_decision_counts": {
+                 "tesseract_only": 1, "ppocr_only": 0,
                  "agree": 1, "conflict": 0,
                  "tesseract_changed_combined_state": 0,
                  "ppocr_changed_combined_state": 0}}},
+        {"event_type": "gcastarter.ocr_comparison", "episode_id": "ep",
+         "observation_id": "ep:2", "payload": {"status": "comparison_error",
+             "source_observation_id": "ep:2", "error": "RuntimeError: tesseract failed"}},
         {"event_type": "gcastarter.score_reward_calculated", "episode_id": "ep",
          "payload": {"current_score": 12, "applied_reward": 1,
              "attribution_status": "credited"}},
+        {"event_type": "gcastarter.score_reward_calculated", "episode_id": "ep",
+         "payload": {"current_score": 13, "applied_reward": 0,
+             "attribution_status": "shared_ambiguous",
+             "reward_allocations": [{"reward": 0.2}, {"reward": 0.2}]}},
     ]
     events.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
@@ -281,7 +296,12 @@ def test_ppocr_shadow_report_uses_correlated_events_for_coverage_and_latency(tmp
     assert "Total processing latency mean / P50 / P95: 70.0 ms / 70.0 ms / 120.0 ms" in report
     assert "Exact agreement" in report and "50.0%" in report
     assert "20.0 ms / 40.0 ms" in report and "90.0 ms / 120.0 ms" in report
-    assert "PP-OCR score feedback: 1 valid readings; 1 positive reward credits" in report
+    assert "PP-OCR score feedback: 2 valid readings; 3 positive reward credits" in report
+    assert "Comparison errors: 1; reasons: RuntimeError: tesseract failed." in report
+    assert "hypothetical combinations" in report
+    assert "8 / 5" in report and "| 3 |" in report
+    assert "pairing: 2/4 eligible (50.0%)" in report
+    assert "skipped while Tesseract busy 2" in report
     assert "run_game/events.jsonl" not in report
 
 

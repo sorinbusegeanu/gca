@@ -25,6 +25,8 @@ class OCRComparisonMetrics:
     def __init__(self) -> None:
         self.paired = 0
         self.text_present = {"tesseract": 0, "ppocr": 0}
+        self.recognized_tokens = {"tesseract": 0, "ppocr": 0}
+        self.ppocr_regions = 0
         self.both_text_present = 0
         self.exact_agreements = 0
         self.similarity_total = 0.0
@@ -37,12 +39,15 @@ class OCRComparisonMetrics:
 
     def record(self, *, tesseract_text: str, ppocr_text: str,
                tesseract_latency_ms: float | None, ppocr_latency_ms: float | None,
-               tesseract_state: str, ppocr_state: str, combined_state: str) -> None:
+               tesseract_state: str, ppocr_state: str, combined_state: str,
+               ppocr_region_count: int = 0) -> None:
         self.paired += 1
         texts = {"tesseract": _normalized(tesseract_text),
             "ppocr": _normalized(ppocr_text)}
         for name, text in texts.items():
             self.text_present[name] += bool(text)
+            self.recognized_tokens[name] += len(text.split())
+        self.ppocr_regions += max(0, int(ppocr_region_count))
         if all(texts.values()):
             self.both_text_present += 1
             self.exact_agreements += texts["tesseract"] == texts["ppocr"]
@@ -80,12 +85,14 @@ class OCRComparisonMetrics:
                 self.similarity_count if self.similarity_count else None),
             "mean_character_similarity_pct": (100.0 * self.similarity_total /
                 self.similarity_count if self.similarity_count else None),
-            "text_coverage_pct": {name: (100.0 * count / paired if paired else None)
+            "nonempty_transcript_pct": {name: (100.0 * count / paired if paired else None)
                 for name, count in self.text_present.items()},
+            "recognized_token_counts": dict(self.recognized_tokens),
+            "ppocr_region_count": self.ppocr_regions,
             "both_text_present_count": self.both_text_present,
             "latency_ms": {name: {"count": len(values),
                 "mean": (sum(values) / len(values) if values else None),
                 "p50": _percentile(values, 50), "p95": _percentile(values, 95)}
                 for name, values in self.latencies.items()},
-            "lifecycle_decision_counts": dict(self.lifecycle),
+            "hypothetical_lifecycle_decision_counts": dict(self.lifecycle),
         }

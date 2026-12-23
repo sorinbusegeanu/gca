@@ -19,6 +19,8 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
         self.cpu_only = bool(config.get("gcastarter_cpu_only", False))
         self.eval_start_restart = bool(config.get("gcastarter_eval_start_restart", False))
         self._ppocr_enabled = bool(config.get("gcastarter_ppocr_enabled", True))
+        self._ocr_comparison_enabled = bool(config.get(
+            "gcastarter_ocr_comparison_enabled", False))
         self._start_restart_eval_limit = int(config.get(
             "gcastarter_eval_start_restart_limit", 5))
         self.backend = "cpu" if self.cpu_only else str(
@@ -167,9 +169,10 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
                 lifecycle_callback=self._receive_v2_lifecycle_result,
                 indicator_callback=self._receive_v2_indicator_result,
                 text_callback=self._receive_v2_gameplay_text_result,
-                tesseract_comparator=__import__(
+                tesseract_comparator=(__import__(
                     "agents._gcastarter.start_restart",
-                    fromlist=["recognize_lifecycle"]).recognize_lifecycle)
+                    fromlist=["recognize_lifecycle"]).recognize_lifecycle
+                    if self._ocr_comparison_enabled and self.debug_dump_enabled else None))
         elif self._ppocr_enabled:
             await asyncio.to_thread(self._ppocr_shadow.update_sinks,
                 self.debug_dump_writer,

@@ -182,7 +182,8 @@ class NotebookExplorer:
         events, self._score_debug_events = tuple(self._score_debug_events), []
         return events
 
-    def _score_reward(self, readings, reward_eligible: bool) -> None:
+    def _score_reward(self, readings, reward_eligible: bool, *,
+                      reward_weight: float | None = None) -> None:
         """Credit score deltas only when one verified invocation overlaps the interval."""
         for reading in readings:
             if isinstance(reading, Mapping):
@@ -262,16 +263,22 @@ class NotebookExplorer:
                     candidate_arms = list(dict.fromkeys(
                         item.get("arm") for item in candidates.values()
                         if isinstance(item.get("arm"), tuple) and item.get("arm")))
-                    if candidate_arms:
-                        share = (score - previous) / len(candidate_arms)
-                        for arm in candidate_arms:
-                            self._credit_arm(arm, share)
-                            allocations.append({"arm": list(arm), "reward": share})
-                        if len(candidate_arms) == 1:
-                            target_arm = candidate_arms[0]
-                            status = "credited"
-                        else:
-                            status = "shared_ambiguous"
+                    if len(candidate_arms) == 1:
+                        delta = score - previous
+                        component = (delta if reward_weight is None else
+                            self._normalize_progress(delta,
+                                max(abs(previous), abs(score), 1.0)) * float(reward_weight))
+                        share = component / len(candidate_arms)
+                        if abs(share) > 1e-12:
+                            for arm in candidate_arms:
+                                self._credit_arm(arm, share)
+                                allocations.append({"arm": list(arm), "reward": share})
+                        target_arm = candidate_arms[0]
+                        status = "credited"
+                    elif len(candidate_arms) > 1:
+                        # Temporal overlap does not establish which script
+                        # caused the score gain; leave the gain unattributed.
+                        status = "ambiguous_unattributed"
                     else:
                         status = "no_verified_execution"
                     reading["reward_allocations"] = allocations
@@ -282,10 +289,14 @@ class NotebookExplorer:
                     status = "credited" if target_arm in self.arms else "unknown_arm"
                 if (target_arm is not None and target_arm in self.arms and
                         not allocations):
-                    applied = score - previous
-                    self._credit_arm(target_arm, applied)
+                    delta = score - previous
+                    applied = (delta if reward_weight is None else
+                        self._normalize_progress(delta,
+                            max(abs(previous), abs(score), 1.0)) * float(reward_weight))
+                    if abs(applied) > 1e-12:
+                        self._credit_arm(target_arm, applied)
                 elif allocations:
-                    applied = score - previous
+                    applied = sum(float(row["reward"]) for row in allocations)
             elif previous is not None and isinstance(reading, dict):
                 reading["candidate_execution_ids"] = ()
                 reading["reward_allocations"] = []
@@ -293,6 +304,104 @@ class NotebookExplorer:
             self._record_score_calculation(reading, previous=previous, current=score,
                 applied=applied, target_arm=target_arm if applied else None,
                 status=status, candidate_ids=candidate_ids, allocations=allocations)
+
+    @staticmethod
+    def _normalize_progress(delta: float, scale: float) -> float:
+        return max(-1.0, min(1.0, float(delta) / max(1.0, abs(float(scale)))))
+
+    @staticmethod
+    def _redistributed_reward_weights(available: Mapping[str, bool]) -> dict[str, float]:
+        base = {"score": 0.50, "objective": 0.35, "visual": 0.15}
+        total = sum(weight for name, weight in base.items()
+            if bool(available.get(name)))
+        if total <= 0:
+            return {}
+        return {name: weight / total for name, weight in base.items()
+            if bool(available.get(name))}
+
+    def _indicator_reward(self, changes) -> tuple[float, set[tuple[Any, ...]]]:
+        """Return normalized objective progress and its verified script owners."""
+        rows = []
+        all_arms: set[tuple[Any, ...]] = set()
+        for item in changes or ():
+            if not isinstance(item, Mapping):
+                continue
+            previous, current = item.get("previous_value"), item.get("current_value")
+            semantics = item.get("reward_semantics")
+            if (not isinstance(previous, (int, float)) or
+                    not isinstance(current, (int, float)) or
+                    not isinstance(semantics, Mapping)):
+                continue
+            direction = str(semantics.get("direction") or "")
+            delta = float(current) - float(previous)
+            scale = max(abs(float(previous)), abs(float(current)), 1.0)
+            if direction == "increase":
+                value = self._normalize_progress(delta, scale)
+            elif direction == "decrease":
+                value = self._normalize_progress(-delta, scale)
+            elif direction == "maintain":
+                value = 1.0 - min(1.0, abs(delta) / scale)
+            elif direction == "target_range":
+                target = semantics.get("target_range")
+                if (not isinstance(target, (list, tuple)) or len(target) != 2 or
+                        not all(isinstance(x, (int, float)) for x in target)):
+                    continue
+                low, high = sorted((float(target[0]), float(target[1])))
+                before_distance = max(low - float(previous), 0.0, float(previous) - high)
+                after_distance = max(low - float(current), 0.0, float(current) - high)
+                value = self._normalize_progress(before_distance - after_distance, scale)
+            else:
+                continue
+            kind = str(item.get("indicator_kind") or "resource")
+            group = str(semantics.get("group") or "")
+            if kind == "score":
+                # Score is its own 0.50 reward component, but can validate
+                # grouped resource consumption as useful objective progress.
+                rows.append({"value": value, "kind": kind, "direction": direction,
+                    "group": group, "arms": set(), "contributes": False})
+                continue
+            arms = set()
+            for execution in item.get("executions", ()) or ():
+                if (not isinstance(execution, Mapping) or
+                        execution.get("physical_execution_status") != "completed"):
+                    continue
+                script_id = execution.get("script_id")
+                arm = ("script", str(script_id)) if script_id else None
+                if arm is not None and arm in self.arms:
+                    arms.add(arm)
+            if not arms:
+                continue
+            rows.append({"value": value, "kind": kind, "direction": direction,
+                "group": group, "arms": arms, "contributes": True})
+            all_arms.update(arms)
+        contributing_rows = [row for row in rows if row.get("contributes") and
+            (row["value"] != 0.0 or row["direction"] == "maintain")]
+        all_arms = set().union(*(row["arms"] for row in contributing_rows))
+        if not contributing_rows or len(all_arms) != 1:
+            return 0.0, set()
+        # A grouped resource decrease is productive only when another member of
+        # that objective group improves in the same measured interval.
+        for row in rows:
+            if (row["kind"] != "resource" or row["direction"] != "decrease" or
+                    not row["group"] or row["value"] <= 0):
+                continue
+            companion_progress = any(other is not row and
+                other["group"] == row["group"] and other["value"] > 0 and
+                other["direction"] != "maintain"
+                for other in rows)
+            if not companion_progress:
+                row["value"] = -row["value"]
+        value = sum(row["value"] for row in contributing_rows) / len(contributing_rows)
+        return max(-1.0, min(1.0, value)), all_arms
+
+    def _credit_weighted_component(self, value: float, arms: set[tuple[Any, ...]],
+                                   weight: float, *,
+                                   resolves_failure: bool = True) -> None:
+        if not arms or not weight or abs(float(value)) < 1e-12:
+            return
+        share = max(-1.0, min(1.0, float(value))) * float(weight) / len(arms)
+        for arm in arms:
+            self._credit_arm(arm, share, resolves_failure=resolves_failure)
 
     def _record_score_calculation(self, reading, *, previous, current, applied,
                                   target_arm, status, candidate_ids, allocations=()) -> None:
@@ -432,7 +541,8 @@ class NotebookExplorer:
     def observe(self, observation, *, reward_eligible: bool = True,
                 cumulative_score: float | int | None = None,
                 score_readings: tuple[float | int | None, ...] | None = None,
-                action_had_input: bool | None = None) -> None:
+                action_had_input: bool | None = None,
+                indicator_changes=()) -> None:
         """Update visual feedback and learning without advancing action selection."""
         info = observation.info
         if observation.elapsed_s < self.last_elapsed or (
@@ -465,12 +575,70 @@ class NotebookExplorer:
         if len(self.seen) < 4000:
             self.seen.add(signature)
         readings = (cumulative_score,) if score_readings is None else tuple(score_readings)
-        self._score_reward(readings, reward_eligible)
         if action_had_input is None:
             action_had_input = self.arm != ("idle",)
-        # Pixel activity and novelty remain measured for diagnostics, but do
-        # not update the action policy without objective progress. Ambient
-        # animation and movement can change pixels without increasing score.
+        objective_value, objective_arms = self._indicator_reward(indicator_changes)
+        score_available = self._has_attributable_score(readings, reward_eligible)
+        visual_value = min(1.0, max(0.0, self.diff / 6.0) +
+            (self.novelty_weight if novel else 0.0))
+        visual_available = bool(reward_eligible and action_had_input and
+            self.arm in self.arms and visual_value > 0.0)
+        objective_available = bool(objective_arms and objective_value != 0.0)
+        weights = self._redistributed_reward_weights({"score": score_available,
+            "objective": objective_available, "visual": visual_available})
+        self._score_reward(readings, reward_eligible,
+            reward_weight=weights.get("score", 0.0))
+        if objective_arms:
+            objective_weight = weights.get("objective", 0.0)
+            self._credit_weighted_component(objective_value, objective_arms,
+                objective_weight)
+            if objective_weight:
+                self._score_debug_events.append({
+                    "event_type": "gcastarter.objective_reward_calculated",
+                    "state": "completed",
+                    "objective_component": float(objective_value),
+                    "objective_weight": float(objective_weight),
+                    "applied_reward": float(objective_value * objective_weight),
+                    "credited_script_ids": sorted(str(arm[1]) for arm in objective_arms),
+                    "learning_eligible": True})
+        if visual_available:
+            self._credit_weighted_component(visual_value, {self.arm},
+                weights.get("visual", 0.0), resolves_failure=False)
+
+    def _has_attributable_score(self, readings, reward_eligible: bool) -> bool:
+        if self.last_cumulative_score is None:
+            return False
+        for reading in readings:
+            if isinstance(reading, Mapping):
+                value = reading.get("value")
+                candidates = reading.get("verified_executions", ()) or ()
+                source_time = reading.get("source_timestamp_s")
+                previous_time = self.last_score_source_timestamp
+                try:
+                    score = float(value)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if (not math.isfinite(score) or score <= self.last_cumulative_score or
+                        not isinstance(source_time, (int, float)) or
+                        not isinstance(previous_time, (int, float))):
+                    continue
+                candidate_arms = {item.get("arm") for item in candidates
+                    if isinstance(item, Mapping) and
+                        item.get("physical_execution_status", "completed") == "completed" and
+                        isinstance(item.get("arm"), tuple) and item.get("arm") in self.arms and
+                        isinstance(item.get("started_at_s"), (int, float)) and
+                        isinstance(item.get("completed_at_s"), (int, float)) and
+                        float(item["started_at_s"]) <= float(source_time) and
+                        float(item["completed_at_s"]) > float(previous_time)}
+                if len(candidate_arms) == 1:
+                    return True
+            elif reading is not None and reward_eligible:
+                try:
+                    if math.isfinite(float(reading)) and float(reading) > self.last_cumulative_score:
+                        return True
+                except (TypeError, ValueError, OverflowError):
+                    continue
+        return False
 
     def select_action(self, *, recommended_arms=(), excluded_arms=()) -> dict[str, Any]:
         """Advance exploration and return one new CPU proposal."""
@@ -527,8 +695,9 @@ class NotebookExplorer:
             return
         self._credit_arm(self.arm, reward)
 
-    def _credit_arm(self, arm: tuple[Any, ...], reward: float) -> None:
-        if reward > 0:
+    def _credit_arm(self, arm: tuple[Any, ...], reward: float, *,
+                    resolves_failure: bool = True) -> None:
+        if reward > 0 and resolves_failure:
             self._failure_excluded_arms.discard(arm)
             self._failure_context_by_arm.pop(arm, None)
             signature = self._action_signatures.get(arm)

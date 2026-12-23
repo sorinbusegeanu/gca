@@ -146,6 +146,39 @@ def test_objective_progress_releases_the_matching_failed_arm_for_reassessment():
     assert arm not in explorer._failure_excluded_arms
 
 
+def test_visual_exploration_reward_does_not_resolve_explicit_failure():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    arm = ("script", "failed-click")
+    equivalent = ("script", "same-click-new-id")
+    frame = _jpeg()
+    observation = lambda t, image=frame: SimpleNamespace(image=image, elapsed_s=t,
+        info={"width": 32, "height": 24}, last_action={})
+    explorer.observe(observation(0), reward_eligible=False)
+    signature = (((), ("left",), (0.5, 0.5), 0, 50),)
+    explorer.arms.extend([arm, equivalent])
+    explorer.arm = arm
+    explorer.set_context(1)
+    explorer.set_action_signatures({arm: signature, equivalent: signature})
+    assert explorer.penalize_action(arm, message="Unreachable target",
+        target_coordinates=(0.5, 0.5), context_id=1,
+        action_signature=signature)
+    explorer.arm = equivalent
+
+    from PIL import Image
+    import io
+    output = io.BytesIO()
+    Image.new("RGB", (32, 24), "white").save(output, format="JPEG")
+    explorer.observe(observation(0.2, output.getvalue()), reward_eligible=True,
+        action_had_input=True)
+
+    assert explorer.failure_evidence[-1]["resolved_by_objective_progress"] is False
+    assert arm in explorer._failure_excluded_arms
+    assert explorer.select_action() != {
+        "action": "script_ref", "script_id": "same-click-new-id"}
+
+
 def test_failure_feedback_excludes_equivalent_action_at_same_target_in_same_context():
     from agents._gcastarter.cpu import NotebookExplorer
 
@@ -372,7 +405,7 @@ def test_notebook_does_not_learn_from_visual_activity_without_objective_progress
     assert explorer.diff == 0.0
 
 
-def test_notebook_visual_change_and_novelty_do_not_override_score_learning():
+def test_notebook_visual_exploration_contributes_its_weighted_reward():
     import io
     from PIL import Image
     from agents.gcastarter import NotebookExplorer, _gray
@@ -392,7 +425,7 @@ def test_notebook_visual_change_and_novelty_do_not_override_score_learning():
                                   last_action={"dropped": []}))
 
     assert explorer.diff >= 6.0
-    assert explorer.stats[explorer.arm] == [2.0, 3.0]
+    assert explorer.stats[explorer.arm][0] > 2.0
 
 
 def test_notebook_does_not_credit_idle_for_ambient_visual_change():
@@ -434,7 +467,7 @@ def test_notebook_reward_adds_cumulative_score_delta_to_existing_reward():
     explorer.observe(SimpleNamespace(image=output.getvalue(), elapsed_s=.2,
         info={"width": 32, "height": 24}, last_action={}),
         reward_eligible=True, cumulative_score=15)
-    assert explorer.stats[arm][0] == pytest.approx(5.0)
+    assert 0 < explorer.stats[arm][0] <= 1.0
     assert explorer.last_cumulative_score == 15
 
 
@@ -454,7 +487,7 @@ def test_not_eligible_score_gain_is_not_buffered_for_a_different_action():
     explorer.observe(observation(.4), reward_eligible=False, cumulative_score=None)
     explorer.observe(observation(.6), reward_eligible=True, cumulative_score=14)
 
-    assert explorer.stats[arm][0] == pytest.approx(4.0)
+    assert 0 < explorer.stats[arm][0] <= 1.0
     assert explorer.last_cumulative_score == 14
 
 
@@ -478,11 +511,11 @@ def test_delayed_score_gain_is_credited_when_one_verified_execution_matches_inte
          "verified_executions": ({"execution_id": "exec-a", "arm": arm_a,
              "started_at_s": .05, "completed_at_s": .15},)},))
 
-    assert explorer.stats[arm_a][0] == pytest.approx(5.0)
+    assert explorer.stats[arm_a][0] == pytest.approx(5 / 15)
     assert explorer.stats.get(arm_b) is None
 
 
-def test_score_delta_between_multiple_verified_arms_is_shared_conservatively():
+def test_score_delta_between_multiple_verified_arms_stays_unattributed():
     from agents._gcastarter.cpu import NotebookExplorer
 
     explorer = NotebookExplorer(seed=7)
@@ -504,13 +537,11 @@ def test_score_delta_between_multiple_verified_arms_is_shared_conservatively():
 
     explorer._score_reward((reading,), False)
 
-    assert explorer.stats[arm_a][0] == pytest.approx(25.0)
-    assert explorer.stats[arm_b][0] == pytest.approx(25.0)
-    assert reading["attribution_status"] == "shared_ambiguous"
+    assert arm_a not in explorer.stats
+    assert arm_b not in explorer.stats
+    assert reading["attribution_status"] == "ambiguous_unattributed"
     assert reading["candidate_execution_ids"] == ("exec-a", "exec-b")
-    assert reading["reward_allocations"] == [
-        {"arm": list(arm_a), "reward": 25.0},
-        {"arm": list(arm_b), "reward": 25.0}]
+    assert reading["reward_allocations"] == []
 
 
 def test_untried_strategic_recommendation_gets_one_selection_opportunity():
@@ -633,6 +664,167 @@ def test_score_gain_attributes_invocation_that_finishes_after_screenshot():
     assert explorer.stats[arm][0] == pytest.approx(10)
     assert reading["candidate_execution_ids"] == ("long-exec",)
     assert reading["attribution_status"] == "credited"
+
+
+def test_health_and_resource_reward_uses_semantics_and_verified_execution():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=1)
+    arm = ("script", "heal")
+    explorer.arms.append(arm)
+    changes = [{"indicator_name": "Health", "indicator_kind": "resource",
+        "previous_value": 40, "current_value": 50, "delta": 10,
+        "reward_semantics": {"direction": "increase"},
+        "executions": [{"script_id": "heal", "execution_id": "e1",
+            "physical_execution_status": "completed"}]}]
+
+    component, arms = explorer._indicator_reward(changes)
+    explorer._credit_weighted_component(component, arms, 0.35)
+
+    # Both normalized components are bounded and credited only to verified e1.
+    assert -1 <= component <= 1
+    assert explorer.stats[arm][0] == pytest.approx(0.07)
+
+
+def test_score_progress_is_normalized_to_its_component_weight():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=1)
+    arm = ("script", "score-action")
+    explorer.arms.append(arm)
+    explorer._score_reward(({"value": 100, "source_timestamp_s": 1.0,
+        "verified_executions": ()},), False)
+    explorer._score_reward(({"value": 150, "source_timestamp_s": 2.0,
+        "verified_executions": ({"execution_id": "e1", "arm": arm,
+            "started_at_s": 1.1, "completed_at_s": 1.9},)},), False,
+        reward_weight=0.5)
+
+    assert explorer.stats[arm][0] == pytest.approx(0.5 * (50 / 150))
+    event = explorer.take_score_debug_events()[-1]
+    assert -0.5 <= event["applied_reward"] <= 0.5
+
+
+def test_score_reward_availability_requires_positive_delta_and_unique_arm():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=1)
+    arm_a, arm_b = ("script", "a"), ("script", "b")
+    explorer.arms.extend((arm_a, arm_b))
+    explorer.last_cumulative_score = 100.0
+    explorer.last_score_source_timestamp = 1.0
+
+    def reading(value, executions):
+        return {"value": value, "source_timestamp_s": 2.0,
+            "verified_executions": executions}
+
+    def execution(arm):
+        return {"arm": arm, "physical_execution_status": "completed",
+            "started_at_s": 1.2, "completed_at_s": 1.8}
+
+    assert not explorer._has_attributable_score((reading(100, [execution(arm_a)]),), False)
+    assert not explorer._has_attributable_score((reading(110,
+        [execution(arm_a), execution(arm_b)]),), False)
+    assert explorer._has_attributable_score((reading(110, [execution(arm_a)]),), False)
+    assert not explorer._has_attributable_score((100,), True)
+    assert explorer._has_attributable_score((101,), True)
+
+
+def test_zero_increase_indicator_does_not_count_as_objective_progress():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=1)
+    arm = ("script", "observe")
+    explorer.arms.append(arm)
+    value, arms = explorer._indicator_reward([{
+        "indicator_kind": "resource", "previous_value": 5,
+        "current_value": 5, "reward_semantics": {"direction": "increase"},
+        "executions": [{"script_id": "observe",
+            "physical_execution_status": "completed"}]}])
+
+    assert value == 0.0
+    assert arms == set()
+
+
+def test_unchanged_non_novel_frame_does_not_reserve_visual_reward_weight():
+    from io import BytesIO
+    from types import SimpleNamespace
+    from PIL import Image
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    image = BytesIO()
+    Image.new("RGB", (32, 24), "black").save(image, format="JPEG")
+    frame = image.getvalue()
+    explorer = NotebookExplorer(seed=1)
+    arm = ("script", "unchanged")
+    explorer.arms.append(arm)
+    explorer.arm = arm
+    info = {"width": 32, "height": 24}
+    explorer.observe(SimpleNamespace(image=frame, elapsed_s=1.0,
+        info=info, last_action={}), reward_eligible=False)
+    explorer.observe(SimpleNamespace(image=frame, elapsed_s=2.0,
+        info=info, last_action={}), reward_eligible=True, action_had_input=True)
+
+    assert arm not in explorer.stats
+
+
+def test_resource_consumption_is_rewarded_only_with_grouped_progress():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=1)
+    arm = ("script", "mine-and-spend")
+    explorer.arms.append(arm)
+    execution = [{"script_id": arm[1], "execution_id": "e1",
+        "physical_execution_status": "completed"}]
+    changes = [
+        {"indicator_name": "Ore", "indicator_kind": "resource",
+         "previous_value": 10, "current_value": 8, "delta": -2,
+         "reward_semantics": {"direction": "decrease", "group": "upgrade"},
+         "executions": execution},
+        {"indicator_name": "Power", "indicator_kind": "resource",
+         "previous_value": 2, "current_value": 3, "delta": 1,
+         "reward_semantics": {"direction": "increase", "group": "upgrade"},
+         "executions": execution},
+    ]
+
+    productive, arms = explorer._indicator_reward(changes)
+    unproductive, _ = explorer._indicator_reward([changes[0]])
+
+    assert productive > 0
+    assert unproductive < 0
+    assert arms == {arm}
+
+
+def test_reward_weights_redistribute_across_available_components():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    weights = NotebookExplorer._redistributed_reward_weights({
+        "score": True, "objective": False, "visual": True})
+
+    assert weights == pytest.approx({"score": 0.5 / 0.65, "visual": 0.15 / 0.65})
+
+
+def test_missing_indicator_measurement_keeps_last_valid_baseline():
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    import queue
+    policy = SimpleNamespace(_pending_indicator_results=queue.SimpleQueue(),
+        _indicator_baselines={}, _objective_indicators=[{"name": "Ore",
+            "kind": "resource", "bbox_normalized": [0, 0, .1, .1],
+            "reward_semantics": {"direction": "increase"}}],
+        _score_context_generation=0, _lifecycle_state="active",
+        _gameplay_confirmed=True, _score_execution_history=[], events=[])
+    policy._indicator_numeric_value = GcaStarterGameplayMixin._indicator_numeric_value
+    policy._emit_v2_debug_event = lambda *_args: None
+    policy._indicator_baselines["ore"] = {"name": "Ore", "value": 8,
+        "kind": "resource", "source_observation_id": "o1",
+        "source_timestamp_s": 1.0}
+    policy._pending_indicator_results.put((0,
+        ({"name": "Ore", "value": None, "kind": "resource"},), 2.0, "o2"))
+
+    changes = GcaStarterGameplayMixin._collect_v2_indicator_changes(policy, 2.0)
+
+    assert changes == []
+    assert policy._indicator_baselines["ore"]["value"] == 8
+    assert policy._indicator_baselines["ore"]["source_observation_id"] == "o1"
 
 
 
@@ -1121,7 +1313,7 @@ def test_v2_official_boundary_persists_only_v2_configuration(monkeypatch, tmp_pa
     assert set(persisted) == {"suite", "run_id", "benchmark_version", "games",
         "duration_s_per_game", "runs", "seed", "artifact_profile", "evaluation",
         "strategic_model", "strategic_prompt", "script_execution", "debug",
-        "ppocr_enabled",
+        "ppocr_enabled", "ocr_comparison_enabled",
         "agent", "model", "reasoning_effort", "evaluation_mode",
         "start_restart_opportunity_limit", "no_postmortem"}
     assert persisted["no_postmortem"] is True

@@ -150,6 +150,9 @@ def test_indicator_change_logging_preserves_missing_values_and_correlates_script
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
     policy = SimpleNamespace(_pending_indicator_results=__import__("queue").SimpleQueue(),
         _indicator_baselines={}, _score_context_generation=0,
+        _objective_indicators=[{"name": "Iron", "kind": "resource",
+            "bbox_normalized": [0, 0, .1, .1],
+            "reward_semantics": {"direction": "increase", "group": "upgrade"}}],
         _indicator_source_generations={}, _score_source_lock=threading.Lock(),
         _lifecycle_state="active", _gameplay_confirmed=True,
         _score_execution_history=[{"execution_id": "exec-1", "arm": ("script", "script-A"),
@@ -161,17 +164,20 @@ def test_indicator_change_logging_preserves_missing_values_and_correlates_script
     GcaStarterGameplayMixin._receive_v2_indicator_result(policy,
         SimpleNamespace(measurements={"indicators": [{"name": "Iron", "value": "10"}]}),
         SimpleNamespace(observation_id="o1", timestamp_s=1.0))
-    GcaStarterGameplayMixin._collect_v2_indicator_changes(policy, 1.0)
+    assert GcaStarterGameplayMixin._collect_v2_indicator_changes(policy, 1.0) == []
     policy._indicator_source_generations["o2"] = 0
     GcaStarterGameplayMixin._receive_v2_indicator_result(policy,
         SimpleNamespace(measurements={"indicators": [{"name": "Iron", "value": None}]}),
         SimpleNamespace(observation_id="o2", timestamp_s=1.5))
-    GcaStarterGameplayMixin._collect_v2_indicator_changes(policy, 1.5)
+    assert GcaStarterGameplayMixin._collect_v2_indicator_changes(policy, 1.5) == []
     policy._indicator_source_generations["o3"] = 0
     GcaStarterGameplayMixin._receive_v2_indicator_result(policy,
         SimpleNamespace(measurements={"indicators": [{"name": "Iron", "value": "13"}]}),
         SimpleNamespace(observation_id="o3", timestamp_s=2.0))
-    GcaStarterGameplayMixin._collect_v2_indicator_changes(policy, 2.0)
+    reward_changes = GcaStarterGameplayMixin._collect_v2_indicator_changes(policy, 2.0)
+    assert reward_changes[0]["reward_semantics"] == {
+        "direction": "increase", "group": "upgrade"}
+    assert reward_changes[0]["executions"][0]["script_id"] == "script-A"
     changes = [payload for kind, payload in policy.events
         if kind == "gcastarter.objective_indicator_change"]
     assert len(changes) == 1

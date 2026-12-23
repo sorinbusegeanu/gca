@@ -8,6 +8,7 @@ import re
 from difflib import SequenceMatcher
 from pathlib import Path
 import statistics
+from urllib.parse import parse_qsl, urlencode, urlsplit
 import warnings
 from typing import Any, Iterable, Mapping
 
@@ -645,6 +646,92 @@ def _individual_game_scores(report: Mapping[str, Any]) -> dict[str, list[float]]
     return {game_id: values for game_id, values in scores.items() if game_id}
 
 
+def _benchmark_identity(payload: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Project score-relevant settings while excluding run-specific metadata."""
+    config = payload.get("config", payload)
+    if not isinstance(config, Mapping):
+        return None
+    model = config.get("strategic_model")
+    prompt = config.get("strategic_prompt")
+    if model is None:
+        model = {}
+    if prompt is None:
+        prompt = {}
+    if not isinstance(model, Mapping) or not isinstance(prompt, Mapping):
+        return None
+    model_id = model.get("model_id")
+    endpoint = model.get("endpoint")
+    endpoint_fingerprint = None
+    if isinstance(endpoint, str) and endpoint:
+        try:
+            parsed = urlsplit(endpoint)
+            if parsed.scheme and parsed.hostname:
+                address = f"{parsed.scheme.casefold()}://{parsed.hostname.casefold()}"
+                if parsed.port is not None:
+                    address += f":{parsed.port}"
+                address += parsed.path.rstrip("/")
+                safe_query = [(key, value) for key, value in parse_qsl(
+                    parsed.query, keep_blank_values=True)
+                    if not re.search(r"(?:key|token|auth|secret|password|credential)",
+                        key, re.I)]
+                address += "?" + urlencode(sorted(safe_query)) if safe_query else ""
+                endpoint_fingerprint = hashlib.sha256(address.encode("utf-8")).hexdigest()
+        except ValueError:
+            endpoint_fingerprint = None
+    execution = config.get("script_execution", {})
+    debug = config.get("debug", {})
+    if not isinstance(execution, Mapping):
+        execution = {}
+    if not isinstance(debug, Mapping):
+        debug = {}
+    keys = {
+        "games": sorted(str(game) for game in config.get("games", ()) or ()),
+        "duration_s_per_game": config.get("duration_s_per_game"),
+        "runs": config.get("runs"), "seed": config.get("seed"),
+        "evaluation_mode": config.get("evaluation_mode"),
+        "artifact_profile": config.get("artifact_profile"),
+        "ocr_comparison_enabled": config.get("ocr_comparison_enabled", False),
+        "ppocr_enabled": config.get("ppocr_enabled", True),
+        "debug_enabled": debug.get("enabled", False),
+        "eval_start_restart": config.get("eval_start_restart", False),
+        "start_restart_opportunity_limit": config.get(
+            "start_restart_opportunity_limit", 5),
+        "script_execution": {"explorer_seed": execution.get("explorer_seed")},
+        "strategic_model": {"cpu_only": model_id is None,
+            **{key: model.get(key) for key in (
+                "backend", "model_id", "reasoning_effort", "max_tokens",
+                "timeout_s")}, "endpoint_fingerprint": endpoint_fingerprint},
+        "strategic_prompt": {key: prompt.get(key) for key in (
+            "call_interval_s", "initial_wait_s", "screenshot_interval_s",
+            "max_screenshots", "max_images", "max_scripts", "max_words",
+            "variant")},
+    }
+    if (not keys["games"] or keys["duration_s_per_game"] is None or
+            keys["seed"] is None or (model_id is not None and
+                (keys["strategic_prompt"]["call_interval_s"] is None or
+                 (model.get("backend") in {"gamescaling", "openai_compatible"} and
+                    endpoint_fingerprint is None)))):
+        return None
+    return keys
+
+
+def _artifact_benchmark_identity(root: Path) -> dict[str, Any] | None:
+    if root.name == "postmortem":
+        root = root.parent
+    for filename in ("config.json", "results.json"):
+        path = root / filename
+        if path.is_file():
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(payload, Mapping):
+                identity = _benchmark_identity(payload)
+                if identity is not None:
+                    return identity
+    return None
+
+
 def compare_score_repetitions(candidate: Mapping[str, Any],
         references: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """Compare normalized per-game repetitions using a one-sided Welch test."""
@@ -663,6 +750,12 @@ def compare_score_repetitions(candidate: Mapping[str, Any],
         reference_version = (_normalize_benchmark_version(reference_version)
             if reference_version else None)
         reference_scores = _individual_game_scores(reference_report)
+        candidate_identity = candidate.get("benchmark_identity")
+        reference_identity = reference_report.get("benchmark_identity")
+        identity_matches = (isinstance(candidate_identity, Mapping) and
+            isinstance(reference_identity, Mapping) and
+            dict(candidate_identity) == dict(reference_identity) and
+            not candidate.get("benchmark_identity_mismatch"))
         comparable_games = sorted(set(candidate_scores) | set(reference_scores))
         if not comparable_games:
             comparisons.append({"reference_role": role, "reference_version": reference_version,
@@ -692,8 +785,9 @@ def compare_score_repetitions(candidate: Mapping[str, Any],
                         alternative="less")
                 if math.isfinite(float(result.pvalue)):
                     p_value = float(result.pvalue)
-            decision = ("inconclusive" if not enough else
-                "revert" if p_value is not None and p_value < 0.05 else "retain")
+            decision = ("inconclusive" if not enough or not identity_matches or
+                    p_value is None else
+                "revert" if p_value < 0.05 else "retain")
             comparisons.append({"reference_role": role, "reference_version": reference_version,
                 "reference_postmortem_paths": reference.get("path"),
                 "candidate_version": candidate_version, "game_id": game_id,
@@ -704,7 +798,10 @@ def compare_score_repetitions(candidate: Mapping[str, Any],
                 "score_difference": (candidate_mean - reference_mean
                     if candidate_mean is not None and reference_mean is not None else None),
                 "p_value": p_value, "decision": decision,
-                "reason": ("fewer_than_two_comparable_repetitions_per_version" if not enough else
+                "reason": ("benchmark_configuration_mismatch_or_unavailable" if
+                        not identity_matches else
+                    "undefined_welch_result" if p_value is None and enough and identity_matches else
+                    "fewer_than_two_comparable_repetitions_per_version" if not enough else
                     "statistically_significant_deterioration" if decision == "revert" else
                     "no_statistically_significant_deterioration")})
     if any(row["decision"] == "revert" for row in comparisons):
@@ -1532,8 +1629,9 @@ def run_postmortem(output_root: Path, *, candidate_version: str | None = None,
     if candidate_version and detected_version and candidate_version != detected_version:
         raise ValueError(f"candidate version mismatch: {candidate_version} != {detected_version}")
     version = candidate_version or detected_version
+    identity = _artifact_benchmark_identity(root)
     result = {"schema_version": 5, "status": "complete" if episodes else "unavailable",
-        "benchmark_version": version,
+        "benchmark_version": version, "benchmark_identity": identity,
         "episodes": episodes, "games": games}
     candidate_comparison_report = {**result, "episodes": list(episodes)}
     for extra_path in candidate_repetition_postmortems:
@@ -1541,6 +1639,11 @@ def run_postmortem(output_root: Path, *, candidate_version: str | None = None,
         extra_version = extra_report.get("benchmark_version") or _benchmark_version(extra_root)
         if version and extra_version and str(version) != str(extra_version):
             raise ValueError(f"candidate repetition version mismatch: {extra_version} != {version}")
+        extra_identity = extra_report.get("benchmark_identity")
+        if extra_identity is None:
+            extra_identity = _artifact_benchmark_identity(extra_root)
+        if extra_identity != candidate_comparison_report.get("benchmark_identity"):
+            candidate_comparison_report["benchmark_identity_mismatch"] = True
         candidate_comparison_report["episodes"].extend(extra_report.get("episodes", ()))
     references: dict[str, dict[str, Any]] = {}
     for role, value in (reference_postmortems or {}).items():
@@ -1564,10 +1667,17 @@ def run_postmortem(output_root: Path, *, candidate_version: str | None = None,
             paths = [value] if isinstance(value, (str, Path)) else list(value)
         for reference_path in paths:
             reference_report, reference_root = _read_postmortem(Path(reference_path))
+            if reference_report.get("benchmark_identity") is None:
+                reference_report["benchmark_identity"] = _artifact_benchmark_identity(
+                    reference_root)
             reports.append(reference_report)
             reference_roots.append(reference_root)
+        identities = [report.get("benchmark_identity") for report in reports]
+        identity = (identities[0] if identities and all(item == identities[0]
+            for item in identities) else None)
         reference_report = {"episodes": [episode for report in reports
-            for episode in report.get("episodes", ())]}
+            for episode in report.get("episodes", ())],
+            "benchmark_identity": identity}
         reference_version = explicit_version or next((report.get("benchmark_version")
             for report in reports if report.get("benchmark_version")), None)
         if reference_version is None and reference_roots:

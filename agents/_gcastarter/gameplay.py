@@ -516,10 +516,10 @@ class GcaStarterGameplayMixin:
             "execution": execution,
             "observed_failure_messages": list(state["failure_messages"])})
 
-    def _collect_v2_indicator_changes(self, now: float) -> None:
+    def _collect_v2_indicator_changes(self, now: float) -> list[dict[str, Any]]:
         pending = getattr(self, "_pending_indicator_results", None)
         if pending is None:
-            return
+            return []
         if (getattr(self, "_lifecycle_state", "active") != "active" or
                 not bool(getattr(self, "_gameplay_confirmed", True))):
             while True:
@@ -527,7 +527,7 @@ class GcaStarterGameplayMixin:
                     pending.get_nowait()
                 except queue.Empty:
                     break
-            return
+            return []
         current_generation = int(getattr(self, "_score_context_generation", 0))
         rows = []
         while True:
@@ -540,6 +540,10 @@ class GcaStarterGameplayMixin:
                     float(source_time) <= float(now)):
                 rows.append((source_time, source_id, indicators))
         rows.sort(key=lambda row: (row[0] is None, row[0] or 0.0))
+        reward_changes = []
+        definitions = {str(item.get("name") or "").casefold(): item
+            for item in getattr(self, "_objective_indicators", ())
+            if isinstance(item, Mapping)}
         for source_time, source_id, indicators in rows:
             for indicator in indicators:
                 if not isinstance(indicator, Mapping):
@@ -550,11 +554,15 @@ class GcaStarterGameplayMixin:
                     continue  # Missing/invalid OCR never replaces a valid baseline.
                 maximum = self._indicator_numeric_value(indicator.get("max_value"))
                 key = name.casefold()
+                definition = definitions.get(key, {})
+                reward_semantics = (indicator.get("reward_semantics") or
+                    definition.get("reward_semantics"))
                 previous = self._indicator_baselines.get(key)
                 if previous is None:
                     self._indicator_baselines[key] = {"name": name, "value": value,
                         "kind": indicator.get("kind"),
                         "max_value": maximum,
+                        "reward_semantics": reward_semantics,
                         "source_observation_id": source_id,
                         "source_timestamp_s": source_time}
                     self._emit_v2_debug_event("gcastarter.objective_indicator_baseline", {
@@ -565,11 +573,6 @@ class GcaStarterGameplayMixin:
                     continue
                 if maximum is None:
                     maximum = previous.get("max_value")
-                if (float(previous["value"]) == value and
-                        previous.get("max_value") == maximum):
-                    previous.update(name=name, source_observation_id=source_id,
-                        source_timestamp_s=source_time)
-                    continue
                 start = previous.get("source_timestamp_s")
                 end = source_time
                 executions = [dict(item) for item in getattr(
@@ -577,6 +580,23 @@ class GcaStarterGameplayMixin:
                     if isinstance(start, (int, float)) and isinstance(end, (int, float))
                     and float(item.get("started_at_s", float("inf"))) <= float(end)
                     and float(item.get("completed_at_s", float("-inf"))) >= float(start)]
+                if (float(previous["value"]) == value and
+                        previous.get("max_value") == maximum):
+                    prior_source_id = previous.get("source_observation_id")
+                    previous.update(name=name, source_observation_id=source_id,
+                        source_timestamp_s=source_time)
+                    if isinstance(reward_semantics, Mapping):
+                        reward_changes.append({"indicator_name": name,
+                            "indicator_kind": indicator.get("kind", previous.get("kind")),
+                            "previous_value": value, "current_value": value, "delta": 0.0,
+                            "reward_semantics": dict(reward_semantics),
+                            "source_observation_id": source_id,
+                            "previous_source_observation_id": prior_source_id,
+                            "executions": [{"script_id": item.get("arm", (None, None))[1],
+                                "execution_id": item.get("execution_id"),
+                                "physical_execution_status": item.get(
+                                    "physical_execution_status")} for item in executions]})
+                    continue
                 progress_attribution = _indicator_progress_attribution(executions)
                 delta = value - float(previous["value"])
                 previous_maximum = previous.get("max_value")
@@ -595,6 +615,7 @@ class GcaStarterGameplayMixin:
                     "source_observation_id": source_id,
                     "previous_source_timestamp_s": start,
                     "source_timestamp_s": source_time,
+                    "reward_semantics": reward_semantics,
                     "progress_attribution": progress_attribution,
                     "executions": [{"script_id": item.get("arm", [None, None])[1],
                         "execution_id": item.get("execution_id"),
@@ -603,6 +624,18 @@ class GcaStarterGameplayMixin:
                         "input_bearing": item.get("input_bearing"),
                         "physical_execution_status": item.get("physical_execution_status")}
                         for item in executions]})
+                if isinstance(reward_semantics, Mapping):
+                    reward_changes.append({"indicator_name": name,
+                        "indicator_kind": indicator.get("kind", previous.get("kind")),
+                        "previous_value": previous["value"], "current_value": value,
+                        "delta": delta, "reward_semantics": dict(reward_semantics),
+                        "source_observation_id": source_id,
+                        "previous_source_observation_id": previous.get(
+                            "source_observation_id"),
+                        "executions": [{"script_id": item.get("arm", (None, None))[1],
+                            "execution_id": item.get("execution_id"),
+                            "physical_execution_status": item.get(
+                                "physical_execution_status")} for item in executions]})
                 if getattr(self, "debug_dump_writer", None) is not None:
                     self._debug_indicator_changes.append({
                         "indicator_name": name, "previous_value": previous["value"],
@@ -619,8 +652,10 @@ class GcaStarterGameplayMixin:
                 self._indicator_baselines[key] = {"name": name, "value": value,
                     "kind": indicator.get("kind", previous.get("kind")),
                     "max_value": maximum,
+                    "reward_semantics": reward_semantics,
                     "source_observation_id": source_id,
                     "source_timestamp_s": source_time}
+        return reward_changes
 
     def _receive_v2_gameplay_text_result(self, text_regions: Any, source: Any) -> None:
         source_id = getattr(source, "observation_id", None)
@@ -3237,7 +3272,8 @@ class GcaStarterGameplayMixin:
             reward_eligible, record if previous is not None else None)
 
     def _observe_v2_explorer(self, cpu_observation, previous, reward_eligible: bool,
-                             score_readings: tuple[float | int | None, ...] = ()) -> bool:
+                             score_readings: tuple[float | int | None, ...] = (),
+                             indicator_changes=()) -> bool:
         """Update visual feedback every observation without choosing a new arm."""
         explorer = self.explorer
         if reward_eligible and previous is not None:
@@ -3252,12 +3288,15 @@ class GcaStarterGameplayMixin:
         observe = getattr(explorer, "observe", None)
         select_action = getattr(explorer, "select_action", None)
         if callable(observe) and callable(select_action):
+            reward_kwargs = {"action_had_input": action_had_input}
+            if indicator_changes:
+                reward_kwargs["indicator_changes"] = indicator_changes
             if score_readings:
                 observe(cpu_observation, reward_eligible=reward_eligible,
-                    score_readings=score_readings, action_had_input=action_had_input)
+                    score_readings=score_readings, **reward_kwargs)
             else:
                 observe(cpu_observation, reward_eligible=reward_eligible,
-                    action_had_input=action_had_input)
+                    **reward_kwargs)
             self._emit_score_debug_events(float(cpu_observation.elapsed_s))
             return True
         return False
@@ -3331,7 +3370,7 @@ class GcaStarterGameplayMixin:
         self._submit_ppocr_shadow(observation, previous=previous,
             reward_eligible=reward_eligible)
         ocr_processing_started = time.monotonic()
-        self._collect_v2_indicator_changes(float(observation.t))
+        indicator_changes = self._collect_v2_indicator_changes(float(observation.t))
         self._collect_v2_gameplay_text_observations(float(observation.t))
         score_readings = self._collect_v2_score_readings(float(observation.t))
         if getattr(self, "debug_dump_writer", None) is not None:
@@ -3340,7 +3379,7 @@ class GcaStarterGameplayMixin:
                 observation_id=getattr(observation, "observation_id", None),
                 elapsed_s=float(observation.t))
         explorer_observed = self._observe_v2_explorer(cpu_observation, previous,
-            reward_eligible, score_readings)
+            reward_eligible, score_readings, indicator_changes)
         self._apply_v2_cpu_failure_feedback()
         self._emit_a05_current_state(observation, score_readings=score_readings,
             history_record=history_record)

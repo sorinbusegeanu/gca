@@ -138,6 +138,49 @@ def test_explicit_ocr_failure_penalizes_one_verified_execution_at_full_weight():
         "execution_id"] == "exec-1"
 
 
+def test_weighted_objective_reward_keeps_explicit_failure_penalty_attributed():
+    from collections import deque
+    from io import BytesIO
+    from types import SimpleNamespace
+    from PIL import Image
+    from agents._gcastarter.cpu import NotebookExplorer
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    explorer = NotebookExplorer(seed=1)
+    arm = ("script", "mine")
+    image = BytesIO()
+    Image.new("RGB", (32, 24), "black").save(image, format="JPEG")
+    observation = lambda t: SimpleNamespace(image=image.getvalue(), elapsed_s=t,
+        info={"width": 32, "height": 24}, last_action={})
+    explorer.observe(observation(0.0), reward_eligible=False)
+    explorer.arms.append(arm)
+    explorer.arm = arm
+    explorer.observe(observation(1.0), reward_eligible=False,
+        indicator_changes=[{"indicator_name": "Ore", "indicator_kind": "resource",
+            "previous_value": 2, "current_value": 4,
+            "reward_semantics": {"direction": "increase"},
+            "executions": [{"script_id": "mine", "execution_id": "exec-mine",
+                "physical_execution_status": "completed"}]}])
+    reward_before_failure = explorer.stats[arm][0]
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy.explorer = explorer
+    policy.debug_dump_writer = None
+    policy._score_context_generation = 3
+    policy._pending_cpu_failure_feedback = deque([{
+        "message": "Cannot reach that block",
+        "associated_executions": [{"script_id": "mine",
+            "execution_id": "exec-mine", "target_coordinates": [0.7, 0.4]}]}])
+    policy._cpu_failure_action_signature = lambda _script_id: "mine-at-target"
+
+    GcaStarterGameplayMixin._apply_v2_cpu_failure_feedback(policy)
+
+    assert reward_before_failure > 0
+    assert explorer.stats[arm][0] < reward_before_failure
+    assert explorer.failure_evidence[-1]["message"] == "Cannot reach that block"
+    assert explorer.failure_evidence[-1]["context_id"] == 3
+
+
 def test_ambiguous_ocr_failure_shares_a_cautious_penalty_across_executions():
     import queue
     import threading
@@ -655,16 +698,21 @@ def test_strategic_objective_indicator_regions_are_validated_and_update_by_name(
     library = ScriptLibrary(allowed_keys={"a"}, allow_mouse=False)
     response = {"recommended_script_ids": [], "new_scripts": [], "findings": "",
         "objective_indicators": [{"name": "Score", "kind": "score",
-            "bbox_normalized": [.72, .01, .91, .06]}]}
+            "bbox_normalized": [.72, .01, .91, .06],
+            "reward_semantics": {"direction": "increase"}}]}
     result = validate_response(response, library)
     merged = merge_objective_indicators(result.objective_indicators, [
-        {"name": "Score", "kind": "score", "bbox_normalized": [.70, .02, .90, .07]},
-        {"name": "Energy", "kind": "resource", "bbox_normalized": [.01, .90, .20, .97]},
+        {"name": "Score", "kind": "score", "bbox_normalized": [.70, .02, .90, .07],
+         "reward_semantics": {"direction": "increase"}},
+        {"name": "Energy", "kind": "resource", "bbox_normalized": [.01, .90, .20, .97],
+         "reward_semantics": {"direction": "decrease", "group": "upgrade"}},
     ])
 
     assert merged == [
-        {"name": "Score", "kind": "score", "bbox_normalized": [.70, .02, .90, .07]},
-        {"name": "Energy", "kind": "resource", "bbox_normalized": [.01, .90, .20, .97]},
+        {"name": "Score", "kind": "score", "bbox_normalized": [.70, .02, .90, .07],
+         "reward_semantics": {"direction": "increase"}},
+        {"name": "Energy", "kind": "resource", "bbox_normalized": [.01, .90, .20, .97],
+         "reward_semantics": {"direction": "decrease", "group": "upgrade"}},
     ]
 
 
@@ -685,13 +733,30 @@ def test_strategic_objective_indicator_rejects_out_of_bounds_boxes():
 
     response = {"recommended_script_ids": [], "new_scripts": [], "findings": "",
         "objective_indicators": [{"name": "Score", "kind": "score",
-            "bbox_normalized": [.8, .2, 1.1, .3]}]}
+            "bbox_normalized": [.8, .2, 1.1, .3],
+            "reward_semantics": {"direction": "increase"}}]}
     try:
         validate_response(response, ScriptLibrary(allowed_keys=set(), allow_mouse=False))
     except ValueError as exc:
         assert "objective indicator" in str(exc).casefold()
     else:
         raise AssertionError("out-of-bounds objective region was accepted")
+
+
+def test_objective_indicator_reward_semantics_validate_target_range_and_group():
+    from agents._gcastarter.strategic_scripts import validate_objective_indicators
+
+    indicator, = validate_objective_indicators([{"name": "Heat", "kind": "resource",
+        "bbox_normalized": [.1, .1, .2, .2],
+        "reward_semantics": {"direction": "target_range",
+            "target_range": [20, 40], "group": "temperature"}}])
+    assert indicator["reward_semantics"] == {"direction": "target_range",
+        "target_range": [20.0, 40.0], "group": "temperature"}
+
+    with pytest.raises(ValueError, match="target_range"):
+        validate_objective_indicators([{"name": "Heat", "kind": "resource",
+            "bbox_normalized": [.1, .1, .2, .2],
+            "reward_semantics": {"direction": "target_range", "target_range": [40, 20]}}])
 
 
 def test_gameplay_response_schema_declares_strategic_output_limits_without_changing_library_schema():
@@ -4067,6 +4132,7 @@ def test_ppocr_local_worker_is_reused_across_episodes(monkeypatch):
         def __init__(self, writer, **kwargs):
             self.debug_writer = writer
             self.trace_writer = kwargs.get("trace_writer")
+            self.tesseract_comparator = kwargs.get("tesseract_comparator")
             self.closed = 0
             self.drained = 0
             workers.append(self)
@@ -4100,6 +4166,38 @@ def test_ppocr_local_worker_is_reused_across_episodes(monkeypatch):
 
     asyncio.run(run())
     assert len(workers) == 1
+    assert workers[0].tesseract_comparator is None
+
+
+def test_ocr_comparison_workload_requires_explicit_debug_opt_in(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
+    import agents._gcastarter.ppocr_shadow as ppocr_shadow
+
+    workers = []
+    class Worker:
+        def __init__(self, _writer, **kwargs):
+            workers.append(kwargs.get("tesseract_comparator"))
+        def flush(self): pass
+        def close(self): pass
+
+    monkeypatch.setattr(ppocr_shadow, "PPOCRShadowWorker", Worker)
+    controls = SimpleNamespace(allowed_keys=(), lifecycle_keys=(), start_keys=(),
+        restart_keys=(), allow_clicks=False)
+    game = SimpleNamespace(player=SimpleNamespace(controls=controls,
+        context=SimpleNamespace(control_notes="")), game_id="game",
+        game_rules="", description="", width=96, height=60)
+    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True,
+        "gcastarter_debug": True, "gcastarter_ocr_comparison_enabled": True})
+
+    async def run():
+        await policy.activate(SimpleNamespace(game=game, episode_id="episode"))
+        await policy.close()
+
+    asyncio.run(run())
+    assert len(workers) == 1
+    assert callable(workers[0])
 
 
 def test_v3_policy_connects_local_get_score_to_cpu_reward_queue(monkeypatch):
@@ -4428,7 +4526,7 @@ def test_lifecycle_is_assessed_before_response_harvest_or_request_scheduling():
     applied_readings = []
 
     def observe_explorer(_cpu_observation, _previous, _reward_eligible,
-                         score_readings=()):
+                         score_readings=(), indicator_changes=()):
         calls.append("explorer")
         applied_readings.extend(score_readings)
         return True

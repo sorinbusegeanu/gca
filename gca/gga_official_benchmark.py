@@ -1243,6 +1243,7 @@ async def run_gcastarter_v2_benchmark(v2_config, *, game_started=None) -> int:
         "script_execution": {"explorer_seed": v2_config.script_execution.explorer_seed},
         "debug": {"enabled": v2_config.debug.enabled},
         "ppocr_enabled": bool(v2_config.ppocr_enabled),
+        "ocr_comparison_enabled": bool(v2_config.ocr_comparison_enabled),
         "agent": "gcastarter",
         "model": "CPU explorer" if model is None else model.model_id,
         "reasoning_effort": None if model is None else model.reasoning_effort,
@@ -1255,6 +1256,8 @@ async def run_gcastarter_v2_benchmark(v2_config, *, game_started=None) -> int:
         "gcastarter_explorer_seed": int(v2_config.script_execution.explorer_seed),
         "gcastarter_debug": bool(v2_config.debug.enabled),
         "gcastarter_ppocr_enabled": bool(v2_config.ppocr_enabled),
+        "gcastarter_ocr_comparison_enabled": bool(
+            v2_config.ocr_comparison_enabled),
         "gcastarter_eval_start_restart": bool(evaluation.eval_start_restart),
         "gcastarter_eval_start_restart_limit": int(evaluation.start_restart_opportunity_limit),
     }

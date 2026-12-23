@@ -66,8 +66,15 @@ _OBJECTIVE_INDICATOR_SCHEMA = {
         "kind": {"type": "string", "enum": ["score", "resource"]},
         "bbox_normalized": {"type": "array", "items": {"type": "number",
             "minimum": 0, "maximum": 1}, "minItems": 4, "maxItems": 4},
+        "reward_semantics": {"type": "object", "properties": {
+            "direction": {"type": "string", "enum": [
+                "increase", "decrease", "maintain", "target_range"]},
+            "target_range": {"type": "array", "items": {"type": "number"},
+                "minItems": 2, "maxItems": 2},
+            "group": {"type": "string", "minLength": 1, "maxLength": 40}},
+            "required": ["direction"], "additionalProperties": False},
     },
-    "required": ["name", "kind", "bbox_normalized"],
+    "required": ["name", "kind", "bbox_normalized", "reward_semantics"],
     "additionalProperties": False,
 }
 
@@ -510,8 +517,9 @@ def validate_objective_indicators(value: Any) -> list[dict[str, Any]]:
         raise ValueError("objective indicators must be an array of at most 24 regions")
     normalized: dict[str, dict[str, Any]] = {}
     for index, region in enumerate(value):
-        if not isinstance(region, Mapping) or set(region) != {
-                "name", "kind", "bbox_normalized"}:
+        if (not isinstance(region, Mapping) or
+                not {"name", "kind", "bbox_normalized"}.issubset(region) or
+                set(region) - {"name", "kind", "bbox_normalized", "reward_semantics"}):
             raise ValueError(f"objective indicator {index} has an invalid shape")
         name = region["name"].strip() if isinstance(region["name"], str) else ""
         kind = region["kind"]
@@ -529,8 +537,36 @@ def validate_objective_indicators(value: Any) -> list[dict[str, Any]]:
             # the region available to health/resource extraction, but never
             # let it become the cumulative score input.
             kind = "resource"
+        semantics = region.get("reward_semantics")
+        if semantics is None:
+            # Existing indicator definitions are upgraded conservatively.
+            semantics = {"direction": "increase"}
+        if (not isinstance(semantics, Mapping) or
+                set(semantics) - {"direction", "target_range", "group"} or
+                semantics.get("direction") not in {
+                    "increase", "decrease", "maintain", "target_range"}):
+            raise ValueError(f"objective indicator {index} has invalid reward semantics")
+        direction = semantics["direction"]
+        target_range = semantics.get("target_range")
+        group = semantics.get("group")
+        if direction == "target_range":
+            if (not isinstance(target_range, (list, tuple)) or len(target_range) != 2 or
+                    not all(_is_number(item) for item in target_range) or
+                    float(target_range[0]) > float(target_range[1])):
+                raise ValueError(f"objective indicator {index} needs an ordered target_range")
+        elif target_range is not None:
+            raise ValueError(f"objective indicator {index} target_range requires that direction")
+        if group is not None and (not isinstance(group, str) or not group.strip() or len(group) > 40):
+            raise ValueError(f"objective indicator {index} has an invalid reward group")
+        normalized_semantics = {"direction": direction}
+        if target_range is not None:
+            normalized_semantics["target_range"] = [float(target_range[0]),
+                float(target_range[1])]
+        if group is not None:
+            normalized_semantics["group"] = group.strip()
         normalized[name.casefold()] = {"name": name, "kind": kind,
-            "bbox_normalized": [x0, y0, x1, y1]}
+            "bbox_normalized": [x0, y0, x1, y1],
+            "reward_semantics": normalized_semantics}
     return list(normalized.values())
 
 

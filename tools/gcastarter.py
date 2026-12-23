@@ -26,8 +26,8 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V3.3.52"
-BENCHMARK_VERSION = "V3.3.52-GCA-Starter"
+VERSION = "V3.3.56"
+BENCHMARK_VERSION = "V3.3.56-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -239,6 +239,8 @@ def _argument_parser() -> argparse.ArgumentParser:
         metavar="COUNT", help="maximum screenshots attached to each strategic LLM request (default: 10)")
     parser.add_argument("--debug", action="store_true",
         help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
+    parser.add_argument("--ocr-comparison", action="store_true",
+        help="run the additional Tesseract comparison workload (requires --debug)")
     parser.add_argument("--ppocr-off", action="store_true",
         help="disable PP-OCR worker processing for this run")
     parser.add_argument("--no-postmortem", action="store_true",
@@ -359,6 +361,7 @@ def _write_ppocr_shadow_report(output: Path) -> Path:
     captured: set[tuple[str, str]] = set()
     results: list[tuple[str, Path, dict]] = []
     comparisons: list[tuple[str, dict]] = []
+    comparison_errors: list[dict] = []
     score_readings = 0
     score_credits = 0
     for events_path in sorted(root.glob("*/events.jsonl")):
@@ -377,13 +380,20 @@ def _write_ppocr_shadow_report(output: Path) -> Path:
             elif event.get("event_type") == "gcastarter.ocr_comparison_summary":
                 payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
                 comparisons.append((str(event.get("episode_id") or "episode"), payload))
+            elif event.get("event_type") == "gcastarter.ocr_comparison":
+                payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+                if payload.get("status") == "comparison_error":
+                    comparison_errors.append(payload)
             elif event.get("event_type") == "gcastarter.score_reward_calculated":
                 payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
                 if isinstance(payload.get("current_score"), (int, float)):
                     score_readings += 1
-                    if payload.get("attribution_status") == "credited" and float(
-                            payload.get("applied_reward") or 0) > 0:
-                        score_credits += 1
+                    allocations = payload.get("reward_allocations") or ()
+                    allocated_positive = sum(1 for row in allocations
+                        if isinstance(row, dict) and
+                        float(row.get("reward") or 0) > 0)
+                    score_credits += (allocated_positive if allocations else int(
+                        float(payload.get("applied_reward") or 0) > 0))
     elapsed = [float((payload.get("latency_ms") or {}).get("total"))
         for _status, _path, payload in results
         if isinstance(payload.get("latency_ms"), dict) and
@@ -399,16 +409,22 @@ def _write_ppocr_shadow_report(output: Path) -> Path:
         f"{metric(statistics.mean(elapsed) if elapsed else None)} / "
         f"{metric(response_time_p50(elapsed))} / {metric(response_time_p95(elapsed))}",
         "", "## Tesseract vs PP-OCR", "",
-        "Exact transcript agreement is a comparison proxy; ground-truth accuracy is unavailable without labeled text.", ""]
+        "Exact transcript agreement is a comparison proxy; ground-truth accuracy is unavailable without labeled text.",
+        "Nonempty transcript percentages and token/region counts measure output presence and volume, not transcript completeness.",
+        f"Comparison errors: {len(comparison_errors)}; reasons: " +
+            (", ".join(sorted({str(item.get('error') or 'unknown')
+                for item in comparison_errors})) if comparison_errors else "none") + ".",
+        "The lifecycle counts below are hypothetical combinations of independent OCR outputs, not gameplay decisions. The additional Tesseract workload runs only with --ocr-comparison.", ""]
     if comparisons:
         lines.extend([
-            "| Episode | Paired frames | Exact agreement | Character similarity | Text coverage Tesseract / PP-OCR | Tesseract latency P50 / P95 | PP-OCR latency P50 / P95 | Tesseract-only / PP-only / agree / conflict | Final state changed by Tesseract / PP-OCR |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|"])
+            "| Episode | Paired frames | Exact agreement | Character similarity | Nonempty transcript Tesseract / PP-OCR | Recognized tokens Tesseract / PP-OCR | PP-OCR regions | Tesseract latency P50 / P95 | PP-OCR latency P50 / P95 | Hypothetical Tesseract-only / PP-only / agree / conflict |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"])
         for episode, item in comparisons:
             pct = lambda value: "N/A" if not isinstance(value, (int, float)) else f"{value:.1f}%"
-            coverage = item.get("text_coverage_pct") or {}
+            coverage = item.get("nonempty_transcript_pct") or {}
+            tokens = item.get("recognized_token_counts") or {}
             latency = item.get("latency_ms") or {}
-            lifecycle = item.get("lifecycle_decision_counts") or {}
+            lifecycle = item.get("hypothetical_lifecycle_decision_counts") or {}
             def pair(name):
                 values = latency.get(name) or {}
                 return f"{metric(values.get('p50'))} / {metric(values.get('p95'))}"
@@ -416,11 +432,19 @@ def _write_ppocr_shadow_report(output: Path) -> Path:
                 f"{pct(item.get('exact_text_agreement_pct'))} | "
                 f"{pct(item.get('mean_character_similarity_pct'))} | "
                 f"{pct(coverage.get('tesseract'))} / {pct(coverage.get('ppocr'))} | "
+                f"{tokens.get('tesseract', 0)} / {tokens.get('ppocr', 0)} | "
+                f"{item.get('ppocr_region_count', 0)} | "
                 f"{pair('tesseract')} | {pair('ppocr')} | "
                 f"{lifecycle.get('tesseract_only', 0)} / {lifecycle.get('ppocr_only', 0)} / "
-                f"{lifecycle.get('agree', 0)} / {lifecycle.get('conflict', 0)} | "
-                f"{lifecycle.get('tesseract_changed_combined_state', 0)} / "
-                f"{lifecycle.get('ppocr_changed_combined_state', 0)} |")
+                f"{lifecycle.get('agree', 0)} / {lifecycle.get('conflict', 0)} |")
+            attempts = item.get("comparison_attempts") or {}
+            eligible = int(attempts.get("eligible_observations", 0) or 0)
+            paired = int(item.get("paired_observations", 0) or 0)
+            rate = "N/A" if not eligible else f"{100 * paired / eligible:.1f}%"
+            lines.append(f"- {episode} pairing: {paired}/{eligible} eligible ({rate}); "
+                f"submitted {attempts.get('submitted_observations', 0)}, "
+                f"skipped while Tesseract busy {attempts.get('skipped_busy', 0)}, "
+                f"comparison errors {attempts.get('comparison_errors', 0)}.")
     else:
         lines.append("No paired same-observation comparison metrics recorded.")
     lines.extend(["", f"- PP-OCR score feedback: {score_readings} valid readings; "
@@ -532,6 +556,8 @@ def main(argv: list[str] | None = None) -> int:
     endpoint = (GLIMMER_ENDPOINT if cli.glimmer else QWEN4_ENDPOINT if cli.qwen4 else
                 QWEN38_ENDPOINT if cli.qwen3_8 else None)
     eval_start_restart = bool(cli.eval_start_restart)
+    if cli.ocr_comparison and not cli.debug:
+        parser.error("--ocr-comparison requires --debug")
     if (cli.glimmer or cli.qwen4) and not cli.cpu and not eval_start_restart:
         model_id, error = _preflight_available_model(endpoint)
         if model_id is None:
@@ -569,7 +595,8 @@ def main(argv: list[str] | None = None) -> int:
             start_restart_opportunity_limit=5, no_postmortem=cli.no_postmortem),
         strategic_model=model_settings, strategic_prompt=prompt_settings,
         script_execution=ScriptExecutionSettings(), debug=DebugSettings(cli.debug),
-        ppocr_enabled=not cli.ppocr_off)
+        ppocr_enabled=not cli.ppocr_off,
+        ocr_comparison_enabled=bool(cli.ocr_comparison))
     output_stream = sys.stdout
     stdout_lines: list[str] = []
     def emit_stdout(line: str) -> None:

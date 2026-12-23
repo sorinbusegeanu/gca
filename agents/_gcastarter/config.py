@@ -60,6 +60,7 @@ class GcaStarterV2Config:
     script_execution: ScriptExecutionSettings
     debug: DebugSettings
     ppocr_enabled: bool = True
+    ocr_comparison_enabled: bool = False
 
     @property
     def cpu_only(self) -> bool:

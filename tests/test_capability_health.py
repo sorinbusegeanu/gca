@@ -43,6 +43,7 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
         "gcastarter_debug_evidence",
         "gcastarter_ppocr_shadow",
         "gcastarter_objective_indicator_change_logging",
+        "gcastarter_objective_reward_learning",
         "gcastarter_gameplay_failure_feedback",
         "gcastarter_gameplay_outcome_assessment",
     } <= ids
@@ -68,6 +69,8 @@ def test_gcastarter_ppocr_shadow_uses_debug_configuration_and_correlated_results
             "state": "started", "source_observation_id": "ep-1:5"}, 3),
         _event("gcastarter.ppocrv5", "off_line", {
             "state": "error", "source_observation_id": "ep-1:5"}, 4),
+        _event("gcastarter.ocr_comparison", "off_line", {
+            "status": "comparison_error", "source_observation_id": "ep-1:5"}, 5),
     ]}
 
     row = next(item for item in build_capability_health(trace, config)["aggregate"]
@@ -77,6 +80,15 @@ def test_gcastarter_ppocr_shadow_uses_debug_configuration_and_correlated_results
     assert row["activations"] == 2
     assert row["successful_outputs"] == 1
     assert row["runtime_errors"] == 1
+
+    comparison = next(item for item in build_capability_health(trace, {
+        **config, "gcastarter_ocr_comparison_enabled": True})["aggregate"]
+        if item["capability_id"] == "gcastarter_ocr_comparison")
+    assert comparison["activation_opportunities"] == 1
+    assert comparison["enabled"] is True
+    assert comparison["activations"] == 1
+    assert comparison["successful_outputs"] == 0
+    assert comparison["runtime_errors"] == 1
 
     disabled = next(item for item in build_capability_health(trace, {
         **config, "gcastarter_debug": False})["aggregate"]
@@ -95,6 +107,27 @@ def test_gcastarter_ppocr_shadow_uses_debug_configuration_and_correlated_results
             "status"] == "DISABLED"
 
 
+def test_gcastarter_ocr_comparison_requires_opt_in_and_paired_trace_output():
+    config = {"agent": "gcastarter", "games": ["cavebots"],
+        "gcastarter_debug": True, "gcastarter_architecture": "script_v2",
+        "gcastarter_ppocr_enabled": True,
+        "gcastarter_ocr_comparison_enabled": True}
+    trace = {"episode": [
+        _event("gcastarter.ppocrv5", "cavebots", {
+            "state": "complete", "source_observation_id": "ep:1",
+            "inference_device": "cpu"}, 1),
+        _event("gcastarter.ocr_comparison", "cavebots", {
+            "status": "paired", "source_observation_id": "ep:1"}, 2),
+    ]}
+
+    row = next(item for item in build_capability_health(trace, config)["aggregate"]
+        if item["capability_id"] == "gcastarter_ocr_comparison")
+    assert row["activation_opportunities"] == 1
+    assert row["activations"] == 1
+    assert row["successful_outputs"] == 1
+    assert row["status"] == "PASS"
+
+
 def test_gcastarter_indicator_logging_requires_a_source_correlated_change_output():
     config = {"agent": "gcastarter", "games": ["cavebots"],
         "gcastarter_debug": True, "gcastarter_architecture": "script_v2"}
@@ -109,6 +142,27 @@ def test_gcastarter_indicator_logging_requires_a_source_correlated_change_output
     ]}
     row = next(item for item in build_capability_health(trace, config)["aggregate"]
         if item["capability_id"] == "gcastarter_objective_indicator_change_logging")
+    assert row["enabled"] is True
+    assert row["activation_opportunities"] == 2
+    assert row["activations"] == 2
+    assert row["successful_outputs"] == 1
+
+
+def test_gcastarter_objective_reward_learning_requires_attributed_reward():
+    config = {"agent": "gcastarter", "games": ["cavebots"],
+        "gcastarter_architecture": "script_v2"}
+    trace = {"episode": [
+        _event("gcastarter.objective_reward_calculated", "cavebots", {
+            "state": "completed", "learning_eligible": True,
+            "objective_component": 0.4, "objective_weight": 0.35,
+            "applied_reward": 0.14, "credited_script_ids": ["mine"]}, 1),
+        _event("gcastarter.objective_reward_calculated", "cavebots", {
+            "state": "completed", "learning_eligible": True,
+            "objective_component": 0.0, "objective_weight": 0.35,
+            "applied_reward": 0.0, "credited_script_ids": ["idle"]}, 2),
+    ]}
+    row = next(item for item in build_capability_health(trace, config)["aggregate"]
+        if item["capability_id"] == "gcastarter_objective_reward_learning")
     assert row["enabled"] is True
     assert row["activation_opportunities"] == 2
     assert row["activations"] == 2

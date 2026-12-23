@@ -335,7 +335,22 @@ def test_debug_evidence_is_isolated_by_episode_and_request(tmp_path):
 
 
 def _score_report(version, values):
-    return {"benchmark_version": version, "episodes": [{"game_id": "cavebots",
+    return {"benchmark_version": version, "benchmark_identity": {
+        "games": ["cavebots"], "duration_s_per_game": 300.0,
+        "runs": len(values), "seed": 67, "evaluation_mode": "score",
+        "artifact_profile": "lean", "strategic_model": {"cpu_only": False, "backend": None,
+            "model_id": "test", "reasoning_effort": None, "max_tokens": None,
+            "timeout_s": None, "endpoint_fingerprint": None},
+        "ocr_comparison_enabled": False,
+        "ppocr_enabled": True, "debug_enabled": False,
+        "eval_start_restart": False, "start_restart_opportunity_limit": 5,
+        "script_execution": {"explorer_seed": None},
+        "strategic_prompt": {"call_interval_s": 10.0,
+            "initial_wait_s": None,
+            "screenshot_interval_s": None, "max_screenshots": None,
+            "max_images": None, "max_scripts": None, "max_words": None,
+            "variant": None}},
+        "episodes": [{"game_id": "cavebots",
         "benchmark_score": {"normalized_score": score}} for score in values]}
 
 
@@ -365,8 +380,45 @@ def test_score_comparison_retains_improvement_and_equal_inconclusive_result():
 
     assert improved["decision"] == "retain"
     assert improved["comparisons"][0]["p_value"] >= 0.05
-    assert equal["decision"] == "retain"
+    assert equal["decision"] == "inconclusive"
     assert equal["comparisons"][0]["p_value"] is None
+    assert equal["comparisons"][0]["reason"] == "undefined_welch_result"
+
+
+def test_score_comparison_rejects_different_benchmark_configurations():
+    candidate = _score_report("V2", [0.7, 0.72, 0.71, 0.73])
+    reference = _score_report("V1", [0.5, 0.52, 0.51, 0.53])
+    reference["benchmark_identity"]["strategic_prompt"]["call_interval_s"] = 20.0
+
+    result = compare_score_repetitions(candidate, {
+        "current_working": {"version": "V1", "report": reference}})
+
+    assert result["decision"] == "inconclusive"
+    assert result["comparisons"][0]["reason"] == (
+        "benchmark_configuration_mismatch_or_unavailable")
+
+
+def test_benchmark_identity_fingerprints_endpoint_without_retaining_its_url():
+    from tools.gga_postmortem import _benchmark_identity
+
+    config = {"games": ["cavebots"], "duration_s_per_game": 300.0,
+        "runs": 1, "seed": 67, "strategic_model": {
+            "backend": "gamescaling", "model_id": "model", "endpoint":
+                "https://private.example/v1?token=secret", "timeout_s": 30},
+        "strategic_prompt": {"call_interval_s": 10}}
+    identity = _benchmark_identity(config)
+
+    assert identity is not None
+    assert identity["strategic_model"]["endpoint_fingerprint"]
+    assert "private.example" not in str(identity)
+    assert "secret" not in str(identity)
+    assert identity["strategic_model"]["timeout_s"] == 30
+    config["strategic_model"]["endpoint"] = (
+        "https://private.example/v1?api-version=2026-01&token=other")
+    second_identity = _benchmark_identity(config)
+    assert second_identity["strategic_model"]["endpoint_fingerprint"] != \
+        identity["strategic_model"]["endpoint_fingerprint"]
+    assert "api-version" not in str(identity)
 
 
 def test_score_comparison_is_inconclusive_with_insufficient_samples():
@@ -403,6 +455,13 @@ def test_postmortem_compares_current_and_best_references_and_renders_decision(tm
         _write_trace(tmp_path, "cavebots", f"candidate-{index}", [
             _event("evaluator.score", 1, {"raw_score": 10 + index,
                 "normalized_score": score})])
+
+    (tmp_path / "config.json").write_text(json.dumps({
+        "games": ["cavebots"], "duration_s_per_game": 300.0,
+        "runs": 5, "seed": 67, "evaluation_mode": "score",
+        "artifact_profile": "lean",
+        "strategic_model": {"model_id": "test"},
+        "strategic_prompt": {"call_interval_s": 10.0}}), encoding="utf-8")
 
     best_dir = tmp_path / "best-reference"
     (best_dir / "postmortem").mkdir(parents=True)
