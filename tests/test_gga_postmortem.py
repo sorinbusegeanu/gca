@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 
-from tools.gga_postmortem import run_postmortem
+from tools.gga_postmortem import (_evidence_references, _repeated_actions,
+    _script_execution_metrics, _strategic_metrics, render_postmortem, run_postmortem)
 
 
 def _event(kind, elapsed, payload=None, *, observation_id=None, request_id=None,
@@ -56,11 +57,16 @@ def test_postmortem_is_deterministic_and_reports_trace_score_progression(tmp_pat
     game = saved["games"][0]
 
     assert result["status"] == "complete"
+    assert saved["schema_version"] == 4
     assert episode["benchmark_score"]["raw_score"] == 8
     assert episode["benchmark_score"]["normalized_score"] == 0.4
     assert episode["benchmark_score"]["progression"][0]["elapsed_s"] == 0.5
     assert episode["benchmark_score"]["peak_gameplay_score"] == 9
     assert episode["benchmark_score"]["final_gameplay_score"] == 9
+    assert "trace_metrics" not in episode
+    assert "objective_indicator_metrics" not in episode
+    assert "current_state_metrics" not in episode
+    assert "runtime_score_reward_metrics" not in episode
     assert game["benchmark_score"]["raw_score"]["mean"] == 8
     assert game["benchmark_score"]["raw_score"]["standard_deviation"] == 0
     assert episode["indicator_progression"]["Energy"]["initial_value"] == 10
@@ -143,3 +149,122 @@ def test_postmortem_correlates_strategic_request_recommendation_and_execution(tm
     assert strategic["latency_s"]["p50"] == 1
     assert strategic["requests"][0]["response_id"] == "resp-event-1"
     assert strategic["requests"][0]["execution_ids"] == ["invocation-1"]
+
+
+def test_script_invocations_require_all_confirmed_steps_and_aggregate_by_script():
+    steps = [
+        {"script_id": "same-script", "script_execution_id": "incomplete", "step_index": 0,
+            "status": "completed", "requested_inputs": {"keys": ["A"]},
+            "confirmed_physical_inputs": {"keys": ["A"]}},
+        {"script_id": "same-script", "script_execution_id": "complete", "step_index": 0,
+            "status": "completed", "requested_inputs": {"keys": ["A"]},
+            "confirmed_physical_inputs": {"keys": ["A"]}},
+        {"script_id": "same-script", "script_execution_id": "complete", "step_index": 1,
+            "status": "completed", "requested_inputs": {"keys": ["B"]},
+            "confirmed_physical_inputs": {"keys": ["B"]}},
+        {"script_id": "failed-script", "script_execution_id": "failed", "step_index": 0,
+            "status": "failed", "requested_inputs": {}, "confirmed_physical_inputs": None},
+        {"script_id": "interrupted-script", "script_execution_id": "interrupted", "step_index": 0,
+            "status": "interrupted", "requested_inputs": {}, "confirmed_physical_inputs": None},
+        {"script_id": "unknown-script", "script_execution_id": "unknown", "step_index": 0,
+            "status": "completed", "requested_inputs": {}, "confirmed_physical_inputs": {}},
+    ]
+    events = [
+        _event("gcastarter.script_arbitration", 1, {"script_execution_id": "incomplete",
+            "script_id": "same-script", "step_count": 2}),
+        _event("gcastarter.script_arbitration", 1, {"script_execution_id": "complete",
+            "script_id": "same-script", "step_count": 2}),
+        _event("gcastarter.script_invocation", 2, {"script_execution_id": "failed",
+            "script_id": "failed-script", "state": "failed", "verified": True}),
+        _event("gcastarter.script_invocation", 2, {"script_execution_id": "interrupted",
+            "script_id": "interrupted-script", "state": "interrupted", "verified": True}),
+        _event("gcastarter.script_invocation", 3, {"script_execution_id": "terminal",
+            "script_id": "terminal-script", "state": "completed", "verified": True}),
+        _event("gcastarter.script_invocation", 3, {"script_execution_id": "unverified-terminal",
+            "script_id": "unknown-script", "state": "completed", "verified": False}),
+        _event("gcastarter.script_arbitration", 1, {"script_execution_id": "unknown",
+            "script_id": "unknown-script"}),
+        _event("gcastarter.script_invocation", 3, {"script_execution_id": "unknown",
+            "script_id": "unknown-script", "state": "completed", "verified": False}),
+        _event("gcastarter.script_arbitration", 1, {"script_execution_id": "terminal",
+            "script_id": "terminal-script", "step_count": 3}),
+    ]
+    metrics = _script_execution_metrics(events, steps, {})
+
+    assert len(metrics["invocations"]) == 7
+    by_id = {row["execution_id"]: row for row in metrics["invocations"]}
+    assert by_id["incomplete"]["status"] == "incomplete"
+    assert by_id["complete"]["status"] == "completed"
+    assert by_id["failed"]["status"] == "failed"
+    assert by_id["interrupted"]["status"] == "interrupted"
+    assert by_id["terminal"]["status"] == "completed"
+    assert by_id["unknown"]["status"] == "incomplete"
+    assert by_id["unverified-terminal"]["status"] == "incomplete"
+    aggregate = {row["script_id"]: row for row in metrics["scripts"]}
+    assert aggregate["same-script"]["invocation_count"] == 2
+    assert aggregate["same-script"]["completed_count"] == 1
+    assert aggregate["same-script"]["incomplete_count"] == 1
+    assert aggregate["same-script"]["requested_step_count"] == 4
+    assert aggregate["same-script"]["confirmed_step_count"] == 3
+    markdown = render_postmortem({"episodes": [{"game_id": "cavebots", "episode_id": "e1",
+        "benchmark_score": {}, "script_execution_metrics": metrics, "repeated_actions": []}]})
+    assert "4 / 3" in markdown
+    assert "| Incomplete |" in markdown
+
+
+def test_registered_scripts_require_registration_event_and_proposals_are_separate():
+    events = [
+        _event("model.request.created", 1, {"request_type": "strategic_scripts"}, request_id="r1"),
+        _event("model.response", 2, {"request_type": "strategic_scripts", "status": "valid",
+            "parsed": {"new_scripts": [{"script_id": "proposed"}] }}, request_id="r1"),
+        _event("gcastarter.strategic_scripts", 2.1, {"registered_script_ids": ["registered"]},
+            request_id="r1"),
+    ]
+    metrics = _strategic_metrics(events, {})
+
+    assert metrics["registered_script_count"] == 1
+    assert metrics["proposed_new_script_count"] == 1
+    assert metrics["requests"][0]["registered_script_ids"] == ["registered"]
+    assert metrics["requests"][0]["proposed_script_ids"] == ["proposed"]
+
+
+def test_repeated_actions_filters_singletons_and_keeps_renderer_field_names():
+    events = [
+        _event("action.execution_feedback", 1, {"actual_input": True, "script_id": "a",
+            "held_keys": ["W"], "held_buttons": [], "pointer": [10, 20]}),
+        _event("action.execution_feedback", 2, {"actual_input": True, "script_id": "b",
+            "held_keys": ["A"], "held_buttons": [], "pointer": [1, 2]}),
+        _event("action.execution_feedback", 3, {"actual_input": True, "script_id": "b",
+            "held_keys": ["A"], "held_buttons": [], "pointer": [1, 2]}),
+    ]
+    repeated = _repeated_actions(events)
+    report = {"episodes": [{"game_id": "x", "episode_id": "y",
+        "benchmark_score": {}, "script_execution_metrics": {"scripts": []},
+        "repeated_actions": repeated}]}
+    markdown = render_postmortem(report)
+
+    assert len(repeated) == 1
+    assert repeated[0]["input_controls"]["keys"] == ["A"]
+    assert repeated[0]["target_coordinates"] == [1, 2]
+    assert "keys=['A']" in markdown and "target=[1, 2]" in markdown
+
+
+def test_debug_evidence_is_isolated_by_episode_and_request(tmp_path):
+    debug_dir = tmp_path / "gcastarter_debug" / "run_r01_cavebots"
+    debug_dir.mkdir(parents=True)
+    (debug_dir / "events.jsonl").write_text("\n".join(json.dumps(row) for row in [
+        {"event_type": "vlm.request", "episode_id": "episode-a", "request_id": "req-a",
+            "payload": {"prompt_ref": "a.json"}},
+        {"event_type": "vlm.response", "episode_id": "episode-b", "request_id": "req-b",
+            "payload": {"response_ref": "b.json"}},
+        {"event_type": "vlm.request", "episode_id": "episode-b", "request_id": "req-a",
+            "payload": {"prompt_ref": "wrong.json"}},
+    ]) + "\n")
+    events = [_event("model.request.created", 1, {"request_type": "strategic_scripts"},
+        request_id="req-a")]
+
+    refs = _evidence_references(tmp_path, events, "run", "episode-a", "cavebots")
+
+    assert [row["request_id"] for row in refs["strategic_prompt_responses"]] == ["req-a"]
+    assert refs["strategic_prompt_responses"][0]["prompt"]["path"] == (
+        "gcastarter_debug/run_r01_cavebots/a.json")

@@ -2587,7 +2587,15 @@ _VERSION_EXECUTION_PROFILES["V3.3.46-GCA-Starter"] = {
         "; V3.3.46 generates deterministic trace-based postmortems without embedded LLM assessments",
 }
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.46"}
+_VERSION_EXECUTION_PROFILES["V3.3.47-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.46-GCA-Starter"],
+    "starter_version": "V3.3.47",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.46-GCA-Starter"]["profile_description"] +
+        "; V3.3.47 corrects deterministic script invocation status, registration, repeated-action and episode evidence metrics",
+}
+
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.47"}
 
 
 def latest_registered_version(agent: str,

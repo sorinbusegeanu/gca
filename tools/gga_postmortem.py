@@ -11,25 +11,6 @@ import statistics
 from typing import Any, Iterable, Mapping
 
 
-def calculate_runtime_score_reward_metrics(
-        events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
-    """Summarize runtime score attribution records without classifying outcomes."""
-    rows = [_payload(event) for event in events
-        if event.get("event_type") == "gcastarter.score_reward_calculated"]
-    applied = [_finite_number(row.get("applied_reward")) for row in rows]
-    return {"calculation_count": len(rows),
-        "positive_score_delta_count": sum(1 for row in rows
-            if (_finite_number(row.get("previous_score")) is not None and
-                _finite_number(row.get("current_score")) is not None and
-                float(row["current_score"]) > float(row["previous_score"]))),
-        "credited_reward_count": sum(1 for value in applied if value is not None and value > 0),
-        "applied_reward_total": sum(value for value in applied if value is not None),
-        "attribution_status_counts": {str(status): sum(
-            row.get("attribution_status") == status for row in rows)
-            for status in sorted({str(row.get("attribution_status") or "unspecified")
-                for row in rows})}}
-
-
 def _finite_number(value: Any) -> float | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value)):
         return float(value)
@@ -141,6 +122,12 @@ def _request_id(event: Mapping[str, Any]) -> str | None:
 def _is_strategic_request(event: Mapping[str, Any]) -> bool:
     request_type = str(_payload(event).get("request_type") or "").casefold()
     return "strateg" in request_type or request_type in {"agent57_strategy", "gcastarter_coaching"}
+
+def _percentile95(values: list[float]) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(float(value) for value in values)
+    return ordered[max(0, math.ceil(0.95 * len(ordered)) - 1)]
 
 def collect_strategic_request_evidence(events: Iterable[Mapping[str, Any]],
         evidence: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -299,369 +286,6 @@ def collect_strategic_request_evidence(events: Iterable[Mapping[str, Any]],
         result.append(execution)
     return result
 
-def _percentile95(values: list[float]) -> float | None:
-    if not values:
-        return None
-    ordered = sorted(values)
-    return ordered[max(0, math.ceil(len(ordered) * 0.95) - 1)]
-
-def _input_from_action(action: Mapping[str, Any]) -> tuple[set[str], set[str], int]:
-    keys: set[str] = set()
-    buttons: set[str] = set()
-    wheel = 0
-    if isinstance(action.get("keys"), list):
-        keys.update(str(value) for value in action["keys"])
-    if isinstance(action.get("buttons"), list):
-        buttons.update(str(value) for value in action["buttons"])
-    if isinstance(action.get("mouse_buttons"), list):
-        buttons.update(str(value) for value in action["mouse_buttons"])
-    if isinstance(action.get("wheel"), (int, float)):
-        wheel += int(action["wheel"])
-    steps = action.get("steps")
-    if isinstance(steps, list):
-        for step in steps:
-            if isinstance(step, Mapping):
-                child_keys, child_buttons, child_wheel = _input_from_action(step)
-                keys.update(child_keys)
-                buttons.update(child_buttons)
-                wheel += child_wheel
-    return keys, buttons, wheel
-
-def _execution_inputs(event: Mapping[str, Any]) -> tuple[set[str], set[str], int]:
-    keys: set[str] = set()
-    buttons: set[str] = set()
-    wheel = 0
-    for action in _payload(event).get("actions", []):
-        if isinstance(action, Mapping):
-            action_keys, action_buttons, action_wheel = _input_from_action(action)
-            keys.update(action_keys)
-            buttons.update(action_buttons)
-            wheel += action_wheel
-    return keys, buttons, wheel
-
-def _action_description(action: Mapping[str, Any]) -> dict[str, Any]:
-    keys, buttons, wheel = _input_from_action(action)
-    steps = []
-    for step in action.get("steps", []):
-        if not isinstance(step, Mapping):
-            continue
-        step_keys, step_buttons, step_wheel = _input_from_action(step)
-        state = {"keys": sorted(step_keys), "buttons": sorted(step_buttons),
-            "wheel": step_wheel,
-            "mouse_position": step.get("mouse_position", step.get("position")),
-            "mouse_delta": step.get("mouse_delta", step.get("mouse_move"))}
-        duration_ms = int(step.get("duration_ms") or 0)
-        if steps and {key: value for key, value in steps[-1].items() if key != "duration_ms"} == state:
-            steps[-1]["repeat_count"] += 1
-            steps[-1]["duration_ms"] += duration_ms
-        else:
-            steps.append({**state, "duration_ms": duration_ms, "repeat_count": 1})
-    return {"action": action.get("action"), "keys": sorted(keys),
-        "buttons": sorted(buttons), "wheel": wheel,
-        "mouse_position": action.get("mouse_position", action.get("position")),
-        "mouse_delta": action.get("mouse_delta", action.get("mouse_move")),
-        "steps": steps}
-
-def _without_timing(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {key: _without_timing(item) for key, item in value.items()
-                if key not in {"duration_ms", "repeat_count"}}
-    if isinstance(value, list):
-        return [_without_timing(item) for item in value]
-    return value
-
-def calculate_trace_metrics(events: Iterable[Mapping[str, Any]], *,
-                            duration_s: float | None = None) -> dict[str, Any]:
-    """Calculate model and execution metrics without visual/model inference."""
-    from agents._gcastarter.execution_verification import verify_trace_script_steps
-
-    rows = [dict(event) for event in events]
-    requests: dict[str, Mapping[str, Any]] = {}
-    responses: dict[str, Mapping[str, Any]] = {}
-    for event in rows:
-        event_type = event.get("event_type")
-        request_id = _request_id(event)
-        if not request_id or not _is_strategic_request(event):
-            continue
-        if event_type in {"model.request.created", "model.request", "vlm.request"}:
-            requests[request_id] = event
-        elif event_type in {"model.response", "vlm.response", "gcastarter.codex.inference"}:
-            responses[request_id] = event
-
-    findings_by_request: dict[str, str] = {}
-    for event in rows:
-        if event.get("event_type") not in {
-                "model.response", "vlm.response", "gcastarter.codex.inference",
-                "gcastarter.strategic_scripts"}:
-            continue
-        request_id = _request_id(event)
-        findings = _payload(event).get("findings")
-        if request_id and isinstance(findings, str):
-            findings_by_request[str(request_id)] = findings
-    findings_word_counts = [len(value.split()) for value in findings_by_request.values()]
-
-    latencies: list[float] = []
-    failed: list[dict[str, Any]] = []
-    timeouts = invalid = response_count = 0
-    cancelled = completed_unharvested = 0
-    for request_id, event in responses.items():
-        payload = _payload(event)
-        status = str(payload.get("status") or payload.get("state") or "").casefold()
-        if status == "cancelled":
-            cancelled += 1
-        elif status == "completed_unharvested":
-            completed_unharvested += 1
-        if payload.get("model_response_received") is True or status in {
-                "valid", "empty", "completed", "completed_empty", "invalid"}:
-            response_count += 1
-            latency = payload.get("latency_s", payload.get("response_latency_s"))
-            if isinstance(latency, (int, float)) and not isinstance(latency, bool) and latency >= 0:
-                latencies.append(float(latency))
-        if status in {"timeout", "timed_out"}:
-            timeouts += 1
-            failed.append({"request_id": request_id, "status": status,
-                "error": payload.get("error")})
-        elif status in {"failed", "error"}:
-            failed.append({"request_id": request_id, "status": status,
-                "error": payload.get("error")})
-        elif status in {"invalid", "rejected"}:
-            invalid += 1
-            failed.append({"request_id": request_id, "status": status,
-                "error": payload.get("error")})
-    for request_id in requests.keys() - responses.keys():
-        failed.append({"request_id": request_id, "status": "unanswered", "error": None})
-
-    episode_end = (max((_time(event) or 0.0 for event in rows), default=0.0)
-                   if duration_s is None else max(0.0, float(duration_s)))
-    def _physical_dispatch_time(event: Mapping[str, Any]) -> float | None:
-        payload = _payload(event)
-        game_time = payload.get("input_dispatch_game_time_s")
-        if isinstance(game_time, (int, float)) and not isinstance(game_time, bool):
-            return float(game_time)
-        frame = payload.get("input_dispatch_frame")
-        frame_ms = payload.get("frame_duration_ms")
-        if (isinstance(frame, (int, float)) and isinstance(frame_ms, (int, float)) and
-                not isinstance(frame, bool) and not isinstance(frame_ms, bool)):
-            return float(frame) * float(frame_ms) / 1000.0
-        return None
-
-    activity_events = []
-    for event in rows:
-        kind = event.get("event_type")
-        if kind == "input.dispatched":
-            physical_time = _physical_dispatch_time(event)
-            if physical_time is not None:
-                activity_events.append((physical_time, event))
-        elif kind == "action.execution_feedback":
-            payload = _payload(event)
-            has_held_state = "held_keys" in payload or "held_buttons" in payload
-            if payload.get("actual_input") is True or has_held_state:
-                # Held-state snapshots include authoritative release states even
-                # when the release command itself carries no new input event.
-                observed_time = _time(event)
-                if observed_time is not None:
-                    activity_events.append((float(observed_time), event))
-    activity_events.sort(key=lambda pair: pair[0])
-    held_keys: set[str] = set()
-    held_buttons: set[str] = set()
-    hold_start: float | None = None
-    active_ranges: list[tuple[float, float]] = []
-    activity_points: list[float] = []
-    for at, event in activity_events:
-        at = float(at)
-        payload = _payload(event)
-        event_type = str(event.get("event_type") or "")
-        if event_type == "action.execution_feedback":
-            prior_active = bool(held_keys or held_buttons)
-            if "held_keys" in payload:
-                held_keys = {str(value) for value in payload.get("held_keys", ()) or ()}
-            if "held_buttons" in payload:
-                held_buttons = {str(value) for value in payload.get("held_buttons", ()) or ()}
-            current_active = bool(held_keys or held_buttons)
-            if not prior_active and current_active:
-                hold_start = at
-            elif prior_active and not current_active and hold_start is not None:
-                active_ranges.append((hold_start, at))
-                hold_start = None
-            if not current_active and payload.get("actual_input") is True:
-                activity_points.append(at)
-            continue
-        name = str(payload.get("event") or "").casefold()
-        prior_active = bool(held_keys or held_buttons)
-        state = payload.get("physical_input_state")
-        if isinstance(state, Mapping):
-            held_keys = {str(value) for value in state.get("keys", ()) or ()}
-            held_buttons = {str(value) for value in state.get(
-                "buttons", state.get("mouse_buttons", ())) or ()}
-        else:
-            if event_type == "action.execution_feedback":
-                if "held_keys" in payload:
-                    held_keys = {str(value) for value in payload.get("held_keys", ()) or ()}
-                if "held_buttons" in payload:
-                    held_buttons = {str(value) for value in payload.get("held_buttons", ()) or ()}
-            elif name == "keydown" and payload.get("key"):
-                held_keys.add(str(payload["key"]))
-            elif name == "keyup" and payload.get("key"):
-                held_keys.discard(str(payload["key"]))
-            elif name == "mousedown":
-                held_buttons.add(str(payload.get("button") or "left"))
-            elif name == "mouseup":
-                held_buttons.discard(str(payload.get("button") or "left"))
-        current_active = bool(held_keys or held_buttons)
-        if not prior_active and current_active:
-            hold_start = at
-        elif prior_active and not current_active and hold_start is not None:
-            active_ranges.append((hold_start, at))
-            hold_start = None
-        if event_type == "input.dispatched" and name in {"mousemove", "wheel"}:
-            activity_points.append(at)
-    if bool(held_keys or held_buttons) and hold_start is not None:
-        active_ranges.append((hold_start, episode_end))
-    input_times = sorted(set(at for at, event in activity_events
-        if event.get("event_type") == "input.dispatched" or
-        _payload(event).get("actual_input") is True))
-    activity = sorted([*active_ranges, *((point, point) for point in activity_points)])
-    merged_activity: list[list[float]] = []
-    for start, end in activity:
-        if merged_activity and start <= merged_activity[-1][1]:
-            merged_activity[-1][1] = max(merged_activity[-1][1], end)
-        else:
-            merged_activity.append([start, end])
-    no_input_intervals = []
-    previous_input = 0.0
-    for start, end in [*merged_activity, [episode_end, episode_end]]:
-        if start - previous_input >= 1.0:
-            no_input_intervals.append({"start_s": previous_input, "end_s": start,
-                "duration_s": start - previous_input,
-                "classification": "visual_review_required_active_state"})
-        previous_input = max(previous_input, end)
-
-    repeated_groups: dict[str, list[Mapping[str, Any]]] = {}
-    for event in rows:
-        if event.get("event_type") != "action.execution" or _payload(event).get("state") != "started":
-            continue
-        execution_id = _payload(event).get("execution_id") or _correlations(event).get("execution_id")
-        signature = [_action_description(action) for action in _payload(event).get("actions", [])
-                     if isinstance(action, Mapping)]
-        if signature:
-            key = json.dumps(_without_timing(signature), sort_keys=True, separators=(",", ":"))
-            repeated_groups.setdefault(key, []).append({"execution_id": str(execution_id or ""),
-                "elapsed_s": _time(event) or 0.0})
-    repeated_action_candidates = []
-    for signature, items in repeated_groups.items():
-        clusters = []
-        current = []
-        for item in items:
-            if current and item["elapsed_s"] - current[-1]["elapsed_s"] > 5.0:
-                clusters.append(current)
-                current = []
-            current.append(item)
-        if current:
-            clusters.append(current)
-        for cluster in clusters:
-            start, end = cluster[0]["elapsed_s"], cluster[-1]["elapsed_s"]
-            if len(cluster) < 5 or end - start < 1.0:
-                continue
-            repeated_action_candidates.append({"start_s": start, "end_s": end,
-                "duration_s": end - start, "count": len(cluster),
-                "execution_ids": [item["execution_id"] for item in cluster if item["execution_id"]],
-                "action_signature": json.loads(signature),
-                "visual_result_check_required": True})
-
-    execution_events: dict[str, Mapping[str, Any]] = {}
-    native_execution_status: dict[str, str] = {}
-    feedback: dict[str, list[Mapping[str, Any]]] = {}
-    physical_dispatches: dict[str, list[Mapping[str, Any]]] = {}
-    execution_failures: set[str] = set()
-    for event in rows:
-        event_type = str(event.get("event_type") or "")
-        payload = _payload(event)
-        execution_id = payload.get("execution_id") or _correlations(event).get("execution_id")
-        state = str(payload.get("state") or "").casefold()
-        if event_type == "action.execution" and execution_id:
-            if state in {"completed", "failed", "interrupted", "cancelled", "error", "timeout"}:
-                native_execution_status[str(execution_id)] = state
-            if state == "started" or str(execution_id) not in execution_events:
-                execution_events[str(execution_id)] = event
-            if state in {"failed", "error", "timeout"}:
-                execution_failures.add(str(execution_id))
-        elif event_type == "action.execution_feedback" and execution_id:
-            feedback.setdefault(str(execution_id), []).append(event)
-            if state in {"failed", "error", "timeout"}:
-                execution_failures.add(str(execution_id))
-        elif event_type == "input.dispatched" and execution_id:
-            physical_dispatches.setdefault(str(execution_id), []).append(payload)
-        elif event_type in {"runtime.action_error", "action.execution_error"}:
-            execution_failures.add(str(execution_id or event.get("event_id") or len(execution_failures)))
-
-    discrepancies = []
-    for execution_id, event in execution_events.items():
-        if _payload(event).get("script_execution_id"):
-            continue
-        sent_keys, sent_buttons, sent_wheel = _execution_inputs(event)
-        physical = physical_dispatches.get(execution_id, [])
-        if not physical and not (sent_keys or sent_buttons or sent_wheel):
-            continue
-        actual_keys = {str(item.get("key")) for item in physical if item.get("event") == "keydown"}
-        actual_buttons = {str(item.get("button")) for item in physical if item.get("event") == "mousedown"}
-        actual_wheel = sum(int(item.get("delta_y", 0) or 0) for item in physical
-                           if item.get("event") == "wheel")
-        missing_keys = sorted(sent_keys - actual_keys)
-        missing_buttons = sorted(sent_buttons - actual_buttons)
-        wheel_mismatch = bool(sent_wheel and sent_wheel != actual_wheel)
-        if missing_keys or missing_buttons or wheel_mismatch:
-            discrepancies.append({"execution_id": execution_id,
-                "elapsed_s": _time(event), "missing_keys": missing_keys,
-                "missing_buttons": missing_buttons, "wheel_mismatch": wheel_mismatch,
-                "requested_wheel": sent_wheel, "observed_wheel": actual_wheel,
-                "actual_input_confirmed": bool(physical),
-                "native_execution_status": native_execution_status.get(execution_id, "unverified"),
-                "physical_dispatch_ids": [item.get("physical_dispatch_id") for item in physical
-                    if item.get("physical_dispatch_id")]})
-
-    rejected_script_ids: set[str] = set()
-    for event in responses.values():
-        rejected = _payload(event).get("rejected_scripts")
-        if isinstance(rejected, Mapping):
-            rejected_script_ids.update(str(key) for key in rejected)
-    durations = [float(value) for value in latencies]
-    verified_script_steps = [record.to_dict() for record in verify_trace_script_steps(rows)]
-    return {
-        "strategic_llm": {
-            "request_count": len(requests), "response_count": response_count,
-            "failed_count": sum(item["status"] in {"failed", "error"} for item in failed),
-            "timeout_count": timeouts, "invalid_response_count": invalid,
-            "cancelled_count": cancelled,
-            "completed_unharvested_count": completed_unharvested,
-            "terminal_count": len(responses),
-            "unanswered_count": sum(item["status"] == "unanswered" for item in failed),
-            "findings_count": len(findings_word_counts),
-            "average_findings_words": (statistics.fmean(findings_word_counts)
-                if findings_word_counts else None),
-            "latency_s": {"count": len(durations),
-                "mean": statistics.fmean(durations) if durations else None,
-                "p95": _percentile95(durations), "max": max(durations) if durations else None},
-            "errors": failed,
-        },
-        "script_execution": {
-            "validation_failure_count": len(rejected_script_ids) + invalid,
-            "rejected_script_ids": sorted(rejected_script_ids),
-            "invalid_response_request_ids": sorted(request_id for request_id, event in responses.items()
-                if str(_payload(event).get("status") or _payload(event).get("state") or "").casefold()
-                in {"invalid", "rejected"}),
-            "execution_failure_count": len(execution_failures),
-            "execution_failure_ids": sorted(execution_failures),
-            "verified_steps": verified_script_steps,
-            "step_status_counts": {status: sum(row["status"] == status
-                for row in verified_script_steps)
-                for status in ("completed", "partial", "mismatch", "failed", "interrupted", "unverified")},
-            "requested_executed_discrepancies": discrepancies,
-        },
-        "input_activity": {"confirmed_input_observation_count": len(input_times),
-            "no_input_intervals_requiring_visual_state_check": no_input_intervals,
-            "repeated_action_candidates_requiring_visual_result_check": repeated_action_candidates},
-    }
-
 def calculate_start_restart_metrics(events: list[Mapping[str, Any]]) -> dict[str, Any]:
     """Summarize verified lifecycle recovery durations emitted by GCA Starter."""
     durations: dict[str, list[float]] = {"start": [], "restart": []}
@@ -765,42 +389,6 @@ def episode_gameplay_duration(events: Iterable[Mapping[str, Any]]) -> float:
         if valid:
             return max(valid)
     return max((_time(event) or 0.0 for event in rows), default=0.0)
-
-def calculate_objective_indicator_metrics(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
-    """Summarize logged OCR resource changes without assigning gameplay value."""
-    changes = [_payload(event) for event in events
-        if event.get("event_type") == "gcastarter.objective_indicator_change"]
-    names = sorted({str(row.get("indicator_name")) for row in changes
-        if row.get("indicator_name")})
-    attribution_counts = {name: sum(row.get("progress_attribution") == name for row in changes)
-        for name in ("passive", "action-associated", "uncertain")}
-    return {"change_count": len(changes), "indicator_names": names,
-        "positive_change_count": sum(1 for row in changes
-            if row.get("direction") == "positive"),
-        "negative_change_count": sum(1 for row in changes
-            if row.get("direction") == "negative"),
-        "maximum_changed_count": sum(1 for row in changes
-            if row.get("maximum_delta") is not None and row.get("maximum_delta") != 0),
-        "execution_correlated_change_count": sum(1 for row in changes
-            if row.get("executions")),
-        "progress_attribution_counts": attribution_counts}
-
-def calculate_current_state_metrics(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
-    states = [_payload(event) for event in events
-        if event.get("event_type") == "gcastarter.current_game_state"]
-    latest = states[-1] if states else {}
-    indicators = [item for state in states for item in state.get("health_resources", ())
-        if isinstance(item, Mapping)]
-    failures = [item for state in states for item in state.get(
-        "observed_failure_messages", ()) if isinstance(item, Mapping)]
-    return {"record_count": len(states),
-        "score_value_count": sum(isinstance(state.get("score"), Mapping) and
-            state["score"].get("value") is not None for state in states),
-        "indicator_value_count": sum(item.get("value") is not None for item in indicators),
-        "failure_message_count": len(failures),
-        "failure_messages_with_target_coordinates": sum(bool(item.get("target_coordinates"))
-            for item in failures),
-        "latest_state": latest}
 
 def calculate_recommendation_freshness_metrics(
         events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
@@ -1207,9 +795,9 @@ def calculate_gameplay_failure_metrics(events: Iterable[Mapping[str, Any]]) -> d
         "messages": result}
 
 
-def _script_execution_metrics(events: list[Mapping[str, Any]], trace_metrics: Mapping[str, Any],
+def _script_execution_metrics(events: list[Mapping[str, Any]],
+                              records: list[Mapping[str, Any]],
                               indicators: Mapping[str, Any]) -> dict[str, Any]:
-    records = ((trace_metrics.get("script_execution") or {}).get("verified_steps") or [])
     grouped: dict[str, dict[str, Any]] = {}
     for record in records:
         if not isinstance(record, Mapping):
@@ -1227,6 +815,10 @@ def _script_execution_metrics(events: list[Mapping[str, Any]], trace_metrics: Ma
     invocation_before: dict[str, set[str]] = {}
     invocation_after: dict[str, set[str]] = {}
     invocation_requested_steps: dict[str, set[Any]] = {}
+    invocation_expected_steps: dict[str, int] = {}
+    terminal_states: dict[str, str] = {}
+    terminal_verified: set[str] = set()
+    script_step_counts: dict[str, int] = {}
     for event in events:
         payload = _payload(event)
         invocation = str(payload.get("script_execution_id") or
@@ -1235,8 +827,17 @@ def _script_execution_metrics(events: list[Mapping[str, Any]], trace_metrics: Ma
             event_times.setdefault(invocation, []).append(float(event["timestamp_monotonic"]))
         if invocation:
             state = str(payload.get("physical_execution_status") or payload.get("state") or "").casefold()
-            if state in {"completed", "failed", "interrupted", "cancelled", "error", "timeout"}:
+            if state in {"failed", "interrupted", "cancelled", "error", "timeout"}:
                 invocation_states.setdefault(invocation, set()).add(state)
+            terminal_event = (payload.get("invocation_terminal") is True or
+                event.get("event_type") in {"gcastarter.script_invocation",
+                    "gcastarter.script_execution_terminal"})
+            if terminal_event:
+                if any(payload.get(key) is True for key in (
+                        "verified", "terminal_verified", "physical_execution_verified")):
+                    terminal_verified.add(invocation)
+                terminal_states[invocation] = str(payload.get("invocation_status") or
+                    payload.get("physical_execution_status") or payload.get("state") or "").casefold()
             for value in (payload.get("source_observation_id"),
                     payload.get("pre_action_observation_id"),
                     _correlations(event).get("observation_id")):
@@ -1248,6 +849,26 @@ def _script_execution_metrics(events: list[Mapping[str, Any]], trace_metrics: Ma
                     invocation_after.setdefault(invocation, set()).add(str(value))
             if payload.get("step_index") is not None:
                 invocation_requested_steps.setdefault(invocation, set()).add(payload["step_index"])
+            for key in ("required_step_count", "requested_step_count", "step_count"):
+                value = payload.get(key)
+                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                    invocation_expected_steps[invocation] = max(
+                        invocation_expected_steps.get(invocation, 0), value)
+        script_id = payload.get("script_id")
+        if script_id:
+            for key in ("required_step_count", "requested_step_count", "step_count"):
+                value = payload.get(key)
+                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                    script_step_counts[str(script_id)] = max(
+                        script_step_counts.get(str(script_id), 0), value)
+            for key in ("script", "registered_script", "definition"):
+                definition = payload.get(key)
+                if isinstance(definition, Mapping) and isinstance(definition.get("steps"), list):
+                    script_step_counts[str(script_id)] = len(definition["steps"])
+        parsed = payload.get("parsed") if isinstance(payload.get("parsed"), Mapping) else {}
+        for script in parsed.get("new_scripts", ()) or ():
+            if isinstance(script, Mapping) and script.get("script_id") and isinstance(script.get("steps"), list):
+                script_step_counts[str(script["script_id"])] = len(script["steps"])
         if invocation and payload.get("script_id") and invocation not in grouped:
             grouped[invocation] = {"execution_id": invocation, "script_id": payload.get("script_id"),
                 "steps": [], "native_execution_ids": []}
@@ -1261,18 +882,31 @@ def _script_execution_metrics(events: list[Mapping[str, Any]], trace_metrics: Ma
             if isinstance(item.get("confirmed_physical_inputs"), Mapping)]
         statuses = [str(item.get("status") or "unverified") for item in steps]
         states = invocation_states.get(invocation, set())
+        script_id = row.get("script_id")
+        expected = max(invocation_expected_steps.get(invocation, 0),
+            script_step_counts.get(str(script_id), 0))
+        completed_indexes = {item.get("step_index") for item in confirmed
+            if item.get("step_index") is not None}
+        if terminal_states.get(invocation) in {"failed", "error", "timeout"} or \
+                states & {"failed", "error", "timeout"} or any(
+                    status in {"failed", "error", "timeout", "mismatch"} for status in statuses):
+            outcome = "failed"
+        elif terminal_states.get(invocation) in {"interrupted", "cancelled"} or \
+                states & {"interrupted", "cancelled"} or any(
+                    status in {"interrupted", "cancelled"} for status in statuses):
+            outcome = "interrupted"
+        elif terminal_states.get(invocation) == "completed" and invocation in terminal_verified:
+            outcome = "completed"
+        elif expected > 0 and set(range(expected)).issubset(completed_indexes):
+            outcome = "completed"
+        else:
+            outcome = "incomplete"
         start = min(event_times.get(invocation, ()), default=None)
         end = max(event_times.get(invocation, ()), default=None)
         timing = None if start is None or end is None else max(0.0, end - start)
-        row.update({"invocation_count": 1,
-            "completed_count": int(any(status == "completed" for status in statuses) or
-                "completed" in states),
-            "failed_count": int(any(status in {"failed", "error", "timeout"}
-                for status in statuses) or bool(states & {"failed", "error", "timeout"})),
-            "interrupted_count": int(any(status in {"interrupted", "cancelled"}
-                for status in statuses) or bool(states & {"interrupted", "cancelled"})),
-            "requested_step_count": max(len(step_indexes), len(invocation_requested_steps.get(invocation, ()))),
-            "confirmed_step_count": len(confirmed),
+        row.update({"status": outcome, "required_step_count": expected,
+            "requested_step_count": max(len(step_indexes), len(invocation_requested_steps.get(invocation, ())), expected),
+            "confirmed_step_count": len(completed_indexes),
             "requested_inputs": requested, "physically_executed_inputs": physical,
             "execution_duration_s": timing, "started_at_monotonic_s": start,
             "ended_at_monotonic_s": end,
@@ -1286,13 +920,29 @@ def _script_execution_metrics(events: list[Mapping[str, Any]], trace_metrics: Ma
                 for change in indicator.get("changes", ())
                 if change.get("execution_id") == invocation]})
         result.append(row)
-    return {"invocation_count": len(result),
-        "completed_count": sum(row["completed_count"] for row in result),
-        "failed_count": sum(row["failed_count"] for row in result),
-        "interrupted_count": sum(row["interrupted_count"] for row in result),
-        "requested_step_count": sum(row["requested_step_count"] for row in result),
-        "confirmed_step_count": sum(row["confirmed_step_count"] for row in result),
-        "scripts": result}
+    by_script: dict[str, dict[str, Any]] = {}
+    for invocation in result:
+        script_id = str(invocation.get("script_id") or "unknown")
+        aggregate = by_script.setdefault(script_id, {"script_id": script_id,
+            "invocation_count": 0, "completed_count": 0, "failed_count": 0,
+            "interrupted_count": 0, "incomplete_count": 0, "requested_step_count": 0,
+            "confirmed_step_count": 0, "requested_inputs": [], "physically_executed_inputs": [],
+            "execution_durations_s": []})
+        aggregate["invocation_count"] += 1
+        aggregate[f"{invocation['status']}_count"] += 1
+        aggregate["requested_step_count"] += invocation["requested_step_count"]
+        aggregate["confirmed_step_count"] += invocation["confirmed_step_count"]
+        aggregate["requested_inputs"].extend(invocation["requested_inputs"])
+        aggregate["physically_executed_inputs"].extend(invocation["physically_executed_inputs"])
+        if invocation["execution_duration_s"] is not None:
+            aggregate["execution_durations_s"].append(invocation["execution_duration_s"])
+    for aggregate in by_script.values():
+        durations = aggregate["execution_durations_s"]
+        aggregate["execution_duration_s"] = {"total": sum(durations),
+            "mean": statistics.fmean(durations) if durations else None,
+            "minimum": min(durations) if durations else None,
+            "maximum": max(durations) if durations else None}
+    return {"scripts": list(by_script.values()), "invocations": result}
 
 
 def _repeated_actions(events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -1337,7 +987,7 @@ def _repeated_actions(events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any
             for action in sequence["actions"] if action.get("execution_id"))),
         "observation_ids": list(dict.fromkeys(str(action["observation_id"])
             for action in sequence["actions"] if action.get("observation_id")))}
-        for sequence in sequences]
+        for sequence in sequences if len(sequence["actions"]) >= 2]
 
 
 def _artifact_path(root: Path, value: Any) -> dict[str, Any] | None:
@@ -1356,6 +1006,8 @@ def _evidence_references(root: Path, events: list[Mapping[str, Any]],
                          run_id: str, episode_id: str, game_id: str) -> dict[str, Any]:
     screenshots = []
     scripts: dict[str, Any] = {}
+    episode_request_ids = {request_id for event in events
+        if (request_id := _request_id(event)) and _is_strategic_request(event)}
     for event in events:
         payload = _payload(event)
         event_type = event.get("event_type")
@@ -1379,7 +1031,7 @@ def _evidence_references(root: Path, events: list[Mapping[str, Any]],
         for item in screenshots}.values())
     debug_dirs = [path for path in (root / "gcastarter_debug").glob("*")
         if path.is_dir() and run_id in path.name and game_id in path.name]
-    request_artifacts = []
+    request_artifacts: dict[str, dict[str, Any]] = {}
     for debug_dir in debug_dirs:
         event_file = debug_dir / "events.jsonl"
         if not event_file.is_file():
@@ -1392,14 +1044,30 @@ def _evidence_references(root: Path, events: list[Mapping[str, Any]],
             if event.get("event_type") not in {"vlm.request", "vlm.response", "model.request",
                     "model.response"}:
                 continue
+            debug_episode_id = event.get("episode_id")
+            request_id = event.get("request_id")
+            if debug_episode_id is not None and str(debug_episode_id) != episode_id:
+                continue
+            if request_id is None or str(request_id) not in episode_request_ids:
+                continue
             payload = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
-            request_artifacts.append({"request_id": event.get("request_id") or
-                payload.get("request_id"), "prompt": _artifact_path(debug_dir,
-                    payload.get("prompt_ref")), "response": _artifact_path(debug_dir,
-                    payload.get("response_ref"))})
+            item = request_artifacts.setdefault(str(request_id), {"request_id": str(request_id),
+                "source_observation_id": event.get("observation_id"),
+                "prompt": None, "response": None, "screenshots": []})
+            def debug_artifact(value: Any) -> dict[str, Any] | None:
+                path = Path(str(value))
+                return _artifact_path(root, path if path.is_absolute() else debug_dir / path)
+            if payload.get("prompt_ref"):
+                item["prompt"] = debug_artifact(payload.get("prompt_ref"))
+            if payload.get("response_ref"):
+                item["response"] = debug_artifact(payload.get("response_ref"))
+            for screenshot in payload.get("screenshot_refs", ()) or ():
+                reference = debug_artifact(screenshot)
+                if reference:
+                    item["screenshots"].append(reference)
     return {"screenshots": sorted(screenshots, key=lambda row: (
             row.get("timestamp_s") is None, row.get("timestamp_s") or 0.0)),
-        "strategic_prompt_responses": request_artifacts,
+        "strategic_prompt_responses": [request_artifacts[key] for key in sorted(request_artifacts)],
         "script_definitions": scripts}
 
 
@@ -1435,6 +1103,7 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
     freshness_measurements = freshness.get("measurements", [])
     recommended: set[tuple[str, str]] = set()
     registered: set[tuple[str, str]] = set()
+    proposed: set[tuple[str, str]] = set()
     for request_id, event in requests.items():
         response = responses.get(request_id)
         if response is None:
@@ -1448,14 +1117,18 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
                 recommended.add((request_id, str(script_id)))
         for script in parsed.get("new_scripts", ()) or ():
             if isinstance(script, Mapping) and script.get("script_id"):
-                registered.add((request_id, str(script["script_id"])))
+                proposed.add((request_id, str(script["script_id"])))
     for event in events:
         if event.get("event_type") != "gcastarter.strategic_scripts":
             continue
         request_id = _request_id(event)
         if request_id:
+            payload = _payload(event)
             registered.update((request_id, str(script_id)) for script_id in
-                _payload(event).get("registered_script_ids", ()) or () if script_id)
+                payload.get("registered_script_ids", ()) or () if script_id)
+            registered.update((request_id, str(script.get("script_id"))) for script in
+                payload.get("registered_scripts", ()) or () if isinstance(script, Mapping)
+                and script.get("script_id"))
     executed = {(row.get("request_id"), row.get("script_id")) for row in freshness_measurements}
     delays = {field: [row.get(field) for row in freshness_measurements]
         for field in ("source_to_response_s", "response_to_execution_s", "source_to_execution_s")}
@@ -1468,6 +1141,7 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
             {"failed", "error", "timeout", "timed_out", "cancelled"}),
         "pending_count": sum(1 for request_id in requests if request_id not in responses),
         "recommended_script_count": len(recommended), "registered_script_count": len(registered),
+        "proposed_new_script_count": len(proposed),
         "executed_script_count": len(executed),
         "recommended_scripts_executed_percent": (100.0 * len(recommended & executed) /
             len(recommended) if recommended else None),
@@ -1489,6 +1163,8 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
                 if request == request_id),
             "registered_script_ids": sorted(script_id for request, script_id in registered
                 if request == request_id),
+            "proposed_script_ids": sorted(script_id for request, script_id in proposed
+                if request == request_id),
             "execution_ids": sorted({row.get("execution_id") for row in linked_executions
                 if row.get("request_id") == request_id} |
                 {row.get("execution_id") for row in freshness_measurements
@@ -1501,7 +1177,6 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
 def _episode_report(root: Path, run_id: str, game_id: str, episode_id: str,
                     events: list[Mapping[str, Any]]) -> dict[str, Any]:
     duration_s = episode_gameplay_duration(events)
-    trace_metrics = calculate_trace_metrics(events, duration_s=duration_s)
     indicators = _indicator_progression(events)
     evidence_refs = _evidence_references(root, events, run_id, episode_id, game_id)
     strategic_evidence = {"all_screenshots": [{"screenshot_id": item["observation_id"],
@@ -1512,16 +1187,14 @@ def _episode_report(root: Path, run_id: str, game_id: str, episode_id: str,
     recovery["failed_recovery_count"] = recovery.get("unconfirmed_count", 0)
     recovery["successful_recovery_count"] = recovery.get("confirmed_count", 0)
     recovery["attempt_count"] = recovery.get("started_count", 0)
-    script_metrics = _script_execution_metrics(list(events), trace_metrics, indicators)
+    from agents._gcastarter.execution_verification import verify_trace_script_steps
+    verified_steps = [record.to_dict() for record in verify_trace_script_steps(events)]
+    script_metrics = _script_execution_metrics(list(events), verified_steps, indicators)
     return {"run_id": run_id, "game_id": game_id, "episode_id": episode_id,
         "duration_s": duration_s, "benchmark_score": score,
-        "trace_metrics": trace_metrics,
         "start_restart_metrics": recovery,
         "lifecycle_transitions": _lifecycle_progression(events),
         "indicator_progression": indicators,
-        "current_state_metrics": calculate_current_state_metrics(events),
-        "objective_indicator_metrics": calculate_objective_indicator_metrics(events),
-        "runtime_score_reward_metrics": calculate_runtime_score_reward_metrics(events),
         "script_execution_metrics": script_metrics,
         "repeated_actions": _repeated_actions(events),
         "ocr_messages": calculate_gameplay_failure_metrics(events),
@@ -1558,21 +1231,23 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
             lines.append(f"| {name} | {item.get('initial_value')} | {item.get('final_value')} | "
                 f"{item.get('minimum')} | {item.get('maximum')} | {len(item.get('changes', []))} |")
         scripts = episode.get("script_execution_metrics", {}).get("scripts", ())
-        lines += ["", "### Script execution", "", "| Script | Invocations | Completed | Failed | Interrupted | Requested / confirmed steps |", "|---|---:|---:|---:|---:|---:|"]
+        lines += ["", "### Script execution", "", "| Script | Invocations | Completed | Failed | Interrupted | Incomplete | Requested / confirmed steps |", "|---|---:|---:|---:|---:|---:|---:|"]
         if scripts:
             for item in scripts:
                 lines.append(f"| {item.get('script_id')} | {item.get('invocation_count', 0)} | "
                     f"{item.get('completed_count', 0)} | {item.get('failed_count', 0)} | "
-                    f"{item.get('interrupted_count', 0)} | {item.get('requested_step_count', 0)} / "
-                    f"{item.get('physically_confirmed_step_count', 0)} |")
+                    f"{item.get('interrupted_count', 0)} | {item.get('incomplete_count', 0)} | "
+                    f"{item.get('requested_step_count', 0)} / "
+                    f"{item.get('confirmed_step_count', 0)} |")
         else:
-            lines.append("| N/A | 0 | 0 | 0 | 0 | 0 / 0 |")
+            lines.append("| N/A | 0 | 0 | 0 | 0 | 0 | 0 / 0 |")
         repeated = episode.get("repeated_actions", ())
         lines += ["", "### Repeated physical actions", ""]
         if repeated:
             for item in repeated:
-                lines.append(f"- `{item.get('script_id')}` controls={item.get('controls')} "
-                    f"target={item.get('target')} count={item.get('execution_count')} "
+                lines.append(f"- `{item.get('script_id')}` keys={item.get('input_controls', {}).get('keys')} "
+                    f"buttons={item.get('input_controls', {}).get('mouse_buttons')} "
+                    f"target={item.get('target_coordinates')} count={item.get('execution_count')} "
                     f"consecutive={item.get('consecutive_repetitions')} elapsed_s={item.get('elapsed_s')}")
         else:
             lines.append("No repeated physical action sequence was measured.")
@@ -1608,6 +1283,9 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
                 artifact = item.get(kind)
                 if isinstance(artifact, Mapping):
                     lines.append(f"- Strategic {kind} `{item.get('request_id')}`: `{artifact.get('path')}`")
+            for artifact in item.get("screenshots", ()):
+                if isinstance(artifact, Mapping):
+                    lines.append(f"- Strategic screenshot `{item.get('request_id')}`: `{artifact.get('path')}`")
         for script_id in sorted(refs.get("script_definitions", {})):
             lines.append(f"- Script definition `{script_id}` (definition retained in postmortem JSON)")
         trace = refs.get("trace")
@@ -1638,7 +1316,7 @@ def run_postmortem(output_root: Path) -> dict[str, Any]:
     games = [{"game_id": game_id, "repetition_count": len(repetitions),
         "benchmark_score": _score_summary(repetitions)}
         for game_id, repetitions in sorted(by_game.items())]
-    result = {"schema_version": 3, "status": "complete" if episodes else "unavailable",
+    result = {"schema_version": 4, "status": "complete" if episodes else "unavailable",
         "episodes": episodes, "games": games}
     report_root = root / "postmortem"
     report_root.mkdir(parents=True, exist_ok=True)
