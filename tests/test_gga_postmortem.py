@@ -184,6 +184,59 @@ def test_measurement_coverage_uses_reconstructed_execution_population():
     assert "0/0 (0.0%)" not in measurement_table
 
 
+def test_postmortem_interpretation_separates_formal_outcomes_runtime_reward_and_ocr():
+    from tools.gga_postmortem import (AGGREGATE_POSTMORTEM_PROMPT,
+        _score_semantics, calculate_gameplay_outcome_metrics,
+        calculate_runtime_score_reward_metrics, render_postmortem)
+
+    score_labels = _score_semantics({"raw_score": 80, "normalized_score": 0.2},
+        [{"score": 100}, {"score": 200}])
+    assert score_labels["final_evaluator_raw_score"] == 80
+    assert score_labels["highest_observed_evaluator_raw_score"] == 200
+    assert score_labels["benchmark_best_score"] is None
+
+    runtime_metrics = calculate_runtime_score_reward_metrics([
+        {"event_type": "gcastarter.score_reward_calculated", "payload": {
+            "previous_score": 10, "current_score": 15, "applied_reward": 5,
+            "attribution_status": "credited"}},
+        {"event_type": "gcastarter.score_reward_calculated", "payload": {
+            "previous_score": 15, "current_score": 15, "applied_reward": 0,
+            "attribution_status": "no_change"}},
+    ])
+    assert runtime_metrics == {
+        "calculation_count": 2, "positive_score_delta_count": 1,
+        "credited_reward_count": 1, "applied_reward_total": 5.0,
+        "attribution_status_counts": {"credited": 1, "no_change": 1}}
+    integrated = calculate_gameplay_outcome_metrics([
+        {"event_type": "gcastarter.gameplay_execution_evidence", "payload": {
+            "execution_id": "exec-1", "script_id": "fire"}},
+        {"event_type": "gcastarter.score_reward_calculated", "payload": {
+            "previous_score": 10, "current_score": 15, "applied_reward": 5,
+            "attribution_status": "credited"}},
+    ])
+    assert integrated["assessed_execution_count"] == 0
+    assert integrated["runtime_score_reward_metrics"]["calculation_count"] == 1
+    assert integrated["runtime_score_reward_metrics"]["credited_reward_count"] == 1
+
+    rendered = render_postmortem({"episodes": [{"game_id": "sample",
+        "episode_id": "ep", "duration_s": 0,
+        "score_semantics": score_labels,
+        "trace_metrics": {"strategic_llm": {}, "script_execution": {},
+            "input_activity": {}}, "gameplay_outcome_metrics": {
+            "eligible_execution_count": 10, "assessed_execution_count": 0,
+            "runtime_score_reward_metrics": runtime_metrics},
+        "gameplay_failure_metrics": {"ocr_recognized_message_count": 0,
+            "strategically_classified_message_count": 0,
+            "awaiting_strategic_assessment_count": 0}}]})
+    assert "Zero recorded A03 assessments means no formal A03 classifications were stored" in rendered
+    assert "Runtime score-reward calculations" in rendered
+    assert "does not establish that the runtime controller ignored every OCR message" in rendered
+    assert "| sample | 2 | 1 | 1 | 5.000 |" in rendered
+    assert "benchmark best score" in AGGREGATE_POSTMORTEM_PROMPT
+    assert "Final evaluator raw score for this run: 80" in rendered
+    assert "highest observed evaluator sample: 200" in rendered
+
+
 def test_postmortem_gpt_assessment_uses_verified_execution_and_screenshots(tmp_path):
     from PIL import Image
     from tools.gga_postmortem import analyze_visual_response, prepare_visual_evidence

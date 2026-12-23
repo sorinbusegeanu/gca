@@ -13,20 +13,23 @@ or supporting metrics unless the task explicitly sets a separate performance
 target. Route score work through
 [`gca-score-optimization`](../gca-score-optimization/SKILL.md).
 
-Use the official GGA runtime by default. Establish a comparable baseline, change
-one meaningful factor, and limit each diagnostic episode to 60 seconds on one
-worker. Analyze ABTI traces, recorded screenshots, model outputs and confirmed
-physical actions to locate the bottleneck; evaluator state remains isolated from
-the gameplay agent. Repeat noisy variants and compare the same game set, seed,
-duration, model, capabilities, runtime and scoring protocol. Keep functional
-correctness separate from score improvement. A passing test, faster inference or
-capability validation does not alone establish a normalized-score gain.
+For gameplay score optimization, follow
+[`gca-score-optimization`](../gca-score-optimization/SKILL.md) as the sole
+workflow for benchmark configuration, comparisons, retention and rollback. Use
+the complete benchmark command supplied by the user and preserve its settings
+across comparable iterations. Do not replace it with a shortened diagnostic run.
+For a separate diagnostic profiling task that is not a score optimization
+iteration, use the official GGA runtime and keep each diagnostic episode to 60
+seconds or less on one worker. Analyze ABTI traces, recorded screenshots, model
+outputs and confirmed physical actions; evaluator state remains isolated from the
+gameplay agent. Keep functional correctness separate from score improvement. A
+passing test, faster inference or capability validation does not alone establish
+a normalized-score gain.
 
-For the standard four-game aggregate, use the project's 300-second protocol and
-record requirements in `AGENTS.md` and `docs/benchmark-results.md`. Respect
-roadmap scope, historical benchmark identities and the owner's authorization for
-broader or extended runs. Do not substitute web-performance thresholds for game
-score objectives.
+For the standard four-game aggregate or any other benchmark, follow the active
+repository benchmark requirements and the supplied command. Keep benchmark
+identity and configuration clear when comparing results. Do not substitute
+web-performance thresholds for game-score objectives.
 
 These GCA rules take precedence over the web/application examples below. Do not
 apply arbitrary percentage thresholds to gameplay scores, and do not commit,

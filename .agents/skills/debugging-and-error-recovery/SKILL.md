@@ -12,13 +12,16 @@ ABTI and official benchmark tooling. Preserve the failing artifact, full runner
 logs, trace events, screenshots and exact action evidence before changing code.
 Prefer a deterministic replay or focused regression fixture over another live
 game run. If gameplay evidence is needed, use the official GGA runtime and keep
-each diagnostic episode to 60 seconds or less. Read `AGENTS.md` and the relevant
-experiment record; do not expand roadmap scope from an investigation finding.
+each standalone diagnostic episode to 60 seconds or less. This limit does not
+override the complete benchmark command supplied for a `gca-score-optimization`
+iteration. Read `AGENTS.md` and the relevant experiment record; do not expand
+roadmap scope from an investigation finding.
 
 For score investigations, route through
-[`gca-score-optimization`](../gca-score-optimization/SKILL.md). A fixed defect
-establishes functional correctness; report gameplay-score impact separately.
-Preserve the shared working tree and any unrelated user changes. Do not run
+[`gca-score-optimization`](../gca-score-optimization/SKILL.md), which owns the
+gameplay benchmark command, score comparisons and retain/rollback decisions. A
+fixed defect establishes functional correctness; report gameplay-score impact
+separately. Preserve the shared working tree and any unrelated user changes. Do not run
 `git bisect` or other checkout-mutating investigation in the current worktree;
 use a separate isolated worktree only when it is within the task's scope.
 
@@ -185,8 +188,9 @@ After fixing, verify the complete scenario with the repository's own commands:
 # Build the project (check for type/compilation errors)
 .venv/bin/python -m compileall <affected-python-package>
 
-# For gameplay behavior, use the official benchmark runtime and the bounded
-# diagnostic invocation described by gca-score-optimization.
+# For gameplay behavior, use focused retained evidence first. For a score
+# optimization iteration, use the complete benchmark command supplied by the
+# user and follow gca-score-optimization; do not substitute a shortened run.
 ```
 
 ## Error-Specific Patterns

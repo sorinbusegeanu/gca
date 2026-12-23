@@ -26,8 +26,8 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V3.3.29"
-BENCHMARK_VERSION = "V3.3.29-GCA-Starter"
+VERSION = "V3.3.31"
+BENCHMARK_VERSION = "V3.3.31-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -247,6 +247,8 @@ def _argument_parser() -> argparse.ArgumentParser:
         help="run CPU start/restart evaluation on the official game selection; stop after five evaluated recovery opportunities per game or --duration")
     parser.add_argument("--duration", type=_positive_seconds, default=None, metavar="SECONDS",
         help="gameplay duration for each game, in seconds (default: 300; --fasteval: 100)")
+    parser.add_argument("--game", choices=OFFICIAL_GAME_ORDER, default=None,
+        help="run only one official practice game (overrides the selected suite)")
     return parser
 
 
@@ -497,7 +499,8 @@ def main(argv: list[str] | None = None) -> int:
     output = ROOT / "data" / "experiments" / run_id
     is_repeated_eval = cli.fasteval3 or cli.fasteval5
     is_fast_eval = cli.fasteval or is_repeated_eval
-    game_order = FASTEVAL_GAME_ORDER if is_fast_eval else OFFICIAL_GAME_ORDER
+    game_order = ((cli.game,) if cli.game else
+        FASTEVAL_GAME_ORDER if is_fast_eval else OFFICIAL_GAME_ORDER)
     duration_s = cli.duration if cli.duration is not None else (100.0 if is_fast_eval else 300.0)
     run_count = 3 if cli.fasteval3 else 5 if cli.fasteval5 else 1
     eval_label = ("FastEval3" if cli.fasteval3 else "FastEval5" if cli.fasteval5 else None)

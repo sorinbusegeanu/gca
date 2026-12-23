@@ -182,7 +182,34 @@ CROSS_GAME_ASSESSMENT_SCHEMA: dict[str, Any] = {
         "transferable_gameplay_knowledge", "script_consolidation_decisions",
         "prioritized_recommendations"], "additionalProperties": False}
 
-AGGREGATE_POSTMORTEM_PROMPT = """You assess completed gameplay runs. The supplied deterministic trace metrics are authoritative counts; screenshots provide visual context. Separate observed facts from hypotheses and cite only supplied evidence IDs. Do not infer causality from pixel changes alone. Return concise structured assessments and prioritize changes likely to improve score."""
+AGGREGATE_POSTMORTEM_PROMPT = """You assess completed gameplay runs. The supplied deterministic trace metrics are authoritative counts; screenshots provide visual context. Separate observed facts from hypotheses and cite only supplied evidence IDs. Do not infer causality from pixel changes alone. Distinguish the final evaluator score for this run from any observed score peak or a game's benchmark/high score; never relabel one as another. A benchmark best score is unavailable unless explicitly supplied. Zero recorded A03 outcome assessments means no formal A03 classifications were recorded; it does not establish that runtime score reward attribution or CPU learning was absent. Zero strategically classified OCR regions means no such postmortem classifications were recorded; it does not establish that the runtime controller ignored every OCR message or capability. Return concise structured assessments and prioritize changes likely to improve score."""
+
+
+def calculate_runtime_score_reward_metrics(
+        events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Summarize runtime score-reward events independently from A03 assessments."""
+    rows = [_payload(event) for event in events
+        if event.get("event_type") == "gcastarter.score_reward_calculated"]
+    statuses: dict[str, int] = {}
+    positive_delta_count = credited_count = 0
+    applied_total = 0.0
+    for row in rows:
+        previous = _finite_number(row.get("previous_score"))
+        current = _finite_number(row.get("current_score"))
+        if previous is not None and current is not None and current > previous:
+            positive_delta_count += 1
+        applied = _finite_number(row.get("applied_reward"))
+        if applied is not None:
+            applied_total += applied
+            if applied > 0:
+                credited_count += 1
+        status = str(row.get("attribution_status") or "unspecified")
+        statuses[status] = statuses.get(status, 0) + 1
+    return {"calculation_count": len(rows),
+        "positive_score_delta_count": positive_delta_count,
+        "credited_reward_count": credited_count,
+        "applied_reward_total": applied_total,
+        "attribution_status_counts": dict(sorted(statuses.items()))}
 
 
 def _finite_number(value: Any) -> float | None:
@@ -3032,6 +3059,14 @@ def _render_episode(report: Mapping[str, Any]) -> str:
         f"Duration: {report['duration_s']:.2f}s; representative visual assessment: "
         f"`{report.get('assessment_status', 'pending')}`.", "",
         "### Post-mortem analysis checklist", ""]
+    score_semantics = report.get("score_semantics") or {}
+    if score_semantics:
+        final_score = score_semantics.get("final_evaluator_raw_score")
+        observed_peak = score_semantics.get("highest_observed_evaluator_raw_score")
+        lines += ["### Score terminology", "",
+            f"Final evaluator raw score for this run: {final_score if final_score is not None else 'N/A'}; "
+            f"highest observed evaluator sample: {observed_peak if observed_peak is not None else 'N/A'}; "
+            "benchmark best score: not separately supplied.", ""]
     stages = report.get("analysis_stage_status")
     if isinstance(stages, Mapping) and stages:
         lines.append("Analysis stages: " + "; ".join(
@@ -3066,7 +3101,8 @@ def _render_episode(report: Mapping[str, Any]) -> str:
     failure_metrics = report.get("gameplay_failure_metrics")
     lines += ["### Gameplay failure messages", ""]
     if isinstance(failure_metrics, Mapping):
-        lines.append(f"OCR text regions: {failure_metrics.get('ocr_text_region_count', 0)}; "
+        lines.append(f"Trace-recorded failure-message OCR regions: "
+            f"{failure_metrics.get('ocr_text_region_count', 0)}; "
             f"explicit failures identified by GPT Luna: {failure_metrics.get('detected_failure_message_count', failure_metrics.get('ocr_recognized_message_count', 0))}; "
             f"OCR messages awaiting assessment: {failure_metrics.get('awaiting_strategic_assessment_count', 0)}.")
         persistent_ocr = failure_metrics.get("persistent_ocr_messages", ())
@@ -3692,7 +3728,8 @@ def calculate_gameplay_outcome_metrics(events: Iterable[Mapping[str, Any]]) -> d
             for execution_id, row in sorted(assessed.items())},
         "by_script": dict(sorted(by_script.items())),
         "repeated_ineffective_failure_patterns": repeated_patterns,
-        "evidence_reference_status_counts": reference_status_counts}
+        "evidence_reference_status_counts": reference_status_counts,
+        "runtime_score_reward_metrics": calculate_runtime_score_reward_metrics(rows)}
 
 
 def _postmortem_outcome_metrics(eligible_executions: list[Mapping[str, Any]],
@@ -4093,7 +4130,9 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
     lines += ["## Gameplay outcome assessments (recorded A03) and measurement effectiveness", "",
         "Per-execution counts below use assessments already present in the runtime trace, if any; "
         "they are not new per-execution postmortem requests. GPT Luna's execution discussion "
-        "is representative at game level.", "",
+        "is representative at game level. Zero recorded A03 assessments means no formal A03 "
+        "classifications were stored; it does not establish that runtime score-reward attribution "
+        "or CPU learning was absent.", "",
         "| Game | GPT / eligible (recorded A03) | Fallback | Unreviewed | GPT effective | GPT ineffective | GPT neutral | GPT uncertain | Effective / ineffective by script |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---|"]
     episodes_by_game: dict[str, list[Mapping[str, Any]]] = {}
@@ -4157,6 +4196,21 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
             for _population, measurement in measurement_populations)
             for name in evidence_names}
         coverage_by_game[game_id] = (measurement_eligible, evidence_counts)
+    lines += ["", "### Runtime score-reward calculations", "",
+        "These deterministic trace events are separate from formal A03 outcome assessments.", "",
+        "| Game | Calculations | Positive score deltas | Positive rewards credited | Applied reward total |",
+        "|---|---:|---:|---:|---:|"]
+    for game_id, game_episodes in sorted(episodes_by_game.items()):
+        runtime_rows = [((episode.get("gameplay_outcome_metrics") or {}).get(
+            "runtime_score_reward_metrics") or {}) for episode in game_episodes]
+        calculations = sum(int(row.get("calculation_count", 0)) for row in runtime_rows)
+        positive_deltas = sum(int(row.get("positive_score_delta_count", 0))
+            for row in runtime_rows)
+        credited = sum(int(row.get("credited_reward_count", 0)) for row in runtime_rows)
+        applied = sum(float(row.get("applied_reward_total", 0.0)) for row in runtime_rows)
+        lines.append(f"| {game_id} | {calculations} | {positive_deltas} | {credited} | {applied:.3f} |")
+    if not episodes_by_game:
+        lines.append("| No game episodes | 0 | 0 | 0 | 0.000 |")
     lines += ["", "### Measurement coverage", "",
         "| Game | Physical execution | Pixel change | Score change | Health change | Resource change | Before/after screenshots |",
         "|---|---:|---:|---:|---:|---:|---:|"]
@@ -4318,6 +4372,9 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
         failure_by_game.setdefault(str(episode.get("game_id") or "unknown"), []).append(
             episode.get("gameplay_failure_metrics") or {})
     lines += ["## Gameplay failure feedback by game", "",
+        "These counts cover OCR failure-message evidence recorded for strategic classification. "
+        "Zero recorded or classified regions does not establish that the runtime controller ignored "
+        "every OCR message or OCR capability.", "",
         "| Game | OCR-recognized | Strategically classified | Awaiting assessment | Repeated executions |",
         "|---|---:|---:|---:|---:|"]
     for game_id, metrics in sorted(failure_by_game.items()):
@@ -4515,6 +4572,21 @@ def _representative_evidence_rows(rows: Iterable[Mapping[str, Any]], *, limit: i
     return output, omission
 
 
+def _score_semantics(benchmark_score: Mapping[str, Any] | None,
+                     progression: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Label end-of-run evaluator score separately from observed score samples."""
+    benchmark_score = benchmark_score if isinstance(benchmark_score, Mapping) else {}
+    observed = [_finite_number(row.get("score")) for row in progression
+        if isinstance(row, Mapping)]
+    observed = [value for value in observed if value is not None]
+    return {"final_evaluator_raw_score": _finite_number(benchmark_score.get("raw_score")),
+        "final_evaluator_normalized_score": _finite_number(
+            benchmark_score.get("normalized_score")),
+        "highest_observed_evaluator_raw_score": max(observed) if observed else None,
+        "benchmark_best_score": None,
+        "benchmark_best_score_status": "not supplied as a separate measurement"}
+
+
 def _compact_game_payload(game_id: str, episodes: list[Mapping[str, Any]],
                           evidence_by_episode: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """Build deterministic, trace-derived metrics plus bounded correlated examples."""
@@ -4566,6 +4638,8 @@ def _compact_game_payload(game_id: str, episodes: list[Mapping[str, Any]],
             "benchmark_score": episode.get("benchmark_score"),
             "metrics": {field: episode.get(field) for field in metrics_fields},
             "score_progression": evidence.get("score_progression", []),
+            "score_semantics": _score_semantics(episode.get("benchmark_score"),
+                evidence.get("score_progression", [])),
             "executions": [{key: row.get(key) for key in (
                 "execution_id", "script_id", "request_id", "source", "physical_execution_status",
                 "physical_execution_confirmed", "requested_inputs", "physically_executed_inputs",
@@ -4726,6 +4800,12 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
                 "normalized_score": next((row["normalized_score"] for row in
                     reversed(evaluator_scores) if isinstance(row.get("normalized_score"),
                     (int, float))), None)},
+            "score_semantics": _score_semantics({
+                "raw_score": next((row["raw_score"] for row in reversed(evaluator_scores)
+                    if isinstance(row.get("raw_score"), (int, float))), None),
+                "normalized_score": next((row["normalized_score"] for row in
+                    reversed(evaluator_scores) if isinstance(row.get("normalized_score"),
+                    (int, float))), None)}, evidence.get("score_progression", ())),
             "recommendation_freshness_metrics": calculate_recommendation_freshness_metrics(events),
             "strategic_memory_evidence": strategic_memory,
             "llm_scripts": summarize_llm_scripts(events, root),
@@ -4899,6 +4979,10 @@ def run_postmortem(output_root: Path, *, client_factory=None) -> dict[str, Any]:
                 "score_progression": evidence_by_episode[
                     f"{episode['run_id']}/{game_id}/{episode['episode_id']}"].get(
                     "score_progression", []), "benchmark_score": episode.get("benchmark_score"),
+                "score_semantics": _score_semantics(episode.get("benchmark_score"),
+                    evidence_by_episode[
+                        f"{episode['run_id']}/{game_id}/{episode['episode_id']}"].get(
+                        "score_progression", [])),
                 "measurement_coverage": episode[
                     "gameplay_outcome_metrics"].get("measurement_coverage")}
                 for episode in by_game[game_id]]} for game_id in game_ids],

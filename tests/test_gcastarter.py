@@ -974,6 +974,34 @@ def test_gcastarter_resolves_first_advertised_model_without_name_match(monkeypat
         "strata-current-model", None)
 
 
+def test_gcastarter_game_option_runs_only_selected_official_game(
+        monkeypatch, tmp_path, capsys):
+    import json
+    from pathlib import Path
+    import tools.gcastarter as runner
+
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    observed = {}
+
+    async def fake_benchmark(config, *, game_started=None):
+        observed["game_ids"] = config.evaluation.game_ids
+        observed["duration_s"] = config.evaluation.duration_s
+        output = Path(config.evaluation.output)
+        output.mkdir(parents=True, exist_ok=True)
+        game_started("Cavebots")
+        (output / "results.json").write_text(json.dumps({
+            "aggregate_score": 0.25,
+            "runs": [{"games": [{"game_id": "cavebots", "raw_score": 25,
+                "normalized_score": 0.25, "status": "complete",
+                "model_response_latency_s": []}]}]}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    assert runner.main(["--game", "cavebots", "--duration", "42"]) == 0
+    assert observed == {"game_ids": ("cavebots",), "duration_s": 42.0}
+    assert "cavebots raw=25 normalized=0.250000" in capsys.readouterr().out
+
+
 def test_v2_runner_rejects_non_codex_models():
     import tools.gcastarter as runner
 

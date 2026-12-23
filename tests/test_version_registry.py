@@ -70,8 +70,8 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.3.29"
-    assert BENCHMARK_VERSION == "V3.3.29-GCA-Starter"
+    assert VERSION == "V3.3.31"
+    assert BENCHMARK_VERSION == "V3.3.31-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
@@ -79,6 +79,8 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     assert "renders measurement coverage using the reconstructed execution population" in profile[
         "profile_description"]
     assert "computes strategic submission intervals across recovery and gameplay" in profile[
+        "profile_description"]
+    assert "reports runtime score-reward events independently of formal A03 assessments" in profile[
         "profile_description"]
     assert "removes pixel-change-only learning" in profile["profile_description"]
     assert "accepts delayed PP-OCR lifecycle evidence" in profile["profile_description"]
@@ -104,6 +106,8 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
         "profile_description"]
     assert "final prompt compaction path retaining game rules" in profile["profile_description"]
     assert "existing catalogue IDs only as recommendations" in profile["profile_description"]
+    assert "supports selecting one official practice game with --game" in profile[
+        "profile_description"]
     assert _version_execution_profile("V3.3.1-GCA-Starter")["starter_version"] == "V3.3.1"
     assert _version_execution_profile("V3.3.0-GCA-Starter")["starter_version"] == "V3.3.0"
     assert _version_execution_profile("V3.2.41-GCA-Starter")["starter_version"] == "V3.2.41"

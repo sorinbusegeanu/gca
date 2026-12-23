@@ -11,9 +11,11 @@ Use the project's Python environment and test conventions: focused tests run as
 `.venv/bin/python -m pytest tests/<file>::<test> -q`. For gameplay defects,
 first use retained ABTI traces/screenshots and deterministic replay or a focused
 fixture to reproduce the behavior. Add a behavioral regression before fixing the
-root cause when the project instructions authorize tests. If live gameplay is
-needed, use the official GGA runtime with one worker and a maximum 60-second
-diagnostic episode. Keep evaluator state inaccessible to the agent.
+root cause when the project instructions authorize tests. If a standalone
+diagnostic gameplay episode is needed, use the official GGA runtime with one
+worker and a maximum 60-second duration. This diagnostic cap does not override
+the complete benchmark command supplied for a `gca-score-optimization`
+iteration. Keep evaluator state inaccessible to the agent.
 
 Passing tests establishes functional behavior only. Use
 [`gca-score-optimization`](../gca-score-optimization/SKILL.md) to assess gameplay

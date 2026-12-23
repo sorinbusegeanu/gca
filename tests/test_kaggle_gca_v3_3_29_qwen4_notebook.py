@@ -24,10 +24,13 @@ def test_notebook_uses_versioned_gcastarter_source_and_qwen4_runtime():
     assert QWEN_MODEL in json.dumps(notebook['metadata'])
     assert "get('gcastarter_version')" in code
     assert 'transformers==5.26.0' in code
-    assert "os.environ['USE_HUB_KERNELS'] = 'NO'" in code
-    assert 'use_kernels=False' in code
-    assert "quantization_config['dequantize'] = True" in code
-    assert 'dtype=torch.bfloat16' in code
+    assert "KERNELS_CACHE=str(kernel_cache)" in code
+    assert "USE_HUB_KERNELS='YES'" in code
+    assert "wheelhouse / 'finegrained-fp8-cache'" in code
+    assert 'finegrained-fp8-cache.zip' in code
+    assert 'Loading native Qwen4 FP8' in code
+    assert 'use_kernels=False' not in code
+    assert "quantization_config['dequantize'] = True" not in code
 
 
 def test_notebook_routes_four_starter_specialists_and_other_games_to_gcastarter():

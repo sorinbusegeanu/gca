@@ -2451,7 +2451,23 @@ _VERSION_EXECUTION_PROFILES["V3.3.29-GCA-Starter"] = {
         "; V3.3.29 prioritizes each new strategic batch at the next completed native-action boundary, shares ambiguous verified score progress, removes pixel-change-only learning, and keeps direct failure exclusions until objective progress or context change",
 }
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.29"}
+_VERSION_EXECUTION_PROFILES["V3.3.30-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.29-GCA-Starter"],
+    "starter_version": "V3.3.30",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.29-GCA-Starter"]["profile_description"] +
+        "; V3.3.30 labels final evaluator score separately from observed score peaks, reports runtime score-reward events independently of formal A03 assessments, and limits zero OCR classifications to recorded postmortem evidence",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.31-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.30-GCA-Starter"],
+    "starter_version": "V3.3.31",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.30-GCA-Starter"]["profile_description"] +
+        "; V3.3.31 supports selecting one official practice game with --game",
+}
+
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.31"}
 
 
 def latest_registered_version(agent: str,

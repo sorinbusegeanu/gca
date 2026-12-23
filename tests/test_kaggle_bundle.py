@@ -90,15 +90,15 @@ def test_gcastarter_code_dataset_records_release_and_exact_source_tree(tmp_path)
     (source / "tools").mkdir(parents=True)
     (source / "agents").mkdir()
     (source / "tools/gcastarter.py").write_text(
-        'VERSION = "V3.3.29"\nBENCHMARK_VERSION = "V3.3.29-GCA-Starter"\n')
+        'VERSION = "V3.3.30"\nBENCHMARK_VERSION = "V3.3.30-GCA-Starter"\n')
     (source / "agents/gcastarter.py").write_text("# packaged agent\n")
     output = tmp_path / "dataset"
 
     manifest = build_gcastarter_source_dataset(
-        source, output, dataset_id="zodrak/gcastarter-v3-3-29-source")
+        source, output, dataset_id="zodrak/gcastarter-v3-3-30-source")
 
-    assert manifest["gcastarter_version"] == "V3.3.29"
-    assert manifest["benchmark_version"] == "V3.3.29-GCA-Starter"
+    assert manifest["gcastarter_version"] == "V3.3.30"
+    assert manifest["benchmark_version"] == "V3.3.30-GCA-Starter"
     assert manifest["source_tree_sha256"]
     assert manifest["source_archive_sha256"] == hashlib.sha256(
         (output / "gcastarter-source.zip").read_bytes()).hexdigest()
