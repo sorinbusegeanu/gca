@@ -3360,25 +3360,24 @@ def calculate_strategic_performance_metrics(events: Iterable[Mapping[str, Any]])
                 str(payload.get("request_type") or "strategic_scripts")))
         if request_id and source:
             request_observations[request_id] = str(source)
-    # P09 is measured between actual request submissions, not scheduler counters.
+    # P09 is measured between all actual strategic submissions. Recovery and
+    # gameplay requests share the same scheduler, so grouping them by request
+    # type invents long gaps that never occurred between HTTP submissions.
     has_complete_monotonic = bool(request_starts) and all(
         values[0] is not None for values in request_starts.values())
     has_complete_elapsed = bool(request_starts) and all(
         values[1] is not None for values in request_starts.values())
     clock_index = 0 if has_complete_monotonic else 1 if has_complete_elapsed else None
     if clock_index is not None:
-        request_groups: dict[str, list[tuple[str, tuple[float | None, float | None, str]]]] = {}
-        for request_id, values in request_starts.items():
-            request_groups.setdefault(values[2], []).append((request_id, values))
-        for group in request_groups.values():
-            ordered_request_starts = sorted(group, key=lambda row: float(row[1][clock_index]))
-            for prior, current in zip(ordered_request_starts, ordered_request_starts[1:]):
-                left, right = prior[1], current[1]
-                if (right[clock_index] is not None and left[clock_index] is not None and
-                        right[clock_index] >= left[clock_index]):
-                    interval = float(right[clock_index] - left[clock_index])
-                    by_metric.setdefault("P09", []).append(interval)
-                    by_request.setdefault(current[0], {})["P09"] = interval
+        ordered_request_starts = sorted(request_starts.items(),
+            key=lambda row: float(row[1][clock_index]))
+        for prior, current in zip(ordered_request_starts, ordered_request_starts[1:]):
+            left, right = prior[1], current[1]
+            if (right[clock_index] is not None and left[clock_index] is not None and
+                    right[clock_index] >= left[clock_index]):
+                interval = float(right[clock_index] - left[clock_index])
+                by_metric.setdefault("P09", []).append(interval)
+                by_request.setdefault(current[0], {})["P09"] = interval
     for event in events:
         if event.get("event_type") != "gcastarter.performance":
             continue
@@ -3815,28 +3814,45 @@ def calculate_recommendation_freshness_metrics(
         events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     """Correlate strategic recommendation age with verified execution and A03 outcome."""
     rows = list(events)
-    requests: dict[str, tuple[float, str | None]] = {}
-    responses: dict[str, float] = {}
+    observations: dict[str, tuple[float | None, float | None]] = {}
+    for event in rows:
+        if event.get("event_type") != "observation.available":
+            continue
+        observation_id = _correlations(event).get("observation_id")
+        monotonic = event.get("timestamp_monotonic")
+        if observation_id:
+            observations[str(observation_id)] = (_time(event),
+                float(monotonic) if isinstance(monotonic, (int, float)) and
+                    math.isfinite(float(monotonic)) else None)
+
+    requests: dict[str, tuple[float | None, str | None, float | None]] = {}
+    responses: dict[str, tuple[float | None, float | None]] = {}
     response_scripts: dict[str, set[str]] = {}
     selections: dict[tuple[str, str, str], dict[str, Any]] = {}
     physical: set[tuple[str, str, str]] = set()
-    native_start_times: dict[tuple[str, str, str], float] = {}
+    native_start_times: dict[tuple[str, str, str], tuple[float | None, float | None]] = {}
     outcomes: dict[tuple[str, str, str], str] = {}
 
     for event in rows:
         kind = event.get("event_type")
         payload = _payload(event)
         timestamp = _time(event)
+        monotonic = event.get("timestamp_monotonic")
+        monotonic = (float(monotonic) if isinstance(monotonic, (int, float)) and
+            math.isfinite(float(monotonic)) else None)
         request_id = str(payload.get("request_id") or "")
         if kind in {"model.request.created", "model.request", "vlm.request"} and request_id:
-            if str(payload.get("request_type") or "").casefold() == "strategic_scripts" and timestamp is not None:
-                source_id = payload.get("source_observation_id")
-                requests[request_id] = (timestamp,
-                    str(source_id) if source_id is not None else None)
+            if str(payload.get("request_type") or "").casefold() == "strategic_scripts":
+                source_id = (payload.get("source_observation_id") or
+                    _correlations(event).get("observation_id"))
+                source_id = str(source_id) if source_id is not None else None
+                source_elapsed, source_monotonic = observations.get(source_id, (None, None))
+                requests[request_id] = (source_elapsed if source_elapsed is not None else timestamp,
+                    source_id, source_monotonic if source_monotonic is not None else monotonic)
         elif kind in {"model.response", "vlm.response", "gcastarter.codex.inference"} and request_id:
             if (str(payload.get("request_type") or "").casefold() == "strategic_scripts" and
-                    payload.get("status") == "valid" and timestamp is not None):
-                responses[request_id] = timestamp
+                    payload.get("status") == "valid"):
+                responses[request_id] = (timestamp, monotonic)
                 parsed = payload.get("parsed") if isinstance(payload.get("parsed"), Mapping) else {}
                 script_ids = [*(payload.get("recommended_script_ids") or ()),
                     *(payload.get("registered_script_ids") or ())]
@@ -3860,6 +3876,7 @@ def calculate_recommendation_freshness_metrics(
                 # recommendation-to-execution age starts at its first dispatch.
                 selections.setdefault((request_id, script_id, execution_id), {
                     "elapsed_s": timestamp,
+                    "monotonic_s": monotonic,
                     "spatial_recommendation": bool(payload.get("spatial_recommendation")),
                     "source_observation_id": payload.get(
                         "recommendation_source_observation_id"),
@@ -3880,8 +3897,8 @@ def calculate_recommendation_freshness_metrics(
                     payload.get("physical_execution_status") == "completed" or
                     isinstance(confirmed_inputs, Mapping) and bool(confirmed_inputs))):
                 physical.add(identity)
-            if all(identity) and _time(event) is not None:
-                native_start_times.setdefault(identity, float(_time(event)))
+            if all(identity) and (timestamp is not None or monotonic is not None):
+                native_start_times.setdefault(identity, (timestamp, monotonic))
         elif kind == "gcastarter.gameplay_outcome_assessment":
             script_id = str(payload.get("script_id") or "")
             execution_id = str(payload.get("execution_id") or "")
@@ -3897,10 +3914,10 @@ def calculate_recommendation_freshness_metrics(
         elif kind == "action.execution" and str(payload.get("state") or "").casefold() == "started":
             invocation_id = str(_correlations(event).get("script_execution_id") or
                 payload.get("script_execution_id") or "")
-            if invocation_id and timestamp is not None:
+            if invocation_id and (timestamp is not None or monotonic is not None):
                 for identity in selections:
                     if identity[2] == invocation_id:
-                        native_start_times[identity] = float(timestamp)
+                        native_start_times[identity] = (timestamp, monotonic)
 
     measurements = []
     for identity, selection in selections.items():
@@ -3908,9 +3925,24 @@ def calculate_recommendation_freshness_metrics(
         if (request_id not in requests or request_id not in responses or identity not in physical or
                 script_id not in response_scripts.get(request_id, set())):
             continue
-        source_time, source_observation_id = requests[request_id]
-        response_time = responses[request_id]
-        execution_time = native_start_times.get(identity, float(selection["elapsed_s"]))
+        source_elapsed, source_observation_id, source_monotonic = requests[request_id]
+        response_elapsed, response_monotonic = responses[request_id]
+        execution_elapsed, execution_monotonic = native_start_times.get(identity,
+            (selection.get("elapsed_s"), selection.get("monotonic_s")))
+        # Observation/gameplay elapsed values and runtime action event elapsed
+        # values can have different origins. Prefer a complete monotonic chain.
+        monotonic_values = (source_monotonic, response_monotonic, execution_monotonic)
+        if all(isinstance(value, (int, float)) and math.isfinite(float(value))
+                for value in monotonic_values):
+            source_time, response_time, execution_time = (
+                float(source_monotonic), float(response_monotonic), float(execution_monotonic))
+        else:
+            elapsed_values = (source_elapsed, response_elapsed, execution_elapsed)
+            if not all(isinstance(value, (int, float)) and math.isfinite(float(value))
+                    for value in elapsed_values):
+                continue
+            source_time, response_time, execution_time = (
+                float(source_elapsed), float(response_elapsed), float(execution_elapsed))
         if source_time > response_time or response_time > execution_time:
             continue
         recommendation_age = execution_time - source_time
@@ -4112,11 +4144,19 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
                 ("effective", "ineffective", "neutral", "uncertain")) + f" | {script_text} |")
         evidence_names = ("physical_execution", "pixel_change", "score_change",
             "health_change", "resource_change", "before_after_screenshots")
-        evidence_counts = {name: sum(int(((episode.get("gameplay_outcome_metrics") or {}).get(
-            "measurement_coverage") or (episode.get("gameplay_outcome_metrics") or {}).get(
-            "evidence_coverage") or {}).get(name, {}).get("count", 0))
-            for episode in game_episodes) for name in evidence_names}
-        coverage_by_game[game_id] = (eligible, evidence_counts)
+        measurement_populations = []
+        for episode in game_episodes:
+            metrics = episode.get("gameplay_outcome_metrics") or {}
+            measurement = metrics.get("measurement_coverage") or metrics.get(
+                "evidence_coverage") or {}
+            fallback_population = len(metrics.get("eligible_execution_ids", ()))
+            population = int(measurement.get("eligible_execution_count", fallback_population))
+            measurement_populations.append((max(0, population), measurement))
+        measurement_eligible = sum(population for population, _ in measurement_populations)
+        evidence_counts = {name: sum(int(measurement.get(name, {}).get("count", 0))
+            for _population, measurement in measurement_populations)
+            for name in evidence_names}
+        coverage_by_game[game_id] = (measurement_eligible, evidence_counts)
     lines += ["", "### Measurement coverage", "",
         "| Game | Physical execution | Pixel change | Score change | Health change | Resource change | Before/after screenshots |",
         "|---|---:|---:|---:|---:|---:|---:|"]
@@ -4561,6 +4601,30 @@ class _PostmortemRequestBudget:
             self.count += 1
 
 
+def _normalize_unique_schema_arrays(value: Any, schema: Mapping[str, Any]) -> Any:
+    """Remove duplicate references from schema-declared unique arrays, preserving order."""
+    if schema.get("type") == "object" and isinstance(value, Mapping):
+        properties = schema.get("properties", {})
+        return {key: _normalize_unique_schema_arrays(item, properties[key])
+            if key in properties and isinstance(properties[key], Mapping) else item
+            for key, item in value.items()}
+    if schema.get("type") == "array" and isinstance(value, list):
+        item_schema = schema.get("items", {})
+        rows = [_normalize_unique_schema_arrays(item, item_schema)
+            if isinstance(item_schema, Mapping) else item for item in value]
+        if schema.get("uniqueItems"):
+            unique, seen = [], set()
+            for item in rows:
+                marker = json.dumps(item, sort_keys=True, ensure_ascii=False,
+                    separators=(",", ":"))
+                if marker not in seen:
+                    seen.add(marker)
+                    unique.append(item)
+            return unique
+        return rows
+    return value
+
+
 def _assessment_request(prompt: str, image_paths: list[str], schema: Mapping[str, Any],
                         client: Any, *, request_budget: _PostmortemRequestBudget | None = None
                         ) -> tuple[dict[str, Any], float]:
@@ -4571,6 +4635,7 @@ def _assessment_request(prompt: str, image_paths: list[str], schema: Mapping[str
     parsed = response.get("parsed") if isinstance(response, Mapping) else None
     if not isinstance(parsed, Mapping):
         raise ValueError("structured response has no parsed object")
+    parsed = _normalize_unique_schema_arrays(parsed, schema)
     errors = list(Draft202012Validator(schema).iter_errors(parsed))
     if errors:
         raise ValueError("invalid structured response: " + "; ".join(

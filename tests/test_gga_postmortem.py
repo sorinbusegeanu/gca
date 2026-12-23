@@ -163,6 +163,27 @@ def test_postmortem_outcome_chapter_summarizes_measurement_coverage_and_limits()
     assert "| test | 1/1 (100.0%) | 1/1 (100.0%)" in rendered
 
 
+def test_measurement_coverage_uses_reconstructed_execution_population():
+    from tools.gga_postmortem import render_postmortem
+
+    metrics = {"eligible_execution_ids": [],
+        "measurement_coverage": {"eligible_execution_count": 4,
+            "physical_execution": {"count": 3, "percentage": 75.0},
+            "pixel_change": {"count": 1, "percentage": 25.0},
+            "score_change": {"count": 0, "percentage": 0.0},
+            "health_change": {"count": 0, "percentage": 0.0},
+            "resource_change": {"count": 0, "percentage": 0.0},
+            "before_after_screenshots": {"count": 2, "percentage": 50.0}}}
+
+    rendered = render_postmortem({"episodes": [{"game_id": "test", "episode_id": "ep1",
+        "duration_s": 1, "trace_metrics": {"strategic_llm": {}},
+        "gameplay_outcome_metrics": metrics}]})
+
+    assert "| test | 3/4 (75.0%) | 1/4 (25.0%) | 0/4 (0.0%)" in rendered
+    measurement_table = rendered.split("### Measurement coverage", 1)[1].split("\n\n", 1)[0]
+    assert "0/0 (0.0%)" not in measurement_table
+
+
 def test_postmortem_gpt_assessment_uses_verified_execution_and_screenshots(tmp_path):
     from PIL import Image
     from tools.gga_postmortem import analyze_visual_response, prepare_visual_evidence
@@ -753,6 +774,29 @@ def test_p07_requires_deadline_activation_pair_and_p09_uses_submission_intervals
     assert metrics["measurements"]["P09"]["samples"] == [10.0]
 
 
+def test_p09_cadence_does_not_split_recovery_and_gameplay_requests():
+    from tools.gga_postmortem import calculate_strategic_performance_metrics
+
+    events = [
+        {"event_type": "model.request.created", "timestamp_monotonic": 100.0,
+         "correlations": {"request_id": "recovery-1"},
+         "payload": {"request_type": "strategic_recovery"}},
+        {"event_type": "model.request.created", "timestamp_monotonic": 110.0,
+         "correlations": {"request_id": "gameplay-1"},
+         "payload": {"request_type": "strategic_scripts"}},
+        {"event_type": "model.request.created", "timestamp_monotonic": 120.0,
+         "correlations": {"request_id": "gameplay-2"},
+         "payload": {"request_type": "strategic_scripts"}},
+        {"event_type": "model.request.created", "timestamp_monotonic": 130.0,
+         "correlations": {"request_id": "recovery-2"},
+         "payload": {"request_type": "strategic_recovery"}},
+    ]
+
+    metrics = calculate_strategic_performance_metrics(events)
+
+    assert metrics["measurements"]["P09"]["samples"] == [10.0, 10.0, 10.0]
+
+
 def test_lifecycle_interval_ends_at_confirmed_active_sample_and_recovery_uses_id():
     from tools.gga_postmortem import analyze_visual_response, calculate_start_restart_metrics
 
@@ -965,6 +1009,50 @@ def test_spatial_recommendation_freshness_uses_source_age_and_execution_observat
     assert metrics["measurements"][0]["source_observation_id"] == "obs-source"
     assert metrics["measurements"][0]["spatial_information_status"] == "stale"
     assert metrics["spatial_information_status_counts"]["stale"] == 1
+
+
+def test_recommendation_freshness_uses_one_clock_domain_for_source_and_execution():
+    from tools.gga_postmortem import calculate_recommendation_freshness_metrics
+
+    events = [
+        # The observation clock and runtime elapsed field have different origins.
+        {"event_type": "observation.available", "elapsed_gameplay_s": 17.4,
+         "timestamp_monotonic": 100.0,
+         "correlations": {"observation_id": "source"}},
+        {"event_type": "model.request.created", "elapsed_gameplay_s": 17.4,
+         "timestamp_monotonic": 100.5,
+         "correlations": {"request_id": "r", "observation_id": "source"},
+         "payload": {"request_type": "strategic_scripts", "source_observation_id": "source"}},
+        {"event_type": "model.response", "elapsed_gameplay_s": 23.6,
+         "timestamp_monotonic": 108.4,
+         "correlations": {"request_id": "r"},
+         "payload": {"request_type": "strategic_scripts", "status": "valid",
+             "recommended_script_ids": ["aim"]}},
+        {"event_type": "gcastarter.script_arbitration", "elapsed_gameplay_s": 23.6,
+         "timestamp_monotonic": 108.5,
+         "correlations": {"script_execution_id": "invocation", "request_id": "r"},
+         "payload": {"selected_source": "gcastarter_strategic_script", "request_id": "r",
+             "script_id": "aim", "script_execution_id": "invocation",
+             "spatial_recommendation": True, "recommendation_source_observation_id": "source",
+             "recommendation_screenshot_observation_ids": ["source"]}},
+        {"event_type": "action.execution", "elapsed_gameplay_s": 28.17,
+         "timestamp_monotonic": 108.54,
+         "correlations": {"script_execution_id": "invocation"},
+         "payload": {"state": "started"}},
+        {"event_type": "gcastarter.gameplay_execution_evidence", "payload": {
+            "request_id": "r", "script_id": "aim", "execution_id": "invocation",
+            "physical_execution_status": "completed",
+            "physical_execution_record": {"confirmed": True}}},
+    ]
+
+    metrics = calculate_recommendation_freshness_metrics(events)
+
+    assert metrics["correlated_execution_count"] == 1
+    row = metrics["measurements"][0]
+    assert row["source_to_response_s"] == pytest.approx(8.4)
+    assert row["response_to_execution_s"] == pytest.approx(.14)
+    assert row["source_to_execution_s"] == pytest.approx(8.54)
+    assert row["spatial_information_status"] == "uncertain"
 
 
 def test_shadow_metrics_group_repeated_ineffective_executions_by_message_and_target():
@@ -2389,6 +2477,29 @@ def test_aggregate_assessment_size_guard_uses_actual_system_prompt(monkeypatch):
         "required": ["ok"], "additionalProperties": False}, Client())
     assert value["ok"] is True
     assert seen_system_prompts == [postmortem.AGGREGATE_POSTMORTEM_PROMPT]
+
+
+def test_assessment_request_deduplicates_repeated_evidence_references(monkeypatch):
+    import tools.gga_postmortem as postmortem
+
+    section = {"summary": "Observed behavior.", "evidence_ids": ["obs-1", "obs-1"]}
+    parsed = {name: dict(section) for name in (
+        "gameplay", "recovery", "execution", "strategic_llm", "ocr", "memory")}
+    parsed["recommendations"] = [{"priority": 1, "recommendation": "Reassess after each action.",
+        "evidence_ids": ["obs-1", "obs-1"]}]
+
+    class Client:
+        def run_structured(self, **kwargs):
+            return {"parsed": parsed}, 0.1
+
+    monkeypatch.setattr(postmortem, "_run_checked_structured",
+        lambda *args, **kwargs: ({"parsed": parsed}, 0.1))
+
+    result, _latency = postmortem._assessment_request(
+        "prompt", [], postmortem.GAME_ASSESSMENT_SCHEMA, Client())
+
+    assert result["gameplay"]["evidence_ids"] == ["obs-1"]
+    assert result["recommendations"][0]["evidence_ids"] == ["obs-1"]
 
 
 def test_representative_screenshot_selection_keeps_late_failure_and_progress():

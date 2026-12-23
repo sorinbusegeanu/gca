@@ -70,13 +70,40 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.3.1"
-    assert BENCHMARK_VERSION == "V3.3.1-GCA-Starter"
+    assert VERSION == "V3.3.28"
+    assert BENCHMARK_VERSION == "V3.3.28-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
+    assert "asks strategic reasoning to shorten action horizons" in profile["profile_description"]
+    assert "renders measurement coverage using the reconstructed execution population" in profile[
+        "profile_description"]
+    assert "computes strategic submission intervals across recovery and gameplay" in profile[
+        "profile_description"]
+    assert "accepts delayed PP-OCR lifecycle evidence" in profile["profile_description"]
+    assert "excludes spatial LLM scripts at selection time" in profile["profile_description"]
+    assert "content-derived IDs" in profile["profile_description"]
+    assert "while the failure message persists, once per execution" in profile[
+        "profile_description"]
+    assert "forces CPU arm reselection immediately after direct failure feedback" in profile[
+        "profile_description"]
+    assert "excludes a directly penalized arm for the next selection" in profile[
+        "profile_description"]
+    assert "expires stale spatial scripts at each native chunk boundary" in profile[
+        "profile_description"]
+    assert "does not reward idle scripts" in profile["profile_description"]
     assert "validates aggregate postmortem request sizes" in profile[
         "profile_description"]
+    assert "releases gameplay input when Start_Restart candidates are exhausted" in profile[
+        "profile_description"]
+    assert "strategic inference starvation" in profile["profile_description"]
+    assert "OCR-labeled target region" in profile["profile_description"]
+    assert "compact recovery-only structured schema" in profile["profile_description"]
+    assert "compacts indicator, gameplay-feedback and objective-reading sections" in profile[
+        "profile_description"]
+    assert "final prompt compaction path retaining game rules" in profile["profile_description"]
+    assert "existing catalogue IDs only as recommendations" in profile["profile_description"]
+    assert _version_execution_profile("V3.3.1-GCA-Starter")["starter_version"] == "V3.3.1"
     assert _version_execution_profile("V3.3.0-GCA-Starter")["starter_version"] == "V3.3.0"
     assert _version_execution_profile("V3.2.41-GCA-Starter")["starter_version"] == "V3.2.41"
     assert _version_execution_profile("V3.2.30-GCA-Starter")["starter_version"] == "V3.2.30"

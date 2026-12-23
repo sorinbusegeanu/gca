@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import math
@@ -352,6 +352,7 @@ class ResponseValidation:
     findings: str
     objective_indicators: list[dict[str, Any]]
     recovery_action: dict[str, Any] | None = None
+    renamed_script_ids: dict[str, str] = field(default_factory=dict)
 
 
 class ScriptLibrary:
@@ -424,6 +425,8 @@ def validate_response(response: Any, library: ScriptLibrary, *,
                 candidate["steps"]) > 4:
             raise ValueError(f"new_scripts item {index} may contain at most 4 steps")
     registered, rejected = [], {}
+    repeated_existing_ids: list[str] = []
+    renamed_script_ids: dict[str, str] = {}
     normalized_forbidden = {normalize_key(str(key)) for key in forbidden_keys}
     response_ids: set[str] = set()
     for index, candidate in enumerate(new_scripts):
@@ -441,16 +444,46 @@ def validate_response(response: Any, library: ScriptLibrary, *,
                 raise ValueError(f"duplicate script_id in response: {candidate_id}")
             response_ids.add(candidate_id)
             if candidate_id in library.scripts:
-                raise ValueError(f"script_id already exists: {candidate_id}")
+                # Some models put an existing script under new_scripts instead
+                # of recommended_script_ids. Treat an exact replay of the
+                # stored executable steps as a recommendation. If a model
+                # reuses an existing ID for different valid steps, preserve the
+                # original and assign the new variant a stable content ID.
+                if library.scripts[candidate_id].get("steps") == valid["steps"]:
+                    repeated_existing_ids.append(candidate_id)
+                    continue
+                digest = hashlib.sha256(json.dumps(valid["steps"], sort_keys=True,
+                    separators=(",", ":")).encode("utf-8")).hexdigest()
+                variant_id = None
+                for digest_length in (10, 16, 24, 32, 64):
+                    suffix = f"-{digest[:digest_length]}"
+                    candidate_variant_id = f"{candidate_id[:128 - len(suffix)]}{suffix}"
+                    existing_variant = library.scripts.get(candidate_variant_id)
+                    if existing_variant is None:
+                        variant_id = candidate_variant_id
+                        break
+                    if existing_variant.get("steps") == valid["steps"]:
+                        variant_id = candidate_variant_id
+                        break
+                if variant_id is None:
+                    raise ValueError(f"could not assign a unique script_id for {candidate_id}")
+                renamed_script_ids[candidate_id] = variant_id
+                candidate_id = variant_id
+                valid["script_id"] = variant_id
+                if candidate_id in library.scripts:
+                    repeated_existing_ids.append(candidate_id)
+                    continue
             library.scripts[candidate_id] = valid
             registered.append(valid)
         except (ValueError, TypeError) as exc:
             rejected[candidate_id] = str(exc)
     valid_recommendations = [item for item in recommendations if item in library.scripts]
+    valid_recommendations.extend(item for item in repeated_existing_ids
+                                 if item not in valid_recommendations)
     rejected_recommendations = [item for item in recommendations if item not in library.scripts]
     return ResponseValidation(valid_recommendations, registered, rejected,
                               rejected_recommendations, findings, objective_indicators,
-                              recovery_action)
+                              recovery_action, renamed_script_ids)
 
 
 def validate_recovery_action(value: Any) -> dict[str, Any] | None:

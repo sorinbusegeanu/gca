@@ -116,6 +116,38 @@ def test_v2_score_readings_keep_source_observation_and_execution_attribution(mon
         "verified_executions": tuple(policy._score_execution_history)}
 
 
+def test_delayed_ocr_source_mapping_survives_more_than_sixteen_observations(monkeypatch):
+    import queue
+    import threading
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    from agents.gcastarter import NotebookExplorer
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy.explorer = NotebookExplorer(seed=7)
+    policy._score_source_lock = threading.Lock()
+    policy._score_source_generations = {}
+    policy._indicator_source_generations = {}
+    policy._gameplay_text_source_generations = {}
+    policy._score_context_generation = 0
+    policy._pending_score_results = queue.SimpleQueue()
+    policy._pending_indicator_results = queue.SimpleQueue()
+    policy._ppocr_shadow = SimpleNamespace(submit=lambda *_args, **_kwargs: True)
+    policy._context = SimpleNamespace(game=SimpleNamespace(game_id="game"))
+    monkeypatch.setenv("GCA_GGA_RUN_ID", "run")
+
+    for index in range(20):
+        observation = SimpleNamespace(observation_id=f"obs-{index}")
+        assert policy._submit_ppocr_shadow(observation)
+    assert len(policy._score_source_generations) == 20
+    assert len(policy._indicator_source_generations) == 20
+    assert len(policy._gameplay_text_source_generations) == 20
+    policy._receive_v2_score_result(42, _source("obs-0", 0.0))
+
+    reading, = policy._collect_v2_score_readings(1.0)
+    assert reading["value"] == 42
+    assert reading["source_observation_id"] == "obs-0"
+
+
 def test_v2_verified_score_history_deduplicates_native_chunks_by_script_invocation():
     from collections import deque
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin

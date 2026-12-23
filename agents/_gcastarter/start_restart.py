@@ -715,6 +715,47 @@ def _ocr_cache_matches(first: Image.Image, second: Image.Image,
     return not _has_local_ocr_change(first, second)
 
 
+def _recovery_target_matches(first: Image.Image, second: Image.Image,
+                             action: Mapping[str, Any] | None,
+                             recognitions: Sequence[Any], threshold: float) -> bool:
+    """Check a delayed click against the OCR-labeled target region only.
+
+    Recovery screens can animate elsewhere while a button remains unchanged.
+    The click must still lie inside a previously OCR-labeled button, and that
+    button crop must match in the source and current screenshots.
+    """
+    if first.size != second.size or not isinstance(action, Mapping):
+        return False
+    coordinates = action.get("click_coordinates")
+    if not isinstance(coordinates, (tuple, list)) or len(coordinates) != 2:
+        return False
+    try:
+        x, y = float(coordinates[0]), float(coordinates[1])
+    except (TypeError, ValueError):
+        return False
+    if not (math.isfinite(x) and math.isfinite(y) and 0 <= x <= 1 and 0 <= y <= 1):
+        return False
+    width, height = first.size
+    for recognition in recognitions:
+        regions = getattr(recognition, "button_regions_normalized", ()) or ()
+        for _label, bounds in regions:
+            if not isinstance(bounds, (tuple, list)) or len(bounds) != 4:
+                continue
+            try:
+                left, top, right, bottom = (float(value) for value in bounds)
+            except (TypeError, ValueError):
+                continue
+            if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1 and
+                    left <= x <= right and top <= y <= bottom):
+                continue
+            crop = (round(left * width), round(top * height),
+                round(right * width), round(bottom * height))
+            if (crop[2] > crop[0] and crop[3] > crop[1] and
+                    _visual_similarity(first.crop(crop), second.crop(crop)) >= threshold):
+                return True
+    return False
+
+
 def _has_local_ocr_change(first: Image.Image, second: Image.Image) -> bool:
     """Detect meaningful changes in overlapping source-resolution 90x60 regions.
 
@@ -934,9 +975,8 @@ class StartRestart:
         permitted = [*allowed_keys, *lifecycle_keys, *start_keys, *restart_keys]
         allowed = {str(value).casefold() for value in permitted if value}
         if lifecycle_keys:
-            # A declared lifecycle key is the complete engine-provided recovery
-            # contract. Keep those keys first and allow only separately grounded
-            # visible button coordinates as mouse alternatives.
+            # Try declared lifecycle keys and visible targets first, then keep
+            # permitted gameplay keys available as fallbacks if recovery fails.
             declared = list(restart_keys if role == "restart" else start_keys)
             keys = declared if declared else list(lifecycle_keys)
             key_candidates = [{"keys": [str(key)], "buttons": [], "wheel": 0,
@@ -948,7 +988,11 @@ class StartRestart:
                     "duration_ms": 50} for position in dict.fromkeys(
                         (recognition.button, *recognition.alternative_buttons))
                         if position is not None] if allow_mouse else [])
-            return [*key_candidates, *button_candidates]
+            primary_keys = {str(key).casefold() for key in keys if key}
+            fallback_candidates = [{"keys": [str(key)], "buttons": [], "wheel": 0,
+                    "duration_ms": 100}
+                for key in allowed_keys if key and str(key).casefold() not in primary_keys]
+            return [*key_candidates, *button_candidates, *fallback_candidates]
         if role == "restart" and preferred_action is not None:
             preferred_keys = [str(value) for value in preferred_action.get("keys", ()) or ()]
             preferred_buttons = [str(value) for value in preferred_action.get("buttons", ()) or ()]
@@ -1009,6 +1053,8 @@ class StartRestart:
             return None
         same_observation = bool(observation_id and source_observation_id and
             str(observation_id) == str(source_observation_id))
+        source_image = None
+        frame_matches = same_observation
         if not same_observation:
             if not isinstance(source_image_bytes, (bytes, bytearray)):
                 return None
@@ -1016,8 +1062,7 @@ class StartRestart:
                 source_image = Image.open(BytesIO(source_image_bytes)).convert("RGB")
             except (OSError, ValueError):
                 return None
-            if not _ocr_cache_matches(source_image, current_image, threshold):
-                return None
+            frame_matches = _ocr_cache_matches(source_image, current_image, threshold)
         try:
             button_raw = lifecycle.get("button_coordinates_normalized")
             button = (tuple(float(value) for value in button_raw[:2])
@@ -1048,11 +1093,21 @@ class StartRestart:
                 continue
             if len(box) == 4 and 0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1:
                 button_regions.append((label, box))
-        return LifecycleRecognition(state, str(lifecycle.get("text") or ""), button,
+        recognition = LifecycleRecognition(state, str(lifecycle.get("text") or ""), button,
             str(lifecycle["restart_key"]) if lifecycle.get("restart_key") else None,
             str(lifecycle["start_key"]) if lifecycle.get("start_key") else None,
             alternative_buttons=tuple(position for position in positions if position != button),
             button_regions_normalized=tuple(button_regions))
+        if not frame_matches:
+            # PP-OCR can finish after a menu frame has changed elsewhere, for
+            # example while animated art moves. Keep delayed lifecycle evidence
+            # only if its OCR-labeled recovery target is still visually present.
+            action = ({"click_coordinates": button} if button is not None else None)
+            if (state not in {"start", "restart"} or source_image is None or
+                    not _recovery_target_matches(source_image, current_image,
+                        action, (recognition,), threshold)):
+                return None
+        return recognition
 
     @staticmethod
     def _combine_lifecycle_evidence(tesseract: LifecycleRecognition,
@@ -1135,30 +1190,25 @@ class StartRestart:
             image = Image.open(BytesIO(image_bytes)).convert("RGB")
         except (OSError, ValueError):
             return StartRestartDecision(self.state, self._owns_recovery_input(), reason="invalid screenshot")
+        strategic_source_matches = False
         if isinstance(strategic_recovery_action, Mapping):
             source_id = strategic_recovery_action.get("source_observation_id")
             source_path = strategic_recovery_action.get("source_screenshot_path")
-            source_matches = bool(source_id and str(source_id) == str(observation_id))
+            strategic_source_matches = bool(source_id and str(source_id) == str(observation_id))
             if source_path:
                 try:
                     with Image.open(source_path) as source:
-                        source_matches = _ocr_cache_matches(source.convert("RGB"), image,
-                            self.similarity_threshold)
+                        source_image = source.convert("RGB")
+                    known_recognitions = (getattr(self, "_recognition_cached", None),
+                        getattr(self, "_last_recognition", None))
+                    strategic_source_matches = (
+                        _ocr_cache_matches(source_image, image, self.similarity_threshold) or
+                        _recovery_target_matches(source_image, image,
+                            strategic_recovery_action, known_recognitions,
+                            self.similarity_threshold))
                 except (OSError, TypeError, ValueError):
-                    source_matches = False
-            if not source_matches:
-                strategic_recovery_action = None
-        if (isinstance(strategic_recovery_action, Mapping) and
-                strategic_recovery_action.get("source_screenshot_path")):
-            # A recovery ID covers the whole recovery opportunity, while a
-            # recommendation is grounded in one particular screen. Retire it
-            # when that source screen no longer matches the current screenshot.
-            try:
-                with Image.open(strategic_recovery_action["source_screenshot_path"]) as source:
-                    source_image = source.convert("RGB")
-                if not _ocr_cache_matches(source_image, image, self.similarity_threshold):
-                    strategic_recovery_action = None
-            except (OSError, TypeError, ValueError):
+                    strategic_source_matches = False
+            if not strategic_source_matches:
                 strategic_recovery_action = None
         initial = not self._samples
         if initial:
@@ -1218,11 +1268,11 @@ class StartRestart:
                 self._ocr_future_initial = initial
                 self._ocr_future = _OCR_POOL.submit(recognize_lifecycle, bytes(image_bytes))
                 self._ocr_future_observation_id = observation_key
-                if ppocr_recognition is None:
+                if ppocr_recognition is None and not was_recovering:
                     return StartRestartDecision(self.state, self._owns_recovery_input(), reason="OCR assessment pending")
                 recognition = LifecycleRecognition("unknown", "")
             elif not self._ocr_future.done():
-                if ppocr_recognition is None:
+                if ppocr_recognition is None and not was_recovering:
                     return StartRestartDecision(self.state, self._owns_recovery_input(), reason="OCR assessment pending")
                 recognition = LifecycleRecognition("unknown", "")
             else:
@@ -1240,8 +1290,40 @@ class StartRestart:
                 source_matches_current = (source_image is not None and
                     _ocr_cache_matches(source_image, image, self.similarity_threshold))
                 if not source_matches_current and not source_was_initial and ppocr_recognition is None:
-                    return StartRestartDecision(self.state, self._owns_recovery_input(),
-                        reason="OCR source screenshot is stale")
+                    target_still_matches = (strategic_source_matches and
+                        isinstance(strategic_recovery_action, Mapping) and
+                        _recovery_target_matches(source_image, image,
+                            strategic_recovery_action,
+                            (recognition, getattr(self, "_recognition_cached", None),
+                                getattr(self, "_last_recognition", None)),
+                            self.similarity_threshold))
+                    if not target_still_matches:
+                        if not was_recovering:
+                            return StartRestartDecision(self.state, self._owns_recovery_input(),
+                                reason="OCR source screenshot is stale")
+                        # Recovery already has a recognized lifecycle context.
+                        # Do not let a delayed OCR result block processing of
+                        # physical execution feedback or visual transition
+                        # evidence; the stale text itself is not reused.
+                        recognition = LifecycleRecognition("unknown", "")
+                    # The whole frame changed, but the click's OCR-labeled UI
+                    # target is still visually matched. Preserve that grounded
+                    # region while the new full-frame OCR result catches up.
+                    else:
+                        regions = list(getattr(recognition,
+                            "button_regions_normalized", ()) or ())
+                        for known in (getattr(self, "_recognition_cached", None),
+                                getattr(self, "_last_recognition", None)):
+                            for region in getattr(known,
+                                    "button_regions_normalized", ()) or ():
+                                if region not in regions:
+                                    regions.append(region)
+                        if regions:
+                            recognition = LifecycleRecognition(recognition.state,
+                                recognition.text, recognition.button, recognition.restart_key,
+                                recognition.start_key, recognition.alternative_restart_keys,
+                                recognition.alternative_start_keys,
+                                recognition.alternative_buttons, tuple(regions))
                 if source_matches_current or source_was_initial:
                     self._recognition_cached = recognition
                     self._recognized_image = source_image.copy()
@@ -1512,10 +1594,10 @@ class StartRestart:
                     reason="waiting for recovery transition")
 
         if self._candidates and self._candidate_index >= len(self._candidates):
-            return StartRestartDecision(self.state, True,
+            return StartRestartDecision(self.state, False,
                 reason="recovery candidates exhausted")
         if not self._candidates:
-            return StartRestartDecision(self.state, True, reason="no supported recovery control")
+            return StartRestartDecision(self.state, False, reason="no supported recovery control")
         if (self._deferred_execution_feedback is not None and
                 self._deferred_execution_feedback.get("attempt_id") !=
                 (self._previous_attempt or {}).get("attempt_id")):

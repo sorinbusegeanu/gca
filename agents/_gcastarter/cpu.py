@@ -94,6 +94,8 @@ class NotebookExplorer:
         self.seen: set[bytes] = set()
         self.arm: tuple[Any, ...] | None = None
         self.arm_age = 0
+        self._failure_excluded_arms: set[tuple[Any, ...]] = set()
+        self._strategic_recommendation_attempted: set[tuple[Any, ...]] = set()
         self.stats: dict[tuple[Any, ...], list[float]] = {}
         self.recent_diffs = deque(maxlen=12)
         self.diff = 0.0
@@ -204,6 +206,7 @@ class NotebookExplorer:
             previous = self.last_cumulative_score
             candidates = {}
             candidate_ids = ()
+            allocations = []
             status = "baseline_initialized" if previous is None else "no_score_change"
             applied = 0.0
             if previous is not None and score < previous:
@@ -239,31 +242,43 @@ class NotebookExplorer:
                             candidates[execution_id] = execution
                     candidate_ids = tuple(sorted(candidates))
                     reading["candidate_execution_ids"] = candidate_ids
-                    if candidates and len({item.get("arm") for item in
-                            candidates.values()}) == 1:
-                        target_arm = next(iter(candidates.values())).get("arm")
-                        status = "credited" if target_arm in self.arms else "unknown_arm"
-                    elif candidates:
-                        status = "ambiguous"
+                    candidate_arms = list(dict.fromkeys(
+                        item.get("arm") for item in candidates.values()
+                        if item.get("arm") in self.arms))
+                    if candidate_arms:
+                        share = (score - previous) / len(candidate_arms)
+                        for arm in candidate_arms:
+                            self._credit_arm(arm, share)
+                            allocations.append({"arm": list(arm), "reward": share})
+                        if len(candidate_arms) == 1:
+                            target_arm = candidate_arms[0]
+                            status = "credited"
+                        else:
+                            status = "shared_ambiguous"
                     else:
                         status = "no_verified_execution"
+                    reading["reward_allocations"] = allocations
                     reading["attribution_status"] = status
                 elif target_arm is None:
                     status = "not_reward_eligible"
                 else:
                     status = "credited" if target_arm in self.arms else "unknown_arm"
-                if target_arm is not None and target_arm in self.arms:
+                if (target_arm is not None and target_arm in self.arms and
+                        not allocations):
                     applied = score - previous
                     self._credit_arm(target_arm, applied)
+                elif allocations:
+                    applied = score - previous
             elif previous is not None and isinstance(reading, dict):
                 reading["candidate_execution_ids"] = ()
+                reading["reward_allocations"] = []
                 reading["attribution_status"] = status
             self._record_score_calculation(reading, previous=previous, current=score,
                 applied=applied, target_arm=target_arm if applied else None,
-                status=status, candidate_ids=candidate_ids)
+                status=status, candidate_ids=candidate_ids, allocations=allocations)
 
     def _record_score_calculation(self, reading, *, previous, current, applied,
-                                  target_arm, status, candidate_ids) -> None:
+                                  target_arm, status, candidate_ids, allocations=()) -> None:
         self._score_debug_events.append({"event_type": "gcastarter.score_reward_calculated",
             "previous_score": previous, "current_score": current,
             "applied_reward": float(applied),
@@ -274,7 +289,8 @@ class NotebookExplorer:
             "source_timestamp_s": (reading.get("source_timestamp_s")
                 if isinstance(reading, Mapping) else None),
             "attribution_status": status,
-            "candidate_execution_ids": list(candidate_ids)})
+            "candidate_execution_ids": list(candidate_ids),
+            "reward_allocations": [dict(row) for row in allocations]})
 
     @staticmethod
     def _elapsed_decay(elapsed_s: float) -> float:
@@ -319,11 +335,14 @@ class NotebookExplorer:
         return (min(width - 1, max(0, int(fx * width))),
                 min(height - 1, max(0, int(fy * height))))
 
-    def _choose(self, recommended_arms=()) -> tuple[Any, ...]:
+    def _choose(self, recommended_arms=(), *, candidates=None) -> tuple[Any, ...]:
         recommended = set(recommended_arms or ())
+        candidate_pool = self.arms if candidates is None else list(candidates)
         total = sum(row[1] for row in self.stats.values()) + 1.0
-        best, best_score = self.arms[0], float("-inf")
-        for arm in self.arms:
+        if not candidate_pool:
+            raise ValueError("CPU exploration has no eligible action candidates")
+        best, best_score = candidate_pool[0], float("-inf")
+        for arm in candidate_pool:
             reward, count = self.stats.get(arm, (0.0, 0.0))
             score = (reward / count if count else 1.0) + 0.9 * math.sqrt(
                 math.log(total + 1) / (count + 0.5)) + self.rng.random() * 0.02
@@ -350,16 +369,30 @@ class NotebookExplorer:
         return self._held_chunk(keys, [button], x, y)
 
     def penalize_action(self, arm: tuple[Any, ...], *, message: str,
-                        target_coordinates: tuple[float, float] | None = None) -> bool:
+                        target_coordinates: tuple[float, float] | None = None,
+                        penalty: float = -1.0) -> bool:
         """Record direct OCR failure evidence against one confirmed executed arm."""
         if arm not in self.arms or not str(message).strip():
             return False
-        self._credit_arm(arm, -1.0)
+        try:
+            penalty_value = -abs(float(penalty))
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if not math.isfinite(penalty_value) or penalty_value == 0:
+            return False
+        self._credit_arm(arm, penalty_value)
+        self._failure_excluded_arms.add(arm)
+        if self.arm == arm:
+            # The selected arm may otherwise be continued for several more
+            # decisions before UCB is consulted again, despite direct failure
+            # evidence for its just-completed action.
+            self.arm = None
+            self.arm_age = 0
         failures = getattr(self, "failure_evidence", None)
         if failures is None:
             failures = self.failure_evidence = deque(maxlen=128)
         failures.append({"arm": arm, "message": str(message).strip(),
-            "target_coordinates": target_coordinates})
+            "target_coordinates": target_coordinates, "penalty": penalty_value})
         return True
 
     @staticmethod
@@ -377,7 +410,8 @@ class NotebookExplorer:
 
     def observe(self, observation, *, reward_eligible: bool = True,
                 cumulative_score: float | int | None = None,
-                score_readings: tuple[float | int | None, ...] | None = None) -> None:
+                score_readings: tuple[float | int | None, ...] | None = None,
+                action_had_input: bool | None = None) -> None:
         """Update visual feedback and learning without advancing action selection."""
         info = observation.info
         if observation.elapsed_s < self.last_elapsed or (
@@ -411,19 +445,42 @@ class NotebookExplorer:
             self.seen.add(signature)
         readings = (cumulative_score,) if score_readings is None else tuple(score_readings)
         self._score_reward(readings, reward_eligible)
-        reward = (min(difference / 6.0, 1.0) +
-            (self.novelty_weight if novel else 0.0))
+        if action_had_input is None:
+            action_had_input = self.arm != ("idle",)
+        reward = ((min(difference / 6.0, 1.0) +
+            (self.novelty_weight if novel else 0.0)) if action_had_input else 0.0)
         if reward_eligible:
             self._credit(reward)
 
-    def select_action(self, *, recommended_arms=()) -> dict[str, Any]:
+    def select_action(self, *, recommended_arms=(), excluded_arms=()) -> dict[str, Any]:
         """Advance exploration and return one new CPU proposal."""
-        if (self.arm is None or self.arm_age >= 4 or
+        externally_excluded = set(excluded_arms or ())
+        excluded = externally_excluded | set(self._failure_excluded_arms)
+        candidates = [arm for arm in self.arms if arm not in excluded]
+        if not candidates:
+            # Preserve continuous gameplay if failure evidence excludes every
+            # candidate; still provide an alternative opportunity when one is
+            # available, and otherwise restore the original pool.
+            candidates = [arm for arm in self.arms if arm not in externally_excluded]
+        if not candidates:
+            raise ValueError("CPU exploration has no eligible action candidates")
+        recommendations = set(recommended_arms or ()) - excluded
+        untried_recommendations = [arm for arm in candidates
+            if arm in recommendations and arm not in self._strategic_recommendation_attempted]
+        if untried_recommendations:
+            # Each fresh strategic recommendation gets one CPU execution
+            # opportunity. Later decisions return to the normal UCB policy.
+            self.arm = self._choose(untried_recommendations,
+                candidates=untried_recommendations)
+            self._strategic_recommendation_attempted.add(self.arm)
+            self.arm_age = 0
+        elif (self.arm is None or self.arm not in candidates or self.arm_age >= 4 or
                 self.rng.random() < self.reselection_probability):
-            self.arm = self._choose(recommended_arms)
+            self.arm = self._choose(recommendations, candidates=candidates)
             self.arm_age = 0
         else:
             self.arm_age += 1
+        self._failure_excluded_arms.clear()
         self.last_kind = "arm"
         return self._action(self._selection_info, self.arm)
 

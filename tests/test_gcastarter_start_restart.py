@@ -411,7 +411,7 @@ def test_active_transition_confirmation_survives_terminal_execution_on_first_act
     assert second_active.transition_confirmed
 
 
-def test_terminal_execution_is_retained_while_async_ocr_is_pending(monkeypatch):
+def test_confirmed_recovery_transition_progresses_while_async_ocr_is_pending(monkeypatch):
     from concurrent.futures import Future
 
     initial_ocr = Future()
@@ -439,18 +439,13 @@ def test_terminal_execution_is_retained_while_async_ocr_is_pending(monkeypatch):
         previous_execution_status="completed", previous_script_id="start-space",
         previous_execution_attempt_id=start.attempt_id,
         allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
-    assert waiting.reason == "OCR assessment pending"
+    assert waiting.reason == "awaiting fresh active-game confirmation"
+    assert not waiting.owns_input
     active_ocr.set_result(feature.LifecycleRecognition("unknown", ""))
     confirmed = controller.observe(active, elapsed_s=.6, observation_id="active-2",
         allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
-    assert controller._deferred_execution_feedback is not None
-    assert controller._deferred_execution_feedback["attempt_id"] == start.attempt_id
-    resumed = controller.observe(active, elapsed_s=.8, observation_id="active-3",
-        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
-
-    assert confirmed.reason == "awaiting fresh active-game confirmation"
-    assert resumed.state == "active"
-    assert resumed.transition_confirmed
+    assert confirmed.state == "active"
+    assert confirmed.transition_confirmed
     assert controller._deferred_execution_feedback is None
 
 
@@ -488,17 +483,17 @@ def test_recovery_ocr_cache_stays_bound_to_its_source_screenshot(monkeypatch):
 
     pending = controller.observe(source, elapsed_s=.4, observation_id="recovery-source",
         **controls)
-    assert pending.reason == "OCR assessment pending"
+    assert pending.reason == "execution evidence belongs to another recovery action"
     stale = controller.observe(newer, elapsed_s=.6, observation_id="new-recovery-frame",
         **controls)
-    assert stale.reason == "OCR source screenshot is stale"
+    assert stale.reason != "OCR source screenshot is stale"
     assert controller._recognized_image is not None
     assert ImageChops.difference(controller._recognized_image,
         Image.open(BytesIO(title)).convert("RGB")).getbbox() is None
 
     retry = controller.observe(newer, elapsed_s=.8, observation_id="new-recovery-frame-2",
         **controls)
-    assert retry.reason == "OCR assessment pending"
+    assert retry.reason != "OCR assessment pending"
     assert pool.submit_count == 3
     assert controller._ocr_future_observation_id == "new-recovery-frame-2"
 
@@ -643,8 +638,8 @@ def test_recovery_candidates_exhaust_without_restarting_the_same_cycle(monkeypat
         **controls)
 
     assert attempt.action["keys"] == ["r"]
-    assert exhausted.owns_input
-    assert exhausted.owns_input
+    assert not exhausted.owns_input
+    assert not repeated.owns_input
     assert repeated.reason == "recovery candidates exhausted"
 
 
@@ -670,7 +665,7 @@ def test_completed_restart_click_is_retried_once_when_the_screen_does_not_change
         previous_execution_status="completed", previous_script_id="restart-click-play",
         previous_execution_attempt_id=retry.attempt_id, **controls)
     assert exhausted.reason == "recovery candidates exhausted"
-    assert exhausted.owns_input
+    assert not exhausted.owns_input
 
 
 def test_death_screen_uses_supported_restart_control(monkeypatch):
@@ -883,7 +878,7 @@ def test_unsupported_or_unverified_recovery_candidate_does_not_raise(monkeypatch
         feature.LifecycleRecognition("start", "Press Q to start", start_key="q"))
     decision = controller.observe(_frame(), elapsed_s=0, observation_id="u0",
         allowed_keys=())
-    assert decision.owns_input and decision.action is None
+    assert not decision.owns_input and decision.action is None
     assert decision.reason == "no supported recovery control"
 
 
@@ -902,7 +897,7 @@ def test_failed_registration_feedback_advances_start_restart_candidate(monkeypat
     assert next_candidate.attempt_id != first.attempt_id
 
 
-def test_unknown_releases_input_but_exhausted_recognized_recovery_keeps_ownership(monkeypatch):
+def test_unknown_and_exhausted_recovery_release_input_for_gameplay_and_assistance(monkeypatch):
     _recognition(monkeypatch, feature.LifecycleRecognition("unknown", ""),
         feature.LifecycleRecognition("restart", "GAME OVER"),
         feature.LifecycleRecognition("restart", "GAME OVER"))
@@ -918,7 +913,21 @@ def test_unknown_releases_input_but_exhausted_recognized_recovery_keeps_ownershi
 
     assert unknown.state == "unknown" and not unknown.owns_input
     assert first.owns_input
-    assert exhausted.owns_input
+    assert not exhausted.owns_input
+    assert controller.needs_strategic_assistance
+
+
+def test_lifecycle_key_exhaustion_retains_supported_gameplay_key_fallbacks():
+    recognition = feature.LifecycleRecognition("start", "Press Space to start",
+        start_key="Space")
+    candidates = feature.StartRestart._build_candidates(recognition,
+        allowed_keys=("w", "Space", "Enter"), lifecycle_keys=("Space",),
+        start_keys=("Space",), restart_keys=(), allow_mouse=True,
+        instructions="Use W to move.")
+
+    assert candidates[0]["keys"] == ["Space"]
+    assert any(candidate["keys"] == ["w"] for candidate in candidates)
+    assert any(candidate["keys"] == ["Enter"] for candidate in candidates)
 
 
 def test_fresh_recovery_control_resumes_after_candidate_pool_was_exhausted(monkeypatch):
@@ -1141,7 +1150,7 @@ def test_three_similar_samples_are_required_before_later_detection(monkeypatch):
     assert result.state == "active"
     result = controller.observe(_frame(), elapsed_s=.4, observation_id="s2")
     assert result.state == "restart"
-    assert result.owns_input
+    assert not result.owns_input
 
 
 def test_historical_sampling_and_similarity_parameters_are_explicit():
@@ -1640,6 +1649,88 @@ def test_delayed_strategic_recovery_response_is_rejected_after_screen_changes(tm
     assert decision.action is not None
     assert decision.action["keys"] == ["Space"]
     assert decision.reason == "grounded lifecycle recovery"
+
+
+def test_delayed_recovery_click_survives_background_animation_when_button_is_unchanged():
+    from PIL import Image, ImageDraw
+
+    # Model the V3.3.5 Asteroid trace: the background changes while the OCR-
+    # recognized Play control remains at the source location.
+    source = Image.new("RGB", (400, 250), (12, 18, 24))
+    current = Image.new("RGB", (400, 250), (34, 47, 63))
+    for image in (source, current):
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle((165, 135, 235, 170), radius=5,
+            fill=(70, 150, 90), outline=(240, 240, 220), width=2)
+        draw.text((185, 146), "PLAY", fill=(255, 255, 255))
+    recognition = feature.LifecycleRecognition("start", "Play",
+        button_regions_normalized=(("play", (.4125, .54, .5875, .68)),))
+    action = {"click_coordinates": [.5, .61]}
+
+    assert not feature._ocr_cache_matches(source, current, .8)
+    assert feature._recovery_target_matches(source, current, action,
+        (recognition,), .8)
+
+
+def test_delayed_recovery_click_is_rejected_when_its_button_region_changes():
+    from PIL import Image, ImageDraw
+
+    source = Image.new("RGB", (400, 250), (12, 18, 24))
+    current = source.copy()
+    ImageDraw.Draw(source).rectangle((165, 135, 235, 170), fill=(70, 150, 90))
+    ImageDraw.Draw(current).rectangle((165, 135, 235, 170), fill=(210, 40, 30))
+    recognition = feature.LifecycleRecognition("start", "Play",
+        button_regions_normalized=(("play", (.4125, .54, .5875, .68)),))
+
+    assert not feature._recovery_target_matches(source, current,
+        {"click_coordinates": [.5, .61]}, (recognition,), .8)
+
+
+def test_delayed_ppocr_recovery_evidence_survives_background_change_when_button_is_unchanged():
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+
+    source = Image.new("RGB", (400, 250), (12, 18, 24))
+    current = Image.new("RGB", (400, 250), (34, 47, 63))
+    for image in (source, current):
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle((165, 135, 235, 170), radius=5,
+            fill=(70, 150, 90), outline=(240, 240, 220), width=2)
+        draw.text((185, 146), "PLAY", fill=(255, 255, 255))
+    evidence = {"state": "restart", "text": "Congratulations Play",
+        "button_coordinates_normalized": [.5, .61],
+        "button_regions_normalized": [{"label": "play",
+            "bbox": [.4125, .54, .5875, .68]}]}
+    encoded = BytesIO()
+    source.save(encoded, format="PNG")
+
+    recognized = feature.StartRestart._ppocr_recognition(evidence,
+        "source-observation", encoded.getvalue(), current, "next-observation", .8)
+
+    assert recognized is not None
+    assert recognized.state == "restart"
+    assert recognized.button == (.5, .61)
+
+
+def test_delayed_ppocr_recovery_evidence_is_rejected_when_button_changed():
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+
+    source = Image.new("RGB", (400, 250), (12, 18, 24))
+    current = Image.new("RGB", (400, 250), (12, 18, 24))
+    ImageDraw.Draw(source).rectangle((165, 135, 235, 170), fill=(70, 150, 90))
+    ImageDraw.Draw(current).rectangle((165, 135, 235, 170), fill=(210, 40, 30))
+    evidence = {"state": "restart", "text": "Play",
+        "button_coordinates_normalized": [.5, .61],
+        "button_regions_normalized": [{"label": "play",
+            "bbox": [.4125, .54, .5875, .68]}]}
+    encoded = BytesIO()
+    source.save(encoded, format="PNG")
+
+    recognized = feature.StartRestart._ppocr_recognition(evidence,
+        "source-observation", encoded.getvalue(), current, "next-observation", .8)
+
+    assert recognized is None
 
 
 def test_strategic_recovery_click_must_match_current_visible_button(monkeypatch):

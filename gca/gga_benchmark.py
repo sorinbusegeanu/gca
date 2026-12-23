@@ -2075,6 +2075,16 @@ _VERSION_EXECUTION_PROFILES["V3.3.1-GCA-Starter"] = {
     "starter_version": "V3.3.1",
     "profile_description": "GCA Starter V3.3.1 validates aggregate postmortem request sizes against the exact system prompt; balances screenshots and representative execution, OCR and strategic evidence across the full timeline; counts requests at the size-checked client submission boundary; retains structured data during request compaction and reports omitted-record summaries; supplies deterministic recovery, failure and strategic metrics to cross-game synthesis even when game assessments fail; and avoids creating an unused coordinator backend when isolated Codex sessions are supported",
 }
+_VERSION_EXECUTION_PROFILES["V3.3.2-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.1-GCA-Starter"],
+    "starter_version": "V3.3.2",
+    "profile_description": "GCA Starter V3.3.2 preserves V3.3.1 postmortem behavior and validates aggregate postmortem request sizes against the exact system prompt. It releases gameplay input when Start_Restart candidates are exhausted while preserving unresolved recovery context for strategic assistance; keeps permitted gameplay keys as generic recovery fallbacks; retains asynchronous OCR source mappings until result publication; shares score deltas conservatively across multiple verified candidate arms; gives each new strategic recommendation one CPU selection opportunity before resuming UCB; retains compact cumulative older execution and failure evidence in strategic prompts; and shares OCR failure penalties when several verified executions are plausible causes",
+}
+_VERSION_EXECUTION_PROFILES["V3.3.3-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.2-GCA-Starter"],
+    "starter_version": "V3.3.3",
+    "profile_description": "GCA Starter V3.3.3 preserves V3.3.2 recovery and postmortem corrections, including releases gameplay input when Start_Restart candidates are exhausted; validates aggregate postmortem request sizes; and fixes strategic inference starvation when lifecycle recognition remains unknown or a start/restart recovery is unresolved. The independent scheduler submits normal strategic gameplay requests in unknown state and recovery requests for an identified lifecycle context without waiting for candidate exhaustion; current unknown-state screenshots are retained as request evidence",
+}
 _VERSION_EXECUTION_PROFILES["V1.3.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V1.2.2-GCA-Starter"],
     "starter_version": "V1.3.0",
@@ -2233,7 +2243,207 @@ def _version_sort_key(label: str, registration_order: int = 0) -> tuple[Any, ...
     return (tuple(numbers), suffix, registration_order)
 
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.1"}
+_VERSION_EXECUTION_PROFILES["V3.3.4-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.3-GCA-Starter"],
+    "starter_version": "V3.3.4",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.3-GCA-Starter"]["profile_description"] +
+        "; V3.3.4 adds explicit trace outcomes for strategic scheduler startup, preparation failures, submission failures and unexpected task exits. Failed preparation or submission is retried instead of silently losing the strategic request loop",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.5-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.4-GCA-Starter"],
+    "starter_version": "V3.3.5",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.4-GCA-Starter"]["profile_description"] +
+        "; V3.3.5 compresses the V3 strategic system prompt so the configured 3,000-token input limit can retain a current screenshot and the required response schema",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.6-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.5-GCA-Starter"],
+    "starter_version": "V3.3.6",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.5-GCA-Starter"]["profile_description"] +
+        "; V3.3.6 revalidates delayed strategic recovery clicks against the OCR-labeled target region when background animation makes full-frame freshness inconclusive, while rejecting clicks when that target itself has changed",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.7-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.6-GCA-Starter"],
+    "starter_version": "V3.3.7",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.6-GCA-Starter"]["profile_description"] +
+        "; V3.3.7 uses a compact recovery-only structured schema and recent attempt history so lifecycle assistance remains within the shared 3,000-token request limit",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.8-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.7-GCA-Starter"],
+    "starter_version": "V3.3.8",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.7-GCA-Starter"]["profile_description"] +
+        "; V3.3.8 compacts indicator, gameplay-feedback and objective-reading sections in the strategic request budget while retaining the latest objective measurement",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.9-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.8-GCA-Starter"],
+    "starter_version": "V3.3.9",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.8-GCA-Starter"]["profile_description"] +
+        "; V3.3.9 adds a final prompt compaction path retaining game rules, controls, the latest screenshot identity and newest objective evidence when normal section reductions still exceed the request cap",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.10-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.9-GCA-Starter"],
+    "starter_version": "V3.3.10",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.9-GCA-Starter"]["profile_description"] +
+        "; V3.3.10 explicitly tells the strategic model to use existing catalogue IDs only as recommendations and reserve new_scripts for new unique IDs and behaviours",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.11-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.10-GCA-Starter"],
+    "starter_version": "V3.3.11",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.10-GCA-Starter"]["profile_description"] +
+        "; V3.3.11 promotes an exact same-ID and same-step script replay to a recommendation while continuing to reject conflicting redefinitions",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.12-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.11-GCA-Starter"],
+    "starter_version": "V3.3.12",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.11-GCA-Starter"]["profile_description"] +
+        "; V3.3.12 continues lifecycle transition and confirmed-action processing while asynchronous OCR is pending or stale",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.13-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.12-GCA-Starter"],
+    "starter_version": "V3.3.13",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.12-GCA-Starter"]["profile_description"] +
+        "; V3.3.13 does not reward idle scripts for unrelated pixel animation or visual novelty, while retaining cumulative score-delta rewards",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.14-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.13-GCA-Starter"],
+    "starter_version": "V3.3.14",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.13-GCA-Starter"]["profile_description"] +
+        "; V3.3.14 computes strategic submission intervals across recovery and gameplay request types, matching the shared scheduler's actual request sequence",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.15-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.14-GCA-Starter"],
+    "starter_version": "V3.3.15",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.14-GCA-Starter"]["profile_description"] +
+        "; V3.3.15 renders measurement coverage using the reconstructed execution population instead of the separate recorded-A03 population",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.16-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.15-GCA-Starter"],
+    "starter_version": "V3.3.16",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.15-GCA-Starter"]["profile_description"] +
+        "; V3.3.16 asks strategic reasoning to shorten action horizons and re-observe in dynamic scenes, based on observed long stale action sequences and late plateaus",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.17-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.16-GCA-Starter"],
+    "starter_version": "V3.3.17",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.16-GCA-Starter"]["profile_description"] +
+        "; V3.3.17 accepts delayed PP-OCR lifecycle evidence when its labeled recovery target remains visually unchanged",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.18-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.17-GCA-Starter"],
+    "starter_version": "V3.3.18",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.17-GCA-Starter"]["profile_description"] +
+        "; V3.3.18 excludes spatial LLM scripts at selection time when their source observation is older than one configured strategic interval",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.19-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.18-GCA-Starter"],
+    "starter_version": "V3.3.19",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.18-GCA-Starter"]["profile_description"] +
+        "; V3.3.19 expires stale spatial scripts at each native chunk boundary as well as at selection",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.20-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.19-GCA-Starter"],
+    "starter_version": "V3.3.20",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.19-GCA-Starter"]["profile_description"] +
+        "; V3.3.20 applies spatial freshness expiry to scripts grounded in strategic spatial findings, including key-only routes",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.21-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.20-GCA-Starter"],
+    "starter_version": "V3.3.21",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.20-GCA-Starter"]["profile_description"] +
+        "; V3.3.21 checks spatial recommendation age using monotonic source and decision timestamps",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.22-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.21-GCA-Starter"],
+    "starter_version": "V3.3.22",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.21-GCA-Starter"]["profile_description"] +
+        "; V3.3.22 deduplicates repeated evidence references before validating structured postmortem results",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.23-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.22-GCA-Starter"],
+    "starter_version": "V3.3.23",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.22-GCA-Starter"]["profile_description"] +
+        "; V3.3.23 directs strategic reasoning to change repeated movement/interaction after failure and weigh verified progress against resource cost",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.24-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.23-GCA-Starter"],
+    "starter_version": "V3.3.24",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.23-GCA-Starter"]["profile_description"] +
+        "; V3.3.24 preserves new strategic script variants that collide with existing IDs by assigning deterministic content-derived IDs, without replacing existing scripts",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.25-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.24-GCA-Starter"],
+    "starter_version": "V3.3.25",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.24-GCA-Starter"]["profile_description"] +
+        "; V3.3.25 applies OCR failure feedback to each newly completed verified execution while the failure message persists, once per execution",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.26-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.25-GCA-Starter"],
+    "starter_version": "V3.3.26",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.25-GCA-Starter"]["profile_description"] +
+        "; V3.3.26 forces CPU arm reselection immediately after direct failure feedback penalizes the currently selected arm",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.27-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.26-GCA-Starter"],
+    "starter_version": "V3.3.27",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.26-GCA-Starter"]["profile_description"] +
+        "; V3.3.27 excludes a directly penalized arm for the next selection, with fallback if no alternative remains",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.28-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.27-GCA-Starter"],
+    "starter_version": "V3.3.28",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.27-GCA-Starter"]["profile_description"] +
+        "; V3.3.28 capability health measures OCR-to-CPU failure feedback using the actual runtime penalty event",
+}
+
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.28"}
 
 
 def latest_registered_version(agent: str,

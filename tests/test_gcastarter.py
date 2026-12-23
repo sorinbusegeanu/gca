@@ -64,6 +64,27 @@ def test_notebook_explicit_failure_penalizes_only_the_identified_arm():
     assert explorer.failure_evidence[-1]["target_coordinates"] == (0.75, 0.6)
 
 
+def test_notebook_explicit_failure_forces_reselection_from_the_penalized_arm():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    failed = ("script", "dig-right")
+    alternative = ("script", "move-left")
+    explorer.arms = [failed, alternative]
+    explorer.arm = failed
+    explorer.arm_age = 3
+    explorer._selection_info = {"width": 100, "height": 100}
+    # A prior positive reward can keep an arm at the top of UCB even after
+    # one explicit failure penalty; failure evidence should still force one
+    # alternative opportunity.
+    explorer.stats[failed] = [100.0, 1.0]
+
+    assert explorer.penalize_action(failed, message="Error: can't dig here")
+    assert explorer.arm is None
+    action = explorer.select_action()
+    assert action == {"action": "script_ref", "script_id": "move-left"}
+
+
 def test_notebook_explorer_decays_novelty_and_reselection_from_elapsed_time():
     from agents._gcastarter.cpu import NotebookExplorer
 
@@ -140,14 +161,32 @@ def test_select_action_reselects_with_ucb_after_arm_age_limit():
     explorer.arm_age = 4
     selected = ("keys", ("ArrowRight",))
     chosen = []
-    explorer._choose = lambda recommendations=(): chosen.append(recommendations) or selected
+    explorer._choose = lambda recommendations=(), **_kwargs: chosen.append(recommendations) or selected
 
     action = explorer.select_action(recommended_arms=[("script", "recommended")])
 
-    assert chosen == [[("script", "recommended")]]
+    assert chosen == [{("script", "recommended")}]
     assert explorer.arm == selected
     assert explorer.arm_age == 0
     assert action["steps"][0]["keys"] == ["ArrowRight"]
+
+
+def test_select_action_excludes_spatial_recommendation_after_its_source_expires():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    explorer.arms = [("script", "old-spatial"), ("keys", ("ArrowRight",))]
+    explorer._selection_info = {"width": 320, "height": 200}
+    explorer.arm = ("script", "old-spatial")
+    explorer.arm_age = 0
+    explorer.reselection_probability = 0.0
+    explorer.rng.random = lambda: 1.0
+
+    action = explorer.select_action(excluded_arms=[("script", "old-spatial")])
+
+    assert action["action"] == "gamescaling_chunk"
+    assert action["steps"][0]["keys"] == ["ArrowRight"]
+    assert explorer.arm == ("keys", ("ArrowRight",))
 
 
 def test_notebook_control_discovery_parses_gameplay_controls():
@@ -242,6 +281,25 @@ def test_notebook_reward_combines_visual_responsiveness_novelty_and_discounting(
         pytest.approx(3.76)]
 
 
+def test_notebook_does_not_credit_idle_for_ambient_visual_change():
+    import io
+    from PIL import Image
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    idle_arm = ("script", "cpu-idle-example")
+    info = {"width": 320, "height": 200, "controls": "Use arrows."}
+    changed = io.BytesIO()
+    Image.new("RGB", (320, 200), "white").save(changed, format="JPEG")
+    explorer.observe(SimpleNamespace(image=_jpeg(), elapsed_s=0.0, info=info,
+        last_action={}), reward_eligible=False, action_had_input=False)
+    explorer.arm = idle_arm
+    explorer.observe(SimpleNamespace(image=changed.getvalue(), elapsed_s=.2, info=info,
+        last_action={}), reward_eligible=True, action_had_input=False)
+
+    assert explorer.stats[idle_arm][0] == 0.0
+
+
 def test_notebook_reward_adds_cumulative_score_delta_to_existing_reward():
     from agents.gcastarter import NotebookExplorer
 
@@ -310,7 +368,7 @@ def test_delayed_score_gain_is_credited_when_one_verified_execution_matches_inte
     assert explorer.stats.get(arm_b) is None
 
 
-def test_score_delta_between_multiple_verified_executions_is_left_unattributed():
+def test_score_delta_between_multiple_verified_arms_is_shared_conservatively():
     from agents._gcastarter.cpu import NotebookExplorer
 
     explorer = NotebookExplorer(seed=7)
@@ -332,10 +390,34 @@ def test_score_delta_between_multiple_verified_executions_is_left_unattributed()
 
     explorer._score_reward((reading,), False)
 
-    assert explorer.stats.get(arm_a) is None
-    assert explorer.stats.get(arm_b) is None
-    assert reading["attribution_status"] == "ambiguous"
+    assert explorer.stats[arm_a][0] == pytest.approx(25.0)
+    assert explorer.stats[arm_b][0] == pytest.approx(25.0)
+    assert reading["attribution_status"] == "shared_ambiguous"
     assert reading["candidate_execution_ids"] == ("exec-a", "exec-b")
+    assert reading["reward_allocations"] == [
+        {"arm": list(arm_a), "reward": 25.0},
+        {"arm": list(arm_b), "reward": 25.0}]
+
+
+def test_untried_strategic_recommendation_gets_one_selection_opportunity():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    recommended = ("script", "recommended")
+    productive = ("script", "productive")
+    explorer.arms = [recommended, productive]
+    explorer._selection_info = {"width": 100, "height": 100}
+    explorer.stats[productive] = [100.0, 100.0]
+    explorer.stats[recommended] = [0.0, 100.0]
+    explorer.rng.random = lambda: 1.0
+
+    first = explorer.select_action(recommended_arms=(recommended,))
+    explorer.stats[recommended] = [0.0, 100.0]
+    explorer.arm_age = 4
+    second = explorer.select_action(recommended_arms=(recommended,))
+
+    assert first == {"action": "script_ref", "script_id": "recommended"}
+    assert second == {"action": "script_ref", "script_id": "productive"}
 
 
 def test_score_delta_with_multiple_invocations_of_same_arm_credits_that_arm():
@@ -1115,6 +1197,7 @@ def test_strategic_prompt_v2_is_gameplay_only():
     prompt_dir = Path("agents/_gcastarter/prompt_profiles")
     v1 = json.loads((prompt_dir / "strategic_scripts_v2_v1.json").read_text())
     v2 = json.loads((prompt_dir / "strategic_scripts_v2_v2.json").read_text())
+    v3 = json.loads((prompt_dir / "strategic_scripts_v2_v3.json").read_text())
 
     assert "controlled experiments" in v1["user_prompt"]
     full_prompt = v2["system_prompt"] + "\n" + v2["user_prompt"]
@@ -1149,6 +1232,11 @@ def test_strategic_prompt_v2_is_gameplay_only():
         assert "sampled every {screenshot_frequency_s:g}s" in profile["user_prompt"]
         assert "new_scripts <= {max_scripts}" in profile["user_prompt"]
         assert "findings <= {max_words} words" in profile["user_prompt"]
+    v3_prompt = v3["system_prompt"] + "\n" + v3["user_prompt"]
+    assert "short action horizons in rapidly changing scenes" in v3_prompt
+    assert "do not repeat the same action unchanged" in v3_prompt
+    assert "weigh verified objective progress against the resource change" in v3_prompt
+    assert "long fixed holds only when evidence shows the state remains stable" in v3_prompt
     assert STRATEGIC_RESPONSE_SCHEMA["required"] == [
         "recommended_script_ids", "new_scripts", "findings", "objective_indicators"]
     from agents.gcastarter import GcaStarterPolicy

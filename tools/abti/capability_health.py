@@ -71,7 +71,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("gcastarter_debug_evidence", "Optional correlated GCA Starter debug evidence capture", "gcastarter_debug"),
     CapabilityDefinition("gcastarter_ppocr_shadow", "Asynchronous PP-OCRv5 shadow extraction using CUDA when available, with CPU fallback", "gcastarter_debug"),
     CapabilityDefinition("gcastarter_objective_indicator_change_logging", "Source-correlated changes in valid OCR resource indicator values with overlapping executed scripts", "gcastarter_debug"),
-    CapabilityDefinition("gcastarter_gameplay_failure_feedback", "Debug-only OCR messages assessed by the strategic model against correlated script executions", "gcastarter_debug"),
+    CapabilityDefinition("gcastarter_gameplay_failure_feedback", "OCR failure messages correlated with completed executions and applied to CPU action learning", "gcastarter_debug"),
     CapabilityDefinition("gcastarter_gameplay_outcome_assessment", "Debug-only strategic assessment of executed script outcomes against physical and visual evidence", "gcastarter_debug"),
 )
 
@@ -327,10 +327,12 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
                 payload.get("direction") in {"positive", "negative", "unchanged"} and
                 bool(payload.get("source_observation_id")))
     if capability_id == "gcastarter_gameplay_failure_feedback":
-        return (kind == "gcastarter.gameplay_failure_assessment" and
-                bool(payload.get("original_ocr_text")) and
-                bool(payload.get("identified_failure_message")) and
-                bool(payload.get("source_observation_id")))
+        allocations = payload.get("penalty_allocations")
+        return (kind == "gcastarter.cpu_failure_feedback" and
+                payload.get("penalty_applied") is True and
+                bool(payload.get("message")) and
+                bool(payload.get("source_observation_id")) and
+                isinstance(allocations, (list, tuple)) and bool(allocations))
     if capability_id == "gcastarter_gameplay_outcome_assessment":
         return (kind == "gcastarter.gameplay_outcome_assessment" and
             payload.get("outcome") in {"effective", "ineffective", "neutral", "uncertain"} and

@@ -115,17 +115,21 @@ def test_gcastarter_indicator_logging_requires_a_source_correlated_change_output
     assert row["successful_outputs"] == 1
 
 
-def test_gcastarter_failure_feedback_requires_ocr_input_and_grounded_llm_output():
+def test_gcastarter_failure_feedback_requires_ocr_input_and_applied_cpu_penalty():
     config = {"agent": "gcastarter", "games": ["cavebots"],
         "gcastarter_debug": True, "gcastarter_architecture": "script_v2"}
     trace = {"episode": [
         _event("gcastarter.gameplay_text_observation", "cavebots", {
             "source_observation_id": "o1", "regions": [{"text": "Cannot reach that block"}],
             "executions": [{"script_id": "mine", "execution_id": "e1"}]}, 1),
-        _event("gcastarter.gameplay_failure_assessment", "cavebots", {
-            "source_observation_id": "o1", "original_ocr_text": "Cannot reach that block",
-            "identified_failure_message": "Cannot reach that block",
-            "associated_executions": [{"script_id": "mine", "execution_id": "e1"}]}, 2),
+        _event("gcastarter.cpu_failure_feedback", "cavebots", {
+            "source_observation_id": "o1", "message": "Cannot reach that block",
+            "penalty_applied": False, "penalty_allocations": []}, 2),
+        _event("gcastarter.cpu_failure_feedback", "cavebots", {
+            "source_observation_id": "o1", "message": "Cannot reach that block",
+            "penalty_applied": True,
+            "penalty_allocations": [{"script_id": "mine", "execution_id": "e1",
+                "penalty": -1.0}]}, 3),
     ]}
     row = next(item for item in build_capability_health(trace, config)["aggregate"]
         if item["capability_id"] == "gcastarter_gameplay_failure_feedback")
