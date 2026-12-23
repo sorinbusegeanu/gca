@@ -1,64 +1,47 @@
-# ABTI investigation reference
+# Deterministic postmortem investigation reference
 
-## Evidence sources
+Use the deterministic postmortem as the canonical report for each benchmark
+artifact. The benchmark writes:
 
-For existing benchmark artifacts, regenerate ABTI analysis when necessary:
+- `<artifact-directory>/postmortem/postmortem.md` — compact score and gameplay summary.
+- `<artifact-directory>/postmortem/postmortem.json` — detailed, trace-correlated measurements and evidence references.
 
-```bash
-.venv/bin/python -m tools.abti.cli analyse <artifact-directory>
-```
+The JSON schema is version 4. Read both files for a selected game: Markdown is
+the overview; JSON retains the per-episode detail needed to investigate a finding.
+The report measures recorded evidence and does not establish causal explanations.
 
-| Artifact | Evidence |
+## Measurements to use
+
+| Report field | What to inspect |
 |---|---|
-| `abti/benchmark-report.md` | Scores and benchmark conditions |
-| `abti/abti-summary.md` | G1–G6 effectiveness |
-| `abti/trace-analysis.md` | Chronological functional and component analysis |
-| `abti/improvements.md` | Findings and proposed corrections |
-| `abti/analysis.json` | Structured findings and evidence references |
-| Raw JSONL traces | Observations, model requests, responses, decisions and outcomes |
-| Screenshots | Independent visual assessment |
+| `games[].benchmark_score` | Repetition count and raw/normalized minimum, maximum, mean and standard deviation. Compare only matched benchmark conditions. |
+| `episodes[].benchmark_score` | Timestamped evaluator score progression, final benchmark score, and separate peak/final gameplay score readings. |
+| `episodes[].indicator_progression` | Initial, final, minimum and maximum valid score, health and resource readings; timestamped changes with observation and execution IDs. |
+| `episodes[].start_restart_metrics`, `lifecycle_transitions` | Starts, restart/recovery attempts, confirmed or unconfirmed recovery and timestamped lifecycle changes. Use linked screenshots and observations to inspect transitions. |
+| `episodes[].script_execution_metrics.scripts` | Per-script aggregate invocation, completed, failed, interrupted and incomplete counts; requested and confirmed steps/inputs; execution-duration summary. |
+| `episodes[].script_execution_metrics.invocations` | Individual invocation IDs, status, step evidence, execution duration, before/after observations and associated indicator changes. Use these records to diagnose a per-script aggregate. |
+| `episodes[].repeated_actions` | Consecutive repeated physically executed actions, including input controls, target coordinates, execution IDs, observations and elapsed time. Singleton actions are omitted. |
+| `episodes[].ocr_messages` | Consolidated recognized messages, occurrence counts, timestamps and observation IDs. Inspect `associated_executions` and `association_status`; ambiguous or unassociated evidence must remain unresolved until the trace supports a stronger link. |
+| `episodes[].strategic_metrics` | Submitted/completed/failed/pending requests; proposed, registered, recommended and executed scripts; recommendation execution percentage; source-observation/response/execution timing and request latency/interval distributions. |
+| `episodes[].evidence_references` | Raw trace, screenshots keyed by observation ID, strategic prompts/responses keyed by request ID, and script definitions. Check each artifact's `available` value before relying on it. |
 
-Use `component_trace_windows` and referenced event identifiers to locate raw evidence.
+Unavailable numeric measurements are `null`; a measured zero is `0`. Do not replace
+missing data with zero or infer an event from a count that lacks supporting IDs.
 
-ABTI implementation: `tools/abti/effectiveness.py` and `tools/abti/analysis.py`.
+## Verify findings against raw evidence
 
-Functional definitions: `docs/gca-architecture.md` and `docs/trace-analysis/ABTI.md`.
+1. Select the highest-impact score or gameplay issue in the Markdown overview and locate its episode in JSON.
+2. Follow the invocation, execution, request and observation identifiers to the raw trace and referenced artifacts.
+3. Inspect source screenshots around the observation timestamps. Compare the visible state with OCR text, detected indicators and target coordinates.
+4. For strategic recommendations, inspect the matching prompt and response, registered script definition, arbitration event and physical execution evidence.
+5. Check the current implementation before describing a root cause. Keep ambiguous associations and unavailable artifacts explicit; do not turn correlation into causation.
+6. Prioritize a targeted, general-purpose correction by expected score impact, add a focused regression, then use the main skill's matched benchmark and retain/revert loop.
 
-## Component effectiveness
+## Interpretation limits
 
-Keep invocation, latency, validity, acceptance, influence, decision changes, physical execution and outcome counts separate.
-
-Assess raw model responses against the original screenshot, objective, available controls and game state. For rejected recommendations, assess the rejection reason and the selected alternative.
-
-Distinguish execution ownership from decision influence using confirmed action feedback.
-
-Classify outcomes using linked evidence:
-
-- **Effective:** Execution produced a beneficial gameplay effect.
-- **Ineffective:** Execution failed to achieve its intended effect.
-- **Erroneous:** Output, planning or execution was demonstrably incorrect.
-- **Inconclusive:** Available evidence is insufficient to establish effectiveness.
-
-## Evidence correlation
-
-Follow observation, request, candidate, trial and execution identifiers across trace events.
-
-Compare pre-action and post-action screenshots with perception results, model recommendations, arbitration and confirmed physical inputs.
-
-Account for elapsed time, autonomous game changes and intervening actions when establishing causality.
-
-For each confirmed finding, retain the artifact path, event identifiers or timestamps, affected source function, gameplay consequence and supporting validation evidence.
-
-## Objective progress and learning
-
-Verify the complete attribution chain:
-
-Indicator discovery → measurement eligibility → valid measurement → observed change → reward → trial/execution attribution → learning update → subsequent decision influence.
-
-Verify reward eligibility and explicit links to trial and execution identifiers.
-
-Assess G5 measurement and attribution separately from G6 learning updates and subsequent decision influence.
-
-Classify missing or ambiguous links as evidence gaps. Establish learning causality through evidence connecting the update to subsequent decisions.
-
-Use evaluator score deltas as post-episode performance evidence. Establish individual component contribution through linked gameplay outcomes or controlled comparisons.
+- `evaluator.score` values are benchmark scores. Gameplay score peaks and final OCR/state readings are separate observations and may not match the evaluator.
+- Invocation completion requires every known required step to be physically confirmed, or an explicitly verified terminal invocation event. `incomplete` means the trace does not establish completion.
+- Proposed new scripts and scripts confirmed by registration events are separate counts. A proposal is not evidence of registration.
+- Repeated actions establish physical repetition, not that the action was effective or ineffective. Check indicator changes, lifecycle state, screenshots and failure messages.
+- A message linked to multiple executions is ambiguous. Failure text and temporal proximity alone do not prove that an execution caused the message.
+- Recommendation registration or physical execution does not prove gameplay benefit. Establish effects from correlated state changes and screenshots, then validate score improvements with comparable runs.
