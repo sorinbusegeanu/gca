@@ -668,6 +668,18 @@ def test_strategic_objective_indicator_regions_are_validated_and_update_by_name(
     ]
 
 
+def test_strategic_health_indicator_cannot_be_registered_as_score():
+    from agents._gcastarter.strategic_scripts import validate_objective_indicators
+
+    indicators = validate_objective_indicators([
+        {"name": "Core HP", "kind": "score", "bbox_normalized": [.47, .60, .72, .72]},
+        {"name": "Score", "kind": "score", "bbox_normalized": [.70, .01, .90, .06]},
+    ])
+
+    assert [(item["name"], item["kind"]) for item in indicators] == [
+        ("Core HP", "resource"), ("Score", "score")]
+
+
 def test_strategic_objective_indicator_rejects_out_of_bounds_boxes():
     from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
 

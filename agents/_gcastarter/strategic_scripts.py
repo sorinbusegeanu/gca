@@ -17,6 +17,8 @@ from harnesses.actions import PLAYWRIGHT_KEYS, normalize_key
 DEFAULT_STRATEGIC_MAX_SCRIPTS = 30
 DEFAULT_STRATEGIC_MAX_WORDS = 300
 MAX_STRATEGIC_FINDINGS_WORDS = 300
+_NON_SCORE_INDICATOR_NAME = re.compile(
+    r"\b(?:hp|health|lives?|energy|mana|shield|armou?r|ammo|fuel)\b", re.I)
 
 
 _STEP_SCHEMA = {
@@ -522,6 +524,11 @@ def validate_objective_indicators(value: Any) -> list[dict[str, Any]]:
         x0, y0, x1, y1 = map(float, box)
         if x1 <= x0 or y1 <= y0:
             raise ValueError(f"objective indicator {index} has a zero-area normalized bbox")
+        if kind == "score" and _NON_SCORE_INDICATOR_NAME.search(name):
+            # A language model can confuse objective health with score. Keep
+            # the region available to health/resource extraction, but never
+            # let it become the cumulative score input.
+            kind = "resource"
         normalized[name.casefold()] = {"name": name, "kind": kind,
             "bbox_normalized": [x0, y0, x1, y1]}
     return list(normalized.values())

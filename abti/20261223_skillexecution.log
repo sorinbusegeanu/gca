@@ -201,3 +201,21 @@
 - Iterations: four (baseline, V3.3.43 fallback correction, V3.3.44 execution-history experiment, V3.3.45 measured-budget experiment), with matched confirmation runs as recorded above.
 - Duration: approximately 1 hour 55 minutes from 12:24 UTC to 14:19 UTC.
 - Remaining actionable evidence: V3.3.43 fallback requests still had 8 total preparation failures across six episodes; prompt preparation needs a narrower follow-up, but the more aggressive V3.3.45 representation did not score better. Cavebots continues to show stale/spatially speculative actions and weak early economy/defense transitions; the postmortems do not establish a new code-level cause. Postmortem prose also misstates some final evaluator scores, and one V3.3.45 postmortem stage failed. No further benchmark was run after the user's instruction.
+
+## Skill execution started — 2026-12-23 14:54 UTC
+
+- Complete benchmark command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v4 --qwen4 --reasoning off --max-scripts 10 --max-words 100 --llm-freq 15 --llm-img 6 --sample-freq 0.6 --fasteval3 --duration 300 --debug --game cavebots`
+- Initial version: V3.3.47.
+- Initial comparable completed evidence: one V3.3.47 Cavebots run at the same V4/model/reasoning/request frequency/image count/sample frequency/duration, normalized 0.498333 (run `v3347-20261223_144122-gcastarter`). This is a single repetition, not a FastEval3 mean; no completed three-repetition baseline with the exact supplied settings is available.
+- Baseline action: run the exact supplied command before making gameplay changes.
+
+## Iteration 1 started — V3.3.50
+
+- Finding: Cavebots score reward can be seeded from health OCR because the LLM may register `Core HP` as a `score` indicator.
+- Supporting evidence: baseline run `v3347-20261223_145440-gcastarter`, episode `v3347-20261223_145440-gcastarter_r03_01_cavebots_Cavebots`, observation `gga-1:cavebots:1172`: the retained screenshot shows Core HP context; PP-OCR returned `oe k 1` (confidence 0.303) for the LLM-registered `Core HP` score region, and `GetScore` returned `Score: 1`. Later false score readings were 2/0 while Cavebots' evaluator best score was 124 in that episode.
+- Confirmed cause: `validate_objective_indicators()` accepted any `kind: score` label without semantic validation; the OCR worker trusted that region for GetScore.
+- Correction: reclassify explicit health/resource names as resource before registration. Ordinary score labels remain score. Also fixed the postmortem `NameError` and made stale-spatial classification use the run's configured LLM interval.
+- Tests: focused regressions passed; affected suites `tests/test_gcastarter_gameplay_scripts.py tests/test_gga_postmortem.py tests/test_version_registry.py`: 202 passed.
+- Baseline/current reference: V3.3.47, three repetitions, raw 129/197/124, normalized mean 0.250000 (`v3347-20261223_145440-gcastarter`). Best reference: same matched baseline pending more repetitions. The prior one-run V3.3.47 score 0.498333 is retained as context only, not a statistical reference.
+- Benchmark command: exact supplied Cavebots FastEval3 command; result pending.
+- Artifacts: baseline `data/experiments/v3347-20261223_145440-gcastarter/`; V3.3.50 benchmark and postmortem paths pending.

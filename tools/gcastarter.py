@@ -26,8 +26,8 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V3.3.47"
-BENCHMARK_VERSION = "V3.3.47-GCA-Starter"
+VERSION = "V3.3.50"
+BENCHMARK_VERSION = "V3.3.50-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -275,7 +275,7 @@ async def _run_training_games(v2_config: GcaStarterV2Config,
         game_output = training_root / f"{index:02d}-{game_id}"
         evaluation = EvaluationSettings(game_ids=(game_id,),
             duration_s=v2_config.evaluation.duration_s, repetitions=1,
-            seed=v2_config.evaluation.seed + index - 1,
+            seed=v2_config.evaluation.seed,
             benchmark_version=v2_config.evaluation.benchmark_version,
             run_id=f"{v2_config.evaluation.run_id}-train-{index:02d}-{game_id}",
             output=game_output, artifact_profile=v2_config.evaluation.artifact_profile,

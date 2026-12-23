@@ -17,7 +17,12 @@ Use the complete benchmark command supplied by the user when invoking the skill.
 
 Preserve its game, duration, model, reasoning, request frequency, seed, repetition count and other settings across comparable iterations.
 
-Establish the best comparable completed benchmark as the baseline. Execute the supplied command to establish a baseline when comparable results are unavailable.
+Maintain two separate postmortem references:
+
+- **Current working version:** the latest implementation retained after a completed comparison.
+- **Best-performing version:** the implementation with the best comparable measured score, preserved for recovery.
+
+Establish a comparable completed benchmark as the initial baseline, then point both references to it. If it has fewer than two valid repetitions per selected game, collect more runs with the same settings before making a statistical decision. Keep each reference's version and postmortem artifact path in the execution log. Preserve the complete supplied benchmark configuration for comparable repetitions.
 
 ## 3. Supporting skills
 
@@ -34,6 +39,24 @@ The `gca-score-optimization` skill orchestrates these supporting workflows and g
 ## 4. Diagnose and prioritize
 
 Read the latest and relevant historical postmortems for the selected game.
+
+Use the deterministic postmortem's `score_comparison.decision` for version
+retention. Generate the report with both references, for example:
+
+```bash
+.venv/bin/python -m tools.gga_postmortem <candidate-artifact-directory> \
+  --candidate-version <candidate-version> \
+  --reference-current <current-postmortem-or-artifact> \
+  --reference-current-version <current-version> \
+  --reference-best <best-postmortem-or-artifact> \
+  --reference-best-version <best-version>
+```
+
+Repeat `--reference-current` or `--reference-best` to pool comparable
+postmortems from additional repetitions of that same reference version. Use
+`--candidate-repetition` for additional runs of the candidate version. Keep the
+game, duration, model, reasoning, request frequency, seed and other benchmark
+settings matched.
 
 Treat the deterministic postmortem as an index and measurement report, not a
 causal assessment. Use its event IDs, observation IDs, request IDs, execution IDs
@@ -76,9 +99,11 @@ For each iteration:
 6. Increment GCA Starter using the current versioning mechanism.
 7. Execute the supplied benchmark command.
 8. Read the resulting benchmark scores and postmortem.
-9. Compare the score and gameplay evidence against the best validated baseline.
-10. Confirm promising improvements through an additional matched run.
-11. Retain demonstrated improvements and restore the best validated implementation when a change fails to improve gameplay.
+9. Compare the score and gameplay evidence against both the current working and best-performing references.
+10. When `inconclusive`, collect additional matched repetitions for the under-sampled candidate or reference version and regenerate the comparison before deciding.
+11. Follow the deterministic `score_comparison.decision`: `revert` restores the latest retained implementation because at least one reference comparison found significant deterioration; `retain` advances the current working reference; `inconclusive` requires additional comparable repetitions before deciding.
+12. Retain a candidate only when neither the current working nor best-performing comparison establishes significant deterioration. Keep the best-performing version and its artifacts available even when the current working reference advances.
+13. Update the best-performing reference only when adequate matched measurements establish a new highest-performing implementation. Start the next iteration from the latest retained current working implementation.
 
 Preserve the source, prompt configuration and script library associated with each evaluated version so the best validated implementation can be restored accurately.
 
@@ -102,6 +127,7 @@ For each iteration, append:
 - Implemented correction.
 - Regression test results.
 - Benchmark score and difference from baseline.
+- Statistical score comparison against both current working and best-performing references, including versions, repetition counts, means, standard deviations, score differences, p-values and the deterministic decision.
 - Benchmark and postmortem artifact paths.
 - Decision to retain or revert the change, with justification.
 - Best validated version and score.
@@ -124,7 +150,7 @@ Evaluate each change independently.
 
 Use previous execution logs and postmortems to identify recurring problems and prevent repeated unsuccessful experiments.
 
-Base each new iteration on the best validated implementation.
+Base each new iteration on the latest retained current working implementation. Keep the best-performing implementation and its source/artifacts as a separate recovery reference.
 
 Continue while evidence supports credible score-improvement opportunities. Stop when those opportunities are exhausted or further progress requires user input.
 

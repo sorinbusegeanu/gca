@@ -2595,7 +2595,31 @@ _VERSION_EXECUTION_PROFILES["V3.3.47-GCA-Starter"] = {
         "; V3.3.47 corrects deterministic script invocation status, registration, repeated-action and episode evidence metrics",
 }
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.47"}
+_VERSION_EXECUTION_PROFILES["V3.3.48-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.47-GCA-Starter"],
+    "starter_version": "V3.3.48",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.47-GCA-Starter"]["profile_description"] +
+        "; V3.3.48 compares normalized benchmark repetitions to current and best references using one-sided Welch tests",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.49-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.48-GCA-Starter"],
+    "starter_version": "V3.3.49",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.48-GCA-Starter"]["profile_description"] +
+        "; V3.3.49 uses the configured evaluation seed for each training game",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.50-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.49-GCA-Starter"],
+    "starter_version": "V3.3.50",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.49-GCA-Starter"]["profile_description"] +
+        "; V3.3.50 prevents health-like indicator labels from entering score extraction and restores configured recommendation freshness in postmortems",
+}
+
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.50"}
 
 
 def latest_registered_version(agent: str,

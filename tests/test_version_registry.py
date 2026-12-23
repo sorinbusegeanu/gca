@@ -70,11 +70,17 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.3.47"
-    assert BENCHMARK_VERSION == "V3.3.47-GCA-Starter"
+    assert VERSION == "V3.3.50"
+    assert BENCHMARK_VERSION == "V3.3.50-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
+    assert "uses the configured evaluation seed for each training game" in profile[
+        "profile_description"]
+    assert "prevents health-like indicator labels from entering score extraction" in profile[
+        "profile_description"]
+    assert "compares normalized benchmark repetitions to current and best references using one-sided Welch tests" in profile[
+        "profile_description"]
     assert "corrects deterministic script invocation status, registration, repeated-action and episode evidence metrics" in profile[
         "profile_description"]
     assert "adds --llm-img to configure the maximum screenshots attached to each strategic request" in profile[

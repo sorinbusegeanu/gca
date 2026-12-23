@@ -8,7 +8,11 @@ import re
 from difflib import SequenceMatcher
 from pathlib import Path
 import statistics
+import warnings
 from typing import Any, Iterable, Mapping
+
+
+STRATEGIC_FRESHNESS_WINDOW_S = 10.0
 
 
 def _finite_number(value: Any) -> float | None:
@@ -391,8 +395,12 @@ def episode_gameplay_duration(events: Iterable[Mapping[str, Any]]) -> float:
     return max((_time(event) or 0.0 for event in rows), default=0.0)
 
 def calculate_recommendation_freshness_metrics(
-        events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+        events: Iterable[Mapping[str, Any]], *,
+        freshness_window_s: float = STRATEGIC_FRESHNESS_WINDOW_S) -> dict[str, Any]:
     """Correlate strategic request, response, recommendation and execution times."""
+    freshness_window = _finite_number(freshness_window_s)
+    if freshness_window is None or freshness_window <= 0:
+        freshness_window = STRATEGIC_FRESHNESS_WINDOW_S
     rows = list(events)
     observations: dict[str, tuple[float | None, float | None]] = {}
     for event in rows:
@@ -517,7 +525,7 @@ def calculate_recommendation_freshness_metrics(
         execution_observation_id = selection.get("execution_observation_id")
         if not selection.get("spatial_recommendation"):
             spatial_status = "not_spatial"
-        elif recommendation_age > STRATEGIC_FRESHNESS_WINDOW_S:
+        elif recommendation_age > freshness_window:
             spatial_status = "stale"
         elif (execution_observation_id and execution_observation_id in source_screenshots):
             spatial_status = "applicable_source_frame"
@@ -637,15 +645,22 @@ def compare_score_repetitions(candidate: Mapping[str, Any],
     from scipy.stats import ttest_ind
 
     candidate_version = candidate.get("benchmark_version")
+    candidate_version = (_normalize_benchmark_version(candidate_version)
+        if candidate_version else None)
     candidate_scores = _individual_game_scores(candidate)
     comparisons = []
-    for role, reference in sorted(references.items()):
+    role_order = {"current_working": 0, "best_performing": 1}
+    for role, reference in sorted(references.items(),
+            key=lambda row: (role_order.get(row[0], 2), row[0])):
         reference_report = reference.get("report", {})
         reference_version = reference.get("version") or reference_report.get("benchmark_version")
+        reference_version = (_normalize_benchmark_version(reference_version)
+            if reference_version else None)
         reference_scores = _individual_game_scores(reference_report)
-        common_games = sorted(set(candidate_scores) & set(reference_scores))
-        if not common_games:
+        comparable_games = sorted(set(candidate_scores) | set(reference_scores))
+        if not comparable_games:
             comparisons.append({"reference_role": role, "reference_version": reference_version,
+                "reference_postmortem_paths": reference.get("path"),
                 "candidate_version": candidate_version, "game_id": None,
                 "metric": "normalized_score", "reference_repetition_count": 0,
                 "candidate_repetition_count": 0, "reference_mean": None,
@@ -654,9 +669,9 @@ def compare_score_repetitions(candidate: Mapping[str, Any],
                 "p_value": None, "decision": "inconclusive",
                 "reason": "no_comparable_game_repetitions"})
             continue
-        for game_id in common_games:
-            reference_values = reference_scores[game_id]
-            candidate_values = candidate_scores[game_id]
+        for game_id in comparable_games:
+            reference_values = reference_scores.get(game_id, [])
+            candidate_values = candidate_scores.get(game_id, [])
             reference_count, candidate_count = len(reference_values), len(candidate_values)
             enough = reference_count >= 2 and candidate_count >= 2
             reference_mean = statistics.mean(reference_values) if reference_values else None
@@ -665,19 +680,23 @@ def compare_score_repetitions(candidate: Mapping[str, Any],
             candidate_sd = statistics.stdev(candidate_values) if candidate_count >= 2 else None
             p_value = None
             if enough:
-                result = ttest_ind(candidate_values, reference_values, equal_var=False,
-                    alternative="less")
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    result = ttest_ind(candidate_values, reference_values, equal_var=False,
+                        alternative="less")
                 if math.isfinite(float(result.pvalue)):
                     p_value = float(result.pvalue)
             decision = ("inconclusive" if not enough else
                 "revert" if p_value is not None and p_value < 0.05 else "retain")
             comparisons.append({"reference_role": role, "reference_version": reference_version,
+                "reference_postmortem_paths": reference.get("path"),
                 "candidate_version": candidate_version, "game_id": game_id,
                 "metric": "normalized_score", "reference_repetition_count": reference_count,
                 "candidate_repetition_count": candidate_count, "reference_mean": reference_mean,
                 "candidate_mean": candidate_mean, "reference_standard_deviation": reference_sd,
                 "candidate_standard_deviation": candidate_sd,
-                "score_difference": candidate_mean - reference_mean,
+                "score_difference": (candidate_mean - reference_mean
+                    if candidate_mean is not None and reference_mean is not None else None),
                 "p_value": p_value, "decision": decision,
                 "reason": ("fewer_than_two_comparable_repetitions_per_version" if not enough else
                     "statistically_significant_deterioration" if decision == "revert" else
@@ -685,6 +704,9 @@ def compare_score_repetitions(candidate: Mapping[str, Any],
     if any(row["decision"] == "revert" for row in comparisons):
         decision = "revert"
         reason = "at_least_one_reference_comparison_shows_significant_deterioration"
+    elif any(row["decision"] == "inconclusive" for row in comparisons):
+        decision = "inconclusive"
+        reason = "collect_more_comparable_repetitions_before_deciding"
     elif any(row["decision"] == "retain" for row in comparisons):
         decision = "retain"
         reason = "no_reference_comparison_shows_significant_deterioration"
@@ -693,6 +715,9 @@ def compare_score_repetitions(candidate: Mapping[str, Any],
         reason = "insufficient_comparable_measurements"
     return {"metric": "normalized_score", "test": "one-sided Welch t-test",
         "alternative": "candidate < reference", "significance_threshold": 0.05,
+        "candidate_version": candidate_version,
+        "reference_versions": [{"role": role, "version": reference.get("version")}
+            for role, reference in sorted(references.items())],
         "decision": decision, "reason": reason, "comparisons": comparisons}
 
 
@@ -1157,7 +1182,8 @@ def _evidence_references(root: Path, events: list[Mapping[str, Any]],
         "script_definitions": scripts}
 
 
-def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, Any]) -> dict[str, Any]:
+def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, Any], *,
+        freshness_window_s: float = STRATEGIC_FRESHNESS_WINDOW_S) -> dict[str, Any]:
     request_types = {"model.request.created", "model.request", "vlm.request"}
     response_types = {"model.response", "vlm.response", "gcastarter.codex.inference"}
     requests: dict[str, Mapping[str, Any]] = {}
@@ -1185,7 +1211,8 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
         for event in responses.values()]
     response_latencies = [value for value in response_latencies if value is not None]
     linked_executions = collect_strategic_request_evidence(events, evidence)
-    freshness = calculate_recommendation_freshness_metrics(events)
+    freshness = calculate_recommendation_freshness_metrics(events,
+        freshness_window_s=freshness_window_s)
     freshness_measurements = freshness.get("measurements", [])
     recommended: set[tuple[str, str]] = set()
     registered: set[tuple[str, str]] = set()
@@ -1261,7 +1288,9 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
 
 
 def _episode_report(root: Path, run_id: str, game_id: str, episode_id: str,
-                    events: list[Mapping[str, Any]]) -> dict[str, Any]:
+                    events: list[Mapping[str, Any]], *,
+                    strategic_freshness_window_s: float = STRATEGIC_FRESHNESS_WINDOW_S
+                    ) -> dict[str, Any]:
     duration_s = episode_gameplay_duration(events)
     indicators = _indicator_progression(events)
     evidence_refs = _evidence_references(root, events, run_id, episode_id, game_id)
@@ -1284,7 +1313,8 @@ def _episode_report(root: Path, run_id: str, game_id: str, episode_id: str,
         "script_execution_metrics": script_metrics,
         "repeated_actions": _repeated_actions(events),
         "ocr_messages": calculate_gameplay_failure_metrics(events),
-        "strategic_metrics": _strategic_metrics(list(events), strategic_evidence),
+        "strategic_metrics": _strategic_metrics(list(events), strategic_evidence,
+            freshness_window_s=strategic_freshness_window_s),
         "evidence_references": evidence_refs}
 
 
@@ -1399,6 +1429,10 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _normalize_benchmark_version(value: Any) -> str:
+    return str(value).removesuffix("-GCA-Starter")
+
+
 def _benchmark_version(artifact_root: Path) -> str | None:
     root = artifact_root
     if root.name == "postmortem":
@@ -1413,8 +1447,29 @@ def _benchmark_version(artifact_root: Path) -> str | None:
             continue
         value = payload.get("benchmark_version") if isinstance(payload, Mapping) else None
         if value:
-            return str(value)
+            return _normalize_benchmark_version(value)
     return None
+
+
+def _strategic_freshness_window_s(artifact_root: Path) -> float:
+    """Read the configured strategic interval, falling back for older artifacts."""
+    root = artifact_root.parent if artifact_root.name == "postmortem" else artifact_root
+    for filename in ("config.json", "results.json"):
+        path = root / filename
+        if not path.is_file():
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(payload, Mapping):
+            continue
+        config = payload.get("config", payload)
+        prompt = config.get("strategic_prompt", {}) if isinstance(config, Mapping) else {}
+        value = _finite_number(prompt.get("call_interval_s")) if isinstance(prompt, Mapping) else None
+        if value is not None and value > 0:
+            return value
+    return STRATEGIC_FRESHNESS_WINDOW_S
 
 
 def _read_postmortem(path: Path) -> tuple[dict[str, Any], Path]:
@@ -1434,15 +1489,18 @@ def _read_postmortem(path: Path) -> tuple[dict[str, Any], Path]:
 
 
 def run_postmortem(output_root: Path, *, candidate_version: str | None = None,
-        reference_postmortems: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        reference_postmortems: Mapping[str, Any] | None = None,
+        candidate_repetition_postmortems: Iterable[Path] = ()) -> dict[str, Any]:
     """Write deterministic reports and optionally compare normalized score repetitions.
 
-    Reference values may be artifact paths, JSON paths, or mappings with `path`/`report`
-    and optional `version` keys. Use the roles `current_working` and `best_performing`
-    to keep the optimization references independent.
+    References may be artifact paths, JSON paths, or mappings with `path`/`paths`,
+    `report`/`reports`, and optional `version` keys. Use the roles `current_working`
+    and `best_performing` to keep optimization references independent. Additional
+    candidate postmortems pool comparable repetitions for the same candidate version.
     """
     root = Path(output_root).resolve()
     from tools.trace.writer import read_trace_jsonl
+    strategic_freshness_window_s = _strategic_freshness_window_s(root)
     episodes = []
     for trace_path in sorted((root / "episodes").glob("*/trace.jsonl")):
         header, events = read_trace_jsonl(trace_path)
@@ -1452,7 +1510,8 @@ def run_postmortem(output_root: Path, *, candidate_version: str | None = None,
         run_id = str(first.get("run_id") or header.get("run_id") or trace_path.parent.name)
         game_id = str(first.get("game_id") or header.get("game_id") or "unknown")
         episode_id = str(first.get("episode_id") or header.get("episode_id") or trace_path.parent.name)
-        episode = _episode_report(root, run_id, game_id, episode_id, events)
+        episode = _episode_report(root, run_id, game_id, episode_id, events,
+            strategic_freshness_window_s=strategic_freshness_window_s)
         episode["evidence_references"]["trace"] = _artifact_path(root, trace_path)
         episodes.append(episode)
     by_game: dict[str, list[Mapping[str, Any]]] = {}
@@ -1461,36 +1520,76 @@ def run_postmortem(output_root: Path, *, candidate_version: str | None = None,
     games = [{"game_id": game_id, "repetition_count": len(repetitions),
         "benchmark_score": _score_summary(repetitions)}
         for game_id, repetitions in sorted(by_game.items())]
-    version = candidate_version or _benchmark_version(root)
-    result = {"schema_version": 4, "status": "complete" if episodes else "unavailable",
+    detected_version = _benchmark_version(root)
+    candidate_version = (_normalize_benchmark_version(candidate_version)
+        if candidate_version else None)
+    if candidate_version and detected_version and candidate_version != detected_version:
+        raise ValueError(f"candidate version mismatch: {candidate_version} != {detected_version}")
+    version = candidate_version or detected_version
+    result = {"schema_version": 5, "status": "complete" if episodes else "unavailable",
         "benchmark_version": version,
         "episodes": episodes, "games": games}
+    candidate_comparison_report = {**result, "episodes": list(episodes)}
+    for extra_path in candidate_repetition_postmortems:
+        extra_report, extra_root = _read_postmortem(Path(extra_path))
+        extra_version = extra_report.get("benchmark_version") or _benchmark_version(extra_root)
+        if version and extra_version and str(version) != str(extra_version):
+            raise ValueError(f"candidate repetition version mismatch: {extra_version} != {version}")
+        candidate_comparison_report["episodes"].extend(extra_report.get("episodes", ()))
     references: dict[str, dict[str, Any]] = {}
     for role, value in (reference_postmortems or {}).items():
         explicit_version = None
+        reports = []
+        reference_roots = []
         if isinstance(value, Mapping):
             explicit_version = value.get("version")
+            for reference_report in value.get("reports", ()) or ():
+                if isinstance(reference_report, Mapping):
+                    reports.append(dict(reference_report))
             if isinstance(value.get("report"), Mapping):
-                reference_report = dict(value["report"])
-                reference_root = Path(str(value.get("path") or root))
-            else:
-                reference_path = Path(str(value.get("path") or value.get("artifact_directory") or ""))
-                reference_report, reference_root = _read_postmortem(reference_path)
+                reports.append(dict(value["report"]))
+            if (not reports and "episodes" in value and
+                    ("benchmark_version" in value or "games" in value)):
+                reports.append(dict(value))
+            paths = list(value.get("paths", ()) or ())
+            if value.get("path") or value.get("artifact_directory"):
+                paths.append(value.get("path") or value.get("artifact_directory"))
         else:
-            reference_path = Path(value)
-            reference_report, reference_root = _read_postmortem(reference_path)
-        reference_version = explicit_version or reference_report.get("benchmark_version") or \
-            _benchmark_version(reference_root)
+            paths = [value] if isinstance(value, (str, Path)) else list(value)
+        for reference_path in paths:
+            reference_report, reference_root = _read_postmortem(Path(reference_path))
+            reports.append(reference_report)
+            reference_roots.append(reference_root)
+        reference_report = {"episodes": [episode for report in reports
+            for episode in report.get("episodes", ())]}
+        reference_version = explicit_version or next((report.get("benchmark_version")
+            for report in reports if report.get("benchmark_version")), None)
+        if reference_version is None and reference_roots:
+            reference_version = _benchmark_version(reference_roots[0])
+        if reference_version is not None:
+            reference_version = _normalize_benchmark_version(reference_version)
+        known_versions = {str(report["benchmark_version"]) for report in reports
+            if report.get("benchmark_version")}
+        known_versions = {_normalize_benchmark_version(value) for value in known_versions}
+        known_versions.update(str(value) for reference_root in reference_roots
+            if (value := _benchmark_version(reference_root)))
+        if explicit_version:
+            known_versions.add(_normalize_benchmark_version(explicit_version))
+        if len(known_versions) > 1:
+            raise ValueError(f"reference repetition versions do not match for {role}: "
+                f"{sorted(known_versions)}")
         references[str(role)] = {"version": reference_version, "report": reference_report,
-            "path": str(reference_root)}
-    result["score_comparison"] = compare_score_repetitions(result, references)
+            "path": [str(reference_root) for reference_root in reference_roots]}
+    result["score_comparison"] = compare_score_repetitions(candidate_comparison_report,
+        references)
     report_root = root / "postmortem"
     report_root.mkdir(parents=True, exist_ok=True)
     (report_root / "postmortem.json").write_text(json.dumps(result,
         ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     (report_root / "postmortem.md").write_text(render_postmortem(result), encoding="utf-8")
     return {"status": result["status"], "report": "postmortem/postmortem.md",
-        "episodes": len(episodes), "games": len(games)}
+        "episodes": len(episodes), "games": len(games),
+        "score_comparison_decision": result["score_comparison"]["decision"]}
 
 
 def _main() -> int:
@@ -1499,22 +1598,25 @@ def _main() -> int:
     parser = argparse.ArgumentParser(description="Generate deterministic GGA postmortem reports")
     parser.add_argument("artifact_directory", type=Path)
     parser.add_argument("--candidate-version")
-    parser.add_argument("--reference-current", type=Path,
+    parser.add_argument("--reference-current", type=Path, action="append",
         help="reference artifact directory or postmortem.json for the current working version")
     parser.add_argument("--reference-current-version")
-    parser.add_argument("--reference-best", type=Path,
+    parser.add_argument("--reference-best", type=Path, action="append",
         help="reference artifact directory or postmortem.json for the best-performing version")
     parser.add_argument("--reference-best-version")
+    parser.add_argument("--candidate-repetition", type=Path, action="append", default=[],
+        help="additional postmortem JSON/artifact directory for repetitions of this candidate version")
     args = parser.parse_args()
     references = {}
     if args.reference_current:
-        references["current_working"] = {"path": args.reference_current,
+        references["current_working"] = {"paths": args.reference_current,
             "version": args.reference_current_version}
     if args.reference_best:
-        references["best_performing"] = {"path": args.reference_best,
+        references["best_performing"] = {"paths": args.reference_best,
             "version": args.reference_best_version}
     result = run_postmortem(args.artifact_directory,
-        candidate_version=args.candidate_version, reference_postmortems=references)
+        candidate_version=args.candidate_version, reference_postmortems=references,
+        candidate_repetition_postmortems=args.candidate_repetition)
     print(json.dumps(result, indent=2))
     return 0 if result["status"] == "complete" else 1
 

@@ -6,9 +6,54 @@ artifact. The benchmark writes:
 - `<artifact-directory>/postmortem/postmortem.md` — compact score and gameplay summary.
 - `<artifact-directory>/postmortem/postmortem.json` — detailed, trace-correlated measurements and evidence references.
 
-The JSON schema is version 4. Read both files for a selected game: Markdown is
+The JSON schema is version 5. Read both files for a selected game: Markdown is
 the overview; JSON retains the per-episode detail needed to investigate a finding.
 The report measures recorded evidence and does not establish causal explanations.
+
+## Statistical version decision
+
+The postmortem compares each candidate game against separately supplied
+`current_working` and `best_performing` postmortems. It uses individual normalized
+evaluator scores from matching game repetitions and runs SciPy's one-sided Welch
+test with `alternative="less"` (candidate score below reference), `equal_var=False`
+and threshold `0.05`.
+
+| `score_comparison.decision` | Meaning and action |
+|---|---|
+| `revert` | At least one reference comparison has p-value below 0.05. Restore the latest retained current working implementation. |
+| `retain` | Both references have enough comparable repetitions and neither comparison shows significant deterioration. Advance the current working reference. |
+| `inconclusive` | One or more comparisons lack at least two finite repetitions for the same game on each side, or no comparable game exists. Collect additional matched repetitions and rerun the comparison before deciding. |
+
+Each comparison records the reference role/version, candidate version, game,
+reference and candidate repetition counts, means, sample standard deviations,
+candidate-minus-reference score difference, p-value and per-comparison decision.
+With adequate sample counts, an undefined p-value (for example, identical
+zero-variance samples) does not establish deterioration and is retained as a
+statistically inconclusive difference.
+The aggregate decision reverts if either reference comparison detects significant
+deterioration; it remains inconclusive if any reference is under-sampled and
+neither comparison has already required a revert.
+
+Keep paths to the current working and best-performing reports separate. Pass the
+reference postmortem artifact directory or JSON file to the tool. Reference flags
+and candidate-repetition flags may be repeated to pool runs of the same version:
+
+```bash
+.venv/bin/python -m tools.gga_postmortem <candidate-artifact-directory> \
+  --candidate-version <candidate-version> \
+  --reference-current <current-postmortem-or-artifact> \
+  --reference-current-version <current-version> \
+  --reference-best <best-postmortem-or-artifact> \
+  --reference-best-version <best-version> \
+  --candidate-repetition <additional-candidate-postmortem-or-artifact>
+```
+
+Preserve benchmark settings while collecting repetitions. After `retain`, update
+the current working reference to the candidate; update the best-performing
+reference only when it becomes the highest-performing implementation with
+adequate comparable measurements. Always preserve that best implementation and
+its artifacts for recovery. Subsequent iterations start from the latest retained
+current working implementation.
 
 ## Measurements to use
 

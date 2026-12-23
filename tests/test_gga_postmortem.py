@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 
 from tools.gga_postmortem import (_evidence_references, _repeated_actions,
-    _script_execution_metrics, _strategic_metrics, compare_score_repetitions,
+    _script_execution_metrics, _strategic_metrics,
+    calculate_recommendation_freshness_metrics, compare_score_repetitions,
     render_postmortem, run_postmortem)
 
 
@@ -58,7 +59,7 @@ def test_postmortem_is_deterministic_and_reports_trace_score_progression(tmp_pat
     game = saved["games"][0]
 
     assert result["status"] == "complete"
-    assert saved["schema_version"] == 4
+    assert saved["schema_version"] == 5
     assert episode["benchmark_score"]["raw_score"] == 8
     assert episode["benchmark_score"]["normalized_score"] == 0.4
     assert episode["benchmark_score"]["progression"][0]["elapsed_s"] == 0.5
@@ -150,6 +151,55 @@ def test_postmortem_correlates_strategic_request_recommendation_and_execution(tm
     assert strategic["latency_s"]["p50"] == 1
     assert strategic["requests"][0]["response_id"] == "resp-event-1"
     assert strategic["requests"][0]["execution_ids"] == ["invocation-1"]
+
+
+def _spatial_recommendation_events():
+    return [
+        _event("observation.available", 0.5, observation_id="obs-1"),
+        _event("observation.available", 12.0, observation_id="obs-2"),
+        _event("model.request.created", 1.0, {"request_type": "strategic_scripts",
+            "source_observation_id": "obs-1"}, request_id="req-1"),
+        _event("model.response", 2.0, {"request_type": "strategic_scripts",
+            "status": "valid", "parsed": {"new_scripts": [
+                {"script_id": "spatial-script"}]}}, request_id="req-1"),
+        _event("gcastarter.script_arbitration", 11.5, {"selected_source":
+            "gcastarter_strategic_script", "script_id": "spatial-script",
+            "request_id": "req-1", "script_execution_id": "invocation-1",
+            "spatial_recommendation": True,
+            "recommendation_source_observation_id": "obs-1",
+            "recommendation_screenshot_observation_ids": ["obs-1"],
+            "execution_observation_id": "obs-2"}, request_id="req-1",
+            script_execution_id="invocation-1", observation_id="obs-2"),
+        _event("gcastarter.gameplay_execution_evidence", 11.6,
+            {"request_id": "req-1", "script_id": "spatial-script",
+                "execution_id": "invocation-1", "physical_execution_status": "completed",
+                "physical_execution_verified": True,
+                "physical_execution_record": {"confirmed": True}},
+            request_id="req-1", script_execution_id="invocation-1",
+            observation_id="obs-2"),
+    ]
+
+
+def test_recommendation_freshness_classifies_spatial_execution_beyond_ten_seconds():
+    events = _spatial_recommendation_events()
+
+    result = calculate_recommendation_freshness_metrics(events)
+
+    assert len(result["measurements"]) == 1
+    assert result["measurements"][0]["spatial_information_status"] == "stale"
+
+
+def test_postmortem_uses_configured_strategic_interval_for_freshness(tmp_path):
+    _write_trace(tmp_path, "cavebots", "run-1", _spatial_recommendation_events())
+    (tmp_path / "config.json").write_text(json.dumps({"strategic_prompt": {
+        "call_interval_s": 15}}), encoding="utf-8")
+
+    run_postmortem(tmp_path)
+    report = json.loads((tmp_path / "postmortem" / "postmortem.json").read_text())
+    metrics = report["episodes"][0]["strategic_metrics"]["recommendation_freshness"]
+
+    assert metrics["measurements"][0]["source_to_execution_s"] > 10
+    assert metrics["measurements"][0]["spatial_information_status"] == "uncertain"
 
 
 def test_script_invocations_require_all_confirmed_steps_and_aggregate_by_script():
@@ -314,6 +364,26 @@ def test_score_comparison_is_inconclusive_with_insufficient_samples():
     assert result["comparisons"][0]["decision"] == "inconclusive"
     assert result["comparisons"][0]["p_value"] is None
 
+    no_shared_game = compare_score_repetitions(_score_report("V2", [0.3]), {
+        "current_working": {"version": "V1", "report": {"episodes": [{
+            "game_id": "asteroid_capitalist", "benchmark_score": {
+                "normalized_score": 0.6}}]}}})
+    assert no_shared_game["decision"] == "inconclusive"
+    assert no_shared_game["comparisons"][0]["score_difference"] is None
+
+
+def test_score_comparison_requests_more_repetitions_if_either_reference_is_insufficient():
+    candidate = _score_report("V3", [0.7, 0.71, 0.72])
+    result = compare_score_repetitions(candidate, {
+        "current_working": {"version": "V2", "report": _score_report(
+            "V2", [0.5, 0.51, 0.52])},
+        "best_performing": {"version": "V1", "report": _score_report("V1", [0.8])}})
+
+    by_role = {row["reference_role"]: row["decision"] for row in result["comparisons"]}
+    assert by_role["current_working"] == "retain"
+    assert by_role["best_performing"] == "inconclusive"
+    assert result["decision"] == "inconclusive"
+
 
 def test_postmortem_compares_current_and_best_references_and_renders_decision(tmp_path):
     for index, score in enumerate((0.10, 0.11, 0.12, 0.13, 0.14)):
@@ -321,11 +391,18 @@ def test_postmortem_compares_current_and_best_references_and_renders_decision(tm
             _event("evaluator.score", 1, {"raw_score": 10 + index,
                 "normalized_score": score})])
 
+    best_dir = tmp_path / "best-reference"
+    (best_dir / "postmortem").mkdir(parents=True)
+    (best_dir / "config.json").write_text(json.dumps({
+        "benchmark_version": "V1-GCA-Starter"}), encoding="utf-8")
+    best_report = _score_report(None, [0.69, 0.70, 0.71, 0.72, 0.73])
+    (best_dir / "postmortem" / "postmortem.json").write_text(
+        json.dumps(best_report), encoding="utf-8")
+
     run_postmortem(tmp_path, candidate_version="V3", reference_postmortems={
         "current_working": {"version": "V2", "report": _score_report(
             "V2", [0.49, 0.50, 0.51, 0.52, 0.53])},
-        "best_performing": {"version": "V1", "report": _score_report(
-            "V1", [0.69, 0.70, 0.71, 0.72, 0.73])}})
+        "best_performing": {"path": best_dir}})
 
     report = json.loads((tmp_path / "postmortem" / "postmortem.json").read_text())
     markdown = (tmp_path / "postmortem" / "postmortem.md").read_text()
@@ -334,5 +411,22 @@ def test_postmortem_compares_current_and_best_references_and_renders_decision(tm
     assert {item["reference_role"] for item in comparison["comparisons"]} == {
         "current_working", "best_performing"}
     assert all(item["candidate_version"] == "V3" for item in comparison["comparisons"])
+    assert {item["reference_version"] for item in comparison["comparisons"]} == {"V1", "V2"}
     assert "## Reference comparison" in markdown
     assert "Decision: **revert**" in markdown
+
+
+def test_postmortem_pools_additional_candidate_repetitions(tmp_path):
+    _write_trace(tmp_path, "cavebots", "candidate-1", [
+        _event("evaluator.score", 1, {"normalized_score": 0.10})])
+    extra_path = tmp_path / "extra" / "postmortem.json"
+    extra_path.parent.mkdir()
+    extra_path.write_text(json.dumps(_score_report("V3", [0.11])), encoding="utf-8")
+
+    run_postmortem(tmp_path, candidate_version="V3",
+        candidate_repetition_postmortems=[extra_path], reference_postmortems={
+            "current_working": {"version": "V2", "report": _score_report(
+                "V2", [0.49, 0.50, 0.51])}})
+
+    report = json.loads((tmp_path / "postmortem" / "postmortem.json").read_text())
+    assert report["score_comparison"]["comparisons"][0]["candidate_repetition_count"] == 2
