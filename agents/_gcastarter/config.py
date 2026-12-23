@@ -39,6 +39,7 @@ class StrategicPromptSettings:
     screenshot_interval_s: float
     max_scripts: int
     max_words: int
+    max_images: int = 10
 
 
 @dataclass(frozen=True)

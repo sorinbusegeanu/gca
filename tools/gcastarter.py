@@ -26,8 +26,8 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V3.3.38"
-BENCHMARK_VERSION = "V3.3.38-GCA-Starter"
+VERSION = "V3.3.42"
+BENCHMARK_VERSION = "V3.3.42-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -146,6 +146,13 @@ def _non_negative_integer(value: str) -> int:
     return number
 
 
+def _positive_integer(value: str) -> int:
+    number = _non_negative_integer(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("value must be a positive integer")
+    return number
+
+
 def _models_endpoint(base_url: str | None = None) -> str:
     base = (base_url or os.environ.get("GAMESCALING_API_URL") or
         os.environ.get("MODEL_API_URL") or os.environ.get("MODEL_BASE_URL") or
@@ -228,13 +235,15 @@ def _argument_parser() -> argparse.ArgumentParser:
         help="train cross-game strategic memory after each game using the same gameplay agent")
     parser.add_argument("--sample-freq", type=_positive_frequency_seconds, default=0.6,
         metavar="SECONDS", help="seconds between strategic screenshots (default: 0.6)")
+    parser.add_argument("--llm-img", type=_positive_integer, default=10,
+        metavar="COUNT", help="maximum screenshots attached to each strategic LLM request (default: 10)")
     parser.add_argument("--debug", action="store_true",
         help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
     parser.add_argument("--ppocr-off", action="store_true",
         help="disable PP-OCR worker processing for this run")
     parser.add_argument("--no-postmortem", action="store_true",
         help="after gameplay, skip post-game analysis and report scores and model response times")
-    parser.add_argument("--strategic-prompt", choices=("v1", "v2", "v3"), default="v1",
+    parser.add_argument("--strategic-prompt", choices=("v1", "v2", "v3", "v4"), default="v1",
         help="V2 strategic prompt variant (default: v1)")
     fast_modes = parser.add_mutually_exclusive_group()
     fast_modes.add_argument("--fasteval", action="store_true",
@@ -515,7 +524,8 @@ def main(argv: list[str] | None = None) -> int:
         variant=cli.strategic_prompt, call_interval_s=cli.llm_freq,
         initial_wait_s=cli.wait_llm_call,
         screenshot_interval_s=cli.sample_freq,
-        max_scripts=cli.max_scripts, max_words=cli.max_words)
+        max_scripts=cli.max_scripts, max_words=cli.max_words,
+        max_images=cli.llm_img)
     v2_config = GcaStarterV2Config(
         evaluation=EvaluationSettings(game_ids=tuple(game_order), duration_s=duration_s,
             repetitions=run_count, seed=67, benchmark_version=BENCHMARK_VERSION,

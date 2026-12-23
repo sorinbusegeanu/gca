@@ -354,7 +354,7 @@ def test_strategic_request_trace_counts_images_passed_to_client():
         ]
         prepared = ("request prompt", source_images, image_index, attached_images,
             {"system_prompt": "system", "schema": {"type": "object"},
-             "estimated_input_tokens": 100, "execution_history": []})
+             "prompt_text_tokens": 100, "execution_history": []})
 
         assert policy._submit_strategic_request_internal(observation,
             prepared=prepared, scheduled_monotonic=0.0)
@@ -363,9 +363,12 @@ def test_strategic_request_trace_counts_images_passed_to_client():
             if row[0] == "model.request.created")
         assert len(policy.client.image_paths) == 2
         assert request[1]["attached_image_count"] == len(policy.client.image_paths)
+        assert request[1]["prompt_text_tokens"] == 100
+        assert request[1]["request_summary"] == "Prompt 100tok + 2 imgs"
         debug_request = next(row for row in policy.debug_dump_writer.events
             if row[0] == "model.request.created")
         assert debug_request[1]["attached_image_count"] == len(policy.client.image_paths)
+        assert debug_request[1]["request_summary"] == "Prompt 100tok + 2 imgs"
         policy._strategic_task.cancel()
         await asyncio.gather(policy._strategic_task, return_exceptions=True)
 
@@ -880,12 +883,12 @@ def test_strategic_request_budget_counts_images_and_trims_historical_prompt():
             "system rules " * 50, original,
             images, index, schema)
 
-    assert tokens <= 3000
+    assert tokens <= 1000
     assert prompt.startswith("CURRENT OBJECTIVE")
     assert "## Response contract\nKeep the complete response format." in prompt
     assert "older execution history omitted" in prompt
-    assert kept_images[-1] == Path("/tmp/current.jpg")
-    assert kept_index[-1]["observation_id"] == "current"
+    assert kept_images == images
+    assert kept_index == index
 
 
 def test_input_budget_uses_model_tokenizer_and_preserves_current_objective_contract():
@@ -905,19 +908,19 @@ def test_input_budget_uses_model_tokenizer_and_preserves_current_objective_contr
         policy, "system instructions with response limits", prompt, images, index,
         {"type": "object", "properties": {"findings": {"type": "string"}}})
     assert calls
-    assert tokens <= 3000
+    assert tokens <= 1000
     assert "Collect gems." in fitted
     assert "score=91 source=latest-obs" in fitted
     assert "Return the required JSON schema." in fitted
-    assert kept == [Path("/tmp/latest.jpg")]
-    assert kept_index == [index[-1]]
+    assert kept == images
+    assert kept_index == index
 
 
 def test_strategic_budget_fails_clearly_instead_of_cutting_unstructured_prompt():
     from types import SimpleNamespace
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
     policy = SimpleNamespace(client=SimpleNamespace(model="test-model"))
-    with pytest.raises(ValueError, match="exceed the 3000-token input limit"):
+    with pytest.raises(ValueError, match="exceed the 1000-token non-image input limit"):
         GcaStarterGameplayMixin._fit_strategic_input_budget(policy,
             "system rules " * 50, "Required game context " * 5000,
             [], [], {"type": "object", "properties": {"findings": {"type": "string"}}})
@@ -944,13 +947,37 @@ def test_strategic_budget_compacts_current_indicator_feedback_and_objective_sect
         policy, "brief system prompt", prompt, [], [],
         {"type": "object", "properties": {"findings": {"type": "string"}}})
 
-    assert estimate <= 3000
+    assert estimate <= 1000
     assert "indicator-39" in fitted
     assert "feedback-39" in fitted
     assert "objective-39" in fitted
     assert "indicator-0" not in fitted
     assert "feedback-0" not in fitted
     assert "objective-0" not in fitted
+
+
+def test_strategic_text_budget_preserves_all_selected_images_and_reports_text_only_tokens():
+    from pathlib import Path
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = SimpleNamespace(client=SimpleNamespace(model="budget-test"))
+    images = [Path(f"/tmp/screenshot-{i}.jpg") for i in range(10)]
+    index = [{"t": float(i), "observation_id": f"obs-{i}"} for i in range(10)]
+    prompt = ("## Game\nRules and controls stay available.\n"
+        "## Current objective values\nscore=12\n"
+        "## Available scripts\n" + "lower priority script detail " * 2500)
+
+    fitted, kept_images, kept_index, text_tokens = \
+        GcaStarterGameplayMixin._fit_strategic_input_budget(policy,
+            "system prompt", prompt, images, index,
+            {"type": "object", "properties": {"findings": {"type": "string"}}})
+
+    assert text_tokens <= 1000
+    assert kept_images == images
+    assert kept_index == index
+    assert "Rules and controls stay available." in fitted
+    assert "score=12" in fitted
 
 
 def test_strategic_budget_final_fallback_keeps_game_controls_latest_screen_and_objective():
@@ -980,14 +1007,15 @@ def test_strategic_budget_final_fallback_keeps_game_controls_latest_screen_and_o
          {"t": 2, "observation_id": "latest"}],
         {"type": "object", "properties": {"findings": {"type": "string"}}})
 
-    assert tokens <= 3000
+    assert tokens <= 1000
     assert "reach the exit" in fitted and "Space restarts" in fitted
-    assert "2:latest" in fitted and "1:older" not in fitted
+    assert "2:latest" in fitted and "1:older" in fitted
     assert "new-indicator" in fitted
     assert '"messages":["new"]' in fitted
     assert '"source_observation_id":"latest"' in fitted
     assert "verbose low priority evidence" not in fitted
-    assert index == [{"t": 2, "observation_id": "latest"}]
+    assert index == [{"t": 1, "observation_id": "older"},
+        {"t": 2, "observation_id": "latest"}]
 
 
 def test_v3_strategic_request_fits_configured_limits_with_current_screenshot():
@@ -1022,7 +1050,7 @@ def test_v3_strategic_request_fits_configured_limits_with_current_screenshot():
             [Path("/tmp/current.jpg")], [{"t": 9.0, "observation_id": "obs-9"}],
             strategic_response_schema(max_scripts=10, max_words=100))
 
-    assert input_tokens <= 3000
+    assert input_tokens <= 1000
     assert kept_images == [Path("/tmp/current.jpg")]
     assert kept_index == [{"t": 9.0, "observation_id": "obs-9"}]
 
@@ -1103,7 +1131,7 @@ def test_recovery_request_budget_uses_recovery_only_contract_and_recent_attempts
         policy._prepare_strategic_request(observation, recovery_id="recovery-large",
             snapshot={"recovery": recovery})
 
-    assert metrics["estimated_input_tokens"] <= 3000
+    assert metrics["prompt_text_tokens"] <= 1000
     assert metrics["schema"]["required"] == ["recovery_action"]
     assert set(metrics["schema"]["properties"]) == {"recovery_action"}
 
@@ -1138,7 +1166,7 @@ def test_recovery_request_uses_async_client_and_extended_response_schema(monkeyp
     import numpy as np
     from types import SimpleNamespace
     import agents._gcastarter.gameplay as gameplay
-    monkeypatch.setattr(gameplay, "STRATEGIC_INPUT_TOKEN_LIMIT", 30000)
+    monkeypatch.setattr(gameplay, "STRATEGIC_TEXT_INPUT_TOKEN_LIMIT", 30000)
 
     policy = _activated_real_policy(monkeypatch, allowed_keys={"Space"},
         control_notes="Press Space to start.")
@@ -2882,7 +2910,7 @@ def test_strategic_call_uses_structured_schema_and_samples_screenshots(monkeypat
     from agents._gcastarter.strategic_scripts import ScriptLibrary
     from agents.gcastarter import GcaStarterPolicy
     import agents._gcastarter.gameplay as gameplay
-    monkeypatch.setattr(gameplay, "STRATEGIC_INPUT_TOKEN_LIMIT", 30000)
+    monkeypatch.setattr(gameplay, "STRATEGIC_TEXT_INPUT_TOKEN_LIMIT", 30000)
 
     class Client:
         def __init__(self):
@@ -4363,6 +4391,7 @@ def test_strategic_prompt_uses_configured_catalogue_and_timestamp_window(tmp_pat
     policy.strategic_prompt_variant = "v1"
     policy._strategic_max_scripts = 2
     policy._strategic_max_words = 300
+    policy._strategic_max_images = 2
     policy._strategic_interval_s = 10.0
     policy._strategic_screenshot_frequency_s = 1.0
     policy._context = SimpleNamespace(game=SimpleNamespace(game_id="test", game_name="Test",
@@ -4374,7 +4403,9 @@ def test_strategic_prompt_uses_configured_catalogue_and_timestamp_window(tmp_pat
             "keys": [key], "mouse_buttons": [], "mouse_position": None,
             "wheel": 0, "duration_ms": 200}]})
     policy._strategic_screenshots = deque([
-        (9.9, "old", tmp_path / "old"), (20.0, "now", tmp_path / "now"),
+        (9.9, "old", tmp_path / "old"), (12.0, "obs-12", tmp_path / "12"),
+        (15.0, "obs-15", tmp_path / "15"), (19.0, "obs-19", tmp_path / "19"),
+        (20.0, "now", tmp_path / "now"),
         (20.1, "future", tmp_path / "future")])
     policy._strategic_history = deque([{"t": 19.0, "script_id": "old"},
         {"t": 20.0, "script_id": "now"}, {"t": 20.1, "script_id": "future"}])
@@ -4388,8 +4419,8 @@ def test_strategic_prompt_uses_configured_catalogue_and_timestamp_window(tmp_pat
 
     prompt, images, index = policy._strategic_prompt(20.0)
 
-    assert [row["observation_id"] for row in index] == ["now"]
-    assert images == [tmp_path / "now"]
+    assert [row["observation_id"] for row in index] == ["obs-19", "now"]
+    assert images == [tmp_path / "19", tmp_path / "now"]
     assert "future" not in prompt
     assert len([line for line in prompt.splitlines() if line.startswith(("w:", "a:", "d:"))]) == 2
     assert "max 2" in prompt

@@ -1238,7 +1238,8 @@ async def run_gcastarter_v2_benchmark(v2_config, *, game_started=None) -> int:
             "variant": prompt.variant, "call_interval_s": prompt.call_interval_s,
             "initial_wait_s": prompt.initial_wait_s,
             "screenshot_interval_s": prompt.screenshot_interval_s,
-            "max_scripts": prompt.max_scripts, "max_words": prompt.max_words}),
+            "max_scripts": prompt.max_scripts, "max_words": prompt.max_words,
+            "max_images": prompt.max_images}),
         "script_execution": {"explorer_seed": v2_config.script_execution.explorer_seed},
         "debug": {"enabled": v2_config.debug.enabled},
         "ppocr_enabled": bool(v2_config.ppocr_enabled),
@@ -1271,6 +1272,7 @@ async def run_gcastarter_v2_benchmark(v2_config, *, game_started=None) -> int:
             "gcastarter_llm_frequency_s": prompt.call_interval_s,
             "gcastarter_initial_wait_s": prompt.initial_wait_s,
             "gcastarter_screenshot_frequency_s": prompt.screenshot_interval_s,
+            "gcastarter_max_images": prompt.max_images,
             "gcastarter_max_scripts": prompt.max_scripts,
             "gcastarter_max_words": prompt.max_words,
         })

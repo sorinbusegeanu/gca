@@ -40,7 +40,7 @@ from agents._gcastarter.observation_tools import (
 
 STRATEGIC_INTERVAL_S = 10.0
 STRATEGIC_SCREENSHOT_INTERVAL_S = 0.6
-STRATEGIC_INPUT_TOKEN_LIMIT = 3000
+STRATEGIC_TEXT_INPUT_TOKEN_LIMIT = 1000
 # Preserve enough compact episode evidence for summaries in later strategic
 # requests. At the maximum 600-second benchmark duration, the CPU can execute
 # around 3,000 200 ms scripts; 4,096 records retain that full history while
@@ -122,6 +122,7 @@ class GcaStarterGameplayMixin:
             "gcastarter_initial_wait_s", STRATEGIC_INTERVAL_S))
         self._strategic_max_scripts = int(config.get("gcastarter_max_scripts", 30))
         self._strategic_max_words = int(config.get("gcastarter_max_words", 300))
+        self._strategic_max_images = int(config.get("gcastarter_max_images", 10))
         self._strategic_memory_path = Path(config.get(
             "gcastarter_memory_path", DEFAULT_MEMORY_PATH))
         self._strategic_screenshot_frequency_s = float(config.get(
@@ -133,6 +134,8 @@ class GcaStarterGameplayMixin:
         if (self._strategic_max_scripts < 0 or self._strategic_max_words < 0 or
                 self._strategic_max_words > 300):
             raise ValueError("GCA Starter script limit must be non-negative and findings limit must be 0-300")
+        if self._strategic_max_images < 1:
+            raise ValueError("GCA Starter maximum strategic images must be a positive integer")
         if (not np.isfinite(self._strategic_screenshot_frequency_s) or
                 self._strategic_screenshot_frequency_s <= 0):
             raise ValueError("GCA Starter screenshot frequency must be a positive number of seconds")
@@ -1623,7 +1626,8 @@ class GcaStarterGameplayMixin:
             ((t, oid, path) for t, oid, path in snapshot.get(
                 "screenshots", tuple(self._strategic_screenshots))
              if window_start <= t <= now),
-            key=lambda item: item[0])[-10:]
+            key=lambda item: item[0])[-max(1, int(getattr(
+                self, "_strategic_max_images", 10))):]
         prepared_screenshots = []
         for index, (timestamp, observation_id, source) in enumerate(screenshots):
             if isinstance(source, (bytes, bytearray)):
@@ -1907,11 +1911,15 @@ class GcaStarterGameplayMixin:
             "execution_history": execution_history,
             "system_prompt": system_prompt,
             "schema": schema,
-            "estimated_input_tokens": input_tokens}
+            "prompt_text_tokens": input_tokens}
 
     def _fit_strategic_input_budget(self, system_prompt, prompt, images, image_index,
             schema):
-        """Fit the complete multimodal request using the best available model tokenizer."""
+        """Fit system and user prompt text to the text-only token budget.
+
+        Screenshots and the structured response schema are not prompt text and do
+        not consume this budget. The returned count excludes both.
+        """
         from agents.context_management import ContextManager
         model = str(getattr(self.client, "model", None) or
             getattr(self.client, "model_id", None) or "gcastarter-strategic")
@@ -1930,32 +1938,20 @@ class GcaStarterGameplayMixin:
             # ContextManager loads this model's tokenizer from the local HF cache
             # only; unavailable model files fall back to a conservative estimate.
             tokenizer = model
-        image_counter = getattr(self.client, "estimate_image_tokens", None)
-        manager = ContextManager(model=model, context_capacity=STRATEGIC_INPUT_TOKEN_LIMIT,
-            fallback_capacity=STRATEGIC_INPUT_TOKEN_LIMIT,
-            tokenizer=tokenizer,
-            image_token_estimator=(image_counter if callable(image_counter) else
-                lambda _image, _model: 1024))
+        manager = ContextManager(model=model,
+            context_capacity=STRATEGIC_TEXT_INPUT_TOKEN_LIMIT,
+            fallback_capacity=STRATEGIC_TEXT_INPUT_TOKEN_LIMIT,
+            tokenizer=tokenizer)
         kept_images = list(images)
         kept_index = list(image_index)
 
         def estimate(user_prompt):
-            content = [{"type": "text", "text": str(user_prompt)}]
-            content.extend({"type": "image_url", "image_url": {
-                "url": "strategic-image", "detail": "auto"}} for _ in kept_images)
             messages = []
             if system_prompt:
                 messages.append({"role": "system", "content": str(system_prompt)})
-            messages.append({"role": "user", "content": content})
-            return manager.estimate({"messages": messages, "response_format": {
-                "type": "json_schema", "json_schema": {"name":
-                    "gcastarter_strategic_scripts", "strict": True, "schema": schema}}})
+            messages.append({"role": "user", "content": str(user_prompt)})
+            return manager.estimate({"messages": messages})
 
-        while estimate(prompt).total_input_tokens > STRATEGIC_INPUT_TOKEN_LIMIT and len(kept_images) > 1:
-            removed = kept_index.pop(0)
-            kept_images.pop(0)
-            label = f"{float(removed.get('t', 0)):g}:{removed.get('observation_id', '')}"
-            prompt = prompt.replace(label, "", 1)
         fallback_source_prompt = prompt
         def shrink_section(source, heading, keep_fraction, marker, *, from_end=False):
             start = source.find(heading)
@@ -2015,17 +2011,23 @@ class GcaStarterGameplayMixin:
             ("## Available scripts", .5,
                 "[lower-priority script definitions omitted]", False),
         )
-        for fraction in (.75, .5, .25, 0.0):
+        for fraction in (.75, .5, .25):
             for heading, base_fraction, marker, from_end in reductions:
                 actual_fraction = fraction * base_fraction
                 prompt = shrink_section(prompt, heading, actual_fraction, marker,
                     from_end=from_end)
-                if estimate(prompt).total_input_tokens <= STRATEGIC_INPUT_TOKEN_LIMIT:
+                if estimate(prompt).total_input_tokens <= STRATEGIC_TEXT_INPUT_TOKEN_LIMIT:
                     break
-            if estimate(prompt).total_input_tokens <= STRATEGIC_INPUT_TOKEN_LIMIT:
+            if estimate(prompt).total_input_tokens <= STRATEGIC_TEXT_INPUT_TOKEN_LIMIT:
                 break
         final_estimate = estimate(prompt)
-        if final_estimate.total_input_tokens > STRATEGIC_INPUT_TOKEN_LIMIT:
+        compacted_record_markers = (
+            "[older indicator regions omitted]",
+            "[older gameplay feedback omitted]",
+            "[older objective readings omitted]",
+            "[lower-priority script definitions omitted]")
+        if (final_estimate.total_input_tokens > STRATEGIC_TEXT_INPUT_TOKEN_LIMIT or
+                any(marker in prompt for marker in compacted_record_markers)):
             # Some games accumulate large tool feedback or add long metadata
             # outside the standard sections. Keep the rules, controls, latest
             # screenshot identity and newest objective evidence, and drop the
@@ -2059,26 +2061,30 @@ class GcaStarterGameplayMixin:
             screenshot_match = re.search(
                 r"(?m)^Screenshot index \(timestamp:observation_id\):\s*\n([^\n]*)",
                 fallback_source_prompt)
-            if game_context and screenshot_match:
+            if game_context:
                 compact_parts.append("## Game\n" + game_context)
+            if screenshot_match:
                 compact_parts.append("## Current screenshots\n" +
                     screenshot_match.group(1).strip())
+            response_contract = section_body(fallback_source_prompt,
+                "## Response contract")
+            if response_contract:
+                compact_parts.append("## Response contract\n" + response_contract)
             for heading, title, record_count in (
-                    ("## Known objective indicator regions", "## Known indicators", 4),
+                    ("## Known objective indicator regions", "## Known indicators", 1),
                     ("## Current gameplay feedback from harness tools",
-                        "## Recent failure feedback", 4),
-                    ("## Current objective values", "## Current objective values", 4)):
+                        "## Recent failure feedback", 1),
+                    ("## Current objective values", "## Current objective values", 1)):
                 records = newest_records(fallback_source_prompt, heading, record_count)
                 if records:
                     compact_parts.append(title + "\n" + records)
             if compact_parts:
                 prompt = "\n\n".join(compact_parts)
                 final_estimate = estimate(prompt)
-        if final_estimate.total_input_tokens > STRATEGIC_INPUT_TOKEN_LIMIT:
+        if final_estimate.total_input_tokens > STRATEGIC_TEXT_INPUT_TOKEN_LIMIT:
             raise ValueError("strategic system prompt, response schema and minimum request "
-                f"context exceed the {STRATEGIC_INPUT_TOKEN_LIMIT}-token input limit "
-                f"(estimated {final_estimate.total_input_tokens} tokens with "
-                f"{len(kept_images)} current screenshot(s))")
+                f"context exceed the {STRATEGIC_TEXT_INPUT_TOKEN_LIMIT}-token non-image "
+                f"input limit (estimated {final_estimate.total_input_tokens} tokens)")
         return prompt, kept_images, kept_index, final_estimate.total_input_tokens
 
     def _materialize_strategic_snapshot_screenshots(self, snapshot, *, now=None):
@@ -2090,7 +2096,8 @@ class GcaStarterGameplayMixin:
             entries = sorted((row for row in entries
                 if float(now) - float(getattr(self, "_strategic_interval_s", STRATEGIC_INTERVAL_S))
                     <= float(row[0]) <= float(now)),
-                key=lambda row: row[0])[-10:]
+                key=lambda row: row[0])[-max(1, int(getattr(
+                    self, "_strategic_max_images", 10))):]
         for index, (timestamp, observation_id, source) in enumerate(entries):
             if isinstance(source, (bytes, bytearray)):
                 path = Path(self._strategic_temp.name) / (
@@ -2120,7 +2127,11 @@ class GcaStarterGameplayMixin:
             max_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
             max_words=int(getattr(self, "_strategic_max_words", 300)))
         system_prompt = prep_metrics.pop("system_prompt", None) or self._strategic_system_prompt()
-        input_tokens = prep_metrics.pop("estimated_input_tokens", None)
+        input_tokens = prep_metrics.pop("prompt_text_tokens", None)
+        if input_tokens is None:
+            # Compatibility for callers with prepared request tuples created
+            # before the text-only budget change.
+            input_tokens = prep_metrics.pop("estimated_input_tokens", None)
         if input_tokens is None:
             prompt, images, image_index, input_tokens = self._fit_strategic_input_budget(
                 system_prompt, prompt, images, image_index, schema)
@@ -2145,7 +2156,9 @@ class GcaStarterGameplayMixin:
             "submitted_screenshot_observation_ids": [str(item["observation_id"])
                 for item in image_index if item.get("observation_id")],
             "attached_image_count": attached_image_count,
-            "estimated_input_tokens": input_tokens,
+            "prompt_text_tokens": input_tokens,
+            "request_summary": (f"Prompt {input_tokens}tok + {attached_image_count} "
+                f"img{'s' if attached_image_count != 1 else ''}"),
             "request_type": request_type, "recovery_id": recovery_id,
             "context_generation": int(getattr(self, "_strategic_context_generation", 0)),
             "request_started_monotonic": self._strategic_request_started_at,
@@ -2173,6 +2186,8 @@ class GcaStarterGameplayMixin:
             "reasoning_effort": self._strategic_submission["reasoning_effort"],
             "source_observation_id": getattr(observation, "observation_id", None),
             "attached_image_count": attached_image_count,
+            "prompt_text_tokens": input_tokens,
+            "request_summary": self._strategic_submission["request_summary"],
             "screenshot_observation_ids": [item["observation_id"] for item in image_index],
             "execution_history_available": self._strategic_submission[
                 "execution_history_available"],
@@ -2577,7 +2592,8 @@ class GcaStarterGameplayMixin:
         if writer is None:
             return
         metadata = {**metadata, "attached_image_count": submission.get(
-            "attached_image_count")}
+            "attached_image_count"), "prompt_text_tokens": submission.get(
+                "prompt_text_tokens"), "request_summary": submission.get("request_summary")}
         def submit_on_worker():
             started = time.monotonic()
             body = {"system_prompt": submission.get("system_prompt"),

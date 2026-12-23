@@ -2523,7 +2523,39 @@ _VERSION_EXECUTION_PROFILES["V3.3.38-GCA-Starter"] = {
         "; V3.3.38 records the exact image-path count passed with each strategic request in the request trace and debug inference events",
 }
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.38"}
+_VERSION_EXECUTION_PROFILES["V3.3.39-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.38-GCA-Starter"],
+    "starter_version": "V3.3.39",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.38-GCA-Starter"]["profile_description"] +
+        "; V3.3.39 caps non-image strategic prompt content at 1,000 estimated tokens, keeps up to ten selected screenshots outside that text budget, and logs text-token estimate plus actual attached-image count",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.40-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.39-GCA-Starter"],
+    "starter_version": "V3.3.40",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.39-GCA-Starter"]["profile_description"] +
+        "; V3.3.40 adds selectable V4 strategic system and user prompt profiles while preserving V1-V3",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.41-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.40-GCA-Starter"],
+    "starter_version": "V3.3.41",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.40-GCA-Starter"]["profile_description"] +
+        "; V3.3.41 clarifies the V4 script catalogue as script IDs and descriptions",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.42-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.41-GCA-Starter"],
+    "starter_version": "V3.3.42",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.41-GCA-Starter"]["profile_description"] +
+        "; V3.3.42 adds --llm-img to configure the maximum screenshots attached to each strategic request",
+}
+
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.42"}
 
 
 def latest_registered_version(agent: str,

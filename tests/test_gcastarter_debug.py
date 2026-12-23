@@ -64,7 +64,8 @@ def test_debug_writer_correlates_inference_with_saved_screenshot(tmp_path):
         "episode_id": "episode-1", "observation_id": "obs-1", "request_id": "req-1",
         "elapsed_s": 1.25, "request_started_monotonic": 5.0,
         "response_arrived_monotonic": 5.2, "request_type": "gameplay",
-        "status": "valid", "parsed": True, "attached_image_count": 1})
+        "status": "valid", "parsed": True, "attached_image_count": 1,
+        "prompt_text_tokens": 124, "request_summary": "Prompt 124tok + 1 img"})
     writer.close()
 
     events = [json.loads(line) for line in (tmp_path / "events.jsonl").read_text().splitlines()]
@@ -73,6 +74,8 @@ def test_debug_writer_correlates_inference_with_saved_screenshot(tmp_path):
     assert events[1]["request_id"] == "req-1"
     assert events[1]["episode_id"] == "episode-1"
     assert events[1]["payload"]["attached_image_count"] == 1
+    assert events[1]["payload"]["prompt_text_tokens"] == 124
+    assert events[1]["payload"]["request_summary"] == "Prompt 124tok + 1 img"
     assert (tmp_path / "screenshots/obs-1.jpg").read_bytes() == image
     prompt = json.loads((tmp_path / "prompt_000001.json").read_text())
     assert prompt["image"]["type"] == "image_ref"

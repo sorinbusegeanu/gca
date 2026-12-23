@@ -1287,16 +1287,20 @@ def test_gcastarter_script_response_and_screenshot_cli_defaults_and_overrides():
     assert defaults.max_scripts == 30
     assert defaults.max_words == 300
     assert defaults.sample_freq == 0.6
+    assert defaults.llm_img == 10
     configured = parser.parse_args([
-        "--max-scripts", "12", "--max-words", "97", "--sample-freq", "0.4"])
-    assert (configured.max_scripts, configured.max_words, configured.sample_freq) == (
-        12, 97, 0.4)
+        "--max-scripts", "12", "--max-words", "97", "--sample-freq", "0.4",
+        "--llm-img", "4"])
+    assert (configured.max_scripts, configured.max_words, configured.sample_freq,
+            configured.llm_img) == (12, 97, 0.4, 4)
     with pytest.raises(SystemExit):
         parser.parse_args(["--max-scripts", "-1"])
     with pytest.raises(SystemExit):
         parser.parse_args(["--max-words", "-1"])
     with pytest.raises(SystemExit):
         parser.parse_args(["--sample-freq", "0"])
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--llm-img", "0"])
 
 
 def test_gcastarter_runner_passes_llm_frequency_to_runtime(
@@ -1313,7 +1317,8 @@ def test_gcastarter_runner_passes_llm_frequency_to_runtime(
             initial_wait=args.strategic_prompt.initial_wait_s,
             max_scripts=args.strategic_prompt.max_scripts,
             max_words=args.strategic_prompt.max_words,
-            sample_freq=args.strategic_prompt.screenshot_interval_s)
+            sample_freq=args.strategic_prompt.screenshot_interval_s,
+            llm_img=args.strategic_prompt.max_images)
         output = Path(args.evaluation.output)
         output.mkdir(parents=True, exist_ok=True)
         (output / "results.json").write_text(json.dumps({"aggregate_score": 0.5,
@@ -1324,10 +1329,11 @@ def test_gcastarter_runner_passes_llm_frequency_to_runtime(
 
     monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
     assert runner.main(["--llm-freq", "3.5", "--wait-llm-call", "24.5", "--max-scripts", "12",
-        "--max-words", "97", "--sample-freq", "0.4", "--fasteval"]) == 0
+        "--max-words", "97", "--sample-freq", "0.4", "--llm-img", "4",
+        "--fasteval"]) == 0
     assert observed == {"frequency": 3.5, "initial_wait": 24.5,
         "max_scripts": 12, "max_words": 97,
-        "sample_freq": 0.4}
+        "sample_freq": 0.4, "llm_img": 4}
     assert f"version={runner.VERSION}" in capsys.readouterr().out
 
 
@@ -1340,8 +1346,25 @@ def test_strategic_prompt_v2_is_gameplay_only():
     v1 = json.loads((prompt_dir / "strategic_scripts_v2_v1.json").read_text())
     v2 = json.loads((prompt_dir / "strategic_scripts_v2_v2.json").read_text())
     v3 = json.loads((prompt_dir / "strategic_scripts_v2_v3.json").read_text())
+    v4 = json.loads((prompt_dir / "strategic_scripts_v2_v4.json").read_text())
 
     assert "controlled experiments" in v1["user_prompt"]
+    assert "Maximize game score." in v4["system_prompt"]
+    assert "Recommend up to 5 existing scripts" in v4["user_prompt"]
+    assert "up to {max_scripts} new scripts with up to 4 steps each" in v4["user_prompt"]
+    assert "Return the complete valid set" in v4["user_prompt"]
+    assert "Compatible script catalogue (up to {max_scripts} script IDs and descriptions):" in v4[
+        "user_prompt"]
+    assert "Compatible script catalogue (up to {max_scripts} script IDs and timed actions):" not in v4[
+        "user_prompt"]
+    rendered_v4 = v4["user_prompt"].format(game_name="Example", game_rules="Reach goal",
+        controls="W moves", llm_frequency_s=10, screenshot_index="1:obs-1",
+        objective_indicators="[]", gameplay_feedback="None", execution_history="None",
+        script_library="wait: idle", cross_game_memory="None", previous_findings="None",
+        max_words=100, max_scripts=10)
+    assert "Decision interval: 10s." in rendered_v4
+    assert "complete valid set" in rendered_v4
+    assert "Objective indicators" in rendered_v4
     full_prompt = v2["system_prompt"] + "\n" + v2["user_prompt"]
     assert "lifecycle_recommendations" not in full_prompt
     for instruction in ("scoring objective", "controllable player", "threats",
@@ -1390,6 +1413,18 @@ def test_strategic_prompt_v2_is_gameplay_only():
     assert "scoring objective" in policy._strategic_system_prompt()
     policy.strategic_prompt_variant = "v1"
     assert "strategic gameplay analyst" in policy._strategic_system_prompt()
+
+
+def test_strategic_prompt_v4_is_selectable_from_cli():
+    from tools.gcastarter import _argument_parser
+    from agents.gcastarter import GcaStarterPolicy
+
+    args = _argument_parser().parse_args(["--strategic-prompt", "v4", "--qwen4"])
+    assert args.strategic_prompt == "v4"
+    policy = object.__new__(GcaStarterPolicy)
+    policy.strategic_prompt_variant = args.strategic_prompt
+    assert "Maximize game score." in policy._strategic_system_prompt()
+    assert "Objective indicators" in policy._strategic_prompt_profile()["user_prompt"]
 
 
 
