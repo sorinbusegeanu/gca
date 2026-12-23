@@ -89,13 +89,16 @@ def test_explicit_ocr_failure_penalizes_one_verified_execution_at_full_weight():
     import threading
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
     from agents.gcastarter import GcaStarterPolicy
+    from agents._gcastarter.strategic_scripts import ScriptLibrary
 
     class Explorer:
         arms = [("script", "dig-right"), ("script", "move-left")]
         def __init__(self):
             self.penalties = []
-        def penalize_action(self, arm, *, message, target_coordinates=None, penalty=-1.0):
-            self.penalties.append((arm, message, target_coordinates, penalty))
+        def penalize_action(self, arm, *, message, target_coordinates=None, penalty=-1.0,
+                            context_id=None, action_signature=None):
+            self.penalties.append((arm, message, target_coordinates, penalty,
+                context_id, action_signature))
             return True
 
     policy = object.__new__(GcaStarterGameplayMixin)
@@ -113,6 +116,10 @@ def test_explicit_ocr_failure_penalizes_one_verified_execution_at_full_weight():
     policy._pending_cpu_failure_feedback = deque(maxlen=128)
     policy._last_ocr_failure_messages = set()
     policy._score_context_generation = 1
+    policy._script_library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=True)
+    policy._script_library.register_cpu_script({"script_id": "dig-right", "steps": [{
+        "keys": ["w"], "mouse_buttons": [], "mouse_position": [.75, .6],
+        "wheel": 0, "duration_ms": 200}]})
     policy._lifecycle_state = "active"
     policy._gameplay_confirmed = True
     policy.explorer = Explorer()
@@ -125,7 +132,8 @@ def test_explicit_ocr_failure_penalizes_one_verified_execution_at_full_weight():
     policy._apply_v2_cpu_failure_feedback()
 
     assert policy.explorer.penalties == [(("script", "dig-right"),
-        "Error: can't dig here", (0.75, 0.6), -1.0)]
+        "Error: can't dig here", (0.75, 0.6), -1.0, 1,
+        ((('w',), (), (.75, .6), 0, 200),))]
     assert policy._gameplay_text_observations[-1]["failure_feedback"][0][
         "execution_id"] == "exec-1"
 
@@ -1422,7 +1430,13 @@ def test_strategic_response_replaces_pending_queue_and_adds_scripts_to_cpu_explo
     }]})
     policy._script_queue = ScriptPriorityQueue()
     policy._script_queue.replace(["stale"])
-    policy.explorer = type("Explorer", (), {"arms": []})()
+    class Explorer:
+        arms = []
+        def __init__(self):
+            self.recommendation_resets = 0
+        def reset_recommendation_attempts(self):
+            self.recommendation_resets += 1
+    policy.explorer = Explorer()
     class Trace:
         def __init__(self):
             self.events = []
@@ -1458,6 +1472,7 @@ def test_strategic_response_replaces_pending_queue_and_adds_scripts_to_cpu_explo
     assert policy._script_library.scripts["generated"]["steps"][0]["duration_ms"] == 250
     assert ("script", "generated") in policy.explorer.arms
     assert policy._queued_batch_request_id == "request-1"
+    assert policy.explorer.recommendation_resets == 1
     assert policy._script_origin_request_ids["existing"] == "request-1"
     assert policy._script_origin_request_ids["generated"] == "request-1"
     assert "generated-start" not in list(policy._script_queue)
@@ -1542,6 +1557,34 @@ def test_gameplay_selection_preserves_strategic_recommendation_provenance(
     assert policy._active_script_source == expected_source
     assert policy._active_script_request_id == expected_request_id
     assert result.decision.plan.actions
+
+
+def test_new_strategic_batch_yields_completed_script_before_next_step(monkeypatch):
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    from agents._gcastarter.strategic_scripts import ScriptPriorityQueue
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._active_script = {"script_id": "long-cpu-script", "steps": [{
+        "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 3000}]}
+    policy._active_script_step = 0
+    policy._active_script_execution_id = "invocation-1"
+    policy._active_script_source = "gcastarter_cpu_script"
+    policy._active_script_request_id = None
+    policy._previous_script = None
+    policy.explorer = type("Explorer", (), {"arm": ("script", "long-cpu-script")})()
+    policy._script_queue = ScriptPriorityQueue()
+    policy._script_queue.replace(["fresh-recommendation"])
+    policy._trace_writer = None
+    policy._queued_batch_request_id = "request-new"
+
+    interrupted = policy._yield_active_script_for_strategic_batch("request-new")
+
+    assert interrupted is True
+    assert policy._active_script is None
+    assert policy._active_script_execution_id is None
+    assert policy.explorer.arm is None
+    assert list(policy._script_queue) == ["fresh-recommendation"]
 
 
 def test_lifecycle_recovery_interrupts_gameplay_and_invalidates_recommendations(monkeypatch):

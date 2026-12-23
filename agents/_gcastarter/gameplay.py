@@ -799,12 +799,18 @@ class GcaStarterGameplayMixin:
                 coordinates = row.get("target_coordinates")
                 target = tuple(float(value) for value in coordinates) if isinstance(
                     coordinates, (list, tuple)) and len(coordinates) == 2 else None
+                action_signature = self._cpu_failure_action_signature(arm[1])
                 applied = bool(callable(apply) and apply(arm,
                     message=str(feedback.get("message") or ""),
-                    target_coordinates=target, penalty=penalty_share))
+                    target_coordinates=target, penalty=penalty_share,
+                    context_id=getattr(self, "_score_context_generation", None),
+                    action_signature=action_signature))
                 if applied:
                     allocations.append({"script_id": arm[1],
-                        "execution_id": row.get("execution_id"), "penalty": penalty_share})
+                        "execution_id": row.get("execution_id"), "penalty": penalty_share,
+                        "target_coordinates": target,
+                        "action_signature": action_signature,
+                        "context_id": getattr(self, "_score_context_generation", None)})
             payload = {**feedback, "penalty_applied": bool(allocations),
                 "penalty": sum(row["penalty"] for row in allocations),
                 "penalty_allocations": allocations}
@@ -1156,6 +1162,7 @@ class GcaStarterGameplayMixin:
         queue = getattr(self, "_script_queue", None)
         if queue is not None:
             queue.replace([])
+        self._strategic_batch_yield_request_id = None
         self._previous_recommended_script_ids = []
         self._newly_registered_script_ids = []
         self._strategic_screenshots.clear()
@@ -1220,6 +1227,7 @@ class GcaStarterGameplayMixin:
         queue = getattr(self, "_script_queue", None)
         if queue is not None:
             queue.replace([])
+        self._strategic_batch_yield_request_id = None
         self._previous_recommended_script_ids = []
         self._newly_registered_script_ids = []
         self._next_strategic_at = float(now) + float(
@@ -2172,6 +2180,7 @@ class GcaStarterGameplayMixin:
                 elapsed_s=observation.t, correlations={"request_id": request_id,
                     "observation_id": getattr(observation, "observation_id", None)},
                 critical=False)
+
         self._metrics["gcastarter_strategic_requests"] = int(
             self._metrics.get("gcastarter_strategic_requests", 0)) + 1
         if getattr(self, "debug_dump_writer", None) is not None:
@@ -2201,6 +2210,49 @@ class GcaStarterGameplayMixin:
         task = self._strategic_task
         task.add_done_callback(lambda completed: self._strategic_request_finished(
             completed, request_id, float(observation.t)))
+        return True
+
+    def _cpu_failure_action_signature(self, script_id: str) -> tuple[Any, ...] | None:
+        """Preserve the failed script's ordered control semantics for feedback."""
+        library = getattr(self, "_script_library", None)
+        script = getattr(library, "scripts", {}).get(str(script_id)) if library else None
+        if not isinstance(script, Mapping):
+            return None
+        signature = []
+        for step in script.get("steps", ()) or ():
+            if not isinstance(step, Mapping):
+                continue
+            position = step.get("mouse_position")
+            signature.append((tuple(str(key) for key in step.get("keys", ()) or ()),
+                tuple(str(button) for button in step.get("mouse_buttons", ()) or ()),
+                tuple(float(value) for value in position) if isinstance(
+                    position, (list, tuple)) and len(position) == 2 else None,
+                int(step.get("wheel", 0) or 0), int(step.get("duration_ms", 0) or 0)))
+        return tuple(signature) or None
+
+    def _yield_active_script_for_strategic_batch(self, request_id: str | None) -> bool:
+        """Finish the current native action, then yield its script to a fresh batch."""
+        queue = getattr(self, "_script_queue", None)
+        if (not request_id or getattr(self, "_queued_batch_request_id", None) != request_id or
+                getattr(self, "_active_script", None) is None or not queue):
+            return False
+        script_id = str(self._active_script.get("script_id") or "")
+        self._active_script = None
+        self._active_script_step = 0
+        self._active_script_execution_id = None
+        self._active_script_source = "gcastarter_cpu_script"
+        self._active_script_request_id = None
+        self._active_step_remaining_frames = 0
+        self._previous_script = None
+        explorer = getattr(self, "explorer", None)
+        if explorer is not None:
+            explorer.arm = None
+            explorer.arm_age = 0
+        if getattr(self, "_trace_writer", None) is not None:
+            self._emit_v2_debug_event("gcastarter.script_yielded_to_strategic_batch", {
+                "script_id": script_id, "request_id": request_id,
+                "queued_script_ids": list(queue),
+                "reason": "new strategic response arrived at a completed native action boundary"})
         return True
 
     def _publish_strategic_scheduler_snapshot(self, observation, *, active_gameplay):
@@ -2848,7 +2900,11 @@ class GcaStarterGameplayMixin:
                 if arm not in self.explorer.arms:
                     self.explorer.arms.append(arm)
             self._script_queue.replace(queue_ids)
+            reset_attempts = getattr(self.explorer, "reset_recommendation_attempts", None)
+            if callable(reset_attempts):
+                reset_attempts()
             self._queued_batch_request_id = request_id
+            self._strategic_batch_yield_request_id = request_id
             self._previous_recommended_script_ids = list(validation.recommended_script_ids)
             self._newly_registered_script_ids = [item["script_id"]
                 for item in validation.registered_scripts]
@@ -3288,6 +3344,10 @@ class GcaStarterGameplayMixin:
             self._harvest_strategic_response(observation)
             if strategic_result_ready:
                 self._strategic_response_processed.set()
+            if not native_execution_pending:
+                request_to_yield = getattr(self, "_strategic_batch_yield_request_id", None)
+                if self._yield_active_script_for_strategic_batch(request_to_yield):
+                    self._strategic_batch_yield_request_id = None
             self._publish_strategic_scheduler_snapshot(observation,
                 active_gameplay=active_gameplay)
         action_id = None
@@ -3345,6 +3405,17 @@ class GcaStarterGameplayMixin:
                 stale_spatial_arms = self._stale_spatial_recommendation_arms(
                     now, now_monotonic=time.monotonic())
                 if explorer_observed:
+                    set_context = getattr(self.explorer, "set_context", None)
+                    if callable(set_context):
+                        set_context(getattr(self, "_score_context_generation", None))
+                    set_signatures = getattr(self.explorer, "set_action_signatures", None)
+                    library_scripts = getattr(getattr(self, "_script_library", None),
+                        "scripts", {})
+                    if callable(set_signatures):
+                        set_signatures({arm: self._cpu_failure_action_signature(arm[1])
+                            for arm in getattr(self.explorer, "arms", ())
+                            if isinstance(arm, tuple) and len(arm) > 1 and
+                                arm[0] == "script" and arm[1] in library_scripts})
                     cpu_action = self._cpu_action(self.explorer.select_action(
                         recommended_arms=[("script", script_id)
                             for script_id in recommended_ids

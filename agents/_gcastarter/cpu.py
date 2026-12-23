@@ -95,6 +95,10 @@ class NotebookExplorer:
         self.arm: tuple[Any, ...] | None = None
         self.arm_age = 0
         self._failure_excluded_arms: set[tuple[Any, ...]] = set()
+        self._failure_context_by_arm: dict[tuple[Any, ...], Any] = {}
+        self._action_signatures: dict[tuple[Any, ...], Any] = {}
+        self._selection_context_id: Any = None
+        self.failure_evidence = deque(maxlen=128)
         self._strategic_recommendation_attempted: set[tuple[Any, ...]] = set()
         self.stats: dict[tuple[Any, ...], list[float]] = {}
         self.recent_diffs = deque(maxlen=12)
@@ -130,6 +134,19 @@ class NotebookExplorer:
             "reason": str(reason), "previous_score": previous,
             "source_observation_id": source_observation_id,
             "source_timestamp_s": source_timestamp_s})
+
+    def set_context(self, context_id: Any) -> None:
+        """Set the gameplay context used to scope direct failure exclusions."""
+        self._selection_context_id = context_id
+
+    def set_action_signatures(self, signatures: Mapping[tuple[Any, ...], Any]) -> None:
+        """Provide current executable semantics for script candidates."""
+        self._action_signatures = {arm: signature for arm, signature in signatures.items()
+            if isinstance(arm, tuple) and signature is not None}
+
+    def reset_recommendation_attempts(self) -> None:
+        """Give recommendations from a new response batch a fresh opportunity."""
+        self._strategic_recommendation_attempted.clear()
 
     def add_observed_controls(self, text: str, *, viewport: tuple[int, int],
                               allowed_keys: set[str], allow_mouse: bool) -> list[tuple[Any, ...]]:
@@ -244,7 +261,7 @@ class NotebookExplorer:
                     reading["candidate_execution_ids"] = candidate_ids
                     candidate_arms = list(dict.fromkeys(
                         item.get("arm") for item in candidates.values()
-                        if item.get("arm") in self.arms))
+                        if isinstance(item.get("arm"), tuple) and item.get("arm")))
                     if candidate_arms:
                         share = (score - previous) / len(candidate_arms)
                         for arm in candidate_arms:
@@ -370,7 +387,8 @@ class NotebookExplorer:
 
     def penalize_action(self, arm: tuple[Any, ...], *, message: str,
                         target_coordinates: tuple[float, float] | None = None,
-                        penalty: float = -1.0) -> bool:
+                        penalty: float = -1.0, context_id: Any = None,
+                        action_signature: Any = None) -> bool:
         """Record direct OCR failure evidence against one confirmed executed arm."""
         if arm not in self.arms or not str(message).strip():
             return False
@@ -382,6 +400,7 @@ class NotebookExplorer:
             return False
         self._credit_arm(arm, penalty_value)
         self._failure_excluded_arms.add(arm)
+        self._failure_context_by_arm[arm] = context_id
         if self.arm == arm:
             # The selected arm may otherwise be continued for several more
             # decisions before UCB is consulted again, despite direct failure
@@ -392,7 +411,9 @@ class NotebookExplorer:
         if failures is None:
             failures = self.failure_evidence = deque(maxlen=128)
         failures.append({"arm": arm, "message": str(message).strip(),
-            "target_coordinates": target_coordinates, "penalty": penalty_value})
+            "target_coordinates": target_coordinates, "action_signature": action_signature,
+            "context_id": context_id, "penalty": penalty_value,
+            "resolved_by_objective_progress": False})
         return True
 
     @staticmethod
@@ -447,21 +468,34 @@ class NotebookExplorer:
         self._score_reward(readings, reward_eligible)
         if action_had_input is None:
             action_had_input = self.arm != ("idle",)
-        reward = ((min(difference / 6.0, 1.0) +
-            (self.novelty_weight if novel else 0.0)) if action_had_input else 0.0)
-        if reward_eligible:
-            self._credit(reward)
+        # Pixel activity and novelty remain measured for diagnostics, but do
+        # not update the action policy without objective progress. Ambient
+        # animation and movement can change pixels without increasing score.
 
     def select_action(self, *, recommended_arms=(), excluded_arms=()) -> dict[str, Any]:
         """Advance exploration and return one new CPU proposal."""
         externally_excluded = set(excluded_arms or ())
-        excluded = externally_excluded | set(self._failure_excluded_arms)
-        candidates = [arm for arm in self.arms if arm not in excluded]
+        context_exclusions = {arm for arm in self._failure_excluded_arms
+            if self._failure_context_by_arm.get(arm) == self._selection_context_id}
+        failed_signatures = {row.get("action_signature") for row in self.failure_evidence
+            if row.get("context_id") == self._selection_context_id and
+            row.get("action_signature") is not None and
+            not row.get("resolved_by_objective_progress")}
+        excluded = externally_excluded | context_exclusions
+        candidates = [arm for arm in self.arms if arm not in excluded and
+            self._action_signatures.get(arm) not in failed_signatures]
         if not candidates:
-            # Preserve continuous gameplay if failure evidence excludes every
-            # candidate; still provide an alternative opportunity when one is
-            # available, and otherwise restore the original pool.
-            candidates = [arm for arm in self.arms if arm not in externally_excluded]
+            # Do not immediately repeat a directly failed action. If every
+            # supported arm is excluded, use a neutral wait until context or
+            # objective evidence makes an action eligible again.
+            idle = ("idle",)
+            if idle in self.arms:
+                candidates = [idle]
+            else:
+                self.arm = ("idle",)
+                self.arm_age = 0
+                self.last_kind = "arm"
+                return self._action(self._selection_info, self.arm)
         if not candidates:
             raise ValueError("CPU exploration has no eligible action candidates")
         recommendations = set(recommended_arms or ()) - excluded
@@ -480,7 +514,6 @@ class NotebookExplorer:
             self.arm_age = 0
         else:
             self.arm_age += 1
-        self._failure_excluded_arms.clear()
         self.last_kind = "arm"
         return self._action(self._selection_info, self.arm)
 
@@ -495,6 +528,14 @@ class NotebookExplorer:
         self._credit_arm(self.arm, reward)
 
     def _credit_arm(self, arm: tuple[Any, ...], reward: float) -> None:
+        if reward > 0:
+            self._failure_excluded_arms.discard(arm)
+            self._failure_context_by_arm.pop(arm, None)
+            signature = self._action_signatures.get(arm)
+            for failure in self.failure_evidence:
+                if (failure.get("arm") == arm or
+                        signature is not None and failure.get("action_signature") == signature):
+                    failure["resolved_by_objective_progress"] = True
         row = self.stats.setdefault(arm, [0.0, 0.0])
         row[0] = row[0] * 0.92 + reward
         row[1] = row[1] * 0.92 + 1.0

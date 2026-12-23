@@ -2443,7 +2443,15 @@ _VERSION_EXECUTION_PROFILES["V3.3.28-GCA-Starter"] = {
         "; V3.3.28 capability health measures OCR-to-CPU failure feedback using the actual runtime penalty event",
 }
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.28"}
+_VERSION_EXECUTION_PROFILES["V3.3.29-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.28-GCA-Starter"],
+    "starter_version": "V3.3.29",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.28-GCA-Starter"]["profile_description"] +
+        "; V3.3.29 prioritizes each new strategic batch at the next completed native-action boundary, shares ambiguous verified score progress, removes pixel-change-only learning, and keeps direct failure exclusions until objective progress or context change",
+}
+
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.29"}
 
 
 def latest_registered_version(agent: str,

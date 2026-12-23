@@ -85,6 +85,123 @@ def test_notebook_explicit_failure_forces_reselection_from_the_penalized_arm():
     assert action == {"action": "script_ref", "script_id": "move-left"}
 
 
+def test_failure_exclusion_persists_until_objective_progress_or_context_changes():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    failed, alternate = ("script", "blocked-target"), ("script", "other-target")
+    explorer.arms = [failed, alternate]
+    explorer._selection_info = {"width": 100, "height": 100}
+    explorer.arm = failed
+    explorer.reselection_probability = 0.0
+    explorer.rng.random = lambda: 1.0
+    explorer.penalize_action(failed, message="unreachable", target_coordinates=(.7, .4),
+        context_id=3, action_signature=("click", (.7, .4)))
+
+    explorer.set_context(3)
+    first = explorer.select_action()
+    explorer.arm_age = 4
+    second = explorer.select_action()
+    explorer._choose = lambda _recommendations=(), *, candidates=None: (
+        failed if failed in candidates else candidates[0])
+    explorer.arm_age = 4
+    explorer.set_context(4)
+    changed_context = explorer.select_action()
+
+    assert first == second == {"action": "script_ref", "script_id": "other-target"}
+    assert changed_context["action"] == "script_ref"
+    assert changed_context["script_id"] == "blocked-target"
+    failure = explorer.failure_evidence[-1]
+    assert failure["target_coordinates"] == (.7, .4)
+    assert failure["action_signature"] == ("click", (.7, .4))
+    assert failure["context_id"] == 3
+
+
+def test_all_failed_actions_fall_back_to_idle_instead_of_repeating_a_failed_arm():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    failed = ("script", "only-failed-action")
+    explorer.arms = [failed]
+    explorer._selection_info = {"width": 100, "height": 100}
+    explorer.penalize_action(failed, message="blocked")
+
+    action = explorer.select_action()
+
+    assert action["action"] == "wait"
+    assert explorer.arm == ("idle",)
+
+
+def test_objective_progress_releases_the_matching_failed_arm_for_reassessment():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    arm = ("script", "previously-blocked")
+    explorer.arms = [arm]
+    explorer.penalize_action(arm, message="blocked", context_id=4)
+    assert arm in explorer._failure_excluded_arms
+
+    explorer._credit_arm(arm, 5.0)
+
+    assert arm not in explorer._failure_excluded_arms
+
+
+def test_failure_feedback_excludes_equivalent_action_at_same_target_in_same_context():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    failed = ("script", "failed-click")
+    duplicate = ("script", "same-click-new-id")
+    alternative = ("script", "different-target")
+    signature = (((), ("left",), (.7, .4), 0, 200),)
+    explorer.arms = [failed, duplicate, alternative]
+    explorer.set_action_signatures({failed: signature, duplicate: signature,
+        alternative: (((), ("left",), (.3, .4), 0, 200),)})
+    explorer.set_context("scene-1")
+    explorer._selection_info = {"width": 100, "height": 100}
+    explorer.penalize_action(failed, message="blocked target",
+        target_coordinates=(.7, .4), context_id="scene-1", action_signature=signature)
+
+    action = explorer.select_action()
+
+    assert action == {"action": "script_ref", "script_id": "different-target"}
+
+
+def test_score_reward_is_not_discarded_when_executed_arm_is_not_currently_eligible():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    arm = ("script", "completed-before-pool-refresh")
+    explorer._score_reward(({"value": 10, "source_timestamp_s": 0.0,
+        "verified_executions": ()},), False)
+    reading = {"value": 20, "source_timestamp_s": 1.0,
+        "verified_executions": ({"execution_id": "verified", "arm": arm,
+            "started_at_s": .2, "completed_at_s": .8},)}
+
+    explorer._score_reward((reading,), False)
+
+    assert explorer.stats[arm][0] == pytest.approx(10)
+    assert reading["attribution_status"] == "credited"
+
+
+def test_recommended_script_gets_a_fresh_opportunity_for_each_response_batch():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    recommended, productive = ("script", "newly-recommended"), ("script", "productive")
+    explorer.arms = [recommended, productive]
+    explorer._selection_info = {"width": 100, "height": 100}
+    explorer.stats[productive] = [100, 100]
+    explorer.stats[recommended] = [0, 100]
+    explorer.rng.random = lambda: 1.0
+    assert explorer.select_action(recommended_arms=(recommended,))["script_id"] == "newly-recommended"
+
+    explorer.reset_recommendation_attempts()
+    selected = explorer.select_action(recommended_arms=(recommended,))
+
+    assert selected["script_id"] == "newly-recommended"
+
+
 def test_notebook_explorer_decays_novelty_and_reselection_from_elapsed_time():
     from agents._gcastarter.cpu import NotebookExplorer
 
@@ -233,7 +350,7 @@ def test_notebook_static_observations_do_not_enter_recovery_mode():
     assert explorer.last_kind == "arm"
 
 
-def test_notebook_preserves_visual_reward_on_stable_gameplay_frames():
+def test_notebook_does_not_learn_from_visual_activity_without_objective_progress():
     from agents.gcastarter import NotebookExplorer
 
     explorer = NotebookExplorer(seed=7)
@@ -251,11 +368,11 @@ def test_notebook_preserves_visual_reward_on_stable_gameplay_frames():
     explorer.step(obs(.4))
 
     assert explorer.arm == ("keys", ("ArrowRight",))
-    assert explorer.stats[("keys", ("ArrowRight",))][1] == 1.0
+    assert explorer.stats[("keys", ("ArrowRight",))] == [0.0, 0.0]
     assert explorer.diff == 0.0
 
 
-def test_notebook_reward_combines_visual_responsiveness_novelty_and_discounting():
+def test_notebook_visual_change_and_novelty_do_not_override_score_learning():
     import io
     from PIL import Image
     from agents.gcastarter import NotebookExplorer, _gray
@@ -275,10 +392,7 @@ def test_notebook_reward_combines_visual_responsiveness_novelty_and_discounting(
                                   last_action={"dropped": []}))
 
     assert explorer.diff >= 6.0
-    decayed_novelty = .35 * __import__("math").exp(-.6 / 30.0)
-    assert explorer.stats[explorer.arm] == [
-        pytest.approx(2.0 * .92 + 1.0 + decayed_novelty),
-        pytest.approx(3.76)]
+    assert explorer.stats[explorer.arm] == [2.0, 3.0]
 
 
 def test_notebook_does_not_credit_idle_for_ambient_visual_change():
@@ -297,7 +411,7 @@ def test_notebook_does_not_credit_idle_for_ambient_visual_change():
     explorer.observe(SimpleNamespace(image=changed.getvalue(), elapsed_s=.2, info=info,
         last_action={}), reward_eligible=True, action_had_input=False)
 
-    assert explorer.stats[idle_arm][0] == 0.0
+    assert idle_arm not in explorer.stats
 
 
 def test_notebook_reward_adds_cumulative_score_delta_to_existing_reward():
@@ -320,7 +434,7 @@ def test_notebook_reward_adds_cumulative_score_delta_to_existing_reward():
     explorer.observe(SimpleNamespace(image=output.getvalue(), elapsed_s=.2,
         info={"width": 32, "height": 24}, last_action={}),
         reward_eligible=True, cumulative_score=15)
-    assert explorer.stats[arm][0] > 5.0
+    assert explorer.stats[arm][0] == pytest.approx(5.0)
     assert explorer.last_cumulative_score == 15
 
 
@@ -340,7 +454,7 @@ def test_not_eligible_score_gain_is_not_buffered_for_a_different_action():
     explorer.observe(observation(.4), reward_eligible=False, cumulative_score=None)
     explorer.observe(observation(.6), reward_eligible=True, cumulative_score=14)
 
-    assert explorer.stats[arm][0] < 4.0
+    assert explorer.stats[arm][0] == pytest.approx(4.0)
     assert explorer.last_cumulative_score == 14
 
 
