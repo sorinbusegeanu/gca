@@ -1,8 +1,8 @@
 from agents._gcastarter.ocr_comparison import OCRComparisonMetrics
-from agents._gcastarter import start_restart
-from agents._gcastarter.start_restart import LifecycleRecognition, StartRestart
-from PIL import Image
-from io import BytesIO
+from types import SimpleNamespace
+
+from agents._gcastarter.ppocr_shadow import PPOCRShadowWorker
+from agents._gcastarter.start_restart import LifecycleRecognition
 
 
 def test_ocr_comparison_reports_only_aggregate_pair_metrics():
@@ -27,23 +27,36 @@ def test_ocr_comparison_reports_only_aggregate_pair_metrics():
     assert "Press R" not in str(summary)
 
 
-def test_start_restart_pairs_only_same_observation_engine_results(monkeypatch):
-    monkeypatch.setattr(start_restart, "recognize_lifecycle",
-        lambda _image: LifecycleRecognition("unknown", "HP 5"))
-    stream = BytesIO()
-    Image.new("RGB", (40, 30), "black").save(stream, format="PNG")
-    controller = StartRestart(asynchronous_ocr=False)
+def test_shadow_worker_pairs_both_ocr_results_on_same_screenshot():
+    class Writer:
+        def __init__(self):
+            self.events = []
+        def submit_event(self, event_type, payload, **kwargs):
+            self.events.append((event_type, dict(payload), kwargs))
 
-    controller.observe(stream.getvalue(), elapsed_s=0.0, observation_id="obs-1",
-        ppocr_lifecycle={"state": "active", "text": "HP 5",
-            "inference_latency_ms": 90.0},
-        ppocr_source_observation_id="obs-1")
-    controller.observe(stream.getvalue(), elapsed_s=0.2, observation_id="obs-2",
-        ppocr_lifecycle={"state": "active", "text": "HP 5",
-            "inference_latency_ms": 90.0},
-        ppocr_source_observation_id="different-obs")
+    writer = Writer()
+    worker = PPOCRShadowWorker(writer,
+        processor_factory=lambda: lambda _image: {
+            "regions": [{"text": "Press R to restart"}],
+            "capabilities": {"StartRestart": {"state": "restart"}},
+            "latency_ms": {"total": 90.0}},
+        tesseract_comparator=lambda _image: LifecycleRecognition(
+            "unknown", "Press R to restart"))
+    observation = SimpleNamespace(image_bytes=b"one-source-frame",
+        screenshot_path="/frame.png", observation_id="ep:1",
+        episode_id="ep", t=1.0, public_info={})
+    try:
+        assert worker.submit(observation, run_id="run", game_id="game")
+        worker.flush()
+    finally:
+        worker.close()
 
-    summary = controller.ocr_comparison_summary()
-    assert summary["paired_observations"] == 1
-    assert summary["lifecycle_decision_counts"]["ppocr_only"] == 1
-    assert summary["lifecycle_decision_counts"]["ppocr_changed_combined_state"] == 1
+    summaries = [payload for event, payload, _kwargs in writer.events
+        if event == "gcastarter.ocr_comparison_summary"]
+    assert len(summaries) == 1
+    assert summaries[0]["paired_observations"] == 1
+    assert summaries[0]["exact_text_agreement_pct"] == 100.0
+    assert summaries[0]["lifecycle_decision_counts"]["ppocr_only"] == 1
+    assert summaries[0]["lifecycle_decision_counts"][
+        "ppocr_changed_combined_state"] == 1
+    assert "Press R" not in str(summaries[0])
