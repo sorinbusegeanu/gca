@@ -2032,55 +2032,146 @@ class GcaStarterGameplayMixin:
             # outside the standard sections. Keep the rules, controls, latest
             # screenshot identity and newest objective evidence, and drop the
             # optional prose/catalogue context as one final bounded fallback.
-            def section_body(source, heading):
-                start = source.find(heading)
-                if start < 0:
-                    return ""
-                body_start = source.find("\n", start)
-                if body_start < 0:
-                    return ""
-                body_start += 1
-                ends = [position for position in (
-                    source.find("\n## ", body_start),
-                    source.find("\nReturn findings as ", body_start),
-                    source.find("\nResponse limits:", body_start)) if position >= 0]
-                end = min(ends) if ends else len(source)
-                return source[body_start:end].strip()
+            plain_section_names = {
+                "Game", "Observations", "Temporal context", "Visual observations",
+                "Objective indicators", "Gameplay feedback", "Execution history",
+                "Available scripts", "Transferable knowledge", "Game knowledge",
+                "Previous gameplay knowledge", "Current objective values",
+                "Known objective indicator regions",
+                "Current gameplay feedback from harness tools",
+                "Current objective indicators (normalized x0,y0,x1,y1)",
+            }
 
-            def newest_records(source, heading, count):
+            section_aliases = {
+                "Objective indicators": {
+                    "Current objective indicators (normalized x0,y0,x1,y1)",
+                    "Known objective indicator regions",
+                },
+                "Gameplay feedback": {
+                    "Current gameplay feedback from harness tools",
+                },
+            }
+
+            def section_body(source, heading):
+                wanted = str(heading).lstrip("# ").strip()
+                lines = source.splitlines()
+                aliases = {wanted, *section_aliases.get(wanted, set())}
+                start = next((index for index, line in enumerate(lines)
+                    if line.strip().lstrip("# ").strip().rstrip(":") in aliases or
+                    (wanted == "Game" and line.strip().startswith("## Game "))), None)
+                if start is None and wanted == "Game":
+                    # V1/V2 profiles use unheaded key-value lines rather than
+                    # a section heading. Preserve the game description and
+                    # controls in the final emergency compaction as well.
+                    game_lines = [line.strip() for line in lines
+                        if re.match(r"^(?:Game|Rules|Controls):\s*", line.strip())]
+                    return "\n".join(game_lines)
+                if start is None:
+                    return ""
+                end = len(lines)
+                for index in range(start + 1, len(lines)):
+                    line = lines[index].strip()
+                    normalized = line.lstrip("# ").strip().rstrip(":")
+                    if (line.startswith("## ") or normalized in plain_section_names or
+                            normalized in section_aliases.get(wanted, set())):
+                        end = index
+                        break
+                return "\n".join(lines[start + 1:end]).strip()
+
+            def newest_records(source, heading, count, max_chars):
                 body = section_body(source, heading)
                 records = [line.strip() for line in body.splitlines()
-                    if line.strip().startswith("{")]
+                    if line.strip().startswith(("{", "["))]
                 if records:
-                    return "\n".join(records[-count:])
-                lines = [line.strip() for line in body.splitlines() if line.strip()]
-                return lines[-1] if lines else ""
+                    rows = records[-count:]
+                    return "\n".join(row if len(row) <= max_chars else
+                        row[:max_chars] + " …[truncated]" for row in rows)
+                lines = [line.strip() for line in body.splitlines()
+                    if line.strip() and not line.strip().casefold().startswith((
+                        "evaluate physical execution", "runtime acceptance indicates",
+                        "pixel change measures", "pixel change indicates"))]
+                if not lines:
+                    return ""
+                row = lines[-1]
+                return row if len(row) <= max_chars else row[:max_chars] + " …[truncated]"
 
-            compact_parts = []
-            game_context = section_body(fallback_source_prompt, "## Game")
+            def compact_catalogue(source, count, max_chars):
+                body = section_body(source, "Available scripts")
+                lines = [line.strip() for line in body.splitlines()]
+                if not lines:
+                    return ""
+                instruction_start = next((index for index, line in enumerate(lines)
+                    if line.casefold().startswith(("recommend ", "use an existing ",
+                        "response limits:"))), len(lines))
+                catalogue_lines = lines[:instruction_start]
+                instructions = lines[instruction_start:]
+                labels = [line for line in catalogue_lines
+                    if line.casefold().startswith("compatible script catalogue")]
+                entries = [line for line in catalogue_lines
+                    if line and not line.casefold().startswith(
+                        "compatible script catalogue")]
+                bounded_entries = []
+                remaining_chars = max_chars
+                for entry in reversed(entries[-count:]):
+                    if remaining_chars <= 0:
+                        break
+                    excerpt = entry[:remaining_chars]
+                    bounded_entries.append(excerpt)
+                    remaining_chars -= len(excerpt)
+                bounded_entries.reverse()
+                bounded_instructions = [line[:240] for line in instructions[:4]]
+                return "\n".join([*labels, *bounded_entries, *bounded_instructions])
+
+            game_context = section_body(fallback_source_prompt, "Game")
             screenshot_match = re.search(
-                r"(?m)^Screenshot index \(timestamp:observation_id\):\s*\n([^\n]*)",
+                r"(?m)^(?:Screenshot index|Screenshots in chronological order) "
+                r"\(timestamp:observation_id\):\s*\n([^\n]*)|"
+                r"Screenshots:.*?index t:observation_id:\s*([^\n]*)",
                 fallback_source_prompt)
-            if game_context:
-                compact_parts.append("## Game\n" + game_context)
-            if screenshot_match:
-                compact_parts.append("## Current screenshots\n" +
-                    screenshot_match.group(1).strip())
+            screenshot_index_text = (next((group.strip()
+                for group in screenshot_match.groups() if group is not None), "")
+                if screenshot_match else "")
             response_contract = section_body(fallback_source_prompt,
                 "## Response contract")
-            if response_contract:
-                compact_parts.append("## Response contract\n" + response_contract)
-            for heading, title, record_count in (
-                    ("## Known objective indicator regions", "## Known indicators", 1),
-                    ("## Current gameplay feedback from harness tools",
-                        "## Recent failure feedback", 1),
-                    ("## Current objective values", "## Current objective values", 1)):
-                records = newest_records(fallback_source_prompt, heading, record_count)
-                if records:
-                    compact_parts.append(title + "\n" + records)
-            if compact_parts:
+            # First keep the richest compact evidence. Tighten catalogue,
+            # screenshot index and evidence records only when the measured
+            # combined system/user text still exceeds the configured budget.
+            for script_count, script_chars, game_line_chars, screenshot_count, evidence_chars in (
+                    (10, 700, 600, 6, 260),
+                    (5, 450, 420, 4, 220),
+                    (3, 300, 320, 3, 180),
+                    (1, 180, 240, 2, 120)):
+                compact_parts = []
+                if game_context:
+                    bounded_game = "\n".join(line[:game_line_chars]
+                        for line in game_context.splitlines() if line.strip())
+                    compact_parts.append("## Game\n" + bounded_game)
+                if screenshot_index_text:
+                    screenshot_ids = screenshot_index_text.split()
+                    compact_parts.append("## Current screenshots\n" +
+                        " ".join(screenshot_ids[-screenshot_count:]))
+                if response_contract:
+                    compact_parts.append("## Response contract\n" +
+                        response_contract[:400])
+                catalogue = compact_catalogue(fallback_source_prompt,
+                    script_count, script_chars)
+                if catalogue:
+                    compact_parts.append("## Available scripts\n" + catalogue)
+                for heading, title in (
+                        ("Objective indicators", "## Known indicators"),
+                        ("Gameplay feedback", "## Recent failure feedback"),
+                        ("Execution history", "## Recent execution"),
+                        ("Current objective values", "## Current objective values")):
+                    records = newest_records(fallback_source_prompt, heading, 1,
+                        evidence_chars)
+                    if records:
+                        compact_parts.append(title + "\n" + records)
+                if not compact_parts:
+                    break
                 prompt = "\n\n".join(compact_parts)
                 final_estimate = estimate(prompt)
+                if final_estimate.total_input_tokens <= STRATEGIC_TEXT_INPUT_TOKEN_LIMIT:
+                    break
         if final_estimate.total_input_tokens > STRATEGIC_TEXT_INPUT_TOKEN_LIMIT:
             raise ValueError("strategic system prompt, response schema and minimum request "
                 f"context exceed the {STRATEGIC_TEXT_INPUT_TOKEN_LIMIT}-token non-image "

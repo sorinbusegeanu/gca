@@ -57,6 +57,8 @@ def test_qwen4_planner_exposes_failures_and_requires_a_valid_applied_vlm_plan():
     assert "a.refused_plans != 0" in code
     assert "for GAME, SECS in (('asteroid_capitalist', 60), ('off_line', 45))" in code
     assert "ag.planner.completed < 1 or ag.applied < 1" in code
+    assert "or ag.refused_plans" not in code
+    assert "agent rejected {ag.refused_plans}" in code
     assert "prompt_lookup_num_tokens=20" in code  # one-shot compatibility probe with standard fallback
     assert "PROMPT_LOOKUP_RESULT = f\"unsupported:" in code
     assert "reply = model.generate(**inputs, **generation)" in code

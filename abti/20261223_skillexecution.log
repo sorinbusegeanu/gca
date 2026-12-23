@@ -131,3 +131,47 @@
 - Repeat smoke: the runtime trace and debug events both contain all 3 `model.request.created` events, each with `attached_image_count=1`; two calls had response records, while the third remained in flight at episode end. The attached image count is therefore available for every actual submission.
 - Postmortem skipped. Focused suites after the final change: 197 passed. Artifacts: `data/experiments/v3338-20261223_102529-gcastarter/` and `abti/v3338-20261223_102529-gcastarter/`.
 - Iteration 6 decision: retain V3.3.38; no gameplay score claim is made because the change is observability-only.
+
+## Skill execution started — 2026-12-23
+
+- Start timestamp: 2026-12-23 12:24 UTC
+- Complete benchmark command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v4 --qwen4 --reasoning off --max-scripts 10 --max-words 100 --llm-freq 10 --sample-freq 1 --fasteval3 --duration 300 --debug --game cavebots`
+- Initial version: V3.3.42; no completed comparable V4 Cavebots FastEval3 baseline exists. A prior V3 prompt run (V3.3.37) scored mean raw 192 / normalized 0.320000 over three repetitions; it is not a prompt-matched baseline.
+- No gameplay corrections or script-library changes before the supplied command completes.
+
+## Iteration 1 baseline completed — 2026-12-23
+
+- Version: V3.3.42; exact supplied command completed all 3/3 Cavebots repetitions at 300 seconds each.
+- Scores: raw 134, 119, 166; mean raw 139.666667; mean normalized 0.232778. Model-response P50 4.420264s and P95 6.060245s.
+- Artifacts: `data/experiments/v3342-20261223_121356-gcastarter/`; mirrored reports: `abti/v3342-20261223_121356-gcastarter/`.
+- Comparable baseline: no earlier V4 Cavebots FastEval3 with the supplied settings exists. Prior V3.3.37 FastEval3 mean was raw 192 / normalized 0.320000, but its V3 prompt makes it a contextual, not matched, comparison. Current mean is lower by 52.333 raw / 0.087222 normalized (27.3% relative to V3.3.37).
+- No source/prompt/library correction has been made yet. Postmortem review and source/trace diagnosis are in progress.
+
+## Iteration 2 — V3.3.43 V4 final prompt-budget fallback
+
+- Finding: 82/90 saved strategic requests from the V3.3.42 baseline had fallen through to a final fallback that preserved objective values but omitted V4 game/rules/controls, screenshot IDs and catalogue context. The fallback parsed V3 section labels only.
+- Supporting skills: debugging-and-error-recovery, doubt-driven-development, test-driven-development, code-review-and-quality.
+- Confirmed cause: `agents/_gcastarter/gameplay.py::_fit_strategic_input_budget()` final fallback used exact V3 `## Game` and `Screenshot index` names; V4 uses `Game` and `Screenshots in chronological order`. It also omitted V4 recommendation instructions. The fallback is now format-aware, retains bounded catalogue rows plus recommendation rules, and supports V1/V2 inline screenshot/objective labels.
+- Version: V3.3.43 / `V3.3.43-GCA-Starter`.
+- Regression tests: new V4 and V1 fallback tests reproduce the omissions. Focused budget tests: 4 passed. Affected suites: 281 passed, 1 deselected. The excluded registry-forwarding test failed on its existing expected command count (expected 3, observed 4), outside the changed prompt path. `git diff --check` passed.
+- Matched benchmark: exact supplied FastEval3 command completed 3/3 Cavebots repetitions at 300 seconds each. Scores raw 184, 139, 148; mean raw 157.000; normalized mean 0.261667. Model-response P50 5.101504s and P95 7.039704s.
+- Prompt evidence: 83 saved requests: 80 gameplay and 3 recovery. All 80 gameplay requests include Cavebots rules/controls, screenshot index, catalogue, V4 recommendation instructions and current objective values. Recovery requests use their dedicated recovery context.
+- Artifacts: `data/experiments/v3343-20261223_124058-gcastarter/`, `abti/v3343-20261223_124058-gcastarter/results.md`, and `abti/v3343-20261223_124058-gcastarter/postmortem.md`.
+- Score comparison to V3.3.42: +17.333 raw / +0.028889 normalized (+12.4%). This is promising but not yet confirmed. The postmortem's per-episode narrative misstates two final scores (use `results.md` / benchmark results as authoritative) and its visual-review stage is unavailable, so only deterministic score and prompt-dump evidence are used here.
+- Decision: keep V3.3.43 as the current candidate; run one additional matched FastEval3 before treating the score increase as demonstrated. Best validated score remains provisional at V3.3.42 mean normalized 0.232778 until that confirmation.
+
+## Iteration 2 confirmation — V3.3.43
+
+- Exact same FastEval3 command completed 3/3 Cavebots repetitions. Raw scores: 211, 198, 177; mean raw 195.333; normalized mean 0.325556. Model-response P50 4.992996 s, P95 6.642411 s.
+- Artifacts: `data/experiments/v3343-20261223_130052-gcastarter/` and `abti/v3343-20261223_130052-gcastarter/`.
+- Confirmed relative to V3.3.42: +55.667 mean raw / +0.092778 normalized (+39.9%) in this matched FastEval3. Two V3.3.43 runs combined to normalized 0.293611 (+0.060833 / +26.1% versus V3.3.42). Retain V3.3.43 as best validated.
+- A follow-up prompt-dump audit found a separate omission in the same emergency fallback: although V4 explicitly asks for execution-history evaluation, compaction omitted its execution-history section. This is now the next targeted iteration.
+
+## Iteration 3 — V3.3.44 recent execution evidence in fallback
+
+- Finding: V4 final compaction retained mechanics, screenshots, objectives and catalogue but discarded the recent execution history the prompt asks the model to assess.
+- Confirmed cause: final fallback assembled only game, screenshots, catalogue, indicators, gameplay feedback and objective values. It never selected the V4 `Execution history` section.
+- Correction: preserve the latest execution-history record, excluding V4 instruction boilerplate; retain existing response-budget accounting. Add a regression assertion for the V4 physical execution record.
+- Version: V3.3.44 / `V3.3.44-GCA-Starter`.
+- Tests: affected suites 281 passed, 1 unrelated command-count test deselected; `git diff --check` passed.
+- Matched FastEval3 validation: pending. Baseline for this iteration: V3.3.43 best validated mean normalized 0.325556 from `v3343-20261223_130052-gcastarter`.

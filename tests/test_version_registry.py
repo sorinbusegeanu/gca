@@ -70,12 +70,18 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.3.42"
-    assert BENCHMARK_VERSION == "V3.3.42-GCA-Starter"
+    assert VERSION == "V3.3.45"
+    assert BENCHMARK_VERSION == "V3.3.45-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
     assert "adds --llm-img to configure the maximum screenshots attached to each strategic request" in profile[
+        "profile_description"]
+    assert "preserves V4 game, control, screenshot and catalogue context in the final prompt-budget fallback" in profile[
+        "profile_description"]
+    assert "retains recent executed-action history in the final V4 prompt-budget fallback" in profile[
+        "profile_description"]
+    assert "adaptively reduces compact prompt sections to fit the 1,000-token text limit" in profile[
         "profile_description"]
     assert "clarifies the V4 script catalogue as script IDs and descriptions" in profile[
         "profile_description"]

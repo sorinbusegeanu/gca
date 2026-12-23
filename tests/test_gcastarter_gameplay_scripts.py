@@ -1018,6 +1018,82 @@ def test_strategic_budget_final_fallback_keeps_game_controls_latest_screen_and_o
         {"t": 2, "observation_id": "latest"}]
 
 
+def test_v4_budget_fallback_preserves_game_controls_screenshots_and_script_catalogue():
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    profile = json.loads(Path(
+        "agents/_gcastarter/prompt_profiles/strategic_scripts_v2_v4.json"
+        ).read_text(encoding="utf-8"))
+    prompt = profile["user_prompt"].format(
+        game_name="Cavebots", game_rules="Build defenses to protect the Core.",
+        controls="Left-click dig; right-click move; Q builds.",
+        llm_frequency_s=10, screenshot_frequency_s=1,
+        screenshot_index="1:old-observation 2:latest-observation",
+        objective_indicators="[]", gameplay_feedback="None",
+        execution_history="dig n=2 physical=completed",
+        script_library="\n".join(f"script-{i}: tested action" for i in range(500)),
+        cross_game_memory="None", previous_findings="None", max_words=100,
+        max_scripts=10)
+    prompt += ("\n\n## Current objective values\n"
+        '{"name":"Stone","value":2,"source_observation_id":"latest-observation"}')
+    policy = SimpleNamespace(client=SimpleNamespace(model="v4-budget-test"))
+    from agents._gcastarter.strategic_scripts import strategic_response_schema
+
+    fitted, _images, index, tokens = GcaStarterGameplayMixin._fit_strategic_input_budget(
+        policy, profile["system_prompt"], prompt,
+        [Path("/tmp/old.jpg"), Path("/tmp/latest.jpg")],
+        [{"t": 1, "observation_id": "old-observation"},
+         {"t": 2, "observation_id": "latest-observation"}],
+        strategic_response_schema(max_scripts=10, max_words=100))
+
+    assert tokens <= 1000
+    assert "Game: Cavebots" in fitted
+    assert "Build defenses to protect the Core." in fitted
+    assert "Left-click dig; right-click move; Q builds." in fitted
+    assert "latest-observation" in fitted
+    assert "dig n=2 physical=completed" in fitted
+    assert "Recommend existing scripts by ID." in fitted
+    assert "Return zero new scripts when existing scripts are sufficient." in fitted
+    assert "script-0:" not in fitted
+    assert "script-499: tested action" in fitted
+    assert index[-1]["observation_id"] == "latest-observation"
+
+
+def test_v1_budget_fallback_preserves_inline_screenshot_index_and_objective_regions():
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    profile = json.loads(Path(
+        "agents/_gcastarter/prompt_profiles/strategic_scripts_v2_v1.json"
+        ).read_text(encoding="utf-8"))
+    prompt = profile["user_prompt"].format(
+        game_name="Cavebots", game_rules="Defend the Core.",
+        controls="Q builds; click digs.", objective_indicators='[{"name":"ore"}]',
+        gameplay_feedback="None", llm_frequency_s=10, screenshot_frequency_s=1,
+        screenshot_index="10:old 20:latest", execution_history="None",
+        max_scripts=10, script_library="\n".join(f"s{i}: action" for i in range(300)),
+        cross_game_memory="None", max_words=100, previous_findings="None")
+    prompt += "\n## Current objective values\nscore=9 source=latest"
+    policy = SimpleNamespace(client=SimpleNamespace(model="v1-budget-test"))
+
+    fitted, _images, _index, tokens = GcaStarterGameplayMixin._fit_strategic_input_budget(
+        policy, "brief system prompt", prompt, [Path("/tmp/old.jpg"), Path("/tmp/latest.jpg")],
+        [{"t": 10, "observation_id": "old"}, {"t": 20, "observation_id": "latest"}],
+        {"type": "object", "properties": {"findings": {"type": "string"}}})
+
+    assert tokens <= 1000
+    assert "Game: Cavebots" in fitted
+    assert "Defend the Core." in fitted and "Q builds; click digs." in fitted
+    assert "10:old 20:latest" in fitted
+    assert '{"name":"ore"}' in fitted
+    assert "score=9 source=latest" in fitted
+
+
 def test_v3_strategic_request_fits_configured_limits_with_current_screenshot():
     from pathlib import Path
     from types import SimpleNamespace

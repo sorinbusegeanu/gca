@@ -2555,7 +2555,31 @@ _VERSION_EXECUTION_PROFILES["V3.3.42-GCA-Starter"] = {
         "; V3.3.42 adds --llm-img to configure the maximum screenshots attached to each strategic request",
 }
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.42"}
+_VERSION_EXECUTION_PROFILES["V3.3.43-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.42-GCA-Starter"],
+    "starter_version": "V3.3.43",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.42-GCA-Starter"]["profile_description"] +
+        "; V3.3.43 preserves V4 game, control, screenshot and catalogue context in the final prompt-budget fallback",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.44-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.43-GCA-Starter"],
+    "starter_version": "V3.3.44",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.43-GCA-Starter"]["profile_description"] +
+        "; V3.3.44 retains recent executed-action history in the final V4 prompt-budget fallback",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.45-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.44-GCA-Starter"],
+    "starter_version": "V3.3.45",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.44-GCA-Starter"]["profile_description"] +
+        "; V3.3.45 adaptively reduces compact prompt sections to fit the 1,000-token text limit",
+}
+
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.45"}
 
 
 def latest_registered_version(agent: str,
