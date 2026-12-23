@@ -219,3 +219,26 @@
 - Baseline/current reference: V3.3.47, three repetitions, raw 129/197/124, normalized mean 0.250000 (`v3347-20261223_145440-gcastarter`). Best reference: same matched baseline pending more repetitions. The prior one-run V3.3.47 score 0.498333 is retained as context only, not a statistical reference.
 - Benchmark command: exact supplied Cavebots FastEval3 command; result pending.
 - Artifacts: baseline `data/experiments/v3347-20261223_145440-gcastarter/`; V3.3.50 benchmark and postmortem paths pending.
+
+## Iteration 1 completed — V3.3.50
+
+- Exact supplied command completed 3/3 300-second Cavebots repetitions. Raw scores: 150, 148, 249; mean raw 182.333; normalized mean 0.303889. Model response latency P50/P95: 4.825161/7.200062 s.
+- Artifacts: candidate `data/experiments/v3350-20261223_152936-gcastarter/`; ABTI `abti/v3350-20261223_152936-gcastarter/`. Baseline: `data/experiments/v3347-20261223_145440-gcastarter/` and `abti/v3347-20261223_145440-gcastarter/`.
+- Comparison against V3.3.47 (3 repetitions, normalized mean 0.250000): candidate difference +0.053889; one-sided Welch p=0.761409. Decision: `retain` (no significant deterioration), not proof of significant improvement. V3.3.47 remains best-performing reference until superiority is established. V3.3.50 becomes current working reference.
+- Focused affected suites: 202 passed. Correction was retained; version and experiment registration preserved.
+- Remaining issue: deterministic postmortem raw-score summary selects `current_score` instead of evaluator `best` when both are present. This makes report raw values diverge from `results.md`; it does not affect gameplay or runner score comparison. No additional gameplay run was started.
+
+## Skill execution complete — 2026-12-23
+
+- Initial score: V3.3.47 mean raw 150.000 / normalized 0.250000 over three runs.
+- Final retained current working version: V3.3.50, mean raw 182.333 / normalized 0.303889. Absolute mean difference: +32.333 raw / +0.053889 normalized; relative normalized difference: +21.6%. Statistical evidence does not establish improvement (Welch p=0.761409); no deterioration was detected.
+- Best-performing reference remains V3.3.47 because the new version's superiority is unproven.
+- Iterations: one targeted correction and one matched FastEval3 candidate evaluation.
+- Remaining actionable issue: correct postmortem raw-score selection; gameplay traces still show repeated Cavebots failed-dig feedback and need evidence-based follow-up.
+
+## Report correction — V3.3.51
+
+- Confirmed postmortem defect: `evaluator.score` carried `best=150` and final `current_score=141`; the report selected 141. Added precedence for explicit raw score, evaluator best, then reading value and legacy fallbacks.
+- Regression test failed before the fix (139 reported versus 150 expected), then passed. The retained V3.3.50 postmortem was regenerated and its three benchmark raw scores now reconcile with `results.md`.
+- Registered V3.3.51 as active. This changes deterministic postmortem reporting only; gameplay configuration and behavior are unchanged, so no new gameplay benchmark was run.
+- Final retained source: V3.3.51. Best-performing gameplay reference remains V3.3.47; the current V3.3.50 score comparison is retained in the preceding section.

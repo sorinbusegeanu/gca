@@ -2621,6 +2621,15 @@ _VERSION_EXECUTION_PROFILES["V3.3.50-GCA-Starter"] = {
 
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.50"}
 
+_VERSION_EXECUTION_PROFILES["V3.3.51-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.50-GCA-Starter"],
+    "starter_version": "V3.3.51",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.50-GCA-Starter"]["profile_description"] +
+        "; V3.3.51 reports evaluator best as benchmark raw score in deterministic postmortems",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.51"}
+
 
 def latest_registered_version(agent: str,
                               registry: Mapping[str, Mapping[str, Any]] | None = None) -> str:

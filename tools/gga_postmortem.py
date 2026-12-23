@@ -574,8 +574,14 @@ def _score_progression(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         observation_id = _correlations(event).get("observation_id") or payload.get(
             "source_observation_id")
         if event_type == "evaluator.score":
-            raw = _finite_number(payload.get("raw_score", payload.get("current_score",
-                payload.get("score"))))
+            reading = payload.get("reading")
+            reading = reading if isinstance(reading, Mapping) else {}
+            raw = _finite_number(payload.get("raw_score"))
+            if raw is None:
+                raw = _finite_number(payload.get("best", reading.get("best_value")))
+            if raw is None:
+                raw = _finite_number(reading.get("value", payload.get("current_score",
+                    payload.get("score"))))
             normalized = _finite_number(payload.get("normalized_score"))
             evaluator.append({"elapsed_s": _time(event), "timestamp_monotonic":
                 _finite_number(event.get("timestamp_monotonic")), "raw_score": raw,

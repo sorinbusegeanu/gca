@@ -105,6 +105,19 @@ def test_postmortem_preserves_unavailable_scores_as_null(tmp_path):
     assert report["games"][0]["benchmark_score"]["raw_score"]["count"] == 0
 
 
+def test_benchmark_raw_score_uses_evaluator_best_not_final_current_score(tmp_path):
+    _write_trace(tmp_path, "cavebots", "run-1", [
+        _event("evaluator.score", 299.0, {"score": 0.25,
+            "reading": {"value": 150, "current_value": 139, "best_value": 150},
+            "current_score": 139, "best": 150, "normalized_score": 0.25}),
+    ])
+
+    run_postmortem(tmp_path)
+    report = json.loads((tmp_path / "postmortem" / "postmortem.json").read_text())
+    assert report["episodes"][0]["benchmark_score"]["raw_score"] == 150
+    assert report["episodes"][0]["benchmark_score"]["normalized_score"] == 0.25
+
+
 def test_postmortem_correlates_strategic_request_recommendation_and_execution(tmp_path):
     events = [
         _event("observation.available", 0.5, {"screenshot": "screenshots/f-1.jpg"},
