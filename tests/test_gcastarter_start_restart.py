@@ -244,6 +244,37 @@ def test_cavebots_retained_menu_screenshot_localizes_play_button():
     assert recognition.button[0] == pytest.approx(.5, abs=.03)
 
 
+def test_start_candidate_refreshes_after_lifecycle_change_during_pending_execution(monkeypatch):
+    image = _frame((20, 40, 60))
+    menu = feature.LifecycleRecognition("start", "CaveBots PLAY SETTINGS CREDITS",
+        button=(.5, .374), button_regions_normalized=(
+            ("play", (.29, .31, .71, .44)),))
+    _recognition(monkeypatch, menu)
+    controller = feature.StartRestart()
+    controller.state = "restart"
+    controller._recovery_from = Image.open(BytesIO(image)).convert("RGB")
+    controller._recovery_screen_image = Image.open(BytesIO(image)).convert("RGB")
+    controller._candidates = [{"keys": ["r"], "buttons": [], "wheel": 0,
+        "duration_ms": 100}]
+    controller._previous_attempt = {"action": dict(controller._candidates[0]),
+        "attempt_id": "restart-attempt"}
+
+    pending = controller.observe(image, elapsed_s=10.0, observation_id="menu-pending",
+        allowed_keys=("r",), restart_keys=("r",), allow_mouse=True,
+        previous_execution_pending=True,
+        previous_execution_attempt_id="restart-attempt")
+    resumed = controller.observe(image, elapsed_s=10.2, observation_id="menu-ready",
+        allowed_keys=("r",), restart_keys=("r",), allow_mouse=True,
+        previous_execution_status="completed", previous_script_id="restart-r",
+        previous_execution_attempt_id="restart-attempt")
+
+    assert pending.state == "start"
+    assert pending.reason == "waiting for prior native execution"
+    assert resumed.state == "start"
+    assert resumed.action == {"keys": [], "buttons": ["left"],
+        "mouse_position": [.5, .374], "wheel": 0, "duration_ms": 50}
+
+
 def test_blarglike_mission_success_overlay_is_read_as_restart():
     import shutil
 

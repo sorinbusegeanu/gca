@@ -104,9 +104,9 @@ def test_gcastarter_code_dataset_records_release_and_exact_source_tree(tmp_path)
         (output / "gcastarter-source.zip").read_bytes()).hexdigest()
     assert manifest["source_file_count"] == 2
     assert json.loads((output / "datasets-metadata.json").read_text())["id"] == (
-        "zodrak/gcastarter-v3-3-29-source")
+        "zodrak/gcastarter-v3-3-30-source")
     assert json.loads((output / "dataset-metadata.json").read_text())["id"] == (
-        "zodrak/gcastarter-v3-3-29-source")
+        "zodrak/gcastarter-v3-3-30-source")
 
 
 def test_lumine2_archive_preserves_current_server_tree_and_provenance(tmp_path):

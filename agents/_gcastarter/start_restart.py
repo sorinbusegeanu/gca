@@ -846,6 +846,7 @@ class StartRestart:
         self._candidates: list[dict[str, Any]] = []
         self._candidate_index = 0
         self._candidate_failures = 0
+        self._recovery_candidates_dirty = False
         self._recovery_attempt_history: list[dict[str, Any]] = []
         self._awaiting_transition = 0
         self._previous_attempt: dict[str, Any] | None = None
@@ -1404,8 +1405,11 @@ class StartRestart:
             if recognition.state in {"start", "restart"}:
                 # Distinct lifecycle screens can be sequential steps in one
                 # recovery opportunity, such as a defeat dialog followed by a
-                # menu. Keep the opportunity reference, but use the new screen
-                # classification to select its next control.
+                # menu. Keep the opportunity reference, but refresh candidates
+                # for the new classification after any pending native action
+                # finishes.
+                if recognition.state != self.state:
+                    self._recovery_candidates_dirty = True
                 self.state = recognition.state
             active_evidence = (recognition.state == "active" and
                 bool(_ACTIVE_HUD.search(recognition.text)))
@@ -1485,6 +1489,7 @@ class StartRestart:
             self._awaiting_transition = 0
             self._yield_gameplay_after_attempt = False
             self._previous_attempt = None
+            self._recovery_candidates_dirty = False
             self._active_confirmations = 0
             self._active_observation_id = None
             self._last_recovery_observation_id = observation_key
@@ -1495,7 +1500,8 @@ class StartRestart:
                 self._last_confirmed_action = None
             self._recovery_screen_image = image.copy()
 
-        screen_changed = (self._recovery_screen_image is not None and
+        screen_changed = (self._recovery_candidates_dirty or
+            self._recovery_screen_image is not None and
             not _ocr_cache_matches(self._recovery_screen_image, image,
                 self.similarity_threshold))
 
@@ -1554,6 +1560,7 @@ class StartRestart:
             self._candidate_failures = 0
             self._awaiting_transition = 0
             self._recovery_screen_image = image.copy()
+            self._recovery_candidates_dirty = False
         else:
             refreshed = self._candidates_for_current(recognition, allowed_keys,
                 lifecycle_keys, start_keys, restart_keys, allow_mouse, instructions,

@@ -2467,7 +2467,55 @@ _VERSION_EXECUTION_PROFILES["V3.3.31-GCA-Starter"] = {
         "; V3.3.31 supports selecting one official practice game with --game",
 }
 
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.31"}
+_VERSION_EXECUTION_PROFILES["V3.3.32-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.31-GCA-Starter"],
+    "starter_version": "V3.3.32",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.31-GCA-Starter"]["profile_description"] +
+        "; V3.3.32 requires generated scripts to match described controls and semantics, and avoids near-coordinate variants of failed actions without fresh target evidence",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.33-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.32-GCA-Starter"],
+    "starter_version": "V3.3.33",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.32-GCA-Starter"]["profile_description"] +
+        "; V3.3.33 limits a failed interaction family to one new grounded probe before outcome reassessment",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.34-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.32-GCA-Starter"],
+    "starter_version": "V3.3.34",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.32-GCA-Starter"]["profile_description"] +
+        "; V3.3.34 restores the V3.3.32 strategic prompt after V3.3.33's additional failed-probe limit was not followed by the model and scored below the validated comparison mean",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.35-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.34-GCA-Starter"],
+    "starter_version": "V3.3.35",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.34-GCA-Starter"]["profile_description"] +
+        "; V3.3.35 allows one physically completed alternate from a directly failed control family, then excludes sibling variants until objective progress or context change",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.36-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.34-GCA-Starter"],
+    "starter_version": "V3.3.36",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.34-GCA-Starter"]["profile_description"] +
+        "; V3.3.36 restores exact-signature failure exclusion after V3.3.35's single Cavebots run scored below the best comparable results; no causal score effect was established",
+}
+
+_VERSION_EXECUTION_PROFILES["V3.3.37-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.36-GCA-Starter"],
+    "starter_version": "V3.3.37",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.36-GCA-Starter"]["profile_description"] +
+        "; V3.3.37 refreshes Start_Restart candidates when lifecycle classification changes during a pending native execution",
+}
+
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.37"}
 
 
 def latest_registered_version(agent: str,

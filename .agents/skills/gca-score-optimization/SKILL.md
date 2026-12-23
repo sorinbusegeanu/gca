@@ -26,7 +26,7 @@ Use the following existing skills selectively during each optimization iteration
 - `debugging-and-error-recovery`: investigate gameplay failures and establish root causes.
 - `doubt-driven-development`: challenge assumptions, verify postmortem findings and evaluate proposed corrections.
 - `test-driven-development`: implement focused regression tests for confirmed defects and gameplay improvements.
-- `code-review-and-quality`: review implemented changes and identify introduced defects.
+- `code-review-and-quality`: review the implementation and identify introduced defects.
 - `performance-optimization`: investigate execution, perception and inference bottlenecks affecting gameplay scores.
 
 The `gca-score-optimization` skill orchestrates these supporting workflows and governs benchmark configuration, score evaluation, iteration management and rollback.

@@ -1379,6 +1379,9 @@ def test_strategic_prompt_v2_is_gameplay_only():
     assert "do not repeat the same action unchanged" in v3_prompt
     assert "weigh verified objective progress against the resource change" in v3_prompt
     assert "long fixed holds only when evidence shows the state remains stable" in v3_prompt
+    assert "Match every script's encoded controls to the action you describe" in v3_prompt
+    assert "Do not create near-coordinate variants using the same failed control" in v3_prompt
+    assert "After explicit failed interaction feedback, propose at most one new probe using that action family" not in v3_prompt
     assert STRATEGIC_RESPONSE_SCHEMA["required"] == [
         "recommended_script_ids", "new_scripts", "findings", "objective_indicators"]
     from agents.gcastarter import GcaStarterPolicy

@@ -1,0 +1,98 @@
+
+## Skill execution started — 2026-12-23 07:27:54 UTC
+
+- Complete benchmark command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v3 --qwen4 --reasoning off --max-scripts 10 --max-words 100 --llm-freq 10 --sample-freq 1 --duration 300 --debug --game cavebots`
+- Initial baseline: V3.3.30; no comparable completed 300-second Cavebots benchmark with the supplied Qwen4/prompt/reasoning/frequency settings was found in searched benchmark manifests. Baseline score pending this run.
+- Endpoint preflight evidence: `http://127.0.0.1:8080/v1/models` returned loaded model `qwen4-35b-a3b-compact`.
+- Iteration 0: baseline evaluation launched; findings/cause/correction: baseline measurement only; tests: not applicable; benchmark and postmortem artifact paths pending.
+- Version correction: the active source/registered profile at process launch was V3.3.31, not V3.3.30. The benchmark is executing V3.3.31; baseline version field corrected by this append. No comparable completed result using the full supplied settings was found for V3.3.31 either.
+
+## Baseline completed — 2026-12-23 08:38 UTC
+
+- Actual baseline: V3.3.31; Cavebots raw score 191; normalized score 0.31833333333333336; 1/1 score coverage; 238 actions; response P50 7.612655 s, P95 9.408359 s.
+- Artifacts: `abti/v3331-20261223_072805-gcastarter/results.md`, `abti/v3331-20261223_072805-gcastarter/postmortem/postmortem.md`, and `data/experiments/v3331-20261223_072805-gcastarter/`.
+- Confirmed issue: strategic request `514107b564d04c07af034a72653a2efa` said it should right-click to move the Core, but the response generated three left-click dig scripts at nearby coordinates after `can't dig here` feedback. All three were registered; the runtime accepted the first left-click variant. This is an observed mismatch between the model's stated strategy and its executable output, not a confirmed defect in CPU action arbitration.
+- Iteration 1 correction: V3 system prompt now requires each script's encoded controls to match its described action and forbids near-coordinate variants of failed controls without fresh target evidence. Version: V3.3.32.
+- Supporting skills: debugging-and-error-recovery, test-driven-development, code-review-and-quality.
+- Focused prompt and version tests: 2 passed.
+- Matched evaluation: pending.
+
+## Iteration 1 matched run — 2026-12-23 07:49 UTC
+
+- Version: V3.3.32.
+- Correction: Require strategic scripts to encode the controls and interaction semantics described by the model; avoid near-coordinate variants of a failed control absent a newly grounded target.
+- Regression tests: `tests/test_gcastarter.py::test_strategic_prompt_v2_is_gameplay_only` and `tests/test_version_registry.py::test_gcastarter_latest_is_registered_as_active_cli_profile`; 2 passed.
+- Benchmark: raw 296, normalized 0.49333333333333335, 244 actions, 1039 steps, P50 7.683389 s, P95 8.854198 s. Score delta vs V3.3.31 baseline: +105 raw, +0.175 normalized.
+- Artifacts: `abti/v3332-20261223_074139-gcastarter/results.md`, `abti/v3332-20261223_074139-gcastarter/postmortem/postmortem.md`, `data/experiments/v3332-20261223_074139-gcastarter/`.
+- Evidence review: response 6 generated both right-click move scripts and left-click dig scripts consistent with its described actions. Other responses still generated repeated left-click coordinate variations. The improvement is promising but one matched run is not sufficient to establish a stable score gain.
+- Decision: provisionally retain V3.3.32 pending a second matched confirmation. Next run uses the exact supplied command.
+
+## Iteration 1 confirmation — 2026-12-23 07:58 UTC
+
+- V3.3.32 matched repeat: Cavebots raw 179, normalized 0.29833333333333334, 239 actions, 1046 steps, P50 7.604555 s, P95 9.045330 s.
+- Artifact: `abti/v3332-20261223_074952-gcastarter/` (results, postmortem, debug requests and trace).
+- Score delta vs V3.3.31 baseline: -12 raw, -0.020000 normalized. This repeat did not confirm the first-run score gain.
+- Postmortem evidence: one restart; first battle peak 179 seconds and second battle final 109 seconds; 14 left-clicks in 6.36 seconds and repeated speculative dig plans despite `can't dig here` / `Unreachable block`; no verified build path. Strategic output remains inconsistent: some responses include the described right-click move, but many continue generating nearby left-click variants. This indicates the prompt correction did not consistently eliminate the pattern.
+- V3.3.32 two-run mean: raw 237.5, normalized 0.39583333333333335 (one result above, one below baseline). V3.3.31 baseline currently has one run at raw 191, normalized 0.31833333333333336. Score improvement is not established; additional repetition is needed to estimate variability.
+- Decision: do not declare a score win yet. Run another exact V3.3.32 confirmation before retaining/reverting.
+
+## Iteration 1 third run and assessment — 2026-12-23 08:07 UTC
+
+- V3.3.32 third matched run: Cavebots raw 194, normalized 0.3233333333333333, 235 actions, 1060 steps, P50 7.857444 s, P95 8.993643 s.
+- Artifact: `abti/v3332-20261223_075923-gcastarter/`.
+- Across three V3.3.32 results: raw 296, 179, 194; mean raw 223; mean normalized 0.3711111111111111. V3.3.31 single-run baseline: raw 191 / 0.31833333333333336. Mean difference: +32 raw / +0.05277777777777776 normalized, but the individual scores vary substantially and the comparison has one baseline sample. A nearby historical V3.3.29 four-game Cavebots result was raw 222 / 0.37, effectively matching this V3.3.32 mean; other version changes make it contextual, not a controlled baseline.
+- Response review: V3.3.32 produced some action-consistent right-click movement and build-key scripts, but still generated many repetitive dig variants; postmortems report no verified economy/defense loop and uncertain action effect. The prompt change improves one observed response-contract mismatch but has not established a stable score gain.
+- Decision: retain V3.3.32 provisionally as current best mean among the newly matched trials; score gain versus the immediate baseline remains unconfirmed. Do not claim a causal improvement. Further work should target verified score/economy progress rather than add more wording to the same prompt.
+- Focused validation: prompt and version registry tests passed (2 passed before gameplay runs). Final validation rerun and iteration summary pending.
+
+## Iteration 1 completion — 2026-12-23 08:12 UTC
+
+- Final retained version for iteration 1: V3.3.32 (provisional).
+- Score evidence: V3.3.31 baseline 191 raw / 0.318333 normalized; V3.3.32 three-run mean 223 raw / 0.371111 normalized. The mean is higher, but results are 296, 179 and 194 and the baseline has one sample, so score causality is unconfirmed. No revert is made because the correction addresses a directly observed strategy/action mismatch and its version mean is currently higher; retain as provisional pending further comparable evidence.
+- Relevant test suites after the correction: `.venv/bin/python -m pytest tests/test_gcastarter.py tests/test_version_registry.py -q` — 106 passed.
+- Remaining actionable issue selected for iteration 2: postmortems show repeated batches of spatial interactions despite recent explicit target-failure feedback, including 14 left-clicks over 6.36 s in the second matched run and persistent resource/build stagnation. Root-cause evidence is model output continuing to propose multiple similar targets in each response despite the V3.3.32 instruction against near-coordinate variants. Correction will limit a failed interaction family to one new grounded probe per response, then wait for evidence.
+
+## Iteration 2 result and rollback — 2026-12-23
+
+- V3.3.33 matched run: Cavebots raw 168, normalized 0.28, 247 actions, 1032 steps, P50 7.318433 s, P95 8.279900 s. Artifact: `abti/v3333-20261223_081041-gcastarter/`.
+- Delta vs V3.3.31 baseline: -23 raw / -0.038333 normalized; vs V3.3.32 mean: -55 raw / -0.091111 normalized.
+- The added one-probe prompt limit was ineffective: 34 responses frequently still returned multiple scripts from the same interaction family, and postmortem reports repeated fixed-coordinate clicks. Decision: revert only that instruction, preserving the V3.3.32 action/control consistency correction.
+- Rollback registered as V3.3.34. Focused tests after rollback: 2 passed. Exact matched rollback benchmark pending.
+
+## V3.3.34 rollback validation — 2026-12-23
+
+- Exact run completed: Cavebots raw 118, normalized 0.19666666666666666, P50 7.631727 s, P95 9.901889 s.
+- Artifact: `abti/v3334-20261223_082002-gcastarter/`.
+- This is lower than V3.3.31 baseline and V3.3.32 mean, confirming large run-to-run variation rather than a stable score win. V3.3.34 retains V3.3.32 prompt behavior because it is the best current three-run mean; confidence is low.
+- Evidence selected for next iteration: postmortems/debug outputs continue generating many coordinate variants of a failure-associated control family. Exact-coordinate failure exclusion in `NotebookExplorer.select_action()` does not prevent near-coordinate variants from being selected. Implement one confirmed alternative probe per failed control family, requiring actual physical execution before counting the probe; allow the family again after same-family positive score evidence or context reset.
+
+## Iteration 3 started — 2026-12-23
+
+- Baseline for this iteration: restored V3.3.34 prompt behavior; latest score raw 118 / normalized 0.196667, with V3.3.32 same-prompt runs 296, 179 and 194. High observed variance is recorded.
+- Finding: failed action feedback only excludes an exact script signature including coordinates. Nearby scripts using the same ordered controls remain eligible after explicit target failure; the V3.3.33 prompt restriction did not reliably prevent such responses.
+- Correction: V3.3.35 tracks a failed action's control family. One physically completed alternate action in that family is allowed; sibling variants are excluded until same-family positive score evidence or a context change. Added tests for confirmed execution and reopening.
+- Relevant skills: gca-score-optimization, debugging-and-error-recovery, test-driven-development, code-review-and-quality.
+- Focused tests: `.venv/bin/python -m pytest tests/test_gcastarter.py tests/test_gcastarter_gameplay_scripts.py tests/test_version_registry.py -q` — 280 passed in 4.72 s. CLI help also succeeded.
+- Exact supplied Cavebots benchmark launched with V3.3.35; active session output confirms Cavebots startup. Score and postmortem artifacts pending.
+
+## Iteration 3 assessment — 2026-12-23
+
+- V3.3.35 Cavebots benchmark completed: raw 111, normalized 0.185; 996 steps, 268 high-level actions; model response P50 7.799165 s, P95 8.809488 s.
+- Artifact: `abti/v3335-20261223_083610-gcastarter/`; detailed trace and screenshots: `data/experiments/v3335-20261223_083610-gcastarter/`.
+- Deterministic evidence: 265/265 physically verified script steps completed; one confirmed restart and one unconfirmed attempt. Current-state records contained no score measurement; score-reward calculations remained 0. Trace OCR includes `can't dig here` and `Unreachable block`. The postmortem found no evidenced economy/defense loop and an observed score plateau at 111.
+- Decision: V3.3.35 failed to establish an improvement (one result; causal effect is unknown), and its score is below V3.3.31's single baseline and V3.3.32's three-run mean. Revert only the family-level exclusion and feedback hook, preserve exact-signature failure handling and the V3.3.32 prompt. Register rollback as V3.3.36.
+- Rollback regression tests: 277 passed; `tools/gcastarter.py --help` and `git diff --check` succeeded.
+- Exact supplied-command V3.3.36 Cavebots benchmark: raw 109 / normalized 0.181667; 251 actions, 1021 steps; P50 7.632563 s, P95 8.401480 s. Artifact: `abti/v3336-20261223_084622-gcastarter/`; trace/screenshots: `data/experiments/v3336-20261223_084622-gcastarter/`.
+- Matched evidence: V3.3.35 111 / 0.185 and V3.3.36 109 / 0.181667 are similar; both are below V3.3.31's one-run score and V3.3.32's three-run mean. This pair does not prove the family gate caused the low scores.
+- Next confirmed finding: after Cavebots defeat, the controller clicked the verified `OK` button, then kept the recovery kind as `restart` and selected `R`. The screen changed to a title menu where PP-OCR identified `PLAY` and localized it. Start_Restart transitioned to `start` while native execution was pending; after completion it waited rather than selecting the Play target, and CPU clicked `CREDITS`. Subsequent recovery had no supported target. Screenshot evidence: `gga-1_cavebots_2312.jpg` (defeat/OK), `gga-1_cavebots_2320.jpg` (PLAY menu), `gga-1_cavebots_2332.jpg` (transition frame), plus trace `gcastarter.start_restart` events at 115.0–117.8 s. Root cause is candidate-pool freshness across lifecycle classification changes that occur during pending execution; a focused controller regression is being added.
+
+## Iteration 4 — V3.3.37 lifecycle candidate refresh
+
+- Finding: Start_Restart did not refresh recovery candidates after a restart-to-start classification change that happened during a pending native execution. The later completed-action path reused the restart pool and yielded control before selecting the visible PLAY button.
+- Correction: preserve a candidate-dirty marker through pending execution; refresh against current lifecycle recognition once the previous action reaches terminal feedback.
+- Regression: `tests/test_gcastarter_start_restart.py::test_start_candidate_refreshes_after_lifecycle_change_during_pending_execution` failed before the correction and passes after it.
+- V3.3.36 benchmark/postmortem: raw 109 / normalized 0.181667; detailed artifact `abti/v3336-20261223_084622-gcastarter/`.
+- Focused Start_Restart, gameplay-script and version suites: 279 passed in 12.04 s; CLI help and `git diff --check` succeeded.
+- V3.3.37 exact Cavebots run: raw 221 / normalized 0.368333; 244 actions / 1050 steps; P50 7.681000 s, P95 8.695348 s. Artifact: `abti/v3337-20261223_090042-gcastarter/`.
+- Trace confirms recovery: at 225.8 s Start_Restart began restart; after `OK`, classification changed to start; at 227.8 s it selected the current grounded Play button; at 229.8 s `recovery_succeeded` was recorded. Final score was 71 after battle reset, while benchmark best/raw score was 221. V3.3.36 benchmark best was 109; improvement is promising but needs matched confirmation.
+- Matched V3.3.37 confirmation: pending.

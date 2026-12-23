@@ -70,8 +70,8 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.3.31"
-    assert BENCHMARK_VERSION == "V3.3.31-GCA-Starter"
+    assert VERSION == "V3.3.37"
+    assert BENCHMARK_VERSION == "V3.3.37-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
@@ -95,6 +95,12 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     assert "expires stale spatial scripts at each native chunk boundary" in profile[
         "profile_description"]
     assert "does not reward idle scripts" in profile["profile_description"]
+    assert "requires generated scripts to match described controls and semantics" in profile[
+        "profile_description"]
+    assert "restores exact-signature failure exclusion" in profile[
+        "profile_description"]
+    assert "refreshes Start_Restart candidates when lifecycle classification changes during a pending native execution" in profile[
+        "profile_description"]
     assert "validates aggregate postmortem request sizes" in profile[
         "profile_description"]
     assert "releases gameplay input when Start_Restart candidates are exhausted" in profile[

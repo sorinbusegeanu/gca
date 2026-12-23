@@ -28,8 +28,10 @@ def test_notebook_uses_versioned_gcastarter_source_and_qwen4_runtime():
     assert "USE_HUB_KERNELS='YES'" in code
     assert "wheelhouse / 'finegrained-fp8-cache'" in code
     assert 'finegrained-fp8-cache.zip' in code
+    assert "kernel_manifest['files']" in code
+    assert 'hashlib.sha256(kernel_file.read_bytes())' in code
     assert 'Loading native Qwen4 FP8' in code
-    assert 'use_kernels=False' not in code
+    assert 'trust_remote_code=True, use_kernels=False' in code
     assert "quantization_config['dequantize'] = True" not in code
 
 
