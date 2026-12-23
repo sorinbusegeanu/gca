@@ -64,3 +64,23 @@ earlier.
   gateway refusals (median planner latency 2.37 s). The official inference
   server initialized. Its output parquet was the expected non-rerun placeholder,
   not a competition score artifact.
+
+## GCA Starter V3.3.45 submission notebook
+
+The GGA notebook was upgraded to use the latest repository GCA Starter release
+through its independent source dataset, zodrak/gcastarter-v3-3-45-source.
+The dataset manifest records V3.3.45, base revision
+7d0ee5e9305f6c21d64f6b0eedd50a2a1d257d4a, dirty working-tree state, source
+tree SHA-256
+2c7627c864023cc1b42a38ddade93ea094229a2116f42740f29ad3879a44c93c, and archive
+SHA-256
+ee2dad6f291a897c392b76024beb0a1e87dfb83b782cab2cbb467b53ea4db322.
+Notebook kernel V33 completed offline with the RTX PRO 6000 Blackwell, loaded
+the cached FP8 kernel, passed Qwen4 multimodal JSON-schema inference, initialized
+GCA Starter V3.3.45, and loaded the official GGA inference server.
+
+A competition code submission was attempted for kernel V33 but Kaggle rejected
+it because the team had exhausted its one-submission daily allowance. Kaggle
+reported availability again in 10 hours. A one-time local systemd timer is
+scheduled for 2026-12-24 00:10 UTC to submit the already-completed V33 kernel
+and record the submission response under .cache.
