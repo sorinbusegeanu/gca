@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 
 from tools.gga_postmortem import (_evidence_references, _repeated_actions,
-    _script_execution_metrics, _strategic_metrics, render_postmortem, run_postmortem)
+    _script_execution_metrics, _strategic_metrics, compare_score_repetitions,
+    render_postmortem, run_postmortem)
 
 
 def _event(kind, elapsed, payload=None, *, observation_id=None, request_id=None,
@@ -268,3 +269,70 @@ def test_debug_evidence_is_isolated_by_episode_and_request(tmp_path):
     assert [row["request_id"] for row in refs["strategic_prompt_responses"]] == ["req-a"]
     assert refs["strategic_prompt_responses"][0]["prompt"]["path"] == (
         "gcastarter_debug/run_r01_cavebots/a.json")
+
+
+def _score_report(version, values):
+    return {"benchmark_version": version, "episodes": [{"game_id": "cavebots",
+        "benchmark_score": {"normalized_score": score}} for score in values]}
+
+
+def test_score_comparison_reverts_statistically_significant_deterioration():
+    result = compare_score_repetitions(_score_report("V2", [0.10, 0.11, 0.12, 0.13, 0.14]), {
+        "current_working": {"version": "V1", "report": _score_report(
+            "V1", [0.49, 0.50, 0.51, 0.52, 0.53])}})
+
+    comparison = result["comparisons"][0]
+    assert result["decision"] == "revert"
+    assert comparison["decision"] == "revert"
+    assert comparison["candidate_version"] == "V2"
+    assert comparison["reference_version"] == "V1"
+    assert comparison["candidate_repetition_count"] == 5
+    assert comparison["reference_repetition_count"] == 5
+    assert comparison["p_value"] < 0.05
+    assert comparison["score_difference"] < 0
+
+
+def test_score_comparison_retains_improvement_and_equal_inconclusive_result():
+    improved = compare_score_repetitions(_score_report("V2", [0.7, 0.72, 0.71, 0.73]), {
+        "best_performing": {"version": "V1", "report": _score_report(
+            "V1", [0.5, 0.52, 0.51, 0.53])}})
+    equal = compare_score_repetitions(_score_report("V2", [0.5, 0.5, 0.5]), {
+        "best_performing": {"version": "V1", "report": _score_report(
+            "V1", [0.5, 0.5, 0.5])}})
+
+    assert improved["decision"] == "retain"
+    assert improved["comparisons"][0]["p_value"] >= 0.05
+    assert equal["decision"] == "retain"
+    assert equal["comparisons"][0]["p_value"] is None
+
+
+def test_score_comparison_is_inconclusive_with_insufficient_samples():
+    result = compare_score_repetitions(_score_report("V2", [0.3]), {
+        "current_working": {"version": "V1", "report": _score_report("V1", [0.5, 0.6])}})
+
+    assert result["decision"] == "inconclusive"
+    assert result["comparisons"][0]["decision"] == "inconclusive"
+    assert result["comparisons"][0]["p_value"] is None
+
+
+def test_postmortem_compares_current_and_best_references_and_renders_decision(tmp_path):
+    for index, score in enumerate((0.10, 0.11, 0.12, 0.13, 0.14)):
+        _write_trace(tmp_path, "cavebots", f"candidate-{index}", [
+            _event("evaluator.score", 1, {"raw_score": 10 + index,
+                "normalized_score": score})])
+
+    run_postmortem(tmp_path, candidate_version="V3", reference_postmortems={
+        "current_working": {"version": "V2", "report": _score_report(
+            "V2", [0.49, 0.50, 0.51, 0.52, 0.53])},
+        "best_performing": {"version": "V1", "report": _score_report(
+            "V1", [0.69, 0.70, 0.71, 0.72, 0.73])}})
+
+    report = json.loads((tmp_path / "postmortem" / "postmortem.json").read_text())
+    markdown = (tmp_path / "postmortem" / "postmortem.md").read_text()
+    comparison = report["score_comparison"]
+    assert comparison["decision"] == "revert"
+    assert {item["reference_role"] for item in comparison["comparisons"]} == {
+        "current_working", "best_performing"}
+    assert all(item["candidate_version"] == "V3" for item in comparison["comparisons"])
+    assert "## Reference comparison" in markdown
+    assert "Decision: **revert**" in markdown

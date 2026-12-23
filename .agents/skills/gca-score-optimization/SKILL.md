@@ -42,6 +42,8 @@ prompt and response files, script definitions and current source. Establish the
 observed behavior, then confirm or reject its cause in the implementation. Keep
 ambiguous associations and unavailable evidence unresolved until raw artifacts or
 source establish the link; do not treat a measured correlation as a root cause.
+Use [`references/abti-investigation.md`](references/abti-investigation.md) for the
+deterministic JSON and Markdown field guide and evidence interpretation limits.
 
 Prioritize gameplay problems according to their expected score impact. Verify findings against current source code, execution traces, screenshots and strategic responses.
 

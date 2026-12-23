@@ -610,6 +610,92 @@ def _score_summary(episodes: list[Mapping[str, Any]]) -> dict[str, Any]:
     return output
 
 
+def _individual_game_scores(report: Mapping[str, Any]) -> dict[str, list[float]]:
+    scores: dict[str, list[float]] = {}
+    for episode in report.get("episodes", ()) or ():
+        if not isinstance(episode, Mapping):
+            continue
+        game_id = str(episode.get("game_id") or "")
+        score = _finite_number((episode.get("benchmark_score") or {}).get("normalized_score"))
+        if game_id and score is not None:
+            scores.setdefault(game_id, []).append(score)
+    if scores:
+        return scores
+    for game in report.get("games", ()) or ():
+        if not isinstance(game, Mapping):
+            continue
+        values = (game.get("benchmark_score") or {}).get("normalized_score", {}).get(
+            "repetition_values", ())
+        scores[str(game.get("game_id") or "")] = [number for value in values
+            if (number := _finite_number(value)) is not None]
+    return {game_id: values for game_id, values in scores.items() if game_id}
+
+
+def compare_score_repetitions(candidate: Mapping[str, Any],
+        references: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """Compare normalized per-game repetitions using a one-sided Welch test."""
+    from scipy.stats import ttest_ind
+
+    candidate_version = candidate.get("benchmark_version")
+    candidate_scores = _individual_game_scores(candidate)
+    comparisons = []
+    for role, reference in sorted(references.items()):
+        reference_report = reference.get("report", {})
+        reference_version = reference.get("version") or reference_report.get("benchmark_version")
+        reference_scores = _individual_game_scores(reference_report)
+        common_games = sorted(set(candidate_scores) & set(reference_scores))
+        if not common_games:
+            comparisons.append({"reference_role": role, "reference_version": reference_version,
+                "candidate_version": candidate_version, "game_id": None,
+                "metric": "normalized_score", "reference_repetition_count": 0,
+                "candidate_repetition_count": 0, "reference_mean": None,
+                "candidate_mean": None, "reference_standard_deviation": None,
+                "candidate_standard_deviation": None, "score_difference": None,
+                "p_value": None, "decision": "inconclusive",
+                "reason": "no_comparable_game_repetitions"})
+            continue
+        for game_id in common_games:
+            reference_values = reference_scores[game_id]
+            candidate_values = candidate_scores[game_id]
+            reference_count, candidate_count = len(reference_values), len(candidate_values)
+            enough = reference_count >= 2 and candidate_count >= 2
+            reference_mean = statistics.mean(reference_values) if reference_values else None
+            candidate_mean = statistics.mean(candidate_values) if candidate_values else None
+            reference_sd = statistics.stdev(reference_values) if reference_count >= 2 else None
+            candidate_sd = statistics.stdev(candidate_values) if candidate_count >= 2 else None
+            p_value = None
+            if enough:
+                result = ttest_ind(candidate_values, reference_values, equal_var=False,
+                    alternative="less")
+                if math.isfinite(float(result.pvalue)):
+                    p_value = float(result.pvalue)
+            decision = ("inconclusive" if not enough else
+                "revert" if p_value is not None and p_value < 0.05 else "retain")
+            comparisons.append({"reference_role": role, "reference_version": reference_version,
+                "candidate_version": candidate_version, "game_id": game_id,
+                "metric": "normalized_score", "reference_repetition_count": reference_count,
+                "candidate_repetition_count": candidate_count, "reference_mean": reference_mean,
+                "candidate_mean": candidate_mean, "reference_standard_deviation": reference_sd,
+                "candidate_standard_deviation": candidate_sd,
+                "score_difference": candidate_mean - reference_mean,
+                "p_value": p_value, "decision": decision,
+                "reason": ("fewer_than_two_comparable_repetitions_per_version" if not enough else
+                    "statistically_significant_deterioration" if decision == "revert" else
+                    "no_statistically_significant_deterioration")})
+    if any(row["decision"] == "revert" for row in comparisons):
+        decision = "revert"
+        reason = "at_least_one_reference_comparison_shows_significant_deterioration"
+    elif any(row["decision"] == "retain" for row in comparisons):
+        decision = "retain"
+        reason = "no_reference_comparison_shows_significant_deterioration"
+    else:
+        decision = "inconclusive"
+        reason = "insufficient_comparable_measurements"
+    return {"metric": "normalized_score", "test": "one-sided Welch t-test",
+        "alternative": "candidate < reference", "significance_threshold": 0.05,
+        "decision": decision, "reason": reason, "comparisons": comparisons}
+
+
 def _indicator_progression(events: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
     observations: dict[str, list[dict[str, Any]]] = {}
     for event in events:
@@ -1217,6 +1303,25 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
                 for key in ("minimum", "mean", "maximum", "standard_deviation"))
         lines.append(f"| {game.get('game_id')} | {score.get('raw_score', {}).get('count', 0)} | "
             f"{cell('raw_score')} | {cell('normalized_score')} |")
+    comparison = report.get("score_comparison")
+    if isinstance(comparison, Mapping):
+        lines += ["", "## Reference comparison", "",
+            f"Decision: **{comparison.get('decision')}** — {comparison.get('reason')}",
+            f"Test: {comparison.get('test')}; alternative: `{comparison.get('alternative')}`; "
+            f"significance threshold: {comparison.get('significance_threshold')}", "",
+            "| Reference | Reference version | Candidate version | Game | Repetitions (reference / candidate) | Means (reference / candidate) | SD (reference / candidate) | Difference | p-value | Decision |",
+            "|---|---|---|---|---:|---:|---:|---:|---:|---|"]
+        for item in comparison.get("comparisons", ()):
+            def fmt(value):
+                return "N/A" if value is None else f"{value:.6g}"
+            lines.append(f"| {item.get('reference_role')} | {item.get('reference_version') or 'N/A'} | "
+                f"{item.get('candidate_version') or 'N/A'} | {item.get('game_id') or 'N/A'} | "
+                f"{item.get('reference_repetition_count', 0)} / {item.get('candidate_repetition_count', 0)} | "
+                f"{fmt(item.get('reference_mean'))} / {fmt(item.get('candidate_mean'))} | "
+                f"{fmt(item.get('reference_standard_deviation'))} / "
+                f"{fmt(item.get('candidate_standard_deviation'))} | "
+                f"{fmt(item.get('score_difference'))} | {fmt(item.get('p_value'))} | "
+                f"{item.get('decision')} |")
     for episode in report.get("episodes", ()):
         lines += ["", f"## {episode.get('game_id')} — {episode.get('episode_id')}", "",
             f"- Benchmark raw / normalized: {episode['benchmark_score'].get('raw_score')} / "
@@ -1294,8 +1399,48 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def run_postmortem(output_root: Path) -> dict[str, Any]:
-    """Write deterministic JSON and Markdown reports from retained episode traces."""
+def _benchmark_version(artifact_root: Path) -> str | None:
+    root = artifact_root
+    if root.name == "postmortem":
+        root = root.parent
+    for filename in ("config.json", "results.json"):
+        path = root / filename
+        if not path.is_file():
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        value = payload.get("benchmark_version") if isinstance(payload, Mapping) else None
+        if value:
+            return str(value)
+    return None
+
+
+def _read_postmortem(path: Path) -> tuple[dict[str, Any], Path]:
+    path = Path(path).resolve()
+    report_path = path
+    if path.is_dir():
+        report_path = path / "postmortem" / "postmortem.json"
+        if not report_path.is_file():
+            report_path = path / "postmortem.json"
+    if not report_path.is_file():
+        raise FileNotFoundError(f"postmortem JSON not found: {report_path}")
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError(f"postmortem JSON must be an object: {report_path}")
+    artifact_root = report_path.parent.parent if report_path.parent.name == "postmortem" else report_path.parent
+    return payload, artifact_root
+
+
+def run_postmortem(output_root: Path, *, candidate_version: str | None = None,
+        reference_postmortems: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Write deterministic reports and optionally compare normalized score repetitions.
+
+    Reference values may be artifact paths, JSON paths, or mappings with `path`/`report`
+    and optional `version` keys. Use the roles `current_working` and `best_performing`
+    to keep the optimization references independent.
+    """
     root = Path(output_root).resolve()
     from tools.trace.writer import read_trace_jsonl
     episodes = []
@@ -1316,8 +1461,29 @@ def run_postmortem(output_root: Path) -> dict[str, Any]:
     games = [{"game_id": game_id, "repetition_count": len(repetitions),
         "benchmark_score": _score_summary(repetitions)}
         for game_id, repetitions in sorted(by_game.items())]
+    version = candidate_version or _benchmark_version(root)
     result = {"schema_version": 4, "status": "complete" if episodes else "unavailable",
+        "benchmark_version": version,
         "episodes": episodes, "games": games}
+    references: dict[str, dict[str, Any]] = {}
+    for role, value in (reference_postmortems or {}).items():
+        explicit_version = None
+        if isinstance(value, Mapping):
+            explicit_version = value.get("version")
+            if isinstance(value.get("report"), Mapping):
+                reference_report = dict(value["report"])
+                reference_root = Path(str(value.get("path") or root))
+            else:
+                reference_path = Path(str(value.get("path") or value.get("artifact_directory") or ""))
+                reference_report, reference_root = _read_postmortem(reference_path)
+        else:
+            reference_path = Path(value)
+            reference_report, reference_root = _read_postmortem(reference_path)
+        reference_version = explicit_version or reference_report.get("benchmark_version") or \
+            _benchmark_version(reference_root)
+        references[str(role)] = {"version": reference_version, "report": reference_report,
+            "path": str(reference_root)}
+    result["score_comparison"] = compare_score_repetitions(result, references)
     report_root = root / "postmortem"
     report_root.mkdir(parents=True, exist_ok=True)
     (report_root / "postmortem.json").write_text(json.dumps(result,
@@ -1325,3 +1491,33 @@ def run_postmortem(output_root: Path) -> dict[str, Any]:
     (report_root / "postmortem.md").write_text(render_postmortem(result), encoding="utf-8")
     return {"status": result["status"], "report": "postmortem/postmortem.md",
         "episodes": len(episodes), "games": len(games)}
+
+
+def _main() -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Generate deterministic GGA postmortem reports")
+    parser.add_argument("artifact_directory", type=Path)
+    parser.add_argument("--candidate-version")
+    parser.add_argument("--reference-current", type=Path,
+        help="reference artifact directory or postmortem.json for the current working version")
+    parser.add_argument("--reference-current-version")
+    parser.add_argument("--reference-best", type=Path,
+        help="reference artifact directory or postmortem.json for the best-performing version")
+    parser.add_argument("--reference-best-version")
+    args = parser.parse_args()
+    references = {}
+    if args.reference_current:
+        references["current_working"] = {"path": args.reference_current,
+            "version": args.reference_current_version}
+    if args.reference_best:
+        references["best_performing"] = {"path": args.reference_best,
+            "version": args.reference_best_version}
+    result = run_postmortem(args.artifact_directory,
+        candidate_version=args.candidate_version, reference_postmortems=references)
+    print(json.dumps(result, indent=2))
+    return 0 if result["status"] == "complete" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())
