@@ -1267,7 +1267,8 @@ class StartRestart:
             elif self._ocr_future is None:
                 self._ocr_future_image = image.copy()
                 self._ocr_future_initial = initial
-                self._ocr_future = _OCR_POOL.submit(recognize_lifecycle, bytes(image_bytes))
+                self._ocr_future = _OCR_POOL.submit(recognize_lifecycle,
+                    bytes(image_bytes))
                 self._ocr_future_observation_id = observation_key
                 if ppocr_recognition is None and not was_recovering:
                     return StartRestartDecision(self.state, self._owns_recovery_input(), reason="OCR assessment pending")

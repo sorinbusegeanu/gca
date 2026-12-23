@@ -26,8 +26,8 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V3.3.51"
-BENCHMARK_VERSION = "V3.3.51-GCA-Starter"
+VERSION = "V3.3.52"
+BENCHMARK_VERSION = "V3.3.52-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
@@ -354,10 +354,13 @@ def _publish_run_artifacts(output: Path, run_id: str, stdout_lines: list[str], *
 
 
 def _write_ppocr_shadow_report(output: Path) -> Path:
-    """Summarize debug-only OCR coverage and link to its correlated raw events."""
+    """Write aggregate PP-OCR and paired OCR comparison metrics only."""
     root = output / "gcastarter_debug"
     captured: set[tuple[str, str]] = set()
     results: list[tuple[str, Path, dict]] = []
+    comparisons: list[tuple[str, dict]] = []
+    score_readings = 0
+    score_credits = 0
     for events_path in sorted(root.glob("*/events.jsonl")):
         for line in events_path.read_text(encoding="utf-8").splitlines():
             try:
@@ -371,6 +374,16 @@ def _write_ppocr_shadow_report(output: Path) -> Path:
             elif event.get("event_type") == "gcastarter.ppocrv5":
                 payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
                 results.append((str(payload.get("status") or "unknown"), events_path, payload))
+            elif event.get("event_type") == "gcastarter.ocr_comparison_summary":
+                payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+                comparisons.append((str(event.get("episode_id") or "episode"), payload))
+            elif event.get("event_type") == "gcastarter.score_reward_calculated":
+                payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+                if isinstance(payload.get("current_score"), (int, float)):
+                    score_readings += 1
+                    if payload.get("attribution_status") == "credited" and float(
+                            payload.get("applied_reward") or 0) > 0:
+                        score_credits += 1
     elapsed = [float((payload.get("latency_ms") or {}).get("total"))
         for _status, _path, payload in results
         if isinstance(payload.get("latency_ms"), dict) and
@@ -385,12 +398,34 @@ def _write_ppocr_shadow_report(output: Path) -> Path:
         f"- Total processing latency mean / P50 / P95: "
         f"{metric(statistics.mean(elapsed) if elapsed else None)} / "
         f"{metric(response_time_p50(elapsed))} / {metric(response_time_p95(elapsed))}",
-        "- Detailed regions, capability outputs, timestamps and screenshot references are in the `gcastarter.ppocrv5` events in each linked file:", ""]
-    detail_paths = sorted({path for _status, path, _payload in results})
-    if detail_paths:
-        lines.extend(f"  - `{path.relative_to(output)}`" for path in detail_paths)
+        "", "## Tesseract vs PP-OCR", "",
+        "Exact transcript agreement is a comparison proxy; ground-truth accuracy is unavailable without labeled text.", ""]
+    if comparisons:
+        lines.extend([
+            "| Episode | Paired frames | Exact agreement | Character similarity | Text coverage Tesseract / PP-OCR | Tesseract latency P50 / P95 | PP-OCR latency P50 / P95 | Tesseract-only / PP-only / agree / conflict | Final state changed by Tesseract / PP-OCR |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|"])
+        for episode, item in comparisons:
+            pct = lambda value: "N/A" if not isinstance(value, (int, float)) else f"{value:.1f}%"
+            coverage = item.get("text_coverage_pct") or {}
+            latency = item.get("latency_ms") or {}
+            lifecycle = item.get("lifecycle_decision_counts") or {}
+            def pair(name):
+                values = latency.get(name) or {}
+                return f"{metric(values.get('p50'))} / {metric(values.get('p95'))}"
+            lines.append(f"| {episode} | {item.get('paired_observations', 0)} | "
+                f"{pct(item.get('exact_text_agreement_pct'))} | "
+                f"{pct(item.get('mean_character_similarity_pct'))} | "
+                f"{pct(coverage.get('tesseract'))} / {pct(coverage.get('ppocr'))} | "
+                f"{pair('tesseract')} | {pair('ppocr')} | "
+                f"{lifecycle.get('tesseract_only', 0)} / {lifecycle.get('ppocr_only', 0)} / "
+                f"{lifecycle.get('agree', 0)} / {lifecycle.get('conflict', 0)} | "
+                f"{lifecycle.get('tesseract_changed_combined_state', 0)} / "
+                f"{lifecycle.get('ppocr_changed_combined_state', 0)} |")
     else:
-        lines.append("  - No PP-OCRv5 result events were recorded.")
+        lines.append("No paired same-observation comparison metrics recorded.")
+    lines.extend(["", f"- PP-OCR score feedback: {score_readings} valid readings; "
+        f"{score_credits} positive reward credits. Tesseract does not supply score readings.",
+        "- Ground-truth recognition accuracy: N/A."])
     report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return report_path
 
@@ -401,7 +436,8 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
         "gamescaling.arbitration", "gcastarter.adaptive_strategy", "agent.decision",
         "gcastarter.score_observation", "model.request.created", "model.response"}
     wanted.update({"gcastarter.strategic_scripts", "gcastarter.script_arbitration",
-        "gcastarter.start_restart", "gcastarter.start_restart_eval"})
+        "gcastarter.start_restart", "gcastarter.start_restart_eval",
+        "gcastarter.ocr_comparison_summary", "gcastarter.score_reward_calculated"})
     event_dirs: dict[tuple[str, str], Path] = {}
     known_ids: dict[Path, set[str]] = {}
     for trace_path in sorted((output / "episodes").rglob("trace.jsonl")):

@@ -258,6 +258,19 @@ def test_ppocr_shadow_report_uses_correlated_events_for_coverage_and_latency(tmp
          "payload": {"status": "complete", "latency_ms": {"total": 120}}},
         {"event_type": "gcastarter.ppocrv5", "episode_id": "ep", "observation_id": "ep:2",
          "payload": {"status": "error", "latency_ms": {"total": 20}}},
+        {"event_type": "gcastarter.ocr_comparison_summary", "episode_id": "ep",
+         "payload": {"paired_observations": 2, "exact_text_agreement_pct": 50.0,
+             "mean_character_similarity_pct": 75.0,
+             "text_coverage_pct": {"tesseract": 100.0, "ppocr": 50.0},
+             "latency_ms": {"tesseract": {"p50": 20.0, "p95": 40.0},
+                 "ppocr": {"p50": 90.0, "p95": 120.0}},
+             "lifecycle_decision_counts": {"tesseract_only": 1, "ppocr_only": 0,
+                 "agree": 1, "conflict": 0,
+                 "tesseract_changed_combined_state": 0,
+                 "ppocr_changed_combined_state": 0}}},
+        {"event_type": "gcastarter.score_reward_calculated", "episode_id": "ep",
+         "payload": {"current_score": 12, "applied_reward": 1,
+             "attribution_status": "credited"}},
     ]
     events.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
@@ -266,7 +279,10 @@ def test_ppocr_shadow_report_uses_correlated_events_for_coverage_and_latency(tmp
     assert "Processing coverage: 2/2 retained observations" in report
     assert "Processing errors: 1" in report
     assert "Total processing latency mean / P50 / P95: 70.0 ms / 70.0 ms / 120.0 ms" in report
-    assert "gcastarter_debug/run_game/events.jsonl" in report
+    assert "Exact agreement" in report and "50.0%" in report
+    assert "20.0 ms / 40.0 ms" in report and "90.0 ms / 120.0 ms" in report
+    assert "PP-OCR score feedback: 1 valid readings; 1 positive reward credits" in report
+    assert "run_game/events.jsonl" not in report
 
 
 def test_debug_cli_enables_policy_capture_and_writes_sysout(tmp_path, monkeypatch):

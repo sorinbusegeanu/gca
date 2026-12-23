@@ -166,7 +166,10 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
                 score_callback=self._receive_v2_score_result,
                 lifecycle_callback=self._receive_v2_lifecycle_result,
                 indicator_callback=self._receive_v2_indicator_result,
-                text_callback=self._receive_v2_gameplay_text_result)
+                text_callback=self._receive_v2_gameplay_text_result,
+                tesseract_comparator=__import__(
+                    "agents._gcastarter.start_restart",
+                    fromlist=["recognize_lifecycle"]).recognize_lifecycle)
         elif self._ppocr_enabled:
             await asyncio.to_thread(self._ppocr_shadow.update_sinks,
                 self.debug_dump_writer,

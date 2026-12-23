@@ -10,6 +10,7 @@ import re
 import subprocess
 import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Mapping
 from dataclasses import asdict
 
@@ -51,13 +52,20 @@ class PPOCRShadowWorker:
                  score_callback: Callable[[float | int | None, SourceEvidence], None] | None = None,
                  indicator_callback: Callable[[Any, SourceEvidence], None] | None = None,
                  text_callback: Callable[[Any, SourceEvidence], None] | None = None,
-                 lifecycle_callback: Callable[[Any, SourceEvidence, bytes], None] | None = None):
+                 lifecycle_callback: Callable[[Any, SourceEvidence, bytes], None] | None = None,
+                 tesseract_comparator: Callable[[bytes], Any] | None = None):
         self.debug_writer = debug_writer
         self.trace_writer = trace_writer
         self.score_callback = score_callback
         self.indicator_callback = indicator_callback
         self.text_callback = text_callback
         self.lifecycle_callback = lifecycle_callback
+        self.tesseract_comparator = tesseract_comparator
+        self._comparison_pool = ThreadPoolExecutor(max_workers=1,
+            thread_name_prefix="gcastarter-tesseract-comparison")
+        self._comparison_future: Future | None = None
+        self._comparison_item: tuple[str, dict[str, Any], float] | None = None
+        self._comparison_metrics: dict[str, Any] = {}
         self.root = Path(root) if root is not None else Path(__file__).resolve().parents[2]
         self.processor_factory = processor_factory or (lambda: _PPOCRProcess(self.root))
         self._queue: queue.Queue[Any] = queue.Queue(maxsize=1)
@@ -261,6 +269,22 @@ class PPOCRShadowWorker:
                     self._emit(job, result)
                 except Exception as exc:
                     self._report_publication_error(job, exc)
+                self._collect_comparison(wait=False)
+                if (self.tesseract_comparator is not None and
+                        result.get("status") == "complete" and
+                        self._comparison_future is None):
+                    try:
+                        comparator = self.tesseract_comparator
+                        def compare(image=bytes(job.get("screenshot_bytes") or b"")):
+                            start = time.perf_counter()
+                            value = comparator(image)
+                            return value, (time.perf_counter() - start) * 1000.0
+                        self._comparison_future = self._comparison_pool.submit(compare)
+                        self._comparison_item = (
+                            str(job.get("episode_id") or "episode"), dict(result))
+                    except Exception:
+                        self._comparison_future = None
+                        self._comparison_item = None
                 if self.trace_writer is not None and self.debug_writer is not None:
                     try:
                         duration = max(1e-9, time.monotonic() - started_mono)
@@ -314,10 +338,71 @@ class PPOCRShadowWorker:
             self._queue.join()
             self._queue.put(None)
         self._thread.join()
+        self.flush()
+        self._comparison_pool.shutdown(wait=True, cancel_futures=False)
 
     def flush(self) -> None:
         """Wait until all submitted observations have been processed."""
         self._queue.join()
+        self._collect_comparison(wait=True)
+        self._emit_comparison_summaries()
+
+    def _collect_comparison(self, *, wait: bool) -> None:
+        future, item = self._comparison_future, self._comparison_item
+        if future is None or item is None or (not wait and not future.done()):
+            return
+        self._comparison_future = None
+        self._comparison_item = None
+        try:
+            recognition, tess_latency = future.result()
+            if isinstance(recognition, Mapping):
+                tess_text = str(recognition.get("text") or "")
+                tess_state = str(recognition.get("state") or "unknown")
+            else:
+                tess_text = str(getattr(recognition, "text", "") or "")
+                tess_state = str(getattr(recognition, "state", "unknown") or "unknown")
+            result = item[1]
+            capabilities = result.get("capabilities") or {}
+            ppocr = capabilities.get("StartRestart") or {}
+            if not isinstance(ppocr, Mapping):
+                ppocr = {}
+            pp_text = " ".join(str(region.get("text") or "")
+                for region in result.get("regions", ()) if isinstance(region, Mapping))
+            pp_state = str(ppocr.get("state") or "unknown")
+            from agents._gcastarter.start_restart import (
+                LifecycleRecognition, StartRestart)
+            combined = StartRestart._combine_lifecycle_evidence(
+                LifecycleRecognition(tess_state, tess_text),
+                LifecycleRecognition(pp_state, pp_text))
+            pp_latency_data = result.get("latency_ms") or {}
+            pp_latency = (pp_latency_data.get("total")
+                if isinstance(pp_latency_data, Mapping) else None)
+            from agents._gcastarter.ocr_comparison import OCRComparisonMetrics
+            metrics = self._comparison_metrics.setdefault(item[0], OCRComparisonMetrics())
+            metrics.record(tesseract_text=tess_text, ppocr_text=pp_text,
+                tesseract_latency_ms=tess_latency, ppocr_latency_ms=pp_latency,
+                tesseract_state=tess_state, ppocr_state=pp_state,
+                combined_state=combined.state)
+        except Exception:
+            # Shadow comparison failures do not affect OCR output or gameplay.
+            pass
+
+    def _emit_comparison_summaries(self) -> None:
+        summaries, self._comparison_metrics = self._comparison_metrics, {}
+        for episode_id, metrics in summaries.items():
+            payload = metrics.summary()
+            try:
+                if self.debug_writer is not None:
+                    self.debug_writer.submit_event("gcastarter.ocr_comparison_summary",
+                        payload, episode_id=episode_id)
+            except Exception:
+                pass
+            try:
+                if self.trace_writer is not None:
+                    self.trace_writer.emit("gcastarter.ocr_comparison_summary", payload,
+                        correlations={"episode_id": episode_id}, critical=False)
+            except Exception:
+                pass
 
     def update_sinks(self, debug_writer: Any, trace_writer: Any) -> None:
         """Switch episode-scoped output after all prior evidence is committed."""
