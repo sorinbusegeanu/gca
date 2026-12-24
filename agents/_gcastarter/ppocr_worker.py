@@ -1,4 +1,4 @@
-"""Line-protocol PP-OCRv5 worker, launched with the experiment Paddle venv."""
+"""Line-protocol PP-OCR worker, launched with the experiment Paddle venv."""
 from __future__ import annotations
 
 from contextlib import redirect_stdout
@@ -13,10 +13,22 @@ import time
 
 
 MEASUREMENT_CONFIDENCE_THRESHOLD = 0.70
+PPOCR_DETECTION_MODEL_NAME = "PP-OCRv6_tiny_det"
+PPOCR_DETECTION_MODEL_DIRECTORY = "PP-OCRv6_tiny_det_infer"
+PPOCR_DETECTION_LIMIT_SIDE_LEN = 4000
+PPOCR_DETECTION_LIMIT_TYPE = "max"
 
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def _create_detector(text_detection_type, root: Path, device: str):
+    models = root / "data/experiments/ppocrv5_score_recognition/models"
+    return text_detection_type(model_name=PPOCR_DETECTION_MODEL_NAME,
+        model_dir=str(models / PPOCR_DETECTION_MODEL_DIRECTORY), device=device,
+        limit_side_len=PPOCR_DETECTION_LIMIT_SIDE_LEN,
+        limit_type=PPOCR_DETECTION_LIMIT_TYPE)
 
 
 def _regions_and_text(detector, recognizer, image_bytes, *, objective_indicators=()):
@@ -130,7 +142,7 @@ def _regions_and_text(detector, recognizer, image_bytes, *, objective_indicators
             "targeted": True, "indicator_name": name, "indicator_kind": kind,
             "normalized_bbox": [x0 / image.width, y0 / image.height,
                 x1 / image.width, y1 / image.height], "enlargement": round(scale, 3)})
-    return image.size, regions, detection_ms, recognition_ms
+    return image.size, regions, detection_ms, recognition_ms, len(polygons)
 
 
 def _joined_lines(regions):
@@ -445,70 +457,36 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
         "ReadInstructions": instructions}
 
 
-def _regions_need_lifecycle_retry(regions, capabilities):
-    """Flag OCR output that found a text-like punctuation fragment but no cue."""
-    lifecycle = capabilities.get("StartRestart", {})
-    if lifecycle.get("state") in {"start", "restart"}:
-        return False
-    return any(not region.get("targeted") and
-        re.fullmatch(r"[\W_]+", str(region.get("text") or "").strip(), re.UNICODE)
-        for region in regions)
-
-
-def _contrast_enhanced_image(image_bytes):
-    """Return a same-size contrast-normalized screenshot for difficult text."""
-    from io import BytesIO
-    from PIL import Image, ImageOps
-
-    image = Image.open(BytesIO(image_bytes)).convert("RGB")
-    enhanced = ImageOps.autocontrast(ImageOps.grayscale(image)).convert("RGB")
-    output = BytesIO()
-    enhanced.save(output, format="PNG")
-    return output.getvalue()
-
-
-def _recognize_with_lifecycle_fallback(detector, recognizer, image_bytes, *,
+def _recognize_screenshot(detector, recognizer, image_bytes, *,
         objective_indicators=(), visual_button_boxes=()):
-    """Retry lifecycle OCR with contrast normalization only for inconclusive text fragments."""
-    size, regions, detection_ms, recognition_ms = _regions_and_text(
+    """Run and report one original PP-OCR pass for a screenshot."""
+    size, regions, detection_ms, recognition_ms, detected_count = _regions_and_text(
         detector, recognizer, image_bytes, objective_indicators=objective_indicators)
     extraction_started = time.perf_counter()
     capabilities = extract_capabilities(regions, size,
         visual_button_boxes=visual_button_boxes)
     extraction_ms = (time.perf_counter() - extraction_started) * 1000
-    if not _regions_need_lifecycle_retry(regions, capabilities):
-        return size, regions, capabilities, (
-            detection_ms, recognition_ms, extraction_ms)
-
-    enhanced_size, enhanced_regions, retry_detection_ms, retry_recognition_ms = (
-        _regions_and_text(detector, recognizer,
-            _contrast_enhanced_image(image_bytes),
-            objective_indicators=objective_indicators))
-    extraction_started = time.perf_counter()
-    retry_capabilities = extract_capabilities(enhanced_regions, enhanced_size,
-        visual_button_boxes=visual_button_boxes)
-    extraction_ms += (time.perf_counter() - extraction_started) * 1000
-    if retry_capabilities.get("StartRestart", {}).get("state") not in {
-            "start", "restart"}:
-        return size, regions, capabilities, (
-            detection_ms, recognition_ms, extraction_ms)
-
-    merged = []
-    seen = set()
-    for region in (*regions, *enhanced_regions):
-        key = (str(region.get("text") or "").strip().casefold(),
-            tuple(region.get("bbox", ())), bool(region.get("targeted")))
-        if key not in seen:
-            seen.add(key)
-            merged.append(region)
-    extraction_started = time.perf_counter()
-    capabilities = extract_capabilities(merged, size,
-        visual_button_boxes=visual_button_boxes)
-    extraction_ms += (time.perf_counter() - extraction_started) * 1000
-    return size, merged, capabilities, (
-        detection_ms + retry_detection_ms,
-        recognition_ms + retry_recognition_ms, extraction_ms)
-
+    detected_regions = [region for region in regions if not region.get("targeted")]
+    pass_record = {"pass_id": "original", "image_variant": "original",
+        "retry_reason": None,
+        "detected_region_count": int(detected_count),
+        "analyzed_detected_region_count": len(detected_regions),
+        "unprocessed_detected_region_count": max(
+            0, int(detected_count) - len(detected_regions)),
+        "targeted_roi_count": sum(bool(region.get("targeted")) for region in regions),
+        "recognized_region_count": sum(bool(str(region.get("text") or "").strip())
+            for region in detected_regions),
+        "empty_text_region_count": sum(not str(region.get("text") or "").strip()
+            for region in detected_regions),
+        "regions": regions,
+        "lifecycle_state": capabilities.get("StartRestart", {}).get("state"),
+        "lifecycle_text": capabilities.get("StartRestart", {}).get("text", ""),
+        "timing_ms": {"detection": round(detection_ms, 3),
+            "recognition": round(recognition_ms, 3),
+            "extraction": round(extraction_ms, 3)},
+        "disposition": "final_result"}
+    return size, regions, capabilities, (detection_ms, recognition_ms,
+        extraction_ms), [pass_record]
 
 def _inference_device(paddle_module):
     """Use the installed Paddle CUDA backend when it exposes a device."""
@@ -529,8 +507,7 @@ def main():
         from paddleocr import TextDetection, TextRecognition
         device = _inference_device(paddle)
         with redirect_stdout(sys.stderr):
-            detector = TextDetection(model_name="PP-OCRv5_mobile_det",
-                model_dir=str(models / "PP-OCRv5_mobile_det_infer"), device=device)
+            detector = _create_detector(TextDetection, root, device)
             recognizer = TextRecognition(model_name="PP-OCRv5_mobile_rec",
                 model_dir=str(models / "PP-OCRv5_mobile_rec_infer"), device=device)
         print(json.dumps({"ready": True, "inference_device": device}), flush=True)
@@ -547,15 +524,16 @@ def main():
                 from agents._gcastarter.start_restart import _visual_button_rectangles
                 visual_button_boxes = _visual_button_rectangles(image_bytes)
                 size, regions, capabilities, (detection_ms, recognition_ms,
-                    extraction_ms) = (
-                    _recognize_with_lifecycle_fallback(detector, recognizer,
+                    extraction_ms), ocr_passes = (
+                    _recognize_screenshot(detector, recognizer,
                         image_bytes,
                         objective_indicators=request.get("objective_indicators", ()),
                         visual_button_boxes=visual_button_boxes))
             result = {"status": "complete", "inference_started_at_utc": inference_started_at_utc,
                 "inference_completed_at_utc": utc_now(), "image_width": size[0],
                 "inference_device": device,
-                "image_height": size[1], "regions": regions, "capabilities": capabilities,
+                "image_height": size[1], "regions": regions, "ocr_passes": ocr_passes,
+                "capabilities": capabilities,
                 "latency_ms": {"detection": round(detection_ms, 3),
                     "recognition": round(recognition_ms, 3),
                     "extraction": round(extraction_ms, 3),

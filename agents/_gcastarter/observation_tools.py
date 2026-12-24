@@ -139,13 +139,22 @@ def _capability(request: OCRToolInput, name: str) -> ToolResult[None]:
 
 def GetTextRegions(request: OCRToolInput) -> ToolResult[None]:
     """Expose PP-OCR region boxes, text and confidence for one source frame."""
-    regions = tuple(dict(region) for region in request.regions)
+    regions = tuple(dict(region) for region in request.regions
+        if isinstance(region, Mapping)) if isinstance(request.regions, Sequence) else ()
+    malformed_regions = (not isinstance(request.regions, Sequence)
+        or any(not isinstance(region, Mapping) for region in request.regions))
     raw = request.capabilities.get("GetTextRegions", {})
+    if not isinstance(raw, Mapping):
+        return ToolResult("uncertain", {"count": len(regions), "regions": regions},
+            _source(request.source), ("GetTextRegions OCR result is unavailable",))
     status = str(raw.get("status") or ("found" if regions else "uncertain"))
     if status not in {"found", "missing", "uncertain", "error"}:
         status = "uncertain"
+    if malformed_regions and status == "found":
+        status = "uncertain"
     uncertain = (() if status == "found" else
-        (str(raw.get("reason") or "Text region evidence is unavailable or empty"),))
+        (str(raw.get("reason") or ("Malformed text region evidence" if malformed_regions
+            else "Text region evidence is unavailable or empty")),))
     return ToolResult(status, {"count": len(regions), "regions": regions},
         _source(request.source), uncertain)
 

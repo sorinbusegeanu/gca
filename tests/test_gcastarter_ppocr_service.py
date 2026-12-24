@@ -8,6 +8,26 @@ from types import SimpleNamespace
 from agents._gcastarter.ppocr_service import PPOCRService
 
 
+def test_production_ppocr_detector_uses_v6_tiny_native_resolution_profile(tmp_path):
+    from agents._gcastarter import ppocr_worker
+
+    captured = {}
+
+    def detector_factory(**kwargs):
+        captured.update(kwargs)
+        return object()
+
+    ppocr_worker._create_detector(detector_factory, tmp_path, "gpu:0")
+
+    assert captured == {
+        "model_name": "PP-OCRv6_tiny_det",
+        "model_dir": str(tmp_path / "data/experiments/ppocrv5_score_recognition/models/PP-OCRv6_tiny_det_infer"),
+        "device": "gpu:0",
+        "limit_side_len": 4000,
+        "limit_type": "max",
+    }
+
+
 class _Writer:
     def __init__(self):
         self.events = []
@@ -35,6 +55,8 @@ def test_ppocr_service_ocr_preserves_source_observation_correlation():
     writer = _Writer()
     worker = PPOCRService(writer, processor_factory=lambda: lambda image: {
         "regions": [{"text": image.decode(), "confidence": .9}],
+        "ocr_passes": [{"pass_id": "original", "detected_region_count": 1,
+            "analyzed_detected_region_count": 1, "disposition": "final_result"}],
         "capabilities": {"GetScore": {"status": "missing"}},
         "latency_ms": {"detection": 1, "recognition": 2,
                        "extraction": 0, "total": 3}})
@@ -55,6 +77,8 @@ def test_ppocr_service_ocr_preserves_source_observation_correlation():
     assert payload["source_observation_id"] == "episode-A:17"
     assert payload["screenshot_path"] == "/a.jpg"
     assert payload["regions"][0]["text"] == "screenshot-A"
+    assert payload["ocr_passes"][0]["pass_id"] == "original"
+    assert payload["ocr_passes"][0]["analyzed_detected_region_count"] == 1
     assert payload["tool_results"]["GetTextRegions"]["measurements"]["count"] == 1
     assert payload["tool_results"]["GetScore"]["status"] == "missing"
     assert kwargs["observation_id"] == "episode-A:17"
@@ -598,7 +622,7 @@ def test_adjacent_score_regions_are_combined_to_separate_score_from_high_score()
         {"name": "Floor", "kind": "score", "bbox_normalized": [.33, 0, .42, .30]},
         {"name": "Score", "kind": "score", "bbox_normalized": [.43, 0, .52, .30]},
     ]
-    _size, regions, _detect_ms, _recognize_ms = _regions_and_text(
+    _size, regions, _detect_ms, _recognize_ms, _detected_count = _regions_and_text(
         Detector(), recognizer, output.getvalue(), objective_indicators=indicators)
     score = extract_capabilities(regions, (100, 100))["GetScore"]
 
@@ -871,12 +895,12 @@ def test_ppocr_worker_iterates_numpy_detection_polygons_without_truth_check():
             return [{"rec_text": "score", "rec_score": .9}]
 
     polygon = np.array([[[1, 1], [10, 1], [10, 8], [1, 8]]])
-    size, regions, _, _ = _regions_and_text(Detector(polygon), Recognizer(), buffer.getvalue())
+    size, regions, _, _, _ = _regions_and_text(Detector(polygon), Recognizer(), buffer.getvalue())
     assert size == (20, 20)
     assert len(regions) == 1
     assert regions[0]["text"] == "score"
 
-    size, regions, _, _ = _regions_and_text(Detector(np.empty((0, 4, 2))), Recognizer(),
+    size, regions, _, _, _ = _regions_and_text(Detector(np.empty((0, 4, 2))), Recognizer(),
         buffer.getvalue())
     assert size == (20, 20)
     assert regions == []
@@ -909,7 +933,7 @@ def test_targeted_ocr_recovers_missed_blarglike_score_from_retained_screenshot()
             return [{"rec_text": "0", "rec_score": .81}]
 
     recognizer = Recognizer()
-    size, regions, _, _ = _regions_and_text(Detector(), recognizer, image_bytes,
+    size, regions, _, _, _ = _regions_and_text(Detector(), recognizer, image_bytes,
         objective_indicators=requested)
     result = extract_capabilities(regions, size)
 
@@ -951,7 +975,7 @@ def test_targeted_ocr_extracts_cavebots_resources_from_retained_screenshot():
         def predict(self, _crop):
             return [{"rec_text": next(self.results), "rec_score": .9}]
 
-    size, regions, _, _ = _regions_and_text(Detector(), Recognizer(), image_bytes,
+    size, regions, _, _, _ = _regions_and_text(Detector(), Recognizer(), image_bytes,
         objective_indicators=requested)
     result = extract_capabilities(regions, size)
 
@@ -1148,12 +1172,20 @@ def test_ppocr_subprocess_init_and_inference_reads_are_bounded(monkeypatch, tmp_
     assert Process.instances[-1].returncode is not None
 
 
-def test_ppocr_retries_contrast_for_punctuation_only_lifecycle_region():
+def test_ppocr_lifecycle_classifier_accepts_ocr_space_loss_in_restart_instruction():
+    from agents._gcastarter.start_restart import _classify_lifecycle
+
+    result = _classify_lifecycle("press torestart!", (), (1600, 1000))
+
+    assert result.state == "restart"
+
+
+def test_ppocr_does_not_run_a_second_image_pass_for_punctuation_only_text():
     import io
     import numpy as np
     from PIL import Image
 
-    from agents._gcastarter.ppocr_worker import _recognize_with_lifecycle_fallback
+    from agents._gcastarter.ppocr_worker import _recognize_screenshot
 
     image = Image.new("RGB", (40, 20), "white")
     pixels = image.load()
@@ -1177,16 +1209,48 @@ def test_ppocr_retries_contrast_for_punctuation_only_lifecycle_region():
 
         def predict(self, _crop):
             self.calls += 1
-            text = "==" if self.calls == 1 else "MISSIONSUCCESS"
+            text = "=="
             return [{"rec_text": text, "rec_score": .95}]
 
     detector, recognizer = Detector(), Recognizer()
-    _size, _regions, capabilities, _latency = _recognize_with_lifecycle_fallback(
+    _size, _regions, capabilities, _latency, _passes = _recognize_screenshot(
         detector, recognizer, buffer.getvalue())
 
-    assert detector.calls == 2
-    assert capabilities["StartRestart"]["state"] == "restart"
-    assert "MISSIONSUCCESS" in capabilities["StartRestart"]["text"]
+    assert detector.calls == 1
+    assert capabilities["StartRestart"]["state"] == "unknown"
+    assert [item["pass_id"] for item in _passes] == ["original"]
+
+
+def test_ppocr_logs_single_original_pass_when_lifecycle_text_is_inconclusive():
+    import io
+    import numpy as np
+    from PIL import Image
+
+    from agents._gcastarter.ppocr_worker import _recognize_screenshot
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (40, 20), "white").save(buffer, format="PNG")
+    polygon = np.array([[[1, 1], [30, 1], [30, 12], [1, 12]]])
+
+    class Detector:
+        calls = 0
+        def predict(self, _array):
+            self.calls += 1
+            return [{"dt_polys": polygon}]
+
+    class Recognizer:
+        calls = 0
+        def predict(self, _crop):
+            self.calls += 1
+            return [{"rec_text": "==", "rec_score": .95}]
+
+    result = _recognize_screenshot(Detector(), Recognizer(), buffer.getvalue())
+
+    assert len(result) == 5
+    passes = result[4]
+    assert [item["pass_id"] for item in passes] == ["original"]
+    assert passes[0]["regions"][0]["text"] == "=="
+    assert passes[0]["disposition"] == "final_result"
 
 
 def test_lifecycle_classifier_accepts_fused_completion_text_with_trailing_ocr_error():
@@ -1204,7 +1268,7 @@ def test_ppocr_does_not_retry_clean_active_lifecycle_text():
     import numpy as np
     from PIL import Image
 
-    from agents._gcastarter.ppocr_worker import _recognize_with_lifecycle_fallback
+    from agents._gcastarter.ppocr_worker import _recognize_screenshot
 
     buffer = io.BytesIO()
     Image.new("RGB", (40, 20), "white").save(buffer, format="PNG")
@@ -1221,7 +1285,7 @@ def test_ppocr_does_not_retry_clean_active_lifecycle_text():
             return [{"rec_text": "Score: 5", "rec_score": .95}]
 
     detector = Detector()
-    _size, _regions, capabilities, _latency = _recognize_with_lifecycle_fallback(
+    _size, _regions, capabilities, _latency, _passes = _recognize_screenshot(
         detector, Recognizer(), buffer.getvalue())
 
     assert detector.calls == 1

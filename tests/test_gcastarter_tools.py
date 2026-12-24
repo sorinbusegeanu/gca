@@ -45,6 +45,42 @@ def test_missing_ocr_capability_is_uncertain_and_keeps_screenshot_reference():
     assert result.measurements["value"] is None
 
 
+def test_get_text_regions_reports_malformed_capability_without_raising():
+    from agents._gcastarter.observation_tools import GetTextRegions, OCRToolInput
+
+    result = GetTextRegions(OCRToolInput(source=_source("obs-bad", 2.0),
+        regions=({"text": "Score 4"},), capabilities={"GetTextRegions": None}))
+
+    assert result.status == "uncertain"
+    assert result.source.observation_id == "obs-bad"
+    assert result.measurements["count"] == 1
+    assert result.measurements["regions"] == ({"text": "Score 4"},)
+    assert result.uncertainty
+
+
+def test_get_text_regions_preserves_valid_regions_and_flags_malformed_entries():
+    from agents._gcastarter.observation_tools import GetTextRegions, OCRToolInput
+
+    result = GetTextRegions(OCRToolInput(source=_source(),
+        regions=({"text": "Score 4"}, "not-a-region"),
+        capabilities={"GetTextRegions": {"status": "found"}}))
+
+    assert result.status == "uncertain"
+    assert result.measurements["regions"] == ({"text": "Score 4"},)
+    assert result.uncertainty
+
+
+def test_get_text_regions_handles_unavailable_region_collection():
+    from agents._gcastarter.observation_tools import GetTextRegions, OCRToolInput
+
+    result = GetTextRegions(OCRToolInput(source=_source(), regions=None,
+        capabilities={"GetTextRegions": {"status": "found"}}))
+
+    assert result.status == "uncertain"
+    assert result.measurements == {"count": 0, "regions": ()}
+    assert result.uncertainty
+
+
 def test_get_score_is_stateless_and_returns_none_for_unreliable_numeric_text():
     from agents._gcastarter.observation_tools import GetScore, OCRToolInput
 

@@ -70,8 +70,8 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.3.100"
-    assert BENCHMARK_VERSION == "V3.3.100-GCA-Starter"
+    assert VERSION == "V3.3.106"
+    assert BENCHMARK_VERSION == "V3.3.106-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
@@ -105,6 +105,11 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     assert "V3.3.98 rejects adjacent labeled values when extracting an unlabeled targeted score crop" in profile["profile_description"]
     assert "V3.3.99 requests complete, non-overlapping objective indicator boxes including each current value" in profile["profile_description"]
     assert "V3.3.100 combines horizontally adjacent score indicator crops" in profile["profile_description"]
+    assert "V3.3.102 uses a single original PP-OCR pass" in profile["profile_description"]
+    assert "V3.3.103 uses PP-OCRv6 tiny at native screenshot resolution with original preprocessing" in profile["profile_description"]
+    assert "V3.3.104 restores the local OCR model-directory setup required to initialize PP-OCRv6 tiny" in profile["profile_description"]
+    assert "V3.3.105 asks strategic prompt V4 to track player identity across screenshots using position continuity and confirmed movement" in profile["profile_description"]
+    assert "V3.3.106 makes GetTextRegions return typed uncertainty for malformed OCR capability and region data" in profile["profile_description"]
     assert "prevents a positive active-game classification from being overridden by similarity to the initial screen" in profile["profile_description"]
     assert "requires lifecycle OCR evidence before visual similarity can trigger recovery from confirmed active gameplay" in profile["profile_description"]
     assert "lets an in-progress gameplay script finish before using a newly returned strategic priority batch" in profile["profile_description"]

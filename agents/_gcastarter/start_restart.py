@@ -39,6 +39,8 @@ _START_KEY = re.compile(
 )
 _START_TEXT = re.compile(r"\b(title screen|start game|new game|click to start)\b", re.I)
 _RESTART_TEXT = re.compile(r"\b(game over|you died|try again|play again|mission\s*success|mission\s*complete|level\s*complete|victory)\b", re.I)
+_RESTART_INSTRUCTION = re.compile(
+    r"\bpress\s+(?:[a-z]\s+)?to\s*restart\b", re.I)
 _COMPLETION_TEXT = re.compile(r"\b(congratulations?|you win|earned\s+(?:a\s+)?reward|level\s*complete|mission\s*complete|victory)\b", re.I)
 _ACTIVE_HUD = re.compile(r"\b(?:score|health|lives?|energy|level|time)\s*[:#]?\s*\d+", re.I)
 _BUTTON = re.compile(r"\b(ok|start|begin|play|continue|restart|try again|play again)\b", re.I)
@@ -84,7 +86,8 @@ def _fuzzy_phrase(text: str, phrase: str) -> bool:
 
 
 def _lifecycle_cues(text: str) -> tuple[bool, bool]:
-    restart = bool(_RESTART_TEXT.search(text) or _COMPLETION_TEXT.search(text)) or any(
+    restart = bool(_RESTART_TEXT.search(text) or _COMPLETION_TEXT.search(text) or
+        _RESTART_INSTRUCTION.search(text)) or any(
         _fuzzy_phrase(text, phrase) for phrase in (
             "game over", "try again", "play again", "you died", "mission complete",
             "mission success", "level complete", "you win", "congratulations",

@@ -1748,6 +1748,7 @@ def test_strategic_prompt_v2_is_gameplay_only():
     assert "do not fill the response with nearby coordinate or duration variants" in v4[
         "user_prompt"]
     assert "Recommend up to 5 existing scripts" in v4["user_prompt"]
+    assert "Track the player's identity across screenshots using position continuity" in v4["system_prompt"]
     assert "up to {max_scripts} new scripts with up to 4 steps each" in v4["user_prompt"]
     assert "Return the complete valid set" in v4["user_prompt"]
     assert "Compatible script catalogue (up to {max_scripts} script IDs and descriptions):" in v4[

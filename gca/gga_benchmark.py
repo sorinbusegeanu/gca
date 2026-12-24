@@ -8197,3 +8197,52 @@ _VERSION_EXECUTION_PROFILES["V3.3.100-GCA-Starter"] = {
         "; V3.3.100 combines horizontally adjacent score indicator crops so PP-OCR can distinguish current score from neighboring high-score values",
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.100"}
+
+_VERSION_EXECUTION_PROFILES["V3.3.101-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.100-GCA-Starter"],
+    "starter_version": "V3.3.101",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.100-GCA-Starter"]["profile_description"] +
+        "; V3.3.101 records each PP-OCR lifecycle pass, region results, processing counts and selection disposition",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.101"}
+_VERSION_EXECUTION_PROFILES["V3.3.102-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.101-GCA-Starter"],
+    "starter_version": "V3.3.102",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.101-GCA-Starter"]["profile_description"] +
+        "; V3.3.102 uses a single original PP-OCR pass and recognizes OCR-fused 'press to restart' lifecycle instructions",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.102"}
+_VERSION_EXECUTION_PROFILES["V3.3.103-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.102-GCA-Starter"],
+    "starter_version": "V3.3.103",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.102-GCA-Starter"]["profile_description"] +
+        "; V3.3.103 uses PP-OCRv6 tiny at native screenshot resolution with original preprocessing",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.103"}
+_VERSION_EXECUTION_PROFILES["V3.3.104-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.103-GCA-Starter"],
+    "starter_version": "V3.3.104",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.103-GCA-Starter"]["profile_description"] +
+        "; V3.3.104 restores the local OCR model-directory setup required to initialize PP-OCRv6 tiny",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.104"}
+_VERSION_EXECUTION_PROFILES["V3.3.105-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.104-GCA-Starter"],
+    "starter_version": "V3.3.105",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.104-GCA-Starter"]["profile_description"] +
+        "; V3.3.105 asks strategic prompt V4 to track player identity across screenshots using position continuity and confirmed movement",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.105"}
+_VERSION_EXECUTION_PROFILES["V3.3.106-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.105-GCA-Starter"],
+    "starter_version": "V3.3.106",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.105-GCA-Starter"]["profile_description"] +
+        "; V3.3.106 makes GetTextRegions return typed uncertainty for malformed OCR capability and region data",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.106"}
