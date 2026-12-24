@@ -35,29 +35,63 @@ def test_gameplay_response_validates_and_registers_scripts_independently():
     assert result.rejected_scripts == {"bad": "unsupported key: ArrowLeft"}
 
 
-def test_recovery_score_ocr_is_drained_without_entering_reward_context():
+def test_recovery_ocr_buffers_valid_gameplay_evidence_and_discards_recovery_screen():
     import queue
+    from collections import deque
     from agents.gcastarter import GcaStarterPolicy
 
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
     policy._pending_score_results = queue.SimpleQueue()
     policy._pending_indicator_results = queue.SimpleQueue()
+    policy._pending_gameplay_text_results = queue.SimpleQueue()
     policy._indicator_baselines = {}
     policy._pending_score_results.put((0, 150, 1.2, "results-screen", None))
+    policy._pending_indicator_results.put((0, [{"name": "Ore", "value": "90"}],
+        1.2, "results-screen"))
+    policy._pending_gameplay_text_results.put((0, [{"text": "GAME OVER"}],
+        1.2, "results-screen"))
     policy._score_context_generation = 0
     policy._lifecycle_state = "restart"
     policy._gameplay_confirmed = False
+    policy._lifecycle_confirmed_at = None
+    policy._lifecycle_active_observation_ids = set()
+    policy._ppocr_lifecycle_results = {"results-screen": {"lifecycle": {"state": "restart"}}}
+    policy._recovery_measurement_buffers = {name: deque(maxlen=16)
+        for name in ("score", "indicators", "text")}
+    policy._score_execution_history = []
+    policy._gameplay_text_observations = deque(maxlen=16)
+    policy._strategic_interval_s = 10
+    policy._emit_v2_debug_event = lambda *_args: None
+    policy._failure_feedback_execution_ids = set()
+    policy._cpu_failure_execution_history = []
+    policy._failure_assessment_keys = set()
+    policy._register_discovered_control_candidates = lambda *_args: None
 
     assert policy._collect_v2_score_readings(1.3) == ()
-    assert policy._pending_score_results.empty()
+    assert policy._collect_v2_indicator_changes(1.3) == []
+    policy._collect_v2_gameplay_text_observations(1.3)
+    assert len(policy._recovery_measurement_buffers["score"]) == 1
+    assert len(policy._recovery_measurement_buffers["indicators"]) == 1
+    assert len(policy._recovery_measurement_buffers["text"]) == 1
 
-    # Once active play resumes, only a score from the new gameplay context can
-    # initialize the baseline.
+    # A positive active source is retained; the prior recovery screen is not.
+    policy._ppocr_lifecycle_results["active-1"] = {"lifecycle": {"state": "active"}}
+    policy._lifecycle_active_observation_ids.add("active-1")
+    policy._pending_score_results.put((0, 7, 1.8, "active-1", None))
+    policy._pending_indicator_results.put((0, [{"name": "Ore", "value": "90",
+        "reward_semantics": {"direction": "increase"}}], 1.8, "active-1"))
+    policy._pending_gameplay_text_results.put((0, [{"text": "Door open"}],
+        1.8, "active-1"))
     policy._lifecycle_state = "active"
     policy._gameplay_confirmed = True
-    policy._pending_score_results.put((0, 0, 2.0, "new-game", None))
+    policy._lifecycle_confirmed_at = 2.0
     readings = policy._collect_v2_score_readings(2.1)
-    assert [reading["source_observation_id"] for reading in readings] == ["new-game"]
+    assert [reading["source_observation_id"] for reading in readings] == ["active-1"]
+    assert not policy._recovery_measurement_buffers["score"]
+    policy._collect_v2_indicator_changes(2.1)
+    policy._collect_v2_gameplay_text_observations(2.1)
+    assert [row["source_observation_id"] for row in policy._gameplay_text_observations] == [
+        "active-1"]
 
 
 def test_latest_valid_score_retains_null_and_ignores_out_of_order_ocr():
@@ -1563,6 +1597,7 @@ def test_recovery_strategic_request_uses_latest_screenshot_and_waits_for_recover
 
     policy = _activated_real_policy(monkeypatch, allowed_keys={"Space"},
         control_notes="Press Space to start.")
+    policy._lifecycle_state = "restart"
     observation = _production_observation(4.0,
         _jpeg_image(np.zeros((60, 96), dtype=np.float32)))
     policy._gameplay_confirmed = False
@@ -1661,6 +1696,7 @@ def test_recovery_request_uses_async_client_and_extended_response_schema(monkeyp
 
     policy = _activated_real_policy(monkeypatch, allowed_keys={"Space"},
         control_notes="Press Space to start.")
+    policy._lifecycle_state = "restart"
     observation = _production_observation(7.0,
         _jpeg_image(np.zeros((60, 96), dtype=np.float32)))
     policy._lifecycle_recovery = {"recovery_id": "recovery-async", "kind": "restart",
@@ -1745,6 +1781,123 @@ def test_lifecycle_tool_receives_matching_strategic_recovery_action(monkeypatch)
 
     assert handled and action is None
     assert captured[0].strategic_recovery_action == {"key": "Space"}
+
+
+def test_ppocr_service_is_connected_to_source_correlated_lifecycle_observations(monkeypatch):
+    import numpy as np
+    from types import SimpleNamespace
+    from agents._gcastarter import ppocr_service
+    import agents._gcastarter.gameplay as gameplay
+    from agents._gcastarter.start_restart import StartRestartDecision
+
+    created = {}
+    class Worker:
+        def __init__(self, _writer, **kwargs):
+            created.update(kwargs)
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ppocr_service, "PPOCRService", Worker)
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"j"},
+        control_notes="Press J to start.")
+    callback = created["lifecycle_callback"]
+    assert callback.__self__ is policy
+    image = _jpeg_image(np.zeros((60, 96), dtype=np.float32))
+    callback(SimpleNamespace(measurements={"state": "start", "text": "PRESS J TO START",
+        "start_key": "j"}),
+        SimpleNamespace(observation_id="source-17", timestamp_s=1.7), image)
+    captured = []
+    monkeypatch.setattr(gameplay, "StartRestartTool", lambda request:
+        captured.append(request) or SimpleNamespace(value=StartRestartDecision(
+            "start", True, reason="grounded lifecycle recovery")))
+    observation = _production_observation(1.8, image)
+
+    policy._lifecycle_decision(observation, np.zeros((60, 96)), None, "unverified")
+
+    assert captured[0].ppocr_lifecycle["start_key"] == "j"
+    assert captured[0].ppocr_source_observation_id == "source-17"
+    assert captured[0].ppocr_source_image_bytes == image
+
+
+def test_static_control_instructions_ground_keys_without_classifying_initial_screen(monkeypatch):
+    import numpy as np
+    from types import SimpleNamespace
+    import agents._gcastarter.gameplay as gameplay
+    from agents._gcastarter.start_restart import StartRestartDecision
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"j"},
+        control_notes="Press J to start.")
+    captured = []
+    monkeypatch.setattr(gameplay, "StartRestartTool", lambda request:
+        captured.append(request) or SimpleNamespace(value=StartRestartDecision(
+            "unknown", False, reason="lifecycle state unverified")))
+
+    handled, action = policy._lifecycle_decision(_production_observation(.1,
+        _jpeg_image(np.zeros((60, 96), dtype=np.float32))),
+        np.zeros((60, 96)), None, "unverified")
+
+    assert not handled and action is None
+    assert captured[0].start_keys == ("J",)
+
+
+def test_lifecycle_attempt_invalidates_objective_context_once_until_active_confirmation(monkeypatch):
+    import numpy as np
+    from agents._gcastarter.start_restart import StartRestartDecision
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"Space"},
+        control_notes="Press Space to start.")
+    invalidations = []
+    policy._invalidate_v2_score_context = lambda **kwargs: invalidations.append(kwargs)
+    decisions = iter((
+        StartRestartDecision("start", False, reason="recovery candidates exhausted"),
+        StartRestartDecision("start", True,
+            action={"keys": ["Space"]}, reason="grounded lifecycle recovery"),
+        StartRestartDecision("active", False, transition_confirmed=True)))
+    policy._start_restart.observe = lambda *_args, **_kwargs: next(decisions)
+    observation = _production_observation(.5,
+        _jpeg_image(np.zeros((60, 96), dtype=np.float32)))
+
+    for timestamp in (.5, .7, .9):
+        observation = _production_observation(timestamp, observation.image_bytes)
+        policy._lifecycle_decision(observation, np.zeros((60, 96)), None, "unverified")
+
+    assert len(invalidations) == 1
+    assert invalidations[0]["reason"] == "lifecycle_start"
+    assert policy._lifecycle_confirmed_at == .9
+
+
+def test_recovery_execution_evidence_replays_only_after_positive_active_source():
+    from collections import deque
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._gameplay_confirmed = False
+    policy._lifecycle_confirmed_at = None
+    policy._lifecycle_active_observation_ids = set()
+    policy._ppocr_lifecycle_results = {}
+    policy._recovery_execution_evidence = deque(maxlen=16)
+    policy._score_execution_history = deque(maxlen=16)
+    policy._cpu_failure_execution_history = deque(maxlen=16)
+    def previous(execution_id):
+        return {"source": "gcastarter_cpu_script", "script_id": "move",
+            "script_execution_id": execution_id, "step_index": 0, "t": 1.0,
+            "step": {"keys": ["w"], "mouse_buttons": [],
+                "mouse_position": None, "wheel": 0}}
+
+    policy._buffer_or_process_v2_execution_evidence(previous("recovery-exec"),
+        "completed", "recovery-screen", 2.0)
+    policy._buffer_or_process_v2_execution_evidence(previous("active-exec"),
+        "completed", "active-screen", 2.5)
+    policy._lifecycle_active_observation_ids.add("active-screen")
+    policy._gameplay_confirmed = True
+    policy._lifecycle_confirmed_at = 3.0
+
+    policy._buffer_or_process_v2_execution_evidence(previous("confirmed-exec"),
+        "completed", "confirmed-screen", 3.1)
+
+    assert [row["execution_id"] for row in policy._score_execution_history] == [
+        "active-exec", "confirmed-exec"]
 
 
 def test_delayed_ppocr_recovery_result_passes_freshness_gate_on_matching_button():
@@ -2459,12 +2612,18 @@ def test_actual_policy_starts_from_engine_controls_without_llm(monkeypatch):
     title.save(stream, format="JPEG", quality=100)
     policy = _activated_real_policy(monkeypatch, allowed_keys={"Space", "Enter"},
         control_notes="Press Space or Enter to start.")
+    policy._fresh_v2_lifecycle_evidence = lambda observation, image_bytes, _controller: {
+        "lifecycle": {"state": "start", "text": "Press Space or Enter to start",
+            "start_key": "Space"},
+        "source_observation_id": observation.observation_id,
+        "source_image_bytes": image_bytes}
 
     decision = asyncio.run(policy.decide(_production_observation(0.0, stream.getvalue())))
 
     assert policy._strategic_task is None
-    assert decision.decision.plan.actions[0]["steps"][1]["keys"] == ["Space"]
-    assert policy._previous_script["script_id"].startswith("start-space-")
+    assert decision.decision.plan.actions[0]["steps"][0]["keys"] == ["Space"]
+    assert getattr(policy, "_lifecycle_state", "unknown") == "start"
+    assert policy._previous_script is None
 
 
 def test_actual_policy_uses_directional_any_key_start_fallback(monkeypatch):
@@ -2477,11 +2636,16 @@ def test_actual_policy_uses_directional_any_key_start_fallback(monkeypatch):
     title.save(stream, format="JPEG", quality=100)
     policy = _activated_real_policy(monkeypatch, allowed_keys={"ArrowRight"},
         control_notes="Press any key to start.")
+    policy._fresh_v2_lifecycle_evidence = lambda observation, image_bytes, _controller: {
+        "lifecycle": {"state": "start", "text": "Press any key to start"},
+        "source_observation_id": observation.observation_id,
+        "source_image_bytes": image_bytes}
 
     decision = asyncio.run(policy.decide(_production_observation(0.0, stream.getvalue())))
 
-    assert decision.decision.plan.actions[0]["steps"][1]["keys"] == ["ArrowRight"]
-    assert policy._previous_script["script_id"].startswith("start-arrowright-")
+    assert decision.decision.plan.actions[0]["steps"][0]["keys"] == ["ArrowRight"]
+    assert getattr(policy, "_lifecycle_state", "unknown") == "start"
+    assert policy._previous_script is None
 
 
 def test_gameplay_cpu_explorer_candidate_references_a_library_script():
@@ -3052,7 +3216,7 @@ def test_recovery_events_and_memory_invalidation_follow_owned_transition(monkeyp
     started = [payload for event, payload in emitted
         if event == "gcastarter.start_restart" and payload.get("phase") == "recovery_started"]
     assert started == []
-    assert invalidations == []
+    assert invalidations == ["invalidate"]
 
     policy._lifecycle_decision(observation, np.zeros((60, 96), dtype=np.float32), None,
         "unverified")
@@ -3328,8 +3492,8 @@ def test_generic_any_key_lifecycle_fallback_does_not_suppress_movement_recovery(
 
     policy = _activated_real_policy(monkeypatch, allowed_keys={"w", "a"},
         control_notes="Press any key to start. Use W and A to move.")
-    monkeypatch.setattr(start_restart, "recognize_lifecycle", lambda _image:
-        LifecycleRecognition("active", "SCORE 10"))
+    monkeypatch.setattr(start_restart.StartRestart, "_ppocr_recognition",
+        staticmethod(lambda *_args: LifecycleRecognition("active", "SCORE 10")))
     policy.cpu_only = True
     policy._lifecycle_state = "active"
     policy._gameplay_confirmed = True
@@ -4536,7 +4700,6 @@ def test_ppocr_local_worker_is_reused_across_episodes(monkeypatch):
         def __init__(self, writer, **kwargs):
             self.debug_writer = writer
             self.trace_writer = kwargs.get("trace_writer")
-            self.tesseract_comparator = kwargs.get("tesseract_comparator")
             self.closed = 0
             self.drained = 0
             workers.append(self)
@@ -4570,46 +4733,14 @@ def test_ppocr_local_worker_is_reused_across_episodes(monkeypatch):
 
     asyncio.run(run())
     assert len(workers) == 1
-    assert workers[0].tesseract_comparator is None
 
 
-def test_ocr_comparison_workload_is_disabled(monkeypatch):
-    import asyncio
-    from types import SimpleNamespace
-    from agents._gcastarter.agent import GcaStarterGameplayPolicy
-    import agents._gcastarter.ppocr_service as ppocr_service
-
-    workers = []
-    class Worker:
-        def __init__(self, _writer, **kwargs):
-            workers.append(kwargs.get("tesseract_comparator"))
-        def flush(self): pass
-        def close(self): pass
-
-    monkeypatch.setattr(ppocr_service, "PPOCRService", Worker)
-    controls = SimpleNamespace(allowed_keys=(), lifecycle_keys=(), start_keys=(),
-        restart_keys=(), allow_clicks=False)
-    game = SimpleNamespace(player=SimpleNamespace(controls=controls,
-        context=SimpleNamespace(control_notes="")), game_id="game",
-        game_rules="", description="", width=96, height=60)
-    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True,
-        "gcastarter_debug": True, "gcastarter_ocr_comparison_enabled": True})
-
-    async def run():
-        await policy.activate(SimpleNamespace(game=game, episode_id="episode"))
-        await policy.close()
-
-    asyncio.run(run())
-    assert len(workers) == 1
-    assert workers[0] is None
-
-
-def test_gcastarter_policy_disables_tesseract_for_lifecycle_recognition():
+def test_gcastarter_policy_uses_start_restart_without_a_second_ocr_engine():
     from agents._gcastarter.agent import GcaStarterGameplayPolicy
 
     policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True})
 
-    assert policy._start_restart.tesseract_enabled is False
+    assert not hasattr(policy._start_restart, "tesseract_enabled")
 
 
 def test_v3_policy_connects_local_get_score_to_cpu_reward_queue(monkeypatch):
@@ -5265,9 +5396,12 @@ def test_partial_start_click_visual_transition_returns_to_cpu_script_exploration
 
     policy = _activated_real_policy(monkeypatch, allowed_keys={"w"},
         control_notes="Click Play to start. Use W to move.")
-    monkeypatch.setattr(start_restart, "recognize_lifecycle", lambda image:
-        start_restart.LifecycleRecognition("start", "PLAY", button=(.5, .5))
-        if image == title_bytes else start_restart.LifecycleRecognition("active", "SCORE 2"))
+    monkeypatch.setattr(start_restart.StartRestart, "_ppocr_recognition",
+        staticmethod(lambda _lifecycle, _source_id, _source_bytes, _image,
+                observation_id, _threshold:
+            start_restart.LifecycleRecognition("start", "PLAY", button=(.5, .5))
+            if observation_id == "obs-0.0" else
+            start_restart.LifecycleRecognition("active", "SCORE 2")))
     policy._start_restart.asynchronous_ocr = False
     initial = _production_observation(0.0, title_bytes)
     start_decision = asyncio.run(policy.decide(initial))

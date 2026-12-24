@@ -2847,6 +2847,14 @@ _VERSION_EXECUTION_PROFILES["V3.3.76-GCA-Starter"] = {
         "; V3.3.76 aggregates interval execution outcomes by script and verifies the exact history text submitted after prompt compaction",
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.76"}
+_VERSION_EXECUTION_PROFILES["V3.3.77-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.76-GCA-Starter"],
+    "starter_version": "V3.3.77",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.76-GCA-Starter"]["profile_description"] +
+        "; V3.3.77 exposes one asynchronous PP-OCRv5 service as the sole OCR engine for lifecycle and gameplay observations, removing the obsolete Tesseract comparison path",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.77"}
 
 
 def latest_registered_version(agent: str,

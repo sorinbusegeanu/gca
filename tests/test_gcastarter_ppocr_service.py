@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+from types import MethodType
 import time
 from types import SimpleNamespace
 
@@ -30,7 +31,7 @@ def _wait_for(predicate, timeout=2.0):
     return predicate()
 
 
-def test_shadow_ocr_preserves_source_observation_correlation():
+def test_ppocr_service_ocr_preserves_source_observation_correlation():
     writer = _Writer()
     worker = PPOCRService(writer, processor_factory=lambda: lambda image: {
         "regions": [{"text": image.decode(), "confidence": .9}],
@@ -73,7 +74,7 @@ def test_ppocr_worker_selects_gpu_only_when_cuda_device_is_available():
     assert _inference_device(cpu) == "cpu"
 
 
-def test_shadow_worker_delivers_source_correlated_resource_indicators():
+def test_ppocr_service_worker_delivers_source_correlated_resource_indicators():
     from agents._gcastarter.observation_tools import ScreenshotEvidence, ToolResult
     delivered = []
     worker = PPOCRService(None, processor_factory=lambda: lambda image: {
@@ -95,7 +96,7 @@ def test_shadow_worker_delivers_source_correlated_resource_indicators():
     assert source.timestamp_s == 2.0
 
 
-def test_shadow_worker_delivers_get_text_regions_with_source_evidence():
+def test_ppocr_service_worker_delivers_get_text_regions_with_source_evidence():
     from agents._gcastarter.observation_tools import ScreenshotEvidence, ToolResult
     delivered = []
     worker = PPOCRService(None, processor_factory=lambda: lambda image: {
@@ -117,7 +118,7 @@ def test_shadow_worker_delivers_get_text_regions_with_source_evidence():
     assert source.timestamp_s == 4.25
 
 
-def test_shadow_worker_records_debug_cpu_utilization_with_observation_correlation():
+def test_ppocr_service_worker_records_debug_cpu_utilization_with_observation_correlation():
     class DebugSink:
         def submit_event(self, *_args, **_kwargs):
             pass
@@ -156,7 +157,10 @@ def test_indicator_change_logging_preserves_missing_values_and_correlates_script
         _indicator_source_generations={}, _score_source_lock=threading.Lock(),
         _lifecycle_state="active", _gameplay_confirmed=True,
         _score_execution_history=[{"execution_id": "exec-1", "arm": ("script", "script-A"),
-            "started_at_s": 1.1, "completed_at_s": 1.8}], events=[])
+            "started_at_s": 1.1, "completed_at_s": 1.8}], events=[],
+        _lifecycle_confirmed_at=None)
+    policy._take_v2_lifecycle_buffered_evidence = MethodType(
+        GcaStarterGameplayMixin._take_v2_lifecycle_buffered_evidence, policy)
     policy._indicator_numeric_value = GcaStarterGameplayMixin._indicator_numeric_value
     policy._emit_v2_debug_event = lambda kind, payload: policy.events.append((kind, dict(payload)))
     policy._emit_score_debug_events = lambda *_args: None
@@ -233,7 +237,10 @@ def test_gameplay_text_observation_preserves_ocr_and_overlapping_execution_evide
         _gameplay_text_observations=__import__("collections").deque(maxlen=64),
         _score_execution_history=[{"execution_id": "exec-1", "arm": ("script", "script-A"),
             "started_at_s": 1.0, "completed_at_s": 2.0}],
-        _lifecycle_state="active", _gameplay_confirmed=True, events=[])
+        _lifecycle_state="active", _gameplay_confirmed=True, events=[],
+        _lifecycle_confirmed_at=None)
+    policy._take_v2_lifecycle_buffered_evidence = MethodType(
+        GcaStarterGameplayMixin._take_v2_lifecycle_buffered_evidence, policy)
     policy._emit_v2_debug_event = lambda kind, payload: policy.events.append((kind, dict(payload)))
     GcaStarterGameplayMixin._receive_v2_gameplay_text_result(policy,
         SimpleNamespace(measurements={"regions": [{"text": "Cannot reach that block",
@@ -296,7 +303,7 @@ def test_failure_assessment_requires_exact_ocr_and_source_execution_evidence():
     assert accepted[0]["request_source_observation_id"] == "o3"
 
 
-def test_shadow_worker_delivers_start_restart_with_its_source_screenshot():
+def test_ppocr_service_worker_delivers_start_restart_with_its_source_screenshot():
     writer = _Writer()
     delivered = []
     worker = PPOCRService(writer, processor_factory=lambda: lambda image: {
@@ -322,7 +329,7 @@ def test_shadow_worker_delivers_start_restart_with_its_source_screenshot():
     assert image == b"restart-screen"
 
 
-def test_shadow_worker_passes_known_indicator_regions_and_keeps_result_source():
+def test_ppocr_service_worker_passes_known_indicator_regions_and_keeps_result_source():
     writer = _Writer()
     received = []
 
@@ -350,7 +357,7 @@ def test_shadow_worker_passes_known_indicator_regions_and_keeps_result_source():
     assert event["tool_results"]["GetScore"]["source"]["observation_id"] == "ep:9"
 
 
-def test_v2_submits_retained_regions_to_shadow_worker(monkeypatch):
+def test_v2_submits_retained_regions_to_ppocr_service(monkeypatch):
     import os
     import queue
     import threading
@@ -382,7 +389,7 @@ def test_v2_submits_retained_regions_to_shadow_worker(monkeypatch):
     assert policy._ppocr_service.kwargs["objective_indicators"] == policy._objective_indicators
 
 
-def test_shadow_ocr_processes_latest_waiting_frame_without_blocking_submitters():
+def test_ppocr_service_ocr_processes_latest_waiting_frame_without_blocking_submitters():
     writer = _Writer()
     processing_started = threading.Event()
     release_processing = threading.Event()
@@ -419,7 +426,7 @@ def test_shadow_ocr_processes_latest_waiting_frame_without_blocking_submitters()
         "episode:1", "episode:3"]
 
 
-def test_shadow_ocr_submission_is_inert_without_debug_writer():
+def test_ppocr_service_ocr_submission_is_inert_without_debug_writer():
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
 
     class Policy(GcaStarterGameplayMixin):
@@ -613,7 +620,7 @@ def test_standalone_v2_debug_policy_starts_ppocr_and_captures_observation(monkey
     assert writer.closed
 
 
-def test_shadow_extractor_reports_capabilities_with_regions_or_missing_status():
+def test_ppocr_service_extractor_reports_capabilities_with_regions_or_missing_status():
     from agents._gcastarter.ppocr_worker import extract_capabilities
 
     regions = [
@@ -640,7 +647,7 @@ def test_shadow_extractor_reports_capabilities_with_regions_or_missing_status():
     assert missing["ReadInstructions"]["status"] == "missing"
 
 
-def test_shadow_score_extractor_accepts_currency_symbols_as_score_identifiers():
+def test_ppocr_service_score_extractor_accepts_currency_symbols_as_score_identifiers():
     from agents._gcastarter.ppocr_worker import extract_capabilities
 
     for text in ("$ 260", "£ 260", "€ 260", "$260", "£260", "€260"):
@@ -651,7 +658,7 @@ def test_shadow_score_extractor_accepts_currency_symbols_as_score_identifiers():
         assert result["GetScore"]["text"] == text
 
 
-def test_shadow_score_extractor_accepts_points_and_rejects_standalone_counter():
+def test_ppocr_service_score_extractor_accepts_points_and_rejects_standalone_counter():
     from agents._gcastarter.ppocr_worker import extract_capabilities
 
     for text in ("260 pts", "260 points", "260 pt"):
@@ -666,7 +673,7 @@ def test_shadow_score_extractor_accepts_points_and_rejects_standalone_counter():
     assert standalone["value"] is None
 
 
-def test_shadow_score_extractor_ignores_unlabeled_numeric_counters():
+def test_ppocr_service_score_extractor_ignores_unlabeled_numeric_counters():
     from agents._gcastarter.ppocr_worker import extract_capabilities
 
     score = extract_capabilities([
@@ -916,7 +923,7 @@ def test_ppocr_worker_recreates_failed_subprocess_processor(monkeypatch):
 def test_ppocr_subprocess_init_and_inference_reads_are_bounded(monkeypatch, tmp_path):
     import queue
     import pytest
-    import agents._gcastarter.ppocr_service as shadow
+    import agents._gcastarter.ppocr_service as service_module
 
     class Stream:
         def __init__(self, initial=()):
@@ -957,20 +964,20 @@ def test_ppocr_subprocess_init_and_inference_reads_are_bounded(monkeypatch, tmp_
             assert timeout is not None
             return self.returncode
 
-    monkeypatch.setattr(shadow.subprocess, "Popen", Process)
-    monkeypatch.setattr(shadow, "PPOCR_PROCESS_INIT_TIMEOUT_S", .02, raising=False)
-    monkeypatch.setattr(shadow, "PPOCR_PROCESS_INFERENCE_TIMEOUT_S", .02, raising=False)
+    monkeypatch.setattr(service_module.subprocess, "Popen", Process)
+    monkeypatch.setattr(service_module, "PPOCR_PROCESS_INIT_TIMEOUT_S", .02, raising=False)
+    monkeypatch.setattr(service_module, "PPOCR_PROCESS_INFERENCE_TIMEOUT_S", .02, raising=False)
     python = tmp_path / "python"
     python.touch()
     monkeypatch.setenv("GCA_PPOCR_PYTHON", str(python))
 
     Process.next_stdout = Stream()
     with pytest.raises(TimeoutError, match="initialization timed out"):
-        shadow._PPOCRProcess(tmp_path)
+        service_module._PPOCRProcess(tmp_path)
     assert Process.instances[-1].returncode is not None
 
     Process.next_stdout = Stream(['{"ready":true}\n'])
-    processor = shadow._PPOCRProcess(tmp_path)
+    processor = service_module._PPOCRProcess(tmp_path)
     with pytest.raises(TimeoutError, match="inference response timed out"):
         processor(b"image")
     processor.close()

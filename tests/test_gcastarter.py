@@ -480,7 +480,7 @@ def test_notebook_visual_exploration_contributes_its_weighted_reward():
                                   last_action={"dropped": []}))
 
     assert explorer.diff >= 6.0
-    assert explorer.stats[explorer.arm][0] > 2.0
+    assert explorer.stats[explorer.arm][0] > 1.8
 
 
 def test_notebook_does_not_credit_idle_for_ambient_visual_change():
@@ -566,7 +566,7 @@ def test_delayed_score_gain_is_credited_when_one_verified_execution_matches_inte
          "verified_executions": ({"execution_id": "exec-a", "arm": arm_a,
              "started_at_s": .05, "completed_at_s": .15},)},))
 
-    assert explorer.stats[arm_a][0] == pytest.approx(5 / 15)
+    assert explorer.stats[arm_a][0] == pytest.approx(0.5 * (5 / 15))
     assert explorer.stats.get(arm_b) is None
 
 
@@ -760,6 +760,89 @@ def test_score_progress_is_normalized_to_its_component_weight():
     assert -0.5 <= event["applied_reward"] <= 0.5
 
 
+def test_fixed_reward_weights_do_not_redistribute_missing_components():
+    from agents._gcastarter.cpu import NotebookExplorer
+    assert NotebookExplorer._redistributed_reward_weights(
+        {"score": True, "objective": False, "visual": False}) == {
+            "score": .50, "objective": .35, "visual": .15}
+
+
+def test_unchanged_valid_score_is_measured_zero_not_missing():
+    from agents._gcastarter.cpu import NotebookExplorer
+    explorer = NotebookExplorer(seed=2)
+    explorer._score_reward(({"value": 12, "source_timestamp_s": 1.0},), False)
+    same = {"value": 12, "source_timestamp_s": 2.0}
+    explorer._score_reward((same,), False)
+    event = explorer.take_score_debug_events()[-1]
+    assert event["attribution_status"] == "no_score_change"
+    assert event["applied_reward"] == 0
+    assert same["value"] == 12
+
+
+def test_execution_attempt_count_is_once_and_independent_of_reward_updates():
+    from agents._gcastarter.cpu import NotebookExplorer
+    explorer = NotebookExplorer(seed=2)
+    arm = ("script", "multi-observation")
+    explorer.arms.append(arm)
+    assert explorer.record_execution_attempt("exec-1", arm)
+    assert not explorer.record_execution_attempt("exec-1", arm)
+    explorer._credit_arm(arm, .1)
+    explorer._credit_arm(arm, .2)
+    assert explorer.execution_counts[arm] == 1
+    assert explorer.stats[arm][1] == pytest.approx(1.92)
+
+
+def test_maintenance_reward_uses_desired_resource_range():
+    from agents._gcastarter.cpu import NotebookExplorer
+    explorer = NotebookExplorer(seed=2)
+    arm = ("script", "preserve-resource")
+    explorer.arms.append(arm)
+    base = {"indicator_kind": "resource", "reward_semantics": {
+        "direction": "maintain", "target_range": [40, 60]},
+        "executions": [{"script_id": arm[1], "execution_id": "exec-1",
+            "physical_execution_status": "completed"}]}
+    improved = dict(base, previous_value=20, current_value=45)
+    deteriorated = dict(base, previous_value=50, current_value=20)
+    assert explorer._indicator_reward([improved])[0] > 0
+    assert explorer._indicator_reward([deteriorated])[0] < 0
+
+
+def test_grouped_resource_consumption_requires_same_execution_and_interval():
+    from agents._gcastarter.cpu import NotebookExplorer
+    explorer = NotebookExplorer(seed=2)
+    arm = ("script", "spend-for-progress")
+    explorer.arms.append(arm)
+    resource = {"indicator_kind": "resource", "previous_value": 10,
+        "current_value": 8, "reward_semantics": {"direction": "decrease", "group": "g"},
+        "measurement_interval": (0, 1), "executions": [{"script_id": arm[1],
+            "execution_id": "e1", "physical_execution_status": "completed"}]}
+    progress = {"indicator_kind": "score", "previous_value": 2, "current_value": 4,
+        "reward_semantics": {"direction": "increase", "group": "g"},
+        "measurement_interval": (0, 1), "executions": [{"script_id": arm[1],
+            "execution_id": "e2", "physical_execution_status": "completed"}]}
+    assert explorer._indicator_reward([resource, progress])[0] < 0
+    progress["executions"] = [{"script_id": arm[1], "execution_id": "e1",
+        "physical_execution_status": "completed"}]
+    assert explorer._indicator_reward([resource, progress])[0] > 0
+
+
+def test_objective_attribution_is_computed_per_script():
+    from agents._gcastarter.cpu import NotebookExplorer
+    explorer = NotebookExplorer(seed=2)
+    a, b = ("script", "a"), ("script", "b")
+    explorer.arms.extend([a, b])
+    rows = [{"indicator_kind": "resource", "previous_value": 10,
+        "current_value": 15, "reward_semantics": {"direction": "increase"},
+        "executions": [{"script_id": "a", "execution_id": "ea",
+            "physical_execution_status": "completed"}]},
+        {"indicator_kind": "resource", "previous_value": 10,
+        "current_value": 6, "reward_semantics": {"direction": "decrease"},
+        "executions": [{"script_id": "b", "execution_id": "eb",
+            "physical_execution_status": "completed"}]}]
+    result = explorer._indicator_rewards(rows)
+    assert result[a][0] > 0 and result[b][0] > 0
+
+
 def test_score_reward_availability_requires_positive_delta_and_unique_arm():
     from agents._gcastarter.cpu import NotebookExplorer
 
@@ -853,13 +936,13 @@ def test_resource_consumption_is_rewarded_only_with_grouped_progress():
     assert unproductive_resolves is False
 
 
-def test_reward_weights_redistribute_across_available_components():
+def test_reward_weights_remain_fixed_when_components_are_unavailable():
     from agents._gcastarter.cpu import NotebookExplorer
 
     weights = NotebookExplorer._redistributed_reward_weights({
         "score": True, "objective": False, "visual": True})
 
-    assert weights == pytest.approx({"score": 0.5 / 0.65, "visual": 0.15 / 0.65})
+    assert weights == pytest.approx({"score": .50, "objective": .35, "visual": .15})
 
 
 def test_missing_indicator_measurement_keeps_last_valid_baseline():
@@ -872,6 +955,9 @@ def test_missing_indicator_measurement_keeps_last_valid_baseline():
         _score_context_generation=0, _lifecycle_state="active",
         _gameplay_confirmed=True, _score_execution_history=[], events=[])
     policy._indicator_numeric_value = GcaStarterGameplayMixin._indicator_numeric_value
+    policy._take_v2_lifecycle_buffered_evidence = lambda kind, pending, now: \
+        GcaStarterGameplayMixin._take_v2_lifecycle_buffered_evidence(
+            policy, kind, pending, now)
     policy._emit_v2_debug_event = lambda *_args: None
     policy._indicator_baselines["ore"] = {"name": "Ore", "value": 8,
         "kind": "resource", "source_observation_id": "o1",

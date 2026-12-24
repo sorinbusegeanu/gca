@@ -9,25 +9,24 @@ def _image(color=(20, 20, 20)):
     return stream.getvalue()
 
 
-def test_eval_monitor_independently_confirms_success_and_retains_evidence(monkeypatch, tmp_path):
+def test_eval_monitor_uses_ppocr_recognition_and_retains_evidence(tmp_path):
     from agents._gcastarter import start_restart
 
-    recognitions = iter((start_restart.LifecycleRecognition("restart", "GAME OVER"),
-        start_restart.LifecycleRecognition("active", "SCORE 4"),
-        start_restart.LifecycleRecognition("active", "SCORE 5")))
-    monkeypatch.setattr(start_restart, "evaluate_lifecycle_evidence", lambda _image: next(recognitions))
     monitor = start_restart.StartRestartEvaluationMonitor(5, tmp_path)
     started = monitor.observe(_image(), elapsed_s=5, observation_id="obs-start",
         feature_action={"keys": ["r"]}, feature_attempt_id="attempt-1",
-        previous_execution_status=None)
+        previous_execution_status=None,
+        recognition=start_restart.LifecycleRecognition("restart", "GAME OVER"))
     assert started[0]["phase"] == "opportunity_started"
     complete = monitor.observe(_image((25, 20, 20)), elapsed_s=7,
         observation_id="obs-active", feature_action=None,
         previous_execution_status="completed",
-        previous_execution_attempt_id="attempt-1")
+        previous_execution_attempt_id="attempt-1",
+        recognition=start_restart.LifecycleRecognition("active", "SCORE 4"))
     assert not any(event["phase"] == "opportunity_evaluated" for event in complete)
     complete = monitor.observe(_image((30, 20, 20)), elapsed_s=8,
-        observation_id="obs-active-confirmed", feature_action=None)
+        observation_id="obs-active-confirmed", feature_action=None,
+        recognition=start_restart.LifecycleRecognition("active", "SCORE 5"))
     outcome = next(event for event in complete if event["phase"] == "opportunity_evaluated")
     assert outcome["success"] is True
     assert outcome["duration_s"] == 3
@@ -37,7 +36,7 @@ def test_eval_monitor_independently_confirms_success_and_retains_evidence(monkey
     assert (tmp_path / "obs-active-confirmed.png").is_file()
 
 
-def test_v2_reuses_screenshot_ocr_for_evaluation_without_a_second_blocking_pass(monkeypatch):
+def test_v2_reuses_ppocr_result_for_evaluation_without_a_second_pass(monkeypatch):
     from types import SimpleNamespace
     import numpy as np
     from agents._gcastarter import start_restart
@@ -47,9 +46,6 @@ def test_v2_reuses_screenshot_ocr_for_evaluation_without_a_second_blocking_pass(
     image = _image()
     recognition = start_restart.LifecycleRecognition("start", "PRESS SPACE TO START",
         start_key="Space")
-    monkeypatch.setattr(start_restart, "recognize_lifecycle", lambda _image: recognition)
-    monkeypatch.setattr(start_restart, "evaluate_lifecycle_evidence", lambda _image:
-        (_ for _ in ()).throw(AssertionError("evaluation repeated blocking OCR")))
     policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True})
     policy._start_restart = start_restart.StartRestart(asynchronous_ocr=False)
     policy._start_restart_eval = start_restart.StartRestartEvaluationMonitor()
@@ -66,9 +62,25 @@ def test_v2_reuses_screenshot_ocr_for_evaluation_without_a_second_blocking_pass(
     policy._lifecycle_script_ids = set()
     policy._lifecycle_state = "unknown"
     policy._lifecycle_recovery = None
-    policy.explorer = SimpleNamespace(arm=None)
+    policy.explorer = SimpleNamespace(arm=None, reset_score_baseline=lambda **_kwargs: None,
+        last_cumulative_score=None, take_score_debug_events=lambda: [])
+    policy._score_context_generation = 0
+    policy._score_source_lock = __import__("threading").Lock()
+    policy._score_source_generations = {}
+    policy._indicator_source_generations = {}
+    policy._pending_score_results = __import__("queue").SimpleQueue()
+    policy._pending_indicator_results = __import__("queue").SimpleQueue()
+    policy._pending_gameplay_text_results = __import__("queue").SimpleQueue()
+    policy._indicator_baselines = {}
+    policy._emit_score_debug_events = lambda *_args: None
+    policy._emit_v2_debug_event = lambda *_args: None
     observation = SimpleNamespace(image_bytes=image, screenshot_path=None,
         public_info={"fps": 20}, t=0.2, observation_id="ocr-reuse-observation")
+    policy._fresh_v2_lifecycle_evidence = lambda *_args: {
+        "lifecycle": {"state": "start", "text": recognition.text,
+            "start_key": "Space"},
+        "source_observation_id": observation.observation_id,
+        "source_image_bytes": image}
 
     handled, action = policy._lifecycle_decision(observation,
         np.zeros((60, 96), dtype=np.uint8), None, "unverified")
@@ -79,42 +91,36 @@ def test_v2_reuses_screenshot_ocr_for_evaluation_without_a_second_blocking_pass(
     assert len(policy._start_restart_eval.pending["attempts"]) == 1
 
 
-def test_eval_monitor_marks_timeout_and_counts_false_activation(monkeypatch):
+def test_eval_monitor_marks_timeout_and_counts_false_activation():
     from agents._gcastarter import start_restart
 
     recognition = start_restart.LifecycleRecognition("restart", "TRY AGAIN")
-    monkeypatch.setattr(start_restart, "evaluate_lifecycle_evidence", lambda _image: recognition)
     monitor = start_restart.StartRestartEvaluationMonitor(5)
     monitor.observe(_image(), elapsed_s=1, observation_id="r0",
-        feature_action={"keys": ["r"]}, previous_execution_status=None)
+        feature_action={"keys": ["r"]}, previous_execution_status=None,
+        recognition=recognition)
     timeout = monitor.finish(elapsed_s=12)
     assert timeout["success"] is False
     assert timeout["reason"] == "duration_expired"
 
-    monkeypatch.setattr(start_restart, "evaluate_lifecycle_evidence", lambda _image:
-        start_restart.LifecycleRecognition("active", "SCORE 5"))
     false_event = monitor.observe(_image(), elapsed_s=13, observation_id="active0",
-        feature_action={"keys": ["r"]}, previous_execution_status="completed")
+        feature_action={"keys": ["r"]}, previous_execution_status="completed",
+        recognition=start_restart.LifecycleRecognition("active", "SCORE 5"))
     assert monitor.false_activations == 0
     false_event = monitor.observe(_image((25, 25, 25)), elapsed_s=14,
         observation_id="active1", feature_action={"keys": ["r"]},
-        previous_execution_status="completed")
+        previous_execution_status="completed",
+        recognition=start_restart.LifecycleRecognition("active", "SCORE 5"))
     assert monitor.false_activations == 1
     assert any(event["phase"] == "false_activation" for event in false_event)
 
 
-def test_start_and_restart_causes_share_the_five_opportunity_limit(monkeypatch):
+def test_start_and_restart_causes_share_the_five_opportunity_limit():
     from agents._gcastarter import start_restart
 
     states = ("start", "active", "active", "restart", "active", "active",
         "start", "active", "active", "restart", "active", "active",
         "start", "active", "active")
-    def assess(_image):
-        state = next(state_iter)
-        return start_restart.LifecycleRecognition(state,
-            "GAME OVER" if state in {"start", "restart"} else "SCORE 4")
-    state_iter = iter(states)
-    monkeypatch.setattr(start_restart, "evaluate_lifecycle_evidence", assess)
     monitor = start_restart.StartRestartEvaluationMonitor(5)
     current_attempt = None
     for index in range(15):
@@ -124,7 +130,9 @@ def test_start_and_restart_causes_share_the_five_opportunity_limit(monkeypatch):
         monitor.observe(_image(), elapsed_s=index, observation_id=f"obs-{index}",
             feature_action=action, feature_attempt_id=attempt_id,
             previous_execution_status="completed" if state == "active" and current_attempt else None,
-            previous_execution_attempt_id=current_attempt)
+            previous_execution_attempt_id=current_attempt,
+            recognition=start_restart.LifecycleRecognition(state,
+                "GAME OVER" if state in {"start", "restart"} else "SCORE 4"))
         if action:
             current_attempt = attempt_id
         elif state == "active" and current_attempt:

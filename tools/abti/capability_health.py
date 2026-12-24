@@ -69,7 +69,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("gcastarter_agent57_strategy_selection", "Opt-in score-driven GCA Starter strategy selection", "use_agent57"),
     CapabilityDefinition("gcastarter_visible_score_feedback", "Asynchronous visible-score extraction and strategy reward feedback", "use_agent57"),
     CapabilityDefinition("gcastarter_debug_evidence", "Optional correlated GCA Starter debug evidence capture", "gcastarter_debug"),
-    CapabilityDefinition("gcastarter_ppocr_service", "Asynchronous PP-OCRv5 shadow extraction using CUDA when available, with CPU fallback", "gcastarter_debug"),
+    CapabilityDefinition("gcastarter_ppocr_service", "Asynchronous PP-OCRv5 extraction using CUDA when available, with CPU fallback", "gcastarter_debug"),
     CapabilityDefinition("gcastarter_objective_indicator_change_logging", "Source-correlated changes in valid OCR resource indicator values with overlapping executed scripts", "gcastarter_debug"),
     CapabilityDefinition("gcastarter_objective_reward_learning", "Normalized objective-indicator rewards credited to verified GCA Starter scripts", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_gameplay_failure_feedback", "OCR failure messages correlated with completed executions and applied to CPU action learning", "gcastarter_debug"),

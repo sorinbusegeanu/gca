@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 7.157
+# GCA Development Roadmap — Revision 7.158
 
 **Revision date:** 2026-12-24
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,7 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 7.158 | 2026-12-24 | Registers GCA Starter V3.3.77. Standardizes the runtime on `PPOCRService` and one PP-OCRv5 recognition worker; StartRestart and its evaluator use source-correlated PP-OCR evidence as the sole textual lifecycle input. Removes the obsolete Tesseract comparison path and updates service, lifecycle and debug reporting tests. Relevant unit tests pass; no gameplay benchmark was run, so score impact is unvalidated. See `docs/experiments/GCA-Starter-V3.3.77-ppocr-service-only.md`. |
 | 7.157 | 2026-12-24 | Registers GCA Starter V3.3.76. Execution history groups nonconsecutive rows by script and unique invocation ID, derives completion from full script-step evidence, and includes failed/interrupted CPU and strategic gameplay invocations. Objective changes and OCR feedback use the interval since the previous strategic observation. The trace records the exact history section from the final prompt after compaction alongside raw evidence. Focused GCA Starter tests pass; score impact is unvalidated. See `docs/experiments/GCA-Starter-V3.3.76-execution-history-consolidation.md`. |
 | 7.156 | 2026-12-24 | Registers GCA Starter V3.3.75. Empties `agents/_gcastarter/memory.md` and disables automatic transferable-memory consolidation from `--train`. Gameplay keeps reading through the existing cross-game memory loader; the standalone consolidation module and memory APIs remain available for future explicit workflows. Focused training-memory and version tests pass; gameplay impact is unvalidated. See `docs/experiments/GCA-Starter-V3.3.75-disable-automatic-memory-accumulation.md`. |
 | 7.155 | 2026-12-24 | Registers GCA Starter V3.3.74. V5 uses stable, episode-scoped MECHANICS, TECHNIQUES, FAILURES and SPATIAL entries with atomic ADD/UPDATE/REMOVE/MERGE updates and category word budgets. Scene transitions expire SPATIAL knowledge. Gameplay plans retain continuity and are limited to 50 words. V5 memory and plan are included in normal and final prompt compaction. Focused memory, prompt, plan and version tests pass; gameplay score impact is unvalidated. See `docs/experiments/GCA-Starter-V3.3.74-structured-episode-memory.md`. |

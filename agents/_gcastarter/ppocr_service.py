@@ -1,4 +1,4 @@
-"""Asynchronous PP-OCRv5 debug-only shadow observation worker."""
+"""Asynchronous PP-OCRv5 service for source-correlated observations."""
 from __future__ import annotations
 
 from datetime import datetime, timezone

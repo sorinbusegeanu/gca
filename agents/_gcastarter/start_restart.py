@@ -311,11 +311,11 @@ class StartRestartDecision:
 
 
 class StartRestartEvaluationMonitor:
-    """Evaluate lifecycle opportunities directly from screenshots and runtime feedback.
+    """Evaluate lifecycle opportunities from PP-OCR evidence and runtime feedback.
 
     This monitor owns no actions and never reads the StartRestart controller's
-    state. It independently re-recognizes screenshots and correlates visible
-    transitions with the prior action's physical execution result.
+    state. It consumes source-correlated PP-OCR classifications and relates
+    observed transitions to physical execution feedback.
     """
 
     def __init__(self, max_opportunities: int = 5,
@@ -966,6 +966,12 @@ class StartRestart:
         self._last_raw_recognition_observation_id = raw_observation_id
         self._last_raw_recognition_source_observation_id = raw_source_observation_id
         recognition = self._apply_visual_reference(recognition, image)
+        if (recognition.state == "active" and
+                not _ACTIVE_HUD.search(recognition.text)):
+            recognition = LifecycleRecognition("unknown", recognition.text,
+                recognition.button, recognition.restart_key, recognition.start_key,
+                recognition.alternative_restart_keys, recognition.alternative_start_keys,
+                recognition.alternative_buttons, recognition.button_regions_normalized)
         self._samples = self._samples[-SAMPLES_REQUIRED:]
         self._last_recognition = recognition
         deferred = self._deferred_execution_feedback
@@ -1030,9 +1036,11 @@ class StartRestart:
                 # menu. Keep the opportunity reference, but refresh candidates
                 # for the new classification after any pending native action
                 # finishes.
-                if recognition.state != self.state:
+                next_state = ("restart" if recognition.state == "start" and
+                    self._has_been_active else recognition.state)
+                if next_state != self.state:
                     self._recovery_candidates_dirty = True
-                self.state = recognition.state
+                self.state = next_state
             active_evidence = (recognition.state == "active" and
                 bool(_ACTIVE_HUD.search(recognition.text)))
             recovery_progress = (recognition.state == "unknown" and
@@ -1044,6 +1052,14 @@ class StartRestart:
                 self._active_confirmations = 0
                 self._recovery_screen_image = image.copy()
                 self._recovery_candidates_dirty = True
+                if (self._previous_attempt is not None and previous_execution_attempt_id ==
+                        self._previous_attempt.get("attempt_id") and
+                        previous_execution_status in terminal_statuses):
+                    self._previous_attempt = None
+                    if (self._deferred_execution_feedback is not None and
+                            self._deferred_execution_feedback.get("attempt_id") ==
+                            previous_execution_attempt_id):
+                        self._deferred_execution_feedback = None
                 return StartRestartDecision(self.state, self._owns_recovery_input(),
                     reason="recovery screen changed; assessing current state",
                     status=RecoveryStatus.RECOVERY_PROGRESS)

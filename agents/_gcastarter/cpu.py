@@ -101,6 +101,11 @@ class NotebookExplorer:
         self.failure_evidence = deque(maxlen=128)
         self._strategic_recommendation_attempted: set[tuple[Any, ...]] = set()
         self.stats: dict[tuple[Any, ...], list[float]] = {}
+        # stats[arm] is [decayed reward total, execution attempt count]. Reward
+        # observations do not change the exploration count.
+        self._execution_attempt_ids: set[str] = set()
+        self.execution_counts: dict[tuple[Any, ...], float] = {}
+        self._execution_reward_components: dict[str, dict[str, Any]] = {}
         self.recent_diffs = deque(maxlen=12)
         self.diff = 0.0
         self.change_fraction = 0.0
@@ -189,6 +194,16 @@ class NotebookExplorer:
     def reset_recommendation_attempts(self) -> None:
         """Give recommendations from a new response batch a fresh opportunity."""
         self._strategic_recommendation_attempted.clear()
+
+    def record_execution_attempt(self, execution_id: str,
+                                 arm: tuple[Any, ...]) -> bool:
+        """Count a high-level script invocation once for UCB exploration."""
+        execution_id = str(execution_id or "")
+        if not execution_id or arm not in self.arms or execution_id in self._execution_attempt_ids:
+            return False
+        self._execution_attempt_ids.add(execution_id)
+        self.execution_counts[arm] = self.execution_counts.get(arm, 0.0) + 1.0
+        return True
 
     def add_observed_controls(self, text: str, *, viewport: tuple[int, int],
                               allowed_keys: set[str], allow_mouse: bool) -> list[tuple[Any, ...]]:
@@ -353,13 +368,9 @@ class NotebookExplorer:
 
     @staticmethod
     def _redistributed_reward_weights(available: Mapping[str, bool]) -> dict[str, float]:
-        base = {"score": 0.50, "objective": 0.35, "visual": 0.15}
-        total = sum(weight for name, weight in base.items()
-            if bool(available.get(name)))
-        if total <= 0:
-            return {}
-        return {name: weight / total for name, weight in base.items()
-            if bool(available.get(name))}
+        # Kept under the historical name for compatibility. Missing evidence
+        # contributes zero; it never increases another component's weight.
+        return {"score": 0.50, "objective": 0.35, "visual": 0.15}
 
     def _indicator_reward(self, changes) -> tuple[float, set[tuple[Any, ...]], bool]:
         """Return objective progress, its owners, and whether it resolves failures."""
@@ -386,7 +397,17 @@ class NotebookExplorer:
             elif direction == "decrease":
                 value = self._normalize_progress(-delta, scale)
             elif direction == "maintain":
-                value = 1.0 - min(1.0, abs(delta) / scale)
+                target = semantics.get("target_range")
+                if (isinstance(target, (list, tuple)) and len(target) == 2 and
+                        all(isinstance(x, (int, float)) for x in target)):
+                    low, high = sorted((float(target[0]), float(target[1])))
+                    before_distance = max(low - float(previous), 0.0, float(previous) - high)
+                    after_distance = max(low - float(current), 0.0, float(current) - high)
+                    value = self._normalize_progress(before_distance - after_distance, scale)
+                    if before_distance == 0 and after_distance == 0:
+                        value = 1.0
+                else:
+                    value = 1.0 - min(1.0, abs(delta) / scale)
             elif direction == "target_range":
                 target = semantics.get("target_range")
                 if (not isinstance(target, (list, tuple)) or len(target) != 2 or
@@ -400,25 +421,33 @@ class NotebookExplorer:
                 continue
             kind = str(item.get("indicator_kind") or "resource")
             group = str(semantics.get("group") or "")
+            interval = item.get("measurement_interval")
             if kind == "score":
                 # Score is its own 0.50 reward component, but can validate
                 # grouped resource consumption as useful objective progress.
+                execution_ids = {str(execution.get("execution_id") or "")
+                    for execution in item.get("executions", ()) or ()
+                    if isinstance(execution, Mapping) and execution.get("execution_id")}
                 rows.append({"value": value, "kind": kind, "direction": direction,
-                    "group": group, "arms": set(), "contributes": False})
+                    "group": group, "arms": set(), "contributes": False,
+                    "execution_ids": execution_ids, "interval": interval})
                 continue
-            arms = set()
+            execution_arms: dict[str, tuple[Any, ...]] = {}
             for execution in item.get("executions", ()) or ():
                 if (not isinstance(execution, Mapping) or
                         execution.get("physical_execution_status") != "completed"):
                     continue
                 script_id = execution.get("script_id")
                 arm = ("script", str(script_id)) if script_id else None
-                if arm is not None and arm in self.arms:
-                    arms.add(arm)
-            if not arms:
+                execution_id = str(execution.get("execution_id") or "")
+                if execution_id and arm is not None and arm in self.arms:
+                    execution_arms[execution_id] = arm
+            if len(set(execution_arms.values())) != 1:
                 continue
+            arms = set(execution_arms.values())
             rows.append({"value": value, "kind": kind, "direction": direction,
-                "group": group, "arms": arms, "contributes": True})
+                "group": group, "arms": arms, "contributes": True,
+                "execution_ids": set(execution_arms), "interval": interval})
             all_arms.update(arms)
         contributing_rows = [row for row in rows if row.get("contributes") and
             (row["value"] != 0.0 or row["direction"] == "maintain")]
@@ -433,7 +462,9 @@ class NotebookExplorer:
                 continue
             companion_progress = any(other is not row and
                 other["group"] == row["group"] and other["value"] > 0 and
-                other["direction"] != "maintain"
+                other["direction"] != "maintain" and
+                bool(row.get("execution_ids", set()) & other.get("execution_ids", set())) and
+                self._intervals_overlap(row.get("interval"), other.get("interval"))
                 for other in rows)
             if not companion_progress:
                 row["value"] = -row["value"]
@@ -443,6 +474,92 @@ class NotebookExplorer:
             row["value"] > 0 and row["direction"] != "maintain"
             for row in contributing_rows))
         return normalized, all_arms, resolves_failure
+
+    def _indicator_rewards(self, changes) -> dict[tuple[Any, ...], tuple[float, bool]]:
+        """Calculate each script's objective outcome without cross-script dilution."""
+        parsed = []
+        for item in changes or ():
+            if not isinstance(item, Mapping):
+                continue
+            semantics = item.get("reward_semantics")
+            previous, current = item.get("previous_value"), item.get("current_value")
+            if (not isinstance(semantics, Mapping) or
+                    not isinstance(previous, (int, float)) or
+                    not isinstance(current, (int, float))):
+                continue
+            if item.get("progress_attribution") not in (None, "action-associated"):
+                continue
+            direction = str(semantics.get("direction") or "")
+            scale = max(abs(float(previous)), abs(float(current)), 1.0)
+            delta = float(current) - float(previous)
+            if direction == "increase":
+                value = self._normalize_progress(delta, scale)
+            elif direction == "decrease":
+                value = self._normalize_progress(-delta, scale)
+            elif direction == "maintain":
+                target = semantics.get("target_range")
+                if isinstance(target, (tuple, list)) and len(target) == 2 and all(
+                        isinstance(x, (int, float)) for x in target):
+                    low, high = sorted(map(float, target))
+                    before = max(low - float(previous), 0.0, float(previous) - high)
+                    after = max(low - float(current), 0.0, float(current) - high)
+                    value = (1.0 if before == 0 and after == 0 else
+                        self._normalize_progress(before - after, scale))
+                else:
+                    value = 1.0 - min(1.0, abs(delta) / scale)
+            elif direction == "target_range":
+                target = semantics.get("target_range")
+                if not isinstance(target, (tuple, list)) or len(target) != 2 or not all(
+                        isinstance(x, (int, float)) for x in target):
+                    continue
+                low, high = sorted(map(float, target))
+                before = max(low - float(previous), 0.0, float(previous) - high)
+                after = max(low - float(current), 0.0, float(current) - high)
+                value = self._normalize_progress(before - after, scale)
+            else:
+                continue
+            execution_arms = {}
+            for execution in item.get("executions", ()) or ():
+                if not isinstance(execution, Mapping) or execution.get(
+                        "physical_execution_status") != "completed":
+                    continue
+                execution_id = str(execution.get("execution_id") or "")
+                script_id = str(execution.get("script_id") or "")
+                arm = ("script", script_id)
+                if execution_id and arm in self.arms:
+                    execution_arms[execution_id] = arm
+            if len(set(execution_arms.values())) != 1:
+                continue
+            parsed.append({"value": value, "kind": str(item.get("indicator_kind") or "resource"),
+                "direction": direction, "group": str(semantics.get("group") or ""),
+                "interval": item.get("measurement_interval"),
+                "execution_arms": execution_arms})
+        output = {}
+        for row in parsed:
+            arm = next(iter(row["execution_arms"].values()))
+            value = row["value"]
+            if (row["kind"] == "resource" and row["direction"] == "decrease" and
+                    row["group"] and value > 0):
+                productive = any(other is not row and other["group"] == row["group"] and
+                    other["value"] > 0 and other["direction"] != "maintain" and
+                    bool(set(row["execution_arms"]) & set(other["execution_arms"])) and
+                    self._intervals_overlap(row["interval"], other["interval"])
+                    for other in parsed)
+                if not productive:
+                    value = -value
+            prior_value, prior_resolves = output.get(arm, (0.0, False))
+            output[arm] = (prior_value + value,
+                prior_resolves or (value > 0 and row["direction"] != "maintain"))
+        return {arm: (max(-1.0, min(1.0, value)), resolves)
+            for arm, (value, resolves) in output.items()}
+
+    @staticmethod
+    def _intervals_overlap(left, right) -> bool:
+        if not isinstance(left, (tuple, list)) or not isinstance(right, (tuple, list)) or len(left) != 2 or len(right) != 2:
+            # A missing interval is acceptable only when both changes share an
+            # execution ID; callers then have no contrary timing evidence.
+            return left is None and right is None
+        return max(float(left[0]), float(right[0])) <= min(float(left[1]), float(right[1]))
 
     def _credit_weighted_component(self, value: float, arms: set[tuple[Any, ...]],
                                    weight: float, *,
@@ -514,13 +631,14 @@ class NotebookExplorer:
     def _choose(self, recommended_arms=(), *, candidates=None) -> tuple[Any, ...]:
         recommended = set(recommended_arms or ())
         candidate_pool = self.arms if candidates is None else list(candidates)
-        total = sum(row[1] for row in self.stats.values()) + 1.0
+        total = sum(getattr(self, "execution_counts", {}).values()) + 1.0
         if not candidate_pool:
             raise ValueError("CPU exploration has no eligible action candidates")
         best, best_score = candidate_pool[0], float("-inf")
         for arm in candidate_pool:
-            reward, count = self.stats.get(arm, (0.0, 0.0))
-            score = (reward / count if count else 1.0) + 0.9 * math.sqrt(
+            reward, reward_updates = self.stats.get(arm, (0.0, 0.0))
+            count = getattr(self, "execution_counts", {}).get(arm, 0.0)
+            score = (reward / reward_updates if reward_updates else 1.0) + 0.9 * math.sqrt(
                 math.log(total + 1) / (count + 0.5)) + self.rng.random() * 0.02
             if arm in recommended:
                 # Strategic advice is a decaying exploration prior. It can
@@ -625,6 +743,7 @@ class NotebookExplorer:
         if len(self.seen) < 4000:
             self.seen.add(signature)
         readings = (cumulative_score,) if score_readings is None else tuple(score_readings)
+        self._reward_batch = {}
         if action_had_input is None:
             action_had_input = self.arm != ("idle",)
         objective_value, objective_arms, objective_resolves_failure = (
@@ -655,6 +774,9 @@ class NotebookExplorer:
         if visual_available:
             self._credit_weighted_component(visual_value, {self.arm},
                 weights.get("visual", 0.0), resolves_failure=False)
+        batch, self._reward_batch = self._reward_batch, None
+        for arm, (reward, resolves_failure) in batch.items():
+            self._apply_arm_credit(arm, reward, resolves_failure=resolves_failure)
 
     def _has_attributable_score(self, readings, reward_eligible: bool) -> bool:
         if self.last_cumulative_score is None:
@@ -750,6 +872,15 @@ class NotebookExplorer:
 
     def _credit_arm(self, arm: tuple[Any, ...], reward: float, *,
                     resolves_failure: bool = True) -> None:
+        if getattr(self, "_reward_batch", None) is not None:
+            previous_reward, previous_resolution = self._reward_batch.get(arm, (0.0, False))
+            self._reward_batch[arm] = (previous_reward + float(reward),
+                previous_resolution or bool(resolves_failure and reward > 0))
+            return
+        self._apply_arm_credit(arm, reward, resolves_failure=resolves_failure)
+
+    def _apply_arm_credit(self, arm: tuple[Any, ...], reward: float, *,
+                          resolves_failure: bool = True) -> None:
         if reward > 0 and resolves_failure:
             self._failure_excluded_arms.discard(arm)
             self._failure_context_by_arm.pop(arm, None)
@@ -761,4 +892,25 @@ class NotebookExplorer:
         row = self.stats.setdefault(arm, [0.0, 0.0])
         row[0] = row[0] * 0.92 + reward
         row[1] = row[1] * 0.92 + 1.0
+
+    def _credit_execution_reward(self, execution_id: str, arm: tuple[Any, ...],
+                                 reward: float, *, component: str,
+                                 resolves_failure: bool = True) -> bool:
+        """Aggregate component evidence and update arm statistics once per invocation."""
+        execution_id = str(execution_id or "")
+        if not execution_id or arm not in self.arms:
+            return False
+        record = self._execution_reward_components.setdefault(execution_id,
+            {"arm": arm, "components": {}, "applied": False})
+        if record["arm"] != arm or record["applied"]:
+            return False
+        record["components"][str(component)] = float(reward)
+        if not record.get("complete"):
+            return True
+        combined = (0.50 * record["components"].get("score", 0.0) +
+            0.35 * record["components"].get("objective", 0.0) +
+            0.15 * record["components"].get("visual", 0.0))
+        self._credit_arm(arm, combined, resolves_failure=resolves_failure)
+        record["applied"] = True
+        return True
 
