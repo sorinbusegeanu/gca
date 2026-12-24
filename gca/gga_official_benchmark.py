@@ -174,6 +174,76 @@ class _Progress:
                       (f" | {running}" if running else ""))
 
 
+def _patch_worker_cleanup(package: Path) -> None:
+    """Add a graceful close command to the copied worker runtime."""
+    worker = package / "agent_worker.py"
+    source = worker.read_text(encoding="utf-8")
+    if 'AGENT_CLOSE_COMMAND = "__gga_close_agent__"' in source:
+        return
+    source = source.replace(
+        "TRACEBACK_CHARS = 4000\n",
+        'TRACEBACK_CHARS = 4000\nAGENT_CLOSE_COMMAND = "__gga_close_agent__"\n', 1)
+    source = source.replace(
+        """        while True:
+            obs, tools = connection.recv()
+            try:
+                reply = _action_reply(agent.step(obs, tools))
+""",
+        """        while True:
+            request = connection.recv()
+            if request == AGENT_CLOSE_COMMAND:
+                try:
+                    close = getattr(agent, "close", None)
+                    if close is not None:
+                        close()
+                    connection.send_bytes(b'{\"closed\": true}')
+                except Exception as exc:
+                    connection.send_bytes(_error_reply(exc).encode())
+                return
+            obs, tools = request
+            try:
+                reply = _action_reply(agent.step(obs, tools))
+""", 1)
+    old_close = """        self._closed = True
+        self._inflight = None
+        self._signal_group(signal.SIGTERM)
+"""
+    new_close = """        self._closed = True
+        # Give an outstanding decision a bounded chance to return before using
+        # the existing process-group kill path.
+        if self._inflight is not None:
+            try:
+                self._inflight.get(timeout=2.0)
+                self._exchange_thread.join(timeout=0.25)
+            except queue.Empty:
+                pass
+            self._inflight = None
+        exchange_idle = (self._exchange_thread is None or
+                         not self._exchange_thread.is_alive())
+        if self._process.is_alive() and exchange_idle:
+            result = self._exchange(AGENT_CLOSE_COMMAND)
+            try:
+                # The GCA adapter allows 30 seconds for harness shutdown.
+                body, error = result.get(timeout=40.0)
+                if error is None:
+                    reply = json.loads(body)
+                    if "error" in reply:
+                        print(f"Agent cleanup failed: {reply['error_class']}: {reply['error']}",
+                              file=sys.stderr, flush=True)
+            except queue.Empty:
+                pass
+            self._exchange_thread.join(timeout=0.25)
+        self._signal_group(signal.SIGTERM)
+"""
+    if "AGENT_CLOSE_COMMAND" not in source:
+        raise RuntimeError("Could not add graceful cleanup to the pinned GGA worker")
+    if ("if request == AGENT_CLOSE_COMMAND:" not in source or
+            "request = connection.recv()" not in source or old_close not in source):
+        raise RuntimeError("Pinned GGA worker source changed; cleanup patch did not apply")
+    source = source.replace(old_close, new_close, 1)
+    worker.write_text(source, encoding="utf-8")
+
+
 def _runtime_overlay(runtime, root: Path) -> Path:
     """Build a writable, per-run game registry over the pinned runtime sources."""
     overlay = root / "official-runtime-overlay"
@@ -182,6 +252,7 @@ def _runtime_overlay(runtime, root: Path) -> Path:
         try:
             registered = json.loads((overlay / "games.json").read_text(encoding="utf-8"))["games"]
             readers = json.loads((overlay / "ds01-readers.json").read_text(encoding="utf-8"))
+            worker_source = (package / "agent_worker.py").read_text(encoding="utf-8")
             puzzle_id = "15076798_puzzlepuzzle_e4d53e36"
             register_id = "710414_the-register-a-paper-campaign_099e8ef4"
             os_id = "7308302_you-re-the-os_6e4b8ed6"
@@ -189,13 +260,15 @@ def _runtime_overlay(runtime, root: Path) -> Path:
                     len(registered) >= 14 and "__unityBridge" in readers.get(puzzle_id, {}).get("code", "") and
                     "gameAPI?.init" in readers.get(register_id, {}).get("code", "") and
                     registered.get("cavebots", {}).get("start_policy") and
-                    registered.get(os_id, {}).get("start_policy")):
+                    registered.get(os_id, {}).get("start_policy") and
+                    'AGENT_CLOSE_COMMAND = "__gga_close_agent__"' in worker_source):
                 return overlay
         except (OSError, KeyError, json.JSONDecodeError):
             pass
         shutil.rmtree(overlay)
     overlay.mkdir(parents=True, exist_ok=True)
     shutil.copytree(runtime.root / "gga", package, symlinks=True)
+    _patch_worker_cleanup(package)
     shutil.copy2(runtime.root / "dataset_provenance.json", overlay / "dataset_provenance.json")
     spec_source = package / "spec.py"
     spec_text = spec_source.read_text(encoding="utf-8")
@@ -1243,7 +1316,6 @@ async def run_gcastarter_v2_benchmark(v2_config, *, game_started=None) -> int:
         "script_execution": {"explorer_seed": v2_config.script_execution.explorer_seed},
         "debug": {"enabled": v2_config.debug.enabled},
         "ppocr_enabled": bool(v2_config.ppocr_enabled),
-        "ocr_comparison_enabled": bool(v2_config.ocr_comparison_enabled),
         "agent": "gcastarter",
         "model": "CPU explorer" if model is None else model.model_id,
         "reasoning_effort": None if model is None else model.reasoning_effort,
@@ -1256,8 +1328,6 @@ async def run_gcastarter_v2_benchmark(v2_config, *, game_started=None) -> int:
         "gcastarter_explorer_seed": int(v2_config.script_execution.explorer_seed),
         "gcastarter_debug": bool(v2_config.debug.enabled),
         "gcastarter_ppocr_enabled": bool(v2_config.ppocr_enabled),
-        "gcastarter_ocr_comparison_enabled": bool(
-            v2_config.ocr_comparison_enabled),
         "gcastarter_eval_start_restart": bool(evaluation.eval_start_restart),
         "gcastarter_eval_start_restart_limit": int(evaluation.start_restart_opportunity_limit),
     }

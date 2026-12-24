@@ -26,9 +26,10 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V3.3.56"
-BENCHMARK_VERSION = "V3.3.56-GCA-Starter"
+VERSION = "V3.3.70"
+BENCHMARK_VERSION = "V3.3.70-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
+FASTEVAL3_GAME_ORDER = OFFICIAL_GAME_ORDER
 MODEL_NAMES = {
     "codex": "gpt-6-luna",
     "qwen3.8": "qwen3.8-27b-iq3-s",
@@ -239,8 +240,6 @@ def _argument_parser() -> argparse.ArgumentParser:
         metavar="COUNT", help="maximum screenshots attached to each strategic LLM request (default: 10)")
     parser.add_argument("--debug", action="store_true",
         help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
-    parser.add_argument("--ocr-comparison", action="store_true",
-        help="run the additional Tesseract comparison workload (requires --debug)")
     parser.add_argument("--ppocr-off", action="store_true",
         help="disable PP-OCR worker processing for this run")
     parser.add_argument("--no-postmortem", action="store_true",
@@ -414,7 +413,7 @@ def _write_ppocr_shadow_report(output: Path) -> Path:
         f"Comparison errors: {len(comparison_errors)}; reasons: " +
             (", ".join(sorted({str(item.get('error') or 'unknown')
                 for item in comparison_errors})) if comparison_errors else "none") + ".",
-        "The lifecycle counts below are hypothetical combinations of independent OCR outputs, not gameplay decisions. The additional Tesseract workload runs only with --ocr-comparison.", ""]
+        "The lifecycle counts below are hypothetical combinations of independent OCR outputs, not gameplay decisions. These are historical comparison records; new GCA runs use PP-OCR only.", ""]
     if comparisons:
         lines.extend([
             "| Episode | Paired frames | Exact agreement | Character similarity | Nonempty transcript Tesseract / PP-OCR | Recognized tokens Tesseract / PP-OCR | PP-OCR regions | Tesseract latency P50 / P95 | PP-OCR latency P50 / P95 | Hypothetical Tesseract-only / PP-only / agree / conflict |",
@@ -556,8 +555,6 @@ def main(argv: list[str] | None = None) -> int:
     endpoint = (GLIMMER_ENDPOINT if cli.glimmer else QWEN4_ENDPOINT if cli.qwen4 else
                 QWEN38_ENDPOINT if cli.qwen3_8 else None)
     eval_start_restart = bool(cli.eval_start_restart)
-    if cli.ocr_comparison and not cli.debug:
-        parser.error("--ocr-comparison requires --debug")
     if (cli.glimmer or cli.qwen4) and not cli.cpu and not eval_start_restart:
         model_id, error = _preflight_available_model(endpoint)
         if model_id is None:
@@ -571,6 +568,7 @@ def main(argv: list[str] | None = None) -> int:
     is_repeated_eval = cli.fasteval3 or cli.fasteval5
     is_fast_eval = cli.fasteval or is_repeated_eval
     game_order = ((cli.game,) if cli.game else
+        FASTEVAL3_GAME_ORDER if cli.fasteval3 else
         FASTEVAL_GAME_ORDER if is_fast_eval else OFFICIAL_GAME_ORDER)
     duration_s = cli.duration if cli.duration is not None else (100.0 if is_fast_eval else 300.0)
     run_count = 3 if cli.fasteval3 else 5 if cli.fasteval5 else 1
@@ -595,8 +593,7 @@ def main(argv: list[str] | None = None) -> int:
             start_restart_opportunity_limit=5, no_postmortem=cli.no_postmortem),
         strategic_model=model_settings, strategic_prompt=prompt_settings,
         script_execution=ScriptExecutionSettings(), debug=DebugSettings(cli.debug),
-        ppocr_enabled=not cli.ppocr_off,
-        ocr_comparison_enabled=bool(cli.ocr_comparison))
+        ppocr_enabled=not cli.ppocr_off)
     output_stream = sys.stdout
     stdout_lines: list[str] = []
     def emit_stdout(line: str) -> None:

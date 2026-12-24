@@ -362,6 +362,7 @@ class ResponseValidation:
     objective_indicators: list[dict[str, Any]]
     recovery_action: dict[str, Any] | None = None
     renamed_script_ids: dict[str, str] = field(default_factory=dict)
+    deduplicated_script_ids: dict[str, str] = field(default_factory=dict)
 
 
 class ScriptLibrary:
@@ -396,6 +397,23 @@ class ScriptLibrary:
         return validate_response(response, self, max_new_scripts=max_new_scripts,
                                  max_findings_words=max_findings_words,
                                  forbidden_keys=forbidden_keys)
+
+
+def _same_executable_steps(left: list[dict[str, Any]],
+                           right: list[dict[str, Any]]) -> bool:
+    """Compare steps while treating simultaneous key/button order as irrelevant."""
+    if len(left) != len(right):
+        return False
+    for left_step, right_step in zip(left, right):
+        left_normalized = {**left_step,
+            "keys": sorted(left_step["keys"]),
+            "mouse_buttons": sorted(left_step["mouse_buttons"])}
+        right_normalized = {**right_step,
+            "keys": sorted(right_step["keys"]),
+            "mouse_buttons": sorted(right_step["mouse_buttons"])}
+        if left_normalized != right_normalized:
+            return False
+    return True
 
 
 def validate_response(response: Any, library: ScriptLibrary, *,
@@ -436,6 +454,7 @@ def validate_response(response: Any, library: ScriptLibrary, *,
     registered, rejected = [], {}
     repeated_existing_ids: list[str] = []
     renamed_script_ids: dict[str, str] = {}
+    deduplicated_script_ids: dict[str, str] = {}
     normalized_forbidden = {normalize_key(str(key)) for key in forbidden_keys}
     response_ids: set[str] = set()
     for index, candidate in enumerate(new_scripts):
@@ -452,13 +471,20 @@ def validate_response(response: Any, library: ScriptLibrary, *,
             if candidate_id in response_ids:
                 raise ValueError(f"duplicate script_id in response: {candidate_id}")
             response_ids.add(candidate_id)
+            equivalent_id = next((script_id for script_id, stored in library.scripts.items()
+                if _same_executable_steps(stored.get("steps", []), valid["steps"])), None)
+            if equivalent_id is not None and equivalent_id != candidate_id:
+                repeated_existing_ids.append(equivalent_id)
+                deduplicated_script_ids[candidate_id] = equivalent_id
+                continue
             if candidate_id in library.scripts:
                 # Some models put an existing script under new_scripts instead
                 # of recommended_script_ids. Treat an exact replay of the
                 # stored executable steps as a recommendation. If a model
                 # reuses an existing ID for different valid steps, preserve the
                 # original and assign the new variant a stable content ID.
-                if library.scripts[candidate_id].get("steps") == valid["steps"]:
+                if _same_executable_steps(library.scripts[candidate_id].get("steps", []),
+                                          valid["steps"]):
                     repeated_existing_ids.append(candidate_id)
                     continue
                 digest = hashlib.sha256(json.dumps(valid["steps"], sort_keys=True,
@@ -471,7 +497,8 @@ def validate_response(response: Any, library: ScriptLibrary, *,
                     if existing_variant is None:
                         variant_id = candidate_variant_id
                         break
-                    if existing_variant.get("steps") == valid["steps"]:
+                    if _same_executable_steps(existing_variant.get("steps", []),
+                                              valid["steps"]):
                         variant_id = candidate_variant_id
                         break
                 if variant_id is None:
@@ -492,7 +519,8 @@ def validate_response(response: Any, library: ScriptLibrary, *,
     rejected_recommendations = [item for item in recommendations if item not in library.scripts]
     return ResponseValidation(valid_recommendations, registered, rejected,
                               rejected_recommendations, findings, objective_indicators,
-                              recovery_action, renamed_script_ids)
+                              recovery_action, renamed_script_ids,
+                              deduplicated_script_ids)
 
 
 def validate_recovery_action(value: Any) -> dict[str, Any] | None:

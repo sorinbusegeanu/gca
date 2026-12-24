@@ -40,7 +40,7 @@ from agents._gcastarter.observation_tools import (
 
 STRATEGIC_INTERVAL_S = 10.0
 STRATEGIC_SCREENSHOT_INTERVAL_S = 0.6
-STRATEGIC_TEXT_INPUT_TOKEN_LIMIT = 1000
+STRATEGIC_TEXT_INPUT_TOKEN_LIMIT = 2000
 # Preserve enough compact episode evidence for summaries in later strategic
 # requests. At the maximum 600-second benchmark duration, the CPU can execute
 # around 3,000 200 ms scripts; 4,096 records retain that full history while
@@ -48,7 +48,7 @@ STRATEGIC_TEXT_INPUT_TOKEN_LIMIT = 1000
 MAX_EPISODE_EVIDENCE_RECORDS = 4096
 _EXPLICIT_FAILURE_TEXT = re.compile(
     r"(?:^|\b)(?:error\s*:|failed\b|failure\b|can't\b|cannot\b|unable\s+to\b|"
-    r"blocked\b|collision\b|hit\s+(?:a\s+)?wall\b|out\s+of\s+range\b|"
+    r"blocked\b|unreachable\b|collision\b|hit\s+(?:a\s+)?wall\b|out\s+of\s+range\b|"
     r"no\s+(?:path|space|room)\b|invalid\b)", re.I)
 
 
@@ -145,7 +145,8 @@ class GcaStarterGameplayMixin:
         self._script_queue = ScriptPriorityQueue()
         self._lifecycle_script_ids = set()
         self._lifecycle_keys = set()
-        self._start_restart = StartRestart(asynchronous_ocr=True)
+        self._start_restart = StartRestart(asynchronous_ocr=True,
+            tesseract_enabled=False)
         self._start_restart_eval = (StartRestartEvaluationMonitor(
             int(getattr(self, "_start_restart_eval_limit", 5)))
             if getattr(self, "eval_start_restart", False) else None)
@@ -213,6 +214,7 @@ class GcaStarterGameplayMixin:
         self._gameplay_text_source_generations = {}
         self._score_source_lock = threading.Lock()
         self._score_execution_history = deque(maxlen=512)
+        self._cpu_failure_execution_history = deque(maxlen=1024)
         self._pending_indicator_results = queue.SimpleQueue()
         self._pending_gameplay_text_results = queue.SimpleQueue()
         self._indicator_baselines: dict[str, dict[str, Any]] = {}
@@ -229,7 +231,8 @@ class GcaStarterGameplayMixin:
 
     def _activate_v2_episode(self, context, game, player_context) -> None:
         self._reset_v2_episode_state()
-        self._start_restart = StartRestart(asynchronous_ocr=True)
+        self._start_restart = StartRestart(asynchronous_ocr=True,
+            tesseract_enabled=False)
         if getattr(self, "eval_start_restart", False):
             from pathlib import Path
             root = Path(os.environ.get("GCA_GGA_TRACE_ROOT", "."))
@@ -629,6 +632,7 @@ class GcaStarterGameplayMixin:
                         "indicator_kind": indicator.get("kind", previous.get("kind")),
                         "previous_value": previous["value"], "current_value": value,
                         "delta": delta, "reward_semantics": dict(reward_semantics),
+                        "progress_attribution": progress_attribution,
                         "source_observation_id": source_id,
                         "previous_source_observation_id": previous.get(
                             "source_observation_id"),
@@ -729,16 +733,18 @@ class GcaStarterGameplayMixin:
                     seen_execution_ids = self._failure_feedback_execution_ids = set()
                 association_start = (max(window_start, float(prior_time))
                     if isinstance(prior_time, (int, float)) else window_start)
-                candidates = [dict(row) for row in getattr(
-                    self, "_score_execution_history", ())
+                failure_history = getattr(self, "_cpu_failure_execution_history", None)
+                if failure_history is None:
+                    failure_history = getattr(self, "_score_execution_history", ())
+                candidates = [dict(row) for row in failure_history
                     if row.get("physical_execution_status") == "completed" and
                     float(row.get("completed_at_s", float("-inf"))) > association_start and
                     float(row.get("completed_at_s", float("inf"))) <= float(source_time) and
-                    str(row.get("execution_id") or "") not in seen_execution_ids]
+                    self._failure_execution_key(row) not in seen_execution_ids]
                 for region in failure_regions:
                     message = " ".join(str(region.get("text") or "").split())
-                    associated = [row for row in candidates if str(
-                        row.get("execution_id") or "") not in seen_execution_ids]
+                    associated = [row for row in candidates if
+                        self._failure_execution_key(row) not in seen_execution_ids]
                     associated_rows = []
                     for item in associated:
                         requested = item.get("requested_inputs", {})
@@ -746,27 +752,35 @@ class GcaStarterGameplayMixin:
                             requested, Mapping) else None
                         arm_value = item.get("arm")
                         associated_rows.append({"execution_id": item.get("execution_id"),
+                            "step_index": item.get("step_index"),
                             "script_id": (arm_value[1] if isinstance(arm_value,
                                 (tuple, list)) and len(arm_value) > 1 else None),
                             "target_coordinates": list(position) if isinstance(
-                                position, (list, tuple)) and len(position) == 2 else None})
-                    execution = associated[0] if len(associated) == 1 else None
+                                position, (list, tuple)) and len(position) == 2 else None,
+                            "requested_inputs": dict(requested)
+                                if isinstance(requested, Mapping) else {}})
+                    unique_execution_ids = list(dict.fromkeys(str(row.get("execution_id"))
+                        for row in associated_rows if row.get("execution_id")))
                     unique_scripts = list(dict.fromkeys(row["script_id"]
                         for row in associated_rows if row.get("script_id")))
+                    unique_targets = list(dict.fromkeys(tuple(row["target_coordinates"])
+                        for row in associated_rows if row.get("target_coordinates")))
                     feedback = {"message": message,
                         "source_observation_id": source_id,
                         "source_timestamp_s": source_time,
-                        "execution_id": execution.get("execution_id") if execution else None,
+                        "execution_id": unique_execution_ids[0]
+                            if len(unique_execution_ids) == 1 else None,
                         "script_id": unique_scripts[0] if len(unique_scripts) == 1 else None,
-                        "target_coordinates": (associated_rows[0].get("target_coordinates")
-                            if len(associated_rows) == 1 else None),
+                        "target_coordinates": (list(unique_targets[0])
+                            if len(unique_targets) == 1 else None),
                         "associated_executions": associated_rows,
-                        "association_status": ("unique_verified_execution" if len(associated_rows) == 1
-                            else "shared_ambiguous_executions" if associated_rows else
+                        "association_status": ("unique_verified_execution"
+                            if len(unique_execution_ids) == 1 else
+                            "shared_ambiguous_executions" if associated_rows else
                             "ambiguous_or_unavailable_execution")}
                     failure_feedback.append(feedback)
                     if associated_rows:
-                        seen_execution_ids.update(str(row.get("execution_id"))
+                        seen_execution_ids.update(self._failure_execution_key(row)
                             for row in associated_rows if row.get("execution_id"))
                         self._pending_cpu_failure_feedback.append(feedback)
             record = {"source_observation_id": source_id,
@@ -826,18 +840,28 @@ class GcaStarterGameplayMixin:
             if not associated and feedback.get("script_id"):
                 associated = [{"script_id": feedback.get("script_id"),
                     "target_coordinates": feedback.get("target_coordinates")}]
+            all_step_signatures = {signature for row in associated
+                if isinstance(row, Mapping) and isinstance(row.get("requested_inputs"), Mapping)
+                if (signature := self._cpu_failure_action_signature(
+                    str(row.get("script_id") or ""), row.get("requested_inputs"))) is not None}
+            unambiguous_step_signature = (next(iter(all_step_signatures))
+                if len(all_step_signatures) == 1 else None)
             by_arm = {}
             for row in associated:
                 if isinstance(row, Mapping) and row.get("script_id"):
                     arm = ("script", str(row["script_id"]))
-                    by_arm.setdefault(arm, row)
+                    by_arm.setdefault(arm, []).append(row)
             penalty_share = -1.0 / len(by_arm) if by_arm else 0.0
             allocations = []
-            for arm, row in by_arm.items():
+            for arm, rows in by_arm.items():
+                row = rows[0]
                 coordinates = row.get("target_coordinates")
                 target = tuple(float(value) for value in coordinates) if isinstance(
                     coordinates, (list, tuple)) and len(coordinates) == 2 else None
-                action_signature = self._cpu_failure_action_signature(arm[1])
+                failed_steps = [self._cpu_failure_action_signature(arm[1],
+                    item.get("requested_inputs")) for item in rows]
+                action_signature = (unambiguous_step_signature
+                    if unambiguous_step_signature in failed_steps else None)
                 applied = bool(callable(apply) and apply(arm,
                     message=str(feedback.get("message") or ""),
                     target_coordinates=target, penalty=penalty_share,
@@ -846,6 +870,7 @@ class GcaStarterGameplayMixin:
                 if applied:
                     allocations.append({"script_id": arm[1],
                         "execution_id": row.get("execution_id"), "penalty": penalty_share,
+                        "step_indices": [item.get("step_index") for item in rows],
                         "target_coordinates": target,
                         "action_signature": action_signature,
                         "context_id": getattr(self, "_score_context_generation", None)})
@@ -932,6 +957,26 @@ class GcaStarterGameplayMixin:
         requested_inputs = {"keys": list(step.get("keys", ()) or ()),
             "mouse_buttons": list(step.get("mouse_buttons", ()) or ()),
             "mouse_position": step.get("mouse_position"), "wheel": step.get("wheel", 0)}
+        failure_history = getattr(self, "_cpu_failure_execution_history", None)
+        if failure_history is None:
+            failure_history = self._cpu_failure_execution_history = deque(maxlen=1024)
+        step_index = int(previous.get("step_index", 0) or 0)
+        failure_interval = {"execution_id": execution_id, "step_index": step_index,
+            "arm": ("script", script_id), "started_at_s": float(start_time),
+            "completed_at_s": float(completed_at_s),
+            "requested_inputs": requested_inputs,
+            "physical_execution_status": physical}
+        for recorded in failure_history:
+            if (recorded.get("execution_id") == execution_id and
+                    recorded.get("step_index") == step_index):
+                recorded["started_at_s"] = min(recorded["started_at_s"],
+                    failure_interval["started_at_s"])
+                recorded["completed_at_s"] = max(recorded["completed_at_s"],
+                    failure_interval["completed_at_s"])
+                recorded["requested_inputs"] = requested_inputs
+                break
+        else:
+            failure_history.append(failure_interval)
         interval = {"execution_id": execution_id,
             "arm": ("script", script_id),
             "started_at_s": float(start_time),
@@ -1009,6 +1054,16 @@ class GcaStarterGameplayMixin:
         history = getattr(self, "_score_execution_history", None)
         if history is not None:
             history.clear()
+        failure_history = getattr(self, "_cpu_failure_execution_history", None)
+        if failure_history is not None:
+            failure_history.clear()
+
+    @staticmethod
+    def _failure_execution_key(row: Mapping[str, Any]) -> str:
+        execution_id = str(row.get("execution_id") or "")
+        step_index = row.get("step_index")
+        return (f"{execution_id}:{step_index}" if isinstance(step_index, int) and
+            not isinstance(step_index, bool) else execution_id)
 
     def _emit_score_debug_events(self, default_elapsed_s: float | None = None) -> None:
         take_events = getattr(self.explorer, "take_score_debug_events", None)
@@ -1287,7 +1342,8 @@ class GcaStarterGameplayMixin:
         """Delegate lifecycle assessment/recovery to the independent feature."""
         controller = getattr(self, "_start_restart", None)
         if controller is None:
-            controller = self._start_restart = StartRestart()
+            controller = self._start_restart = StartRestart(asynchronous_ocr=True,
+                tesseract_enabled=False)
         self._lifecycle_last_elapsed_s = float(observation.t)
         image_bytes = getattr(observation, "image_bytes", None)
         if image_bytes is None and getattr(observation, "screenshot_path", None):
@@ -2335,8 +2391,21 @@ class GcaStarterGameplayMixin:
             completed, request_id, float(observation.t)))
         return True
 
-    def _cpu_failure_action_signature(self, script_id: str) -> tuple[Any, ...] | None:
-        """Preserve the failed script's ordered control semantics for feedback."""
+    def _cpu_failure_action_signature(self, script_id: str,
+            requested_inputs: Mapping[str, Any] | None = None) -> tuple[Any, ...] | None:
+        """Return the failed physical input identity, or candidate script steps."""
+        if isinstance(requested_inputs, Mapping):
+            position = requested_inputs.get("mouse_position")
+            if not (requested_inputs.get("keys") or requested_inputs.get("mouse_buttons") or
+                    requested_inputs.get("wheel") or position is not None):
+                return None
+            return ("action", tuple(sorted(str(key) for key in
+                    requested_inputs.get("keys", ()) or ())),
+                tuple(sorted(str(button) for button in
+                    requested_inputs.get("mouse_buttons", ()) or ())),
+                tuple(float(value) for value in position) if isinstance(
+                    position, (list, tuple)) and len(position) == 2 else None,
+                int(requested_inputs.get("wheel", 0) or 0))
         library = getattr(self, "_script_library", None)
         script = getattr(library, "scripts", {}).get(str(script_id)) if library else None
         if not isinstance(script, Mapping):
@@ -2353,29 +2422,26 @@ class GcaStarterGameplayMixin:
                 int(step.get("wheel", 0) or 0), int(step.get("duration_ms", 0) or 0)))
         return tuple(signature) or None
 
-    def _yield_active_script_for_strategic_batch(self, request_id: str | None) -> bool:
-        """Finish the current native action, then yield its script to a fresh batch."""
+    def _preserve_active_script_for_strategic_batch(self, request_id: str | None) -> bool:
+        """Keep the current script intact while replacing pending priorities."""
         queue = getattr(self, "_script_queue", None)
         if (not request_id or getattr(self, "_queued_batch_request_id", None) != request_id or
-                getattr(self, "_active_script", None) is None or not queue):
+                not queue):
             return False
-        script_id = str(self._active_script.get("script_id") or "")
-        self._active_script = None
-        self._active_script_step = 0
-        self._active_script_execution_id = None
-        self._active_script_source = "gcastarter_cpu_script"
-        self._active_script_request_id = None
-        self._active_step_remaining_frames = 0
-        self._previous_script = None
-        explorer = getattr(self, "explorer", None)
-        if explorer is not None:
-            explorer.arm = None
-            explorer.arm_age = 0
+        self._strategic_batch_yield_request_id = None
+        script = getattr(self, "_active_script", None)
+        if not isinstance(script, Mapping):
+            return False
+        script_id = str(script.get("script_id") or "")
+        step_index = int(getattr(self, "_active_script_step", 0))
+        remaining_steps = max(0, len(script.get("steps", ())) - step_index)
         if getattr(self, "_trace_writer", None) is not None:
-            self._emit_v2_debug_event("gcastarter.script_yielded_to_strategic_batch", {
+            self._emit_v2_debug_event("gcastarter.script_continues_after_strategic_batch", {
                 "script_id": script_id, "request_id": request_id,
+                "active_step_index": step_index,
+                "remaining_steps": remaining_steps,
                 "queued_script_ids": list(queue),
-                "reason": "new strategic response arrived at a completed native action boundary"})
+                "reason": "strategic responses replace pending priorities after the current script"})
         return True
 
     def _publish_strategic_scheduler_snapshot(self, observation, *, active_gameplay):
@@ -3054,6 +3120,7 @@ class GcaStarterGameplayMixin:
                 "registered_script_ids": [item["script_id"] for item in validation.registered_scripts],
                 "registered_scripts": validation.registered_scripts,
                 "renamed_script_ids": validation.renamed_script_ids,
+                "deduplicated_script_ids": validation.deduplicated_script_ids,
                 "rejected_scripts": validation.rejected_scripts,
                 "rejected_recommendations": validation.rejected_recommendations,
                 "replaced_queue": True, "queue": list(self._script_queue),
@@ -3476,8 +3543,8 @@ class GcaStarterGameplayMixin:
                 self._strategic_response_processed.set()
             if not native_execution_pending:
                 request_to_yield = getattr(self, "_strategic_batch_yield_request_id", None)
-                if self._yield_active_script_for_strategic_batch(request_to_yield):
-                    self._strategic_batch_yield_request_id = None
+                if request_to_yield is not None:
+                    self._preserve_active_script_for_strategic_batch(request_to_yield)
             self._publish_strategic_scheduler_snapshot(observation,
                 active_gameplay=active_gameplay)
         action_id = None

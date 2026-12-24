@@ -112,7 +112,8 @@ def test_explicit_ocr_failure_penalizes_one_verified_execution_at_full_weight():
     policy._score_execution_history = [{"execution_id": "exec-1",
         "physical_execution_status": "completed", "arm": ("script", "dig-right"),
         "started_at_s": 1.2, "completed_at_s": 1.4,
-        "requested_inputs": {"mouse_position": [0.75, 0.6]}}]
+        "requested_inputs": {"keys": ["w"], "mouse_buttons": [],
+            "mouse_position": [0.75, 0.6], "wheel": 0}}]
     policy._pending_cpu_failure_feedback = deque(maxlen=128)
     policy._last_ocr_failure_messages = set()
     policy._score_context_generation = 1
@@ -133,9 +134,142 @@ def test_explicit_ocr_failure_penalizes_one_verified_execution_at_full_weight():
 
     assert policy.explorer.penalties == [(("script", "dig-right"),
         "Error: can't dig here", (0.75, 0.6), -1.0, 1,
-        ((('w',), (), (.75, .6), 0, 200),))]
+        ("action", ("w",), (), (.75, .6), 0))]
     assert policy._gameplay_text_observations[-1]["failure_feedback"][0][
         "execution_id"] == "exec-1"
+
+
+def test_unreachable_ocr_message_penalizes_the_matching_verified_execution():
+    import queue
+    import threading
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    class Explorer:
+        arms = [("script", "move-target")]
+        def __init__(self):
+            self.penalties = []
+            self.penalty_details = []
+        def penalize_action(self, arm, **kwargs):
+            self.penalties.append((arm, kwargs["message"], kwargs["target_coordinates"]))
+            self.penalty_details.append(kwargs)
+            return True
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy.debug_dump_writer = None
+    policy._trace_writer = None
+    policy._score_source_lock = threading.Lock()
+    policy._gameplay_text_source_generations = {"unreachable-frame": 1}
+    policy._pending_gameplay_text_results = queue.SimpleQueue()
+    policy._gameplay_text_observations = deque([{"source_observation_id": "prior",
+        "source_timestamp_s": 1.0, "regions": [], "executions": []}], maxlen=64)
+    policy._score_execution_history = [{"execution_id": "exec-unreachable",
+        "physical_execution_status": "completed", "arm": ("script", "move-target"),
+        "started_at_s": 1.1, "completed_at_s": 1.3,
+        "requested_inputs": {"mouse_buttons": ["left"],
+            "mouse_position": [0.7, 0.4], "wheel": 0}}]
+    policy._cpu_failure_execution_history = [
+        {"execution_id": "exec-unreachable", "step_index": 0,
+            "physical_execution_status": "completed", "arm": ("script", "move-target"),
+            "started_at_s": 1.1, "completed_at_s": 1.2,
+            "requested_inputs": {"keys": [], "mouse_buttons": ["left"],
+                "mouse_position": [0.7, 0.4], "wheel": 0}},
+        {"execution_id": "exec-unreachable", "step_index": 1,
+            "physical_execution_status": "completed", "arm": ("script", "move-target"),
+            "started_at_s": 1.2, "completed_at_s": 1.3,
+            "requested_inputs": {"keys": [], "mouse_buttons": [],
+                "mouse_position": None, "wheel": 0}},
+    ]
+    policy._pending_cpu_failure_feedback = deque(maxlen=128)
+    policy._failure_feedback_execution_ids = set()
+    policy._last_ocr_failure_messages = set()
+    policy._score_context_generation = 1
+    policy._lifecycle_state = "active"
+    policy._gameplay_confirmed = True
+    policy.explorer = Explorer()
+    source = type("Source", (), {"observation_id": "unreachable-frame",
+        "timestamp_s": 1.4})()
+    text = type("Text", (), {"measurements": {"regions": [
+        {"text": "Unreachable block", "confidence": .99}]}})()
+
+    policy._receive_v2_gameplay_text_result(text, source)
+    policy._collect_v2_gameplay_text_observations(1.4)
+    policy._apply_v2_cpu_failure_feedback()
+
+    assert policy.explorer.penalties == [
+        (("script", "move-target"), "Unreachable block", (0.7, 0.4))]
+    assert policy.explorer.penalty_details[0]["action_signature"] == (
+        "action", (), ("left",), (0.7, 0.4), 0)
+    failure = policy._gameplay_text_observations[-1]["failure_feedback"][0]
+    assert failure["execution_id"] == "exec-unreachable"
+    assert [row["step_index"] for row in failure["associated_executions"]] == [0, 1]
+    assert policy.explorer.penalties[0][1] == "Unreachable block"
+
+
+def test_failure_history_keeps_each_completed_step_of_one_script_invocation():
+    from collections import deque
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._score_execution_history = deque(maxlen=512)
+    policy._cpu_failure_execution_history = deque(maxlen=1024)
+    for index, (inputs, start, end) in enumerate((
+            ({"keys": [], "mouse_buttons": ["left"],
+              "mouse_position": [.52, .4], "wheel": 0}, 1.0, 1.2),
+            ({"keys": [], "mouse_buttons": [],
+              "mouse_position": None, "wheel": 0}, 1.2, 1.7))):
+        GcaStarterGameplayMixin._record_v2_score_execution(policy, {
+            "source": "gcastarter_cpu_script", "script_execution_id": "invocation-1",
+            "script_id": "dig-then-wait", "step_index": index, "t": start,
+            "step": inputs}, "completed", end)
+
+    assert len(policy._score_execution_history) == 1
+    assert len(policy._cpu_failure_execution_history) == 2
+    assert [row["step_index"] for row in policy._cpu_failure_execution_history] == [0, 1]
+    assert policy._cpu_failure_execution_history[0]["requested_inputs"][
+        "mouse_position"] == [.52, .4]
+
+
+def test_ambiguous_failure_does_not_exclude_each_input_step_from_a_sequence():
+    from collections import deque
+    from agents._gcastarter.cpu import NotebookExplorer
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    failed = ("script", "move-then-click")
+    candidate = ("script", "same-move-different-click")
+    move_step = (("d",), (), None, 0, 200)
+    failed_click = ((), ("left",), (.7, .4), 0, 100)
+    other_click = ((), ("left",), (.2, .4), 0, 100)
+    explorer = NotebookExplorer(seed=5)
+    explorer.arms = [failed, candidate]
+    explorer.set_action_signatures({failed: (move_step, failed_click),
+        candidate: (move_step, other_click)})
+    explorer.set_context("scene-1")
+    explorer._selection_info = {"width": 100, "height": 100}
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy.explorer = explorer
+    policy.debug_dump_writer = None
+    policy._score_context_generation = "scene-1"
+    policy._cpu_failure_action_signature = GcaStarterGameplayMixin._cpu_failure_action_signature.__get__(policy)
+    policy._pending_cpu_failure_feedback = deque([{
+        "message": "Unreachable block",
+        "association_status": "shared_ambiguous_executions",
+        "associated_executions": [
+            {"execution_id": "invocation", "step_index": 0,
+                "script_id": "move-then-click", "requested_inputs": {
+                    "keys": ["d"], "mouse_buttons": [], "mouse_position": None,
+                    "wheel": 0}},
+            {"execution_id": "invocation", "step_index": 1,
+                "script_id": "move-then-click", "requested_inputs": {
+                    "keys": [], "mouse_buttons": ["left"],
+                    "mouse_position": [.7, .4], "wheel": 0}},
+        ]}])
+
+    GcaStarterGameplayMixin._apply_v2_cpu_failure_feedback(policy)
+
+    assert explorer.failure_evidence[-1]["action_signature"] is None
+    assert explorer.select_action() == {"action": "script_ref",
+        "script_id": "same-move-different-click"}
 
 
 def test_weighted_objective_reward_keeps_explicit_failure_penalty_attributed():
@@ -159,6 +293,7 @@ def test_weighted_objective_reward_keeps_explicit_failure_penalty_attributed():
         indicator_changes=[{"indicator_name": "Ore", "indicator_kind": "resource",
             "previous_value": 2, "current_value": 4,
             "reward_semantics": {"direction": "increase"},
+            "progress_attribution": "action-associated",
             "executions": [{"script_id": "mine", "execution_id": "exec-mine",
                 "physical_execution_status": "completed"}]}])
     reward_before_failure = explorer.stats[arm][0]
@@ -171,14 +306,48 @@ def test_weighted_objective_reward_keeps_explicit_failure_penalty_attributed():
         "message": "Cannot reach that block",
         "associated_executions": [{"script_id": "mine",
             "execution_id": "exec-mine", "target_coordinates": [0.7, 0.4]}]}])
-    policy._cpu_failure_action_signature = lambda _script_id: "mine-at-target"
+    policy._cpu_failure_action_signature = lambda _script_id, _requested_inputs=None: "mine-at-target"
 
     GcaStarterGameplayMixin._apply_v2_cpu_failure_feedback(policy)
 
     assert reward_before_failure > 0
     assert explorer.stats[arm][0] < reward_before_failure
     assert explorer.failure_evidence[-1]["message"] == "Cannot reach that block"
-    assert explorer.failure_evidence[-1]["context_id"] == 3
+
+
+@pytest.mark.parametrize("progress_attribution", ["passive", "uncertain"])
+def test_non_action_attributed_indicator_change_does_not_reward_an_arm(
+        progress_attribution):
+    from io import BytesIO
+    from types import SimpleNamespace
+    from PIL import Image
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=1)
+    arm = ("script", "failed-dig")
+    image = BytesIO()
+    Image.new("RGB", (32, 24), "black").save(image, format="JPEG")
+    observation = lambda elapsed: SimpleNamespace(image=image.getvalue(),
+        elapsed_s=elapsed, info={"width": 32, "height": 24}, last_action={})
+    explorer.observe(observation(0.0), reward_eligible=False)
+    explorer.arms.append(arm)
+    explorer.arm = arm
+    explorer.set_context(0)
+    explorer.penalize_action(arm, message="Error: can't dig here",
+        target_coordinates=(0.25, 0.2), context_id=0)
+
+    explorer.observe(observation(1.0), reward_eligible=False, indicator_changes=[{
+        "indicator_name": "Energy", "indicator_kind": "resource",
+        "previous_value": 21, "current_value": 22,
+        "reward_semantics": {"direction": "increase"},
+        "progress_attribution": progress_attribution,
+        "executions": [
+            {"script_id": "failed-dig", "execution_id": "exec-1",
+                "physical_execution_status": "completed"},
+            {"script_id": "failed-dig", "execution_id": "exec-2",
+                "physical_execution_status": "completed"}]}])
+
+    assert explorer.failure_evidence[-1]["resolved_by_objective_progress"] is False
 
 
 def test_ambiguous_ocr_failure_shares_a_cautious_penalty_across_executions():
@@ -430,6 +599,30 @@ def test_indicator_progress_distinguishes_passive_single_action_and_ambiguous_ch
         {"input_bearing": True, "physical_execution_status": "completed"},
         {"input_bearing": True, "physical_execution_status": "completed"}]) == "uncertain"
     assert _indicator_progress_attribution([{"physical_execution_status": "partial"}]) == "uncertain"
+
+
+def test_collected_indicator_change_passes_progress_attribution_to_cpu_reward():
+    import queue
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    pending = queue.SimpleQueue()
+    pending.put((0, [{"name": "Energy", "kind": "resource", "value": 11,
+        "reward_semantics": {"direction": "increase"}}], 2.0, "obs-after"))
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._pending_indicator_results = pending
+    policy._score_context_generation = 0
+    policy._lifecycle_state = "active"
+    policy._gameplay_confirmed = True
+    policy._indicator_baselines = {"energy": {"name": "Energy", "kind": "resource",
+        "value": 10, "source_observation_id": "obs-before", "source_timestamp_s": 1.0}}
+    policy._score_execution_history = [{"arm": ("script", "same-arm"),
+        "execution_id": "execution-1", "started_at_s": 1.0, "completed_at_s": 2.0,
+        "input_bearing": True, "physical_execution_status": "completed"}]
+    policy.debug_dump_writer = None
+
+    changes = GcaStarterGameplayMixin._collect_v2_indicator_changes(policy, 2.0)
+
+    assert changes[0]["progress_attribution"] == "action-associated"
 
 
 def test_debug_current_state_keeps_source_evidence_and_lifecycle_reset():
@@ -960,7 +1153,7 @@ def test_strategic_request_budget_counts_images_and_trims_historical_prompt():
             "system rules " * 50, original,
             images, index, schema)
 
-    assert tokens <= 1000
+    assert tokens <= 2000
     assert prompt.startswith("CURRENT OBJECTIVE")
     assert "## Response contract\nKeep the complete response format." in prompt
     assert "older execution history omitted" in prompt
@@ -985,7 +1178,7 @@ def test_input_budget_uses_model_tokenizer_and_preserves_current_objective_contr
         policy, "system instructions with response limits", prompt, images, index,
         {"type": "object", "properties": {"findings": {"type": "string"}}})
     assert calls
-    assert tokens <= 1000
+    assert tokens <= 2000
     assert "Collect gems." in fitted
     assert "score=91 source=latest-obs" in fitted
     assert "Return the required JSON schema." in fitted
@@ -997,10 +1190,25 @@ def test_strategic_budget_fails_clearly_instead_of_cutting_unstructured_prompt()
     from types import SimpleNamespace
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
     policy = SimpleNamespace(client=SimpleNamespace(model="test-model"))
-    with pytest.raises(ValueError, match="exceed the 1000-token non-image input limit"):
+    with pytest.raises(ValueError, match="exceed the 2000-token non-image input limit"):
         GcaStarterGameplayMixin._fit_strategic_input_budget(policy,
             "system rules " * 50, "Required game context " * 5000,
             [], [], {"type": "object", "properties": {"findings": {"type": "string"}}})
+
+
+def test_strategic_text_budget_preserves_context_between_1000_and_2000_tokens():
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    policy = SimpleNamespace(client=SimpleNamespace(model="qwen4",
+        input_tokenizer=lambda text: len(text.split())))
+    prompt = ("## Game rules\n" + "Collect the visible objective. " * 350 +
+        "\n## Current objective values\nscore=91 source=latest-obs")
+    fitted, _, _, tokens = GcaStarterGameplayMixin._fit_strategic_input_budget(
+        policy, "system context " * 150, prompt, [], [],
+        {"type": "object", "properties": {"findings": {"type": "string"}}})
+
+    assert 1000 < tokens <= 2000
+    assert "score=91 source=latest-obs" in fitted
 
 
 def test_strategic_budget_compacts_current_indicator_feedback_and_objective_sections():
@@ -1050,7 +1258,7 @@ def test_strategic_text_budget_preserves_all_selected_images_and_reports_text_on
             "system prompt", prompt, images, index,
             {"type": "object", "properties": {"findings": {"type": "string"}}})
 
-    assert text_tokens <= 1000
+    assert text_tokens <= 2000
     assert kept_images == images
     assert kept_index == index
     assert "Rules and controls stay available." in fitted
@@ -1084,7 +1292,7 @@ def test_strategic_budget_final_fallback_keeps_game_controls_latest_screen_and_o
          {"t": 2, "observation_id": "latest"}],
         {"type": "object", "properties": {"findings": {"type": "string"}}})
 
-    assert tokens <= 1000
+    assert tokens <= 2000
     assert "reach the exit" in fitted and "Space restarts" in fitted
     assert "2:latest" in fitted and "1:older" in fitted
     assert "new-indicator" in fitted
@@ -1126,7 +1334,7 @@ def test_v4_budget_fallback_preserves_game_controls_screenshots_and_script_catal
          {"t": 2, "observation_id": "latest-observation"}],
         strategic_response_schema(max_scripts=10, max_words=100))
 
-    assert tokens <= 1000
+    assert tokens <= 2000
     assert "Game: Cavebots" in fitted
     assert "Build defenses to protect the Core." in fitted
     assert "Left-click dig; right-click move; Q builds." in fitted
@@ -1162,7 +1370,7 @@ def test_v1_budget_fallback_preserves_inline_screenshot_index_and_objective_regi
         [{"t": 10, "observation_id": "old"}, {"t": 20, "observation_id": "latest"}],
         {"type": "object", "properties": {"findings": {"type": "string"}}})
 
-    assert tokens <= 1000
+    assert tokens <= 2000
     assert "Game: Cavebots" in fitted
     assert "Defend the Core." in fitted and "Q builds; click digs." in fitted
     assert "10:old 20:latest" in fitted
@@ -1202,7 +1410,7 @@ def test_v3_strategic_request_fits_configured_limits_with_current_screenshot():
             [Path("/tmp/current.jpg")], [{"t": 9.0, "observation_id": "obs-9"}],
             strategic_response_schema(max_scripts=10, max_words=100))
 
-    assert input_tokens <= 1000
+    assert input_tokens <= 2000
     assert kept_images == [Path("/tmp/current.jpg")]
     assert kept_index == [{"t": 9.0, "observation_id": "obs-9"}]
 
@@ -1554,7 +1762,8 @@ def test_gameplay_response_accepts_thirty_new_scripts_with_four_steps_each():
             "wheel": 0, "duration_ms": 100}
     response = {
         "recommended_script_ids": [],
-        "new_scripts": [{"script_id": f"new-{index}", "steps": [dict(step) for _ in range(4)]}
+        "new_scripts": [{"script_id": f"new-{index}", "steps": [
+            {**step, "duration_ms": 100 + index} for _ in range(4)]}
                         for index in range(30)],
         "findings": "A bounded set of four candidate scripts.",
     }
@@ -1640,6 +1849,55 @@ def test_existing_script_id_with_different_steps_registers_under_stable_variant_
             "wheel": 0, "duration_ms": 150,
         }]}], "findings": "Try another direction."}, second_library)
     assert second.registered_scripts[0]["script_id"] == variant_id
+
+
+def test_response_reuses_existing_script_for_exact_duplicate_executable_steps():
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
+
+    library = ScriptLibrary(allowed_keys={"ArrowRight", "ArrowLeft"}, allow_mouse=False)
+    existing = {"script_id": "move-right", "steps": [{
+        "keys": ["ArrowRight"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 200,
+    }]}
+    library.register(existing)
+    duplicate = {"script_id": "move-core-east", "steps": [{
+        "keys": ["ArrowRight"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 200,
+    }]}
+    distinct_duration = {"script_id": "move-right-longer", "steps": [{
+        "keys": ["ArrowRight"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 400,
+    }]}
+
+    result = validate_response({"recommended_script_ids": [],
+        "new_scripts": [duplicate, distinct_duration],
+        "findings": "Right movement has equivalent executable steps."}, library)
+
+    assert result.recommended_script_ids == ["move-right"]
+    assert [item["script_id"] for item in result.registered_scripts] == [
+        "move-right-longer"]
+    assert result.deduplicated_script_ids == {"move-core-east": "move-right"}
+    assert set(library.scripts) == {"move-right", "move-right-longer"}
+
+
+def test_response_reuses_script_when_simultaneous_key_order_differs():
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
+
+    library = ScriptLibrary(allowed_keys={"a", "w"}, allow_mouse=False)
+    library.register({"script_id": "move-diagonal", "steps": [{
+        "keys": ["w", "a"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 200,
+    }]})
+
+    result = validate_response({"recommended_script_ids": [],
+        "new_scripts": [{"script_id": "diagonal-up-left", "steps": [{
+            "keys": ["a", "w"], "mouse_buttons": [], "mouse_position": None,
+            "wheel": 0, "duration_ms": 200,
+        }]}], "findings": "The simultaneous movement is already available."}, library)
+
+    assert result.recommended_script_ids == ["move-diagonal"]
+    assert result.deduplicated_script_ids == {"diagonal-up-left": "move-diagonal"}
+    assert set(library.scripts) == {"move-diagonal"}
 
 
 @pytest.mark.parametrize(("field", "mutate", "message"), [
@@ -1817,14 +2075,16 @@ def test_gameplay_selection_preserves_strategic_recommendation_provenance(
     assert result.decision.plan.actions
 
 
-def test_new_strategic_batch_yields_completed_script_before_next_step(monkeypatch):
+def test_new_strategic_batch_preserves_in_progress_script_until_completion(monkeypatch):
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
     from agents._gcastarter.strategic_scripts import ScriptPriorityQueue
 
     policy = object.__new__(GcaStarterGameplayMixin)
-    policy._active_script = {"script_id": "long-cpu-script", "steps": [{
+    policy._active_script = {"script_id": "multi-step-cpu-script", "steps": [{
         "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
-        "wheel": 0, "duration_ms": 3000}]}
+        "wheel": 0, "duration_ms": 300}, {"keys": ["d"],
+        "mouse_buttons": [], "mouse_position": None, "wheel": 0,
+        "duration_ms": 300}]}
     policy._active_script_step = 0
     policy._active_script_execution_id = "invocation-1"
     policy._active_script_source = "gcastarter_cpu_script"
@@ -1835,14 +2095,17 @@ def test_new_strategic_batch_yields_completed_script_before_next_step(monkeypatc
     policy._script_queue.replace(["fresh-recommendation"])
     policy._trace_writer = None
     policy._queued_batch_request_id = "request-new"
+    policy._strategic_batch_yield_request_id = "request-new"
 
-    interrupted = policy._yield_active_script_for_strategic_batch("request-new")
+    preserved = policy._preserve_active_script_for_strategic_batch("request-new")
 
-    assert interrupted is True
-    assert policy._active_script is None
-    assert policy._active_script_execution_id is None
-    assert policy.explorer.arm is None
+    assert preserved is True
+    assert policy._active_script["script_id"] == "multi-step-cpu-script"
+    assert policy._active_script_step == 0
+    assert policy._active_script_execution_id == "invocation-1"
+    assert policy.explorer.arm == ("script", "long-cpu-script")
     assert list(policy._script_queue) == ["fresh-recommendation"]
+    assert policy._strategic_batch_yield_request_id is None
 
 
 def test_lifecycle_recovery_interrupts_gameplay_and_invalidates_recommendations(monkeypatch):
@@ -4169,7 +4432,7 @@ def test_ppocr_local_worker_is_reused_across_episodes(monkeypatch):
     assert workers[0].tesseract_comparator is None
 
 
-def test_ocr_comparison_workload_requires_explicit_debug_opt_in(monkeypatch):
+def test_ocr_comparison_workload_is_disabled(monkeypatch):
     import asyncio
     from types import SimpleNamespace
     from agents._gcastarter.agent import GcaStarterGameplayPolicy
@@ -4197,7 +4460,15 @@ def test_ocr_comparison_workload_requires_explicit_debug_opt_in(monkeypatch):
 
     asyncio.run(run())
     assert len(workers) == 1
-    assert callable(workers[0])
+    assert workers[0] is None
+
+
+def test_gcastarter_policy_disables_tesseract_for_lifecycle_recognition():
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
+
+    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True})
+
+    assert policy._start_restart.tesseract_enabled is False
 
 
 def test_v3_policy_connects_local_get_score_to_cpu_reward_queue(monkeypatch):

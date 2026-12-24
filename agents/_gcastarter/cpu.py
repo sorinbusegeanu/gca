@@ -144,6 +144,48 @@ class NotebookExplorer:
         self._action_signatures = {arm: signature for arm, signature in signatures.items()
             if isinstance(arm, tuple) and signature is not None}
 
+    @staticmethod
+    def _semantic_action_signatures(signature: Any) -> set[Any]:
+        """Return per-step input identities, ignoring duration and other steps."""
+        def canonical(step: Any) -> Any | None:
+            if not isinstance(step, (tuple, list)):
+                return None
+            if len(step) == 5 and step[0] == "action":
+                return ("action", tuple(sorted(step[1] or ())), tuple(sorted(step[2] or ())),
+                    tuple(step[3]) if isinstance(step[3], (tuple, list)) else None,
+                    int(step[4] or 0))
+            if len(step) < 4:
+                return None
+            keys, buttons, position, wheel = step[:4]
+            if not isinstance(keys, (tuple, list)) or not isinstance(buttons, (tuple, list)):
+                return None
+            if not all(isinstance(item, str) for item in (*keys, *buttons)):
+                return None
+            if position is not None and not (isinstance(position, (tuple, list)) and
+                    len(position) == 2 and all(isinstance(value, (int, float))
+                        for value in position)):
+                return None
+            try:
+                return ("action", tuple(sorted(keys)), tuple(sorted(buttons)),
+                    tuple(float(value) for value in position) if position is not None else None,
+                    int(wheel or 0))
+            except (TypeError, ValueError, OverflowError):
+                return None
+
+        if isinstance(signature, (tuple, list)):
+            single = canonical(signature)
+            if single is not None:
+                return {single}
+            values = {item for step in signature
+                if (item := canonical(step)) is not None}
+            if values:
+                return values
+        try:
+            hash(signature)
+        except TypeError:
+            return set()
+        return {signature} if signature is not None else set()
+
     def reset_recommendation_attempts(self) -> None:
         """Give recommendations from a new response batch a fresh opportunity."""
         self._strategic_recommendation_attempted.clear()
@@ -319,12 +361,16 @@ class NotebookExplorer:
         return {name: weight / total for name, weight in base.items()
             if bool(available.get(name))}
 
-    def _indicator_reward(self, changes) -> tuple[float, set[tuple[Any, ...]]]:
-        """Return normalized objective progress and its verified script owners."""
+    def _indicator_reward(self, changes) -> tuple[float, set[tuple[Any, ...]], bool]:
+        """Return objective progress, its owners, and whether it resolves failures."""
         rows = []
         all_arms: set[tuple[Any, ...]] = set()
         for item in changes or ():
             if not isinstance(item, Mapping):
+                continue
+            progress_attribution = item.get("progress_attribution")
+            if (progress_attribution is not None and
+                    progress_attribution != "action-associated"):
                 continue
             previous, current = item.get("previous_value"), item.get("current_value")
             semantics = item.get("reward_semantics")
@@ -378,7 +424,7 @@ class NotebookExplorer:
             (row["value"] != 0.0 or row["direction"] == "maintain")]
         all_arms = set().union(*(row["arms"] for row in contributing_rows))
         if not contributing_rows or len(all_arms) != 1:
-            return 0.0, set()
+            return 0.0, set(), False
         # A grouped resource decrease is productive only when another member of
         # that objective group improves in the same measured interval.
         for row in rows:
@@ -392,7 +438,11 @@ class NotebookExplorer:
             if not companion_progress:
                 row["value"] = -row["value"]
         value = sum(row["value"] for row in contributing_rows) / len(contributing_rows)
-        return max(-1.0, min(1.0, value)), all_arms
+        normalized = max(-1.0, min(1.0, value))
+        resolves_failure = (normalized > 0 and any(
+            row["value"] > 0 and row["direction"] != "maintain"
+            for row in contributing_rows))
+        return normalized, all_arms, resolves_failure
 
     def _credit_weighted_component(self, value: float, arms: set[tuple[Any, ...]],
                                    weight: float, *,
@@ -577,7 +627,8 @@ class NotebookExplorer:
         readings = (cumulative_score,) if score_readings is None else tuple(score_readings)
         if action_had_input is None:
             action_had_input = self.arm != ("idle",)
-        objective_value, objective_arms = self._indicator_reward(indicator_changes)
+        objective_value, objective_arms, objective_resolves_failure = (
+            self._indicator_reward(indicator_changes))
         score_available = self._has_attributable_score(readings, reward_eligible)
         visual_value = min(1.0, max(0.0, self.diff / 6.0) +
             (self.novelty_weight if novel else 0.0))
@@ -591,7 +642,7 @@ class NotebookExplorer:
         if objective_arms:
             objective_weight = weights.get("objective", 0.0)
             self._credit_weighted_component(objective_value, objective_arms,
-                objective_weight)
+                objective_weight, resolves_failure=objective_resolves_failure)
             if objective_weight:
                 self._score_debug_events.append({
                     "event_type": "gcastarter.objective_reward_calculated",
@@ -645,13 +696,15 @@ class NotebookExplorer:
         externally_excluded = set(excluded_arms or ())
         context_exclusions = {arm for arm in self._failure_excluded_arms
             if self._failure_context_by_arm.get(arm) == self._selection_context_id}
-        failed_signatures = {row.get("action_signature") for row in self.failure_evidence
+        failed_signatures = {semantic for row in self.failure_evidence
             if row.get("context_id") == self._selection_context_id and
             row.get("action_signature") is not None and
-            not row.get("resolved_by_objective_progress")}
+            not row.get("resolved_by_objective_progress")
+            for semantic in self._semantic_action_signatures(row.get("action_signature"))}
         excluded = externally_excluded | context_exclusions
         candidates = [arm for arm in self.arms if arm not in excluded and
-            self._action_signatures.get(arm) not in failed_signatures]
+            not (self._semantic_action_signatures(self._action_signatures.get(arm)) &
+                failed_signatures)]
         if not candidates:
             # Do not immediately repeat a directly failed action. If every
             # supported arm is excluded, use a neutral wait until context or

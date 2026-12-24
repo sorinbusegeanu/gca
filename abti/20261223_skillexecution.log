@@ -254,3 +254,210 @@
 - Iteration 1 (V3.3.56): finding: visual exploration reward could mark explicit failure evidence resolved. Cause confirmed in `NotebookExplorer._credit_arm()`: all positive reward sources cleared matching failures. Changed visual component credit to update its reward without resolving failure; score and objective progress still resolve. Supporting workflows: TDD, debugging, code review.
 - Tests: focused regressions passed; full suite 2,348 passed, 14 skipped. Benchmark pending.
 - Iteration 1 result: V3.3.56 FastEval3 completed 3/3 at raw 174, 148, 164; normalized mean=0.270000 (+0.120000 vs baseline mean 0.150000). Postmortem comparison decision=retain (V3.3.55 n=2 vs V3.3.56 n=3; one-sided Welch p=0.99456 for candidate < baseline). The repeated failed-signature allocations fell from 58/57 per same script-target in baseline to at most 3 in each candidate episode. Code review confirmed only the visual component suppresses failure resolution; objective and score pathways keep it. Additional matched V3.3.56 FastEval3 confirmation is being run before treating the score increase as validated.
+
+## Execution started: 2026-12-23
+- Started: 2026-12-23 22:42:40 Europe/Zurich
+- Requested maximum iterations: 100
+- Exact benchmark command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v4 --qwen4 --reasoning off --fasteval3 --max-scripts 10 --max-words 100 --llm-freq 10 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug`
+- Initial version: V3.3.58
+- Exact-configuration baseline: unavailable. The preceding frequency sweep used sample frequency 0.6 and did not include `--debug`; it is not a matched baseline. The first completed run under this exact command will establish the baseline before any gameplay correction.
+
+## Baseline completed — V3.3.58
+- FastEval3 completed 3/3 Cavebots episodes. Raw scores 146, 227, 104; normalized scores 0.243333, 0.378333, 0.173333; aggregate normalized mean 0.265000.
+- Artifacts: `data/experiments/v3358-20261223_214251-gcastarter/`; postmortem `data/experiments/v3358-20261223_214251-gcastarter/postmortem/postmortem.md`; ABTI `abti/v3358-20261223_214251-gcastarter/`.
+- This is the exact-configuration baseline for subsequent comparisons.
+
+## Iteration 1 — V3.3.59
+- Finding: false restart recovery when a visually similar initial reference is observed despite positive active OCR.
+- Cause: `StartRestart.observe()` allowed `returned_to_start` similarity to trigger restart without excluding current positive `active` recognition. Baseline episodes show active PP-OCR plus CaveBots Energy HUD and restart dispatches at 6.0, 6.8, 7.8 and 10.0 seconds immediately after successful initial recovery.
+- Correction: positive current `active` classification now prevents reference similarity alone from triggering recovery. Explicit restart OCR still has priority.
+- Supporting skills: debugging-and-error-recovery, test-driven-development, code-review-and-quality.
+- Tests: lifecycle/version suites 110 passed; benchmark pending.
+- Exact benchmark command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v4 --qwen4 --reasoning off --fasteval3 --max-scripts 10 --max-words 100 --llm-freq 10 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug`
+- Baseline: V3.3.58 normalized mean 0.265000, n=3. Candidate score comparison pending.
+- Candidate artifact and postmortem paths pending.
+
+## Iteration 1 benchmark completed — V3.3.59
+- Exact supplied FastEval3 completed 3/3. Raw scores 223, 211, 208; normalized scores 0.371667, 0.351667, 0.346667; mean 0.356667, +0.091667 (+34.6%) versus V3.3.58 baseline mean 0.265000.
+- Model response time P50/P95: 6.008442/7.103997 seconds.
+- Artifacts: candidate `data/experiments/v3359-20261223_220551-gcastarter/`; ABTI `abti/v3359-20261223_220551-gcastarter/`; baseline `data/experiments/v3358-20261223_214251-gcastarter/`.
+- Deterministic comparison: V3.3.58 n=3 mean 0.265000, SD 0.104203; V3.3.59 n=3 mean 0.356667, SD 0.013229; difference +0.091667; one-sided Welch p=0.866984 for candidate < reference; decision `retain` (no significant deterioration). The configured test does not establish significant improvement. V3.3.59 advances as current working reference; V3.3.58 remains best validated pending matched confirmation.
+- Candidate postmortem recorded recovery counts 17/17/0, 59/59/0, 47/47/0 (attempted/confirmed/unconfirmed), versus baseline 44/43/1, 54/53/1, 33/32/1. These counts vary by episode; no causal conclusion from aggregate counts alone.
+- Next action: matched confirmation on V3.3.59 with exact command. No further code changes before confirmation.
+
+## V3.3.59 matched confirmation completed
+- Second exact-setting FastEval3 completed 3/3. Raw 196, 147, 156; normalized 0.326667, 0.245000, 0.260000; mean 0.277222. Run artifact `data/experiments/v3359-20261223_222401-gcastarter/`; ABTI `abti/v3359-20261223_222401-gcastarter/`.
+- Pooled candidate (two V3.3.59 FastEval3 runs, n=6): mean 0.316944, SD 0.052147. Baseline V3.3.58 n=3 mean 0.265000, SD 0.104203. Difference +0.051944 (+19.6%); one-sided Welch p=0.757235 for candidate < reference; decision `retain`, not statistically proven improvement.
+- Per-run evidence is variable (candidate means 0.356667 and 0.277222); V3.3.58 remains best validated while another exact-settings V3.3.59 repeat is collected.
+
+## Iteration 1 follow-up confirmation — V3.3.59
+- Finding/correction unchanged: suppress false restart triggered only by visual similarity when current recognition is positively active.
+- Supporting skills: debugging-and-error-recovery, test-driven-development, code-review-and-quality.
+- Focused StartRestart/version tests: 110 passed before both candidate runs. No code changed between them.
+- Exact command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v4 --qwen4 --reasoning off --fasteval3 --max-scripts 10 --max-words 100 --llm-freq 10 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug`
+- Benchmark pending; current candidate pooled reference is V3.3.59 runs at `data/experiments/v3359-20261223_220551-gcastarter/` and `data/experiments/v3359-20261223_222401-gcastarter/`. Best-performing reference for the comparison remains V3.3.58 `data/experiments/v3358-20261223_214251-gcastarter/`.
+
+## Iteration 1 final matched run — V3.3.59
+- Completed 2026-12-23. Exact FastEval3 command completed all 3 Cavebots repetitions. Raw scores 152/193/181; normalized mean 0.292222. Artifact: `data/experiments/v3359-20261223_224133-gcastarter/`; ABTI: `abti/v3359-20261223_224133-gcastarter/`.
+- Pooled V3.3.59 results (three runs, n=9): mean 0.308704, SD 0.046486. Baseline V3.3.58 (n=3): mean 0.265000, SD 0.104203. Difference +0.043704 (+16.5%). One-sided Welch p=0.726546 for candidate below reference; decision retain, with score improvement unproven.
+- Best observed mean: V3.3.59 at 0.308704; V3.3.58 remains the exact-setting baseline. Actionable issue remains: V3.3.59 traces show restart recovery while the Cavebots screenshot is active because OCR arrives after the decision and visual reference similarity is 1.0.
+
+## Iteration 2 — V3.3.60
+- Timestamp: 2026-12-24. Selected finding: active Cavebots gameplay can be mistaken for a learned start reference when PP-OCR is pending.
+- Confirmed cause: active screenshot `gga-1:cavebots:144` at 7.2s has Energy HUD and later PP-OCR `active` result, but OCR publication follows the decision; the 8x6 global tile reference metric scores the active frame 1.0 against the learned initial reference. While active, unknown OCR was converted by visual reference matching / return-to-start fallback into a restart.
+- Correction: learned references cannot reclassify an unknown observation while lifecycle state is active; initial-reference similarity now accelerates only positive `start` OCR. Explicit start/restart recognition is unchanged.
+- Supporting skills: debugging-and-error-recovery, test-driven-development, code-review-and-quality.
+- Focused StartRestart tests: 100 passed. Version registry test and exact benchmark pending.
+- Benchmark command unchanged: `.venv/bin/python tools/gcastarter.py --strategic-prompt v4 --qwen4 --reasoning off --fasteval3 --max-scripts 10 --max-words 100 --llm-freq 10 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug`
+- Artifacts: `docs/experiments/GCA-Starter-V3.3.60-active-unknown-reference-guard.md`; benchmark pending. Baseline V3.3.58 mean 0.265000; best observed V3.3.59 pooled mean 0.308704.
+- Regression run completed with exact command on 2026-12-24: 3/3 scores raw 276/152/151, normalized 0.460000/0.253333/0.251667, mean 0.321667. Model response P50/P95 6.023977/7.118071 s. Candidate artifact `data/experiments/v3360-20261223_230703-gcastarter/`; ABTI `abti/v3360-20261223_230703-gcastarter/`.
+- Compared with pooled V3.3.59 (n=9, mean 0.308704), difference is +0.012963 (+4.2%); Welch one-sided p=0.564824 for candidate below reference. Keep V3.3.60 provisionally because the targeted lifecycle failure disappeared in all three traces, but score improvement is not established. Another matched FastEval3 confirmation is required.
+- Best observed candidate mean is V3.3.60 at 0.321667 (n=3); baseline V3.3.58 remains 0.265000. Next: repeat the exact benchmark without changing source or configuration to establish score stability.
+- Matched confirmation completed 2026-12-24: exact FastEval3, 3/3. Raw 193/202/224; normalized mean 0.343889; model response P50/P95 5.906852/7.622368 seconds. Artifacts `data/experiments/v3360-20261223_232625-gcastarter/`, ABTI `abti/v3360-20261223_232625-gcastarter/`.
+- V3.3.60 pooled n=6 mean 0.332778 SD 0.078561 versus V3.3.59 pooled n=9 mean 0.308704 SD 0.046486; difference +0.024074 (+7.8%), Welch one-sided p=0.740100 for candidate below reference. Versus V3.3.58 baseline n=3 mean 0.265000, candidate difference +0.067778 (+25.6%), p=0.805322 for candidate below baseline. Neither comparison establishes a score gain. Postmortem decision `retain`. Lifecycle trace shows no early false restarts in either V3.3.60 batch; later recognized restart transitions recover successfully.
+- Best observed mean: V3.3.60 at 0.332778 (n=6), but improvement remains unproven. Retain provisionally because the confirmed defect is corrected and not observed in six episodes. Review remaining postmortem issues for the next independently testable correction.
+
+## Iteration 3 — V3.3.61
+- Timestamp: 2026-12-24.
+- Finding: an arriving strategic batch interrupted an active multi-step gameplay script instead of replacing only the pending priority queue.
+- Confirmed evidence: the V3.3.60 R01 Cavebots postmortem lists `dig_stone_wall-02a26847e5` with three requested steps and one confirmed step, and the trace later emits `gcastarter.script_yielded_to_strategic_batch`. The strategic response code also replaces the pending queue, so dropping the active script was unnecessary.
+- Correction: preserve the active script and its current step/execution identity/explorer arm; retain queue replacement so new priorities are considered after the active script completes.
+- Supporting skills: debugging-and-error-recovery, test-driven-development, code-review-and-quality.
+- Regression test: `test_new_strategic_batch_preserves_in_progress_script_until_completion`.
+- Focused validation: gameplay-script and version suites 192 passed; StartRestart and version suites 111 passed; `git diff --check` passed.
+- Version: V3.3.61. Benchmark status: pending; no score or retention decision yet.
+- Experiment record: `docs/experiments/GCA-Starter-V3.3.61-complete-strategic-scripts.md`.
+- Benchmark command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v4 --qwen4 --reasoning off --fasteval3 --max-scripts 10 --max-words 100 --llm-freq 10 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug`
+- Benchmark completed: 3/3 Cavebots raw 156/170/200, normalized mean 0.292222, SD 0.037466; response P50/P95 6.172790/8.156711s. Artifact: `data/experiments/v3361-20261223_235450-gcastarter/`; ABTI: `abti/v3361-20261223_235450-gcastarter/`.
+- Compared with V3.3.60 current/best pool (n=6, mean 0.332778, SD 0.078561): difference -0.040556, one-sided Welch p=0.164719 for candidate below reference; deterministic decision `retain` (no significant deterioration). Retain V3.3.61 as current working version; V3.3.60 remains best-performing. Score improvement is unproven.
+- Runtime confirmation: R02 received a strategic response at 273.7s during `scroll_right_view`; the trace recorded step 0, two steps remaining, and the fresh queue without interrupting the active script.
+
+## Iteration 4 — V3.3.62
+- Selected finding: V3.3.61 R01 Cavebots trace credited objective reward to a repeatedly failed dig arm despite the indicator change being classified as uncertain.
+- Confirmed cause: `_collect_v2_indicator_changes()` computed `progress_attribution` for debug evidence but omitted it from the reward record. `NotebookExplorer._indicator_reward()` deduplicated multiple completed executions by arm and credited the arm without checking attribution. Energy 22→23 across observations 592→608 overlapped two completed executions of `cpu-click-92935f92d1d5`, was labeled uncertain, then credited that script at 30.8s after `Error: can't dig here` feedback.
+- Correction: pass the attribution classification into CPU reward records and ignore passive/uncertain changes when crediting objective-action progress. Action-associated records, legacy records without the field, score rewards and visual rewards remain supported.
+- Supporting skills: debugging-and-error-recovery, test-driven-development, code-review-and-quality.
+- Regression tests: `test_non_action_attributed_indicator_change_does_not_reward_an_arm` (passive and uncertain); `test_collected_indicator_change_passes_progress_attribution_to_cpu_reward`; action-associated case retained in `test_weighted_objective_reward_keeps_explicit_failure_penalty_attributed`.
+- Focused benchmark status: pending. Version V3.3.62; code review and version/profile tests pending.
+- Exact benchmark command remains `.venv/bin/python tools/gcastarter.py --strategic-prompt v4 --qwen4 --reasoning off --fasteval3 --max-scripts 10 --max-words 100 --llm-freq 10 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug`.
+- Code review and version/profile tests completed; gameplay-script/version suite: 195 passed; `git diff --check` passed.
+- Exact-setting FastEval3 completed 3/3 on 2026-12-24. Raw 111/157/202; normalized 0.185000/0.261667/0.336667; mean 0.261111; SD 0.075835. Artifact `data/experiments/v3362-20261224_002025-gcastarter/`; postmortem `data/experiments/v3362-20261224_002025-gcastarter/postmortem/postmortem.md`.
+- Compared against V3.3.60 current and best (pooled n=6, mean 0.332778, SD 0.078561): delta -0.071667, one-sided Welch p=0.126764; deterministic decision `retain`. Change is not score-validated as an improvement; V3.3.60 remains best-performing. The postmortem records objective indicators and execution feedback across all three score-complete repetitions.
+
+## Iteration 5 — V3.3.63
+- Timestamp: 2026-12-24.
+- Selected finding: OCR repeatedly recognized `Unreachable block` in V3.3.62 R01 while the CPU failure matcher did not recognize the term, so those OCR observations did not reach the existing failure-feedback path.
+- Supporting skills used: gca-score-optimization, debugging-and-error-recovery, test-driven-development.
+- Confirmed cause: `agents/_gcastarter/gameplay.py::_EXPLICIT_FAILURE_TEXT` omitted `unreachable`; retained V3.3.62 trace included 120 unreachable-only OCR observations in R01, including windows with completed executions and no failure feedback.
+- Implemented correction: recognize the generic `unreachable` failure term; preserve current execution attribution and penalty logic.
+- Regression: `test_unreachable_ocr_message_penalizes_the_matching_verified_execution` failed before the fix and passes after it. Focused gameplay/version suite: 196 passed.
+- Version: V3.3.63. Exact benchmark pending.
+- Benchmark command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v4 --qwen4 --reasoning off --fasteval3 --max-scripts 10 --max-words 100 --llm-freq 10 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug`
+- Current working/best reference: V3.3.60 pooled mean 0.332778 (n=6); initial baseline V3.3.58 mean 0.265000 (n=3). Latest retained V3.3.62 mean 0.261111 (n=3), p=0.126764 against V3.3.60; no established score improvement or deterioration.
+- Exact-setting FastEval3 completed 3/3: raw 298/126/188; normalized mean 0.340000, SD 0.145182; response P50/P95 6.319519/8.244373 s. Artifact `data/experiments/v3363-20261224_004807-gcastarter/`; postmortem `data/experiments/v3363-20261224_004807-gcastarter/postmortem/postmortem.md`.
+- Compared with V3.3.60 current/best (n=6, mean 0.332778, SD 0.078561): delta +0.007222, Welch one-sided p=0.529184; deterministic decision `retain`. Score improvement is unproven. The three traces show 43/136/83 unique execution-associated `Unreachable block` penalties, confirming the correction is active.
+- Best-performing remains V3.3.60 (n=6, mean 0.332778); current working advances to V3.3.63.
+
+## Iteration 6 — V3.3.64
+- Timestamp: 2026-12-24.
+- Selected finding: V3.3.63 strategic request 12 supplied repeated `Unreachable block` failures and the public right-click movement control, but the response still spent four of five slots on left-click coordinate variants.
+- Supporting skills used: gca-score-optimization, doubt-driven-development, test-driven-development.
+- Confirmed evidence: raw `prompt_000012.json` and `answer_000012.json` in R01. The response described repeated unreachable failures and then generated four one-step LMB variants plus one right-click movement script.
+- Correction: strengthen V4 with a game-neutral rule that coordinate-only variants are not materially different after reachability/range/blockage/path failures; prefer a supported navigation/movement action or newly observed reachable target; do not guess coordinates.
+- Regression: strategic prompt assertion failed before the update. Prompt/version suites: 12 passed; `git diff --check` passed.
+- Version V3.3.64. Exact benchmark pending.
+- Benchmark command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v4 --qwen4 --reasoning off --fasteval3 --max-scripts 10 --max-words 100 --llm-freq 10 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug`
+- Current working reference V3.3.63 mean 0.340000 (n=3); best reference V3.3.60 mean 0.332778 (n=6); initial baseline V3.3.58 mean 0.265000 (n=3).
+- Exact-setting FastEval3 completed 3/3: raw 277/171/150; normalized mean 0.332222, SD 0.113460; response P50/P95 5.203158/7.058966 s. Artifact `data/experiments/v3364-20261224_010901-gcastarter/`; postmortem `data/experiments/v3364-20261224_010901-gcastarter/postmortem/postmortem.md`.
+- Compared with V3.3.63 current (n=3, mean 0.340000): delta -0.007778, p=0.472711; with V3.3.60 best (n=6, mean 0.332778): delta -0.000556, p=0.497200. Both deterministic decisions `retain`. V3.3.60 remains best; score impact of V3.3.64 is unproven.
+
+## Iteration 7 — V3.3.65
+- Timestamp: 2026-12-24.
+- Finding: V3.3.64 responses continued proposing five or six left-click coordinate variants after citing unreachable failures, despite the system-level grounding rule.
+- Supporting skills: gca-score-optimization, doubt-driven-development, test-driven-development.
+- Confirmed evidence: V3.3.64 R02 answer_000005 and R03 answer_000014 each contained five/six LMB proposals with same failed interaction semantics.
+- Correction: explicit V4 user-prompt output instruction against batches of nearby-coordinate/duration variants for one failed control; return fewer scripts when no distinct grounded action is supported.
+- Regression: prompt requirement failed before update; prompt/version suites 12 passed; `git diff --check` passed.
+- Version V3.3.65. Exact benchmark pending.
+- Benchmark command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v4 --qwen4 --reasoning off --fasteval3 --max-scripts 10 --max-words 100 --llm-freq 10 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug`
+- Current working V3.3.64 mean 0.332222 (n=3); best V3.3.60 mean 0.332778 (n=6).
+- Exact FastEval3 completed 3/3: raw 198/174/163; normalized 0.330000/0.290000/0.271667; mean 0.297222, SD 0.029830; response P50/P95 5.371724/7.107599s. Artifact `data/experiments/v3365-20261224_012835-gcastarter/`; postmortem `data/experiments/v3365-20261224_012835-gcastarter/postmortem/postmortem.md`.
+- Score comparison: vs V3.3.64 current n=3 mean 0.332222, delta -0.035000, p=0.325619; vs V3.3.60 best n=6 mean 0.332778, delta -0.035556, p=0.180923. Both deterministic decisions retain; no improvement established. Current working becomes V3.3.65; best remains V3.3.60.
+
+## Iteration 8 — V3.3.66
+- Selected finding: a direct OCR failure penalty can be bypassed by a script that repeats the same failed physical action with a different duration or additional steps.
+- Confirmed trace evidence: V3.3.65 R01 reports `Error: can't dig here` after verified execution `dig_stone_wall_1`, 100ms left click at normalized `(0.52, 0.40)`, at 145.6s, context generation 3. At 165.8s, still in context 3, `dig_stone_wall` physically executed a 200ms left click at the same coordinate followed by an idle step. Its full ordered signature differs, so the current CPU comparison does not exclude the failed interaction.
+- Root cause: `NotebookExplorer.select_action()` compares full script signatures, while failure feedback describes a physical step. Duration and unrelated trailing steps make the candidate signature unequal.
+- Planned correction: associate the failed execution's requested controls with OCR feedback, represent its semantic input step without duration, and exclude a candidate when one of its steps matches that failed step in the same context. Keep alternate controls/targets eligible.
+- Supporting skills: gca-score-optimization, debugging-and-error-recovery, test-driven-development, code-review-and-quality.
+- Regression: focused gameplay/version suite passed (304); `git diff --check` passed.
+- Exact-setting FastEval3 completed 3/3: raw 112/238/167, normalized mean 0.287222 (SD 0.105); response P50/P95 5.342519/6.814851 s. Artifact `data/experiments/v3366-20261224_020514-gcastarter/`; postmortem `data/experiments/v3366-20261224_020514-gcastarter/postmortem/postmortem.md`.
+- Compared with current V3.3.65 (n=3, mean 0.297222), delta -0.010000, p=0.443483; with best V3.3.60 (n=6, mean 0.332778), delta -0.045556, p=0.276228. Both comparisons retain; no score improvement established. Best remains V3.3.60.
+
+## Iteration 9 — V3.3.67
+- Timestamp: 2026-12-24.
+- Selected finding: V3.3.66 R01 at 33.2s records `Unreachable block` for a verified click. At 34.0s, unchanged Energy with `maintain` semantics credits that arm and clears the explicit failure exclusion, although no objective value increased.
+- Root cause: `NotebookExplorer.observe()` passed every positive objective component to `_credit_weighted_component()` with its default `resolves_failure=True`. The unchanged-resource `maintain` component is a reward signal, not evidence that the failed interaction succeeded.
+- Correction: keep maintenance reward in CPU learning, but allow failure resolution only when a positive non-maintenance objective change is present. Score and visual reward behavior is unchanged.
+- Regression: new maintenance/failure test failed before the correction and passes afterward. Gameplay, script and version suites: 305 passed; `git diff --check` passed.
+- Supporting skills: gca-score-optimization, debugging-and-error-recovery, doubt-driven-development, test-driven-development, code-review-and-quality.
+- Version: V3.3.67. Benchmark pending with the exact command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v4 --qwen4 --reasoning off --fasteval3 --max-scripts 10 --max-words 100 --llm-freq 10 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug`.
+- Current pre-change reference V3.3.66 mean 0.287222 (n=3); best reference V3.3.60 mean 0.332778 (n=6); initial baseline V3.3.58 mean 0.265000 (n=3).
+- Exact-setting FastEval3 completed 3/3: raw 184/175/162, normalized mean 0.289444 (SD 0.018434), response P50/P95 5.068079/7.013020s. Artifact `data/experiments/v3367-20261224_023500-gcastarter/`; postmortem `data/experiments/v3367-20261224_023500-gcastarter/postmortem/postmortem.md`.
+- Full pooled comparison: vs current V3.3.66 n=3 mean 0.287222, delta +0.002222, p=0.512812; vs best V3.3.60 n=6 mean 0.332778, delta -0.043333, p=0.123590. Both comparisons retain, score gain unproven. Best remains V3.3.60.
+- Trace validation across all three candidate runs: 328 explicit failure-feedback events; zero later accepted CPU/strategic proposals repeated the same exact failed physical input.
+- Decision: retain V3.3.67 as current under the significance rule. The correction shows the intended action-selection behavior in this sample but did not establish a score improvement.
+
+## Iteration 10 — V3.3.67 matched confirmation
+- Timestamp: 2026-12-24.
+- Purpose: collect a second exact-setting FastEval3 batch for the V3.3.67 correction. The first candidate batch scored 0.289444 versus the exact-setting V3.3.58 baseline 0.265000, but its pooled best-version comparison remains inconclusive and score variability is still relevant.
+- Source, prompt, model, and library unchanged from V3.3.67 iteration 9.
+- Benchmark command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v4 --qwen4 --reasoning off --fasteval3 --max-scripts 10 --max-words 100 --llm-freq 10 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug`.
+- Completed 2026-12-24, 3/3. Raw 207/156/143; normalized mean 0.281111 (SD 0.055386); response P50/P95 5.080006/7.463651s. Artifact `data/experiments/v3367-20261224_030112-gcastarter/`; postmortem `data/experiments/v3367-20261224_030112-gcastarter/postmortem/postmortem.md`.
+- Pooled V3.3.67 n=6 mean 0.285278 (SD 0.037792). Compared with V3.3.58 baseline n=3 mean 0.265000, p=0.614117 candidate-below; compared with V3.3.60 best n=6 mean 0.332778, p=0.111338 candidate-below. Decision `retain`; no score improvement established. V3.3.67 current, V3.3.60 remains best.
+
+## Iteration 11 — V3.3.68 exact script deduplication
+- Timestamp: 2026-12-24.
+- Finding: exact-setting V3.3.67 traces show strategic response batches repeatedly propose the same executable step lists under different script IDs. Corpus review found 322 proposals across six episodes, 27 duplicate executable definitions beyond their first occurrence. Separate IDs create duplicate CPU arms and split effectiveness evidence for identical actions.
+- Confirmed cause: `validate_response()` deduplicated only by script ID. A new ID with steps identical to an existing script was registered as a separate script.
+- Correction: map exact canonical step duplicates to the existing script ID, omit duplicate registration, and emit the alias-to-canonical mapping in the strategic response trace. Different sequences and durations remain separate.
+- Supporting skills: gca-score-optimization, test-driven-development, code-review-and-quality, doubt-driven-development.
+- Regression: exact duplicate reuse and preserved distinct-duration registration covered by `test_response_reuses_existing_script_for_exact_duplicate_executable_steps`. The older 30-item bounds test was corrected to use distinct duration sequences, rather than accidentally requiring identical scripts to remain separate.
+- Focused suite: `.venv/bin/python -m pytest tests/test_gcastarter_gameplay_scripts.py tests/test_gcastarter.py tests/test_version_registry.py -q` — 306 passed. `git diff --check` passed.
+- Version: V3.3.68. Benchmark pending.
+- Exact command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v4 --qwen4 --reasoning off --fasteval3 --max-scripts 10 --max-words 100 --llm-freq 10 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug`.
+- Current working reference: V3.3.67 pooled n=6 mean 0.285278. Best-performing reference: V3.3.60 pooled n=6 mean 0.332778. Initial baseline: V3.3.58 n=3 mean 0.265000.
+- Exact-setting FastEval3 completed 3/3: raw 223/224/149; normalized mean 0.331111 (SD 0.071693), response P50/P95 5.390252/7.361295s. Artifact `data/experiments/v3368-20261224_032628-gcastarter/`; postmortem `data/experiments/v3368-20261224_032628-gcastarter/postmortem/postmortem.md`.
+- Runtime trace confirms 18 duplicate-to-canonical aliases across the three episodes. Score comparison retained: versus V3.3.67 pooled n=6 mean 0.285278, delta +0.045833, p=0.806524; versus V3.3.60 best n=6 mean 0.332778, delta -0.001667, p=0.487989. No score improvement established. V3.3.68 becomes current; V3.3.60 remains best.
+- Review follow-up: exact duplicate comparison treats step key/button arrays as order-sensitive even though each array represents simultaneous input. This can leave equivalent scripts under separate IDs; corrected in V3.3.69.
+
+## Iteration 12 — V3.3.69 canonical simultaneous inputs
+- Timestamp: 2026-12-24.
+- Selected finding: read-only review of V3.3.68 found that exact executable-step deduplication still compares the order of simultaneously held keys and mouse buttons.
+- Confirmed cause: response validation used direct list equality for canonical step dictionaries. The GGA action semantics hold listed keys and buttons simultaneously, so list order does not change execution.
+- Correction: compare each ordered step in sequence while sorting key and mouse-button members within each step. Step order, coordinates, wheel displacement and duration remain significant.
+- Regression: new reversed-key-order duplicate test failed before the correction and passes afterward; existing duplicate and distinct-duration behavior remains covered.
+- Regression was red before the code change and green afterward. Focused gameplay/script/version suite: 307 passed. `git diff --check` passed. Independent read-only code review found no blocking defects.
+- Supporting skills: gca-score-optimization, test-driven-development, code-review-and-quality, doubt-driven-development.
+- Version: V3.3.69. Benchmark pending.
+- Exact command unchanged: `.venv/bin/python tools/gcastarter.py --strategic-prompt v4 --qwen4 --reasoning off --fasteval3 --max-scripts 10 --max-words 100 --llm-freq 10 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug`.
+- Current working reference: V3.3.68 n=3 mean 0.331111. Best-performing reference: V3.3.60 pooled n=6 mean 0.332778. Initial baseline: V3.3.58 n=3 mean 0.265000.
+- Exact-setting FastEval3 completed 3/3: raw 183/150/265; normalized mean 0.332222 (SD 0.098691), response P50/P95 5.157490/7.167855s. Artifact `data/experiments/v3369-20261224_034745-gcastarter/`; postmortem `data/experiments/v3369-20261224_034745-gcastarter/postmortem/postmortem.md`.
+- Trace deduplication recorded 24 alias mappings across repetitions 1 and 2; repetition 3 had none. Postmortem comparison retained: versus V3.3.68 n=3 mean 0.331111, delta +0.001111, p=0.505882; versus V3.3.60 best n=6 mean 0.332778, delta -0.000556, p=0.496852. Neither establishes an improvement or deterioration. V3.3.69 becomes current; V3.3.60 remains best.
+
+## Iteration 13 — V3.3.69 matched confirmation
+- Timestamp: 2026-12-24.
+- Purpose: collect a second exact-setting Cavebots FastEval3 batch for the order-insensitive duplicate correction. V3.3.69 scored 0.332222 in its first batch, effectively matching V3.3.60's 0.332778 best mean; an additional matched batch helps assess whether this is a stable candidate rather than run variance.
+- Source, prompts, script library, model and benchmark settings unchanged from V3.3.69 iteration 12.
+- Exact benchmark command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v4 --qwen4 --reasoning off --fasteval3 --max-scripts 10 --max-words 100 --llm-freq 10 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug`.
+- Completed 3/3: raw 156/160/163; normalized mean 0.266111 (SD 0.004717), response P50/P95 5.272249/6.759442s. Artifact `data/experiments/v3369-20261224_041108-gcastarter/`; postmortem `data/experiments/v3369-20261224_041108-gcastarter/postmortem/postmortem.md`.
+- Pooled V3.3.69 n=6 mean 0.299167 (SD 0.072255). Compared with current V3.3.68 n=3 mean 0.331111, delta -0.031944, p=0.281415; compared with best V3.3.60 n=6 mean 0.332778, delta -0.033611, p=0.229233. Deterministic postmortem decision is `retain` because neither comparison establishes significant deterioration. Score improvement is unproven; V3.3.60 remains best.
+
+## Skill execution complete — 2026-12-24 05:32 CET
+- Exact command retained throughout comparable runs: `.venv/bin/python tools/gcastarter.py --strategic-prompt v4 --qwen4 --reasoning off --fasteval3 --max-scripts 10 --max-words 100 --llm-freq 10 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug`.
+- Exact-setting baseline V3.3.58: normalized mean 0.265000 (n=3).
+- Highest measured version remains V3.3.60: normalized mean 0.332778 (n=6), an observed +0.067778 (+25.6%) over baseline. The comparisons did not establish statistically significant improvement; call this the best observed score, not a validated gain.
+- Final current version V3.3.69: pooled normalized mean 0.299167 (n=6), observed +0.034167 (+12.9%) over baseline. Against V3.3.60 the candidate is lower by 0.033611, but p=0.229233; there is no statistically established deterioration or improvement. Keep V3.3.69 current and V3.3.60 as best-performing reference.
+- Completed 13 optimization iterations, including matched confirmation batches for V3.3.67 and V3.3.69. Execution duration from the 2026-12-23 22:42:40 CET start to 2026-12-24 05:32:16 CET completion: 6h 49m 36s.
+- Confirmed corrections in this run included failed-step/context exclusion, preventing maintenance-only reward from clearing explicit failure, exact-step script deduplication and order-insensitive comparison of simultaneous inputs. These were covered by red/green regressions and exact-setting Cavebots FastEval3 runs. The V3.3.68 and V3.3.69 score effects are unproven.
+- Latest postmortem/source review did not establish another actionable code defect. Raw traces show exact failed physical inputs were not newly dispatched after their failure feedback was processed; earlier apparent repeats were already in flight before asynchronous feedback arrived. GetScore returned missing for Cavebots screenshots inspected, but the evidence does not establish that a reliable visible score field exists for this game. Stop before iteration 100 because no further correction is currently supported by a confirmed root cause; resume when new trace evidence exposes one.

@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 
 def test_debug_dump_writes_prompt_and_answer_as_raw_json(tmp_path):
     from agents._gcastarter.debug_dump import AsyncDebugDumpWriter
@@ -166,13 +168,13 @@ def test_debug_event_import_isolated_by_run_and_episode(tmp_path):
         assert {event["episode_id"] for event in imported} == {f"episode-{repetition}"}
 
 
-def test_gcastarter_cli_debug_is_opt_in():
+def test_gcastarter_cli_debug_is_opt_in_and_tesseract_comparison_is_removed():
     from tools.gcastarter import _argument_parser
 
     assert not _argument_parser().parse_args([]).debug
     assert _argument_parser().parse_args(["--debug"]).debug
-    assert not _argument_parser().parse_args([]).ocr_comparison
-    assert _argument_parser().parse_args(["--debug", "--ocr-comparison"]).ocr_comparison
+    with pytest.raises(SystemExit):
+        _argument_parser().parse_args(["--debug", "--ocr-comparison"])
 
 
 

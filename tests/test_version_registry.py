@@ -70,11 +70,23 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.3.56"
-    assert BENCHMARK_VERSION == "V3.3.56-GCA-Starter"
+    assert VERSION == "V3.3.70"
+    assert BENCHMARK_VERSION == "V3.3.70-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
+    assert "prevents a positive active-game classification from being overridden by similarity to the initial screen" in profile["profile_description"]
+    assert "requires lifecycle OCR evidence before visual similarity can trigger recovery from confirmed active gameplay" in profile["profile_description"]
+    assert "lets an in-progress gameplay script finish before using a newly returned strategic priority batch" in profile["profile_description"]
+    assert "unchanged-resource maintenance reward does not clear an explicit action failure" in profile["profile_description"]
+    assert "reuses existing script IDs for exact duplicate executable steps" in profile["profile_description"]
+    assert "deduplicates scripts with reordered simultaneous keys or mouse buttons" in profile["profile_description"]
+    assert "FastEval3 defaults to all four official practice games, with --game selecting one" in profile["profile_description"]
+    assert "treats OCR-recognized unreachable-target messages as explicit gameplay failure feedback" in profile["profile_description"]
+    assert "prevents coordinate-only retries after reachability, range, blockage or path failures" in profile["profile_description"]
+    assert "explicitly limits duplicate coordinate/duration variants in strategic responses" in profile["profile_description"]
+    assert "only credits objective indicator progress when execution attribution is action-associated" in profile["profile_description"]
+    assert "excludes candidate scripts containing a directly failed physical input step" in profile["profile_description"]
     assert "uses the configured evaluation seed for each training game" in profile[
         "profile_description"]
     assert "prevents health-like indicator labels from entering score extraction" in profile[

@@ -826,10 +826,12 @@ class StartRestart:
 
     def __init__(self, *, sample_interval_s: float = SAMPLE_INTERVAL_S,
                  similarity_threshold: float = SIMILARITY_THRESHOLD,
-                 asynchronous_ocr: bool = False):
+                 asynchronous_ocr: bool = False,
+                 tesseract_enabled: bool = True):
         self.sample_interval_s = float(sample_interval_s)
         self.similarity_threshold = float(similarity_threshold)
         self.asynchronous_ocr = bool(asynchronous_ocr)
+        self.tesseract_enabled = bool(tesseract_enabled)
         self.reset()
 
     def reset(self) -> None:
@@ -938,7 +940,8 @@ class StartRestart:
             item[1].measurements["similarity"], default=(None, None))
         self._matched_recovery_reference = (best if assessment is not None and
             assessment.measurements["matches"] else None)
-        if self._matched_recovery_reference is not None and recognition.state == "unknown":
+        if (self._matched_recovery_reference is not None and
+                recognition.state == "unknown" and self.state != "active"):
             reference = self._matched_recovery_reference
             return LifecycleRecognition(reference["state"], recognition.text,
                 recognition.button, recognition.restart_key, recognition.start_key)
@@ -1224,7 +1227,8 @@ class StartRestart:
         recovery_fresh = was_recovering and observation_key != self._last_recovery_observation_id
         if recovery_fresh:
             self._last_recovery_observation_id = observation_key
-        initial_assessment_ready = (self.asynchronous_ocr and self._ocr_future_initial and
+        initial_assessment_ready = (self.tesseract_enabled and self.asynchronous_ocr and
+            self._ocr_future_initial and
             self._ocr_future is not None and self._ocr_future.done())
         # Native completion can arrive while OCR is still in flight. Retain the
         # correlation until a fresh recognition lets the lifecycle state
@@ -1255,7 +1259,7 @@ class StartRestart:
         raw_recognition = None
         raw_observation_id = observation_key
         raw_source_observation_id = observation_key
-        if self.asynchronous_ocr:
+        if self.tesseract_enabled and self.asynchronous_ocr:
             if (self._recognition_cached is not None and self._recognized_image is not None and
                     _ocr_cache_matches(self._recognized_image, image,
                         self.similarity_threshold)):
@@ -1333,9 +1337,18 @@ class StartRestart:
                 raw_observation_id = observation_key if source_matches_current else None
                 raw_source_observation_id = source_observation_id
             raw_recognition = recognition
-        else:
+        elif self.tesseract_enabled:
             raw_recognition = recognize_lifecycle(bytes(image_bytes))
             recognition = self._apply_visual_reference(raw_recognition, image)
+        else:
+            # Production GCA can use the asynchronously correlated PP-OCR result
+            # as its sole text recognizer. A missing PP-OCR result stays unknown;
+            # never fall back to a hidden synchronous or background Tesseract call.
+            recognition = ppocr_recognition or LifecycleRecognition("unknown", "")
+            raw_recognition = recognition
+            raw_observation_id = observation_key if ppocr_recognition is not None else None
+            raw_source_observation_id = (str(ppocr_source_observation_id)
+                if ppocr_recognition is not None and ppocr_source_observation_id else None)
         self._last_raw_recognition = raw_recognition
         self._last_raw_recognition_observation_id = raw_observation_id
         self._last_raw_recognition_source_observation_id = raw_source_observation_id
@@ -1382,7 +1395,13 @@ class StartRestart:
             elif self.state == "active":
                 self._has_been_active = True
         elif self.state == "active":
-            returned_to_start = (self._reference_start is not None and
+            # A coarse visual match to the initial screen is not enough to
+            # override an active controller state. Static game backgrounds can
+            # match the start reference even when the current OCR is delayed or
+            # inconclusive. Require positive lifecycle recognition before the
+            # reference can accelerate this transition.
+            returned_to_start = (recognition.state == "start" and
+                self._reference_start is not None and
                 _visual_similarity(self._reference_start, image) >= self.similarity_threshold)
             recognized_start_screen = (recognition.state == "start" and
                 (returned_to_start or (stable and

@@ -146,6 +146,33 @@ def test_objective_progress_releases_the_matching_failed_arm_for_reassessment():
     assert arm not in explorer._failure_excluded_arms
 
 
+def test_unchanged_resource_reward_does_not_clear_explicit_failure_exclusion():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    arm = ("script", "failed-unreachable-click")
+    explorer.arms = [arm]
+    explorer.penalize_action(arm, message="Unreachable block", context_id=1,
+        action_signature=("action", (), ("left",), (.125, .8), 0))
+
+    value, arms, resolves_failure = explorer._indicator_reward([{
+        "indicator_name": "Energy", "indicator_kind": "resource",
+        "previous_value": 23, "current_value": 23,
+        "reward_semantics": {"direction": "maintain"},
+        "progress_attribution": "action-associated",
+        "executions": [{"script_id": arm[1], "execution_id": "execution-2",
+            "physical_execution_status": "completed"}],
+    }])
+    explorer._credit_weighted_component(value, arms, 0.35,
+        resolves_failure=resolves_failure)
+
+    assert value == 1.0
+    assert arms == {arm}
+    assert resolves_failure is False
+    assert arm in explorer._failure_excluded_arms
+    assert explorer.failure_evidence[-1]["resolved_by_objective_progress"] is False
+
+
 def test_visual_exploration_reward_does_not_resolve_explicit_failure():
     from agents._gcastarter.cpu import NotebookExplorer
 
@@ -198,6 +225,34 @@ def test_failure_feedback_excludes_equivalent_action_at_same_target_in_same_cont
     action = explorer.select_action()
 
     assert action == {"action": "script_ref", "script_id": "different-target"}
+
+
+def test_failure_feedback_excludes_failed_step_inside_different_script_sequence():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    failed = ("script", "failed-100ms-click")
+    longer_sequence = ("script", "same-click-then-wait")
+    alternate = ("script", "other-target")
+    other_control = ("script", "right-click-same-target")
+    failed_step = ("action", (), ("left",), (.52, .4), 0)
+    explorer.arms = [failed, longer_sequence, alternate, other_control]
+    explorer.set_action_signatures({
+        failed: (((), ("left",), (.52, .4), 0, 100),),
+        longer_sequence: (((), ("left",), (.52, .4), 0, 200),
+                         ((), (), None, 0, 500)),
+        alternate: (((), ("left",), (.3, .4), 0, 200),),
+        other_control: (((), ("right",), (.52, .4), 0, 200),),
+    })
+    explorer.set_context("scene-1")
+    explorer._selection_info = {"width": 100, "height": 100}
+    explorer.penalize_action(failed, message="Error: can't dig here",
+        target_coordinates=(.52, .4), context_id="scene-1",
+        action_signature=failed_step)
+
+    action = explorer.select_action()
+
+    assert action.get("script_id") in {"other-target", "right-click-same-target"}
 
 
 def test_score_reward_is_not_discarded_when_executed_arm_is_not_currently_eligible():
@@ -678,12 +733,13 @@ def test_health_and_resource_reward_uses_semantics_and_verified_execution():
         "executions": [{"script_id": "heal", "execution_id": "e1",
             "physical_execution_status": "completed"}]}]
 
-    component, arms = explorer._indicator_reward(changes)
+    component, arms, resolves_failure = explorer._indicator_reward(changes)
     explorer._credit_weighted_component(component, arms, 0.35)
 
     # Both normalized components are bounded and credited only to verified e1.
     assert -1 <= component <= 1
     assert explorer.stats[arm][0] == pytest.approx(0.07)
+    assert resolves_failure is True
 
 
 def test_score_progress_is_normalized_to_its_component_weight():
@@ -735,7 +791,7 @@ def test_zero_increase_indicator_does_not_count_as_objective_progress():
     explorer = NotebookExplorer(seed=1)
     arm = ("script", "observe")
     explorer.arms.append(arm)
-    value, arms = explorer._indicator_reward([{
+    value, arms, resolves_failure = explorer._indicator_reward([{
         "indicator_kind": "resource", "previous_value": 5,
         "current_value": 5, "reward_semantics": {"direction": "increase"},
         "executions": [{"script_id": "observe",
@@ -743,6 +799,7 @@ def test_zero_increase_indicator_does_not_count_as_objective_progress():
 
     assert value == 0.0
     assert arms == set()
+    assert resolves_failure is False
 
 
 def test_unchanged_non_novel_frame_does_not_reserve_visual_reward_weight():
@@ -786,12 +843,14 @@ def test_resource_consumption_is_rewarded_only_with_grouped_progress():
          "executions": execution},
     ]
 
-    productive, arms = explorer._indicator_reward(changes)
-    unproductive, _ = explorer._indicator_reward([changes[0]])
+    productive, arms, resolves_failure = explorer._indicator_reward(changes)
+    unproductive, _, unproductive_resolves = explorer._indicator_reward([changes[0]])
 
     assert productive > 0
     assert unproductive < 0
     assert arms == {arm}
+    assert resolves_failure is True
+    assert unproductive_resolves is False
 
 
 def test_reward_weights_redistribute_across_available_components():
@@ -1313,7 +1372,7 @@ def test_v2_official_boundary_persists_only_v2_configuration(monkeypatch, tmp_pa
     assert set(persisted) == {"suite", "run_id", "benchmark_version", "games",
         "duration_s_per_game", "runs", "seed", "artifact_profile", "evaluation",
         "strategic_model", "strategic_prompt", "script_execution", "debug",
-        "ppocr_enabled", "ocr_comparison_enabled",
+        "ppocr_enabled",
         "agent", "model", "reasoning_effort", "evaluation_mode",
         "start_restart_opportunity_limit", "no_postmortem"}
     assert persisted["no_postmortem"] is True
@@ -1542,6 +1601,10 @@ def test_strategic_prompt_v2_is_gameplay_only():
 
     assert "controlled experiments" in v1["user_prompt"]
     assert "Maximize game score." in v4["system_prompt"]
+    assert "Do not treat nearby coordinates as materially different" in v4[
+        "system_prompt"]
+    assert "do not fill the response with nearby coordinate or duration variants" in v4[
+        "user_prompt"]
     assert "Recommend up to 5 existing scripts" in v4["user_prompt"]
     assert "up to {max_scripts} new scripts with up to 4 steps each" in v4["user_prompt"]
     assert "Return the complete valid set" in v4["user_prompt"]
@@ -2076,13 +2139,17 @@ def test_fasteval3_runs_three_times_and_reports_per_game_averages(
     runs = [{"games": [
         {"game_id": "asteroid_capitalist", "raw_score": index * 10,
          "normalized_score": (index + 1) / 10, "status": "complete"},
+        {"game_id": "blarglike", "raw_score": index * 15,
+         "normalized_score": (index + 1) / 20, "status": "complete"},
+        {"game_id": "cavebots", "raw_score": index * 18,
+         "normalized_score": (index + 1) / 15, "status": "complete"},
         {"game_id": "off_line", "raw_score": index * 20,
          "normalized_score": (index + 2) / 10, "status": "complete"},
     ]} for index in range(3)]
 
     async def fake_benchmark(args, *, game_started=None):
         observed.update(runs=args.evaluation.repetitions, duration=args.evaluation.duration_s,
-            games=",".join(args.evaluation.game_ids), fasteval=len(args.evaluation.game_ids) == 2)
+            games=",".join(args.evaluation.game_ids), all_games=len(args.evaluation.game_ids) == 4)
         output = Path(args.evaluation.output)
         output.mkdir(parents=True, exist_ok=True)
         (output / "results.json").write_text(json.dumps({"runs": runs}), encoding="utf-8")
@@ -2092,11 +2159,13 @@ def test_fasteval3_runs_three_times_and_reports_per_game_averages(
 
     assert runner.main(["--fasteval3"]) == 0
     assert observed == {"runs": 3, "duration": 100.0,
-        "games": "asteroid_capitalist,off_line", "fasteval": True}
+        "games": "asteroid_capitalist,blarglike,cavebots,off_line", "all_games": True}
     output = capsys.readouterr().out
     assert "asteroid_capitalist average raw=10.000000 normalized=0.200000 (3/3 runs)" in output
+    assert "blarglike average raw=15.000000 normalized=0.100000 (3/3 runs)" in output
+    assert "cavebots average raw=18.000000 normalized=0.133333 (3/3 runs)" in output
     assert "off_line average raw=20.000000 normalized=0.300000 (3/3 runs)" in output
-    assert "average normalized score across games=0.250000" in output
+    assert "average normalized score across games=0.183333" in output
 
 
 def test_fasteval3_fails_when_repetition_is_missing(monkeypatch, tmp_path, capsys):

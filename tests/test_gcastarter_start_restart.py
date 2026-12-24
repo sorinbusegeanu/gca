@@ -95,6 +95,25 @@ def test_fresh_ppocr_restart_overrides_tesseract_active_classification(monkeypat
     assert controller.raw_recognition_for("same-frame").state == "active"
 
 
+def test_ppocr_only_start_restart_does_not_submit_tesseract(monkeypatch):
+    image = _frame((40, 60, 90))
+    controller = feature.StartRestart(asynchronous_ocr=True,
+        tesseract_enabled=False)
+    monkeypatch.setattr(feature._OCR_POOL, "submit", lambda *_args, **_kwargs:
+        (_ for _ in ()).throw(AssertionError("Tesseract must remain disabled")))
+
+    result = controller.observe(image, elapsed_s=0, observation_id="ppocr-frame",
+        allowed_keys=("r",), allow_mouse=False,
+        ppocr_lifecycle={"state": "restart", "text": "GAME OVER Press R to restart",
+            "restart_key": "r"},
+        ppocr_source_observation_id="ppocr-frame",
+        ppocr_source_image_bytes=image)
+
+    assert result.state == "restart"
+    assert result.action["keys"] == ["r"]
+    assert controller.raw_recognition_for("ppocr-frame").state == "restart"
+
+
 def test_conflicting_fresh_recovery_keys_are_filtered_by_supported_controls(monkeypatch):
     _recognition(monkeypatch, feature.LifecycleRecognition(
         "restart", "Press R to restart", restart_key="r"))
@@ -848,6 +867,55 @@ def test_active_gameplay_recognizes_different_restart_screen_without_title_match
         observation_id="terminal-3", allowed_keys=("r",), restart_keys=("r",))
     assert result.state == "restart"
     assert result.action["keys"] == ["r"]
+
+
+def test_active_hud_prevents_initial_reference_similarity_from_triggering_restart(monkeypatch):
+    image = _frame((20, 30, 40))
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition("active", "Welcome to CaveBots!"),
+        feature.LifecycleRecognition("active", "Energy: 20"),
+        feature.LifecycleRecognition("active", "Energy: 20"),
+        feature.LifecycleRecognition("active", "Energy: 20"))
+    controller = feature.StartRestart()
+
+    start = controller.observe(image, elapsed_s=0, observation_id="initial",
+        instructions="Press any key to start", allowed_keys=("r",),
+        lifecycle_keys=("r",), allow_mouse=False)
+    assert start.state == "start"
+    first_active = controller.observe(image, elapsed_s=.2, observation_id="active-1",
+        allowed_keys=("r",), lifecycle_keys=("r",), allow_mouse=False,
+        previous_execution_status="completed",
+        previous_execution_attempt_id=start.attempt_id)
+    active = controller.observe(image, elapsed_s=.4, observation_id="active-2",
+        allowed_keys=("r",), lifecycle_keys=("r",), allow_mouse=False)
+    assert active.state == "active" and active.transition_confirmed
+
+    still_active = controller.observe(image, elapsed_s=.8, observation_id="active-3",
+        allowed_keys=("r",), lifecycle_keys=("r",), allow_mouse=False)
+
+    assert not first_active.owns_input
+    assert still_active.state == "active"
+    assert still_active.action is None
+
+
+def test_active_state_does_not_use_stale_visual_reference_as_restart_evidence(monkeypatch):
+    image = _frame((20, 30, 40))
+    monkeypatch.setattr(feature, "recognize_lifecycle", lambda _image:
+        feature.LifecycleRecognition("unknown", ""))
+    controller = feature.StartRestart()
+    controller.state = "active"
+    controller._has_been_active = True
+    controller._last_recognition = feature.LifecycleRecognition("active", "Energy: 20")
+    controller._reference_start = Image.open(BytesIO(image))
+    controller._learned_recovery_references.append({"image": Image.open(BytesIO(image)),
+        "state": "start", "action": {"keys": ["Space"], "buttons": [],
+        "wheel": 0, "duration_ms": 100}, "script_id": "start-space"})
+
+    result = controller.observe(image, elapsed_s=1.0, observation_id="active-unknown",
+        allowed_keys=("r", "Space"), restart_keys=("r",), allow_mouse=False)
+
+    assert result.state == "active"
+    assert result.action is None
 
 
 def test_recovery_checks_fresh_active_frames_without_waiting_for_stability(monkeypatch):

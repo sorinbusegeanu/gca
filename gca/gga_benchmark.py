@@ -2676,6 +2676,130 @@ _VERSION_EXECUTION_PROFILES["V3.3.56-GCA-Starter"] = {
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.56"}
 
+_VERSION_EXECUTION_PROFILES["V3.3.57-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.56-GCA-Starter"],
+    "starter_version": "V3.3.57",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.56-GCA-Starter"]["profile_description"] +
+        "; V3.3.57 raises the strategic non-image text input budget from 1,000 to 2,000 tokens",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.57"}
+
+_VERSION_EXECUTION_PROFILES["V3.3.58-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.57-GCA-Starter"],
+    "starter_version": "V3.3.58",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.57-GCA-Starter"]["profile_description"] +
+        "; V3.3.58 uses asynchronous PP-OCR as the sole lifecycle text recognizer in GCA gameplay",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.58"}
+
+_VERSION_EXECUTION_PROFILES["V3.3.59-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.58-GCA-Starter"],
+    "starter_version": "V3.3.59",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.58-GCA-Starter"]["profile_description"] +
+        "; V3.3.59 prevents a positive active-game classification from being overridden by similarity to the initial screen",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.59"}
+
+_VERSION_EXECUTION_PROFILES["V3.3.60-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.59-GCA-Starter"],
+    "starter_version": "V3.3.60",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.59-GCA-Starter"]["profile_description"] +
+        "; V3.3.60 requires lifecycle OCR evidence before visual similarity can trigger recovery from confirmed active gameplay",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.60"}
+
+_VERSION_EXECUTION_PROFILES["V3.3.61-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.60-GCA-Starter"],
+    "starter_version": "V3.3.61",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.60-GCA-Starter"]["profile_description"] +
+        "; V3.3.61 lets an in-progress gameplay script finish before using a newly returned strategic priority batch",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.61"}
+
+_VERSION_EXECUTION_PROFILES["V3.3.62-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.61-GCA-Starter"],
+    "starter_version": "V3.3.62",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.61-GCA-Starter"]["profile_description"] +
+        "; V3.3.62 only credits objective indicator progress when execution attribution is action-associated",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.62"}
+
+_VERSION_EXECUTION_PROFILES["V3.3.63-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.62-GCA-Starter"],
+    "starter_version": "V3.3.63",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.62-GCA-Starter"]["profile_description"] +
+        "; V3.3.63 treats OCR-recognized unreachable-target messages as explicit gameplay failure feedback",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.63"}
+
+_VERSION_EXECUTION_PROFILES["V3.3.64-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.63-GCA-Starter"],
+    "starter_version": "V3.3.64",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.63-GCA-Starter"]["profile_description"] +
+        "; V3.3.64 prevents coordinate-only retries after reachability, range, blockage or path failures",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.64"}
+
+_VERSION_EXECUTION_PROFILES["V3.3.65-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.64-GCA-Starter"],
+    "starter_version": "V3.3.65",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.64-GCA-Starter"]["profile_description"] +
+        "; V3.3.65 explicitly limits duplicate coordinate/duration variants in strategic responses",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.65"}
+
+_VERSION_EXECUTION_PROFILES["V3.3.66-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.65-GCA-Starter"],
+    "starter_version": "V3.3.66",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.65-GCA-Starter"]["profile_description"] +
+        "; V3.3.66 excludes candidate scripts containing a directly failed physical input step",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.66"}
+
+_VERSION_EXECUTION_PROFILES["V3.3.67-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.66-GCA-Starter"],
+    "starter_version": "V3.3.67",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.66-GCA-Starter"]["profile_description"] +
+        "; V3.3.67 unchanged-resource maintenance reward does not clear an explicit action failure",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.67"}
+
+_VERSION_EXECUTION_PROFILES["V3.3.68-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.67-GCA-Starter"],
+    "starter_version": "V3.3.68",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.67-GCA-Starter"]["profile_description"] +
+        "; V3.3.68 reuses existing script IDs for exact duplicate executable steps",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.68"}
+_VERSION_EXECUTION_PROFILES["V3.3.69-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.68-GCA-Starter"],
+    "starter_version": "V3.3.69",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.68-GCA-Starter"]["profile_description"] +
+        "; V3.3.69 deduplicates scripts with reordered simultaneous keys or mouse buttons",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.69"}
+_VERSION_EXECUTION_PROFILES["V3.3.70-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.69-GCA-Starter"],
+    "starter_version": "V3.3.70",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.69-GCA-Starter"]["profile_description"] +
+        "; V3.3.70 FastEval3 defaults to all four official practice games, with --game selecting one",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.70"}
+
 
 def latest_registered_version(agent: str,
                               registry: Mapping[str, Mapping[str, Any]] | None = None) -> str:
