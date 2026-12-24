@@ -341,7 +341,6 @@ def _score_report(version, values):
         "artifact_profile": "lean", "strategic_model": {"cpu_only": False, "backend": None,
             "model_id": "test", "reasoning_effort": None, "max_tokens": None,
             "timeout_s": None, "endpoint_fingerprint": None},
-        "ocr_comparison_enabled": False,
         "ppocr_enabled": True, "debug_enabled": False,
         "eval_start_restart": False, "start_restart_opportunity_limit": 5,
         "script_execution": {"explorer_seed": None},

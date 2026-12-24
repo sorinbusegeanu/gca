@@ -148,8 +148,7 @@ class GcaStarterGameplayMixin:
         self._script_queue = ScriptPriorityQueue()
         self._lifecycle_script_ids = set()
         self._lifecycle_keys = set()
-        self._start_restart = StartRestart(asynchronous_ocr=True,
-            tesseract_enabled=False)
+        self._start_restart = StartRestart(asynchronous_ocr=True)
         self._start_restart_eval = (StartRestartEvaluationMonitor(
             int(getattr(self, "_start_restart_eval_limit", 5)))
             if getattr(self, "eval_start_restart", False) else None)
@@ -236,8 +235,7 @@ class GcaStarterGameplayMixin:
 
     def _activate_v2_episode(self, context, game, player_context) -> None:
         self._reset_v2_episode_state()
-        self._start_restart = StartRestart(asynchronous_ocr=True,
-            tesseract_enabled=False)
+        self._start_restart = StartRestart(asynchronous_ocr=True)
         if getattr(self, "eval_start_restart", False):
             from pathlib import Path
             root = Path(os.environ.get("GCA_GGA_TRACE_ROOT", "."))
@@ -302,11 +300,11 @@ class GcaStarterGameplayMixin:
     def _cpu_action(action: Mapping[str, Any]) -> dict[str, Any]:
         return dict(action)
 
-    def _submit_ppocr_shadow(self, observation, *, previous=None,
+    def _submit_ppocr_service(self, observation, *, previous=None,
                              reward_eligible: bool = False) -> bool:
         """Submit the latest screen for asynchronous score OCR and debug shadowing."""
         writer = getattr(self, "debug_dump_writer", None)
-        worker = getattr(self, "_ppocr_shadow", None)
+        worker = getattr(self, "_ppocr_service", None)
         if worker is None:
             return False
         context = getattr(self, "_context", None)
@@ -1371,8 +1369,7 @@ class GcaStarterGameplayMixin:
         """Delegate lifecycle assessment/recovery to the independent feature."""
         controller = getattr(self, "_start_restart", None)
         if controller is None:
-            controller = self._start_restart = StartRestart(asynchronous_ocr=True,
-                tesseract_enabled=False)
+            controller = self._start_restart = StartRestart(asynchronous_ocr=True)
         self._lifecycle_last_elapsed_s = float(observation.t)
         image_bytes = getattr(observation, "image_bytes", None)
         if image_bytes is None and getattr(observation, "screenshot_path", None):
@@ -1462,7 +1459,6 @@ class GcaStarterGameplayMixin:
                 previous_execution_record=physical_execution_record,
                 feature_attempt_id=result.attempt_id,
                 recognition=raw_recognition,
-                recognition_ready=raw_recognition is not None,
                 previous_execution_attempt_id=(previous.get("start_restart_attempt_id")
                     if previous else None))
             if writer := getattr(self, "_trace_writer", None):
@@ -3478,7 +3474,7 @@ class GcaStarterGameplayMixin:
             physical_execution_record=execution_record)
         if getattr(self, "_lifecycle_state", "unknown") not in {"start", "restart"}:
             self._record_v2_score_execution(previous, physical, float(observation.t))
-        self._submit_ppocr_shadow(observation, previous=previous,
+        self._submit_ppocr_service(observation, previous=previous,
             reward_eligible=reward_eligible)
         ocr_processing_started = time.monotonic()
         indicator_changes = self._collect_v2_indicator_changes(float(observation.t))

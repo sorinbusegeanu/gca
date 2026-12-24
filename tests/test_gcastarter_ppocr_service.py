@@ -4,7 +4,7 @@ import threading
 import time
 from types import SimpleNamespace
 
-from agents._gcastarter.ppocr_shadow import PPOCRShadowWorker
+from agents._gcastarter.ppocr_service import PPOCRService
 
 
 class _Writer:
@@ -32,7 +32,7 @@ def _wait_for(predicate, timeout=2.0):
 
 def test_shadow_ocr_preserves_source_observation_correlation():
     writer = _Writer()
-    worker = PPOCRShadowWorker(writer, processor_factory=lambda: lambda image: {
+    worker = PPOCRService(writer, processor_factory=lambda: lambda image: {
         "regions": [{"text": image.decode(), "confidence": .9}],
         "capabilities": {"GetScore": {"status": "missing"}},
         "latency_ms": {"detection": 1, "recognition": 2,
@@ -76,7 +76,7 @@ def test_ppocr_worker_selects_gpu_only_when_cuda_device_is_available():
 def test_shadow_worker_delivers_source_correlated_resource_indicators():
     from agents._gcastarter.observation_tools import ScreenshotEvidence, ToolResult
     delivered = []
-    worker = PPOCRShadowWorker(None, processor_factory=lambda: lambda image: {
+    worker = PPOCRService(None, processor_factory=lambda: lambda image: {
         "regions": [], "capabilities": {"GetHealth": {"status": "found",
             "indicators": [{"name": "Stone", "value": "12"}]}}},
         indicator_callback=lambda result, source: delivered.append((result, source)))
@@ -98,7 +98,7 @@ def test_shadow_worker_delivers_source_correlated_resource_indicators():
 def test_shadow_worker_delivers_get_text_regions_with_source_evidence():
     from agents._gcastarter.observation_tools import ScreenshotEvidence, ToolResult
     delivered = []
-    worker = PPOCRShadowWorker(None, processor_factory=lambda: lambda image: {
+    worker = PPOCRService(None, processor_factory=lambda: lambda image: {
         "regions": [{"text": "Cannot reach that block", "bbox": [5, 8, 120, 22],
             "confidence": .91}], "capabilities": {}},
         text_callback=lambda result, source: delivered.append((result, source)))
@@ -129,7 +129,7 @@ def test_shadow_worker_records_debug_cpu_utilization_with_observation_correlatio
             self.events.append((event_type, payload, kwargs))
 
     trace = TraceSink()
-    worker = PPOCRShadowWorker(DebugSink(), trace_writer=trace,
+    worker = PPOCRService(DebugSink(), trace_writer=trace,
         processor_factory=lambda: lambda _image: {"regions": [], "capabilities": {}})
     observation = SimpleNamespace(image_bytes=b"frame", screenshot_path="/frame.jpg",
         observation_id="ep:cpu", episode_id="ep", t=3.0, public_info={})
@@ -299,7 +299,7 @@ def test_failure_assessment_requires_exact_ocr_and_source_execution_evidence():
 def test_shadow_worker_delivers_start_restart_with_its_source_screenshot():
     writer = _Writer()
     delivered = []
-    worker = PPOCRShadowWorker(writer, processor_factory=lambda: lambda image: {
+    worker = PPOCRService(writer, processor_factory=lambda: lambda image: {
         "regions": [], "capabilities": {"StartRestart": {
             "status": "found", "state": "restart", "text": "Game over. Press R to restart.",
             "restart_key": "r", "start_key": None,
@@ -331,7 +331,7 @@ def test_shadow_worker_passes_known_indicator_regions_and_keeps_result_source():
         return {"regions": [], "capabilities": {"GetScore": {
             "status": "found", "value": "7"}}, "latency_ms": {"total": 1}}
 
-    worker = PPOCRShadowWorker(writer, processor_factory=lambda: processor)
+    worker = PPOCRService(writer, processor_factory=lambda: processor)
     indicator = {"name": "Score", "kind": "score",
         "bbox_normalized": [.7, .01, .9, .06]}
     observation = SimpleNamespace(image_bytes=b"frame", screenshot_path="/frame.jpg",
@@ -366,7 +366,7 @@ def test_v2_submits_retained_regions_to_shadow_worker(monkeypatch):
             return True
 
     policy = object.__new__(GcaStarterGameplayMixin)
-    policy._ppocr_shadow = Worker()
+    policy._ppocr_service = Worker()
     policy.debug_dump_writer = None
     policy._context = SimpleNamespace(game=SimpleNamespace(game_id="game"))
     policy._objective_indicators = [{"name": "Iron", "kind": "resource",
@@ -378,8 +378,8 @@ def test_v2_submits_retained_regions_to_shadow_worker(monkeypatch):
     observation = SimpleNamespace(observation_id="ep:12")
     monkeypatch.setenv("GCA_GGA_RUN_ID", "run")
 
-    assert policy._submit_ppocr_shadow(observation)
-    assert policy._ppocr_shadow.kwargs["objective_indicators"] == policy._objective_indicators
+    assert policy._submit_ppocr_service(observation)
+    assert policy._ppocr_service.kwargs["objective_indicators"] == policy._objective_indicators
 
 
 def test_shadow_ocr_processes_latest_waiting_frame_without_blocking_submitters():
@@ -395,7 +395,7 @@ def test_shadow_ocr_processes_latest_waiting_frame_without_blocking_submitters()
             assert release_processing.wait(2)
         return {"regions": [], "capabilities": {}, "latency_ms": {"total": 1}}
 
-    worker = PPOCRShadowWorker(writer, processor_factory=lambda: process)
+    worker = PPOCRService(writer, processor_factory=lambda: process)
     try:
         def observation(index, image):
             return SimpleNamespace(image_bytes=image, screenshot_path=f"/{index}.jpg",
@@ -425,16 +425,16 @@ def test_shadow_ocr_submission_is_inert_without_debug_writer():
     class Policy(GcaStarterGameplayMixin):
         debug_dump_enabled = False
         debug_dump_writer = None
-        _ppocr_shadow = None
+        _ppocr_service = None
 
     policy = Policy()
     observation = SimpleNamespace(image_bytes=b"x")
-    assert policy._submit_ppocr_shadow(observation) is False
+    assert policy._submit_ppocr_service(observation) is False
 
 
 def test_score_extraction_runs_without_debug_output_and_keeps_source_observation():
     scores = []
-    worker = PPOCRShadowWorker(None, processor_factory=lambda: lambda _image: {
+    worker = PPOCRService(None, processor_factory=lambda: lambda _image: {
         "regions": [{"text": "Score 37", "confidence": .95}],
         "capabilities": {"GetScore": {"status": "found", "value": "37",
             "source_bbox": [3, 4, 40, 18]}},
@@ -565,12 +565,12 @@ def test_standalone_v2_debug_policy_starts_ppocr_and_captures_observation(monkey
     import asyncio
 
     from agents._gcastarter.agent import GcaStarterGameplayPolicy
-    from agents._gcastarter import debug_dump, ppocr_shadow
+    from agents._gcastarter import debug_dump, ppocr_service
 
     writer = _Writer()
     monkeypatch.setattr(debug_dump, "AsyncDebugDumpWriter", lambda *args, **kwargs: writer)
-    monkeypatch.setattr(ppocr_shadow, "PPOCRShadowWorker", lambda debug_writer, **kwargs:
-        PPOCRShadowWorker(debug_writer, processor_factory=lambda: lambda image: {
+    monkeypatch.setattr(ppocr_service, "PPOCRService", lambda debug_writer, **kwargs:
+        PPOCRService(debug_writer, processor_factory=lambda: lambda image: {
             "regions": [{"text": image.decode(), "confidence": .99}],
             "capabilities": {"StartRestart": {"status": "found"}},
             "latency_ms": {"total": 1}}, **kwargs))
@@ -593,7 +593,7 @@ def test_standalone_v2_debug_policy_starts_ppocr_and_captures_observation(monkey
             observation_id="episode-1:1", episode_id="episode-1", t=0.2,
             captured_at_monotonic_s=12.0, public_info={})
         writer.capture_observation(observation)
-        assert policy._submit_ppocr_shadow(observation)
+        assert policy._submit_ppocr_service(observation)
         assert _wait_for(lambda: bool(writer.events))
         await policy.finish_episode()
 
@@ -793,7 +793,7 @@ def test_targeted_ocr_extracts_cavebots_resources_from_retained_screenshot():
 def test_ppocr_worker_survives_result_publication_failure_and_closes():
     from types import SimpleNamespace
     import threading
-    from agents._gcastarter.ppocr_shadow import PPOCRShadowWorker
+    from agents._gcastarter.ppocr_service import PPOCRService
 
     published = []
     first = threading.Event()
@@ -805,7 +805,7 @@ def test_ppocr_worker_survives_result_publication_failure_and_closes():
                 raise RuntimeError("debug sink unavailable")
             published.append(payload["source_observation_id"])
 
-    worker = PPOCRShadowWorker(Writer(), processor_factory=lambda: (
+    worker = PPOCRService(Writer(), processor_factory=lambda: (
         lambda _image: {"regions": [], "capabilities": {}}))
     assert worker.submit(SimpleNamespace(image_bytes=b"one", observation_id="obs-1",
         screenshot_path=None, t=1.0), run_id="run", game_id="game")
@@ -821,9 +821,9 @@ def test_ppocr_worker_survives_result_publication_failure_and_closes():
 def test_ppocr_worker_retries_processor_initialization_and_recovers(monkeypatch):
     from types import SimpleNamespace
     import threading
-    import agents._gcastarter.ppocr_shadow as ppocr_shadow
+    import agents._gcastarter.ppocr_service as ppocr_service
 
-    monkeypatch.setattr(ppocr_shadow, "PPOCR_INITIALIZATION_RETRY_INTERVAL_S", 0)
+    monkeypatch.setattr(ppocr_service, "PPOCR_INITIALIZATION_RETRY_INTERVAL_S", 0)
     attempts = []
     published = []
     recovered = threading.Event()
@@ -840,7 +840,7 @@ def test_ppocr_worker_retries_processor_initialization_and_recovers(monkeypatch)
             raise RuntimeError("model download temporarily unavailable")
         return lambda _image: {"regions": [], "capabilities": {}}
 
-    worker = ppocr_shadow.PPOCRShadowWorker(Writer(), processor_factory=factory)
+    worker = ppocr_service.PPOCRService(Writer(), processor_factory=factory)
     try:
         assert worker.submit(SimpleNamespace(image_bytes=b"one", observation_id="obs-1",
             screenshot_path=None, t=1.0), run_id="run", game_id="game")
@@ -860,9 +860,9 @@ def test_ppocr_worker_retries_processor_initialization_and_recovers(monkeypatch)
 def test_ppocr_worker_recreates_failed_subprocess_processor(monkeypatch):
     from types import SimpleNamespace
     import threading
-    import agents._gcastarter.ppocr_shadow as ppocr_shadow
+    import agents._gcastarter.ppocr_service as ppocr_service
 
-    monkeypatch.setattr(ppocr_shadow, "PPOCR_INITIALIZATION_RETRY_INTERVAL_S", 0)
+    monkeypatch.setattr(ppocr_service, "PPOCR_INITIALIZATION_RETRY_INTERVAL_S", 0)
     attempts, published = [], []
     recovered = threading.Event()
 
@@ -897,7 +897,7 @@ def test_ppocr_worker_recreates_failed_subprocess_processor(monkeypatch):
             if payload.get("source_observation_id") == "obs-2" and payload.get("status") == "complete":
                 recovered.set()
 
-    worker = ppocr_shadow.PPOCRShadowWorker(Writer(), processor_factory=factory)
+    worker = ppocr_service.PPOCRService(Writer(), processor_factory=factory)
     try:
         assert worker.submit(SimpleNamespace(image_bytes=b"first", observation_id="obs-1",
             screenshot_path=None, t=1.0), run_id="r", game_id="g")
@@ -916,7 +916,7 @@ def test_ppocr_worker_recreates_failed_subprocess_processor(monkeypatch):
 def test_ppocr_subprocess_init_and_inference_reads_are_bounded(monkeypatch, tmp_path):
     import queue
     import pytest
-    import agents._gcastarter.ppocr_shadow as shadow
+    import agents._gcastarter.ppocr_service as shadow
 
     class Stream:
         def __init__(self, initial=()):

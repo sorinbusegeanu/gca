@@ -210,7 +210,7 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
         self._trace_writer = None
         self.debug_dump_enabled = bool(config.get("gcastarter_debug", False))
         self.debug_dump_writer = None
-        self._ppocr_shadow = None
+        self._ppocr_service = None
         if self.script_v2 and not self.cpu_only:
             tokenizer_model = ("gpt-6-luna" if self.cpu_only or
                                self.backend == "codex_app_server" else self.client.model)
@@ -337,7 +337,7 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
         return {**client_trace, **self._last_trace}
 
     async def activate(self, context) -> None:
-        prior_ocr_worker, self._ppocr_shadow = getattr(self, "_ppocr_shadow", None), None
+        prior_ocr_worker, self._ppocr_service = getattr(self, "_ppocr_service", None), None
         if prior_ocr_worker is not None:
             await asyncio.to_thread(prior_ocr_worker.close)
         debugging = getattr(self, "debug_dump_writer", None) is not None
@@ -392,12 +392,13 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
                 score_reader.debug_writer = None
         if (getattr(self, "script_v2", False) and
                 getattr(self, "_ppocr_enabled", True)):
-            from agents._gcastarter.ppocr_shadow import PPOCRShadowWorker
-            self._ppocr_shadow = PPOCRShadowWorker(
+            from agents._gcastarter.ppocr_service import PPOCRService
+            self._ppocr_service = PPOCRService(
                 getattr(self, "debug_dump_writer", None),
                 root=Path(__file__).resolve().parents[1],
                 trace_writer=getattr(self, "_trace_writer", None),
                 score_callback=self._receive_v2_score_result,
+                lifecycle_callback=self._receive_v2_lifecycle_result,
                 indicator_callback=self._receive_v2_indicator_result,
                 text_callback=self._receive_v2_gameplay_text_result)
         if self.client is not None:
@@ -436,7 +437,7 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
         if cleanup_tasks:
             await asyncio.gather(*cleanup_tasks, return_exceptions=True)
         self._proposal = None
-        ocr_worker, self._ppocr_shadow = getattr(self, "_ppocr_shadow", None), None
+        ocr_worker, self._ppocr_service = getattr(self, "_ppocr_service", None), None
         if ocr_worker is not None:
             await asyncio.to_thread(ocr_worker.close)
         if getattr(self, "adaptive_strategy", None) is not None:

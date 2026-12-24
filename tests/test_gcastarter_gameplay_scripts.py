@@ -4506,10 +4506,10 @@ def test_ppocr_off_policy_does_not_start_the_worker(monkeypatch):
     import asyncio
     from types import SimpleNamespace
     from agents._gcastarter.agent import GcaStarterGameplayPolicy
-    import agents._gcastarter.ppocr_shadow as ppocr_shadow
+    import agents._gcastarter.ppocr_service as ppocr_service
 
     started = []
-    monkeypatch.setattr(ppocr_shadow, "PPOCRShadowWorker", lambda *_args, **_kwargs:
+    monkeypatch.setattr(ppocr_service, "PPOCRService", lambda *_args, **_kwargs:
         started.append(True))
     controls = SimpleNamespace(allowed_keys=("space",), lifecycle_keys=(),
         start_keys=(), restart_keys=(), allow_clicks=False)
@@ -4521,7 +4521,7 @@ def test_ppocr_off_policy_does_not_start_the_worker(monkeypatch):
         "gcastarter_ppocr_enabled": False})
 
     asyncio.run(policy.activate(context))
-    assert policy._ppocr_shadow is None
+    assert policy._ppocr_service is None
     assert started == []
 
 
@@ -4529,7 +4529,7 @@ def test_ppocr_local_worker_is_reused_across_episodes(monkeypatch):
     import asyncio
     from types import SimpleNamespace
     from agents._gcastarter.agent import GcaStarterGameplayPolicy
-    import agents._gcastarter.ppocr_shadow as ppocr_shadow
+    import agents._gcastarter.ppocr_service as ppocr_service
 
     workers = []
     class Worker:
@@ -4549,7 +4549,7 @@ def test_ppocr_local_worker_is_reused_across_episodes(monkeypatch):
         def close(self):
             self.closed += 1
 
-    monkeypatch.setattr(ppocr_shadow, "PPOCRShadowWorker", Worker)
+    monkeypatch.setattr(ppocr_service, "PPOCRService", Worker)
     controls = SimpleNamespace(allowed_keys=(), lifecycle_keys=(), start_keys=(),
         restart_keys=(), allow_clicks=False)
     player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
@@ -4559,11 +4559,11 @@ def test_ppocr_local_worker_is_reused_across_episodes(monkeypatch):
 
     async def run():
         await policy.activate(SimpleNamespace(game=game, episode_id="one"))
-        first_worker = policy._ppocr_shadow
+        first_worker = policy._ppocr_service
         await policy.finish_episode()
         assert first_worker.closed == 0
         await policy.activate(SimpleNamespace(game=game, episode_id="two"))
-        assert policy._ppocr_shadow is first_worker
+        assert policy._ppocr_service is first_worker
         assert first_worker.drained >= 2
         await policy.close()
         assert first_worker.closed == 1
@@ -4577,7 +4577,7 @@ def test_ocr_comparison_workload_is_disabled(monkeypatch):
     import asyncio
     from types import SimpleNamespace
     from agents._gcastarter.agent import GcaStarterGameplayPolicy
-    import agents._gcastarter.ppocr_shadow as ppocr_shadow
+    import agents._gcastarter.ppocr_service as ppocr_service
 
     workers = []
     class Worker:
@@ -4586,7 +4586,7 @@ def test_ocr_comparison_workload_is_disabled(monkeypatch):
         def flush(self): pass
         def close(self): pass
 
-    monkeypatch.setattr(ppocr_shadow, "PPOCRShadowWorker", Worker)
+    monkeypatch.setattr(ppocr_service, "PPOCRService", Worker)
     controls = SimpleNamespace(allowed_keys=(), lifecycle_keys=(), start_keys=(),
         restart_keys=(), allow_clicks=False)
     game = SimpleNamespace(player=SimpleNamespace(controls=controls,
@@ -4617,7 +4617,7 @@ def test_v3_policy_connects_local_get_score_to_cpu_reward_queue(monkeypatch):
     import queue
     from types import SimpleNamespace
     from agents._gcastarter.agent import GcaStarterGameplayPolicy
-    import agents._gcastarter.ppocr_shadow as ppocr_shadow
+    import agents._gcastarter.ppocr_service as ppocr_service
 
     workers = []
     class Worker:
@@ -4629,7 +4629,7 @@ def test_v3_policy_connects_local_get_score_to_cpu_reward_queue(monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr(ppocr_shadow, "PPOCRShadowWorker", Worker)
+    monkeypatch.setattr(ppocr_service, "PPOCRService", Worker)
     controls = SimpleNamespace(allowed_keys=("ArrowRight",), lifecycle_keys=(),
         start_keys=(), restart_keys=(), allow_clicks=False)
     player = SimpleNamespace(controls=controls,
@@ -4644,7 +4644,7 @@ def test_v3_policy_connects_local_get_score_to_cpu_reward_queue(monkeypatch):
     observation = SimpleNamespace(image_bytes=b"frame", screenshot_path="/frame.jpg",
         observation_id="episode-score:1", episode_id="episode-score", t=1.0,
         public_info={})
-    assert policy._submit_ppocr_shadow(observation)
+    assert policy._submit_ppocr_service(observation)
     source = SimpleNamespace(observation_id="episode-score:1", timestamp_s=1.0)
     workers[0].callbacks["score_callback"](12, source)
     generation, score, timestamp, source_id = policy._pending_score_results.get_nowait()

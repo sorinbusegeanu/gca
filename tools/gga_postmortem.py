@@ -690,7 +690,6 @@ def _benchmark_identity(payload: Mapping[str, Any]) -> dict[str, Any] | None:
         "runs": config.get("runs"), "seed": config.get("seed"),
         "evaluation_mode": config.get("evaluation_mode"),
         "artifact_profile": config.get("artifact_profile"),
-        "ocr_comparison_enabled": config.get("ocr_comparison_enabled", False),
         "ppocr_enabled": config.get("ppocr_enabled", True),
         "debug_enabled": debug.get("enabled", False),
         "eval_start_restart": config.get("eval_start_restart", False),

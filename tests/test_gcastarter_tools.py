@@ -101,12 +101,12 @@ def test_v2_score_readings_keep_source_observation_and_execution_attribution(mon
     policy._score_execution_history = [{"execution_id": "exec-a",
         "arm": ("script", "script-a"), "started_at_s": 1.0,
         "completed_at_s": 2.0}]
-    policy._ppocr_shadow = SimpleNamespace(submit=lambda *args, **kwargs: True)
+    policy._ppocr_service = SimpleNamespace(submit=lambda *args, **kwargs: True)
     policy._context = SimpleNamespace(game=SimpleNamespace(game_id="game"))
     monkeypatch.setenv("GCA_GGA_RUN_ID", "run")
     observation = SimpleNamespace(observation_id="ep:22")
     previous = {"script_id": "script-a", "script_execution_id": "exec-a"}
-    assert policy._submit_ppocr_shadow(observation, previous=previous,
+    assert policy._submit_ppocr_service(observation, previous=previous,
         reward_eligible=True)
     policy._receive_v2_score_result(15, _source("ep:22", 2.2))
 
@@ -131,13 +131,13 @@ def test_delayed_ocr_source_mapping_survives_more_than_sixteen_observations(monk
     policy._score_context_generation = 0
     policy._pending_score_results = queue.SimpleQueue()
     policy._pending_indicator_results = queue.SimpleQueue()
-    policy._ppocr_shadow = SimpleNamespace(submit=lambda *_args, **_kwargs: True)
+    policy._ppocr_service = SimpleNamespace(submit=lambda *_args, **_kwargs: True)
     policy._context = SimpleNamespace(game=SimpleNamespace(game_id="game"))
     monkeypatch.setenv("GCA_GGA_RUN_ID", "run")
 
     for index in range(20):
         observation = SimpleNamespace(observation_id=f"obs-{index}")
-        assert policy._submit_ppocr_shadow(observation)
+        assert policy._submit_ppocr_service(observation)
     assert len(policy._score_source_generations) == 20
     assert len(policy._indicator_source_generations) == 20
     assert len(policy._gameplay_text_source_generations) == 20

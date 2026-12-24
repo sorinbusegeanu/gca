@@ -2663,7 +2663,6 @@ _VERSION_EXECUTION_PROFILES["V3.3.55-GCA-Starter"] = {
     "profile_description": _VERSION_EXECUTION_PROFILES[
         "V3.3.54-GCA-Starter"]["profile_description"] +
         "; V3.3.55 tightens reward attribution and benchmark-comparison validity; "
-        "OCR comparison is opt-in with --debug --ocr-comparison",
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.55"}
 

@@ -64,7 +64,7 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
         self._trace_writer = None
         self.debug_dump_enabled = bool(config.get("gcastarter_debug", False))
         self.debug_dump_writer = None
-        self._ppocr_shadow = None
+        self._ppocr_service = None
         self._last_action_source = None
         self._reset_v2_episode_state()
 
@@ -119,8 +119,8 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
         return action_id
 
     async def activate(self, context) -> None:
-        if self._ppocr_shadow is not None:
-            await asyncio.to_thread(self._ppocr_shadow.flush)
+        if self._ppocr_service is not None:
+            await asyncio.to_thread(self._ppocr_service.flush)
         pending = self._invalidate_episode_requests()
         if pending is not None and self.debug_dump_writer is not None:
             await asyncio.gather(pending, return_exceptions=True)
@@ -158,9 +158,9 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
         # PP-OCR remains an independent asynchronous pass. Its non-lifecycle
         # capabilities retain their existing consumers; only StartRestart
         # receives the lifecycle result in the gameplay path.
-        if self._ppocr_enabled and self._ppocr_shadow is None:
-            from agents._gcastarter.ppocr_shadow import PPOCRShadowWorker
-            self._ppocr_shadow = PPOCRShadowWorker(
+        if self._ppocr_enabled and self._ppocr_service is None:
+            from agents._gcastarter.ppocr_service import PPOCRService
+            self._ppocr_service = PPOCRService(
                 self.debug_dump_writer, root=Path(__file__).resolve().parents[2],
                 trace_writer=self._trace_writer if self.debug_dump_enabled else None,
                 score_callback=self._receive_v2_score_result,
@@ -168,12 +168,12 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
                 indicator_callback=self._receive_v2_indicator_result,
                 text_callback=self._receive_v2_gameplay_text_result)
         elif self._ppocr_enabled:
-            await asyncio.to_thread(self._ppocr_shadow.update_sinks,
+            await asyncio.to_thread(self._ppocr_service.update_sinks,
                 self.debug_dump_writer,
                 self._trace_writer if self.debug_dump_enabled else None)
-        elif self._ppocr_shadow is not None:
-            await asyncio.to_thread(self._ppocr_shadow.close)
-            self._ppocr_shadow = None
+        elif self._ppocr_service is not None:
+            await asyncio.to_thread(self._ppocr_service.close)
+            self._ppocr_service = None
         if self.client is not None:
             await self.client.activate(context, system_prompt=self._strategic_system_prompt())
         self._activate_v2_episode(context, game, player_context)
@@ -197,8 +197,8 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
                     "phase": "opportunity_evaluated", **record},
                     elapsed_s=float(self._start_restart_eval_last_elapsed))
         self._invalidate_episode_requests()
-        if self._ppocr_shadow is not None:
-            await asyncio.to_thread(self._ppocr_shadow.flush)
+        if self._ppocr_service is not None:
+            await asyncio.to_thread(self._ppocr_service.flush)
         temporary = getattr(self, "_strategic_temp", None)
         if temporary is not None:
             temporary.cleanup()
@@ -211,7 +211,7 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
 
     async def close(self) -> None:
         await self.finish_episode()
-        ocr_worker, self._ppocr_shadow = self._ppocr_shadow, None
+        ocr_worker, self._ppocr_service = self._ppocr_service, None
         if ocr_worker is not None:
             await asyncio.to_thread(ocr_worker.close)
         if self.client is not None:

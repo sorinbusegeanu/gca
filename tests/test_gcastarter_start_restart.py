@@ -16,11 +16,12 @@ def _frame(rgb=(0, 0, 0), *, size=(160, 90)):
 def _recognition(monkeypatch, *records):
     rows = iter(records)
     last = records[-1]
-    def next_record(_image):
+    def next_record(*_args):
         nonlocal last
         last = next(rows, last)
         return last
-    monkeypatch.setattr(feature, "recognize_lifecycle", next_record)
+    monkeypatch.setattr(feature.StartRestart, "_ppocr_recognition",
+        staticmethod(next_record))
 
 
 def _retained_v323_event(game_key, observation_suffix):
@@ -91,16 +92,14 @@ def test_fresh_ppocr_restart_overrides_tesseract_active_classification(monkeypat
 
     assert result.state == "restart"
     assert result.action["keys"] == ["r"]
-    # The independent evaluation monitor continues to see the Tesseract result.
-    assert controller.raw_recognition_for("same-frame").state == "active"
+    assert controller.raw_recognition_for("same-frame").state == "restart"
 
 
 def test_ppocr_only_start_restart_does_not_submit_tesseract(monkeypatch):
     image = _frame((40, 60, 90))
-    controller = feature.StartRestart(asynchronous_ocr=True,
-        tesseract_enabled=False)
-    monkeypatch.setattr(feature._OCR_POOL, "submit", lambda *_args, **_kwargs:
-        (_ for _ in ()).throw(AssertionError("Tesseract must remain disabled")))
+    controller = feature.StartRestart(asynchronous_ocr=True)
+    assert "tesseract_enabled" not in __import__("inspect").signature(
+        feature.StartRestart).parameters
 
     result = controller.observe(image, elapsed_s=0, observation_id="ppocr-frame",
         allowed_keys=("r",), allow_mouse=False,
@@ -146,97 +145,6 @@ def test_stale_ppocr_lifecycle_result_is_rejected_by_existing_similarity_check(m
     assert result.action is None
 
 
-def test_terminal_ocr_continues_during_unstable_active_screens(monkeypatch):
-    class ImmediateOcrPool:
-        def __init__(self):
-            self.calls = 0
-
-        def submit(self, function, image):
-            from concurrent.futures import Future
-            self.calls += 1
-            future = Future()
-            future.set_result(function(image))
-            return future
-
-    results = iter((feature.LifecycleRecognition("active", "SCORE 1"),
-                    feature.LifecycleRecognition("restart", "MISSION SUCCESS")))
-    monkeypatch.setattr(feature, "recognize_lifecycle", lambda _image: next(results))
-    pool = ImmediateOcrPool()
-    monkeypatch.setattr(feature, "_OCR_POOL", pool)
-    controller = feature.StartRestart(asynchronous_ocr=True)
-    controller._stable = lambda *_args: False
-    active_image = _frame((20, 80, 20))
-    restart_image = _frame((80, 20, 20))
-
-    controller.observe(active_image, elapsed_s=0, observation_id="active-0")
-    active = controller.observe(active_image, elapsed_s=.2,
-        observation_id="active-1")
-    assert active.state == "active"
-    pending = controller.observe(restart_image, elapsed_s=.4,
-        observation_id="terminal-1", allowed_keys=("r",), restart_keys=("r",),
-        allow_mouse=False)
-    detected = controller.observe(restart_image, elapsed_s=.6,
-        observation_id="terminal-2", allowed_keys=("r",), restart_keys=("r",),
-        allow_mouse=False)
-
-    assert pending.reason == "OCR assessment pending"
-    assert pool.calls == 2
-    assert detected.state == "restart"
-    assert detected.action == {"keys": ["r"], "buttons": [], "wheel": 0,
-        "duration_ms": 100}
-
-
-def test_local_lifecycle_text_change_invalidates_similar_cached_ocr(monkeypatch):
-    from concurrent.futures import Future
-    from PIL import ImageDraw, ImageFont
-
-    source = Image.new("RGB", (1600, 1000), (8, 16, 24))
-    terminal = source.copy()
-    ImageDraw.Draw(terminal).text((80, 680),
-        "MISSION SUCCESS - Press R to restart!", fill=(255, 255, 255),
-        font=ImageFont.load_default(size=12))
-    source_bytes = BytesIO()
-    source.save(source_bytes, format="PNG")
-    terminal_bytes = BytesIO()
-    terminal.save(terminal_bytes, format="PNG")
-    source_bytes = source_bytes.getvalue()
-    terminal_bytes = terminal_bytes.getvalue()
-    assert feature._visual_similarity(Image.open(BytesIO(source_bytes)),
-        Image.open(BytesIO(terminal_bytes))) >= feature.SIMILARITY_THRESHOLD
-
-    class ImmediateOcrPool:
-        def __init__(self):
-            self.calls = 0
-
-        def submit(self, _function, _image):
-            self.calls += 1
-            future = Future()
-            future.set_result(feature.LifecycleRecognition(
-                "restart", "MISSION SUCCESS Press R to restart"))
-            return future
-
-    pool = ImmediateOcrPool()
-    monkeypatch.setattr(feature, "_OCR_POOL", pool)
-    controller = feature.StartRestart(asynchronous_ocr=True)
-    controller.state = "active"
-    controller._recognition_cached = feature.LifecycleRecognition("active", "SCORE 1")
-    controller._recognized_image = Image.open(BytesIO(source_bytes)).convert("RGB")
-    controller._recognition_cached_source_observation_id = "active-source"
-    controls = {"allowed_keys": ("r",), "restart_keys": ("r",),
-        "allow_mouse": False}
-
-    pending = controller.observe(terminal_bytes, elapsed_s=1,
-        observation_id="restart-screen-1", **controls)
-    detected = controller.observe(terminal_bytes, elapsed_s=1.2,
-        observation_id="restart-screen-2", **controls)
-
-    assert pending.reason == "OCR assessment pending"
-    assert pool.calls == 1
-    assert detected.state == "restart"
-    assert detected.action == {"keys": ["r"], "buttons": [], "wheel": 0,
-        "duration_ms": 100}
-
-
 def test_cavebots_play_menu_is_lifecycle_start_context():
     recognition = feature._classify_lifecycle(
         "CaveBots PLAY SETTINGS CREDITS", [], (1600, 900))
@@ -252,15 +160,6 @@ def test_recovery_button_labels_are_grounded_and_localized(label):
 
     assert recognition.state in {"restart", "start"}
     assert recognition.button == pytest.approx((.375, 1 / 3))
-
-
-def test_cavebots_retained_menu_screenshot_localizes_play_button():
-    screenshot = (Path(__file__).parent / "fixtures/lifecycle/cavebots_title.jpg").read_bytes()
-    recognition = feature.recognize_lifecycle(screenshot)
-
-    assert recognition.state == "start"
-    assert recognition.button is not None
-    assert recognition.button[0] == pytest.approx(.5, abs=.03)
 
 
 def test_start_candidate_refreshes_after_lifecycle_change_during_pending_execution(monkeypatch):
@@ -292,19 +191,6 @@ def test_start_candidate_refreshes_after_lifecycle_change_during_pending_executi
     assert resumed.state == "start"
     assert resumed.action == {"keys": [], "buttons": ["left"],
         "mouse_position": [.5, .374], "wheel": 0, "duration_ms": 50}
-
-
-def test_blarglike_mission_success_overlay_is_read_as_restart():
-    import shutil
-
-    if shutil.which("tesseract") is None:
-        pytest.skip("Tesseract is required for the OCR regression fixture")
-    screenshot = (Path(__file__).parent /
-        "fixtures/lifecycle/blarglike_mission_success_v312.jpg").read_bytes()
-    recognition = feature.recognize_lifecycle(screenshot)
-
-    assert recognition.state == "restart"
-    assert "mission" in recognition.text.casefold()
 
 
 def test_lifecycle_classifier_handles_fused_mission_success_from_ppocr():
@@ -467,93 +353,6 @@ def test_active_transition_confirmation_survives_terminal_execution_on_first_act
     assert first_active.state == "start" and not first_active.owns_input
     assert second_active.state == "active"
     assert second_active.transition_confirmed
-
-
-def test_confirmed_recovery_transition_progresses_while_async_ocr_is_pending(monkeypatch):
-    from concurrent.futures import Future
-
-    initial_ocr = Future()
-    initial_ocr.set_result(feature.LifecycleRecognition("start", "PRESS SPACE TO START"))
-    active_ocr = Future()
-
-    class ControlledOcrPool:
-        def __init__(self):
-            self.futures = iter((initial_ocr, active_ocr))
-
-        def submit(self, _function, _image):
-            return next(self.futures)
-
-    monkeypatch.setattr(feature, "_OCR_POOL", ControlledOcrPool())
-    controller = feature.StartRestart(asynchronous_ocr=True)
-    title = _frame()
-    active = _frame((20, 80, 30))
-    controller.observe(title, elapsed_s=0, observation_id="title",
-        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
-    start = controller.observe(title, elapsed_s=.2, observation_id="title-ready",
-        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
-    assert start.action is not None
-
-    waiting = controller.observe(active, elapsed_s=.4, observation_id="active-1",
-        previous_execution_status="completed", previous_script_id="start-space",
-        previous_execution_attempt_id=start.attempt_id,
-        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
-    assert waiting.reason == "awaiting fresh active-game confirmation"
-    assert not waiting.owns_input
-    active_ocr.set_result(feature.LifecycleRecognition("unknown", ""))
-    confirmed = controller.observe(active, elapsed_s=.6, observation_id="active-2",
-        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
-    assert confirmed.state == "active"
-    assert confirmed.transition_confirmed
-    assert controller._deferred_execution_feedback is None
-
-
-def test_recovery_ocr_cache_stays_bound_to_its_source_screenshot(monkeypatch):
-    from concurrent.futures import Future
-    from PIL import ImageChops
-
-    title_ocr = Future()
-    title_ocr.set_result(feature.LifecycleRecognition("start", "PRESS SPACE TO START"))
-    stale_recovery_ocr = Future()
-    stale_recovery_ocr.set_result(feature.LifecycleRecognition("start", "PRESS SPACE TO START"))
-    newest_recovery_ocr = Future()
-
-    class ControlledOcrPool:
-        def __init__(self):
-            self.futures = iter((title_ocr, stale_recovery_ocr, newest_recovery_ocr))
-            self.submit_count = 0
-
-        def submit(self, _function, _image):
-            self.submit_count += 1
-            return next(self.futures)
-
-    pool = ControlledOcrPool()
-    monkeypatch.setattr(feature, "_OCR_POOL", pool)
-    controller = feature.StartRestart(asynchronous_ocr=True)
-    title, source, newer = _frame(), _frame((30, 90, 20)), _frame((0, 0, 255))
-    controls = {"allowed_keys": ("Space",), "start_keys": ("Space",),
-        "allow_mouse": False}
-
-    controller.observe(title, elapsed_s=0, observation_id="title-source", **controls)
-    start = controller.observe(title, elapsed_s=.2, observation_id="title-read",
-        **controls)
-    assert start.action is not None
-    assert controller._recognition_cached_source_observation_id == "title-source"
-
-    pending = controller.observe(source, elapsed_s=.4, observation_id="recovery-source",
-        **controls)
-    assert pending.reason == "execution evidence belongs to another recovery action"
-    stale = controller.observe(newer, elapsed_s=.6, observation_id="new-recovery-frame",
-        **controls)
-    assert stale.reason != "OCR source screenshot is stale"
-    assert controller._recognized_image is not None
-    assert ImageChops.difference(controller._recognized_image,
-        Image.open(BytesIO(title)).convert("RGB")).getbbox() is None
-
-    retry = controller.observe(newer, elapsed_s=.8, observation_id="new-recovery-frame-2",
-        **controls)
-    assert retry.reason != "OCR assessment pending"
-    assert pool.submit_count == 3
-    assert controller._ocr_future_observation_id == "new-recovery-frame-2"
 
 
 def test_changed_start_screen_confirms_transition_and_preserves_original_reference(monkeypatch):
@@ -1056,33 +855,13 @@ def test_fresh_recovery_control_resumes_after_candidate_pool_was_exhausted(monke
     assert resumed.owns_input
 
 
-def test_fresh_mouse_recovery_candidates_from_both_engines_are_preserved():
-    tesseract = feature.LifecycleRecognition("restart", "GAME OVER",
-        button=(.25, .35), restart_key="r")
-    ppocr = feature.LifecycleRecognition("restart", "MISSION COMPLETE",
-        button=(.75, .65), restart_key="space")
-    combined = feature.StartRestart._combine_lifecycle_evidence(tesseract, ppocr)
-    candidates = feature.StartRestart._build_candidates(combined,
-        allowed_keys=("r", "space"), lifecycle_keys=(), start_keys=(), restart_keys=(),
-        allow_mouse=True, instructions="")
-
-    assert {tuple(candidate["mouse_position"]) for candidate in candidates
-        if candidate.get("buttons")} == {(.25, .35), (.75, .65)}
-    assert {candidate["keys"][0] for candidate in candidates if candidate.get("keys")} == {
-        "r", "space"}
-
-
-def test_recovery_evidence_overrides_active_and_keeps_both_engine_controls():
-    tesseract = feature.LifecycleRecognition("active", "SCORE 10")
-    ppocr = feature.LifecycleRecognition("restart", "Mission complete Press R to restart",
-        button=(.7, .6), restart_key="r")
-
-    combined = feature.StartRestart._combine_lifecycle_evidence(tesseract, ppocr)
-    candidates = feature.StartRestart._build_candidates(combined,
+def test_ppocr_recovery_evidence_keeps_its_key_and_grounded_button():
+    recognition = feature.LifecycleRecognition("restart",
+        "Mission complete Press R to restart", button=(.7, .6), restart_key="r")
+    candidates = feature.StartRestart._build_candidates(recognition,
         allowed_keys=("r",), lifecycle_keys=(), start_keys=(), restart_keys=(),
         allow_mouse=True, instructions="")
 
-    assert combined.state == "restart"
     assert any(candidate.get("keys") == ["r"] for candidate in candidates)
     assert any(candidate.get("mouse_position") == [.7, .6] for candidate in candidates)
 
@@ -1202,51 +981,6 @@ def test_public_start_instructions_do_not_override_active_visual_evidence(monkey
     assert result.action is None
 
 
-def test_async_ocr_unknown_state_releases_ownership_until_start_is_recognized(monkeypatch):
-    from concurrent.futures import Future
-
-    future = Future()
-    class Pool:
-        def submit(self, _function, _image):
-            return future
-
-    monkeypatch.setattr(feature, "_OCR_POOL", Pool())
-    controller = feature.StartRestart(asynchronous_ocr=True)
-    first = controller.observe(_frame(), elapsed_s=0, observation_id="async-0",
-        allowed_keys=("Space",), start_keys=("Space",))
-    assert first.state == "unknown" and not first.owns_input
-    assert first.action is None
-    future.set_result(feature.LifecycleRecognition("start", "PRESS SPACE TO PLAY"))
-    waiting = controller.observe(_frame(), elapsed_s=.2, observation_id="async-1",
-        allowed_keys=("Space",), start_keys=("Space",))
-    assert waiting.state == "start" and waiting.owns_input
-    assert waiting.action["keys"] == ["Space"]
-    second = controller.observe(_frame(), elapsed_s=.4, observation_id="async-2",
-        allowed_keys=("Space",), start_keys=("Space",))
-    assert second.state == "start" and second.owns_input
-    assert second.action is None
-
-
-def test_initial_async_lifecycle_assessment_survives_animated_screen_change(monkeypatch):
-    from concurrent.futures import Future
-
-    future = Future()
-    class Pool:
-        def submit(self, _function, _image):
-            return future
-
-    monkeypatch.setattr(feature, "_OCR_POOL", Pool())
-    controller = feature.StartRestart(asynchronous_ocr=True)
-    first = controller.observe(_frame(), elapsed_s=0, observation_id="moving-title-0",
-        allowed_keys=("Space",), start_keys=("Space",))
-    assert first.state == "unknown" and first.action is None
-    future.set_result(feature.LifecycleRecognition("start", "PRESS SPACE TO START"))
-    current = controller.observe(_frame((100, 0, 0)), elapsed_s=.2,
-        observation_id="moving-title-1", allowed_keys=("Space",), start_keys=("Space",))
-    assert current.state == "start"
-    assert current.action["keys"] == ["Space"]
-
-
 def test_three_similar_samples_are_required_before_later_detection(monkeypatch):
     _recognition(monkeypatch,
         feature.LifecycleRecognition("active", "SCORE 1"),
@@ -1272,31 +1006,6 @@ def test_restart_key_parser_accepts_plain_and_nested_typographic_quotes():
         match = feature._RESTART_KEY.search(text)
         assert match is not None
         assert feature._normalize_key(match.group(1)) in {"r", "Space"}
-
-
-def test_retained_asteroid_and_off_line_lifecycle_screens_are_recognized():
-    from pathlib import Path
-    import shutil
-    import pytest
-
-    if not shutil.which("tesseract"):
-        pytest.skip("Tesseract is unavailable")
-    root = Path(__file__).resolve().parents[1] / "tests/fixtures/lifecycle"
-    asteroid = feature.recognize_lifecycle(
-        (root / "asteroid_capitalist_play_menu_v10_2_80.jpg").read_bytes())
-    offline = feature.recognize_lifecycle((root / "offline_title_after_death.jpg").read_bytes())
-    active = feature.recognize_lifecycle((root / "offline_active.jpg").read_bytes())
-    blarglike = feature.recognize_lifecycle(
-        (root / "blarglike_title_any_key_v241.jpg").read_bytes())
-    cavebots = feature.recognize_lifecycle(
-        (root / "cavebots_active_v241.png").read_bytes())
-    assert asteroid.state == "start" and asteroid.button is not None
-    assert abs(asteroid.button[0] - .5) < .1
-    assert abs(asteroid.button[1] - .63) < .1
-    assert offline.state == "start" and offline.start_key == "Space"
-    assert active.state == "unknown"
-    assert blarglike.state == "start"
-    assert cavebots.state == "active"
 
 
 def test_failed_or_insufficient_ocr_is_unknown_not_active(monkeypatch):
@@ -1372,12 +1081,6 @@ def test_learned_recovery_reference_restores_its_successful_action(monkeypatch):
     assert decision.action["keys"] == ["r"]
 
 
-def test_independent_evaluator_keeps_failed_ocr_unknown(monkeypatch):
-    monkeypatch.setattr(feature, "_ocr", lambda _image: ("", []))
-    result = feature.evaluate_lifecycle_evidence(_frame())
-    assert result.state == "unknown"
-
-
 def test_start_restart_evaluation_uses_independent_visual_assessor(monkeypatch):
     monitor_states = iter((feature.LifecycleRecognition("restart", "GAME OVER"),
         feature.LifecycleRecognition("active", "SCORE 5"),
@@ -1450,6 +1153,43 @@ def test_independent_evaluator_confirms_action_correlated_visual_transition(monk
     assert outcome["attempts"][0]["physical_execution_status"] == "completed"
 
 
+def test_visual_change_after_recovery_action_is_progress_not_active_confirmation(monkeypatch):
+    root = Path(__file__).resolve().parents[1] / "tests/fixtures/lifecycle"
+    title = (root / "offline_title_after_death.jpg").read_bytes()
+    changed = (root / "offline_active.jpg").read_bytes()
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition("start", "PRESS SPACE TO START"),
+        feature.LifecycleRecognition("unknown", ""),
+        feature.LifecycleRecognition("unknown", ""))
+    monkeypatch.setattr(feature.StartRestart, "_stable", lambda *_args: True)
+    controller = feature.StartRestart()
+    action = controller.observe(title, elapsed_s=0, observation_id="title",
+        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
+
+    progress = controller.observe(changed, elapsed_s=.2, observation_id="changed-1",
+        previous_execution_status="completed", previous_script_id="start-space",
+        previous_execution_attempt_id=action.attempt_id,
+        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
+    follow_up = controller.observe(changed, elapsed_s=.4, observation_id="changed-2",
+        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
+
+    assert progress.status == feature.RecoveryStatus.RECOVERY_PROGRESS
+    assert progress.state == "start"
+    assert follow_up.state != "active"
+
+
+def test_static_start_instruction_does_not_classify_initial_screen_as_start(monkeypatch):
+    _recognition(monkeypatch, feature.LifecycleRecognition("unknown", ""))
+    monkeypatch.setattr(feature.StartRestart, "_stable", lambda *_args: True)
+    controller = feature.StartRestart()
+
+    result = controller.observe(_frame(), elapsed_s=0, observation_id="initial",
+        instructions="Press J to start.", allowed_keys=("j",), allow_mouse=False)
+
+    assert result.state == "unknown"
+    assert result.action is None
+
+
 def test_evaluation_rejects_mismatched_recovery_attempt_execution(monkeypatch):
     states = iter((feature.LifecycleRecognition("restart", "GAME OVER"),
         feature.LifecycleRecognition("active", "SCORE 3"),
@@ -1497,20 +1237,6 @@ def test_play_button_with_visible_controls_instruction_is_contextual_start(monke
     assert result.button == assessed.button == (.3125, .5)
 
 
-def test_historical_primary_ocr_returns_conclusive_context_without_fallback(monkeypatch):
-    header = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext"
-    words = "Press Space to start".split()
-    rows = [header]
-    for index, word in enumerate(words):
-        rows.append(f"5\t1\t1\t1\t1\t{index + 1}\t{index * 10}\t0\t8\t8\t92\t{word}")
-    calls = []
-    monkeypatch.setattr(feature.subprocess, "run", lambda *_args, **_kwargs:
-        calls.append(1) or type("Result", (), {"stdout": "\n".join(rows).encode()})())
-    text, _boxes = feature._ocr(_frame())
-    assert text == "Press Space to start"
-    assert len(calls) == 1
-
-
 def test_blarglike_press_any_key_instruction_is_start_context(monkeypatch):
     monkeypatch.setattr(feature, "_ocr", lambda _image:
         ("ASCEND DETONATE BLOOM Press Any Key to Begin", []))
@@ -1549,47 +1275,6 @@ def test_evaluator_counts_recognized_missed_start_as_failed_opportunity(monkeypa
     result = monitor.finish(elapsed_s=4)
     assert result["success"] is False
     assert result["reason"] == "duration_expired"
-
-
-def test_ocr_timeout_after_valid_primary_result_preserves_text_and_boxes(monkeypatch):
-    from subprocess import TimeoutExpired
-
-    def tsv(text, confidence="90"):
-        rows = ["level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext"]
-        for index, word in enumerate(text.split()):
-            rows.append(f"5\t1\t1\t1\t1\t{index + 1}\t{index * 10}\t0\t8\t8\t{confidence}\t{word}")
-        return "\n".join(rows).encode()
-
-    calls = []
-    def run(*_args, **_kwargs):
-        calls.append(1)
-        if len(calls) == 1:
-            return type("Result", (), {"stdout": tsv("PLAY")})()
-        raise TimeoutExpired("tesseract", 1.0)
-
-    monkeypatch.setattr(feature.subprocess, "run", run)
-    monkeypatch.setattr(feature, "_visual_button_label", lambda *_args, **_kwargs: None)
-    text, boxes = feature._ocr(_frame())
-    assert text == "PLAY"
-    assert boxes == [("PLAY", (0, 0, 8, 8))]
-    assert len(calls) > 1
-
-
-def test_button_region_ocr_attempts_are_bounded(monkeypatch):
-    from PIL import ImageDraw
-    image = Image.new("RGB", (800, 600), "white")
-    draw = ImageDraw.Draw(image)
-    for row in range(2):
-        for column in range(4):
-            x, y = 30 + column * 180, 30 + row * 180
-            draw.rectangle((x, y, x + 120, y + 40), outline="black", width=3)
-    stream = BytesIO()
-    image.save(stream, format="PNG")
-    calls = []
-    monkeypatch.setattr(feature.subprocess, "run", lambda *_args, **_kwargs:
-        calls.append(1) or type("Result", (), {"stdout": b""})())
-    feature._visual_button_label(stream.getvalue())
-    assert 0 < len(calls) <= feature.MAX_BUTTON_OCR_ATTEMPTS
 
 
 def test_postmortem_renderer_includes_deterministic_recovery_counts():

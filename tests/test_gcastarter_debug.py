@@ -107,7 +107,7 @@ def test_debug_publisher_keeps_raw_files_local_and_publishes_only_markdown(tmp_p
     mirror = tmp_path / "abti" / "run-id"
     assert (dump / "prompt_000001.json").is_file()
     assert not (mirror / "gcastarter_debug").exists()
-    assert sorted(path.name for path in mirror.iterdir()) == ["ppocrv5_shadow.md", "sysout.md"]
+    assert sorted(path.name for path in mirror.iterdir()) == ["ppocrv5_service.md", "sysout.md"]
 
 
 def test_debug_event_import_matches_game_id_with_display_title_suffix(tmp_path):
@@ -168,7 +168,7 @@ def test_debug_event_import_isolated_by_run_and_episode(tmp_path):
         assert {event["episode_id"] for event in imported} == {f"episode-{repetition}"}
 
 
-def test_gcastarter_cli_debug_is_opt_in_and_tesseract_comparison_is_removed():
+def test_gcastarter_cli_debug_is_opt_in_and_exposes_no_ocr_comparison():
     from tools.gcastarter import _argument_parser
 
     assert not _argument_parser().parse_args([]).debug
@@ -201,7 +201,7 @@ def test_debug_artifacts_include_raw_dumps_locally_and_only_summary_markdown_in_
     assert (mirror / "results.md").read_text() == "# Evaluation results\n"
     assert not (mirror / "gcastarter_debug").exists()
     assert sorted(path.name for path in mirror.iterdir()) == [
-        "ppocrv5_shadow.md", "results.md", "summary.md", "sysout.md"]
+        "ppocrv5_service.md", "results.md", "summary.md", "sysout.md"]
 
 
 def test_debug_publisher_copies_postmortem_summary_to_abti(tmp_path, monkeypatch):
@@ -223,7 +223,7 @@ def test_debug_publisher_copies_postmortem_summary_to_abti(tmp_path, monkeypatch
     assert (mirror / "script_consolidation.md").read_text() == "# Script Consolidation\n"
     assert (mirror / "results.md").read_text() == "# Evaluation results\n"
     assert (mirror / "sysout.md").is_file()
-    assert (mirror / "ppocrv5_shadow.md").is_file()
+    assert (mirror / "ppocrv5_service.md").is_file()
 
 
 def test_run_publisher_copies_summaries_without_debug_evidence(tmp_path, monkeypatch):
@@ -245,13 +245,13 @@ def test_run_publisher_copies_summaries_without_debug_evidence(tmp_path, monkeyp
     assert (mirror / "results.md").read_text() == "# Results\n"
     assert (mirror / "postmortem.md").read_text() == "# Gameplay post-mortem\n"
     assert (mirror / "sysout.md").read_text() == "evaluation complete\n"
-    assert "ppocrv5_shadow.md" not in {path.name for path in mirror.iterdir()}
+    assert "ppocrv5_service.md" not in {path.name for path in mirror.iterdir()}
     assert (dump / "events.jsonl").read_text() == '{"event_type":"example"}\n'
 
 
-def test_ppocr_shadow_report_uses_correlated_events_for_coverage_and_latency(tmp_path):
+def test_ppocr_service_report_uses_processing_and_score_events(tmp_path):
     import json
-    from tools.gcastarter import _write_ppocr_shadow_report
+    from tools.gcastarter import _write_ppocr_service_report
 
     events = tmp_path / "gcastarter_debug" / "run_game" / "events.jsonl"
     events.parent.mkdir(parents=True)
@@ -262,50 +262,20 @@ def test_ppocr_shadow_report_uses_correlated_events_for_coverage_and_latency(tmp
          "payload": {"status": "complete", "latency_ms": {"total": 120}}},
         {"event_type": "gcastarter.ppocrv5", "episode_id": "ep", "observation_id": "ep:2",
          "payload": {"status": "error", "latency_ms": {"total": 20}}},
-        {"event_type": "gcastarter.ocr_comparison_summary", "episode_id": "ep",
-         "payload": {"paired_observations": 2, "exact_text_agreement_pct": 50.0,
-             "mean_character_similarity_pct": 75.0,
-             "nonempty_transcript_pct": {"tesseract": 100.0, "ppocr": 50.0},
-             "recognized_token_counts": {"tesseract": 8, "ppocr": 5},
-             "ppocr_region_count": 3,
-             "comparison_attempts": {"eligible_observations": 4,
-                 "submitted_observations": 2, "skipped_busy": 2,
-                 "comparison_errors": 0},
-             "latency_ms": {"tesseract": {"p50": 20.0, "p95": 40.0},
-                 "ppocr": {"p50": 90.0, "p95": 120.0}},
-             "hypothetical_lifecycle_decision_counts": {
-                 "tesseract_only": 1, "ppocr_only": 0,
-                 "agree": 1, "conflict": 0,
-                 "tesseract_changed_combined_state": 0,
-                 "ppocr_changed_combined_state": 0}}},
-        {"event_type": "gcastarter.ocr_comparison", "episode_id": "ep",
-         "observation_id": "ep:2", "payload": {"status": "comparison_error",
-             "source_observation_id": "ep:2", "error": "RuntimeError: tesseract failed"}},
         {"event_type": "gcastarter.score_reward_calculated", "episode_id": "ep",
          "payload": {"current_score": 12, "applied_reward": 1,
              "attribution_status": "credited"}},
-        {"event_type": "gcastarter.score_reward_calculated", "episode_id": "ep",
-         "payload": {"current_score": 13, "applied_reward": 0,
-             "attribution_status": "shared_ambiguous",
-             "reward_allocations": [{"reward": 0.2}, {"reward": 0.2}]}},
     ]
     events.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
-    report = _write_ppocr_shadow_report(tmp_path).read_text(encoding="utf-8")
+    report = _write_ppocr_service_report(tmp_path).read_text(encoding="utf-8")
 
-    assert "Processing coverage: 2/2 retained observations" in report
+    assert "Processing coverage: 1/2 retained observations" in report
     assert "Processing errors: 1" in report
     assert "Total processing latency mean / P50 / P95: 70.0 ms / 70.0 ms / 120.0 ms" in report
-    assert "Exact agreement" in report and "50.0%" in report
-    assert "20.0 ms / 40.0 ms" in report and "90.0 ms / 120.0 ms" in report
-    assert "PP-OCR score feedback: 2 valid readings; 3 positive reward credits" in report
-    assert "Comparison errors: 1; reasons: RuntimeError: tesseract failed." in report
-    assert "hypothetical combinations" in report
-    assert "8 / 5" in report and "| 3 |" in report
-    assert "pairing: 2/4 eligible (50.0%)" in report
-    assert "skipped while Tesseract busy 2" in report
-    assert "run_game/events.jsonl" not in report
-
+    assert "Score feedback: 1 valid readings; 1 positive reward credits" in report
+    assert "Tesseract" not in report
+    assert "comparison" not in report.casefold()
 
 def test_debug_cli_enables_policy_capture_and_writes_sysout(tmp_path, monkeypatch):
     import tools.gcastarter as runner
