@@ -164,8 +164,8 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
         if self.script_v2:
             self.strategic_prompt_variant = str(
                 config.get("gcastarter_strategic_prompt_variant", "v1")).lower()
-            if self.strategic_prompt_variant not in {"v1", "v2", "v3", "v4"}:
-                raise ValueError("GCA Starter strategic prompt variant must be v1, v2, v3 or v4")
+            if self.strategic_prompt_variant not in {"v1", "v2", "v3", "v4", "v5"}:
+                raise ValueError("GCA Starter strategic prompt variant must be v1, v2, v3, v4 or v5")
             self._initialize_v2_configuration(config)
         if self.script_v2 and self.backend not in {"codex_app_server", "gamescaling", "cpu"}:
             raise ValueError("GCA Starter V2 supports Codex app-server or OpenAI-compatible strategic inference")

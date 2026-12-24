@@ -1,0 +1,37 @@
+
+## GCA score optimization — Blarglike (started 2026-12-24 08:41 CET)
+
+Benchmark command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v4 --qwen4 --reasoning off --max-scripts 10 --max-words 100 --llm-freq 10 --sample-freq 0.4 --llm-img 10 --duration 300 --game blarglike`
+Initial baseline/current/best reference: V3.3.70, 3 comparable completed Blarglike repetitions, normalized scores 0.000000, 0.001110, 0.000000; mean 0.000370. Artifact: `data/experiments/v3370-20261224_053158-gcastarter`.
+
+### Iteration 1 — investigate before modifying
+- Finding: On the Blarglike terminal screen, the model identified `MISSION SUCCESS` and “Press R to restart,” but the lifecycle controller remained active; subsequent model-generated `restart_game` was an idle script and was repeatedly selected.
+- Evidence: V3.3.70 Blarglike screenshot `episodes/v3370-20261224_053158-gcastarter_r01_02_blarglike_blarglike/screenshots/frame-000005796.jpg`; strategic response at observation `gga-1:blarglike:3312` registered `restart_game` with idle 100ms; later recommendation reused that ID. Independent PP-OCR replay of the screenshot returned only `Battery 50 Run: 20260101 == □ 三 口`, missing the visible terminal/restart text. Source classifier already recognizes “mission success” when OCR supplies it; PP-OCR region detection is the demonstrated gap.
+- Supporting skills: `debugging-and-error-recovery`, `test-driven-development`; implementation review will use `code-review-and-quality`.
+- Correction, tests, benchmark, score comparison and retain/revert decision: pending.
+
+Iteration 1 — V3.3.72
+Selected finding: PP-OCR fuses `MISSION SUCCESS` into `MISSIONSUCCESS`, so StartRestart failed to recognize the terminal screen despite an explicit restart cue.
+Confirmed cause: The current lifecycle regex required a space between mission/level and completion terms. PP-OCR replay on the retained screenshot confirmed the fused OCR string. The newly added regression failed before the fix and passed after it.
+Correction: Accept OCR-lost whitespace in mission-success, mission-complete and level-complete phrases. The recovery key selection/ownership logic is unchanged.
+Regression tests: `tests/test_gcastarter_start_restart.py` and `tests/test_version_registry.py`; 112 passed. `git diff --check` passed. Review: scoped diff only changes lifecycle phrase matching, test, version registry and experiment docs; no unrelated behavior changes observed.
+Matched benchmark: pending; executing the supplied command unchanged.
+Iteration 1 matched repetition 1/2: V3.3.72 raw 2, normalized 0.0011098779 at `data/experiments/v3372-20261224_075448-gcastarter`; exact supplied command, seed 67, postmortem complete. Difference from V3.3.70 three-run mean: +0.0007399186. Deterministic score comparison: inconclusive, fewer than two candidate repetitions; collecting another exact-setting repetition before retain/revert.
+
+
+Iteration 1 — follow-up evidence correction (V3.3.72)
+- Replayed the terminal screenshot from repetition 2 through the production PP-OCR subprocess. The ordinary pass returned `Battery`, `Run`, `20260101`, numeric HUD fragments, and `==`; it did not return the completion text. Therefore the original fused-token root-cause statement was incomplete: the runtime defect occurs before lifecycle phrase matching.
+- V3.3.72 repetitions: raw 2 / normalized 0.0011098779 (`data/experiments/v3372-20261224_075448-gcastarter`) and raw 1 / normalized 0.000000 (`data/experiments/v3372-20261224_080359-gcastarter`). Mean 0.000554939 versus V3.3.70 baseline mean 0.000369959; difference +0.000184980. Deterministic Welch comparison: retain, p=0.595616; no gain or regression established.
+- V3.3.72 is retained as current under the skill's comparison rule. Its OCR matching change alone is not considered a demonstrated gameplay improvement.
+
+Iteration 2 — V3.3.73
+Selected finding: the ordinary production PP-OCR path misses low-contrast terminal text while returning punctuation-only text evidence, leaving StartRestart classified active and preventing a restart.
+Confirmed cause: production subprocess replay of the V3.3.72 captured frame showed only HUD/punctuation regions; a contrast-normalized pass on the same frame returned `MISSIONSUCCESS` and lifecycle state `restart`.
+Correction: add one same-size grayscale autocontrast retry only after inconclusive lifecycle recognition with a punctuation-only OCR region; accept it only when it yields positive start/restart evidence. No game-specific coordinates or rules added.
+Supporting skills: `debugging-and-error-recovery`, `test-driven-development`, `code-review-and-quality`.
+Tests: red/green focused worker regressions added; full PP-OCR shadow tests pending.
+Review: pending.
+Benchmark: exact supplied command pending.
+Artifacts: `docs/experiments/GCA-Starter-V3.3.73-ppocr-lifecycle-contrast-retry.md`.
+Decision: pending benchmark and deterministic score comparison.
+Best validated implementation remains V3.3.70, mean normalized score 0.000369959 (3 repetitions); V3.3.72 remains current but no best-score claim.

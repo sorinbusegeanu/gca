@@ -1421,10 +1421,17 @@ def test_strategic_response_schema_and_validator_accept_optional_recovery_action
     schema = strategic_response_schema()
     assert "recovery_action" in schema["properties"]
     assert "recovery_action" not in schema["required"]
+    assert "gameplay_plan" in schema["properties"]
     library = ScriptLibrary(allowed_keys={"Space"}, allow_mouse=True)
     result = validate_response({"recommended_script_ids": [], "new_scripts": [],
         "findings": "", "recovery_action": {"key": "Space"}}, library)
     assert result.recovery_action == {"key": "Space"}
+    planned = validate_response({"recommended_script_ids": [], "new_scripts": [],
+        "findings": "", "gameplay_plan": "OBJECTIVE: score\nPLAN: 1. Move\nPROGRESS: next Move"}, library)
+    assert planned.gameplay_plan.startswith("OBJECTIVE:")
+    with pytest.raises(ValueError, match="gameplay_plan"):
+        validate_response({"recommended_script_ids": [], "new_scripts": [],
+            "findings": "", "gameplay_plan": "word " * 81}, library)
 
 
 def test_recovery_strategic_request_uses_latest_screenshot_and_waits_for_recovery_help(monkeypatch):

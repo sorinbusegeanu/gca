@@ -975,3 +975,73 @@ def test_ppocr_subprocess_init_and_inference_reads_are_bounded(monkeypatch, tmp_
         processor(b"image")
     processor.close()
     assert Process.instances[-1].returncode is not None
+
+
+def test_ppocr_retries_contrast_for_punctuation_only_lifecycle_region():
+    import io
+    import numpy as np
+    from PIL import Image
+
+    from agents._gcastarter.ppocr_worker import _recognize_with_lifecycle_fallback
+
+    image = Image.new("RGB", (40, 20), "white")
+    pixels = image.load()
+    for x in range(5, 30):
+        pixels[x, 10] = (40, 40, 40)
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    polygon = np.array([[[1, 1], [30, 1], [30, 12], [1, 12]]])
+
+    class Detector:
+        def __init__(self):
+            self.calls = 0
+
+        def predict(self, _array):
+            self.calls += 1
+            return [{"dt_polys": polygon}]
+
+    class Recognizer:
+        def __init__(self):
+            self.calls = 0
+
+        def predict(self, _crop):
+            self.calls += 1
+            text = "==" if self.calls == 1 else "MISSIONSUCCESS"
+            return [{"rec_text": text, "rec_score": .95}]
+
+    detector, recognizer = Detector(), Recognizer()
+    _size, _regions, capabilities, _latency = _recognize_with_lifecycle_fallback(
+        detector, recognizer, buffer.getvalue())
+
+    assert detector.calls == 2
+    assert capabilities["StartRestart"]["state"] == "restart"
+    assert "MISSIONSUCCESS" in capabilities["StartRestart"]["text"]
+
+
+def test_ppocr_does_not_retry_clean_active_lifecycle_text():
+    import io
+    import numpy as np
+    from PIL import Image
+
+    from agents._gcastarter.ppocr_worker import _recognize_with_lifecycle_fallback
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (40, 20), "white").save(buffer, format="PNG")
+    polygon = np.array([[[1, 1], [30, 1], [30, 12], [1, 12]]])
+
+    class Detector:
+        calls = 0
+        def predict(self, _array):
+            self.calls += 1
+            return [{"dt_polys": polygon}]
+
+    class Recognizer:
+        def predict(self, _crop):
+            return [{"rec_text": "Score: 5", "rec_score": .95}]
+
+    detector = Detector()
+    _size, _regions, capabilities, _latency = _recognize_with_lifecycle_fallback(
+        detector, Recognizer(), buffer.getvalue())
+
+    assert detector.calls == 1
+    assert capabilities["StartRestart"]["state"] == "active"

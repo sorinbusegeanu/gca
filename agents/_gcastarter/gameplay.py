@@ -160,6 +160,7 @@ class GcaStarterGameplayMixin:
         self._lifecycle_state = "start"
         self._gameplay_confirmed = False
         self._previous_strategic_findings = ""
+        self._gameplay_plan = ""
         self._objective_indicators: list[dict[str, Any]] = []
         self._last_successful_restart_script_id = None
         self._lifecycle_recovery = None
@@ -1837,8 +1838,10 @@ class GcaStarterGameplayMixin:
             screenshot_frequency_s=float(getattr(self, "_strategic_screenshot_frequency_s",
                 STRATEGIC_SCREENSHOT_INTERVAL_S)),
             gameplay_feedback="__GAMEPLAY_FEEDBACK__",
+            gameplay_plan=str(snapshot.get("gameplay_plan", getattr(self, "_gameplay_plan", "")) or "None yet"),
             max_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
-            max_words=int(getattr(self, "_strategic_max_words", 300)))
+            max_words=int(getattr(self, "_strategic_max_words", 300)),
+            max_plan_words=80)
         if "{objective_indicators}" not in str(profile["user_prompt"]):
             prompt += ("\n\n## Known objective indicator regions\n"
                 "Normalized boxes are x0,y0,x1,y1 in [0,1]. Check visible score and "
@@ -2466,6 +2469,7 @@ class GcaStarterGameplayMixin:
                 "newly_registered_script_ids": tuple(getattr(self,
                     "_newly_registered_script_ids", ())),
                 "findings": str(getattr(self, "_previous_strategic_findings", "") or ""),
+                "gameplay_plan": str(getattr(self, "_gameplay_plan", "") or ""),
                 "lifecycle_keys": frozenset(getattr(self, "_lifecycle_keys", ())),
                 "recovery": (dict(recovery, attempts=list(recovery.get("attempts", ())))
                     if isinstance(recovery, Mapping) else None),
@@ -3106,6 +3110,8 @@ class GcaStarterGameplayMixin:
             if validation.findings.strip():
                 self._previous_strategic_findings = limit_findings_words(validation.findings,
                     int(getattr(self, "_strategic_max_words", 300)))
+            if validation.gameplay_plan.strip():
+                self._gameplay_plan = validation.gameplay_plan
             self._metrics["gcastarter_strategic_registered_scripts"] = int(
                 self._metrics.get("gcastarter_strategic_registered_scripts", 0)) + len(
                     validation.registered_scripts)
@@ -3125,6 +3131,7 @@ class GcaStarterGameplayMixin:
                 "rejected_recommendations": validation.rejected_recommendations,
                 "replaced_queue": True, "queue": list(self._script_queue),
                 "findings": validation.findings,
+                "gameplay_plan": validation.gameplay_plan,
                 "objective_indicators": list(self._objective_indicators)}
             if writer is not None:
                 writer.emit("model.response", event, elapsed_s=observation.t,

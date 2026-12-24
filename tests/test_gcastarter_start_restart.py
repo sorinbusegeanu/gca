@@ -307,6 +307,14 @@ def test_blarglike_mission_success_overlay_is_read_as_restart():
     assert "mission" in recognition.text.casefold()
 
 
+def test_lifecycle_classifier_handles_fused_mission_success_from_ppocr():
+    recognition = feature._classify_lifecycle(
+        "Battery 0/50 Score 1 == MISSIONSUCCESS == Press R to restart! ==",
+        [], (1600, 1000))
+
+    assert recognition.state == "restart"
+
+
 def test_new_restart_opportunity_does_not_reuse_old_start_confirmation(monkeypatch):
     _recognition(monkeypatch,
         feature.LifecycleRecognition("start", "PRESS SPACE TO START", start_key="Space"),

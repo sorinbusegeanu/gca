@@ -295,6 +295,71 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
         "ReadInstructions": instructions}
 
 
+def _regions_need_lifecycle_retry(regions, capabilities):
+    """Flag OCR output that found a text-like punctuation fragment but no cue."""
+    lifecycle = capabilities.get("StartRestart", {})
+    if lifecycle.get("state") in {"start", "restart"}:
+        return False
+    return any(not region.get("targeted") and
+        re.fullmatch(r"[\W_]+", str(region.get("text") or "").strip(), re.UNICODE)
+        for region in regions)
+
+
+def _contrast_enhanced_image(image_bytes):
+    """Return a same-size contrast-normalized screenshot for difficult text."""
+    from io import BytesIO
+    from PIL import Image, ImageOps
+
+    image = Image.open(BytesIO(image_bytes)).convert("RGB")
+    enhanced = ImageOps.autocontrast(ImageOps.grayscale(image)).convert("RGB")
+    output = BytesIO()
+    enhanced.save(output, format="PNG")
+    return output.getvalue()
+
+
+def _recognize_with_lifecycle_fallback(detector, recognizer, image_bytes, *,
+        objective_indicators=(), visual_button_boxes=()):
+    """Retry lifecycle OCR with contrast normalization only for inconclusive text fragments."""
+    size, regions, detection_ms, recognition_ms = _regions_and_text(
+        detector, recognizer, image_bytes, objective_indicators=objective_indicators)
+    extraction_started = time.perf_counter()
+    capabilities = extract_capabilities(regions, size,
+        visual_button_boxes=visual_button_boxes)
+    extraction_ms = (time.perf_counter() - extraction_started) * 1000
+    if not _regions_need_lifecycle_retry(regions, capabilities):
+        return size, regions, capabilities, (
+            detection_ms, recognition_ms, extraction_ms)
+
+    enhanced_size, enhanced_regions, retry_detection_ms, retry_recognition_ms = (
+        _regions_and_text(detector, recognizer,
+            _contrast_enhanced_image(image_bytes),
+            objective_indicators=objective_indicators))
+    extraction_started = time.perf_counter()
+    retry_capabilities = extract_capabilities(enhanced_regions, enhanced_size,
+        visual_button_boxes=visual_button_boxes)
+    extraction_ms += (time.perf_counter() - extraction_started) * 1000
+    if retry_capabilities.get("StartRestart", {}).get("state") not in {
+            "start", "restart"}:
+        return size, regions, capabilities, (
+            detection_ms, recognition_ms, extraction_ms)
+
+    merged = []
+    seen = set()
+    for region in (*regions, *enhanced_regions):
+        key = (str(region.get("text") or "").strip().casefold(),
+            tuple(region.get("bbox", ())), bool(region.get("targeted")))
+        if key not in seen:
+            seen.add(key)
+            merged.append(region)
+    extraction_started = time.perf_counter()
+    capabilities = extract_capabilities(merged, size,
+        visual_button_boxes=visual_button_boxes)
+    extraction_ms += (time.perf_counter() - extraction_started) * 1000
+    return size, merged, capabilities, (
+        detection_ms + retry_detection_ms,
+        recognition_ms + retry_recognition_ms, extraction_ms)
+
+
 def _inference_device(paddle_module):
     """Use the installed Paddle CUDA backend when it exposes a device."""
     try:
@@ -329,14 +394,14 @@ def main():
             total_started = time.perf_counter()
             inference_started_at_utc = utc_now()
             with redirect_stdout(sys.stderr):
-                size, regions, detection_ms, recognition_ms = _regions_and_text(
-                    detector, recognizer, image_bytes,
-                    objective_indicators=request.get("objective_indicators", ()))
-                extraction_started = time.perf_counter()
                 from agents._gcastarter.start_restart import _visual_button_rectangles
-                capabilities = extract_capabilities(regions, size,
-                    visual_button_boxes=_visual_button_rectangles(image_bytes))
-            extraction_ms = (time.perf_counter() - extraction_started) * 1000
+                visual_button_boxes = _visual_button_rectangles(image_bytes)
+                size, regions, capabilities, (detection_ms, recognition_ms,
+                    extraction_ms) = (
+                    _recognize_with_lifecycle_fallback(detector, recognizer,
+                        image_bytes,
+                        objective_indicators=request.get("objective_indicators", ()),
+                        visual_button_boxes=visual_button_boxes))
             result = {"status": "complete", "inference_started_at_utc": inference_started_at_utc,
                 "inference_completed_at_utc": utc_now(), "image_width": size[0],
                 "inference_device": device,

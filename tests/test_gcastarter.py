@@ -1682,6 +1682,23 @@ def test_strategic_prompt_v4_is_selectable_from_cli():
     assert "Objective indicators" in policy._strategic_prompt_profile()["user_prompt"]
 
 
+def test_strategic_prompt_v5_is_selectable_and_requests_a_bounded_plan():
+    import json
+    from pathlib import Path
+    from tools.gcastarter import _argument_parser
+    from agents.gcastarter import GcaStarterPolicy
+
+    profile = json.loads(Path(
+        "agents/_gcastarter/prompt_profiles/strategic_scripts_v2_v5.json").read_text())
+    assert "current gameplay plan" in profile["system_prompt"]
+    assert "{gameplay_plan}" in profile["user_prompt"]
+    assert "{max_plan_words}" in profile["user_prompt"]
+    args = _argument_parser().parse_args(["--strategic-prompt", "v5", "--qwen4"])
+    policy = object.__new__(GcaStarterPolicy)
+    policy.strategic_prompt_variant = args.strategic_prompt
+    assert "OBJECTIVE" in policy._strategic_prompt_profile()["user_prompt"]
+
+
 
 
 def test_gcastarter_qwen38_runner_uses_configured_local_endpoint(

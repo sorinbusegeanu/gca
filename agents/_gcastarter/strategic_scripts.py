@@ -93,6 +93,7 @@ STRATEGIC_RESPONSE_SCHEMA = {
                         "maxItems": 30},
         "findings": {"type": "string",
             "pattern": r"^\s*(?:\S+(?:\s+\S+){0,299})?\s*$"},
+        "gameplay_plan": {"type": "string", "maxLength": 1200},
         "objective_indicators": {"type": "array", "items":
             _OBJECTIVE_INDICATOR_SCHEMA, "maxItems": 24},
         "recovery_action": {"oneOf": [
@@ -363,6 +364,7 @@ class ResponseValidation:
     recovery_action: dict[str, Any] | None = None
     renamed_script_ids: dict[str, str] = field(default_factory=dict)
     deduplicated_script_ids: dict[str, str] = field(default_factory=dict)
+    gameplay_plan: str = ""
 
 
 class ScriptLibrary:
@@ -422,7 +424,7 @@ def validate_response(response: Any, library: ScriptLibrary, *,
                       forbidden_keys: set[str] | frozenset[str] = frozenset()
                       ) -> ResponseValidation:
     base_fields = {"recommended_script_ids", "new_scripts", "findings"}
-    optional_fields = {"objective_indicators", "recovery_action"}
+    optional_fields = {"objective_indicators", "recovery_action", "gameplay_plan"}
     if not isinstance(response, Mapping) or not frozenset(base_fields) <= frozenset(response) or \
             not frozenset(response) <= frozenset(base_fields | optional_fields):
         raise ValueError("strategic response must contain the script fields and optional objective_indicators")
@@ -430,6 +432,9 @@ def validate_response(response: Any, library: ScriptLibrary, *,
         response["new_scripts"], response["findings"])
     objective_indicators = validate_objective_indicators(
         response.get("objective_indicators", []))
+    gameplay_plan = response.get("gameplay_plan", "")
+    if not isinstance(gameplay_plan, str) or len(gameplay_plan) > 1200 or len(gameplay_plan.split()) > 80:
+        raise ValueError("gameplay_plan must be a string of at most 80 words")
     recovery_action = validate_recovery_action(response.get("recovery_action"))
     if (not isinstance(recommendations, list) or any(not isinstance(item, str) or not item
             for item in recommendations) or len(set(recommendations)) != len(recommendations)):
@@ -520,7 +525,7 @@ def validate_response(response: Any, library: ScriptLibrary, *,
     return ResponseValidation(valid_recommendations, registered, rejected,
                               rejected_recommendations, findings, objective_indicators,
                               recovery_action, renamed_script_ids,
-                              deduplicated_script_ids)
+                              deduplicated_script_ids, gameplay_plan)
 
 
 def validate_recovery_action(value: Any) -> dict[str, Any] | None:

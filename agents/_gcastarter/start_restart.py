@@ -45,8 +45,8 @@ _START_KEY = re.compile(
     re.I,
 )
 _START_TEXT = re.compile(r"\b(title screen|start game|new game|click to start)\b", re.I)
-_RESTART_TEXT = re.compile(r"\b(game over|you died|try again|play again|mission success|mission complete|level complete|victory)\b", re.I)
-_COMPLETION_TEXT = re.compile(r"\b(congratulations?|you win|earned\s+(?:a\s+)?reward|level complete|mission complete|victory)\b", re.I)
+_RESTART_TEXT = re.compile(r"\b(game over|you died|try again|play again|mission\s*success|mission\s*complete|level\s*complete|victory)\b", re.I)
+_COMPLETION_TEXT = re.compile(r"\b(congratulations?|you win|earned\s+(?:a\s+)?reward|level\s*complete|mission\s*complete|victory)\b", re.I)
 _ACTIVE_HUD = re.compile(r"\b(?:score|health|lives?|energy|level|time)\s*[:#]?\s*\d+", re.I)
 _BUTTON = re.compile(r"\b(ok|start|begin|play|continue|restart|try again|play again)\b", re.I)
 

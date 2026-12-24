@@ -2799,6 +2799,31 @@ _VERSION_EXECUTION_PROFILES["V3.3.70-GCA-Starter"] = {
         "; V3.3.70 FastEval3 defaults to all four official practice games, with --game selecting one",
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.70"}
+_VERSION_EXECUTION_PROFILES["V3.3.71-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.70-GCA-Starter"],
+    "starter_version": "V3.3.71",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.70-GCA-Starter"]["profile_description"] +
+        "; V3.3.71 adds selectable V5 strategic gameplay plans with objective, ordered steps and progress",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.71"}
+_VERSION_EXECUTION_PROFILES["V3.3.72-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.71-GCA-Starter"],
+    "starter_version": "V3.3.72",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.71-GCA-Starter"]["profile_description"] +
+        "; V3.3.72 lifecycle recovery recognizes fused mission-success and completion text from OCR",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.72"}
+
+_VERSION_EXECUTION_PROFILES["V3.3.73-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.72-GCA-Starter"],
+    "starter_version": "V3.3.73",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.72-GCA-Starter"]["profile_description"] +
+        "; V3.3.73 retries inconclusive punctuation-only lifecycle OCR with contrast normalization",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.73"}
 
 
 def latest_registered_version(agent: str,
