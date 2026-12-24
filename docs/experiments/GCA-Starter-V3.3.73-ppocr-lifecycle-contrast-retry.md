@@ -12,4 +12,8 @@ When lifecycle OCR is still inconclusive and the ordinary pass found a punctuati
 
 - Deterministic worker tests cover recovery from a punctuation-only initial OCR result and no retry on clean active text.
 - Production PP-OCR replay of the retained screenshot returned `MISSIONSUCCESS`, lifecycle state `restart`, and total latency about 0.94 seconds.
-- Matched gameplay score validation is pending.
+- Focused PP-OCR, lifecycle and version tests: 149 passed; `git diff --check` passed.
+- Production PP-OCR replay of the retained screenshot returned `MISSIONSUCCESS`, lifecycle state `restart`, and total latency about 0.94 seconds.
+- Exact-command matched runs: V3.3.73 raw scores 2 and 2, normalized mean 0.0011098779 (n=2). Compared with V3.3.70 baseline n=3 mean 0.0003699593, difference +0.0007399186. The postmortem Welch check is one-sided for deterioration; p=0.908248, so it finds no significant deterioration. This does not establish a statistically significant improvement.
+- In the second repetition, a later recovery started at 150.6 seconds and active gameplay was confirmed at 159.4 seconds. The first repetition did not show a later recovery. The run-level score did not exceed the best of the baseline repetitions.
+- Decision: retain V3.3.73 under the postmortem `retain` result; keep V3.3.70 as best validated. Further matched validation was not started after the user asked not to start another benchmark.

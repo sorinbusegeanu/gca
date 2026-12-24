@@ -1,0 +1,107 @@
+import pytest
+
+from agents._gcastarter.episode_memory import (
+    CATEGORY_WORD_BUDGETS,
+    apply_memory_updates,
+    expire_spatial_memory,
+)
+
+
+def test_memory_updates_support_add_update_remove_and_merge_atomically():
+    current = [
+        {"id": "move", "category": "TECHNIQUES", "content": "Use a short jump to cross gaps."},
+        {"id": "stuck", "category": "FAILURES", "content": "Holding right against a wall makes no progress."},
+    ]
+    updated = apply_memory_updates(current, [
+        {"op": "UPDATE", "entry_id": "move", "content": "Use a short jump to cross reachable gaps."},
+        {"op": "MERGE", "entry_ids": ["move", "stuck"], "id": "movement", "category": "TECHNIQUES",
+         "content": "Use a short jump for reachable gaps; holding right at a wall fails."},
+        {"op": "ADD", "id": "score", "category": "MECHANICS", "content": "Score increases when a target is cleared."},
+        {"op": "REMOVE", "entry_id": "score"},
+    ])
+    assert updated == [{"id": "movement", "category": "TECHNIQUES",
+                        "content": "Use a short jump for reachable gaps; holding right at a wall fails."}]
+    assert current[0]["id"] == "move"
+
+
+def test_invalid_memory_update_batch_preserves_original_memory():
+    current = [{"id": "verified", "category": "MECHANICS", "content": "Space starts a round."}]
+    with pytest.raises(ValueError):
+        apply_memory_updates(current, [
+            {"op": "ADD", "id": "new", "category": "TECHNIQUES", "content": "Short bursts work."},
+            {"op": "REMOVE", "entry_id": "missing"},
+        ])
+    assert current == [{"id": "verified", "category": "MECHANICS", "content": "Space starts a round."}]
+
+
+def test_category_budgets_and_spatial_expiration_are_enforced():
+    assert CATEGORY_WORD_BUDGETS == {
+        "MECHANICS": 60, "TECHNIQUES": 100, "FAILURES": 60, "SPATIAL": 30}
+    current = [{"id": "spot", "category": "SPATIAL", "content": "Player at left door."},
+               {"id": "jump", "category": "TECHNIQUES", "content": "Jump across short gaps."}]
+    with pytest.raises(ValueError, match="TECHNIQUES"):
+        apply_memory_updates(current, [{"op": "ADD", "id": "large", "category": "TECHNIQUES",
+                                        "content": "word " * 100}])
+    assert expire_spatial_memory(current) == current[1:]
+    replaced = apply_memory_updates(current, [{"op": "ADD", "id": "new-spot",
+        "category": "SPATIAL", "content": "Player reached the upper platform."}])
+    assert [entry["id"] for entry in replaced if entry["category"] == "SPATIAL"] == ["new-spot"]
+
+
+def test_response_contract_exposes_incremental_memory_operations_and_50_word_plan():
+    from agents._gcastarter.strategic_scripts import (
+        ScriptLibrary, retain_gameplay_plan, strategic_response_schema,
+        validate_response)
+    schema = strategic_response_schema()
+    assert "memory_updates" in schema["properties"]
+    v5_schema = strategic_response_schema(require_episode_memory=True,
+                                         require_gameplay_plan=True)
+    assert {"memory_updates", "gameplay_plan"} <= set(v5_schema["required"])
+    assert len(v5_schema["properties"]["memory_updates"]["items"]["oneOf"]) == 4
+    library = ScriptLibrary(allowed_keys=set(), allow_mouse=False)
+    valid_plan = "word " * 50
+    validated = validate_response({"recommended_script_ids": [], "new_scripts": [],
+        "findings": "", "gameplay_plan": valid_plan}, library)
+    assert len(validated.gameplay_plan.split()) == 50
+    existing = "OBJECTIVE: reach the gate\nPLAN: 1. Move 2. Jump\nPROGRESS: Move complete; next Jump"
+    assert retain_gameplay_plan(existing, "") == existing
+    assert retain_gameplay_plan(existing, "OBJECTIVE: score\nPLAN: 1. Clear target\nPROGRESS: next Clear target").startswith(
+        "OBJECTIVE: score")
+    with pytest.raises(ValueError, match="50 words"):
+        validate_response({"recommended_script_ids": [], "new_scripts": [], "findings": "",
+                           "gameplay_plan": "word " * 51}, library)
+
+
+def test_episode_memory_retains_updates_and_resets_at_episode_boundary():
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._strategic_initial_wait_s = 10.0
+    policy._reset_v2_episode_state()
+    policy._episode_memory = apply_memory_updates([], [{
+        "op": "ADD", "id": "rule", "category": "MECHANICS",
+        "content": "Space begins a round."}])
+    policy._episode_memory = apply_memory_updates(policy._episode_memory, [{
+        "op": "ADD", "id": "tech", "category": "TECHNIQUES",
+        "content": "Short bursts avoid overshooting."}])
+    assert {entry["id"] for entry in policy._episode_memory} == {"rule", "tech"}
+
+    policy._reset_v2_episode_state()
+    assert policy._episode_memory == []
+
+
+def test_scene_change_expires_spatial_memory_but_keeps_durable_knowledge():
+    from collections import deque
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._strategic_screenshots = deque()
+    policy._strategic_history = deque()
+    policy._episode_memory = [
+        {"id": "rule", "category": "MECHANICS", "content": "Space starts play."},
+        {"id": "player", "category": "SPATIAL", "content": "Player is beside the gate."},
+    ]
+    policy._invalidate_stale_gameplay_recommendations()
+    assert policy._episode_memory == [
+        {"id": "rule", "category": "MECHANICS", "content": "Space starts play."}]
+

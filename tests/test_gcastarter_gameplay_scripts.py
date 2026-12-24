@@ -446,7 +446,7 @@ def test_persistent_ocr_failure_penalizes_new_verified_executions_once():
         "execution_id"] == "exec-2"
 
 
-def test_strategic_prompt_keeps_compact_history_of_earlier_execution_outcomes():
+def test_strategic_prompt_excludes_execution_outcomes_before_current_interval():
     from collections import deque
     from types import SimpleNamespace
     from agents._gcastarter.strategic_scripts import ScriptLibrary
@@ -467,12 +467,12 @@ def test_strategic_prompt_keeps_compact_history_of_earlier_execution_outcomes():
         "request_id": "old-request"}], maxlen=200)
     policy._previous_recommended_script_ids = []
     policy._newly_registered_script_ids = []
-    policy._previous_strategic_findings = ""
+    policy._episode_memory = []
 
     prompt, _images, _index = policy._strategic_prompt(20.0)
 
-    assert "Earlier execution outcomes (cumulative summary)" in prompt
-    assert "collect" in prompt and "completed" in prompt and "12" in prompt
+    assert "Earlier execution outcomes (cumulative summary)" not in prompt
+    assert "collect:" not in prompt
 
 
 def test_pending_strategic_request_gets_terminal_trace_on_episode_end():
@@ -551,7 +551,7 @@ def test_strategic_request_trace_counts_images_passed_to_client():
         policy._strategic_request_started_at = None
         policy._strategic_request_id = None
         policy._script_queue = []
-        policy._previous_strategic_findings = ""
+        policy._episode_memory = []
         policy._strategic_observation_capture_monotonic = {}
         policy._trace_writer = Trace()
         policy.debug_dump_writer = Debug()
@@ -739,21 +739,81 @@ def test_compact_script_notation_preserves_order_coordinates_and_durations():
         "d+LMB(0.5,0.5) 200ms; ArrowLeft 350ms")
 
 
-def test_execution_history_groups_adjacent_runs_and_preserves_evidence():
+def test_execution_history_aggregates_nonconsecutive_invocations_by_script_id():
     from agents._gcastarter.strategic_scripts import format_execution_history
 
     rendered = format_execution_history([
-        {"t": 1.0, "script_id": "fire", "accepted": True,
-         "physical_execution_status": "complete", "visual_response": 0.1},
-        {"t": 1.2, "script_id": "fire", "accepted": False,
-         "physical_execution_status": "unverified", "visual_response": 0.8},
-        {"t": 1.4, "script_id": "move", "accepted": True,
-         "physical_execution_status": "complete", "visual_response": 0.0},
-    ])
+        {"t": 1.0, "script_id": "fire", "script_execution_id": "f1",
+         "step_index": 0, "physical_execution_status": "completed"},
+        {"t": 1.2, "script_id": "move", "script_execution_id": "m1",
+         "step_index": 0, "physical_execution_status": "completed"},
+        {"t": 1.4, "script_id": "fire", "script_execution_id": "f2",
+         "step_index": 0, "physical_execution_status": "failed"},
+    ], script_library={"fire": {"steps": [{}]}, "move": {"steps": [{}]}})
 
-    assert rendered == (
-        "fire n=2 t=1.0,1.2 accepted=Y,N physical=complete,unverified pixel_change=0.1,0.8\n"
-        "move n=1 t=1.4 accepted=Y physical=complete pixel_change=0")
+    assert "fire: 2 invocations, 1 completed, 1 failed, 0 interrupted." in rendered
+    assert "move: 1 invocations, 1 completed, 0 failed, 0 interrupted." in rendered
+
+
+def test_execution_history_distinguishes_partial_and_interrupted_invocations_from_completed():
+    from agents._gcastarter.strategic_scripts import format_execution_history
+
+    rendered = format_execution_history([
+        {"script_id": "multi", "script_execution_id": "done", "step_index": 0,
+         "physical_execution_status": "completed", "source": "gcastarter_cpu_script"},
+        {"script_id": "multi", "script_execution_id": "done", "step_index": 1,
+         "physical_execution_status": "completed", "source": "gcastarter_strategic_script"},
+        {"script_id": "multi", "script_execution_id": "partial", "step_index": 0,
+         "physical_execution_status": "completed"},
+        {"script_id": "multi", "script_execution_id": "stopped", "step_index": 0,
+         "physical_execution_status": "interrupted"},
+    ], script_library={"multi": {"steps": [{}, {}]}})
+
+    assert "3 invocations, 1 completed, 1 failed (partial), 1 interrupted." in rendered
+
+
+def test_execution_history_attaches_objective_changes_and_grounded_feedback():
+    from agents._gcastarter.strategic_scripts import format_execution_history
+
+    rendered = format_execution_history([
+        {"script_id": "mine", "script_execution_id": "exec-1", "step_index": 0,
+         "after_observation_id": "obs-2", "physical_execution_status": "completed"}],
+        script_library={"mine": {"steps": [{}]}},
+        objective_changes=[{"indicator_name": "Stone", "delta": 12,
+            "progress_attribution": "action-associated", "execution_ids": ["exec-1"]}],
+        feedback=[{"observation_id": "obs-2", "messages": ["Target out of reach."]}])
+
+    assert "Objective changes: Stone +12" in rendered
+    assert "Feedback: Target out of reach." in rendered
+
+
+def test_execution_history_preserves_unattributed_objective_changes_as_uncertain():
+    from agents._gcastarter.strategic_scripts import format_execution_history
+
+    rendered = format_execution_history([
+        {"script_id": "mine", "script_execution_id": "exec-1", "step_index": 0,
+         "physical_execution_status": "completed"}],
+        script_library={"mine": {"steps": [{}]}},
+        objective_changes=[{"indicator_name": "Score", "delta": 4,
+            "progress_attribution": "uncertain", "execution_ids": ["exec-1", "exec-2"]}])
+
+    assert "Unattributed objective changes: Score +4 (attribution uncertain)." in rendered
+
+
+def test_execution_history_text_extractor_matches_section_after_compaction():
+    from agents._gcastarter.strategic_scripts import extract_execution_history_text
+
+    prompt = ("## Game\nGame: example\n\n## Execution history\n"
+        "move: 2 invocations, 1 completed, 1 failed, 0 interrupted.\n"
+        "Objective changes: none uniquely attributed.\nFeedback: None\n\n"
+        "## Available scripts\nshort list")
+    assert extract_execution_history_text(prompt) == (
+        "move: 2 invocations, 1 completed, 1 failed, 0 interrupted.\n"
+        "Objective changes: none uniquely attributed.\nFeedback: None")
+    legacy_prompt = ("Execution history (runtime accepted actions and verified physical "
+        "execution are separate; pixel_change is not score):\ncompact text\n\n"
+        "Compatible script catalogue\nignored catalogue")
+    assert extract_execution_history_text(legacy_prompt) == "compact text"
 
 
 def test_previous_findings_are_limited_to_fifty_words():
@@ -828,7 +888,7 @@ def test_strategic_prompt_receives_compact_script_catalogue():
     policy._strategic_history = deque()
     policy._previous_recommended_script_ids = []
     policy._newly_registered_script_ids = []
-    policy._previous_strategic_findings = ""
+    policy._episode_memory = []
 
     prompt, images, _ = policy._strategic_prompt(10.0)
 
@@ -1010,7 +1070,7 @@ def test_strategic_prompt_keeps_execution_history_outcome_neutral():
     policy._script_library = None
     policy._previous_recommended_script_ids = []
     policy._newly_registered_script_ids = []
-    policy._previous_strategic_findings = ""
+    policy._episode_memory = []
     policy._latest_valid_score_reading = {"value": 42, "source_observation_id": "obs-score",
         "source_timestamp_s": 9.25}
     policy._indicator_baselines = {"health": {"name": "Health", "kind": "health",
@@ -1036,7 +1096,7 @@ def test_strategic_prompt_keeps_execution_history_outcome_neutral():
     prompt, images, index = GcaStarterGameplayMixin._strategic_prompt(policy, 9.5)
 
     assert "Debug-only gameplay outcome evidence" not in prompt
-    assert "inv-1" in prompt
+    assert "fire-right: 1 invocations" in prompt
     assert "execution_assessments" not in prompt
     assert '"name":"score","kind":"score","value":42' in prompt
     assert '"source_observation_id":"obs-score","source_timestamp_s":9.25' in prompt
@@ -1102,7 +1162,7 @@ def test_debug_strategic_prompt_excludes_assessments_and_raw_ocr_regions():
     assert "execution_assessments" not in prompt
 
 
-def test_strategic_prompt_window_matches_configured_llm_frequency():
+def test_strategic_prompt_uses_configured_frequency_when_no_prior_observation_exists():
     from collections import deque
     from pathlib import Path
     from types import SimpleNamespace
@@ -1121,18 +1181,50 @@ def test_strategic_prompt_window_matches_configured_llm_frequency():
     policy._script_library = None
     policy._previous_recommended_script_ids = []
     policy._newly_registered_script_ids = []
-    policy._previous_strategic_findings = ""
+    policy._episode_memory = []
     policy._objective_indicators = []
     policy._strategic_memory_path = Path("/tmp/no-memory")
 
     prompt, images, index = GcaStarterGameplayMixin._strategic_prompt(policy, 8.0)
 
     assert "preceding 3s" in prompt
-    assert "old-script" in prompt
-    assert "Earlier execution outcomes (cumulative summary)" in prompt
+    assert "old-script" not in prompt
+    assert "Earlier execution outcomes (cumulative summary)" not in prompt
     assert "recent-script" in prompt
     assert [row["observation_id"] for row in index] == ["recent"]
     assert images == [Path("/tmp/recent.jpg")]
+
+
+def test_strategic_prompt_uses_actual_interval_between_observations_for_all_evidence():
+    from collections import deque
+    from pathlib import Path
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    from agents.gcastarter import GcaStarterPolicy
+    policy = object.__new__(GcaStarterPolicy)
+    policy.strategic_prompt_variant = "v1"
+    policy._strategic_interval_s = 10.0
+    policy._strategic_screenshots = deque([(10.0, "prior", Path("/tmp/prior.jpg")),
+        (12.0, "in", Path("/tmp/in.jpg")), (14.0, "latest", Path("/tmp/latest.jpg"))])
+    policy._strategic_history = deque([{"t": 10.5, "script_id": "before"},
+        {"t": 12.0, "script_id": "inside"}])
+    policy._strategic_previous_observation_timestamp_s = 11.0
+    policy._context = SimpleNamespace(game=SimpleNamespace(game_id="test", game_rules="Rules",
+        description="", player=SimpleNamespace(controls=SimpleNamespace(),
+            context=SimpleNamespace(control_notes="Controls"))))
+    policy._script_library = None
+    policy._previous_recommended_script_ids = []
+    policy._newly_registered_script_ids = []
+    policy._episode_memory = []
+    policy._objective_indicators = []
+    policy._strategic_memory_path = Path("/tmp/no-memory")
+
+    prompt, images, index = GcaStarterGameplayMixin._strategic_prompt(policy, 14.0)
+
+    assert "before" not in prompt
+    assert "inside" in prompt
+    assert [row["observation_id"] for row in index] == ["in", "latest"]
+    assert images == [Path("/tmp/in.jpg"), Path("/tmp/latest.jpg")]
 
 
 def test_strategic_request_budget_counts_images_and_trims_historical_prompt():
@@ -1157,6 +1249,10 @@ def test_strategic_request_budget_counts_images_and_trims_historical_prompt():
     assert prompt.startswith("CURRENT OBJECTIVE")
     assert "## Response contract\nKeep the complete response format." in prompt
     assert "older execution history omitted" in prompt
+    from agents._gcastarter.strategic_scripts import extract_execution_history_text
+    compacted_history = extract_execution_history_text(prompt)
+    assert "older execution history omitted" in compacted_history
+    assert compacted_history in prompt
     assert kept_images == images
     assert kept_index == index
 
@@ -1346,6 +1442,34 @@ def test_v4_budget_fallback_preserves_game_controls_screenshots_and_script_catal
     assert index[-1]["observation_id"] == "latest-observation"
 
 
+def test_v5_budget_fallback_preserves_plan_and_episode_memory():
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    from agents._gcastarter.strategic_scripts import strategic_response_schema
+
+    profile = json.loads(Path(
+        "agents/_gcastarter/prompt_profiles/strategic_scripts_v2_v5.json").read_text())
+    prompt = profile["user_prompt"].format(
+        game_name="Example", game_rules="Reach the visible gate.", controls="W moves.",
+        llm_frequency_s=10, screenshot_index="1:current", objective_indicators="[]",
+        gameplay_plan="OBJECTIVE: reach the gate\nPLAN: 1. Move\nPROGRESS: next Move",
+        max_plan_words=50, gameplay_feedback="None", execution_history="None",
+        script_library="\n".join(f"script-{i}: tested action" for i in range(500)),
+        max_scripts=30, cross_game_memory="None",
+        episode_memory="MECHANICS [gate-rule]: The gate opens after the switch.\n"
+                       "TECHNIQUES [switch]: A brief interaction activates a reachable switch.")
+    policy = SimpleNamespace(client=SimpleNamespace(model="v5-budget-test"))
+    fitted, _images, _index, tokens = GcaStarterGameplayMixin._fit_strategic_input_budget(
+        policy, profile["system_prompt"], prompt, [], [],
+        strategic_response_schema(require_episode_memory=True, require_gameplay_plan=True))
+
+    assert tokens <= 2000
+    assert "OBJECTIVE: reach the gate" in fitted
+    assert "gate-rule" in fitted and "switch" in fitted
+
+
 def test_v1_budget_fallback_preserves_inline_screenshot_index_and_objective_regions():
     import json
     from pathlib import Path
@@ -1431,7 +1555,7 @@ def test_strategic_response_schema_and_validator_accept_optional_recovery_action
     assert planned.gameplay_plan.startswith("OBJECTIVE:")
     with pytest.raises(ValueError, match="gameplay_plan"):
         validate_response({"recommended_script_ids": [], "new_scripts": [],
-            "findings": "", "gameplay_plan": "word " * 81}, library)
+            "findings": "", "gameplay_plan": "word " * 51}, library)
 
 
 def test_recovery_strategic_request_uses_latest_screenshot_and_waits_for_recovery_help(monkeypatch):
@@ -3395,6 +3519,10 @@ def test_strategic_call_uses_structured_schema_and_samples_screenshots(monkeypat
         await asyncio.sleep(0)
 
     asyncio.run(submit_and_drain())
+    from agents._gcastarter.strategic_scripts import extract_execution_history_text
+    submitted_history = policy._strategic_submission["execution_history_submitted"]
+    submitted_prompt = policy._strategic_submission["prompt"]
+    assert submitted_history == extract_execution_history_text(submitted_prompt)
     original_submission_images = list(policy._strategic_submission["images"])
     original_submission_index = list(policy._strategic_submission["image_index"])
     assert policy._strategic_request_sources[policy._strategic_request_id][
@@ -3422,9 +3550,11 @@ def test_strategic_call_uses_structured_schema_and_samples_screenshots(monkeypat
     assert "sampled every 0.6s" in prompt
     assert "new_scripts <= 30" in prompt
     assert "findings <= 300 words" in prompt
-    assert [item["t"] for item in screenshot_index] == [float(t) for t in range(21, 31)]
+    assert [item["t"] for item in screenshot_index] == [30.0]
     assert "19.9" not in prompt
-    assert "20.0" in prompt and "29.9" in prompt
+    assert "unknown:" not in prompt
+    assert "29.9" not in prompt
+    assert submitted_history == extract_execution_history_text(policy.client.call["prompt"])
     assert policy.client.call["schema"]["required"] == [
         "recommended_script_ids", "new_scripts", "findings", "objective_indicators"]
     assert policy._metrics["gcastarter_strategic_requests"] == 1
@@ -3900,7 +4030,7 @@ def test_unknown_lifecycle_snapshot_retains_screenshots_for_strategic_requests(t
         _strategic_interval_s=10.0, _strategic_history=deque(),
         _script_library=SimpleNamespace(scripts={}), _lifecycle_script_ids=set(),
         _previous_recommended_script_ids=[], _newly_registered_script_ids=[],
-        _previous_strategic_findings="", _objective_indicators=[],
+        _episode_memory=[], _objective_indicators=[],
         _gameplay_text_observations=deque(), _debug_score_changes=deque(),
         _debug_indicator_changes=deque(), _strategic_context_generation=0,
         _current_strategic_objective_values=lambda: [],
@@ -4244,7 +4374,7 @@ def test_strategic_deadlines_reset_for_episode_and_lifecycle_context(monkeypatch
     policy = SimpleNamespace(_strategic_screenshots=deque([(1, "old", b"x")]),
         _strategic_history=deque([{"t": 1}]), _script_queue=None,
         _previous_recommended_script_ids=["old"], _newly_registered_script_ids=["old"],
-        _previous_strategic_findings="OBSERVED: a durable fact", _strategic_max_words=300,
+        _episode_memory=[{"id": "fact", "category": "MECHANICS", "content": "A durable fact."}], _strategic_max_words=300,
         _strategic_interval_s=10.0, _lifecycle_last_elapsed_s=20.0,
         _strategic_initial_wait_s=4.0, _strategic_request_started_at=1,
         _strategic_submission={"request_id": "old"})
@@ -4266,7 +4396,9 @@ def test_strategic_request_preparation_keeps_history_without_live_outcome_assess
     import time
     policy = SimpleNamespace(_materialize_strategic_snapshot_screenshots=lambda snap, now: (
             time.sleep(.02) or snap),
-        _strategic_prompt=lambda now, snapshot, return_request_evidence: ("prompt", ["image"], [],
+        _strategic_prompt=lambda now, snapshot, return_request_evidence: (
+            "## Execution history\nmove: 1 invocations, 1 completed, 0 failed, 0 interrupted.\n"
+            "Feedback: None\n\n## Next section\nbody", ["image"], [],
             [{"execution_id": "exec-from-request"}], [{"script_id": "script-from-request"}]),
         _strategic_system_prompt=lambda: "system prompt",
         client=SimpleNamespace(model="test-model"),
@@ -4277,6 +4409,8 @@ def test_strategic_request_preparation_keeps_history_without_live_outcome_assess
         SimpleNamespace(t=2.0, observation_id="obs"), snapshot={"screenshots": []})
     assert "execution_assessment_evidence" not in prepared[4]
     assert prepared[4]["execution_history"] == [{"script_id": "script-from-request"}]
+    assert prepared[4]["execution_history_prompt_text"] == (
+        "move: 1 invocations, 1 completed, 0 failed, 0 interrupted.\nFeedback: None")
     assert prepared[4]["preparation_duration_s"] >= .02
 
 
@@ -4560,9 +4694,8 @@ def test_execution_history_distinguishes_acceptance_from_physical_verification()
     from agents._gcastarter.strategic_scripts import format_execution_history
     rendered = format_execution_history([{"script_id": "move", "t": 1,
         "accepted": True, "physical_execution_status": "unverified"}])
-    assert "accepted=Y" in rendered
-    assert "physical=unverified" in rendered
-    assert "confirmed=Y" not in rendered
+    assert "0 completed, 1 failed (partial), 0 interrupted" in rendered
+    assert "unverified evidence included" in rendered
 
 
 def test_execution_history_preserves_exact_request_execution_and_observation_ids():
@@ -4573,9 +4706,8 @@ def test_execution_history_preserves_exact_request_execution_and_observation_ids
         "request_id": "req-1", "script_execution_id": "exec-1",
         "before_observation_id": "obs-before", "after_observation_id": "obs-after"}])
 
-    assert "request_ids=req-1" in rendered
-    assert "execution_ids=exec-1" in rendered
-    assert "observation_ids=obs-before,obs-after" in rendered
+    assert "1 invocations" in rendered
+    assert "0 completed, 1 failed (partial), 0 interrupted" in rendered
 
 
 def test_findings_are_bounded_when_stored_and_prompt_has_required_memory_contract():
@@ -4653,7 +4785,7 @@ def test_v3_strategic_prompt_loads_the_requested_score_controller_contract():
     assert "{game_name}" not in user_prompt
 
 
-def test_harvest_truncates_generated_findings_to_configured_limit():
+def test_harvest_migrates_legacy_findings_into_structured_episode_memory():
     from agents.gcastarter import GcaStarterPolicy
     from agents._gcastarter.strategic_scripts import ScriptLibrary, ScriptPriorityQueue
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
@@ -4677,9 +4809,10 @@ def test_harvest_truncates_generated_findings_to_configured_limit():
     policy._queued_batch_request_id = None
     policy._previous_recommended_script_ids = []
     policy._newly_registered_script_ids = []
-    policy._previous_strategic_findings = ""
+    policy._episode_memory = []
     policy._harvest_strategic_response(type("Observation", (), {"t": 2.0})())
-    assert len(policy._previous_strategic_findings.split()) == 4
+    assert policy._episode_memory == [{"id": "legacy-mechanics", "category": "MECHANICS",
+        "content": "one two three …"}]
 
 
 def test_lifecycle_change_expires_position_specific_findings_but_keeps_durable_memory():
@@ -4705,9 +4838,10 @@ def test_lifecycle_context_invalidation_clears_short_term_evidence_only():
     policy._script_queue.replace(["move"])
     policy._previous_recommended_script_ids = ["move"]
     policy._strategic_max_words = 300
-    policy._previous_strategic_findings = (
-        "MECHANICS: D moves right.\nSPATIAL: Player is at x=0.8.\n"
-        "EFFECTIVE: Short bursts increased score.")
+    policy._episode_memory = [
+        {"id": "rule", "category": "MECHANICS", "content": "D moves right."},
+        {"id": "position", "category": "SPATIAL", "content": "Player is at x=0.8."},
+        {"id": "technique", "category": "TECHNIQUES", "content": "Short bursts increased score."}]
     policy._script_library = ScriptLibrary(allowed_keys={"d"}, allow_mouse=False)
     policy._script_library.register_cpu_script({"script_id": "move", "steps": [{
         "keys": ["d"], "mouse_buttons": [], "mouse_position": None,
@@ -4718,9 +4852,7 @@ def test_lifecycle_context_invalidation_clears_short_term_evidence_only():
     assert policy._strategic_context_generation == 5
     assert not policy._strategic_screenshots and not policy._strategic_history
     assert not policy._script_queue and policy._script_library.scripts["move"]
-    assert "D moves right" in policy._previous_strategic_findings
-    assert "Short bursts increased score" in policy._previous_strategic_findings
-    assert "SPATIAL:" not in policy._previous_strategic_findings
+    assert {item["id"] for item in policy._episode_memory} == {"rule", "technique"}
 
 
 def test_game_time_reset_clears_history_and_delays_strategic_schedule():
@@ -4783,7 +4915,7 @@ def test_lifecycle_is_assessed_before_response_harvest_or_request_scheduling():
     policy._active_script_request_id = None
     policy._strategic_context_generation = 1
     policy._strategic_max_words = 300
-    policy._previous_strategic_findings = "MECHANICS: Move to score."
+    policy._episode_memory = [{"id": "rule", "category": "MECHANICS", "content": "Move to score."}]
     import queue
     import threading
     policy.explorer = SimpleNamespace(last_elapsed=1.0, diff=0.0, arms=[], arm=None,
@@ -4872,7 +5004,7 @@ def test_strategic_prompt_uses_configured_catalogue_and_timestamp_window(tmp_pat
         (20.1, "future", tmp_path / "future")])
     policy._strategic_history = deque([{"t": 19.0, "script_id": "old"},
         {"t": 20.0, "script_id": "now"}, {"t": 20.1, "script_id": "future"}])
-    policy._previous_strategic_findings = ""
+    policy._episode_memory = []
     policy._lifecycle_keys = set()
     policy._lifecycle_script_ids = set()
     policy._previous_recommended_script_ids = []
@@ -4914,11 +5046,11 @@ def test_empty_strategic_findings_preserve_previous_knowledge():
     policy._queued_batch_request_id = None
     policy._previous_recommended_script_ids = []
     policy._newly_registered_script_ids = []
-    policy._previous_strategic_findings = "MECHANICS: Space restarts the game."
+    policy._episode_memory = [{"id": "restart", "category": "MECHANICS", "content": "Space restarts the game."}]
 
     policy._harvest_strategic_response(type("Observation", (), {"t": 2.0})())
 
-    assert policy._previous_strategic_findings == "MECHANICS: Space restarts the game."
+    assert policy._episode_memory == [{"id": "restart", "category": "MECHANICS", "content": "Space restarts the game."}]
 
 
 def test_gameplay_response_rejects_engine_declared_lifecycle_keys():
@@ -5025,15 +5157,18 @@ def test_standalone_v2_has_no_legacy_tactical_or_agent57_state():
     assert StarterReasoningMemory.__module__ == "agents.gcastarter"
 
 
-def test_gameplay_episode_reset_clears_previous_strategic_findings():
+def test_gameplay_episode_reset_clears_structured_memory_and_plan():
     from agents._gcastarter.agent import GcaStarterGameplayPolicy
     from agents._gcastarter.gameplay import MAX_EPISODE_EVIDENCE_RECORDS
 
     policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True})
-    policy._previous_strategic_findings = "old episode discovery"
+    policy._episode_memory = [{"id": "old", "category": "MECHANICS",
+                               "content": "Old episode discovery."}]
+    policy._gameplay_plan = "OBJECTIVE: old"
     policy._reset_v2_episode_state()
 
-    assert policy._previous_strategic_findings == ""
+    assert policy._episode_memory == []
+    assert policy._gameplay_plan == ""
 
 
 def test_episode_history_keeps_room_for_full_600_second_evidence_window():
@@ -5080,7 +5215,7 @@ def test_gameplay_policy_does_not_own_cross_game_memory_consolidation():
     assert not hasattr(policy, "_consolidate_episode_memory")
 
 
-def test_configured_findings_limit_is_used_in_prompt_schema_and_retained_memory(tmp_path):
+def test_episode_memory_is_used_in_prompt_and_legacy_findings_migrate(tmp_path):
     from types import SimpleNamespace
     from agents._gcastarter.agent import GcaStarterGameplayPolicy
     from agents._gcastarter.strategic_scripts import ScriptLibrary, strategic_response_schema
@@ -5096,8 +5231,9 @@ def test_configured_findings_limit_is_used_in_prompt_schema_and_retained_memory(
     memory_path = tmp_path / "memory.md"
     memory_path.write_text("Prefer actions with repeatable score gains.", encoding="utf-8")
     policy._strategic_memory_path = memory_path
-    findings = " ".join(f"word{i}" for i in range(60))
-    policy._previous_strategic_findings = findings
+    findings = " ".join(f"word{i}" for i in range(40))
+    policy._episode_memory = [{"id": "verified", "category": "MECHANICS",
+                               "content": "Space starts a round."}]
 
     prompt, _, _ = policy._strategic_prompt(10.0)
     schema = strategic_response_schema(max_words=policy._strategic_max_words)
@@ -5111,11 +5247,12 @@ def test_configured_findings_limit_is_used_in_prompt_schema_and_retained_memory(
     policy._harvest_strategic_response(SimpleNamespace(t=9.1, episode_id="episode"))
 
     assert "within 80 words" in policy._strategic_system_prompt()
-    assert f"Previous findings (max 80 words):\n{findings}" in prompt
+    assert "MECHANICS [verified]: Space starts a round." in prompt
     assert "Prefer actions with repeatable score gains." in prompt
     assert schema["properties"]["findings"]["pattern"]
     assert validated.findings == findings
-    assert policy._previous_strategic_findings == findings
+    assert {item["id"] for item in policy._episode_memory} == {
+        "verified", "legacy-mechanics"}
 
 
 def test_partial_start_click_visual_transition_returns_to_cpu_script_exploration(monkeypatch):

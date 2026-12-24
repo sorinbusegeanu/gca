@@ -17,6 +17,7 @@ from harnesses.actions import PLAYWRIGHT_KEYS, normalize_key
 DEFAULT_STRATEGIC_MAX_SCRIPTS = 30
 DEFAULT_STRATEGIC_MAX_WORDS = 300
 MAX_STRATEGIC_FINDINGS_WORDS = 300
+MAX_GAMEPLAY_PLAN_WORDS = 50
 _NON_SCORE_INDICATOR_NAME = re.compile(
     r"\b(?:hp|health|lives?|energy|mana|shield|armou?r|ammo|fuel)\b", re.I)
 
@@ -93,7 +94,30 @@ STRATEGIC_RESPONSE_SCHEMA = {
                         "maxItems": 30},
         "findings": {"type": "string",
             "pattern": r"^\s*(?:\S+(?:\s+\S+){0,299})?\s*$"},
-        "gameplay_plan": {"type": "string", "maxLength": 1200},
+        "gameplay_plan": {"type": "string", "maxLength": 700},
+        "memory_updates": {"type": "array", "maxItems": 32, "items": {"oneOf": [
+            {"type": "object", "properties": {"op": {"type": "string", "enum": ["ADD"]},
+                "id": {"type": "string", "minLength": 1, "maxLength": 64},
+                "category": {"type": "string", "enum": ["MECHANICS", "TECHNIQUES", "FAILURES", "SPATIAL"]},
+                "content": {"type": "string", "minLength": 1, "maxLength": 1200}},
+                "required": ["op", "id", "category", "content"], "additionalProperties": False},
+            {"type": "object", "properties": {"op": {"type": "string", "enum": ["UPDATE"]},
+                "entry_id": {"type": "string", "minLength": 1, "maxLength": 64},
+                "category": {"type": "string", "enum": ["MECHANICS", "TECHNIQUES", "FAILURES", "SPATIAL"]},
+                "content": {"type": "string", "minLength": 1, "maxLength": 1200}},
+                "required": ["op", "entry_id"],
+                "anyOf": [{"required": ["category"]}, {"required": ["content"]}],
+                "additionalProperties": False},
+            {"type": "object", "properties": {"op": {"type": "string", "enum": ["REMOVE"]},
+                "entry_id": {"type": "string", "minLength": 1, "maxLength": 64}},
+                "required": ["op", "entry_id"], "additionalProperties": False},
+            {"type": "object", "properties": {"op": {"type": "string", "enum": ["MERGE"]},
+                "entry_ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 2, "uniqueItems": True},
+                "id": {"type": "string", "minLength": 1, "maxLength": 64},
+                "category": {"type": "string", "enum": ["MECHANICS", "TECHNIQUES", "FAILURES", "SPATIAL"]},
+                "content": {"type": "string", "minLength": 1, "maxLength": 1200}},
+                "required": ["op", "entry_ids", "id", "category", "content"], "additionalProperties": False},
+        ]}},
         "objective_indicators": {"type": "array", "items":
             _OBJECTIVE_INDICATOR_SCHEMA, "maxItems": 24},
         "recovery_action": {"oneOf": [
@@ -117,7 +141,9 @@ def _is_number(value: Any) -> bool:
 
 
 def strategic_response_schema(*, max_scripts: int = DEFAULT_STRATEGIC_MAX_SCRIPTS,
-                              max_words: int = DEFAULT_STRATEGIC_MAX_WORDS) -> dict[str, Any]:
+                              max_words: int = DEFAULT_STRATEGIC_MAX_WORDS,
+                              require_episode_memory: bool = False,
+                              require_gameplay_plan: bool = False) -> dict[str, Any]:
     """Return a response schema bounded by the active CLI output limits."""
     if (not isinstance(max_scripts, int) or isinstance(max_scripts, bool) or max_scripts < 0 or
             not isinstance(max_words, int) or isinstance(max_words, bool) or max_words < 0 or
@@ -128,7 +154,21 @@ def strategic_response_schema(*, max_scripts: int = DEFAULT_STRATEGIC_MAX_SCRIPT
     schema["properties"]["findings"]["pattern"] = (
         r"^\s*$" if max_words == 0 else
         rf"^\s*(?:\S+(?:\s+\S+){{0,{max_words - 1}}})?\s*$")
+    if require_episode_memory:
+        schema["required"].append("memory_updates")
+    if require_gameplay_plan:
+        schema["required"].append("gameplay_plan")
     return schema
+
+
+def retain_gameplay_plan(current: str, proposed: str) -> str:
+    """Keep the current plan when a response omits it; accept bounded revisions."""
+    current = current if isinstance(current, str) else ""
+    if not isinstance(proposed, str) or not proposed.strip():
+        return current
+    if len(proposed) > 700 or len(proposed.split()) > MAX_GAMEPLAY_PLAN_WORDS:
+        raise ValueError("gameplay_plan must be a string of at most 50 words")
+    return proposed.strip()
 
 
 def describe_script_steps(steps: list[dict[str, Any]]) -> str:
@@ -156,43 +196,107 @@ def describe_script_steps(steps: list[dict[str, Any]]) -> str:
     return "; ".join(descriptions)
 
 
-def format_execution_history(history: list[Mapping[str, Any]]) -> str:
-    """Group adjacent runs of the same script while keeping per-run evidence compact."""
-    groups: list[list[Mapping[str, Any]]] = []
-    for row in history:
-        script_id = str(row.get("script_id") or "unknown")
-        if groups and str(groups[-1][-1].get("script_id") or "unknown") == script_id:
-            groups[-1].append(row)
-        else:
-            groups.append([row])
+def format_execution_history(history: list[Mapping[str, Any]], *,
+        script_library: Mapping[str, Any] | None = None,
+        objective_changes: list[Mapping[str, Any]] | None = None,
+        feedback: list[Mapping[str, Any]] | None = None) -> str:
+    """Aggregate physical invocation outcomes by script without implying reward causality."""
+    by_script: dict[str, list[dict[str, Any]]] = {}
+    invocations: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    for index, row in enumerate(history):
+        sid = str(row.get("script_id") or "unknown")
+        by_script.setdefault(sid, [])
+        execution_id = row.get("script_execution_id") or row.get("execution_id")
+        # Missing IDs cannot safely merge records into one invocation.
+        identity = str(execution_id) if execution_id else f"untracked-row-{index}"
+        invocations.setdefault((sid, identity), []).append(row)
+    for (sid, _identity), rows in invocations.items():
+        expected_steps = None
+        script = (script_library or {}).get(sid)
+        if isinstance(script, Mapping) and isinstance(script.get("steps"), (list, tuple)):
+            expected_steps = set(range(len(script["steps"])))
+        step_status: dict[int, str] = {}
+        statuses = [str(row.get("physical_execution_status") or "unverified").casefold()
+                    for row in rows]
+        interrupted = any(status in {"interrupted", "cancelled", "canceled"}
+                          for status in statuses)
+        for row, status in zip(rows, statuses):
+            step = row.get("step_index")
+            if isinstance(step, int) and not isinstance(step, bool) and status in {
+                    "completed", "complete"}:
+                step_status[step] = "completed"
+            elif isinstance(step, int) and step not in step_status and status in {
+                    "failed", "partial", "mismatch", "unverified"}:
+                step_status[step] = status
+        complete = (not interrupted and bool(expected_steps) and
+            all(step_status.get(step) == "completed" for step in expected_steps))
+        status = "interrupted" if interrupted else "completed" if complete else "failed"
+        by_script[sid].append({"status": status, "partial": not complete and not interrupted
+                and not any(item in {"failed", "mismatch"} for item in statuses),
+            "unverified": any(item in {"unverified", "unknown"} for item in statuses),
+            "rows": rows})
     rendered = []
-    for group in groups:
-        times = ",".join(str(float(row.get("t", 0.0))) for row in group)
-        accepted = ",".join("Y" if row.get("accepted") is True else "N" for row in group)
-        physical = ",".join(str(row.get("physical_execution_status") or "unverified")
-                            for row in group)
-        changes = ",".join(
-            f"{float(row['visual_response']):g}" if _is_number(row.get("visual_response")) else "-"
-            for row in group)
-        details = []
-        for label, getter in (
-                ("request_ids", lambda row: row.get("request_id")),
-                ("execution_ids", lambda row: row.get("script_execution_id") or row.get("execution_id")),
-                ("observation_ids", lambda row: (row.get("before_observation_id"),
-                    row.get("after_observation_id")))):
-            values = []
-            for row in group:
-                value = getter(row)
-                candidates = value if isinstance(value, (tuple, list)) else (value,)
-                for candidate in candidates:
-                    if candidate and str(candidate) not in values:
-                        values.append(str(candidate))
-            if values:
-                details.append(f"{label}={','.join(values)}")
-        base = (f"{group[0].get('script_id') or 'unknown'} n={len(group)} "
-            f"t={times} accepted={accepted} physical={physical} pixel_change={changes}")
-        rendered.append(base + (" " + " ".join(details) if details else ""))
+    for sid, calls in by_script.items():
+        completed = sum(item["status"] == "completed" for item in calls)
+        failed = sum(item["status"] == "failed" for item in calls)
+        interrupted = sum(item["status"] == "interrupted" for item in calls)
+        partial_failed = sum(item["status"] == "failed" and item["partial"] for item in calls)
+        detail = []
+        if any(item["partial"] for item in calls): detail.append("partial execution included")
+        if any(item["unverified"] for item in calls): detail.append("unverified evidence included")
+        failed_text = f"{failed} failed" + (" (partial)" if failed and partial_failed == failed else "")
+        line = (f"{sid}: {len(calls)} invocations, {completed} completed, {failed_text}, "
+            f"{interrupted} interrupted.")
+        if detail: line += " " + "; ".join(detail) + "."
+        rendered.append(line)
+    uniquely_attributed = False
+    for change in objective_changes or ():
+        if not isinstance(change, Mapping): continue
+        name = str(change.get("indicator_name") or change.get("name") or "Objective")
+        delta = change.get("delta", change.get("score_delta"))
+        if not _is_number(delta): continue
+        attribution = str(change.get("progress_attribution") or
+                          change.get("attribution_status") or "uncertain").casefold()
+        executions = change.get("executions") or ()
+        ids = {str(row.get("execution_id")) for row in executions if isinstance(row, Mapping)
+               and row.get("execution_id")}
+        ids.update(str(value) for value in change.get("execution_ids", ()) if value)
+        sids = {str(row.get("script_id")) for row in history if isinstance(row, Mapping)
+                and str(row.get("script_execution_id") or row.get("execution_id") or "") in ids
+                and row.get("script_id")}
+        suffix = ""
+        if attribution in {"action-associated", "uniquely-attributed", "unique"} and len(sids) == 1:
+            label = "Objective changes: "
+            suffix = f" (attributed to {next(iter(sids))})"
+            uniquely_attributed = True
+        else:
+            label = "Unattributed objective changes: "
+            suffix = " (attribution uncertain)"
+        rendered.append(f"{label}{name} {float(delta):+g}{suffix}.")
+    if not uniquely_attributed:
+        rendered.append("Objective changes: none uniquely attributed.")
+    messages = [str(message) for row in feedback or () if isinstance(row, Mapping)
+                for message in row.get("messages", ()) if str(message).strip()]
+    rendered.append("Feedback: " + ("; ".join(dict.fromkeys(
+        message.rstrip(".") for message in messages)) or "None") + ".")
     return "\n".join(rendered) if rendered else "None"
+
+
+def extract_execution_history_text(prompt: str) -> str:
+    """Return the execution history section as it appears in a final compacted prompt."""
+    match = re.search(r"(?im)^#{1,6}\s*Execution history(?:\s*\([^\n]*\))?\s*:?\s*$",
+        str(prompt or ""))
+    if not match:
+        match = re.search(r"(?im)^Execution history(?:\s*\([^\n]*\))?\s*:?\s*$",
+            str(prompt or ""))
+    if not match:
+        return ""
+    tail = str(prompt)[match.end():]
+    next_section = re.search(r"(?im)^(?:#{1,6}\s+.+|(?:Game|Gameplay plan|Gameplay feedback|"
+        r"Available scripts|Compatible script catalogue|Transferable knowledge|"
+        r"Transferable strategic memory|Previous findings|Episode memory|Memory updates|"
+        r"Objective indicators|Current objective values))\s*$", tail)
+    return tail[:next_section.start() if next_section else len(tail)].strip()
 
 
 def limit_findings_words(text: str, max_words: int = 50) -> str:
@@ -365,6 +469,7 @@ class ResponseValidation:
     renamed_script_ids: dict[str, str] = field(default_factory=dict)
     deduplicated_script_ids: dict[str, str] = field(default_factory=dict)
     gameplay_plan: str = ""
+    memory_updates: Any = field(default_factory=list)
 
 
 class ScriptLibrary:
@@ -433,8 +538,10 @@ def validate_response(response: Any, library: ScriptLibrary, *,
     objective_indicators = validate_objective_indicators(
         response.get("objective_indicators", []))
     gameplay_plan = response.get("gameplay_plan", "")
-    if not isinstance(gameplay_plan, str) or len(gameplay_plan) > 1200 or len(gameplay_plan.split()) > 80:
-        raise ValueError("gameplay_plan must be a string of at most 80 words")
+    if (not isinstance(gameplay_plan, str) or len(gameplay_plan) > 700 or
+            len(gameplay_plan.split()) > MAX_GAMEPLAY_PLAN_WORDS):
+        raise ValueError("gameplay_plan must be a string of at most 50 words")
+    memory_updates = response.get("memory_updates", [])
     recovery_action = validate_recovery_action(response.get("recovery_action"))
     if (not isinstance(recommendations, list) or any(not isinstance(item, str) or not item
             for item in recommendations) or len(set(recommendations)) != len(recommendations)):
@@ -525,7 +632,7 @@ def validate_response(response: Any, library: ScriptLibrary, *,
     return ResponseValidation(valid_recommendations, registered, rejected,
                               rejected_recommendations, findings, objective_indicators,
                               recovery_action, renamed_script_ids,
-                              deduplicated_script_ids, gameplay_plan)
+                              deduplicated_script_ids, gameplay_plan, memory_updates)
 
 
 def validate_recovery_action(value: Any) -> dict[str, Any] | None:

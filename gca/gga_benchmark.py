@@ -2824,6 +2824,30 @@ _VERSION_EXECUTION_PROFILES["V3.3.73-GCA-Starter"] = {
         "; V3.3.73 retries inconclusive punctuation-only lifecycle OCR with contrast normalization",
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.73"}
+_VERSION_EXECUTION_PROFILES["V3.3.74-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.73-GCA-Starter"],
+    "starter_version": "V3.3.74",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.73-GCA-Starter"]["profile_description"] +
+        "; V3.3.74 adds atomic structured episode memory updates and limits gameplay plans to 50 words",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.74"}
+_VERSION_EXECUTION_PROFILES["V3.3.75-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.74-GCA-Starter"],
+    "starter_version": "V3.3.75",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.74-GCA-Starter"]["profile_description"] +
+        "; V3.3.75 empties packaged shared memory and disables automatic training accumulation while retaining the explicit consolidator infrastructure",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.75"}
+_VERSION_EXECUTION_PROFILES["V3.3.76-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.75-GCA-Starter"],
+    "starter_version": "V3.3.76",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.75-GCA-Starter"]["profile_description"] +
+        "; V3.3.76 aggregates interval execution outcomes by script and verifies the exact history text submitted after prompt compaction",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.76"}
 
 
 def latest_registered_version(agent: str,

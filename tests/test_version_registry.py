@@ -70,14 +70,17 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.3.73"
-    assert BENCHMARK_VERSION == "V3.3.73-GCA-Starter"
+    assert VERSION == "V3.3.76"
+    assert BENCHMARK_VERSION == "V3.3.76-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
     assert "selectable V5 strategic gameplay plans with objective, ordered steps and progress" in profile["profile_description"]
     assert "V3.3.72 lifecycle recovery recognizes fused mission-success and completion text from OCR" in profile["profile_description"]
     assert "V3.3.73 retries inconclusive punctuation-only lifecycle OCR with contrast normalization" in profile["profile_description"]
+    assert "V3.3.74 adds atomic structured episode memory updates and limits gameplay plans to 50 words" in profile["profile_description"]
+    assert "V3.3.75 empties packaged shared memory and disables automatic training accumulation while retaining the explicit consolidator infrastructure" in profile["profile_description"]
+    assert "V3.3.76 aggregates interval execution outcomes by script and verifies the exact history text submitted after prompt compaction" in profile["profile_description"]
     assert "prevents a positive active-game classification from being overridden by similarity to the initial screen" in profile["profile_description"]
     assert "requires lifecycle OCR evidence before visual similarity can trigger recovery from confirmed active gameplay" in profile["profile_description"]
     assert "lets an in-progress gameplay script finish before using a newly returned strategic priority batch" in profile["profile_description"]

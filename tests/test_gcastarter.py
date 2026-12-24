@@ -1685,18 +1685,37 @@ def test_strategic_prompt_v4_is_selectable_from_cli():
 def test_strategic_prompt_v5_is_selectable_and_requests_a_bounded_plan():
     import json
     from pathlib import Path
+    from types import SimpleNamespace
     from tools.gcastarter import _argument_parser
     from agents.gcastarter import GcaStarterPolicy
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
 
     profile = json.loads(Path(
         "agents/_gcastarter/prompt_profiles/strategic_scripts_v2_v5.json").read_text())
     assert "current gameplay plan" in profile["system_prompt"]
     assert "{gameplay_plan}" in profile["user_prompt"]
-    assert "{max_plan_words}" in profile["user_prompt"]
+    assert "within 50 words" in profile["user_prompt"]
+    assert "{episode_memory}" in profile["user_prompt"]
+    assert all(operation in profile["user_prompt"]
+               for operation in ("ADD", "UPDATE", "REMOVE", "MERGE"))
+    assert "TECHNIQUES 100" in profile["user_prompt"]
     args = _argument_parser().parse_args(["--strategic-prompt", "v5", "--qwen4"])
     policy = object.__new__(GcaStarterPolicy)
     policy.strategic_prompt_variant = args.strategic_prompt
     assert "OBJECTIVE" in policy._strategic_prompt_profile()["user_prompt"]
+
+    live_policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True,
+        "gcastarter_strategic_prompt_variant": "v5"})
+    live_policy._context = SimpleNamespace(game=SimpleNamespace(game_name="Example",
+        game_rules="Reach the gate.", player=SimpleNamespace(controls=SimpleNamespace(),
+            context=SimpleNamespace(control_notes="Use W to move."))))
+    live_policy._episode_memory = [{"id": "gate", "category": "MECHANICS",
+        "content": "The gate opens after the switch."}]
+    live_policy._gameplay_plan = (
+        "OBJECTIVE: reach the gate\nPLAN: 1. Activate switch\nPROGRESS: next Activate switch")
+    rendered, _, _ = live_policy._strategic_prompt(10)
+    assert "MECHANICS [gate]: The gate opens after the switch." in rendered
+    assert "OBJECTIVE: reach the gate" in rendered
 
 
 

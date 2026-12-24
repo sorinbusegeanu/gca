@@ -35,3 +35,10 @@ Benchmark: exact supplied command pending.
 Artifacts: `docs/experiments/GCA-Starter-V3.3.73-ppocr-lifecycle-contrast-retry.md`.
 Decision: pending benchmark and deterministic score comparison.
 Best validated implementation remains V3.3.70, mean normalized score 0.000369959 (3 repetitions); V3.3.72 remains current but no best-score claim.
+Iteration 2 matched repetition 1/2: V3.3.73 raw 2, normalized 0.0011098779, model response P50/P95 3.768/5.501s; artifact `data/experiments/v3373-20261224_081903-gcastarter`. Postmortem re-run against V3.3.70 n=3 is inconclusive because only one V3.3.73 repetition. The correction passes source-level replay but no score decision is possible yet; collecting another exact-setting repetition.
+
+Iteration 2 matched repetition 2/2: V3.3.73 raw 2, normalized 0.0011098779, model response P50/P95 4.234/5.704s; artifact `data/experiments/v3373-20261224_082644-gcastarter`. Trace confirmed a restart recovery began at 150.6s and active gameplay resumed at 159.4s.
+
+Iteration 2 comparison and decision: V3.3.73 n=2 mean normalized 0.0011098779 vs V3.3.70 baseline n=3 mean 0.0003699593 (difference +0.0007399186). The postmortem comparison tests deterioration only; p=0.908248, decision `retain`. No statistically significant improvement is established. Retain V3.3.73 as current; V3.3.70 remains best validated. Focused tests: 149 passed; diff check passed. Artifact: `data/experiments/v3373-20261224_082644-gcastarter`.
+
+Optimization run stopped after iteration 2 at the user's instruction not to start another benchmark. The second V3.3.73 repetition had already started and was allowed to finish; no further benchmark was launched. Initial baseline mean: 0.000369959 (V3.3.70, n=3). Best validated score remains 0.000369959 on V3.3.70. Current retained version: V3.3.73 (score not statistically better). Completed correction iterations: 2 of the 10 requested. Remaining issue: Blarglike score remains extremely low; two V3.3.73 traces show later restart recovery in only one repetition, and gameplay effectiveness after recovery remains unresolved.

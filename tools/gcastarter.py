@@ -11,7 +11,6 @@ import json
 import math
 import os
 from pathlib import Path
-import subprocess
 import sys
 import shutil
 import statistics
@@ -26,8 +25,8 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V3.3.73"
-BENCHMARK_VERSION = "V3.3.73-GCA-Starter"
+VERSION = "V3.3.76"
+BENCHMARK_VERSION = "V3.3.76-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 FASTEVAL3_GAME_ORDER = OFFICIAL_GAME_ORDER
 MODEL_NAMES = {
@@ -265,10 +264,7 @@ def _argument_parser() -> argparse.ArgumentParser:
 async def _run_training_games(v2_config: GcaStarterV2Config,
                               game_order: tuple[str, ...], output: Path,
                               stdout_lines: list[str]) -> int:
-    """Play training games sequentially and consolidate memory between games."""
-    model = v2_config.strategic_model
-    if model is None:
-        raise ValueError("cross-game memory training requires a strategic model")
+    """Play training games sequentially without accumulating transferable memory."""
     from agents._gcastarter.strategic_memory import DEFAULT_MEMORY_PATH
     training_rows = []
     training_root = Path(output) / "training"
@@ -289,35 +285,18 @@ async def _run_training_games(v2_config: GcaStarterV2Config,
         status = await run_gcastarter_v2_benchmark(one_game)
         if status != 0:
             raise RuntimeError(f"training gameplay failed for {game_id} with status {status}")
-        traces = sorted((game_output / "episodes").glob("*/trace.jsonl"))
-        if len(traces) != 1:
-            raise RuntimeError(f"expected one trace for training game {game_id}, found {len(traces)}")
-        report_path = game_output / "memory-consolidation.json"
-        command = [sys.executable, "-m", "tools.gcastarter_memory_training",
-            "--trace", str(traces[0]), "--memory", str(DEFAULT_MEMORY_PATH),
-            "--report", str(report_path), "--backend", model.backend,
-            "--model", model.model_id, "--reasoning", model.reasoning_effort or "medium",
-            "--timeout-s", str(model.timeout_s)]
-        if model.endpoint:
-            command.extend(("--endpoint", model.endpoint))
-        completed = subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
-                                   check=False)
-        if completed.returncode != 0:
-            raise RuntimeError(f"memory consolidation failed after {game_id}: "
-                f"{completed.stderr.strip() or completed.stdout.strip()}")
-        consolidation = json.loads(report_path.read_text(encoding="utf-8"))
         row = {"game_id": game_id, "gameplay_status": "complete",
-            "memory_consolidation": consolidation}
+            "memory_consolidation": {"status": "disabled"}}
         training_rows.append(row)
-        print(f"training_memory={consolidation.get('status')} game={game_id} "
-              f"words={consolidation.get('memory_word_count', 'unchanged')}", flush=True)
+        print(f"training_memory=disabled game={game_id}", flush=True)
     manifest = {"version": VERSION, "agent": "same GCA Starter V3 gameplay policy",
-        "training_games": training_rows, "memory_path": str(DEFAULT_MEMORY_PATH)}
+        "training_games": training_rows, "memory_path": str(DEFAULT_MEMORY_PATH),
+        "memory_accumulation_enabled": False}
     training_root.mkdir(parents=True, exist_ok=True)
     (training_root / "training-manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     stdout_lines.append(f"training_complete games={len(training_rows)} "
-        f"memory={DEFAULT_MEMORY_PATH}")
+        f"memory_accumulation=disabled memory={DEFAULT_MEMORY_PATH}")
     return 0
 
 

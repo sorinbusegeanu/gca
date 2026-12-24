@@ -1,0 +1,7 @@
+# GCA Starter V3.3.74 — Structured V5 episode memory
+
+V5 replaces the findings string carried between strategic calls with episode-local entries in four categories: MECHANICS (60 words), TECHNIQUES (100), FAILURES (60) and SPATIAL (30). Entries use stable IDs. Strategic responses propose ADD, UPDATE, REMOVE and MERGE operations; the harness applies each complete batch to a copy and retains the previous memory if any operation or resulting category budget is invalid. A new SPATIAL ADD replaces the previous spatial snapshot, while scene changes expire all SPATIAL entries. Episode initialization clears both memory and gameplay plan.
+
+V5 prompt context includes the structured memory and current gameplay plan. It asks for incremental knowledge consolidation, verified technique applicability and outcomes, reassessment of failures when conditions change, sustained plan execution, and scripts aligned to the plan. The plan is limited to 50 words and remains in place when a response omits a revision. Normal prompt fitting and the final fallback preserve the plan and episode memory. Cross-game memory and stateless LLM requests are unchanged. Earlier prompt profiles retain their findings contract, with findings translated into bounded structured memory entries for compatibility.
+
+Focused tests cover the four operations, atomic rejection, category budgets, spatial replacement and expiration, episode reset, and plan continuity/limits. Gameplay score impact is unvalidated; no gameplay benchmark was run.

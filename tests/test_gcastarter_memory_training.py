@@ -52,7 +52,7 @@ def test_training_consolidator_persists_only_lessons_new_to_prompt_and_memory(tm
     assert result["new_lessons_count"] == 1
 
 
-def test_strategic_prompt_profiles_contain_principles_and_memory_retains_techniques():
+def test_strategic_prompt_profiles_contain_principles_and_shared_memory_starts_empty():
     profiles = Path("agents/_gcastarter/prompt_profiles")
     prompt_text = "\n".join(json.loads(path.read_text(encoding="utf-8"))["system_prompt"]
         for path in sorted(profiles.glob("strategic_scripts_v2_v*.json")))
@@ -65,7 +65,36 @@ def test_strategic_prompt_profiles_contain_principles_and_memory_retains_techniq
     )
     for concepts in required_concepts:
         assert all(concept in prompt_text.casefold() for concept in concepts)
-    assert "Candidate transferable techniques" in memory
+    assert memory == ""
+
+
+def test_training_runner_does_not_automatically_accumulate_transferable_memory(
+        tmp_path, monkeypatch):
+    from agents._gcastarter.config import (
+        DebugSettings, EvaluationSettings, GcaStarterV2Config,
+        ScriptExecutionSettings)
+    from tools import gcastarter
+
+    async def run_game(_config):
+        return 0
+
+    monkeypatch.setattr(gcastarter, "run_gcastarter_v2_benchmark", run_game)
+    output = tmp_path / "training-run"
+    config = GcaStarterV2Config(
+        evaluation=EvaluationSettings(game_ids=("one", "two"), duration_s=1,
+            repetitions=1, seed=67, benchmark_version="test", run_id="test",
+            output=output),
+        strategic_model=None, strategic_prompt=None,
+        script_execution=ScriptExecutionSettings(), debug=DebugSettings())
+    status = asyncio.run(gcastarter._run_training_games(
+        config, ("one", "two"), output, []))
+
+    manifest = json.loads((output / "training" / "training-manifest.json").read_text())
+    assert status == 0
+    assert manifest["memory_accumulation_enabled"] is False
+    assert [row["memory_consolidation"]["status"]
+            for row in manifest["training_games"]] == ["disabled", "disabled"]
+    assert Path("agents/_gcastarter/memory.md").read_text(encoding="utf-8") == ""
 
 
 def test_semantic_consolidation_keeps_overlapping_lesson_with_new_actionable_detail(tmp_path):
