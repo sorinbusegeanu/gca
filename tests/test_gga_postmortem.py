@@ -81,7 +81,9 @@ def test_postmortem_is_deterministic_and_reports_trace_score_progression(tmp_pat
     assert "### Script execution" in markdown
     assert "### Repeated physical actions" in markdown
     assert "### OCR messages" in markdown
-    assert "Raw trace:" in markdown
+    assert "### Evidence references" not in markdown
+    assert "Raw trace:" not in markdown
+    assert "evidence_references" in episode
     first_json = (tmp_path / "postmortem" / "postmortem.json").read_bytes()
     first_markdown = (tmp_path / "postmortem" / "postmortem.md").read_bytes()
     run_postmortem(tmp_path)

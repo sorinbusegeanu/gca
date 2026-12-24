@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import logging
 import os
 from pathlib import Path
 import queue
@@ -22,6 +23,7 @@ from agents._gcastarter.observation_tools import (
 PPOCR_INITIALIZATION_RETRY_INTERVAL_S = 5.0
 PPOCR_PROCESS_INIT_TIMEOUT_S = 60.0
 PPOCR_PROCESS_INFERENCE_TIMEOUT_S = 30.0
+_LOGGER = logging.getLogger(__name__)
 
 
 def _utc_now() -> str:
@@ -138,28 +140,35 @@ class PPOCRService:
         payload["screenshot_ref"] = "screenshots/" + re.sub(
             r"[^A-Za-z0-9_.-]", "_", str(job["source_observation_id"])) + "." + str(
                 job.get("screenshot_extension", "jpg"))
-        if self.score_callback is not None:
+        def publish(name: str, callback, *args):
+            if callback is None:
+                return
             try:
-                score = GetScore(capability_input)
-                self.score_callback(score.measurements.get("value"), score.source)
-            except Exception:
-                pass
-        if self.indicator_callback is not None:
-            try:
-                self.indicator_callback(GetHealth(capability_input), source)
-            except Exception:
-                pass
-        if self.text_callback is not None:
-            try:
-                self.text_callback(GetTextRegions(capability_input), source)
-            except Exception:
-                pass
-        if self.lifecycle_callback is not None:
-            try:
-                self.lifecycle_callback(StartRestart(capability_input), source,
-                    bytes(job.get("screenshot_bytes") or b""))
-            except Exception:
-                pass
+                callback(*args)
+            except Exception as exc:
+                _LOGGER.exception("PP-OCR %s callback publication failed", name)
+                if self.trace_writer is not None:
+                    try:
+                        self.trace_writer.emit("gcastarter.ppocrv5", {
+                            "state": "callback_error", "callback": name,
+                            "error": f"{type(exc).__name__}: {exc}",
+                            "source_observation_id": job.get("source_observation_id")},
+                            elapsed_s=job.get("game_timestamp_s"),
+                            correlations={"observation_id": job.get("source_observation_id")})
+                    except Exception:
+                        _LOGGER.exception("PP-OCR callback error trace publication failed")
+
+        try:
+            score = GetScore(capability_input)
+        except Exception:
+            _LOGGER.exception("PP-OCR score extraction failed")
+        else:
+            publish("score", self.score_callback,
+                score.measurements.get("value"), score.source)
+        publish("indicator", self.indicator_callback, GetHealth(capability_input), source)
+        publish("text", self.text_callback, GetTextRegions(capability_input), source)
+        publish("lifecycle", self.lifecycle_callback, StartRestart(capability_input), source,
+            bytes(job.get("screenshot_bytes") or b""))
         if self.debug_writer is not None:
             self.debug_writer.submit_event("gcastarter.ppocrv5", payload,
                 elapsed_s=job.get("game_timestamp_s"), episode_id=job.get("episode_id"),

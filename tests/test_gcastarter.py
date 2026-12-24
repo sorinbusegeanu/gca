@@ -612,11 +612,16 @@ def test_untried_strategic_recommendation_gets_one_selection_opportunity():
     explorer.rng.random = lambda: 1.0
 
     first = explorer.select_action(recommended_arms=(recommended,))
+    first_details = dict(explorer._last_selection_details)
     explorer.stats[recommended] = [0.0, 100.0]
     explorer.arm_age = 4
     second = explorer.select_action(recommended_arms=(recommended,))
 
     assert first == {"action": "script_ref", "script_id": "recommended"}
+    assert first_details["mechanism"] == "ucb_untried_recommendation"
+    assert first_details["strategic_recommendation_influence"] is True
+    assert explorer._last_selection_details["mechanism"] == "ucb_with_recommendation_bonus"
+    assert explorer._last_selection_details["strategic_recommendation_influence"] is False
     assert second == {"action": "script_ref", "script_id": "productive"}
 
 
@@ -779,6 +784,31 @@ def test_unchanged_valid_score_is_measured_zero_not_missing():
     assert same["value"] == 12
 
 
+def test_missing_and_unreliable_score_readings_have_distinct_statuses():
+    from agents._gcastarter.cpu import NotebookExplorer
+    explorer = NotebookExplorer(seed=2)
+    missing = {"value": None}
+    unreliable = {"value": float("nan")}
+    explorer._score_reward((missing, unreliable), False)
+    assert missing["attribution_status"] == "missing_reading"
+    assert unreliable["attribution_status"] == "unreliable_reading"
+
+
+def test_score_objective_and_visual_components_apply_in_one_arm_update():
+    from agents._gcastarter.cpu import NotebookExplorer
+    explorer = NotebookExplorer(seed=2)
+    arm = ("script", "combined-reward")
+    explorer.arms.append(arm)
+    explorer._reward_batch = {}
+    explorer._credit_arm(arm, .25)
+    explorer._credit_arm(arm, .15)
+    explorer._credit_arm(arm, .10)
+    reward, resolves = explorer._reward_batch[arm]
+    explorer._reward_batch = None
+    explorer._apply_arm_credit(arm, reward, resolves_failure=resolves)
+    assert explorer.stats[arm] == pytest.approx([.50, 1.0])
+
+
 def test_execution_attempt_count_is_once_and_independent_of_reward_updates():
     from agents._gcastarter.cpu import NotebookExplorer
     explorer = NotebookExplorer(seed=2)
@@ -805,6 +835,22 @@ def test_maintenance_reward_uses_desired_resource_range():
     deteriorated = dict(base, previous_value=50, current_value=20)
     assert explorer._indicator_reward([improved])[0] > 0
     assert explorer._indicator_reward([deteriorated])[0] < 0
+    preserved = dict(base, previous_value=50, current_value=50)
+    assert explorer._indicator_reward([preserved])[0] > 0
+
+
+def test_maintenance_without_range_rewards_preservation_and_penalizes_deterioration():
+    from agents._gcastarter.cpu import NotebookExplorer
+    explorer = NotebookExplorer(seed=2)
+    arm = ("script", "maintain")
+    explorer.arms.append(arm)
+    change = {"indicator_kind": "resource", "reward_semantics": {"direction": "maintain"},
+        "executions": [{"script_id": arm[1], "execution_id": "e1",
+            "physical_execution_status": "completed"}]}
+    assert explorer._indicator_reward([dict(change, previous_value=50,
+        current_value=50)])[0] > 0
+    assert explorer._indicator_reward([dict(change, previous_value=50,
+        current_value=40)])[0] < 0
 
 
 def test_grouped_resource_consumption_requires_same_execution_and_interval():

@@ -2854,7 +2854,49 @@ _VERSION_EXECUTION_PROFILES["V3.3.77-GCA-Starter"] = {
         "V3.3.76-GCA-Starter"]["profile_description"] +
         "; V3.3.77 exposes one asynchronous PP-OCRv5 service as the sole OCR engine for lifecycle and gameplay observations, removing the obsolete Tesseract comparison path",
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.77"}
+_VERSION_EXECUTION_PROFILES["V3.3.78-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.77-GCA-Starter"],
+    "starter_version": "V3.3.78",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.77-GCA-Starter"]["profile_description"] +
+        "; V3.3.78 keeps score, objective and visual reward weights fixed at 0.50, 0.35 and 0.15, counts unique script execution attempts for UCB, attributes objective outcomes per script and requires same-execution grouped progress for productive resource consumption; any-key lifecycle instructions select only declared controls",
+}
+_VERSION_EXECUTION_PROFILES["V3.3.79-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.78-GCA-Starter"],
+    "starter_version": "V3.3.79",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.78-GCA-Starter"]["profile_description"] +
+        "; V3.3.79 validates PP-OCR score and resource confidence, resolves conflicting scores, treats unlabelled currency as a resource, preserves reliable full-screen resources over unreliable targeted readings, broadens instruction extraction, groups text by vertical alignment and horizontal proximity, and logs callback publication failures without stopping the worker",
+}
+_VERSION_EXECUTION_PROFILES["V3.3.80-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.79-GCA-Starter"],
+    "starter_version": "V3.3.80",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.79-GCA-Starter"]["profile_description"] +
+        "; V3.3.80 applies strategic script, recommendation, objective, memory and plan changes as one staged transaction, keeps all valid new scripts in the CPU pool while queuing only explicit validated recommendations, and correlates completions only with matching request metadata",
+}
+_VERSION_EXECUTION_PROFILES["V3.3.81-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.80-GCA-Starter"],
+    "starter_version": "V3.3.81",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.80-GCA-Starter"]["profile_description"] +
+        "; V3.3.81 checks spatial applicability per script target, preserves persistent interface targets while scene memory remains valid, applies one eligibility gate to strategic and CPU script choices, and reconciles exhausted partial execution from accumulated physical evidence",
+}
+_VERSION_EXECUTION_PROFILES["V3.3.82-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.81-GCA-Starter"],
+    "starter_version": "V3.3.82",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.81-GCA-Starter"]["profile_description"] +
+        "; V3.3.82 omits the redundant Evidence references chapter from rendered postmortem Markdown while retaining structured evidence references in postmortem JSON",
+}
+_VERSION_EXECUTION_PROFILES["V3.3.83-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.82-GCA-Starter"],
+    "starter_version": "V3.3.83",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.82-GCA-Starter"]["profile_description"] +
+        "; V3.3.83 interrupts failed active scripts at native boundaries, yields ineffective scripts to new strategic recommendations while preserving productive ones, retains unevaluated recommendation queues, retries rejected CPU candidates, preserves original request provenance, and traces CPU UCB and strategic recommendation influence independently",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.83"}
 
 
 def latest_registered_version(agent: str,

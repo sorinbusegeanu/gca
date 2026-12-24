@@ -12,6 +12,9 @@ import sys
 import time
 
 
+MEASUREMENT_CONFIDENCE_THRESHOLD = 0.70
+
+
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -97,31 +100,41 @@ def _joined_lines(regions):
     for index, region in enumerate(regions):
         x0, y0, x1, y1 = region["bbox"]
         center_y = (y0 + y1) / 2
-        line = next((item for item in lines if abs(item[0] - center_y) <=
-            max(10, (y1-y0) * .65)), None)
+        height = max(1, y1-y0)
+        line = None
+        best_distance = float("inf")
+        for item in lines:
+            line_height = item[2]
+            if abs(item[0] - center_y) > max(4, min(height, line_height) * .55):
+                continue
+            horizontal_gap = min(max(x0 - other_x1, other_x0 - x1, 0)
+                for other_x0, other_x1 in item[3])
+            if horizontal_gap > max(12, max(height, line_height) * 1.5):
+                continue
+            distance = abs(item[0] - center_y) + horizontal_gap * .01
+            if distance < best_distance:
+                best_distance, line = distance, item
         if line is None:
-            line = [center_y, []]
+            line = [center_y, [], height, []]
             lines.append(line)
         line[1].append((x0, index, region["text"]))
+        line[2] = max(line[2], height)
+        line[3].append((x0, x1))
     return [{"text": " ".join(text for _, _, text in sorted(items)),
         "region_indices": [index for _, index, _ in sorted(items)],
         "bbox": [min(regions[index]["bbox"][0] for _, index, _ in items),
             min(regions[index]["bbox"][1] for _, index, _ in items),
             max(regions[index]["bbox"][2] for _, index, _ in items),
             max(regions[index]["bbox"][3] for _, index, _ in items)]}
-        for _center, items in sorted(lines, key=lambda item: item[0])]
+        for _center, items, _height, _spans in sorted(lines, key=lambda item: item[0])]
 
 
-def _field_capability(lines, pattern, *, numeric_group=1):
-    for line in lines:
-        match = re.search(pattern, line["text"], re.I)
-        if match:
-            value = match.group(numeric_group) if match.lastindex else line["text"]
-            return {"status": "found", "value": value, "text": line["text"],
-                "source_region_indices": line["region_indices"],
-                "source_bbox": line["bbox"]}
-    return {"status": "missing", "value": None, "text": None,
-        "source_region_indices": [], "source_bbox": None}
+def _region_confidence(region):
+    try:
+        value = float(region.get("confidence", 1.0))
+    except (TypeError, ValueError):
+        return 0.0
+    return value if 0 <= value <= 1 else 0.0
 
 
 def _button_boxes_from_visual_evidence(regions, visual_button_boxes, image_size):
@@ -180,7 +193,8 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
         else:
             target_text = f"{name}: {recognized}"
         lines.append({"text": target_text, "region_indices": [index],
-            "bbox": list(region["bbox"])})
+            "bbox": list(region["bbox"]), "confidence": _region_confidence(region),
+            "targeted": True})
     targeted_score_ambiguous = len({value for value, _index, _box in
         targeted_numeric_scores}) > 1
     if targeted_score_ambiguous:
@@ -188,7 +202,7 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
         lines = [line for line in lines if not ambiguous_indices.intersection(
             line["region_indices"])]
     text = " ".join(line["text"] for line in lines)
-    score = None
+    score_candidates = []
     high_score = None
     score_label_pattern = re.compile(
         r"\b(high\s*score|score)\s*[:#]?\s*([0-9]+(?:\.[0-9]+)?)\b", re.I)
@@ -196,26 +210,73 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
         for match in score_label_pattern.finditer(line["text"]):
             candidate = {"status": "found", "value": match.group(2),
                 "text": line["text"], "source_region_indices": line["region_indices"],
-                "source_bbox": line["bbox"]}
+                "source_bbox": line["bbox"], "confidence": line.get("confidence",
+                    min((_region_confidence(regions[index]) for index in
+                        line["region_indices"]), default=1.0)),
+                "validated_score_region": True}
             if "high" in match.group(1).casefold():
                 high_score = candidate
             else:
-                score = candidate
-    for pattern in (r"[$£€]\s*([0-9]+(?:\.[0-9]+)?)\b",
-            r"\b([0-9]+(?:\.[0-9]+)?)\s*(?:pts?\.?|points?)\b"):
-        if score is not None:
-            break
-        candidate = _field_capability(lines, pattern)
-        if candidate["status"] == "found":
-            score = candidate
-            break
-    if score is None and targeted_score_ambiguous:
+                score_candidates.append(candidate)
+    for line in lines:
+        line_confidence = line.get("confidence", min((_region_confidence(regions[index])
+            for index in line["region_indices"]), default=1.0))
+        for match in re.finditer(r"(?<!high )\bscore\b\s*[:#]?\s*[$£€]?\s*"
+                r"([0-9]+(?:\.[0-9]+)?)", line["text"], re.I):
+            score_candidates.append({"status": "found", "value": match.group(1),
+                "text": line["text"], "source_region_indices": line["region_indices"],
+                "source_bbox": line["bbox"], "confidence": line_confidence,
+                "validated_score_region": True})
+        for match in re.finditer(r"\b([0-9]+(?:\.[0-9]+)?)\s*(?:pts?\.?|points?)\b",
+                line["text"], re.I):
+            score_candidates.append({"status": "found", "value": match.group(1),
+                "text": line["text"], "source_region_indices": line["region_indices"],
+                "source_bbox": line["bbox"], "confidence": line_confidence,
+                "validated_score_region": True})
+        for match in re.finditer(r"[$£€]\s*([0-9]+(?:\.[0-9]+)?)\b", line["text"]):
+            if re.search(r"\bscore\b", line["text"], re.I):
+                score_candidates.append({"status": "found", "value": match.group(1),
+                    "text": line["text"], "source_region_indices": line["region_indices"],
+                    "source_bbox": line["bbox"], "confidence": line_confidence,
+                    "validated_score_region": True})
+    for value, index, box in targeted_numeric_scores:
+        score_candidates.append({"status": "found", "value": value,
+            "text": regions[index].get("text"), "source_region_indices": [index],
+            "source_bbox": box, "confidence": _region_confidence(regions[index]),
+            "validated_score_region": True})
+    reliable_scores = [candidate for candidate in score_candidates
+        if candidate["confidence"] >= MEASUREMENT_CONFIDENCE_THRESHOLD]
+    unique_scores = {}
+    for candidate in reliable_scores:
+        previous = unique_scores.get(candidate["value"])
+        rank = (bool(candidate["validated_score_region"]), candidate["confidence"])
+        previous_rank = ((bool(previous["validated_score_region"]), previous["confidence"])
+            if previous else None)
+        if previous is None or rank > previous_rank:
+            unique_scores[candidate["value"]] = candidate
+    ordered_scores = sorted(unique_scores.values(),
+        key=lambda item: (item["validated_score_region"], item["confidence"]), reverse=True)
+    if len(ordered_scores) > 1 and (
+            ordered_scores[0]["validated_score_region"] == ordered_scores[1]["validated_score_region"]
+            and ordered_scores[0]["confidence"] - ordered_scores[1]["confidence"] < .15):
         score = {"status": "uncertain", "value": None,
-            "text": "multiple configured score regions contain different unlabeled values",
-            "source_region_indices": [index for _value, index, _box in targeted_numeric_scores],
-            "source_bbox": [box for _value, _index, box in targeted_numeric_scores]}
-    score = score or {"status": "missing", "value": None, "text": None,
-        "source_region_indices": [], "source_bbox": None}
+            "text": "conflicting score candidates have similar recognition confidence",
+            "source_region_indices": list(dict.fromkeys(index for item in ordered_scores
+                for index in item["source_region_indices"])),
+            "source_bbox": [item["source_bbox"] for item in ordered_scores],
+            "confidence": None}
+    elif ordered_scores:
+        score = dict(ordered_scores[0])
+    elif score_candidates:
+        score = {"status": "uncertain", "value": None,
+            "text": "score recognition confidence is below the required threshold",
+            "source_region_indices": list(dict.fromkeys(index for item in score_candidates
+                for index in item["source_region_indices"])),
+            "source_bbox": [item["source_bbox"] for item in score_candidates],
+            "confidence": max(item["confidence"] for item in score_candidates)}
+    else:
+        score = {"status": "missing", "value": None, "text": None,
+            "source_region_indices": [], "source_bbox": None, "confidence": None}
     score["high_score"] = high_score["value"] if high_score else None
     score["high_score_text"] = high_score["text"] if high_score else None
     score["high_score_source_region_indices"] = (high_score["source_region_indices"]
@@ -225,40 +286,74 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
         for region in regions if region.get("targeted") and
         region.get("indicator_kind") == "resource" and region.get("indicator_name")]
     resource_labels = (r"battery|nutrients?|energy|health|lives?|iron|stone|wood|gold|coins?|"
-        r"fuel|food|water|ore|crystals?|ammo|ammunition|mana")
+        r"fuel|food|water|ore|crystals?|ammo|ammunition|mana|currency|money|cash")
     if targeted_resource_names:
         resource_labels += "|" + "|".join(re.escape(name) for name in targeted_resource_names)
     health_pattern = re.compile(
         rf"\b({resource_labels})\b"
-        r"(?:\s*[:：]?\s*([0-9]+(?:\.[0-9]+)?)(?:\s*/\s*([0-9]+(?:\.[0-9]+)?))?\b)?", re.I)
+        r"(?:\s*[:：]?\s*[$£€]?\s*([0-9]+(?:\.[0-9]+)?)(?:\s*/\s*([0-9]+(?:\.[0-9]+)?))?\b)?", re.I)
     indicators = []
+    targeted_indices = {index for index, region in enumerate(regions)
+        if region.get("targeted")}
     for line in lines:
+        confidence = line.get("confidence", min((_region_confidence(regions[index])
+            for index in line["region_indices"]), default=1.0))
         for match in health_pattern.finditer(line["text"]):
             indicators.append({"kind": match.group(1), "value": match.group(2),
                 "max_value": match.group(3),
                 "text": line["text"], "source_region_indices": line["region_indices"],
-                "source_bbox": line["bbox"]})
+                "source_bbox": line["bbox"], "confidence": confidence,
+                "targeted": bool(set(line["region_indices"]) & targeted_indices)})
+        has_named_currency = False
+        for match in health_pattern.finditer(line["text"]):
+            if match.group(2) is not None and re.search(r"[$£€]", line["text"]):
+                has_named_currency = True
+        for match in re.finditer(r"[$£€]\s*([0-9]+(?:\.[0-9]+)?)\b", line["text"]):
+            if has_named_currency or re.search(r"\bscore\b", line["text"], re.I):
+                continue
+            indicators.append({"kind": "currency", "value": match.group(1),
+                "max_value": None, "text": line["text"],
+                "source_region_indices": line["region_indices"], "source_bbox": line["bbox"],
+                "confidence": confidence, "targeted": False})
     deduplicated_indicators = {}
-    targeted_indices = {index for index, region in enumerate(regions)
-        if region.get("targeted")}
     for indicator in indicators:
         key = indicator["kind"].casefold()
         previous = deduplicated_indicators.get(key)
         targeted = bool(set(indicator["source_region_indices"]) & targeted_indices)
         previous_targeted = bool(previous and
             set(previous["source_region_indices"]) & targeted_indices)
-        if previous is None or targeted or not previous_targeted:
+        reliable = indicator["confidence"] >= MEASUREMENT_CONFIDENCE_THRESHOLD
+        previous_reliable = bool(previous and previous["confidence"] >=
+            MEASUREMENT_CONFIDENCE_THRESHOLD)
+        if (previous is None or (reliable and not previous_reliable) or
+                (reliable == previous_reliable and targeted and not previous_targeted) or
+                (reliable == previous_reliable and targeted == previous_targeted and
+                 indicator["confidence"] >= previous["confidence"])):
             deduplicated_indicators[key] = indicator
     indicators = list(deduplicated_indicators.values())
-    health = {"status": "found" if indicators else "missing",
+    for indicator in indicators:
+        if indicator["confidence"] < MEASUREMENT_CONFIDENCE_THRESHOLD:
+            indicator["status"] = "uncertain"
+            indicator["value"] = None
+            indicator["max_value"] = None
+        else:
+            indicator["status"] = "found"
+    primary_indicator = next((item for item in indicators if item["status"] == "found"),
+        indicators[0] if indicators else None)
+    health = {"status": ("found" if any(item["status"] == "found" for item in indicators)
+            else "uncertain" if indicators else "missing"),
         "indicators": indicators,
-        "value": indicators[0]["value"] if indicators else None,
-        "text": indicators[0]["text"] if indicators else None,
-        "source_region_indices": indicators[0]["source_region_indices"] if indicators else [],
-        "source_bbox": indicators[0]["source_bbox"] if indicators else None}
+        "value": primary_indicator["value"] if primary_indicator else None,
+        "text": primary_indicator["text"] if primary_indicator else None,
+        "source_region_indices": primary_indicator["source_region_indices"]
+            if primary_indicator else [],
+        "source_bbox": primary_indicator["source_bbox"] if primary_indicator else None}
     instruction_pattern = re.compile(
         r"\b(?:press|move|controls?|use\s+(?:wasd|arrow)|stay\s+on|pick\s+up|avoid|"
-        r"hover|right.mouse|rmb|left.mouse|lmb|to\s+move|to\s+start|to\s+begin)\b", re.I)
+        r"hover|right[ -]mouse|rmb|left[ -]mouse|lmb|to\s+move|to\s+start|to\s+begin|"
+        r"score|scoring|collect|gather|objective|goal|earn|survive|defeat|destroy|unlock|"
+        r"requires?|need|must|before|after|reach|complete|deliver|build|craft|upgrade|"
+        r"escape|exit|jump|attack|click|hold|release|drag|shoot)\b", re.I)
     instruction_lines = [line for line in lines if instruction_pattern.search(line["text"])]
     instructions = {"status": "found" if instruction_lines else "missing",
         "text": " ".join(line["text"] for line in instruction_lines),

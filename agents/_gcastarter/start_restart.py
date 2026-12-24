@@ -132,6 +132,11 @@ def _classify_lifecycle(text: str, boxes, image_size) -> LifecycleRecognition:
     start_key = (_normalize_key(start_match.group(1)) if start_match and
         start_match.group(1).casefold() != "any key" else
         _instruction_key(text, r"start|begin|play"))
+    # "any key" is a control description, never a literal keyboard key.
+    if start_key and start_key.casefold() in {"any", "any key"}:
+        start_key = None
+    if restart_key and restart_key.casefold() in {"any", "any key"}:
+        restart_key = None
     button_regions = tuple((label, (float(box[0]) / image_size[0],
         float(box[1]) / image_size[1], float(box[2]) / image_size[0],
         float(box[3]) / image_size[1])) for label, box in verified_buttons

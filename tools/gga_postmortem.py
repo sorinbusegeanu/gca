@@ -1510,24 +1510,6 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
             f"{strategic.get('request_interval_s', {}).get('p95')} s",
             f"Recommended / registered / executed scripts: {strategic.get('recommended_script_count', 0)} / "
             f"{strategic.get('registered_script_count', 0)} / {strategic.get('executed_script_count', 0)}"]
-        lines += ["", "### Evidence references", ""]
-        for item in episode.get("evidence_references", {}).get("screenshots", ()):
-            lines.append(f"- Screenshot `{item.get('observation_id')}`: `{item.get('path')}` "
-                f"(available={str(bool(item.get('available'))).lower()})")
-        refs = episode.get("evidence_references", {})
-        for item in refs.get("strategic_prompt_responses", ()):
-            for kind in ("prompt", "response"):
-                artifact = item.get(kind)
-                if isinstance(artifact, Mapping):
-                    lines.append(f"- Strategic {kind} `{item.get('request_id')}`: `{artifact.get('path')}`")
-            for artifact in item.get("screenshots", ()):
-                if isinstance(artifact, Mapping):
-                    lines.append(f"- Strategic screenshot `{item.get('request_id')}`: `{artifact.get('path')}`")
-        for script_id in sorted(refs.get("script_definitions", {})):
-            lines.append(f"- Script definition `{script_id}` (definition retained in postmortem JSON)")
-        trace = refs.get("trace")
-        if isinstance(trace, Mapping):
-            lines.append(f"- Raw trace: `{trace.get('path')}`")
     return "\n".join(lines) + "\n"
 
 

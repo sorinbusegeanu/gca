@@ -196,6 +196,17 @@ def describe_script_steps(steps: list[dict[str, Any]]) -> str:
     return "; ".join(descriptions)
 
 
+def script_has_spatial_target(script: Mapping[str, Any]) -> bool:
+    """A script depends on coordinates only when it uses them to activate a target."""
+    steps = script.get("steps", ()) if isinstance(script, Mapping) else ()
+    has_target_action = any(isinstance(step, Mapping) and
+        (bool(step.get("mouse_buttons")) or int(step.get("wheel", 0) or 0) != 0)
+        for step in steps)
+    has_coordinates = any(isinstance(step, Mapping) and
+        step.get("mouse_position") is not None for step in steps)
+    return bool(has_target_action and has_coordinates)
+
+
 def format_execution_history(history: list[Mapping[str, Any]], *,
         script_library: Mapping[str, Any] | None = None,
         objective_changes: list[Mapping[str, Any]] | None = None,
@@ -529,7 +540,8 @@ def validate_response(response: Any, library: ScriptLibrary, *,
                       forbidden_keys: set[str] | frozenset[str] = frozenset()
                       ) -> ResponseValidation:
     base_fields = {"recommended_script_ids", "new_scripts", "findings"}
-    optional_fields = {"objective_indicators", "recovery_action", "gameplay_plan"}
+    optional_fields = {"objective_indicators", "recovery_action", "gameplay_plan",
+        "memory_updates"}
     if not isinstance(response, Mapping) or not frozenset(base_fields) <= frozenset(response) or \
             not frozenset(response) <= frozenset(base_fields | optional_fields):
         raise ValueError("strategic response must contain the script fields and optional objective_indicators")
@@ -564,7 +576,6 @@ def validate_response(response: Any, library: ScriptLibrary, *,
                 candidate["steps"]) > 4:
             raise ValueError(f"new_scripts item {index} may contain at most 4 steps")
     registered, rejected = [], {}
-    repeated_existing_ids: list[str] = []
     renamed_script_ids: dict[str, str] = {}
     deduplicated_script_ids: dict[str, str] = {}
     normalized_forbidden = {normalize_key(str(key)) for key in forbidden_keys}
@@ -586,7 +597,6 @@ def validate_response(response: Any, library: ScriptLibrary, *,
             equivalent_id = next((script_id for script_id, stored in library.scripts.items()
                 if _same_executable_steps(stored.get("steps", []), valid["steps"])), None)
             if equivalent_id is not None and equivalent_id != candidate_id:
-                repeated_existing_ids.append(equivalent_id)
                 deduplicated_script_ids[candidate_id] = equivalent_id
                 continue
             if candidate_id in library.scripts:
@@ -597,7 +607,6 @@ def validate_response(response: Any, library: ScriptLibrary, *,
                 # original and assign the new variant a stable content ID.
                 if _same_executable_steps(library.scripts[candidate_id].get("steps", []),
                                           valid["steps"]):
-                    repeated_existing_ids.append(candidate_id)
                     continue
                 digest = hashlib.sha256(json.dumps(valid["steps"], sort_keys=True,
                     separators=(",", ":")).encode("utf-8")).hexdigest()
@@ -619,16 +628,21 @@ def validate_response(response: Any, library: ScriptLibrary, *,
                 candidate_id = variant_id
                 valid["script_id"] = variant_id
                 if candidate_id in library.scripts:
-                    repeated_existing_ids.append(candidate_id)
                     continue
             library.scripts[candidate_id] = valid
             registered.append(valid)
         except (ValueError, TypeError) as exc:
             rejected[candidate_id] = str(exc)
-    valid_recommendations = [item for item in recommendations if item in library.scripts]
-    valid_recommendations.extend(item for item in repeated_existing_ids
-                                 if item not in valid_recommendations)
-    rejected_recommendations = [item for item in recommendations if item not in library.scripts]
+    recommendation_aliases = {**deduplicated_script_ids, **renamed_script_ids}
+    valid_recommendations = []
+    rejected_recommendations = []
+    for requested_id in recommendations:
+        resolved_id = recommendation_aliases.get(requested_id, requested_id)
+        if resolved_id in library.scripts:
+            if resolved_id not in valid_recommendations:
+                valid_recommendations.append(resolved_id)
+        else:
+            rejected_recommendations.append(requested_id)
     return ResponseValidation(valid_recommendations, registered, rejected,
                               rejected_recommendations, findings, objective_indicators,
                               recovery_action, renamed_script_ids,
@@ -720,7 +734,7 @@ def merge_objective_indicators(existing: Any, discovered: Any) -> list[dict[str,
 
 
 class ScriptPriorityQueue:
-    """FIFO queue whose pending contents are replaced by each valid response."""
+    """FIFO queue for applicable recommendations awaiting an execution opportunity."""
 
     def __init__(self):
         self._items: deque[str] = deque()

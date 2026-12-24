@@ -329,6 +329,32 @@ def test_ppocr_service_worker_delivers_start_restart_with_its_source_screenshot(
     assert image == b"restart-screen"
 
 
+def test_ppocr_service_logs_callback_error_and_keeps_processing(caplog):
+    delivered = []
+
+    def broken_callback(_value, _source):
+        raise RuntimeError("callback publication failed")
+
+    worker = PPOCRService(None, processor_factory=lambda: lambda image: {
+        "regions": [{"text": image.decode(), "confidence": .95}],
+        "capabilities": {"GetScore": {"status": "found", "value": image.decode()}}},
+        score_callback=broken_callback,
+        text_callback=lambda result, _source: delivered.append(result))
+    first = SimpleNamespace(image_bytes=b"first", screenshot_path="/first.jpg",
+        observation_id="ep:1", episode_id="ep", t=1.0, public_info={})
+    second = SimpleNamespace(image_bytes=b"second", screenshot_path="/second.jpg",
+        observation_id="ep:2", episode_id="ep", t=2.0, public_info={})
+    try:
+        assert worker.submit(first, run_id="run", game_id="game")
+        assert _wait_for(lambda: len(delivered) >= 1)
+        assert worker.submit(second, run_id="run", game_id="game")
+        assert _wait_for(lambda: len(delivered) >= 2)
+    finally:
+        worker.close()
+
+    assert "PP-OCR score callback publication failed" in caplog.text
+
+
 def test_ppocr_service_worker_passes_known_indicator_regions_and_keeps_result_source():
     writer = _Writer()
     received = []
@@ -555,6 +581,57 @@ def test_standalone_numeric_counter_is_not_assumed_to_be_score():
     assert result["GetScore"]["status"] == "missing"
 
 
+def test_low_confidence_score_and_resource_measurements_are_uncertain():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    result = extract_capabilities([
+        {"text": "Score: 37", "bbox": [5, 5, 70, 22], "confidence": .42},
+        {"text": "Energy: 24", "bbox": [5, 35, 90, 52], "confidence": .41},
+    ], (160, 100))
+    assert result["GetScore"]["status"] == "uncertain"
+    assert result["GetScore"]["value"] is None
+    energy = result["GetHealth"]["indicators"][0]
+    assert energy["status"] == "uncertain"
+    assert energy["value"] is None
+
+
+def test_conflicting_score_candidates_use_confidence_or_remain_uncertain():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    regions = [
+        {"text": "Score: 37", "bbox": [5, 5, 70, 22], "confidence": .91},
+        {"text": "Score: 73", "bbox": [5, 35, 70, 52], "confidence": .62},
+    ]
+    assert extract_capabilities(regions, (160, 100))["GetScore"]["value"] == "37"
+    regions[1]["confidence"] = .89
+    score = extract_capabilities(regions, (160, 100))["GetScore"]
+    assert score["status"] == "uncertain" and score["value"] is None
+
+
+def test_unlabelled_currency_is_resource_not_score():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    result = extract_capabilities([
+        {"text": "$ 260", "bbox": [5, 5, 70, 22], "confidence": .95}],
+        (160, 100))
+    assert result["GetScore"]["status"] == "missing"
+    assert result["GetHealth"]["indicators"][0]["kind"] == "currency"
+    assert result["GetHealth"]["indicators"][0]["value"] == "260"
+
+    named = extract_capabilities([
+        {"text": "Gold: $260", "bbox": [5, 5, 90, 22], "confidence": .95}],
+        (160, 100))
+    assert named["GetScore"]["status"] == "missing"
+    assert [(item["kind"].casefold(), item["value"])
+        for item in named["GetHealth"]["indicators"]] == [("gold", "260")]
+
+    labelled_score = extract_capabilities([
+        {"text": "Score: $260", "bbox": [5, 5, 90, 22], "confidence": .95}],
+        (160, 100))
+    assert labelled_score["GetScore"]["value"] == "260"
+    assert labelled_score["GetHealth"]["indicators"] == []
+
+
 def test_resource_values_preserve_decimals_and_current_maximum():
     from agents._gcastarter.ppocr_worker import extract_capabilities
 
@@ -566,6 +643,44 @@ def test_resource_values_preserve_decimals_and_current_maximum():
     assert [(item["value"], item.get("max_value")) for item in
             result["GetHealth"]["indicators"]] == [
         ("0.5", None), ("28", "50")]
+
+
+def test_unreliable_targeted_resource_does_not_replace_reliable_fullscreen_value():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    result = extract_capabilities([
+        {"text": "Energy: 24", "bbox": [10, 10, 100, 30], "confidence": .92},
+        {"text": "99", "bbox": [10, 50, 100, 70], "confidence": .35,
+            "targeted": True, "indicator_name": "Energy",
+            "indicator_kind": "resource"}], (160, 100))
+    energy = result["GetHealth"]["indicators"][0]
+    assert energy["value"] == "24"
+    assert energy["status"] == "found"
+    assert energy["targeted"] is False
+
+
+def test_instruction_extraction_covers_objectives_mechanics_and_prerequisites():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    result = extract_capabilities([
+        {"text": "Collect 5 crystals to unlock the exit", "bbox": [5, 5, 240, 25]},
+        {"text": "Avoid enemies; press E to open the gate", "bbox": [5, 35, 245, 55]},
+    ], (320, 100))["ReadInstructions"]
+    assert result["status"] == "found"
+    assert "Collect 5 crystals" in result["text"]
+    assert "press E to open the gate" in result["text"]
+
+
+def test_text_regions_require_vertical_and_horizontal_proximity_for_line_grouping():
+    from agents._gcastarter.ppocr_worker import _joined_lines
+
+    lines = _joined_lines([
+        {"text": "Score:", "bbox": [5, 10, 45, 28]},
+        {"text": "37", "bbox": [49, 11, 65, 27]},
+        {"text": "Press R", "bbox": [220, 10, 280, 28]},
+        {"text": "to restart", "bbox": [5, 45, 75, 63]},
+    ])
+    assert [line["text"] for line in lines] == ["Score: 37", "Press R", "to restart"]
 
 
 def test_standalone_v2_debug_policy_starts_ppocr_and_captures_observation(monkeypatch, tmp_path):
@@ -647,15 +762,15 @@ def test_ppocr_service_extractor_reports_capabilities_with_regions_or_missing_st
     assert missing["ReadInstructions"]["status"] == "missing"
 
 
-def test_ppocr_service_score_extractor_accepts_currency_symbols_as_score_identifiers():
+def test_currency_symbols_without_score_indicator_are_resources_not_scores():
     from agents._gcastarter.ppocr_worker import extract_capabilities
 
     for text in ("$ 260", "£ 260", "€ 260", "$260", "£260", "€260"):
         result = extract_capabilities([{"text": text, "bbox": [5, 5, 70, 22]}],
             (160, 100))
-        assert result["GetScore"]["status"] == "found"
-        assert result["GetScore"]["value"] == "260"
-        assert result["GetScore"]["text"] == text
+        assert result["GetScore"]["status"] == "missing"
+        assert result["GetHealth"]["indicators"][0]["kind"] == "currency"
+        assert result["GetHealth"]["indicators"][0]["value"] == "260"
 
 
 def test_ppocr_service_score_extractor_accepts_points_and_rejects_standalone_counter():

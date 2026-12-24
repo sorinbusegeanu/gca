@@ -113,6 +113,7 @@ class NotebookExplorer:
         self.novelty_weight = 0.35
         self.reselection_probability = 0.08
         self._selection_info: Mapping[str, Any] = {}
+        self._last_selection_details: dict[str, Any] = {}
         self.rng = random.Random(self.seed)
         self._use_default_keys = allowed_keys is None
         viewport = (int((info or {}).get("width", 1600)),
@@ -259,12 +260,27 @@ class NotebookExplorer:
                 execution_history = ()
                 target_arm = self.arm if reward_eligible else None
             if cumulative_score is None:
+                if isinstance(reading, dict):
+                    reading["attribution_status"] = "missing_reading"
+                self._record_score_calculation(reading, previous=self.last_cumulative_score,
+                    current=None, applied=0.0, target_arm=None,
+                    status="missing_reading", candidate_ids=())
                 continue
             try:
                 score = float(cumulative_score)
             except (TypeError, ValueError, OverflowError):
+                if isinstance(reading, dict):
+                    reading["attribution_status"] = "unreliable_reading"
+                self._record_score_calculation(reading, previous=self.last_cumulative_score,
+                    current=None, applied=0.0, target_arm=None,
+                    status="unreliable_reading", candidate_ids=())
                 continue
             if not math.isfinite(score):
+                if isinstance(reading, dict):
+                    reading["attribution_status"] = "unreliable_reading"
+                self._record_score_calculation(reading, previous=self.last_cumulative_score,
+                    current=None, applied=0.0, target_arm=None,
+                    status="unreliable_reading", candidate_ids=())
                 continue
             previous_timestamp = self.last_score_source_timestamp
             if (source_timestamp is not None and previous_timestamp is not None and
@@ -407,7 +423,8 @@ class NotebookExplorer:
                     if before_distance == 0 and after_distance == 0:
                         value = 1.0
                 else:
-                    value = 1.0 - min(1.0, abs(delta) / scale)
+                    value = (1.0 if delta == 0 else
+                        self._normalize_progress(delta, scale))
             elif direction == "target_range":
                 target = semantics.get("target_range")
                 if (not isinstance(target, (list, tuple)) or len(target) != 2 or
@@ -506,7 +523,8 @@ class NotebookExplorer:
                     value = (1.0 if before == 0 and after == 0 else
                         self._normalize_progress(before - after, scale))
                 else:
-                    value = 1.0 - min(1.0, abs(delta) / scale)
+                    value = (1.0 if delta == 0 else
+                        self._normalize_progress(delta, scale))
             elif direction == "target_range":
                 target = semantics.get("target_range")
                 if not isinstance(target, (tuple, list)) or len(target) != 2 or not all(
@@ -536,6 +554,8 @@ class NotebookExplorer:
                 "execution_arms": execution_arms})
         output = {}
         for row in parsed:
+            if row["kind"] == "score":
+                continue
             arm = next(iter(row["execution_arms"].values()))
             value = row["value"]
             if (row["kind"] == "resource" and row["direction"] == "decrease" and
@@ -746,31 +766,32 @@ class NotebookExplorer:
         self._reward_batch = {}
         if action_had_input is None:
             action_had_input = self.arm != ("idle",)
-        objective_value, objective_arms, objective_resolves_failure = (
-            self._indicator_reward(indicator_changes))
+        objective_rewards = self._indicator_rewards(indicator_changes)
         score_available = self._has_attributable_score(readings, reward_eligible)
         visual_value = min(1.0, max(0.0, self.diff / 6.0) +
             (self.novelty_weight if novel else 0.0))
         visual_available = bool(reward_eligible and action_had_input and
             self.arm in self.arms and visual_value > 0.0)
-        objective_available = bool(objective_arms and objective_value != 0.0)
+        objective_available = any(value != 0.0 for value, _resolves in
+            objective_rewards.values())
         weights = self._redistributed_reward_weights({"score": score_available,
             "objective": objective_available, "visual": visual_available})
         self._score_reward(readings, reward_eligible,
             reward_weight=weights.get("score", 0.0))
-        if objective_arms:
+        if objective_rewards:
             objective_weight = weights.get("objective", 0.0)
-            self._credit_weighted_component(objective_value, objective_arms,
-                objective_weight, resolves_failure=objective_resolves_failure)
-            if objective_weight:
-                self._score_debug_events.append({
-                    "event_type": "gcastarter.objective_reward_calculated",
-                    "state": "completed",
-                    "objective_component": float(objective_value),
-                    "objective_weight": float(objective_weight),
-                    "applied_reward": float(objective_value * objective_weight),
-                    "credited_script_ids": sorted(str(arm[1]) for arm in objective_arms),
-                    "learning_eligible": True})
+            for objective_arm, (objective_value, resolves_failure) in objective_rewards.items():
+                self._credit_weighted_component(objective_value, {objective_arm},
+                    objective_weight, resolves_failure=resolves_failure)
+                if objective_weight:
+                    self._score_debug_events.append({
+                        "event_type": "gcastarter.objective_reward_calculated",
+                        "state": "completed",
+                        "objective_component": float(objective_value),
+                        "objective_weight": float(objective_weight),
+                        "applied_reward": float(objective_value * objective_weight),
+                        "credited_script_ids": [str(objective_arm[1])],
+                        "learning_eligible": True})
         if visual_available:
             self._credit_weighted_component(visual_value, {self.arm},
                 weights.get("visual", 0.0), resolves_failure=False)
@@ -851,12 +872,25 @@ class NotebookExplorer:
                 candidates=untried_recommendations)
             self._strategic_recommendation_attempted.add(self.arm)
             self.arm_age = 0
+            selection_mechanism = "ucb_untried_recommendation"
+            recommendation_influence = True
         elif (self.arm is None or self.arm not in candidates or self.arm_age >= 4 or
                 self.rng.random() < self.reselection_probability):
+            recommendation_candidates = [arm for arm in candidates if arm in recommendations]
             self.arm = self._choose(recommendations, candidates=candidates)
             self.arm_age = 0
+            selection_mechanism = "ucb_with_recommendation_bonus" if recommendation_candidates else "ucb"
+            recommendation_influence = self.arm in recommendations
         else:
             self.arm_age += 1
+            selection_mechanism = "retain_current_cpu_arm"
+            recommendation_influence = False
+        self._last_selection_details = {
+            "mechanism": selection_mechanism,
+            "strategic_recommendation_influence": bool(recommendation_influence),
+            "recommended_candidate_count": len(recommendations),
+            "selected_arm": self.arm,
+        }
         self.last_kind = "arm"
         return self._action(self._selection_info, self.arm)
 
