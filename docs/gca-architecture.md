@@ -222,3 +222,17 @@ The six blocks support CPU gameplay, asynchronous strategic reasoning, dynamic s
 V3.2.29 keeps strategic gameplay requests focused on game rules and controls, current screenshots and objective indicators, compact tool-extracted gameplay feedback, recent execution history, scripts and transferable memory. Debug-only OCR regions and outcome assessment inputs stay in correlated debug evidence for GPT Luna postmortem analysis and are not sent as diagnostic request fields. The screenshot and history window follows `--llm-freq`. Before submission, the harness estimates the complete strategic input, including system instructions, user text, response schema and images, and compacts older screenshots and historical prompt text until it fits the 3,000-token cap.
 
 V3.2.33 removes standalone PP-OCR server discovery and FIFO communication. The agent starts one local asynchronous PP-OCR subprocess and reuses it across game episodes, draining completed OCR work before switching episode-scoped debug and trace sinks. The subprocess closes when the agent closes. `--ppocr-off` disables PP-OCR processing.
+
+## 3. Harness code review
+
+The `gca-harness-code-review` skill uses Section 2 of this document as its architectural reference and reviews the current implementation against the six harness components, in their defined order.
+
+For each component, define its expected responsibilities, assess the actual source code, investigate suspected defects using code, tests and available execution evidence, specify corrections for confirmed defects, and record them in a cumulative `harness_review_fix_log.md`.
+
+The skill executes three complete loops (an initial review and two repetitions). In each loop, review all six components before implementing the accumulated confirmed fixes. Run regression tests after implementation and update the fix log. Subsequent loops reassess the corrected implementation, unresolved defects and potential regressions.
+
+Each fix-log entry records a unique fix ID, loop, component, priority, defect, supporting evidence, required correction, and implementation and verification status.
+
+The final report presents implemented fix counts for each component and each loop, with component totals and an overall total. It also identifies unresolved defects and final regression test results.
+
+Invocation: `Use skill gca-harness-code-review`.
