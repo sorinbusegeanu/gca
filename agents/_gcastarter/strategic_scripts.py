@@ -1,4 +1,4 @@
-"""V2 strategic script contract, library and small priority queue."""
+"""Strategic script contract, library and small priority queue."""
 
 from __future__ import annotations
 
@@ -431,6 +431,8 @@ def validate_script(script: Any, *, allowed_keys: set[str], allow_mouse: bool) -
                 len(set(keys)) != len(keys)):
             raise ValueError(f"invalid keys in step {index}")
         normalized = [normalize_key(key) for key in keys]
+        if len(set(normalized)) != len(normalized):
+            raise ValueError(f"duplicate physical keys in step {index}")
         if any(key not in PLAYWRIGHT_KEYS for key in normalized):
             bad = next(key for key in normalized if key not in PLAYWRIGHT_KEYS)
             raise ValueError(f"unsupported key: {bad}")
@@ -510,10 +512,14 @@ class ScriptLibrary:
     def validate_response(self, response: Any, *,
                           max_new_scripts: int = DEFAULT_STRATEGIC_MAX_SCRIPTS,
                           max_findings_words: int = DEFAULT_STRATEGIC_MAX_WORDS,
+                          require_episode_memory: bool = False,
+                          require_gameplay_plan: bool = False,
                           forbidden_keys: set[str] | frozenset[str] = frozenset()
                           ) -> ResponseValidation:
         return validate_response(response, self, max_new_scripts=max_new_scripts,
                                  max_findings_words=max_findings_words,
+                                 require_episode_memory=require_episode_memory,
+                                 require_gameplay_plan=require_gameplay_plan,
                                  forbidden_keys=forbidden_keys)
 
 
@@ -537,11 +543,17 @@ def _same_executable_steps(left: list[dict[str, Any]],
 def validate_response(response: Any, library: ScriptLibrary, *,
                       max_new_scripts: int = DEFAULT_STRATEGIC_MAX_SCRIPTS,
                       max_findings_words: int = DEFAULT_STRATEGIC_MAX_WORDS,
+                      require_episode_memory: bool = False,
+                      require_gameplay_plan: bool = False,
                       forbidden_keys: set[str] | frozenset[str] = frozenset()
                       ) -> ResponseValidation:
     base_fields = {"recommended_script_ids", "new_scripts", "findings"}
     optional_fields = {"objective_indicators", "recovery_action", "gameplay_plan",
         "memory_updates"}
+    if require_episode_memory and isinstance(response, Mapping) and "memory_updates" not in response:
+        raise ValueError("strategic response is missing required memory_updates")
+    if require_gameplay_plan and isinstance(response, Mapping) and "gameplay_plan" not in response:
+        raise ValueError("strategic response is missing required gameplay_plan")
     if not isinstance(response, Mapping) or not frozenset(base_fields) <= frozenset(response) or \
             not frozenset(response) <= frozenset(base_fields | optional_fields):
         raise ValueError("strategic response must contain the script fields and optional objective_indicators")
@@ -554,6 +566,13 @@ def validate_response(response: Any, library: ScriptLibrary, *,
             len(gameplay_plan.split()) > MAX_GAMEPLAY_PLAN_WORDS):
         raise ValueError("gameplay_plan must be a string of at most 50 words")
     memory_updates = response.get("memory_updates", [])
+    from jsonschema import Draft202012Validator
+    memory_errors = list(Draft202012Validator(
+        STRATEGIC_RESPONSE_SCHEMA["properties"]["memory_updates"]).iter_errors(
+            memory_updates))
+    if memory_errors:
+        raise ValueError("memory_updates " + "; ".join(error.message
+            for error in memory_errors[:4]))
     recovery_action = validate_recovery_action(response.get("recovery_action"))
     if (not isinstance(recommendations, list) or any(not isinstance(item, str) or not item
             for item in recommendations) or len(set(recommendations)) != len(recommendations)):

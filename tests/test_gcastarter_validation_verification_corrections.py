@@ -1,0 +1,126 @@
+import json
+
+import pytest
+
+from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
+from agents._gcastarter.execution_verification import (
+    ScriptStepEvidenceAccumulator, verify_script_step, verify_trace_script_steps,
+)
+from tools._gcastarter_eval.score_evaluation import assess_score_response, summarize_score_results
+
+
+def _base_response(**extra):
+    return {"recommended_script_ids": [], "new_scripts": [], "findings": "",
+            "objective_indicators": [], **extra}
+
+
+def test_memory_update_operations_are_structurally_validated_by_response_validator():
+    library = ScriptLibrary(allowed_keys=set(), allow_mouse=False)
+    response = _base_response(memory_updates=[{"op": "ADD", "id": "rule",
+        "category": "MECHANICS", "content": "A target grants points."}])
+    assert validate_response(response, library).memory_updates == response["memory_updates"]
+    response["memory_updates"] = [{"op": "ADD", "id": "rule", "content": "Missing category."}]
+    with pytest.raises(ValueError, match="memory_updates"):
+        validate_response(response, library)
+
+
+def test_v5_runtime_validation_requires_fields_from_selected_prompt_schema():
+    library = ScriptLibrary(allowed_keys=set(), allow_mouse=False)
+    with pytest.raises(ValueError, match="memory_updates"):
+        validate_response(_base_response(), library, require_episode_memory=True,
+                          require_gameplay_plan=True)
+    validated = validate_response(_base_response(memory_updates=[], gameplay_plan=""),
+        library, require_episode_memory=True, require_gameplay_plan=True)
+    assert validated.memory_updates == []
+
+
+def test_keyboard_aliases_cannot_repeat_one_physical_key():
+    library = ScriptLibrary(allowed_keys={"ArrowLeft"}, allow_mouse=False)
+    script = {"script_id": "duplicate", "steps": [{"keys": ["left", "ArrowLeft"],
+        "mouse_buttons": [], "mouse_position": None, "wheel": 0, "duration_ms": 100}]}
+    result = validate_response(_base_response(new_scripts=[script]), library)
+    assert "duplicate" in result.rejected_scripts
+
+
+def test_accumulator_ignores_events_without_exact_execution_and_step_correlation():
+    accumulator = ScriptStepEvidenceAccumulator(script_id="move", script_execution_id="wanted",
+        step_index=2, requested_inputs={"keys": ["d"], "mouse_buttons": [],
+        "mouse_position": None, "wheel": 0}, requested_duration_ms=100)
+    accumulator.add(dispatch_events=[{"execution_id": "wrong-native", "event": "keydown",
+        "key": "d"}, {"script_execution_id": "wanted", "event": "keydown", "key": "d"},
+        {"script_execution_id": "other", "script_step_index": 2, "event": "keydown", "key": "d"}])
+    assert accumulator.dispatch_events == {}
+    assert accumulator.record().status == "unverified"
+
+
+def test_trace_verifier_requires_canonical_requested_inputs():
+    events = [{"event_type": "action.execution_feedback", "payload": {
+        "script_id": "move", "script_execution_id": "inv", "script_step_index": 0,
+        "execution_id": "native", "state": "completed", "started_frame": 1,
+        "terminated_frame": 3, "frame_duration_ms": 50,
+        "actions": [{"keys": ["d"], "duration_ms": 100}]}}]
+    records = verify_trace_script_steps(events)
+    assert len(records) == 1
+    assert records[0].status == "unverified"
+    assert records[0].requested_inputs == {}
+
+
+def test_nonfinal_hold_chunk_cannot_complete_without_verified_matching_hold():
+    record = verify_script_step(script_id="hold", script_execution_id="inv", step_index=0,
+        requested_inputs={"keys": ["d"], "mouse_buttons": [], "mouse_position": None,
+            "wheel": 0}, requested_duration_ms=100,
+        dispatch_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "native", "input_dispatch_frame": 1, "event": "keydown",
+            "key": "a", "physical_input_state": {"keys": ["a"], "buttons": [], "wheel": 0}}],
+        completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
+            "execution_id": "native", "state": "completed", "started_frame": 1,
+            "terminated_frame": 3, "observed_frame": 3, "frame_duration_ms": 50,
+            "held_keys": [], "held_buttons": []}], frame_duration_ms=50,
+        final_chunk=False)
+    assert record.status != "completed"
+
+
+def test_offline_verification_uses_recorded_viewport_and_frame_duration_or_fails_closed():
+    events = [
+        {"event_type": "gcastarter.script_arbitration", "payload": {
+            "script_id": "click", "script_execution_id": "inv", "step_index": 0,
+            "requested_inputs": {"keys": [], "mouse_buttons": ["left"],
+                "mouse_position": [0.5, 0.5], "wheel": 0}, "step_duration_ms": 100}},
+        {"event_type": "input.dispatched", "payload": {"script_execution_id": "inv",
+            "script_step_index": 0, "execution_id": "native", "event": "input_state",
+            "physical_input_state": {"keys": [], "buttons": ["left"], "x": 500,
+                "y": 300, "wheel": 0}, "input_dispatch_frame": 1}},
+        {"event_type": "action.execution_feedback", "payload": {"script_execution_id": "inv",
+            "script_step_index": 0, "execution_id": "native", "state": "completed",
+            "started_frame": 1, "terminated_frame": 3, "frame_duration_ms": 50,
+            "held_keys": [], "held_buttons": []}},
+    ]
+    assert verify_trace_script_steps(events)[0].status == "unverified"
+    events[0]["payload"].update(viewport_width=1000, viewport_height=600,
+        frame_duration_ms=50)
+    assert verify_trace_script_steps(events)[0].status == "completed"
+
+
+def test_failed_and_invalid_score_responses_count_as_incorrect_scenario_outcomes():
+    summary = summarize_score_results([
+        {"variant": "x", "status": "complete", "schema_valid": True,
+         "score_correct": True, "expected_visible_score": 10},
+        {"variant": "x", "status": "failed", "schema_valid": False,
+         "expected_visible_score": 10},
+        {"variant": "x", "status": "invalid", "schema_valid": False,
+         "expected_visible_score": None},
+        {"variant": "x", "status": "complete", "schema_valid": True,
+         "correct_abstention": True, "expected_visible_score": None},
+    ])["overall"]["x"]
+    assert summary["score_correct_rate"] == 0.5
+    assert summary["correct_abstention_rate"] == 0.5
+
+
+@pytest.mark.parametrize("score,confidence", [(float("nan"), 0.9), (float("inf"), 0.9),
+                                                (10, float("nan")), (10, float("inf"))])
+def test_score_and_confidence_must_be_finite_numbers(score, confidence):
+    text = json.dumps({"score": score, "confidence": confidence, "visible_text": "Score"})
+    result = assess_score_response(text, {"expected_visible_score": 10,
+        "expected_score_label": "Score"})
+    assert not result["schema_valid"]
+

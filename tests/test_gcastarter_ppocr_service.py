@@ -159,26 +159,26 @@ def test_indicator_change_logging_preserves_missing_values_and_correlates_script
         _score_execution_history=[{"execution_id": "exec-1", "arm": ("script", "script-A"),
             "started_at_s": 1.1, "completed_at_s": 1.8}], events=[],
         _lifecycle_confirmed_at=None)
-    policy._take_v2_lifecycle_buffered_evidence = MethodType(
-        GcaStarterGameplayMixin._take_v2_lifecycle_buffered_evidence, policy)
+    policy._take_lifecycle_buffered_evidence = MethodType(
+        GcaStarterGameplayMixin._take_lifecycle_buffered_evidence, policy)
     policy._indicator_numeric_value = GcaStarterGameplayMixin._indicator_numeric_value
-    policy._emit_v2_debug_event = lambda kind, payload: policy.events.append((kind, dict(payload)))
+    policy._emit_debug_event = lambda kind, payload: policy.events.append((kind, dict(payload)))
     policy._emit_score_debug_events = lambda *_args: None
     policy._indicator_source_generations["o1"] = 0
-    GcaStarterGameplayMixin._receive_v2_indicator_result(policy,
+    GcaStarterGameplayMixin._receive_indicator_result(policy,
         SimpleNamespace(measurements={"indicators": [{"name": "Iron", "value": "10"}]}),
         SimpleNamespace(observation_id="o1", timestamp_s=1.0))
-    assert GcaStarterGameplayMixin._collect_v2_indicator_changes(policy, 1.0) == []
+    assert GcaStarterGameplayMixin._collect_indicator_changes(policy, 1.0) == []
     policy._indicator_source_generations["o2"] = 0
-    GcaStarterGameplayMixin._receive_v2_indicator_result(policy,
+    GcaStarterGameplayMixin._receive_indicator_result(policy,
         SimpleNamespace(measurements={"indicators": [{"name": "Iron", "value": None}]}),
         SimpleNamespace(observation_id="o2", timestamp_s=1.5))
-    assert GcaStarterGameplayMixin._collect_v2_indicator_changes(policy, 1.5) == []
+    assert GcaStarterGameplayMixin._collect_indicator_changes(policy, 1.5) == []
     policy._indicator_source_generations["o3"] = 0
-    GcaStarterGameplayMixin._receive_v2_indicator_result(policy,
+    GcaStarterGameplayMixin._receive_indicator_result(policy,
         SimpleNamespace(measurements={"indicators": [{"name": "Iron", "value": "13"}]}),
         SimpleNamespace(observation_id="o3", timestamp_s=2.0))
-    reward_changes = GcaStarterGameplayMixin._collect_v2_indicator_changes(policy, 2.0)
+    reward_changes = GcaStarterGameplayMixin._collect_indicator_changes(policy, 2.0)
     assert reward_changes[0]["reward_semantics"] == {
         "direction": "increase", "group": "upgrade"}
     assert reward_changes[0]["executions"][0]["script_id"] == "script-A"
@@ -195,10 +195,10 @@ def test_indicator_change_logging_preserves_missing_values_and_correlates_script
         "execution_id": "exec-1", "started_at_s": 1.1, "completed_at_s": 1.8,
         "input_bearing": None, "physical_execution_status": None}]
     policy._indicator_source_generations["o4"] = 0
-    GcaStarterGameplayMixin._receive_v2_indicator_result(policy,
+    GcaStarterGameplayMixin._receive_indicator_result(policy,
         SimpleNamespace(measurements={"indicators": [{"name": "Iron", "value": "9"}]}),
         SimpleNamespace(observation_id="o4", timestamp_s=3.0))
-    GcaStarterGameplayMixin._collect_v2_indicator_changes(policy, 3.0)
+    GcaStarterGameplayMixin._collect_indicator_changes(policy, 3.0)
     changes = [payload for kind, payload in policy.events
         if kind == "gcastarter.objective_indicator_change"]
     assert changes[1]["direction"] == "negative"
@@ -218,9 +218,9 @@ def test_indicator_baseline_is_reset_with_lifecycle_score_context():
         _trace_writer=None,
         explorer=SimpleNamespace(reset_score_baseline=lambda **kwargs: resets.append(kwargs),
             take_score_debug_events=lambda: []))
-    policy._emit_v2_debug_event = lambda kind, payload: policy.events.append((kind, dict(payload)))
+    policy._emit_debug_event = lambda kind, payload: policy.events.append((kind, dict(payload)))
     policy._emit_score_debug_events = lambda *_args: None
-    GcaStarterGameplayMixin._invalidate_v2_score_context(policy, reason="lifecycle_restart",
+    GcaStarterGameplayMixin._invalidate_score_context(policy, reason="lifecycle_restart",
         source_observation_id="o5", source_timestamp_s=4.0)
     assert policy._indicator_baselines == {}
     assert policy._indicator_source_generations == {}
@@ -239,14 +239,14 @@ def test_gameplay_text_observation_preserves_ocr_and_overlapping_execution_evide
             "started_at_s": 1.0, "completed_at_s": 2.0}],
         _lifecycle_state="active", _gameplay_confirmed=True, events=[],
         _lifecycle_confirmed_at=None)
-    policy._take_v2_lifecycle_buffered_evidence = MethodType(
-        GcaStarterGameplayMixin._take_v2_lifecycle_buffered_evidence, policy)
-    policy._emit_v2_debug_event = lambda kind, payload: policy.events.append((kind, dict(payload)))
-    GcaStarterGameplayMixin._receive_v2_gameplay_text_result(policy,
+    policy._take_lifecycle_buffered_evidence = MethodType(
+        GcaStarterGameplayMixin._take_lifecycle_buffered_evidence, policy)
+    policy._emit_debug_event = lambda kind, payload: policy.events.append((kind, dict(payload)))
+    GcaStarterGameplayMixin._receive_gameplay_text_result(policy,
         SimpleNamespace(measurements={"regions": [{"text": "Cannot reach that block",
             "bbox": [1, 2, 3, 4], "confidence": .9}]}),
         SimpleNamespace(observation_id="o2", timestamp_s=2.2))
-    GcaStarterGameplayMixin._collect_v2_gameplay_text_observations(policy, 2.2)
+    GcaStarterGameplayMixin._collect_gameplay_text_observations(policy, 2.2)
     event_type, payload = policy.events[0]
     assert event_type == "gcastarter.gameplay_text_observation"
     assert payload["source_observation_id"] == "o2"
@@ -272,8 +272,8 @@ def test_lifecycle_context_invalidation_clears_queued_text_and_failure_dedup_sta
             take_score_debug_events=lambda: []))
     policy._pending_gameplay_text_results.put((0, [{"text": "cannot"}], 1.0, "o1"))
     policy._emit_score_debug_events = lambda *_args: None
-    policy._emit_v2_debug_event = lambda *_args: None
-    GcaStarterGameplayMixin._invalidate_v2_score_context(policy, reason="lifecycle_restart")
+    policy._emit_debug_event = lambda *_args: None
+    GcaStarterGameplayMixin._invalidate_score_context(policy, reason="lifecycle_restart")
     assert policy._pending_gameplay_text_results.empty()
     assert not policy._gameplay_text_observations
     assert not policy._failure_assessment_keys
@@ -286,8 +286,8 @@ def test_failure_assessment_requires_exact_ocr_and_source_execution_evidence():
         _gameplay_text_observations=[{"source_observation_id": "o2",
             "source_timestamp_s": 2.2, "regions": [{"text": "Cannot reach that block"}],
             "executions": [{"script_id": "script-A", "execution_id": "exec-1"}]}])
-    policy._emit_v2_debug_event = lambda kind, payload: policy.events.append((kind, dict(payload)))
-    accepted = GcaStarterGameplayMixin._record_v2_failure_assessments(policy, [
+    policy._emit_debug_event = lambda kind, payload: policy.events.append((kind, dict(payload)))
+    accepted = GcaStarterGameplayMixin._record_failure_assessments(policy, [
         {"source_observation_id": "o2", "failure_message": "Cannot reach that block",
          "associated_execution_ids": ["exec-1", "fabricated"],
          "script_relevance": "relevant", "relevance_assessment": "The message names a block interaction."},
@@ -383,7 +383,7 @@ def test_ppocr_service_worker_passes_known_indicator_regions_and_keeps_result_so
     assert event["tool_results"]["GetScore"]["source"]["observation_id"] == "ep:9"
 
 
-def test_v2_submits_retained_regions_to_ppocr_service(monkeypatch):
+def test_submits_retained_regions_to_ppocr_service(monkeypatch):
     import os
     import queue
     import threading
@@ -571,6 +571,55 @@ def test_multiple_unlabeled_configured_score_regions_report_uncertainty():
     assert result["value"] is None
 
 
+def test_adjacent_score_regions_are_combined_to_separate_score_from_high_score():
+    from io import BytesIO
+    import numpy as np
+    from PIL import Image
+    from agents._gcastarter.ppocr_worker import _regions_and_text, extract_capabilities
+
+    output = BytesIO()
+    Image.new("RGB", (100, 100), "white").save(output, format="PNG")
+
+    class Detector:
+        def predict(self, _array):
+            return [{"dt_polys": []}]
+
+    class Recognizer:
+        def __init__(self):
+            self.widths = []
+
+        def predict(self, crop):
+            self.widths.append(crop.shape[1])
+            text = "Score: 0 | High Score: 2" if crop.shape[1] >= 25 else "High Score: 2"
+            return [{"rec_text": text, "rec_score": .95}]
+
+    recognizer = Recognizer()
+    indicators = [
+        {"name": "Floor", "kind": "score", "bbox_normalized": [.33, 0, .42, .30]},
+        {"name": "Score", "kind": "score", "bbox_normalized": [.43, 0, .52, .30]},
+    ]
+    _size, regions, _detect_ms, _recognize_ms = _regions_and_text(
+        Detector(), recognizer, output.getvalue(), objective_indicators=indicators)
+    score = extract_capabilities(regions, (100, 100))["GetScore"]
+
+    assert max(recognizer.widths) >= 25
+    assert score["value"] == "0"
+    assert score["high_score"] == "2"
+
+
+def test_targeted_score_does_not_promote_adjacent_labeled_value_from_partial_text():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    score = extract_capabilities([
+        {"text": "I Floor:1| sco", "bbox": [400, 0, 560, 40],
+            "confidence": .738, "targeted": True,
+            "indicator_name": "Score", "indicator_kind": "score"}],
+        (1600, 1000))["GetScore"]
+
+    assert score["value"] is None
+    assert score["status"] == "uncertain"
+
+
 def test_standalone_numeric_counter_is_not_assumed_to_be_score():
     from agents._gcastarter.ppocr_worker import extract_capabilities
 
@@ -683,7 +732,7 @@ def test_text_regions_require_vertical_and_horizontal_proximity_for_line_groupin
     assert [line["text"] for line in lines] == ["Score: 37", "Press R", "to restart"]
 
 
-def test_standalone_v2_debug_policy_starts_ppocr_and_captures_observation(monkeypatch, tmp_path):
+def test_standalone_debug_policy_starts_ppocr_and_captures_observation(monkeypatch, tmp_path):
     import asyncio
 
     from agents._gcastarter.agent import GcaStarterGameplayPolicy
@@ -703,7 +752,7 @@ def test_standalone_v2_debug_policy_starts_ppocr_and_captures_observation(monkey
     trace_events = []
     policy.trace_writer = SimpleNamespace(emit=lambda kind, payload, **kwargs:
         trace_events.append((kind, dict(payload), kwargs)))
-    policy._activate_v2_episode = lambda *args: None
+    policy._activate_episode = lambda *args: None
     game = SimpleNamespace(game_id="game-1", player=SimpleNamespace(
         context=SimpleNamespace(control_notes="Press Space to start"),
         controls=SimpleNamespace(allowed_keys=["Space"])), description="test game",
@@ -1138,6 +1187,16 @@ def test_ppocr_retries_contrast_for_punctuation_only_lifecycle_region():
     assert detector.calls == 2
     assert capabilities["StartRestart"]["state"] == "restart"
     assert "MISSIONSUCCESS" in capabilities["StartRestart"]["text"]
+
+
+def test_lifecycle_classifier_accepts_fused_completion_text_with_trailing_ocr_error():
+    from agents._gcastarter.start_restart import _classify_lifecycle
+
+    result = _classify_lifecycle("Battery 0 MISSIONSUCCESSF", (), (1600, 1000))
+    unrelated = _classify_lifecycle("Battery 0 MISSILESUCCESSF", (), (1600, 1000))
+
+    assert result.state == "restart"
+    assert unrelated.state == "unknown"
 
 
 def test_ppocr_does_not_retry_clean_active_lifecycle_text():

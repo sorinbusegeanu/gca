@@ -159,10 +159,12 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
             "verified_route_step_feedback",
             "lumine_cpu_verified_recovery", "productive_persistence"}
     if agent == "gcastarter":
+        strategic_scripts_enabled = config.get("gcastarter_architecture") in {
+            "strategic_scripts", "script_v2"}
         if definition.capability_id == "gcastarter_strategic_script_queue":
-            return config.get("gcastarter_architecture") == "script_v2"
+            return strategic_scripts_enabled
         if definition.capability_id == "gcastarter_strategic_recovery_assistance":
-            return (config.get("gcastarter_architecture") == "script_v2" and
+            return (strategic_scripts_enabled and
                 config.get("gcastarter_backend", "gamescaling") not in {None, "none"} and
                 not bool(config.get("cpu_only", False)))
         if definition.capability_id == "gcastarter_training_memory_consolidation":
@@ -183,21 +185,21 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
             return bool(config.get("gcastarter_debug", False))
         if definition.capability_id == "gcastarter_ppocr_service":
             return bool(config.get("gcastarter_debug", False) and
-                config.get("gcastarter_architecture") == "script_v2" and
+                strategic_scripts_enabled and
                 config.get("gcastarter_ppocr_enabled", True))
         if definition.capability_id == "gcastarter_objective_indicator_change_logging":
             return bool(config.get("gcastarter_debug", False) and
-                config.get("gcastarter_architecture") == "script_v2" and
+                strategic_scripts_enabled and
                 config.get("gcastarter_ppocr_enabled", True))
         if definition.capability_id == "gcastarter_objective_reward_learning":
-            return config.get("gcastarter_architecture") == "script_v2"
+            return strategic_scripts_enabled
         if definition.capability_id == "gcastarter_gameplay_failure_feedback":
             return bool(config.get("gcastarter_debug", False) and
-                config.get("gcastarter_architecture") == "script_v2" and
+                strategic_scripts_enabled and
                 config.get("gcastarter_ppocr_enabled", True))
         if definition.capability_id == "gcastarter_gameplay_outcome_assessment":
             return bool(config.get("gcastarter_debug", False) and
-                config.get("gcastarter_architecture") == "script_v2" and
+                strategic_scripts_enabled and
                 not bool(config.get("cpu_only", False)))
         return definition.capability_id in {
             "runtime_initialization", "visual_capture_processing",

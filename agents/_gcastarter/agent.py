@@ -15,7 +15,7 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
 
     def __init__(self, config: Mapping[str, Any] | None = None):
         config = dict(config or {})
-        self.script_v2 = True
+        self.strategic_scripts_enabled = True
         self.cpu_only = bool(config.get("gcastarter_cpu_only", False))
         self.eval_start_restart = bool(config.get("gcastarter_eval_start_restart", False))
         self._ppocr_enabled = bool(config.get("gcastarter_ppocr_enabled", True))
@@ -24,12 +24,12 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
         self.backend = "cpu" if self.cpu_only else str(
             config.get("gcastarter_strategic_backend", "codex_app_server"))
         if not self.cpu_only and self.backend not in {"codex_app_server", "gamescaling"}:
-            raise ValueError("GCA Starter V2 strategic backend must be codex_app_server or gamescaling")
+            raise ValueError("GCA Starter strategic backend must be codex_app_server or gamescaling")
         self.strategic_prompt_variant = str(
             config.get("gcastarter_strategic_prompt_variant", "v1")).lower()
         if self.strategic_prompt_variant not in {"v1", "v2", "v3", "v4", "v5"}:
-            raise ValueError("GCA Starter V2 strategic prompt variant must be v1, v2, v3, v4 or v5")
-        self._initialize_v2_configuration(config)
+            raise ValueError("GCA Starter strategic prompt variant must be v1, v2, v3, v4 or v5")
+        self._initialize_configuration(config)
         self.strategic_model_id = ("cpu-only" if self.cpu_only else str(
             config.get("gamescaling_model") or
             ("gpt-6-luna" if self.backend == "codex_app_server" else "gamescaling")))
@@ -66,7 +66,7 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
         self.debug_dump_writer = None
         self._ppocr_service = None
         self._last_action_source = None
-        self._reset_v2_episode_state()
+        self._reset_episode_state()
 
     @property
     def trace_writer(self):
@@ -92,8 +92,8 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
     def _invalidate_episode_requests(self):
         if self.client is not None:
             self.client.invalidate_pending()
-        if getattr(self, "script_v2", False):
-            self._terminalize_v2_strategic_requests("episode ended")
+        if getattr(self, "strategic_scripts_enabled", False):
+            self._terminalize_strategic_requests("episode ended")
         task, self._strategic_task = self._strategic_task, None
         if task is not None and not task.done():
             task.cancel()
@@ -163,10 +163,10 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
             self._ppocr_service = PPOCRService(
                 self.debug_dump_writer, root=Path(__file__).resolve().parents[2],
                 trace_writer=self._trace_writer if self.debug_dump_enabled else None,
-                score_callback=self._receive_v2_score_result,
-                lifecycle_callback=self._receive_v2_lifecycle_result,
-                indicator_callback=self._receive_v2_indicator_result,
-                text_callback=self._receive_v2_gameplay_text_result)
+                score_callback=self._receive_score_result,
+                lifecycle_callback=self._receive_lifecycle_result,
+                indicator_callback=self._receive_indicator_result,
+                text_callback=self._receive_gameplay_text_result)
         elif self._ppocr_enabled:
             await asyncio.to_thread(self._ppocr_service.update_sinks,
                 self.debug_dump_writer,
@@ -176,7 +176,7 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
             self._ppocr_service = None
         if self.client is not None:
             await self.client.activate(context, system_prompt=self._strategic_system_prompt())
-        self._activate_v2_episode(context, game, player_context)
+        self._activate_episode(context, game, player_context)
 
     async def finish_episode(self) -> None:
         await self._stop_strategic_background_work()
@@ -218,4 +218,4 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
             await self.client.close()
 
     async def decide(self, observation, **_kwargs):
-        return await self._decide_script_v2(observation)
+        return await self._decide_script(observation)

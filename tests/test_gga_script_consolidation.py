@@ -141,7 +141,7 @@ def _generated_execution_events(script, source, observations):
 
 @pytest.mark.parametrize("source", ["gcastarter_strategic_script", "gcastarter_cpu_script",
                                      "gcastarter_lifecycle_script"])
-def test_generated_scripts_are_collected_when_executed_by_each_v2_source(tmp_path, source):
+def test_generated_scripts_are_collected_when_executed_by_each_source(tmp_path, source):
     script = {"script_id": "exp-shift", "steps": [_step(["ArrowLeft"])]}
     events = _generated_execution_events(script, source,
         [("obs-1", 0, ["ArrowLeft"])])

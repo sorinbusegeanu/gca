@@ -1,4 +1,4 @@
-"""Run GCA Starter V2 through the official GGA runtime and evaluator."""
+"""Run GCA Starter through the official GGA runtime and evaluator."""
 
 from __future__ import annotations
 
@@ -18,15 +18,15 @@ import urllib.error
 import urllib.request
 
 from gca.gga import OFFICIAL_GAME_ORDER, aggregate_gga_scores
-from gca.gga_official_benchmark import run_gcastarter_v2_benchmark
+from gca.gga_official_benchmark import run_gcastarter_benchmark
 from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
-    GcaStarterV2Config, ScriptExecutionSettings, StrategicModelSettings,
+    GcaStarterConfig, ScriptExecutionSettings, StrategicModelSettings,
     StrategicPromptSettings)
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V3.3.83"
-BENCHMARK_VERSION = "V3.3.83-GCA-Starter"
+VERSION = "V3.3.100"
+BENCHMARK_VERSION = "V3.3.100-GCA-Starter"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 FASTEVAL3_GAME_ORDER = OFFICIAL_GAME_ORDER
 MODEL_NAMES = {
@@ -244,7 +244,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-postmortem", action="store_true",
         help="after gameplay, skip post-game analysis and report scores and model response times")
     parser.add_argument("--strategic-prompt", choices=("v1", "v2", "v3", "v4", "v5"), default="v1",
-        help="V2 strategic prompt variant (default: v1)")
+        help="Strategic prompt variant (default: v1)")
     fast_modes = parser.add_mutually_exclusive_group()
     fast_modes.add_argument("--fasteval", action="store_true",
         help="run Asteroid Capitalist and Off Line once for 100 seconds each (unless --duration overrides)")
@@ -261,7 +261,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     return parser
 
 
-async def _run_training_games(v2_config: GcaStarterV2Config,
+async def _run_training_games(config: GcaStarterConfig,
                               game_order: tuple[str, ...], output: Path,
                               stdout_lines: list[str]) -> int:
     """Play training games sequentially without accumulating transferable memory."""
@@ -271,18 +271,18 @@ async def _run_training_games(v2_config: GcaStarterV2Config,
     for index, game_id in enumerate(game_order, start=1):
         game_output = training_root / f"{index:02d}-{game_id}"
         evaluation = EvaluationSettings(game_ids=(game_id,),
-            duration_s=v2_config.evaluation.duration_s, repetitions=1,
-            seed=v2_config.evaluation.seed,
-            benchmark_version=v2_config.evaluation.benchmark_version,
-            run_id=f"{v2_config.evaluation.run_id}-train-{index:02d}-{game_id}",
-            output=game_output, artifact_profile=v2_config.evaluation.artifact_profile,
+            duration_s=config.evaluation.duration_s, repetitions=1,
+            seed=config.evaluation.seed,
+            benchmark_version=config.evaluation.benchmark_version,
+            run_id=f"{config.evaluation.run_id}-train-{index:02d}-{game_id}",
+            output=game_output, artifact_profile=config.evaluation.artifact_profile,
             no_postmortem=True)
-        one_game = GcaStarterV2Config(evaluation=evaluation,
-            strategic_model=v2_config.strategic_model,
-            strategic_prompt=v2_config.strategic_prompt,
-            script_execution=v2_config.script_execution, debug=v2_config.debug)
+        one_game = GcaStarterConfig(evaluation=evaluation,
+            strategic_model=config.strategic_model,
+            strategic_prompt=config.strategic_prompt,
+            script_execution=config.script_execution, debug=config.debug)
         print(f"training_game={index}/{len(game_order)} game={game_id}", flush=True)
-        status = await run_gcastarter_v2_benchmark(one_game)
+        status = await run_gcastarter_benchmark(one_game)
         if status != 0:
             raise RuntimeError(f"training gameplay failed for {game_id} with status {status}")
         row = {"game_id": game_id, "gameplay_status": "complete",
@@ -515,7 +515,7 @@ def main(argv: list[str] | None = None) -> int:
         screenshot_interval_s=cli.sample_freq,
         max_scripts=cli.max_scripts, max_words=cli.max_words,
         max_images=cli.llm_img)
-    v2_config = GcaStarterV2Config(
+    config = GcaStarterConfig(
         evaluation=EvaluationSettings(game_ids=tuple(game_order), duration_s=duration_s,
             repetitions=run_count, seed=67, benchmark_version=BENCHMARK_VERSION,
             run_id=run_id, output=output, eval_start_restart=eval_start_restart,
@@ -531,7 +531,7 @@ def main(argv: list[str] | None = None) -> int:
     emit_stdout(f"version={VERSION}")
     if cli.train:
         try:
-            return asyncio.run(_run_training_games(v2_config, tuple(game_order), output,
+            return asyncio.run(_run_training_games(config, tuple(game_order), output,
                                                    stdout_lines))
         except KeyboardInterrupt:
             print("GCA Starter training interrupted", file=sys.stderr)
@@ -542,7 +542,7 @@ def main(argv: list[str] | None = None) -> int:
     captured_stdout, captured_stderr = io.StringIO(), io.StringIO()
     try:
         with redirect_stdout(captured_stdout), redirect_stderr(captured_stderr):
-            status = asyncio.run(run_gcastarter_v2_benchmark(v2_config,
+            status = asyncio.run(run_gcastarter_benchmark(config,
                 game_started=lambda game_name: emit_stdout(game_start_line(str(game_name)))))
     except KeyboardInterrupt:
         print("GCA Starter run interrupted", file=sys.stderr)

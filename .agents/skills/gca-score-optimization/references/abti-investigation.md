@@ -73,6 +73,46 @@ current working implementation.
 Unavailable numeric measurements are `null`; a measured zero is `0`. Do not replace
 missing data with zero or infer an event from a count that lacks supporting IDs.
 
+## Qualitative gameplay assessment
+
+Before choosing a correction in each optimization iteration, create
+`<benchmark-artifact-directory>/gameplay_assessment.md`. Use the deterministic
+report to locate evidence; form conclusions by inspecting the actual evidence.
+Cover each area below and state observed behaviour, quality, evidence and
+improvement opportunities:
+
+1. **Game understanding:** mechanics, rules, controls, objectives and scoring
+   opportunities.
+2. **Perception:** state recognition, OCR, object identification and spatial
+   grounding.
+3. **Strategic reasoning:** correctness, relevance and applicability of actual
+   model responses.
+4. **CPU decisions:** whether selected scripts fit the current gameplay state
+   and objective.
+5. **Execution:** correspondence between requested actions, confirmed physical
+   inputs and subsequent outcomes.
+6. **Adaptation:** response to failure, ineffective actions, changing states and
+   new opportunities.
+7. **Learning and memory:** discovery, retention and reuse of successful
+   strategies.
+8. **Score optimization:** productive behaviours, missed opportunities and
+   supported explanations for limited score progression.
+
+Inspect the exact request context and response for each strategic conclusion.
+Trace recommendations through registration, CPU selection, execution and
+observed outcomes. Inspect later requests to see whether prior results informed
+subsequent recommendations. Separate model reasoning deficiencies from harness
+defects. Label confirmed defects and hypotheses separately. If an artifact is
+missing or a cause cannot be established, say so.
+
+The assessment should state overall gameplay quality, successful behaviours,
+missed scoring opportunities and prioritized improvement opportunities with
+expected score impact. Cite concrete screenshot, observation, request,
+execution and source references. Quantitative latency and counts support the
+assessment but do not establish qualitative effectiveness or causality. Keep
+this assessment separate from the deterministic postmortem and preserve it in
+the benchmark artifact directory.
+
 ## Verify findings against raw evidence
 
 1. Select the highest-impact score or gameplay issue in the Markdown overview and locate its episode in JSON.
@@ -80,7 +120,12 @@ missing data with zero or infer an event from a count that lacks supporting IDs.
 3. Inspect source screenshots around the observation timestamps. Compare the visible state with OCR text, detected indicators and target coordinates.
 4. For strategic recommendations, inspect the matching prompt and response, registered script definition, arbitration event and physical execution evidence.
 5. Check the current implementation before describing a root cause. Keep ambiguous associations and unavailable artifacts explicit; do not turn correlation into causation.
-6. Prioritize a targeted, general-purpose correction by expected score impact, add a focused regression, then use the main skill's matched benchmark and retain/revert loop.
+6. Write the required qualitative gameplay assessment before selecting a fix.
+7. Prioritize a targeted, general-purpose correction by expected score impact,
+   add a focused regression, then use the main skill's matched benchmark and
+   retain/revert loop. After benchmarking, compare the new assessment with the
+   reference assessment and record whether the observed gameplay changed as
+   expected.
 
 ## Interpretation limits
 

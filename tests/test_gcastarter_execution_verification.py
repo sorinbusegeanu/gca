@@ -48,7 +48,7 @@ def test_verifier_marks_dispatched_step_without_native_completion_partial():
         requested_inputs={"keys": ["a"], "mouse_buttons": [], "wheel": 0},
         requested_duration_ms=100, dispatch_events=[{"script_execution_id": "inv",
             "script_step_index": 2, "event": "keydown", "key": "a"}],
-        completion_events=[])
+        completion_events=[], frame_duration_ms=50)
     assert record.status == "partial"
     assert record.actual_duration_ms is None
 
@@ -57,7 +57,10 @@ def test_trace_assembler_uses_the_same_record_for_arbitration_dispatch_and_compl
     events = [
         {"event_type": "gcastarter.script_arbitration", "correlations": {
             "script_execution_id": "inv", "request_id": "req"}, "payload": {
-            "script_id": "fire-right", "step_index": 0, "dispatched_ms": 200}},
+            "script_id": "fire-right", "step_index": 0, "dispatched_ms": 200,
+            "requested_inputs": {"keys": ["d"], "mouse_buttons": ["left"],
+                "mouse_position": [0.5, 0.5], "wheel": 0},
+            "viewport_width": 1280, "viewport_height": 720}},
         {"event_type": "input.dispatched", "correlations": {"script_execution_id": "inv",
             "execution_id": "native", "script_step_index": 0}, "payload": {
             "event": "input_state", "physical_input_state": {"keys": ["d"],
@@ -971,7 +974,8 @@ def test_mouse_click_does_not_reuse_prior_pointer_position():
         ], completion_events=[{"script_execution_id": "inv", "script_step_index": 0,
             "execution_id": "native", "state": "completed", "started_frame": 10,
             "terminated_frame": 11, "frame_duration_ms": 50,
-            "held_keys": [], "held_buttons": []}])
+            "held_keys": [], "held_buttons": []}], frame_duration_ms=50,
+        viewport=(1280, 720))
 
     assert record.status == "mismatch"
 
@@ -1019,7 +1023,7 @@ def test_non_hold_idle_pointer_and_scroll_actions_do_not_require_hold_evidence(r
             "execution_id": "native", "state": "completed",
             "started_frame": 0, "terminated_frame": 2, "frame_duration_ms": 50,
             "held_keys": [], "held_buttons": [], "wheel": requested["wheel"]}],
-        frame_duration_ms=50)
+        frame_duration_ms=50, viewport=(1280, 720) if position else None)
 
     assert record.status == "completed"
     assert record.actual_duration_ms == pytest.approx(100)

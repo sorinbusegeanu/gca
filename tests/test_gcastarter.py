@@ -1001,17 +1001,17 @@ def test_missing_indicator_measurement_keeps_last_valid_baseline():
         _score_context_generation=0, _lifecycle_state="active",
         _gameplay_confirmed=True, _score_execution_history=[], events=[])
     policy._indicator_numeric_value = GcaStarterGameplayMixin._indicator_numeric_value
-    policy._take_v2_lifecycle_buffered_evidence = lambda kind, pending, now: \
-        GcaStarterGameplayMixin._take_v2_lifecycle_buffered_evidence(
+    policy._take_lifecycle_buffered_evidence = lambda kind, pending, now: \
+        GcaStarterGameplayMixin._take_lifecycle_buffered_evidence(
             policy, kind, pending, now)
-    policy._emit_v2_debug_event = lambda *_args: None
+    policy._emit_debug_event = lambda *_args: None
     policy._indicator_baselines["ore"] = {"name": "Ore", "value": 8,
         "kind": "resource", "source_observation_id": "o1",
         "source_timestamp_s": 1.0}
     policy._pending_indicator_results.put((0,
         ({"name": "Ore", "value": None, "kind": "resource"},), 2.0, "o2"))
 
-    changes = GcaStarterGameplayMixin._collect_v2_indicator_changes(policy, 2.0)
+    changes = GcaStarterGameplayMixin._collect_indicator_changes(policy, 2.0)
 
     assert changes == []
     assert policy._indicator_baselines["ore"]["value"] == 8
@@ -1249,7 +1249,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
         ]}]}), encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
 
     assert runner.main(argv) == 0
     assert observed["model"] == expected_model
@@ -1299,7 +1299,7 @@ def test_runner_reports_unavailable_model_response_p95_when_no_calls(monkeypatch
         ]}]}), encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
     assert runner.main([]) == 0
     output = capsys.readouterr()
     assert output.out.splitlines()[-1] == "model_response_time_p95=N/A"
@@ -1379,13 +1379,13 @@ def test_gcastarter_game_option_runs_only_selected_official_game(
                 "model_response_latency_s": []}]}]}), encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
     assert runner.main(["--game", "cavebots", "--duration", "42"]) == 0
     assert observed == {"game_ids": ("cavebots",), "duration_s": 42.0}
     assert "cavebots raw=25 normalized=0.250000" in capsys.readouterr().out
 
 
-def test_v2_runner_rejects_non_codex_models():
+def test_runner_rejects_non_codex_models():
     import tools.gcastarter as runner
 
     with pytest.raises(SystemExit):
@@ -1428,7 +1428,7 @@ def test_gcastarter_cpu_mode_passes_cpu_backend_without_model_preflight(
             encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
     assert runner.main(["--cpu", "--qwen4", "--reasoning", "medium", "--fasteval"]) == 0
     assert observed == {"backend": "cpu", "model": "cpu-only", "cpu_only": True,
         "strategic_model": None, "strategic_prompt": None}
@@ -1439,12 +1439,22 @@ def test_gcastarter_cpu_policy_initializes_without_strategic_components():
     from agents.gga_adapter import _default_harness_factory
 
     policy = _default_harness_factory({"agent_kind": "gcastarter",
-        "gcastarter_architecture": "script_v2", "gcastarter_cpu_only": True})
+        "gcastarter_architecture": "strategic_scripts", "gcastarter_cpu_only": True})
     assert isinstance(policy, GcaStarterGameplayPolicy)
     assert policy.cpu_only is True
     assert policy.client is None
     assert not hasattr(policy, "reasoning_memory")
     assert policy.controller_id == "cpu"
+
+
+def test_legacy_script_architecture_value_remains_supported():
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
+    from agents.gga_adapter import _default_harness_factory
+
+    policy = _default_harness_factory({"agent_kind": "gcastarter",
+        "gcastarter_architecture": "script_v2", "gcastarter_cpu_only": True})
+    assert isinstance(policy, GcaStarterGameplayPolicy)
+    assert policy.strategic_scripts_enabled is True
 
 
 def test_gcastarter_cpu_decisions_do_not_touch_strategic_pipeline(monkeypatch):
@@ -1473,10 +1483,10 @@ def test_gcastarter_cpu_decisions_do_not_touch_strategic_pipeline(monkeypatch):
     assert policy.metrics["model_calls"] == 0
 
 
-def test_v2_official_boundary_persists_only_v2_configuration(monkeypatch, tmp_path):
+def test_official_boundary_persists_only_starter_configuration(monkeypatch, tmp_path):
     import asyncio
     from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
-        GcaStarterV2Config, ScriptExecutionSettings, StrategicModelSettings,
+        GcaStarterConfig, ScriptExecutionSettings, StrategicModelSettings,
         StrategicPromptSettings)
     import gca.gga_official_benchmark as official
     import gca.gga_official_benchmark as benchmark
@@ -1489,7 +1499,7 @@ def test_v2_official_boundary_persists_only_v2_configuration(monkeypatch, tmp_pa
         return 0
 
     monkeypatch.setattr(official, "run_official_gga_benchmark", fake_official_runner)
-    config = GcaStarterV2Config(
+    config = GcaStarterConfig(
         evaluation=EvaluationSettings(("asteroid_capitalist",), 12, 1, 67,
             BENCHMARK_VERSION, "run-v2", tmp_path, no_postmortem=True),
         strategic_model=StrategicModelSettings("gamescaling", "qwen4-35b-a3b-compact",
@@ -1498,7 +1508,7 @@ def test_v2_official_boundary_persists_only_v2_configuration(monkeypatch, tmp_pa
         script_execution=ScriptExecutionSettings(), debug=DebugSettings(True),
         ppocr_enabled=False)
 
-    assert asyncio.run(benchmark.run_gcastarter_v2_benchmark(config)) == 0
+    assert asyncio.run(benchmark.run_gcastarter_benchmark(config)) == 0
     persisted = observed["config"]
     agent = observed["agent_config"]
     assert set(persisted) == {"suite", "run_id", "benchmark_version", "games",
@@ -1513,7 +1523,7 @@ def test_v2_official_boundary_persists_only_v2_configuration(monkeypatch, tmp_pa
     assert "tactical" not in repr(persisted).casefold()
     assert "agent57" not in repr(agent).casefold()
     assert "tactical" not in repr(agent).casefold()
-    assert agent["gcastarter_architecture"] == "script_v2"
+    assert agent["gcastarter_architecture"] == "strategic_scripts"
     assert agent["gcastarter_strategic_backend"] == "gamescaling"
     assert agent["gcastarter_ppocr_enabled"] is False
 
@@ -1540,7 +1550,7 @@ def test_no_postmortem_cli_skips_analysis_and_keeps_score_response_summary(
             encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
     assert runner.main(["--cpu", "--no-postmortem"]) == 0
     output = capsys.readouterr().out
     assert captured["no_postmortem"] is True
@@ -1571,7 +1581,7 @@ def test_postmortem_disabled_does_not_import_or_call_analysis(monkeypatch, tmp_p
     ("gamescaling", "qwen4-35b-a3b-compact", "http://127.0.0.1:8080/v1"),
     ("gamescaling", "glimmer-nvfp4", "http://127.0.0.1:8080/v1"),
 ])
-def test_v2_policy_builds_each_openai_compatible_model_client(
+def test_policy_builds_each_openai_compatible_model_client(
         backend, model, endpoint):
     from agents._gcastarter.agent import GcaStarterGameplayPolicy
     policy = GcaStarterGameplayPolicy({"gcastarter_strategic_backend": backend,
@@ -1584,7 +1594,7 @@ def test_v2_policy_builds_each_openai_compatible_model_client(
     policy.client._semantic_session.close()
 
 
-def test_v2_policy_constructs_codex_app_server_backend():
+def test_policy_constructs_codex_app_server_backend():
     import asyncio
     from agents._gcastarter.agent import GcaStarterGameplayPolicy
     policy = GcaStarterGameplayPolicy({"gcastarter_strategic_backend": "codex_app_server",
@@ -1594,7 +1604,7 @@ def test_v2_policy_constructs_codex_app_server_backend():
     asyncio.run(policy.close())
 
 
-def test_v2_cli_help_contains_only_starter_options(capsys):
+def test_cli_help_contains_only_starter_options(capsys):
     import tools.gcastarter as runner
 
     with pytest.raises(SystemExit) as raised:
@@ -1608,7 +1618,7 @@ def test_v2_cli_help_contains_only_starter_options(capsys):
     assert "--agent" not in help_text
 
 
-def test_gcastarter_v2_runner_selects_codex_app_server():
+def test_gcastarter_runner_selects_codex_app_server():
     from tools.gcastarter import _argument_parser
 
     args = _argument_parser().parse_args([])
@@ -1625,7 +1635,7 @@ def test_ppocr_off_cli_flag_disables_ppocr_and_defaults_on():
     assert parser.parse_args(["--ppocr-off"]).ppocr_off is True
 
 
-def test_gcastarter_v3_training_flag_and_findings_default():
+def test_gcastarter_training_flag_and_findings_default():
     from tools.gcastarter import _argument_parser
 
     args = _argument_parser().parse_args(["--train"])
@@ -1710,7 +1720,7 @@ def test_gcastarter_runner_passes_llm_frequency_to_runtime(
                 for game in args.evaluation.game_ids]}]}), encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
     assert runner.main(["--llm-freq", "3.5", "--wait-llm-call", "24.5", "--max-scripts", "12",
         "--max-words", "97", "--sample-freq", "0.4", "--llm-img", "4",
         "--fasteval"]) == 0
@@ -1825,6 +1835,8 @@ def test_strategic_prompt_v5_is_selectable_and_requests_a_bounded_plan():
     profile = json.loads(Path(
         "agents/_gcastarter/prompt_profiles/strategic_scripts_v2_v5.json").read_text())
     assert "current gameplay plan" in profile["system_prompt"]
+    assert "identify the controllable player separately from objectives" in profile["system_prompt"]
+    assert "Track the player across screenshots" in profile["system_prompt"]
     assert "{gameplay_plan}" in profile["user_prompt"]
     assert "within 50 words" in profile["user_prompt"]
     assert "{episode_memory}" in profile["user_prompt"]
@@ -1876,7 +1888,7 @@ def test_gcastarter_qwen38_runner_uses_configured_local_endpoint(
                 for game in args.evaluation.game_ids]}]}), encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
 
     assert runner.main(["--qwen3.8", "--fasteval", "--strategic-prompt", "v2"]) == 0
     expected_endpoint = "http://127.0.0.1:30002/v1"
@@ -1923,7 +1935,7 @@ def test_gcastarter_qwen4_runner_uses_strata_endpoint(
                 for game in args.evaluation.game_ids]}]}), encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
 
     assert runner.main(["--qwen4", "--fasteval", "--strategic-prompt", "v2"]) == 0
     expected_endpoint = "http://127.0.0.1:8080/v1"
@@ -1957,7 +1969,7 @@ def test_gcastarter_glimmer_runner_uses_strata_endpoint(
                 for game in args.evaluation.game_ids]}]}), encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
 
     assert runner.main(["--glimmer", "--fasteval", "--strategic-prompt", "v3"]) == 0
     expected_endpoint = "http://127.0.0.1:8080/v1"
@@ -1986,7 +1998,7 @@ def test_gcastarter_reasoning_cli_overrides_qwen4_default(
              "status": "complete"} for game in args.evaluation.game_ids]}]}), encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
     assert runner.main(["--qwen4", "--reasoning", "high", "--fasteval"]) == 0
     assert observed["reasoning"] == "high"
     assert f"version={runner.VERSION}" in capsys.readouterr().out
@@ -2011,7 +2023,7 @@ def test_gcastarter_qwen4_reasoning_off_reaches_local_api_configuration(
              "status": "complete"} for game in args.evaluation.game_ids]}]}), encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
     assert runner.main(["--qwen4", "--reasoning", "off", "--fasteval"]) == 0
     assert observed["reasoning"] == "off"
     assert f"version={runner.VERSION}" in capsys.readouterr().out
@@ -2045,7 +2057,7 @@ def test_gcastarter_reasoning_cli_overrides_codex_effort(
                 for game in args.evaluation.game_ids]}]}), encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
     assert runner.main(["--reasoning", "low", "--fasteval"]) == 0
     assert observed["effort"] == "low"
     assert f"version={runner.VERSION}" in capsys.readouterr().out
@@ -2124,13 +2136,13 @@ def test_gamescaling_structured_request_sets_strata_reasoning_effort():
     assert captured["body"]["reasoning_effort"] == "low"
 
 
-def test_script_v2_accepts_gamescaling_client_for_qwen_strategic_inference():
+def test_strategic_scripts_accept_gamescaling_client_for_qwen_inference():
     from agents._gcastarter.agent import GcaStarterGameplayPolicy
     policy = GcaStarterGameplayPolicy({
         "gcastarter_strategic_backend": "gamescaling", "gamescaling_model": "qwen3.8-27b-iq3-s",
         "gamescaling_api_url": "http://127.0.0.1:30002/v1"})
     try:
-        assert policy.script_v2
+        assert policy.strategic_scripts_enabled
         assert policy.backend == "gamescaling"
         assert policy.strategic_model_id == "qwen3.8-27b-iq3-s"
         assert policy.client.model == "qwen3.8-27b-iq3-s"
@@ -2153,7 +2165,7 @@ def _jpeg() -> bytes:
 
 @pytest.mark.parametrize(("duration_args", "expected_duration"), [([], 100.0),
     (["--duration", "73"], 73.0)])
-def test_gcastarter_fasteval_cli_selects_two_game_v2_profile(
+def test_gcastarter_fasteval_cli_selects_two_game_profile(
         duration_args, expected_duration, monkeypatch, tmp_path, capsys):
     import json
     from pathlib import Path
@@ -2179,7 +2191,7 @@ def test_gcastarter_fasteval_cli_selects_two_game_v2_profile(
             "runs": [{"games": rows}]}), encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
 
     assert runner.main(["--fasteval", *duration_args, "--debug"]) == 0
     assert observed == {
@@ -2214,7 +2226,7 @@ def test_gcastarter_fasteval_absent_preserves_standard_profile(monkeypatch, tmp_
             "runs": [{"games": rows}]}), encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
 
     assert runner.main([]) == 0
     assert observed == {"games": ",".join(OFFICIAL_GAME_ORDER), "duration_s": 300.0}
@@ -2248,7 +2260,7 @@ def test_gcastarter_fasteval5_runs_five_times_and_reports_per_game_averages(
             "aggregate_score": .35}), encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
 
     assert runner.main(["--fasteval5"]) == 0
 
@@ -2288,7 +2300,7 @@ def test_fasteval5_fails_when_any_game_has_fewer_than_five_successful_runs(
         Path(args.evaluation.output, "results.json").write_text(json.dumps({"runs": runs}), encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
     assert runner.main(["--fasteval5"]) != 0
     output = capsys.readouterr()
     assert "off_line average raw=N/A normalized=N/A (4/5 runs)" in output.out
@@ -2323,7 +2335,7 @@ def test_fasteval3_runs_three_times_and_reports_per_game_averages(
         (output / "results.json").write_text(json.dumps({"runs": runs}), encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
 
     assert runner.main(["--fasteval3"]) == 0
     assert observed == {"runs": 3, "duration": 100.0,
@@ -2354,7 +2366,7 @@ def test_fasteval3_fails_when_repetition_is_missing(monkeypatch, tmp_path, capsy
         Path(args.evaluation.output, "results.json").write_text(json.dumps({"runs": runs}), encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
     assert runner.main(["--fasteval3"]) != 0
     output = capsys.readouterr()
     assert "off_line average raw=N/A normalized=N/A (2/3 runs)" in output.out
@@ -2371,7 +2383,7 @@ def test_fasteval_modes_are_mutually_exclusive():
         _argument_parser().parse_args(["--fasteval3", "--fasteval5"])
 
 
-def test_v2_cli_excludes_tactical_and_agent57_prompt_overrides():
+def test_cli_excludes_tactical_and_agent57_prompt_overrides():
     from tools.gcastarter import _argument_parser
     from agents._gcastarter.adaptive_strategy import VisibleScoreReader
 

@@ -198,6 +198,14 @@ def test_lifecycle_classifier_handles_fused_mission_success_from_ppocr():
     assert recognition.state == "restart"
 
 
+def test_lifecycle_classifier_accepts_ppocr_restart_label_with_one_trailing_error():
+    # Captured at gga-1:blarglike:1180 in V3.3.93. PP-OCR saw only this
+    # high-confidence lifecycle label from the visible success/restart banner.
+    recognition = feature._classify_lifecycle("restartl", [], (1600, 1000))
+
+    assert recognition.state == "restart"
+
+
 def test_new_restart_opportunity_does_not_reuse_old_start_confirmation(monkeypatch):
     _recognition(monkeypatch,
         feature.LifecycleRecognition("start", "PRESS SPACE TO START", start_key="Space"),
@@ -560,7 +568,7 @@ def test_declared_lifecycle_key_precedes_grounded_visible_button_candidate(monke
         "mouse_position": [.5, .5], "wheel": 0, "duration_ms": 50}
 
 
-def test_off_line_v2_runtime_executes_start_key_outside_gameplay_control_list(monkeypatch):
+def test_off_line_runtime_executes_start_key_outside_gameplay_control_list(monkeypatch):
     import asyncio
     from types import SimpleNamespace
     import numpy as np
@@ -587,7 +595,7 @@ def test_off_line_v2_runtime_executes_start_key_outside_gameplay_control_list(mo
     assert action["steps"][1]["keys"] == ["Space"]
 
 
-def test_v2_yields_gameplay_after_completed_start_while_transition_is_assessed(monkeypatch):
+def test_runtime_yields_gameplay_after_completed_start_while_transition_is_assessed(monkeypatch):
     import asyncio
     from types import SimpleNamespace
     import numpy as np
@@ -1120,7 +1128,7 @@ def test_evaluator_does_not_confirm_visual_change_without_active_evidence():
     assert monitor.pending is not None
 
 
-def test_visual_change_after_recovery_action_is_progress_not_active_confirmation(monkeypatch):
+def test_unclassified_changed_screen_after_recovery_defaults_to_active(monkeypatch):
     root = Path(__file__).resolve().parents[1] / "tests/fixtures/lifecycle"
     title = (root / "offline_title_after_death.jpg").read_bytes()
     changed = (root / "offline_active.jpg").read_bytes()
@@ -1133,16 +1141,14 @@ def test_visual_change_after_recovery_action_is_progress_not_active_confirmation
     action = controller.observe(title, elapsed_s=0, observation_id="title",
         allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
 
-    progress = controller.observe(changed, elapsed_s=.2, observation_id="changed-1",
+    result = controller.observe(changed, elapsed_s=.2, observation_id="changed-1",
         previous_execution_status="completed", previous_script_id="start-space",
         previous_execution_attempt_id=action.attempt_id,
         allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
-    follow_up = controller.observe(changed, elapsed_s=.4, observation_id="changed-2",
-        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
 
-    assert progress.status == feature.RecoveryStatus.RECOVERY_PROGRESS
-    assert progress.state == "start"
-    assert follow_up.state != "active"
+    assert result.state == "active"
+    assert not result.owns_input
+    assert not result.transition_confirmed
 
 
 def test_static_start_instruction_does_not_classify_initial_screen_as_start(monkeypatch):

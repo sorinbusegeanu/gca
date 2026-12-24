@@ -77,7 +77,7 @@ def test_episode_memory_retains_updates_and_resets_at_episode_boundary():
 
     policy = object.__new__(GcaStarterGameplayMixin)
     policy._strategic_initial_wait_s = 10.0
-    policy._reset_v2_episode_state()
+    policy._reset_episode_state()
     policy._episode_memory = apply_memory_updates([], [{
         "op": "ADD", "id": "rule", "category": "MECHANICS",
         "content": "Space begins a round."}])
@@ -86,7 +86,7 @@ def test_episode_memory_retains_updates_and_resets_at_episode_boundary():
         "content": "Short bursts avoid overshooting."}])
     assert {entry["id"] for entry in policy._episode_memory} == {"rule", "tech"}
 
-    policy._reset_v2_episode_state()
+    policy._reset_episode_state()
     assert policy._episode_memory == []
 
 

@@ -70,11 +70,12 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.3.83"
-    assert BENCHMARK_VERSION == "V3.3.83-GCA-Starter"
+    assert VERSION == "V3.3.100"
+    assert BENCHMARK_VERSION == "V3.3.100-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
+    assert profile["starter_architecture"] == "strategic_scripts"
     assert "selectable V5 strategic gameplay plans with objective, ordered steps and progress" in profile["profile_description"]
     assert "V3.3.72 lifecycle recovery recognizes fused mission-success and completion text from OCR" in profile["profile_description"]
     assert "V3.3.73 retries inconclusive punctuation-only lifecycle OCR with contrast normalization" in profile["profile_description"]
@@ -88,6 +89,22 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     assert "V3.3.81 checks spatial applicability per script target" in profile["profile_description"]
     assert "V3.3.82 omits the redundant Evidence references chapter" in profile["profile_description"]
     assert "V3.3.83 interrupts failed active scripts at native boundaries" in profile["profile_description"]
+    assert "V3.3.84 renames active GCA Starter implementation components by functional responsibility" in profile["profile_description"]
+    assert "V3.3.85 treats a visually changed, unclassified screen after a completed lifecycle action as active gameplay by default" in profile["profile_description"]
+    assert "V3.3.86 final prompt fallback continues from the already compacted text instead of rebuilding oversized history and episode memory" in profile["profile_description"]
+    assert "V3.3.88 iteratively refits the complete strategic fallback prompt" in profile["profile_description"]
+    assert "V3.3.89 raises the strategic text-only input limit from 2,000 to 3,000 tokens" in profile["profile_description"]
+    assert "V3.3.90 validates V5 memory and plan fields consistently" in profile["profile_description"]
+    assert "V3.3.91 invalidates spatial scripts and prepared strategic requests" in profile["profile_description"]
+    assert "V3.3.92 recognizes fused lifecycle phrases with a single trailing OCR character error" in profile["profile_description"]
+    assert "V3.3.93 preserves valid gameplay recommendations when optional indicator records or an episode-memory batch violate their own validation constraints" in profile["profile_description"]
+    assert "V3.3.94 recognizes a standalone PP-OCR restart label with one trailing glyph error as lifecycle recovery evidence" in profile["profile_description"]
+    assert "V3.3.95 asks the V5 strategic controller to distinguish the player from targets and track spatial identity across screenshots and executed movement" in profile["profile_description"]
+    assert "V3.3.96 preserves valid gameplay recommendations and the prior plan when a proposed optional plan exceeds its contract limits" in profile["profile_description"]
+    assert "V3.3.97 rechecks late PP-OCR recovery results before score attribution and gameplay selection" in profile["profile_description"]
+    assert "V3.3.98 rejects adjacent labeled values when extracting an unlabeled targeted score crop" in profile["profile_description"]
+    assert "V3.3.99 requests complete, non-overlapping objective indicator boxes including each current value" in profile["profile_description"]
+    assert "V3.3.100 combines horizontally adjacent score indicator crops" in profile["profile_description"]
     assert "prevents a positive active-game classification from being overridden by similarity to the initial screen" in profile["profile_description"]
     assert "requires lifecycle OCR evidence before visual similarity can trigger recovery from confirmed active gameplay" in profile["profile_description"]
     assert "lets an in-progress gameplay script finish before using a newly returned strategic priority batch" in profile["profile_description"]

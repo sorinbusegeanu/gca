@@ -159,16 +159,17 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
                              config.get("gcastarter_backend") == "cpu")
         self.backend = ("cpu" if self.cpu_only else str(config.get(
             "gcastarter_strategic_backend", config.get("gcastarter_backend", "gamescaling"))))
-        self.script_v2 = str(config.get("gcastarter_architecture", "v1")) == "script_v2"
+        self.strategic_scripts_enabled = str(config.get(
+            "gcastarter_architecture", "v1")) in {"strategic_scripts", "script_v2"}
         self._ppocr_enabled = bool(config.get("gcastarter_ppocr_enabled", True))
-        if self.script_v2:
+        if self.strategic_scripts_enabled:
             self.strategic_prompt_variant = str(
                 config.get("gcastarter_strategic_prompt_variant", "v1")).lower()
             if self.strategic_prompt_variant not in {"v1", "v2", "v3", "v4", "v5"}:
                 raise ValueError("GCA Starter strategic prompt variant must be v1, v2, v3, v4 or v5")
-            self._initialize_v2_configuration(config)
-        if self.script_v2 and self.backend not in {"codex_app_server", "gamescaling", "cpu"}:
-            raise ValueError("GCA Starter V2 supports Codex app-server or OpenAI-compatible strategic inference")
+            self._initialize_configuration(config)
+        if self.strategic_scripts_enabled and self.backend not in {"codex_app_server", "gamescaling", "cpu"}:
+            raise ValueError("GCA Starter strategic scripts support Codex app-server or OpenAI-compatible strategic inference")
         self.strategic_model_id = ("cpu-only" if self.cpu_only else str(
             config.get("gamescaling_model") or
             ("gpt-6-luna" if self.backend == "codex_app_server" else "gamescaling")))
@@ -211,17 +212,17 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
         self.debug_dump_enabled = bool(config.get("gcastarter_debug", False))
         self.debug_dump_writer = None
         self._ppocr_service = None
-        if self.script_v2 and not self.cpu_only:
+        if self.strategic_scripts_enabled and not self.cpu_only:
             tokenizer_model = ("gpt-6-luna" if self.cpu_only or
                                self.backend == "codex_app_server" else self.client.model)
             self.reasoning_memory = StarterReasoningMemory(model=tokenizer_model)
         self.use_agent57 = (bool(config.get("use_agent57", False)) and
-                            not self.cpu_only and not self.script_v2)
+                            not self.cpu_only and not self.strategic_scripts_enabled)
         self.adaptive_strategy = None
         self._adaptive_pending_action = None
         self._last_action_source: str | None = None
-        if self.script_v2:
-            self._reset_v2_episode_state()
+        if self.strategic_scripts_enabled:
+            self._reset_episode_state()
         if self.use_agent57:
             score_endpoint = str(config.get("gamescaling_api_url") or
                 config.get("model_endpoint") or os.environ.get("GAMESCALING_API_URL") or
@@ -380,7 +381,7 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
             if getattr(self, "adaptive_strategy", None) is not None:
                 self.adaptive_strategy.debug_writer = self.debug_dump_writer
                 self.adaptive_strategy.score_reader.debug_writer = self.debug_dump_writer
-            if getattr(self, "_trace_writer", None) is not None and not getattr(self, "script_v2", False):
+            if getattr(self, "_trace_writer", None) is not None and not getattr(self, "strategic_scripts_enabled", False):
                 self._trace_writer.emit("gcastarter.debug_evidence", {
                     "state": "started", "episode_id": episode_id}, critical=False)
             if self.backend == "codex_app_server" and self.client is not None:
@@ -390,19 +391,19 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
             score_reader = getattr(self.adaptive_strategy, "score_reader", None)
             if score_reader is not None:
                 score_reader.debug_writer = None
-        if (getattr(self, "script_v2", False) and
+        if (getattr(self, "strategic_scripts_enabled", False) and
                 getattr(self, "_ppocr_enabled", True)):
             from agents._gcastarter.ppocr_service import PPOCRService
             self._ppocr_service = PPOCRService(
                 getattr(self, "debug_dump_writer", None),
                 root=Path(__file__).resolve().parents[1],
                 trace_writer=getattr(self, "_trace_writer", None),
-                score_callback=self._receive_v2_score_result,
-                lifecycle_callback=self._receive_v2_lifecycle_result,
-                indicator_callback=self._receive_v2_indicator_result,
-                text_callback=self._receive_v2_gameplay_text_result)
+                score_callback=self._receive_score_result,
+                lifecycle_callback=self._receive_lifecycle_result,
+                indicator_callback=self._receive_indicator_result,
+                text_callback=self._receive_gameplay_text_result)
         if self.client is not None:
-            if getattr(self, "script_v2", False):
+            if getattr(self, "strategic_scripts_enabled", False):
                 await self.client.activate(context, system_prompt=self._strategic_system_prompt())
             else:
                 await self.client.activate(context)
@@ -424,8 +425,8 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
         self._proposal = None
         self._task = None
         self._adaptive_pending_action = None
-        if getattr(self, "script_v2", False):
-            self._activate_v2_episode(context, game, player_context)
+        if getattr(self, "strategic_scripts_enabled", False):
+            self._activate_episode(context, game, player_context)
 
     async def finish_episode(self) -> None:
         await self._stop_strategic_background_work()
@@ -447,12 +448,12 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
             try:
                 await asyncio.to_thread(writer.close)
             except Exception as exc:
-                if getattr(self, "_trace_writer", None) is not None and not getattr(self, "script_v2", False):
+                if getattr(self, "_trace_writer", None) is not None and not getattr(self, "strategic_scripts_enabled", False):
                     self._trace_writer.emit("gcastarter.debug_evidence", {
                         "state": "failed", "error": f"{type(exc).__name__}: {exc}"[:240]},
                         critical=True)
                 raise
-            if getattr(self, "_trace_writer", None) is not None and not getattr(self, "script_v2", False):
+            if getattr(self, "_trace_writer", None) is not None and not getattr(self, "strategic_scripts_enabled", False):
                 self._trace_writer.emit("gcastarter.debug_evidence", {
                     "state": "completed", **writer.summary}, critical=False)
             if self.client is not None:
@@ -473,7 +474,7 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
         strategic, self._strategic_task = getattr(self, "_strategic_task", None), None
         if strategic is not None and not strategic.done():
             strategic.cancel()
-        if getattr(self, "script_v2", False):
+        if getattr(self, "strategic_scripts_enabled", False):
             self._strategic_completed = None
             self._strategic_submission = None
         return task
@@ -484,8 +485,8 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
             await self.client.close()
 
     async def decide(self, observation, **_kwargs):
-        if getattr(self, "script_v2", False):
-            return await self._decide_script_v2(observation)
+        if getattr(self, "strategic_scripts_enabled", False):
+            return await self._decide_script(observation)
         if getattr(self, "adaptive_strategy", None) is not None:
             return await self._decide_adaptive(observation)
         return await self._decide_standard(observation)
@@ -740,7 +741,8 @@ class GcaStarterPolicy(GcaStarterGameplayMixin):
 
 
 def make_gcastarter_policy(config: dict[str, Any]):
-    if str(config.get("gcastarter_architecture", "v1")) == "script_v2":
+    if str(config.get("gcastarter_architecture", "v1")) in {
+            "strategic_scripts", "script_v2"}:
         from agents._gcastarter.agent import GcaStarterGameplayPolicy
         return GcaStarterGameplayPolicy(config)
     return GcaStarterPolicy(config)

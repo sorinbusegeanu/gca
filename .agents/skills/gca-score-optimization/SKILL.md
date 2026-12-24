@@ -22,7 +22,7 @@ Maintain two separate postmortem references:
 - **Current working version:** the latest implementation retained after a completed comparison.
 - **Best-performing version:** the implementation with the best comparable measured score, preserved for recovery.
 
-Establish a comparable completed benchmark as the initial baseline, then point both references to it. If it has fewer than two valid repetitions per selected game, collect more runs with the same settings before making a statistical decision. Keep each reference's version and postmortem artifact path in the execution log. Preserve the complete supplied benchmark configuration for comparable repetitions.
+The **first completed run of the supplied benchmark command is the baseline**. Record its version, score and artifact immediately, and initialize both current-working and best-performing references to that run. Do not require extra repetitions before establishing the baseline or replace it with an earlier run. If statistical comparison later needs more samples, collect matched repetitions under the same supplied settings while keeping the first run identified as the baseline. Keep each reference's version and postmortem artifact path in the execution log.
 
 ## 3. Supporting skills
 
@@ -36,7 +36,52 @@ Use the following existing skills selectively during each optimization iteration
 
 The `gca-score-optimization` skill orchestrates these supporting workflows and governs benchmark configuration, score evaluation, iteration management and rollback.
 
-## 4. Diagnose and prioritize
+## 4. Mandatory qualitative gameplay assessment
+
+At the beginning of every optimization iteration, assess the latest benchmark
+qualitatively before choosing a correction. Read the deterministic postmortem,
+then use it as an evidence index to inspect actual screenshots, strategic
+prompts and responses, script definitions, execution traces and relevant source
+code. Do not infer gameplay quality or causes from summary metrics alone.
+
+Assess all eight areas:
+
+| Area | Required assessment |
+|---|---|
+| Game understanding | Understanding of mechanics, rules, controls, objectives and scoring opportunities. |
+| Perception | Accuracy of gameplay state recognition, OCR, object identification and spatial grounding. |
+| Strategic reasoning | Quality, correctness, relevance and applicability of actual LLM responses. |
+| CPU decisions | Appropriateness and effectiveness of selected scripts in the observed gameplay context. |
+| Execution | Correspondence between intended actions, physical execution and observed gameplay outcomes. |
+| Adaptation | Response to failures, ineffective actions, changing conditions and new opportunities. |
+| Learning and memory | Discovery, retention and reuse of successful gameplay strategies. |
+| Score optimization | Productive behaviours, missed scoring opportunities and causes of limited score progression. |
+
+For each area, describe observed behaviour, assess its quality and identify
+evidence-supported improvement opportunities. Inspect actual strategic prompts
+and responses to determine whether their context was sufficient, whether the
+LLM interpreted gameplay correctly, whether recommendations served score
+objectives, and whether they were registered, selected, executed and beneficial.
+Check whether later responses use earlier outcomes. Distinguish model reasoning
+deficiencies from harness defects.
+
+Before selecting an improvement, write
+`<benchmark-artifact-directory>/gameplay_assessment.md` containing:
+
+- Overall gameplay quality.
+- Findings for each of the eight areas.
+- Successful behaviours and missed scoring opportunities.
+- Confirmed defects and suspected issues, labelled separately.
+- Supporting screenshot, request, execution and source references.
+- Prioritized improvement opportunities with expected score impact.
+- Evidence that is unavailable and causes that remain unresolved.
+
+Treat latency, execution counts and other quantitative measurements as
+supporting evidence for qualitative conclusions. Preserve the assessment with
+the benchmark artifacts. Compare it with the next iteration's assessment and
+record observed qualitative improvements or deterioration in the execution log.
+
+## 5. Diagnose and prioritize
 
 Read the latest and relevant historical postmortems for the selected game.
 
@@ -87,27 +132,29 @@ Treat latency, code correctness and diagnostic metrics as supporting evidence fo
 
 Preserve the general-purpose agent architecture. Use the selected game as the evaluation environment.
 
-## 5. Implement and evaluate
+## 6. Implement and evaluate
 
 For each iteration:
 
-1. Select the highest-priority actionable postmortem finding.
-2. Investigate and confirm its cause using the relevant supporting skills.
-3. Implement one targeted, general-purpose gameplay improvement.
-4. Add and execute focused regression tests.
-5. Review the implementation using `code-review-and-quality`.
-6. Increment GCA Starter using the current versioning mechanism.
-7. Execute the supplied benchmark command.
-8. Read the resulting benchmark scores and postmortem.
-9. Compare the score and gameplay evidence against both the current working and best-performing references.
-10. When `inconclusive`, collect additional matched repetitions for the under-sampled candidate or reference version and regenerate the comparison before deciding.
-11. Follow the deterministic `score_comparison.decision`: `revert` restores the latest retained implementation because at least one reference comparison found significant deterioration; `retain` advances the current working reference; `inconclusive` requires additional comparable repetitions before deciding.
-12. Retain a candidate only when neither the current working nor best-performing comparison establishes significant deterioration. Keep the best-performing version and its artifacts available even when the current working reference advances.
-13. Update the best-performing reference only when adequate matched measurements establish a new highest-performing implementation. Start the next iteration from the latest retained current working implementation.
+1. Read the deterministic postmortem and inspect raw gameplay evidence.
+2. Complete and save `gameplay_assessment.md` for all eight qualitative areas.
+3. Select the highest-priority actionable finding from the postmortem and qualitative assessment.
+4. Investigate and confirm its cause using the relevant supporting skills.
+5. Implement one targeted, general-purpose gameplay improvement.
+6. Add and execute focused regression tests.
+7. Review the implementation using `code-review-and-quality`.
+8. Increment GCA Starter using the current versioning mechanism.
+9. Execute the supplied benchmark command.
+10. Read the resulting score, deterministic postmortem and raw gameplay evidence; create the next qualitative assessment.
+11. Compare score and qualitative gameplay outcomes against both current working and best-performing references.
+12. When `inconclusive`, collect additional matched repetitions for the under-sampled candidate or reference version and regenerate the comparison before deciding.
+13. Follow the deterministic `score_comparison.decision`: `revert` restores the latest retained implementation because at least one reference comparison found significant deterioration; `retain` advances the current working reference; `inconclusive` requires additional comparable repetitions before deciding.
+14. Retain a candidate only when neither the current working nor best-performing comparison establishes significant deterioration. Keep the best-performing version and its artifacts available even when the current working reference advances.
+15. Update the best-performing reference only when adequate matched measurements establish a new highest-performing implementation. Start the next iteration from the latest retained current working implementation.
 
 Preserve the source, prompt configuration and script library associated with each evaluated version so the best validated implementation can be restored accurately.
 
-## 6. Execution log
+## 7. Execution log
 
 Append results to `abti/YYYYMMDD_skillexecution.log`, using the execution date.
 
@@ -122,9 +169,12 @@ For each iteration, append:
 - Timestamp and iteration number.
 - GCA Starter version.
 - Selected postmortem finding.
+- Qualitative assessment artifact path.
+- Principal gameplay quality findings and identified scoring opportunities.
 - Supporting skills used.
 - Confirmed cause.
 - Implemented correction.
+- Expected gameplay benefit and observed qualitative improvement or deterioration.
 - Regression test results.
 - Benchmark score and difference from baseline.
 - Statistical score comparison against both current working and best-performing references, including versions, repetition counts, means, standard deviations, score differences, p-values and the deterministic decision.
@@ -144,7 +194,7 @@ At the end of the skill execution, record:
 - Execution duration.
 - Remaining actionable gameplay issues.
 
-## 7. Iteration control
+## 8. Iteration control
 
 Evaluate each change independently.
 

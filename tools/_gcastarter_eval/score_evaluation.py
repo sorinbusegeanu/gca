@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import statistics
 from collections import defaultdict
 from typing import Any
@@ -27,11 +28,18 @@ def assess_score_response(raw_text: str, scenario: dict[str, Any]) -> dict[str, 
         "correct_abstention": None, "validation_errors": [],
     }
     try:
-        parsed = json.loads(raw_text)
-    except (TypeError, json.JSONDecodeError) as exc:
+        parsed = json.loads(raw_text, parse_constant=lambda value: (_ for _ in ()).throw(
+            ValueError(f"non-finite JSON number: {value}")))
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
         result["validation_errors"].append(f"invalid_json: {exc}")
         return result
     errors = list(Draft202012Validator(SCORE_SCHEMA).iter_errors(parsed))
+    if isinstance(parsed, dict):
+        for name in ("score", "confidence"):
+            value = parsed.get(name)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and not math.isfinite(float(value)):
+                result["validation_errors"].append(f"{name} must be finite")
+                errors.append(ValueError(f"{name} must be finite"))
     result["schema_valid"] = not errors
     result["validation_errors"].extend(error.message for error in errors)
     if not isinstance(parsed, dict):
@@ -63,8 +71,17 @@ def summarize_score_results(rows: list[dict[str, Any]]) -> dict[str, Any]:
     for variant, items in sorted(by_variant.items()):
         latencies = [float(row["latency_s"]) for row in items if isinstance(row.get("latency_s"), (int, float))]
         valid = [row["schema_valid"] for row in items if isinstance(row.get("schema_valid"), bool)]
-        score_checks = [row["score_correct"] for row in items if isinstance(row.get("score_correct"), bool)]
-        abstention_checks = [row["correct_abstention"] for row in items if isinstance(row.get("correct_abstention"), bool)]
+        score_scenarios = [row for row in items if "expected_visible_score" in row and
+            row.get("expected_visible_score") is not None]
+        abstention_scenarios = [row for row in items if "expected_visible_score" in row and
+            row.get("expected_visible_score") is None]
+        score_checks = ([row.get("score_correct") is True for row in score_scenarios]
+            if score_scenarios else [row["score_correct"] for row in items
+                if isinstance(row.get("score_correct"), bool)])
+        abstention_checks = ([row.get("correct_abstention") is True
+            for row in abstention_scenarios] if abstention_scenarios else
+            [row["correct_abstention"] for row in items
+                if isinstance(row.get("correct_abstention"), bool)])
         overall[variant] = {
             "count": len(items),
             "failed_response_count": sum(row.get("status") == "failed" for row in items),

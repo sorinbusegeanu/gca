@@ -2896,7 +2896,127 @@ _VERSION_EXECUTION_PROFILES["V3.3.83-GCA-Starter"] = {
         "V3.3.82-GCA-Starter"]["profile_description"] +
         "; V3.3.83 interrupts failed active scripts at native boundaries, yields ineffective scripts to new strategic recommendations while preserving productive ones, retains unevaluated recommendation queues, retries rejected CPU candidates, preserves original request provenance, and traces CPU UCB and strategic recommendation influence independently",
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.83"}
+_VERSION_EXECUTION_PROFILES["V3.3.84-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.83-GCA-Starter"],
+    "starter_version": "V3.3.84",
+    "starter_architecture": "strategic_scripts",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.83-GCA-Starter"]["profile_description"] +
+        "; V3.3.84 renames active GCA Starter implementation components by functional responsibility and retains version identifiers only for compatibility formats, selectable prompt profiles, and historical records",
+}
+_VERSION_EXECUTION_PROFILES["V3.3.85-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.84-GCA-Starter"],
+    "starter_version": "V3.3.85",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.84-GCA-Starter"]["profile_description"] +
+        "; V3.3.85 treats a visually changed, unclassified screen after a completed lifecycle action as active gameplay by default, while keeping the recovery outcome unconfirmed",
+}
+_VERSION_EXECUTION_PROFILES["V3.3.86-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.85-GCA-Starter"],
+    "starter_version": "V3.3.86",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.85-GCA-Starter"]["profile_description"] +
+        "; V3.3.86 final prompt fallback continues from the already compacted text instead of rebuilding oversized history and episode memory",
+}
+_VERSION_EXECUTION_PROFILES["V3.3.87-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.86-GCA-Starter"],
+    "starter_version": "V3.3.87",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.86-GCA-Starter"]["profile_description"] +
+        "; V3.3.87 tracks persistent OCR failure-message events, preserves uncertain execution associations without CPU penalties, and redelivers event revisions with original source evidence to strategic requests",
+}
+_VERSION_EXECUTION_PROFILES["V3.3.88-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.87-GCA-Starter"],
+    "starter_version": "V3.3.88",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.87-GCA-Starter"]["profile_description"] +
+        "; V3.3.88 iteratively refits the complete strategic fallback prompt against the measured text-token limit, bounding growing memory, execution history and feedback while retaining the current game context and objective evidence",
+}
+_VERSION_EXECUTION_PROFILES["V3.3.89-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.88-GCA-Starter"],
+    "starter_version": "V3.3.89",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.88-GCA-Starter"]["profile_description"] +
+        "; V3.3.89 raises the strategic text-only input limit from 2,000 to 3,000 tokens and preserves the existing section-aware fallback below that limit",
+}
+_VERSION_EXECUTION_PROFILES["V3.3.90-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.89-GCA-Starter"],
+    "starter_version": "V3.3.90",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.89-GCA-Starter"]["profile_description"] +
+        "; V3.3.90 validates V5 memory and plan fields consistently, rejects normalized keyboard aliases, requires exact script-step evidence correlation and canonical requests, verifies held input and physical parameters conservatively, and counts failed recognition responses with finite score values only",
+}
+_VERSION_EXECUTION_PROFILES["V3.3.91-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.90-GCA-Starter"],
+    "starter_version": "V3.3.91",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.90-GCA-Starter"]["profile_description"] +
+        "; V3.3.91 invalidates spatial scripts and prepared strategic requests on context generation changes, releases terminal verification accumulators after attribution, prunes unreferenced request metadata, and bounds unharvested strategic completions to one",
+}
+_VERSION_EXECUTION_PROFILES["V3.3.92-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.91-GCA-Starter"],
+    "starter_version": "V3.3.92",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.91-GCA-Starter"]["profile_description"] +
+        "; V3.3.92 recognizes fused lifecycle phrases with a single trailing OCR character error",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.92"}
+_VERSION_EXECUTION_PROFILES["V3.3.93-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.92-GCA-Starter"],
+    "starter_version": "V3.3.93",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.92-GCA-Starter"]["profile_description"] +
+        "; V3.3.93 preserves valid gameplay recommendations when optional indicator records or an episode-memory batch violate their own validation constraints",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.93"}
+_VERSION_EXECUTION_PROFILES["V3.3.94-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.93-GCA-Starter"],
+    "starter_version": "V3.3.94",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.93-GCA-Starter"]["profile_description"] +
+        "; V3.3.94 recognizes a standalone PP-OCR restart label with one trailing glyph error as lifecycle recovery evidence",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.94"}
+_VERSION_EXECUTION_PROFILES["V3.3.95-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.94-GCA-Starter"],
+    "starter_version": "V3.3.95",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.94-GCA-Starter"]["profile_description"] +
+        "; V3.3.95 asks the V5 strategic controller to distinguish the player from targets and track spatial identity across screenshots and executed movement",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.95"}
+_VERSION_EXECUTION_PROFILES["V3.3.96-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.95-GCA-Starter"],
+    "starter_version": "V3.3.96",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.95-GCA-Starter"]["profile_description"] +
+        "; V3.3.96 preserves valid gameplay recommendations and the prior plan when a proposed optional plan exceeds its contract limits",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.96"}
+_VERSION_EXECUTION_PROFILES["V3.3.97-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.96-GCA-Starter"],
+    "starter_version": "V3.3.97",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.96-GCA-Starter"]["profile_description"] +
+        "; V3.3.97 rechecks late PP-OCR recovery results before score attribution and gameplay selection",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.97"}
+_VERSION_EXECUTION_PROFILES["V3.3.98-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.97-GCA-Starter"],
+    "starter_version": "V3.3.98",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.97-GCA-Starter"]["profile_description"] +
+        "; V3.3.98 rejects adjacent labeled values when extracting an unlabeled targeted score crop",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.98"}
+_VERSION_EXECUTION_PROFILES["V3.3.99-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.98-GCA-Starter"],
+    "starter_version": "V3.3.99",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.98-GCA-Starter"]["profile_description"] +
+        "; V3.3.99 requests complete, non-overlapping objective indicator boxes including each current value",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.99"}
 
 
 def latest_registered_version(agent: str,
@@ -8068,3 +8188,12 @@ async def run_dataset_cpu_smoke(args) -> int:
 
 
 __all__ = ["run_gga_benchmark", "run_dataset_cpu_smoke"]
+
+_VERSION_EXECUTION_PROFILES["V3.3.100-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.99-GCA-Starter"],
+    "starter_version": "V3.3.100",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.99-GCA-Starter"]["profile_description"] +
+        "; V3.3.100 combines horizontally adjacent score indicator crops so PP-OCR can distinguish current score from neighboring high-score values",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.100"}

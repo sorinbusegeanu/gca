@@ -71,16 +71,16 @@ def test_strategic_prompt_profiles_contain_principles_and_shared_memory_starts_e
 def test_training_runner_does_not_automatically_accumulate_transferable_memory(
         tmp_path, monkeypatch):
     from agents._gcastarter.config import (
-        DebugSettings, EvaluationSettings, GcaStarterV2Config,
+        DebugSettings, EvaluationSettings, GcaStarterConfig,
         ScriptExecutionSettings)
     from tools import gcastarter
 
     async def run_game(_config):
         return 0
 
-    monkeypatch.setattr(gcastarter, "run_gcastarter_v2_benchmark", run_game)
+    monkeypatch.setattr(gcastarter, "run_gcastarter_benchmark", run_game)
     output = tmp_path / "training-run"
-    config = GcaStarterV2Config(
+    config = GcaStarterConfig(
         evaluation=EvaluationSettings(game_ids=("one", "two"), duration_s=1,
             repetitions=1, seed=67, benchmark_version="test", run_id="test",
             output=output),

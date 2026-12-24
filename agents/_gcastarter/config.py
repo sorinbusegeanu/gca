@@ -1,4 +1,4 @@
-"""Dedicated configuration for the independent GCA Starter V2 runner."""
+"""Dedicated configuration for the independent GCA Starter runner."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ class DebugSettings:
 
 
 @dataclass(frozen=True)
-class GcaStarterV2Config:
+class GcaStarterConfig:
     evaluation: EvaluationSettings
     strategic_model: StrategicModelSettings | None
     strategic_prompt: StrategicPromptSettings | None

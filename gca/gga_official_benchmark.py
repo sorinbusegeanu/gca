@@ -1275,18 +1275,18 @@ def _notify_gcastarter_game_started(args: Any, config: Mapping[str, Any], title:
         callback(title)
 
 
-async def run_gcastarter_v2_benchmark(v2_config, *, game_started=None) -> int:
-    """Execute Starter V2 through the shared official runtime and evaluator.
+async def run_gcastarter_benchmark(starter_config, *, game_started=None) -> int:
+    """Execute GCA Starter through the shared official runtime and evaluator.
 
-    This is the explicit V2-to-official-GGA boundary. It does not parse or
+    This is the explicit GCA Starter-to-official-GGA boundary. It does not parse or
     construct the generic benchmark CLI namespace, and its persisted
-    configuration contains only V2 evaluation, strategic, script and debug
+        configuration contains only evaluation, strategic, script and debug
     settings.
     """
     from types import SimpleNamespace
-    evaluation = v2_config.evaluation
-    model = v2_config.strategic_model
-    prompt = v2_config.strategic_prompt
+    evaluation = starter_config.evaluation
+    model = starter_config.strategic_model
+    prompt = starter_config.strategic_prompt
     output = Path(evaluation.output)
     config: dict[str, Any] = {
         "suite": "GGA public practice",
@@ -1313,21 +1313,21 @@ async def run_gcastarter_v2_benchmark(v2_config, *, game_started=None) -> int:
             "screenshot_interval_s": prompt.screenshot_interval_s,
             "max_scripts": prompt.max_scripts, "max_words": prompt.max_words,
             "max_images": prompt.max_images}),
-        "script_execution": {"explorer_seed": v2_config.script_execution.explorer_seed},
-        "debug": {"enabled": v2_config.debug.enabled},
-        "ppocr_enabled": bool(v2_config.ppocr_enabled),
+        "script_execution": {"explorer_seed": starter_config.script_execution.explorer_seed},
+        "debug": {"enabled": starter_config.debug.enabled},
+        "ppocr_enabled": bool(starter_config.ppocr_enabled),
         "agent": "gcastarter",
         "model": "CPU explorer" if model is None else model.model_id,
         "reasoning_effort": None if model is None else model.reasoning_effort,
     }
     agent_config: dict[str, Any] = {
         "agent_kind": "gcastarter",
-        "seed": int(v2_config.script_execution.explorer_seed),
-        "gcastarter_architecture": "script_v2",
+        "seed": int(starter_config.script_execution.explorer_seed),
+        "gcastarter_architecture": "strategic_scripts",
         "gcastarter_cpu_only": model is None,
-        "gcastarter_explorer_seed": int(v2_config.script_execution.explorer_seed),
-        "gcastarter_debug": bool(v2_config.debug.enabled),
-        "gcastarter_ppocr_enabled": bool(v2_config.ppocr_enabled),
+        "gcastarter_explorer_seed": int(starter_config.script_execution.explorer_seed),
+        "gcastarter_debug": bool(starter_config.debug.enabled),
+        "gcastarter_ppocr_enabled": bool(starter_config.ppocr_enabled),
         "gcastarter_eval_start_restart": bool(evaluation.eval_start_restart),
         "gcastarter_eval_start_restart_limit": int(evaluation.start_restart_opportunity_limit),
     }
@@ -1358,4 +1358,4 @@ async def run_gcastarter_v2_benchmark(v2_config, *, game_started=None) -> int:
         selected_ids=tuple(evaluation.game_ids), repeat_same_seed=False)
 
 
-__all__ = ["run_gcastarter_v2_benchmark", "run_official_gga_benchmark"]
+__all__ = ["run_gcastarter_benchmark", "run_official_gga_benchmark"]

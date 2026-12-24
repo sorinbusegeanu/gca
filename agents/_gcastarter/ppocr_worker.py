@@ -51,6 +51,7 @@ def _regions_and_text(detector, recognizer, image_bytes, *, objective_indicators
             "text": str(recognized.get("rec_text", "")),
             "confidence": float(recognized.get("rec_score", 0.0)),
             "recognition_ms": round(elapsed, 3)})
+    valid_indicators = []
     for indicator in objective_indicators or ():
         if not isinstance(indicator, dict):
             continue
@@ -71,6 +72,42 @@ def _regions_and_text(detector, recognizer, image_bytes, *, objective_indicators
         x1, y1 = int(nx1 * image.width), int(ny1 * image.height)
         if x1 <= x0 or y1 <= y0:
             continue
+        valid_indicators.append({"name": name, "kind": kind, "box": (x0, y0, x1, y1)})
+
+    # Nearby score-labelled boxes often split one HUD row (for example
+    # "Score: 0 | High Score: 2"). Read their union so OCR can distinguish
+    # the current value from the neighboring record instead of treating a
+    # cropped "High Score" as the current score.
+    score_indicators = [item for item in valid_indicators if item["kind"] == "score"]
+    score_groups = []
+    for item in sorted(score_indicators, key=lambda value: (value["box"][1], value["box"][0])):
+        x0, y0, x1, y1 = item["box"]
+        matched = None
+        for group in score_groups:
+            gx0, gy0, gx1, gy1 = group["box"]
+            vertical_overlap = min(y1, gy1) - max(y0, gy0)
+            minimum_height = min(y1 - y0, gy1 - gy0)
+            gap = max(gx0 - x1, x0 - gx1, 0)
+            if (vertical_overlap > 0 and vertical_overlap >= minimum_height * .5 and
+                    gap <= max(1, min(x1 - x0, gx1 - gx0) * .25)):
+                matched = group
+                break
+        if matched is None:
+            score_groups.append({"box": item["box"], "items": [item]})
+        else:
+            bx0, by0, bx1, by1 = matched["box"]
+            matched["box"] = (min(bx0, x0), min(by0, y0), max(bx1, x1), max(by1, y1))
+            matched["items"].append(item)
+
+    grouped_score_ids = {id(item) for group in score_groups for item in group["items"]}
+    recognition_indicators = [item for item in valid_indicators
+        if item["kind"] != "score" or id(item) not in grouped_score_ids]
+    recognition_indicators.extend({"name": " | ".join(item["name"] for item in group["items"]),
+        "kind": "score", "box": group["box"]} for group in score_groups)
+
+    for indicator in recognition_indicators:
+        name, kind = indicator["name"], indicator["kind"]
+        x0, y0, x1, y1 = indicator["box"]
         pad_x, pad_y = max(2, int((x1-x0) * .04)), max(2, int((y1-y0) * .08))
         crop_x0, crop_y0 = max(0, x0-pad_x), max(0, y0-pad_y)
         crop_x1, crop_y1 = min(image.width, x1+pad_x), min(image.height, y1+pad_y)
@@ -91,7 +128,8 @@ def _regions_and_text(detector, recognizer, image_bytes, *, objective_indicators
             recognized.get("rec_text", "")), "confidence": float(
             recognized.get("rec_score", 0.0)), "recognition_ms": round(elapsed, 3),
             "targeted": True, "indicator_name": name, "indicator_kind": kind,
-            "normalized_bbox": [nx0, ny0, nx1, ny1], "enlargement": round(scale, 3)})
+            "normalized_bbox": [x0 / image.width, y0 / image.height,
+                x1 / image.width, y1 / image.height], "enlargement": round(scale, 3)})
     return image.size, regions, detection_ms, recognition_ms
 
 
@@ -166,6 +204,7 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     from agents._gcastarter.start_restart import _classify_lifecycle
     lines = _joined_lines([region for region in regions if not region.get("targeted")])
     targeted_numeric_scores = []
+    targeted_score_unresolved = False
     for index, region in enumerate(regions):
         if not region.get("targeted"):
             continue
@@ -188,8 +227,16 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
             numeric = re.search(r"[0-9]+(?:\.[0-9]+)?", recognized)
             if numeric is None:
                 continue
-            target_text = f"Score: {numeric.group(0)}"
-            targeted_numeric_scores.append((numeric.group(0), index, list(region["bbox"])))
+            if re.fullmatch(r"[\s\d.,+-]+", recognized):
+                target_text = f"Score: {numeric.group(0)}"
+                targeted_numeric_scores.append((numeric.group(0), index,
+                    list(region["bbox"])))
+            else:
+                # A score crop can overlap another labeled counter. Do not
+                # promote its first number (for example, Floor:1) to score
+                # when OCR only captured a fragment of the requested label.
+                targeted_score_unresolved = True
+                continue
         else:
             target_text = f"{name}: {recognized}"
         lines.append({"text": target_text, "region_indices": [index],
@@ -274,6 +321,14 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
                 for index in item["source_region_indices"])),
             "source_bbox": [item["source_bbox"] for item in score_candidates],
             "confidence": max(item["confidence"] for item in score_candidates)}
+    elif targeted_score_unresolved:
+        score = {"status": "uncertain", "value": None,
+            "text": "targeted score region contains an adjacent label or partial text",
+            "source_region_indices": [index for index, region in enumerate(regions)
+                if region.get("targeted") and region.get("indicator_kind") == "score"],
+            "source_bbox": [region.get("bbox") for region in regions
+                if region.get("targeted") and region.get("indicator_kind") == "score"],
+            "confidence": None}
     else:
         score = {"status": "missing", "value": None, "text": None,
             "source_region_indices": [], "source_bbox": None, "confidence": None}

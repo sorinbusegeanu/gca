@@ -1,4 +1,4 @@
-"""Independent CPU lifecycle recognition and recovery policy for GCA Starter V2.
+"""Independent CPU lifecycle recognition and recovery policy for GCA Starter.
 
 This module only reads screenshots and public controls.  It returns one native
 input proposal at a time; the GGA runtime remains responsible for dispatch and
@@ -45,10 +45,10 @@ _BUTTON = re.compile(r"\b(ok|start|begin|play|continue|restart|try again|play ag
 
 
 def _fuzzy_phrase(text: str, phrase: str) -> bool:
-    """Match word-level OCR typos without turning unrelated text into cues."""
+    """Match bounded word or fused-token OCR typos in lifecycle phrases."""
     words = re.findall(r"[a-z0-9]+", text.casefold())
     target = phrase.casefold().split()
-    if len(words) < len(target) or not target:
+    if not target:
         return False
     def one_edit_apart(first: str, second: str) -> bool:
         if first == second:
@@ -70,6 +70,16 @@ def _fuzzy_phrase(text: str, phrase: str) -> bool:
                 one_edit_apart(word, expected))
                 for word, expected in zip(candidate, target)):
             return True
+    # OCR sometimes removes the word boundary and absorbs a nearby glyph into
+    # the final token (for example, "MISSIONSUCCESSF"). Compare one bounded
+    # character window so a single OCR edit does not hide a known lifecycle cue.
+    compact_text = "".join(words)
+    compact_target = "".join(target)
+    if len(compact_target) >= 8:
+        for length in range(len(compact_target) - 1, len(compact_target) + 2):
+            for offset in range(max(0, len(compact_text) - length + 1)):
+                if one_edit_apart(compact_text[offset:offset + length], compact_target):
+                    return True
     return False
 
 
@@ -77,7 +87,8 @@ def _lifecycle_cues(text: str) -> tuple[bool, bool]:
     restart = bool(_RESTART_TEXT.search(text) or _COMPLETION_TEXT.search(text)) or any(
         _fuzzy_phrase(text, phrase) for phrase in (
             "game over", "try again", "play again", "you died", "mission complete",
-            "mission success", "level complete", "you win", "congratulations"))
+            "mission success", "level complete", "you win", "congratulations",
+            "restart"))
     start = bool(_START_TEXT.search(text) or _START_KEY.search(text) or
         _instruction_key(text, r"start|begin|play")) or any(
         _fuzzy_phrase(text, phrase) for phrase in ("start game", "new game", "click to start"))
@@ -1054,20 +1065,22 @@ class StartRestart:
                 self._recovery_from is not None and
                 _visual_similarity(self._recovery_from, image) < self.similarity_threshold)
             if recovery_progress:
+                # A completed recovery action changed the screen, but OCR did
+                # not identify the new screen. Treat that as gameplay by
+                # default so an unfamiliar HUD cannot leave the controller in
+                # recovery indefinitely. Explicit start/restart evidence was
+                # handled above and still keeps recovery active.
+                self.state = "active"
+                self._has_been_active = True
                 self._active_confirmations = 0
-                self._recovery_screen_image = image.copy()
-                self._recovery_candidates_dirty = True
-                if (self._previous_attempt is not None and previous_execution_attempt_id ==
-                        self._previous_attempt.get("attempt_id") and
-                        previous_execution_status in terminal_statuses):
-                    self._previous_attempt = None
-                    if (self._deferred_execution_feedback is not None and
-                            self._deferred_execution_feedback.get("attempt_id") ==
-                            previous_execution_attempt_id):
-                        self._deferred_execution_feedback = None
-                return StartRestartDecision(self.state, self._owns_recovery_input(),
-                    reason="recovery screen changed; assessing current state",
-                    status=RecoveryStatus.RECOVERY_PROGRESS)
+                self._recovery_candidates_dirty = False
+                self._candidates = []
+                self._candidate_index = 0
+                self._yield_gameplay_after_attempt = False
+                self._previous_attempt = None
+                self._deferred_execution_feedback = None
+                return StartRestartDecision("active", False,
+                    reason="unclassified changed screen assumed active")
             if active_evidence:
                 if observation_id != self._active_observation_id:
                     self._active_observation_id = observation_id

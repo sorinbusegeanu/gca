@@ -59,7 +59,7 @@ def test_get_score_is_stateless_and_returns_none_for_unreliable_numeric_text():
     assert second.source.observation_id == "obs-b"
 
 
-def test_v2_queues_scalar_score_readings_without_owning_score_history():
+def test_queues_scalar_score_readings_without_owning_score_history():
     import queue
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
     from agents.gcastarter import NotebookExplorer
@@ -78,14 +78,14 @@ def test_v2_queues_scalar_score_readings_without_owning_score_history():
         policy._pending_score_results.put((0, result.measurements["value"], timestamp,
             f"obs-{timestamp}"))
 
-    readings = policy._collect_v2_score_readings(2.0)
+    readings = policy._collect_score_readings(2.0)
     assert [item["value"] for item in readings] == [20, 24]
     assert all("arm" not in item and "execution_id" not in item for item in readings)
     assert readings[0]["verified_executions"] == tuple(policy._score_execution_history)
     assert policy.explorer.last_cumulative_score is None
 
 
-def test_v2_score_readings_keep_source_observation_and_execution_attribution(monkeypatch):
+def test_score_readings_keep_source_observation_and_execution_attribution(monkeypatch):
     import queue
     import threading
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
@@ -108,9 +108,9 @@ def test_v2_score_readings_keep_source_observation_and_execution_attribution(mon
     previous = {"script_id": "script-a", "script_execution_id": "exec-a"}
     assert policy._submit_ppocr_service(observation, previous=previous,
         reward_eligible=True)
-    policy._receive_v2_score_result(15, _source("ep:22", 2.2))
+    policy._receive_score_result(15, _source("ep:22", 2.2))
 
-    reading, = policy._collect_v2_score_readings(3.0)
+    reading, = policy._collect_score_readings(3.0)
     assert reading == {"value": 15, "source_observation_id": "ep:22",
         "source_timestamp_s": 2.2,
         "verified_executions": tuple(policy._score_execution_history)}
@@ -141,14 +141,14 @@ def test_delayed_ocr_source_mapping_survives_more_than_sixteen_observations(monk
     assert len(policy._score_source_generations) == 20
     assert len(policy._indicator_source_generations) == 20
     assert len(policy._gameplay_text_source_generations) == 20
-    policy._receive_v2_score_result(42, _source("obs-0", 0.0))
+    policy._receive_score_result(42, _source("obs-0", 0.0))
 
-    reading, = policy._collect_v2_score_readings(1.0)
+    reading, = policy._collect_score_readings(1.0)
     assert reading["value"] == 42
     assert reading["source_observation_id"] == "obs-0"
 
 
-def test_v2_verified_score_history_deduplicates_native_chunks_by_script_invocation():
+def test_verified_score_history_deduplicates_native_chunks_by_script_invocation():
     from collections import deque
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
     import pytest
@@ -156,7 +156,7 @@ def test_v2_verified_score_history_deduplicates_native_chunks_by_script_invocati
     policy = object.__new__(GcaStarterGameplayMixin)
     policy._score_execution_history = deque(maxlen=512)
     for timestamp in (0.2, 0.4):
-        policy._record_v2_score_execution({"source": "gcastarter_cpu_script",
+        policy._record_score_execution({"source": "gcastarter_cpu_script",
             "script_id": "fire-move", "script_execution_id": "invocation-1",
             "t": timestamp}, "completed", timestamp + .2)
 

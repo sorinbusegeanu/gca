@@ -296,7 +296,7 @@ def test_debug_cli_enables_policy_capture_and_writes_sysout(tmp_path, monkeypatc
         return 0
 
     import json
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
     assert runner.main(["--debug"]) == 0
     run_dir = next((tmp_path / "data/experiments").iterdir())
     sysout = (run_dir / "sysout.md").read_text()

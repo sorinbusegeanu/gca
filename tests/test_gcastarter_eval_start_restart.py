@@ -36,7 +36,7 @@ def test_eval_monitor_uses_ppocr_recognition_and_retains_evidence(tmp_path):
     assert (tmp_path / "obs-active-confirmed.png").is_file()
 
 
-def test_v2_reuses_ppocr_result_for_evaluation_without_a_second_pass(monkeypatch):
+def test_reuses_ppocr_result_for_evaluation_without_a_second_pass(monkeypatch):
     from types import SimpleNamespace
     import numpy as np
     from agents._gcastarter import start_restart
@@ -73,10 +73,10 @@ def test_v2_reuses_ppocr_result_for_evaluation_without_a_second_pass(monkeypatch
     policy._pending_gameplay_text_results = __import__("queue").SimpleQueue()
     policy._indicator_baselines = {}
     policy._emit_score_debug_events = lambda *_args: None
-    policy._emit_v2_debug_event = lambda *_args: None
+    policy._emit_debug_event = lambda *_args: None
     observation = SimpleNamespace(image_bytes=image, screenshot_path=None,
         public_info={"fps": 20}, t=0.2, observation_id="ocr-reuse-observation")
-    policy._fresh_v2_lifecycle_evidence = lambda *_args: {
+    policy._fresh_lifecycle_evidence = lambda *_args: {
         "lifecycle": {"state": "start", "text": recognition.text,
             "start_key": "Space"},
         "source_observation_id": observation.observation_id,
@@ -193,20 +193,20 @@ def test_start_restart_summary_counts_unclosed_recovery_as_unverified_failure():
 def test_official_boundary_passes_evaluation_mode_to_cpu_runtime(monkeypatch, tmp_path):
     import asyncio
     from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
-        GcaStarterV2Config, ScriptExecutionSettings)
+        GcaStarterConfig, ScriptExecutionSettings)
     import gca.gga_official_benchmark as benchmark
 
     observed = {}
     monkeypatch.setattr(benchmark, "run_official_gga_benchmark",
         lambda **kwargs: observed.update(kwargs) or 0)
-    config = GcaStarterV2Config(
+    config = GcaStarterConfig(
         evaluation=EvaluationSettings(("asteroid_capitalist",), 30, 1, 67,
             "V2.4.0-GCA-Starter", "eval-run", tmp_path,
             eval_start_restart=True, start_restart_opportunity_limit=5),
         strategic_model=None, strategic_prompt=None,
         script_execution=ScriptExecutionSettings(), debug=DebugSettings(False))
 
-    assert asyncio.run(benchmark.run_gcastarter_v2_benchmark(config)) == 0
+    assert asyncio.run(benchmark.run_gcastarter_benchmark(config)) == 0
     assert observed["config"]["evaluation_mode"] == "start_restart"
     assert observed["agent_config"]["gcastarter_cpu_only"] is True
     assert observed["agent_config"]["gcastarter_eval_start_restart"] is True
@@ -243,7 +243,7 @@ def test_eval_start_restart_cli_forces_cpu_and_uses_standard_game_selection(
         (output / "start_restart_eval.md").write_text("# Start_Restart evaluation\n")
         return 0
 
-    monkeypatch.setattr(runner, "run_gcastarter_v2_benchmark", fake_benchmark)
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
     assert runner.main(["--eval-start-restart", "--duration", "30",
         "--reasoning", "off"]) == 0
     evaluation = observed["evaluation"]

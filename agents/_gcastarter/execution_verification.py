@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import math
 from typing import Any, Mapping, Sequence
 
 from agents.runtime_quantization import quantize_duration_frames
@@ -449,19 +450,62 @@ def _input_hold_evidence(native_id: str, requested: Mapping[str, Any],
 
 
 def verify_script_step(*, script_id: str | None, script_execution_id: str | None,
-        step_index: int, requested_inputs: Mapping[str, Any], requested_duration_ms: float,
+        step_index: int, requested_inputs: Mapping[str, Any] | None, requested_duration_ms: float,
         dispatch_events: Sequence[Mapping[str, Any]],
-        completion_events: Sequence[Mapping[str, Any]], frame_duration_ms: float = 50.0,
-        viewport: tuple[float, float] = (1280.0, 720.0),
+        completion_events: Sequence[Mapping[str, Any]], frame_duration_ms: float | None = None,
+        viewport: tuple[float, float] | None = None,
         final_chunk: bool | None = None) -> ScriptExecutionRecord:
     """Verify a canonical script step using all correlated dispatch and native evidence."""
     invocation = str(script_execution_id or "")
+    if not isinstance(requested_inputs, Mapping):
+        return ScriptExecutionRecord(script_id=script_id,
+            script_execution_id=invocation or None, step_index=int(step_index),
+            native_execution_ids=tuple(dict.fromkeys(str(row.get("execution_id"))
+                for row in (*dispatch_events, *completion_events)
+                if row.get("execution_id") is not None)), requested_inputs={},
+            confirmed_physical_inputs=None, requested_duration_ms=float(requested_duration_ms),
+            actual_duration_ms=None, actual_hold_duration_ms=None,
+            requested_duration_frames=None, actual_duration_frames=None,
+            actual_hold_duration_frames=None, status="unverified",
+            native_execution_pending=False)
+    if frame_duration_ms is None:
+        frame_values = {float(row["frame_duration_ms"]) for row in completion_events
+            if isinstance(row.get("frame_duration_ms"), (int, float)) and
+            not isinstance(row.get("frame_duration_ms"), bool) and
+            math.isfinite(float(row["frame_duration_ms"])) and
+            float(row["frame_duration_ms"]) > 0}
+        if len(frame_values) == 1:
+            frame_duration_ms = next(iter(frame_values))
+    frame_parameters_valid = (isinstance(frame_duration_ms, (int, float)) and
+        not isinstance(frame_duration_ms, bool) and math.isfinite(float(frame_duration_ms)) and
+        float(frame_duration_ms) > 0)
+    normalized_position = requested_inputs.get("mouse_position")
+    viewport_valid = (isinstance(viewport, (tuple, list)) and len(viewport) == 2 and
+        all(isinstance(value, (int, float)) and not isinstance(value, bool) and
+            math.isfinite(float(value)) and float(value) > 0 for value in viewport))
+    if (not frame_parameters_valid or normalized_position is not None and not viewport_valid):
+        return ScriptExecutionRecord(script_id=script_id,
+            script_execution_id=invocation or None, step_index=int(step_index),
+            native_execution_ids=tuple(dict.fromkeys(str(row.get("execution_id"))
+                for row in (*dispatch_events, *completion_events)
+                if row.get("execution_id") is not None)), requested_inputs=dict(requested_inputs),
+            confirmed_physical_inputs=None, requested_duration_ms=float(requested_duration_ms),
+            actual_duration_ms=None, actual_hold_duration_ms=None,
+            requested_duration_frames=None, actual_duration_frames=None,
+            actual_hold_duration_frames=None, status="unverified",
+            native_execution_pending=False)
+    frame_duration_ms = float(frame_duration_ms)
+    viewport = (float(viewport[0]), float(viewport[1])) if viewport_valid else (1.0, 1.0)
     dispatches = [row for row in dispatch_events
-        if (not row.get("script_execution_id") or str(row.get("script_execution_id")) == invocation)
-        and (row.get("script_step_index") is None or row.get("script_step_index") == step_index)]
+        if str(row.get("script_execution_id") or "") == invocation and
+        isinstance(row.get("script_step_index"), int) and
+        not isinstance(row.get("script_step_index"), bool) and
+        row.get("script_step_index") == step_index]
     completions = [row for row in completion_events
-        if (not row.get("script_execution_id") or str(row.get("script_execution_id")) == invocation)
-        and (row.get("script_step_index") is None or row.get("script_step_index") == step_index)]
+        if str(row.get("script_execution_id") or "") == invocation and
+        isinstance(row.get("script_step_index"), int) and
+        not isinstance(row.get("script_step_index"), bool) and
+        row.get("script_step_index") == step_index]
     unique_dispatches = list({_event_key(row, dispatch=True): row for row in dispatches}.values())
     unique_completions = list({_event_key(row, dispatch=False): row for row in completions}.values())
     if unique_dispatches:
@@ -646,7 +690,8 @@ def verify_script_step(*, script_id: str | None, script_execution_id: str | None
         # Continue until measured frames cover the full requested step.
         quantized_duration_reached = (actual_frames is not None and
             actual_frames >= requested_frames)
-        status = ("completed" if input_ok and duration_ok and quantized_duration_reached
+        status = ("completed" if input_ok and duration_ok and quantized_duration_reached and
+            (not has_requested_holds or hold_verified and hold_matched)
             else "pending")
     elif (not wheel_impulse_only and actual_frames is not None and requested_frames > 0 and
           actual_frames < requested_frames) or (
@@ -695,14 +740,16 @@ class ScriptStepEvidenceAccumulator:
             completion_events: Sequence[Mapping[str, Any]] = (),
             final_chunk: bool | None = None) -> ScriptExecutionRecord:
         for row in dispatch_events:
-            if (row.get("script_execution_id") and str(row["script_execution_id"]) != self.script_execution_id) or (
-                    row.get("script_step_index") is not None and
+            if (str(row.get("script_execution_id") or "") != self.script_execution_id or
+                    not isinstance(row.get("script_step_index"), int) or
+                    isinstance(row.get("script_step_index"), bool) or
                     row.get("script_step_index") != self.step_index):
                 continue
             self.dispatch_events[_event_key(row, dispatch=True)] = dict(row)
         for row in completion_events:
-            if (row.get("script_execution_id") and str(row["script_execution_id"]) != self.script_execution_id) or (
-                    row.get("script_step_index") is not None and
+            if (str(row.get("script_execution_id") or "") != self.script_execution_id or
+                    not isinstance(row.get("script_step_index"), int) or
+                    isinstance(row.get("script_step_index"), bool) or
                     row.get("script_step_index") != self.step_index):
                 continue
             self.completion_events[_event_key(row, dispatch=False)] = dict(row)
@@ -722,7 +769,7 @@ class ScriptStepEvidenceAccumulator:
 
 
 def verify_trace_script_steps(events: Sequence[Mapping[str, Any]]) -> list[ScriptExecutionRecord]:
-    """Assemble V2 arbitration, dispatch and native events into shared step records."""
+    """Assemble arbitration, dispatch and native events into shared step records."""
     selections: dict[tuple[str, int], list[Mapping[str, Any]]] = {}
     dispatches: dict[tuple[str, int], list[Mapping[str, Any]]] = {}
     completions: dict[tuple[str, int], list[Mapping[str, Any]]] = {}
@@ -751,37 +798,21 @@ def verify_trace_script_steps(events: Sequence[Mapping[str, Any]]) -> list[Scrip
         exemplar = selected[0] if selected else native[0] if native else physical[0]
         canonical_inputs = next((row.get("requested_inputs") for row in selected
             if isinstance(row.get("requested_inputs"), Mapping)), None)
-        if canonical_inputs is None:
-            action_rows = [action for row in native for action in row.get("actions", ())
-                           if isinstance(action, Mapping)]
-            keys: set[str] = set()
-            buttons: set[str] = set()
-            wheel = 0
-            mouse_position = None
-            for action in action_rows:
-                keys.update(str(value) for value in action.get("keys", ()) or ())
-                buttons.update(str(value) for value in action.get("mouse_buttons", ()) or ())
-                buttons.update(str(value) for value in action.get("buttons", ()) or ())
-                wheel += int(action.get("wheel", 0) or 0)
-                mouse_position = action.get("mouse_position", action.get("position", mouse_position))
-                for substep in action.get("steps", ()) or ():
-                    if isinstance(substep, Mapping):
-                        keys.update(str(value) for value in substep.get("keys", ()) or ())
-                        buttons.update(str(value) for value in substep.get("mouse_buttons", ()) or ())
-                        buttons.update(str(value) for value in substep.get("buttons", ()) or ())
-                        wheel += int(substep.get("wheel", 0) or 0)
-                        mouse_position = substep.get("mouse_position", substep.get("position", mouse_position))
-            canonical_inputs = {"keys": sorted(keys), "mouse_buttons": sorted(buttons),
-                "mouse_position": mouse_position, "wheel": wheel}
         canonical_ms = next((float(row["step_duration_ms"]) for row in selected
             if isinstance(row.get("step_duration_ms"), (int, float))), None)
         duration_ms = canonical_ms if canonical_ms is not None else sum(
             float(row.get("dispatched_ms") or 0) for row in selected)
         width = next((float(row["viewport_width"]) for row in selected
-                      if isinstance(row.get("viewport_width"), (int, float))), 1280.0)
+                      if isinstance(row.get("viewport_width"), (int, float))), None)
         height = next((float(row["viewport_height"]) for row in selected
-                       if isinstance(row.get("viewport_height"), (int, float))), 720.0)
-        frame_ms = max([float(row.get("frame_duration_ms", 50.0)) for row in native] or [50.0])
+                       if isinstance(row.get("viewport_height"), (int, float))), None)
+        frame_candidates = [float(row["frame_duration_ms"]) for row in
+            [*selected, *native] if isinstance(row.get("frame_duration_ms"), (int, float)) and
+            not isinstance(row.get("frame_duration_ms"), bool) and
+            math.isfinite(float(row["frame_duration_ms"])) and
+            float(row["frame_duration_ms"]) > 0]
+        frame_ms = frame_candidates[0] if frame_candidates and all(
+            abs(value - frame_candidates[0]) < 1e-6 for value in frame_candidates) else None
         chunk_flags = [row.get("script_step_final_chunk") for row in selected
             if isinstance(row.get("script_step_final_chunk"), bool)]
         final_chunk = any(chunk_flags) if chunk_flags else None
@@ -789,5 +820,7 @@ def verify_trace_script_steps(events: Sequence[Mapping[str, Any]]) -> list[Scrip
             script_execution_id=invocation, step_index=step_index,
             requested_inputs=canonical_inputs, requested_duration_ms=duration_ms,
             dispatch_events=physical, completion_events=native,
-            frame_duration_ms=frame_ms, viewport=(width, height), final_chunk=final_chunk))
+            frame_duration_ms=frame_ms,
+            viewport=(width, height) if width is not None and height is not None else None,
+            final_chunk=final_chunk))
     return records

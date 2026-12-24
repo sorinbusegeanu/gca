@@ -1213,7 +1213,8 @@ def _default_harness_factory(config: Mapping[str, Any]) -> Any:
         from agents.gamescaling import make_gamescaling_policy
         return make_gamescaling_policy(dict(config))
     if kind == "gcastarter":
-        if str(config.get("gcastarter_architecture", "v1")) == "script_v2":
+        if str(config.get("gcastarter_architecture", "v1")) in {
+                "strategic_scripts", "script_v2"}:
             from agents._gcastarter.agent import GcaStarterGameplayPolicy
             return GcaStarterGameplayPolicy(dict(config))
         from agents.gcastarter import make_gcastarter_policy
@@ -1432,14 +1433,14 @@ class GGAAgentAdapter:
                 game_id=game_id,
                 episode_id=str(self.episode_id),
                 artifact_profile=self._artifact_profile,
-                compact_gcastarter_v2=bool(getattr(self.harness, "script_v2", False)),
+                compact_gcastarter_v2=bool(getattr(self.harness, "strategic_scripts_enabled", False)),
                 trace_metadata=({"screenshot_capture": {"format": "jpeg",
                     "selection_interval_s": 5.0, "pre_action_capture": True,
                     "timestamp_source": "official_gga_frame_delivery"}}
-                    if bool(getattr(self.harness, "script_v2", False)) else None),
+                    if bool(getattr(self.harness, "strategic_scripts_enabled", False)) else None),
             )
             setattr(self.harness, "trace_writer", self._trace)
-            if not bool(getattr(self.harness, "script_v2", False)):
+            if not bool(getattr(self.harness, "strategic_scripts_enabled", False)):
                 self._trace.emit("episode.started", {"agent": "gca",
                     "runtime": self.runtime.identity}, critical=True)
             self._last_metrics_snapshot_elapsed = float("-inf")
@@ -1490,7 +1491,7 @@ class GGAAgentAdapter:
         screenshot_ref = self._selected_screenshot(observation, observation.t, force=True)
         self._current_screenshot_ref = screenshot_ref
         already_on_observation = (
-            bool(getattr(self.harness, "script_v2", False)) and
+            bool(getattr(self.harness, "strategic_scripts_enabled", False)) and
             getattr(self, "_last_traced_observation_id", None) == observation.observation_id and
             getattr(self, "_last_traced_screenshot_ref", None) == screenshot_ref)
         if screenshot_ref and self._trace is not None and not already_on_observation:
@@ -1536,7 +1537,7 @@ class GGAAgentAdapter:
             "capture_timestamp_uncertain": getattr(observation, "capture_timestamp_uncertain", False),
             **dict(getattr(observation, "runtime_timings", None) or {}),
         }
-        if bool(getattr(self.harness, "script_v2", False)):
+        if bool(getattr(self.harness, "strategic_scripts_enabled", False)):
             observation_event.update({
                 "screenshot_retention_status": "retained" if screenshot_ref else "not_selected",
                 "screenshot_role": "observation",
@@ -2536,9 +2537,9 @@ class GGAAgentAdapter:
                 except Exception as exc:
                     pending_latency = ((pending_completed or time.monotonic()) - pending_started
                         if pending_started is not None else None)
-                    is_v2 = bool(getattr(self.harness, "script_v2", False))
+                    strategic_scripts_enabled = bool(getattr(self.harness, "strategic_scripts_enabled", False))
                     timing_status = "initialization_failed" if pending_kind == "activate" else "failed_late"
-                    timing_event = ("runtime.initialization_timing" if pending_kind == "activate" and is_v2
+                    timing_event = ("runtime.initialization_timing" if pending_kind == "activate" and strategic_scripts_enabled
                                     else "runtime.decision_timing")
                     if timing_event == "runtime.initialization_timing" and self._trace is not None:
                         self._trace.emit(timing_event, {"status": timing_status,
@@ -2555,7 +2556,7 @@ class GGAAgentAdapter:
                     self._pending_completed_monotonic_s = None
                     self._pending_observation_id = None
                     if pending_kind == "activate":
-                        if not is_v2:
+                        if not strategic_scripts_enabled:
                             self._emit_decision_timing(observation_id=pending_observation_id,
                                 latency_s=pending_latency, status="initialization_failed",
                                 started_monotonic_s=pending_started)
@@ -2565,7 +2566,7 @@ class GGAAgentAdapter:
                     if pending_started is not None else None)
                 if pending_kind == "activate":
                     if self._trace is not None:
-                        if bool(getattr(self.harness, "script_v2", False)):
+                        if bool(getattr(self.harness, "strategic_scripts_enabled", False)):
                             self._trace.emit("runtime.initialization_timing", {
                                 "status": "completed", "latency_s": pending_latency}, critical=False)
                         else:

@@ -593,7 +593,7 @@ def test_sampled_action_retains_exact_post_action_screenshot(tmp_path, monkeypat
     adapter._close_trace(); adapter.close()
 
 
-def test_v2_adapter_records_screenshot_retention_on_observation_event(tmp_path, monkeypatch):
+def test_adapter_records_screenshot_retention_on_observation_event(tmp_path, monkeypatch):
     from agents.gga_adapter import GGAAgentAdapter
     from tools.trace.writer import read_trace_jsonl
 
@@ -601,7 +601,7 @@ def test_v2_adapter_records_screenshot_retention_on_observation_event(tmp_path, 
     monkeypatch.setenv("GCA_GGA_RUN_ID", "compact-v2")
     runtime = discover_official_gga_runtime(project_root=ROOT).activate()
     adapter = GGAAgentAdapter(runtime=runtime,
-        harness=SimpleNamespace(script_v2=True, metrics={}))
+        harness=SimpleNamespace(strategic_scripts_enabled=True, metrics={}))
     adapter.episode_id = "episode-v2"
     adapter.current_game_id = "game-v2"
     adapter._open_trace("game-v2")

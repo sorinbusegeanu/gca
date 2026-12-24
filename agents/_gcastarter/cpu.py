@@ -1,4 +1,4 @@
-"""CPU exploration primitives for GCA Starter V2."""
+"""CPU exploration primitives for GCA Starter."""
 from __future__ import annotations
 
 import math
