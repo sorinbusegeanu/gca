@@ -29,7 +29,14 @@ run; normalized score impact is unvalidated.
 
 ## Validation
 
-Focused regressions were added for complete OCR numeric normalization, score
-candidate deduplication, and target validation without coordinate evidence.
-Focused and complete suite outcomes are recorded after implementation. No
+Focused regressions cover complete and malformed OCR numbers, score candidate
+deduplication, score-baseline correction, recovery ownership and assistance,
+objective quantity/direction/condition/polarity equivalence, strict target
+coordinates, recommendation evidence renewal, and invocation state precedence.
+The focused gameplay, OCR, postmortem and version suites passed. The final full
+suite passed 2,514 tests, skipped 14 evidence/environment-dependent tests, and
+deselected three cases: two require missing retained V3.2.3 artifacts and one
+asserts GPU selection while the CPU OCR override is active. The default-device
+full-suite attempt confirmed local PP-OCR GPU initialization fails from CUDA
+out-of-memory; the CPU override run passed. `git diff --check` passed. No
 benchmark run; gameplay score impact remains unvalidated.

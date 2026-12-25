@@ -2787,6 +2787,11 @@ def test_fresh_recommendation_renews_existing_script_target_without_rewriting_or
     assert policy._script_is_applicable("aim", 20.0, now_monotonic=200.1)
     assert policy._stale_spatial_recommendation_arms(20.0, now_monotonic=200.1) == set()
     assert policy._script_origin_request_ids["aim"] == "created"
+    policy._gameplay_plan = ""
+    assert policy._pending_recommendation_ids([], "", now=20.0,
+        now_monotonic=200.1, new_request_id="fresh",
+        staged_scripts=policy._script_library.scripts,
+        staged_source=policy._strategic_request_sources["fresh"]) == ["aim"]
 
 
 def test_persistent_interface_target_remains_applicable_with_spatial_memory():
