@@ -28,7 +28,9 @@ from agents._gcastarter.strategic_scripts import (
     retain_gameplay_plan, script_has_spatial_target, validate_recovery_action,
 )
 from agents._gcastarter.episode_memory import (
-    apply_memory_updates, expire_spatial_memory, format_episode_memory,
+    apply_memory_updates, apply_memory_updates_compacted,
+    expire_spatial_memory, format_episode_memory,
+    format_episode_memory_budget,
     legacy_findings_updates,
 )
 from agents._gcastarter.strategic_memory import (
@@ -2176,6 +2178,8 @@ class GcaStarterGameplayMixin:
             separators=(",", ":")) for row in objective_indicators)
         episode_memory = format_episode_memory(snapshot.get(
             "episode_memory", getattr(self, "_episode_memory", [])))
+        episode_memory_budget = format_episode_memory_budget(snapshot.get(
+            "episode_memory", getattr(self, "_episode_memory", [])))
         cross_game_memory = load_memory(getattr(self, "_strategic_memory_path", DEFAULT_MEMORY_PATH))
         profile = self._strategic_prompt_profile()
         prompt = str(profile["user_prompt"]).format(
@@ -2187,6 +2191,7 @@ class GcaStarterGameplayMixin:
                                      for script in catalogue),
             previous_findings=episode_memory,
             episode_memory=episode_memory,
+            memory_budget=episode_memory_budget,
             cross_game_memory=cross_game_memory or "No transferable advice has been recorded yet.",
             objective_indicators=objective_indicator_text or "None",
             llm_frequency_s=float(getattr(self, "_strategic_interval_s", STRATEGIC_INTERVAL_S)),
@@ -2533,6 +2538,7 @@ class GcaStarterGameplayMixin:
                 "Objective indicators", "Gameplay feedback", "Execution history",
                 "Available scripts", "Transferable knowledge", "Game knowledge",
                 "Previous gameplay knowledge", "Episode memory",
+                "Memory budget",
                 "Gameplay plan", "Memory updates", "Script recommendations",
                 "Current objective values",
                 "Known objective indicator regions",
@@ -2652,6 +2658,9 @@ class GcaStarterGameplayMixin:
             memory_body = section_body(fallback_source_prompt, "Episode memory")
             if memory_body:
                 compact_parts.append("## Episode memory\n" + memory_body)
+            memory_budget_body = section_body(fallback_source_prompt, "Memory budget")
+            if memory_budget_body:
+                compact_parts.append("## Memory budget\n" + memory_budget_body)
             memory_contract = section_body(fallback_source_prompt, "Memory updates")
             if memory_contract:
                 compact_parts.append("## Memory updates\n" + memory_contract[:1000])
@@ -3666,6 +3675,18 @@ class GcaStarterGameplayMixin:
                     len(raw_plan.split()) > MAX_GAMEPLAY_PLAN_WORDS)):
                 rejected_auxiliary_fields.append({"field": "gameplay_plan",
                     "item": "value", "reason": "plan exceeded its 50-word or 700-character limit"})
+                proposed_scripts = parsed.get("new_scripts", [])
+                proposed_recommendations = parsed.get("recommended_script_ids", [])
+                proposal_count = sum(len(value) if isinstance(value, list)
+                    else int(bool(value)) for value in (proposed_scripts,
+                        proposed_recommendations))
+                if getattr(self, "strategic_prompt_variant", "v1") == "v5":
+                    if proposal_count:
+                        rejected_auxiliary_fields.append({"field": "gameplay_scripts",
+                            "item": str(proposal_count),
+                            "reason": "action proposals withheld because the required gameplay plan was invalid"})
+                    parsed["new_scripts"] = []
+                    parsed["recommended_script_ids"] = []
                 parsed["gameplay_plan"] = ""
             raw_indicators = parsed.get("objective_indicators", [])
             if isinstance(raw_indicators, list):
@@ -3730,19 +3751,19 @@ class GcaStarterGameplayMixin:
                 memory_updates = legacy_findings_updates(
                     getattr(self, "_episode_memory", []), validation.findings)
             memory_update_status = "applied"
+            memory_update_compaction = None
             try:
                 staged_memory = apply_memory_updates(
                     getattr(self, "_episode_memory", []), memory_updates)
             except ValueError as exc:
                 # Memory is auxiliary to actionable scripts and their plan. A
-                # well-formed update that exceeds a category budget should not
-                # discard the rest of an otherwise valid strategic response.
+                # well-formed over-budget memory remains auxiliary to actionable
+                # scripts and is compacted atomically without discarding them.
                 if "memory exceeds its" not in str(exc):
                     raise
-                staged_memory = list(getattr(self, "_episode_memory", []))
-                memory_update_status = "rejected_category_budget"
-                rejected_auxiliary_fields.append({"field": "memory_updates",
-                    "item": "batch", "reason": str(exc)[:160]})
+                staged_memory, memory_update_compaction = apply_memory_updates_compacted(
+                    getattr(self, "_episode_memory", []), memory_updates)
+                memory_update_status = "applied_compacted"
             previous_state = {
                 "library": self._script_library.scripts,
                 "queue": list(self._script_queue),
@@ -3816,6 +3837,7 @@ class GcaStarterGameplayMixin:
                 "gameplay_plan": validation.gameplay_plan,
                 "memory_updates": memory_updates,
                 "memory_update_status": memory_update_status,
+                "memory_update_compaction": memory_update_compaction,
                 "rejected_auxiliary_fields": rejected_auxiliary_fields,
                 "episode_memory": list(self._episode_memory),
                 "objective_indicators": list(self._objective_indicators)}

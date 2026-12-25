@@ -22,7 +22,7 @@ and threshold `0.05`.
 |---|---|
 | `revert` | At least one reference comparison has p-value below 0.05. Restore the latest retained current working implementation. |
 | `retain` | Both references have enough comparable repetitions and neither comparison shows significant deterioration. Advance the current working reference. |
-| `inconclusive` | One or more comparisons lack at least two finite repetitions for the same game on each side, or no comparable game exists. Collect additional matched repetitions and rerun the comparison before deciding. |
+| `inconclusive` | One or more comparisons lack at least two finite repetitions for the same game on each side, no comparable game exists, or the statistical result is undefined. Finish repetitions requested by the user; do not add unrequested runs. If the comparison remains inconclusive, apply the main skill's provisional-retention policy and continue with the next actionable deficiency. |
 
 Each comparison records the reference role/version, candidate version, game,
 reference and candidate repetition counts, means, sample standard deviations,
@@ -73,59 +73,18 @@ current working implementation.
 Unavailable numeric measurements are `null`; a measured zero is `0`. Do not replace
 missing data with zero or infer an event from a count that lacks supporting IDs.
 
-## Qualitative gameplay assessment
+## Integrated gameplay assessment
 
-Before choosing a correction in each optimization iteration, create
-`<benchmark-artifact-directory>/gameplay_assessment.md`. Use the deterministic
-report to locate evidence; form conclusions by inspecting the actual evidence.
-Cover each area below and state observed behaviour, quality, evidence and
-improvement opportunities:
-
-1. **Game understanding:** mechanics, rules, controls, objectives and scoring
-   opportunities.
-2. **Perception:** state recognition, OCR, object identification and spatial
-   grounding.
-3. **Strategic reasoning:** correctness, relevance and applicability of actual
-   model responses.
-4. **CPU decisions:** whether selected scripts fit the current gameplay state
-   and objective.
-5. **Execution:** correspondence between requested actions, confirmed physical
-   inputs and subsequent outcomes.
-6. **Adaptation:** response to failure, ineffective actions, changing states and
-   new opportunities.
-7. **Learning and memory:** discovery, retention and reuse of successful
-   strategies.
-8. **Score optimization:** productive behaviours, missed opportunities and
-   supported explanations for limited score progression.
-
-Inspect the exact request context and response for each strategic conclusion.
-Trace recommendations through registration, CPU selection, execution and
-observed outcomes. Inspect later requests to see whether prior results informed
-subsequent recommendations. Separate model reasoning deficiencies from harness
-defects. Label confirmed defects and hypotheses separately. If an artifact is
-missing or a cause cannot be established, say so.
-
-The assessment should state overall gameplay quality, successful behaviours,
-missed scoring opportunities and prioritized improvement opportunities with
-expected score impact. Cite concrete screenshot, observation, request,
-execution and source references. Quantitative latency and counts support the
-assessment but do not establish qualitative effectiveness or causality. Keep
-this assessment separate from the deterministic postmortem and preserve it in
-the benchmark artifact directory.
-
-## Verify findings against raw evidence
-
-1. Select the highest-impact score or gameplay issue in the Markdown overview and locate its episode in JSON.
-2. Follow the invocation, execution, request and observation identifiers to the raw trace and referenced artifacts.
-3. Inspect source screenshots around the observation timestamps. Compare the visible state with OCR text, detected indicators and target coordinates.
-4. For strategic recommendations, inspect the matching prompt and response, registered script definition, arbitration event and physical execution evidence.
-5. Check the current implementation before describing a root cause. Keep ambiguous associations and unavailable artifacts explicit; do not turn correlation into causation.
-6. Write the required qualitative gameplay assessment before selecting a fix.
-7. Prioritize a targeted, general-purpose correction by expected score impact,
-   add a focused regression, then use the main skill's matched benchmark and
-   retain/revert loop. After benchmarking, compare the new assessment with the
-   reference assessment and record whether the observed gameplay changed as
-   expected.
+The score-optimization entry point requires a
+`gameplay_assessment.md` after every completed baseline and candidate benchmark
+repetition. Follow
+[`gameplay-assessment.md`](gameplay-assessment.md) for the ten-area framework,
+dynamic investigation questions, decision reconstruction and report contents.
+Use this deterministic report to locate evidence, then verify the assessment's
+claims against raw traces, screenshots, actual prompts and responses, script
+definitions, CPU arbitration, physical execution, reward measurements and
+source. Keep confirmed causes separate from hypotheses and preserve evidence
+limitations. Do not infer causality from correlated counts or IDs alone.
 
 ## Interpretation limits
 

@@ -162,15 +162,26 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
             from agents._gcastarter.ppocr_service import PPOCRService
             self._ppocr_service = PPOCRService(
                 self.debug_dump_writer, root=Path(__file__).resolve().parents[2],
-                trace_writer=self._trace_writer if self.debug_dump_enabled else None,
+                trace_writer=self._trace_writer,
                 score_callback=self._receive_score_result,
                 lifecycle_callback=self._receive_lifecycle_result,
                 indicator_callback=self._receive_indicator_result,
                 text_callback=self._receive_gameplay_text_result)
+            try:
+                device = await asyncio.to_thread(
+                    self._ppocr_service.wait_until_ready)
+            except Exception:
+                failed_worker, self._ppocr_service = self._ppocr_service, None
+                await asyncio.to_thread(failed_worker.close)
+                raise
+            if device == "unknown":
+                from agents._gcastarter.ppocr_service import _LOGGER
+                _LOGGER.warning("PP-OCR worker is ready but did not report its inference device")
         elif self._ppocr_enabled:
             await asyncio.to_thread(self._ppocr_service.update_sinks,
                 self.debug_dump_writer,
-                self._trace_writer if self.debug_dump_enabled else None)
+                self._trace_writer)
+            await asyncio.to_thread(self._ppocr_service.wait_until_ready)
         elif self._ppocr_service is not None:
             await asyncio.to_thread(self._ppocr_service.close)
             self._ppocr_service = None
@@ -218,4 +229,6 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
             await self.client.close()
 
     async def decide(self, observation, **_kwargs):
+        if self._ppocr_service is not None:
+            self._ppocr_service.raise_if_failed()
         return await self._decide_script(observation)

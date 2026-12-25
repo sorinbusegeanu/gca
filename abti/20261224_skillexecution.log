@@ -367,3 +367,274 @@ Final ten-run summary — 2026-12-24
 - Remaining findings: variable score despite corrected spatial labels; terminal OCR sometimes fragments success/restart text; final HUD/state can differ after reset. Peak VRAM was not logged.
 - Focused tests before candidate run: 2 passed. No code tests were added after the prompt correction.
 - Total benchmark loops complete: 10. No commits or uploads.
+
+## Skill execution started — 2026-12-24 20:20 UTC
+
+- Complete benchmark command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v5 --qwen4 --reasoning off --max-scripts 10 --max-words 100 --llm-freq 8 --sample-freq 0.4 --llm-img 10 --duration 60 --game blarglike --debug`
+- Requested loop count: 10 total benchmark executions. Execution 1 is the baseline; executions 2–10 are up to nine one-correction iterations. Benchmark repetitions per version: 1.
+- Initial source version: V3.3.107.
+- Baseline run: launching the exact supplied command; score, assessment and artifact path pending.
+- No source correction has been made for this invocation before the baseline.
+
+## Execution 1 baseline complete — 2026-12-24 20:22 UTC
+
+- Version/config: V3.3.107; exact supplied 60-second Blarglike V5/Qwen4 command, one run, seed 67.
+- Benchmark: raw 1, normalized 0.0, coverage 1/1, 253 steps, 36 effective actions, 9 model calls, 46 decision timeouts, 0 execution errors. Strategic response latency mean 4.248s / p95 6.262s; the postmortem records 8 complete responses and 1 pending.
+- Artifacts: `data/experiments/v33107-20261224_202036-gcastarter/`; deterministic postmortem: `postmortem/postmortem.md` and `postmortem/postmortem.json`; integrated assessment: `gameplay_assessment.md`.
+- Confirmed assessment finding: strategic responses repeatedly called the animated pink `spr_enemy` marker a flower and spent the run pursuing that misidentified target. Nutrients and Score remained at 1; the final screenshot also shows a wall-bump message. At source observation `gga-1:blarglike:1016` (50.8s), the final completed model response says down-right but recommends the old down-then-left script and proposes an empty-input/left sequence.
+- Current-working and best-performing baseline references: V3.3.107, one sample each. No score comparison is statistically available yet. Best observed baseline raw score 1 / normalized 0.0; validated best is not established.
+- Execution 2 correction plan: strengthen general-purpose visual target identity grounding, then test whether actual object labels and resource-directed actions improve. No implementation correction has been made yet.
+- User requested pausing before the next benchmark after baseline completion. Execution 2 has not been started; awaiting user direction before further benchmark execution.
+
+Execution 2 correction prepared — 2026-12-24
+- Confirmed baseline root cause: V3.3.107 repeatedly labels the moving pink enemy as a flower/resource without supporting evidence and continues resource-directed routes while Nutrients and Score remain unchanged. Full evidence is in the baseline `gameplay_assessment.md`.
+- Correction: V3.3.108 V5 prompt grounds object roles in game rules and temporal/outcome evidence, uses neutral labels under uncertainty, and checks objective values after completed target routes before repeating.
+- Independent review identified and resolved premature reassessment ambiguity by specifying that the route must complete first.
+- Focused prompt and active-version regression tests: 2 passed.
+- Exact benchmark and integrated assessment: pending.
+
+Execution 2 candidate complete — 2026-12-24
+- Version/config: V3.3.108; exact supplied 60-second Blarglike command, one run, seed 67.
+- Score/artifact: raw 1, normalized 0.0; `data/experiments/v33108-20261224_205314-gcastarter`.
+- Integrated assessment: `gameplay_assessment.md`; deterministic comparison: inconclusive (current V3.3.107 n=1, candidate n=1, means 0 / 0, SD N/A, p-value N/A).
+- Prompt was delivered and eight responses completed, but answers 1–8 continued calling pink objects flowers and proposing resource routes; Nutrients and Score stayed 1, Battery fell from 48 to 12. Correction was exercised but did not address the observed behavior. Functional prompt contract tests pass; gameplay effectiveness is not verified.
+- Retention: revert V3.3.108 prompt correction as current-working implementation; keep V3.3.107 as current-working and best-performing reference. No score improvement; V3.3.108 ties baseline. Best validated remains not established.
+- Next actionable issue: repeated target-role persistence and no adaptation to unchanged objectives. Investigate a more operational evidence/outcome rule; do not claim V3.3.108 fixed this deficiency.
+
+Execution 3 correction prepared — 2026-12-24
+- Reviewed V3.3.108 raw answers and assessment: the soft role-grounding prompt was delivered but ignored; target identity and no-progress adaptation remain actionable.
+- V3.3.109 strengthens the evidence contract: uncertain role stays unverified, cannot enter resource memory/routing, and completed no-progress routes are marked ineffective until new evidence supports reuse.
+- This is a new targeted correction from current-working V3.3.107, not a claim that V3.3.108 improved gameplay. Focused validation and benchmark pending.
+
+Execution 3 candidate complete — 2026-12-24
+- Version/config: V3.3.109; exact supplied 60-second Blarglike command, one run, seed 67.
+- Score/artifact: raw 2, normalized 0.0011098779; `data/experiments/v33109-20261224_205748-gcastarter`.
+- Integrated assessment: `gameplay_assessment.md`; deterministic comparison: inconclusive (current V3.3.107 n=1, candidate n=1, means 0 / 0.0011098779, SD N/A, p-value N/A).
+- The V5 answer sequence included a report of collecting one nutrient and battery; evaluator score rose from 1 to 2 and stayed 2. Objective indicators do not include a Nutrients series, so the route-to-score attribution is unverified. The model still calls pink targets flowers in all eight answers.
+- Retention: provisionally retain V3.3.109 as current working because tests pass and the outcome-grounded behavior was exercised alongside observed score progress. This is not a verified gameplay improvement or validated best. Best-performing reference remains V3.3.107; observed best raw score is 2 (V3.3.109); best validated score is not established.
+- Next actionable issue: target identity claims persist despite the evidence contract. Investigate a non-prose enforcement path; avoid another unsupported score claim.
+
+Execution 4 correction prepared — 2026-12-24
+- Confirmed deficiency: V3.3.107 answer 8 says move down-right but recommends `move-down-then-left` and proposes idle/left. Same-response contradiction is confirmed in the baseline request, answer and validation event.
+- Correction V3.3.110: response validator filters existing/new movement scripts conflicting with explicit first direction sequence in gameplay_plan, before CPU selection. No inference is made for unclassified plans.
+- Test-first regression reproduced the mismatch (red before implementation, green afterward). Full focused script suite passed (227).
+- Matched benchmark pending.
+
+Retention review update — 2026-12-24
+- An independent review found V3.3.109's score rise cannot verify its target-role correction: all eight plans retained flower labels, and the claimed nutrient pickup was not independently confirmed. Current-working is reset to V3.3.107; V3.3.109 remains a recoverable candidate. Best-performing reference remains V3.3.107. Raw 2 remains best observed, not validated.
+
+Execution 4 validation complete — 2026-12-24
+- V3.3.110 reverts V3.3.109's ineffective prompt wording to V3.3.107's prompt and adds the response-validator plan/action direction check.
+- Focused tests: 228 passed in `tests/test_gcastarter_gameplay_scripts.py`; active prompt and version tests passed (2); new focused mismatch/active-step/WASD tests passed (3).
+- Independent code review found no remaining high-impact findings. English explicit-arrow-only parsing limitation is documented; implicit and non-English plans pass through.
+- Exact matched benchmark pending. Comparison reference: current-working V3.3.107 and best-performing V3.3.107.
+
+Execution 4 candidate complete — 2026-12-24
+- Version/config: V3.3.110; exact supplied 60-second Blarglike command, one run, seed 67.
+- Score/artifact: raw 1 / normalized 0.0; `data/experiments/v33110-20261224_210758-gcastarter`.
+- Integrated assessment: `gameplay_assessment.md`; comparison with current-working and best V3.3.107: inconclusive (n=1 each, means 0 / 0, SD N/A, p-value N/A).
+- Functional evidence: answer 8's down-left plan caused validation to reject one conflicting existing recommendation (`cpu-keys-60ad2e8680f4`) before CPU selection; remaining recommendations were kept. Nutrients and Score stayed 1; no gameplay improvement was observed.
+- Retention: provisionally retain V3.3.110 as current working because tests passed and the filter exercised its confirmed correction. Best-performing reference remains V3.3.107; best validated score remains unestablished. V3.3.110 ties baseline in this sample.
+- Total benchmark runs complete: 4/10 (baseline plus 3 candidate iterations). Remaining confirmed deficiency: repeated unsupported target roles and no measured scoring progress.
+
+Skill execution started — 2026-12-24 21:12 UTC
+- New independent optimization loop; preserve prior 60-second loop and artifacts.
+- Complete benchmark command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v5 --qwen4 --reasoning off --max-scripts 10 --max-words 100 --llm-freq 8 --sample-freq 0.4 --llm-img 10 --duration 300 --game blarglike --debug`
+- Requested loop count: 10 total benchmark executions. Execution 1 is baseline; executions 2–10 are up to nine one-correction iterations. Benchmark repetitions per version: 1.
+- Start version: V3.3.110. Seed and all other settings come from the exact supplied command/runner defaults and will be recorded from the run config.
+- Baseline launch pending.
+
+Execution 1 300-second baseline complete — 2026-12-24 21:20 UTC
+- Version/config: V3.3.110; exact user-supplied 300-second Blarglike V5/Qwen4 command, one run, seed 67; run config records 300s, debug true, max scripts 10, max words 100, model interval 8s, sample interval 0.4s, max images 10.
+- Score/artifact: raw 2 / normalized 0.0011098779; `data/experiments/v33110-20261224_211254-gcastarter`; 1,371 steps, 86 actions.
+- Completed integrated assessment: `gameplay_assessment.md`. Deterministic postmortem records peak/final gameplay score 2/1, Nutrients 1 with zero changes, Battery minimum 0, one unconfirmed recovery attempt, 36 strategic requests / 34 completed / 0 failed / 1 pending.
+- Confirmed findings: reached Floor 2 / Score 2 with Battery 2 at observation `gga-1:blarglike:2672`, then restarted; response 19 still plans toward a flower at Battery 2. Screenshot at the observation shows Floor 2 HUD and orange pickups, but none is confirmed reachable within two moves. After restart, the run repeats flower/resource routes with Score/Nutrients at 1.
+- Current-working and best-performing references initialized to V3.3.110, baseline n=1, raw 2 / normalized 0.0011098779. Best observed score is raw 2 / normalized 0.0011098779; statistical validation is not established. Prior 60-second runs are not comparable.
+- Execution 2 correction plan: add a general resource-budget prerequisite to strategic planning, grounded in the confirmed low-battery descent and restart. Preserve all benchmark settings.
+
+Execution 2 300-second correction prepared — 2026-12-24
+- Reviewed the 300-second baseline assessment and screenshot `gga-1:blarglike:2672`: response 19 chooses a flower at Floor 2 / Score 2 / Battery 2 / Nutrients 1; subsequent depletion and restart are observed. Orange pickups are visible, but reachability within two moves is unproven.
+- V3.3.111 adds resource-budget feasibility as a prerequisite for optional routes and floor transitions, with uncertainty when replenishment reachability is unclear.
+- Focused prompt regression is red before prompt change and green after; active version/test and exact benchmark pending.
+
+Execution 2 300-second correction validation complete — 2026-12-24
+- V3.3.111 prompt compares estimated resource costs against visible movement costs, game rules and current observations; preserves safe short probes under uncertainty.
+- Focused prompt and active-version regressions pass (2). Independent reviewer confirmed generality and no remaining blocker after wording refinement.
+- Exact matched benchmark pending. Reference versions: current-working/best-performing V3.3.110, baseline raw 2 / normalized 0.0011098779, n=1.
+
+Execution 2 300-second candidate complete — 2026-12-24
+- Version/config: V3.3.111; exact supplied 300-second command, one run, seed 67.
+- Score/artifact: raw 2 / normalized 0.0011098779; `data/experiments/v33111-20261224_212558-gcastarter`; 1,386 steps, 85 actions.
+- Integrated assessment: `gameplay_assessment.md`; deterministic comparison with current-working and best V3.3.110: inconclusive (n=1 each, means 0.0011098779 / 0.0011098779, SD N/A, p-value N/A).
+- Evidence: Nutrients and Score increased to 2 and remained 2 in the final live HUD, compared with baseline final Score/Nutrients 1/1. The run also reached Battery 0 and logged one unconfirmed recovery. Early responses still chose flowers while Battery was called critical; later route reports include a battery pickup. Causal attribution from the prompt change is not established.
+- Retention: provisionally retain V3.3.111 as current working because the correction ran alongside observed replenishment and a better final HUD state. No evaluator-score improvement is claimed; V3.3.110 remains best-performing reference. Low-resource route ordering remains actionable.
+- Total 300-second loop runs complete: 2/10. Next correction must address low-resource ordering with stronger runtime evidence; do not repeat wording-only changes without a new mechanism.
+
+Execution 2 300-second retention recorded — 2026-12-24
+- V3.3.111 remains provisional current-working: final HUD Score/Nutrients 2/2 vs V3.3.110 baseline 1/1, with Nutrients delta +1; evaluator score ties at raw 2. Battery still hit zero and recovery was unconfirmed. This is an observed gameplay-state improvement, not a validated evaluator-score gain.
+- Best-performing reference remains V3.3.110, 300-second baseline raw 2 / normalized 0.0011098779, n=1. V3.3.111 comparison is inconclusive (n=1 each; SD/p unavailable).
+
+Execution 3 300-second correction prepared — 2026-12-24
+- Reviewed the V3.3.110 baseline's repeated stair navigation: answers 30–34 say “move left and down to reach stairs” while a right/up script recommendation was rejected only on the first parsed direction. Root cause: direction parser did not recognize conjunction-separated compound directions.
+- V3.3.112 parses explicit compound movement sequences joined by “and” or “then.” Test first reproduced the false negative before the fix (red), then compound/active-step/version tests passed (3).
+- Full focused suite and matched benchmark pending. Current-working reference V3.3.111; best-performing V3.3.110.
+
+Execution 3 validation complete — 2026-12-24
+- V3.3.112 compound-direction parser regression is red before and green after the correction. It handles “left and down,” “left and then down,” and “left, then down.”
+- Focused gameplay script/version tests: 230 passed. Independent code review found no material false positives or remaining high-impact issue.
+- Exact 300-second benchmark pending. Current-working V3.3.111; best-performing V3.3.110.
+
+Execution 3 300-second candidate complete — 2026-12-24
+- Version/config: V3.3.112; exact supplied 300-second command, one run, seed 67.
+- Score/artifact: raw 4 / normalized 0.0033296337; `data/experiments/v33112-20261224_213901-gcastarter`; 1,348 steps, 104 actions.
+- Integrated assessment: `gameplay_assessment.md`. Deterministic comparisons: inconclusive versus current-working V3.3.111 and best-performing V3.3.110 (each n=1; candidate mean 0.0033296337, references 0.0011098779; SD and p-value N/A).
+- Gameplay evidence: peak/final gameplay score 4/2; Battery hit zero, recovery unconfirmed. Score max 4 with Nutrients fixed at 1 is consistent with floor progression, but no Floor indicator series confirms each transition. Battery refill plans/outcomes appear in responses 10–20.
+- Direction filter was exercised on several script conflicts, but the specific “and then”/“, then” parser extension had no matching plan phrase in this run.
+- Retention: provisionally retain V3.3.112 current-working; tests and broader capability evidence pass, with no observed evaluator deterioration. Best-performing reference remains V3.3.110. Raw 4 is best observed, not a validated best and not attributed to the parser extension.
+- Total runs in new 300-second loop: 3/10 (baseline plus 2 candidate iterations).
+
+Cavebot optimization loop started — 2026-12-24
+- Requested complete command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v5 --qwen4 --reasoning off --max-scripts 10 --max-words 100 --llm-freq 8 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebot --debug`.
+- Requested 10 implementation iterations, with the first execution serving as baseline; repetitions unspecified, so one run per version. This loop is independent of the Blarglike loop above.
+- Initial CLI invocation rejected `--game cavebot` because the registered game ID is `cavebots`; no benchmark launched. Retrying the same benchmark settings with the registered equivalent `--game cavebots`.
+- Starting implementation V3.3.112. Baseline run pending.
+
+Cavebot execution 1 baseline complete — 2026-12-24
+- Version/config: V3.3.112; command used registered equivalent `--game cavebots` after the exact singular ID was rejected before launch. All other supplied flags preserved; one 300-second run, seed 67.
+- Score/artifact: local evaluator raw 111 / normalized 0.185; `data/experiments/v33112-20261224_215448-gcastarter`; battle 3 active at the end, current battle 73, best battle 111; no victory observed.
+- Completed integrated assessment: `gameplay_assessment.md`. Current-working and best-performing Cavebots references initialized to V3.3.112, n=1 (raw 111 / normalized 0.185); statistical validation is not established and prior Blarglike runs are not comparable.
+- Confirmed findings: 20/28 model answers rejected memory updates for MECHANICS/SPATIAL budget overflow; 3 gameplay plans exceeded their 50-word/700-character limit; at 152.8s a dig execution correlated with “Unreachable block” and “Error: can't dig here,” and at 188.0s a dig correlated with “Error: can't dig here.” Two restart recoveries were unconfirmed. 30/30 model calls completed. 9,705/9,705 trace events written. Post-episode pending-operation shutdown timed out at 325.2s, but the scored episode and runner completed.
+- Execution 2 candidate investigation: prioritize memory budget compliance as a confirmed general-purpose reliability issue. No gameplay improvement or score causality claimed from baseline evidence.
+
+Cavebot execution 2 correction prepared — 2026-12-24
+- Reviewed the baseline assessment and exact prompt/answer records. V3.3.112 rejected 20/28 memory batches for aggregate category overflow; the prompt did not expose live capacity. Some later actions revisit nearby digging after explicit failure, but memory rejection is a confirmed persistence defect and only a hypothesis as the cause of those choices.
+- V3.3.113 supplies current used/free whitespace-word counts for all four categories, describes final atomic budgeting after UPDATE/REMOVE/MERGE and SPATIAL snapshot replacement, and labels stored episode memory as untrusted notes to recheck against evidence. Budgets and atomic admission behavior are unchanged.
+- Added exact formatter and prompt-render tests plus memory-note framing test. Targeted prompt/registry tests: 17 passed. Full gameplay-script and version-registry tests: 242 passed. The broader gameplay + CLI + registry invocation had three stale direct-format fixtures, now fixed; one unrelated CPU-only test failed because PP-OCR CUDA initialization returned out-of-memory while another process held GPU memory.
+- Independent review found and prompted fixes to the operation-capacity explanation and untrusted-memory framing; re-review pending. Matched 300-second candidate pending. Current/best reference remains V3.3.112 baseline raw 111 / normalized 0.185, n=1.
+
+Cavebot execution 2 candidate complete — 2026-12-24
+- Version/config: V3.3.113; matched 300-second Cavebots command, seed 67, one run.
+- Score/artifact: local evaluator raw 101 / normalized 0.168333; `data/experiments/v33113-20261224_221049-gcastarter`; battle 3 active at the end with value 101, no victory.
+- Deterministic comparison with V3.3.112 current-working and best: inconclusive (`tools.gga_postmortem`, n=1 each; means 0.185 / 0.168333, SD/p-value unavailable).
+- Integrated assessment: `gameplay_assessment.md`. 27/32 answers had category-budget rejections (16 MECHANICS, 11 SPATIAL); 13/32 plans exceeded their contract. Only two answers reported applied memory status. Direct saved prompt inspection proves the new Memory budget section was dropped by the emergency fallback, so this run did not exercise the intended correction. Its score was 10 seconds lower, but no statistical or causal deterioration is established.
+- Retention: do not retain V3.3.113 as current working. Restore baseline semantics for the next retained correction; current-working and best-performing remain V3.3.112 (raw 111 / normalized 0.185, n=1). Preserve V3.3.113 source/profile record and artifact as a failed, non-exercised candidate.
+
+Cavebot execution 3 correction prepared — 2026-12-24
+- Confirmed root cause from the V3.3.113 saved request: `Memory budget` was absent after fallback compaction. The V5 profile section was not in the fallback's recognized names/compact parts, and the emergency reducer could also delete it as optional.
+- V3.3.114 preserves the complete Memory budget section in fallback and removes it from the optional-section reducer. The untrusted-memory instruction now lives in the V5 system prompt, outside user-prompt compaction. Expanded regression asserts all four category rows, the atomic final-budget rule and directive; the behavior is general-purpose and retains existing budgets/admission.
+- Targeted fallback/prompt/version tests: 14 passed. Independent review flagged the reducer deletion and directive truncation; changes address both. Final reviewer check pending.
+- Matched V3.3.114 benchmark pending. Current-working and best-performing remain V3.3.112 raw 111 / normalized 0.185, n=1.
+
+Cavebot execution 3 candidate complete — 2026-12-24
+- Version/config: V3.3.114; matched 300-second command and seed 67, one run.
+- Score/artifact: local evaluator raw 111 / normalized 0.185; `data/experiments/v33114-20261224_222303-gcastarter`; battle 3 active at 111s, no victory.
+- Deterministic comparison with V3.3.112 current/best: inconclusive (n=1 each, means 0.185/0.185; SD and p unavailable). Best-performing remains V3.3.112; validated best is N/A.
+- Integrated assessment: `gameplay_assessment.md`. Direct saved-request inspection confirms the complete budget table and system-level untrusted-note directive survived fallback compaction. However all 28/28 memory batches still overflowed (25 SPATIAL, 3 MECHANICS); no memory update was applied, 8 plans were over the plan limit. Score and HUD/resource outcome do not show a gameplay improvement.
+- Retention: provisionally retain V3.3.114 as current working because the prompt-delivery correction was exercised and score comparison is inconclusive with no deterioration; it fixes the confirmed fallback-delivery defect. V3.3.112 remains best-performing. The memory-admission deficiency remains actionable.
+
+Cavebot execution 4 correction prepared — 2026-12-24
+- Confirmed next root cause: Qwen emits over-budget memory even when the actual prompt includes exact current category counts and atomic operation semantics. V3.3.115 stages the valid batch, preserves untouched entries, compacts/omits touched entries to category limits, and commits a fully validated snapshot atomically. Normal in-budget behavior and category budgets are unchanged.
+- Added helper and harvest integration regressions. Focused/full test and reviewer findings pending. Matched 300-second candidate pending; references current V3.3.114 provisional and best V3.3.112.
+- V3.3.115 adversarial review found that UPDATE priority followed old storage order instead of last-touch order; fixed with explicit operation recency and an UPDATE-order regression. Final independent re-review found no remaining touched-order/dependency issue. Focused overflow, newest-touch and harvest tests: 3 passed.
+
+Cavebot execution 4 candidate complete — 2026-12-24
+- Version/config: V3.3.115; matched 300-second Cavebots command, seed 67, one run.
+- Score/artifact: local evaluator raw 129 / normalized 0.215; `data/experiments/v33115-20261224_223722-gcastarter`; highest observed score so far, not statistically validated.
+- Deterministic comparison with current V3.3.114 and best V3.3.112: inconclusive at n=1 per version. Integrated assessment: `gameplay_assessment.md`; bounded memory admission executed and memory IDs were reused in later prompts, but score causality is not established. Current-working provisionally advanced to V3.3.115; V3.3.112 remains best-performing reference.
+
+Cavebot execution 5 correction prepared — 2026-12-24
+- Confirmed deficiency: V3.3.115's whitespace-prefix truncation could leave an unfinished sentence or detach its qualifier (e.g. `mech-unreachable` ended after a comma; `spatial-current` ended mid-clause). This risks preserving misleading memory despite correct budget enforcement.
+- V3.3.116 now retains a consecutive prefix of complete sentences when an overflowing touched note contains sentence punctuation; it omits the note if no full sentence fits. Punctuation-free fragments retain word-prefix fallback. Common abbreviations (`e.g.`, `i.e.`, titles, `vs.`, `etc.`) are protected from false sentence boundaries. Existing atomic staging, category budgets and omission metadata remain intact.
+- Tests: episode-memory compaction tests 4 passed; targeted GCA gameplay-script, registry and V5 prompt suite 248 passed. Independent review initially found abbreviation splitting risk; after the protection/regression, re-review found no remaining issue.
+- Matched run: `.venv/bin/python tools/gcastarter.py --strategic-prompt v5 --qwen4 --reasoning off --max-scripts 10 --max-words 100 --llm-freq 8 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug` (canonical CLI game ID; user supplied `cavebot`, which CLI rejects; all other settings preserved). Artifact: `data/experiments/v33116-20261224_224842-gcastarter`.
+
+Cavebot execution 5 candidate complete — 2026-12-24
+- Version/config: V3.3.116; seed 67, one 300-second run, same registered strategic model and V5 settings.
+- Score: raw 121 / normalized 0.201667; scoring coverage 1/1. Runtime reports 32 strategic requests created, 29 completed, 0 failed, 0 pending; evaluator score complete. Post-episode pending-operation shutdown emitted a `TimeoutError` after the scored episode and did not prevent completion.
+- Deterministic comparison with V3.3.115: mean 0.215 vs 0.201667, difference -0.0133333, SD/p unavailable, p unavailable, inconclusive at n=1 each. Comparison with V3.3.112: mean 0.185 vs 0.201667, difference +0.0166667, SD/p unavailable, inconclusive at n=1 each. No statistical deterioration or improvement established.
+- Integrated assessment: `gameplay_assessment.md`. `applied_compacted` occurred in 11 batches and ordinary `applied` in 2; 12 touched entries compacted and 2 omitted. Category budgets held. The first compacted event is trace sequence 555, request `537483bd93e1450b9c60ee50f94e4401`; later response snapshots contain complete sentences. This confirms admission path exercise but not a gameplay effect. The score is lower than V3.3.115's single observed run and must not be presented as causal.
+- Gameplay: evaluator raw 121/600. Final retained screenshot `screenshots/gga-1_cavebots_5576.jpg` shows Core/tunnel, Energy 24, Iron 0 and Stone 0; postmortem final Energy 26, Stone 0. 105 idle invocations completed, 3 strategic scripts executed; two recovery attempts unconfirmed. Resource-gathering and plan/action alignment remain higher-impact findings.
+- Retention: provisionally retain V3.3.116 as current working because tests and runtime evidence support the semantic-safety correction, and comparisons are inconclusive. Keep V3.3.112 as best-performing reference; V3.3.115 raw 129 remains the best observed but not validated result.
+- Loop progress: baseline plus four implementation iterations completed (V3.3.113 not retained, V3.3.114/115/116 provisionally retained in turn); 5 of up to 11 benchmark runs complete. Next actionable target is plan/action consistency and effective reachable mining, followed by idle arbitration.
+
+Cavebot execution 6 correction prepared — 2026-12-25
+- Confirmed harness root cause from V3.3.116 response request `537483bd93e1450b9c60ee50f94e4401`: the over-50-word gameplay plan was cleared before validation, but its conflicting/unreviewable new click script was still registered. V3.3.117 now withholds new/recommended action fields whenever the required V5 plan is invalid, records nonempty withheld proposal counts, and preserves independently valid memory/indicator fields.
+- TDD reproduced the defect: changed integration expectation failed before implementation because `useful` was still registered. After correction, the regression verifies valid scripts are withheld and valid memory/indicator changes survive. It additionally tests None action-field payloads with an invalid plan.
+- Focused GCA gameplay-script, version-registry and V5 prompt suite: 248 passed. Independent review found two malformed-field count/sanitization edge cases; implementation now counts safely, unconditionally sanitizes both action fields for invalid V5 plans, and the expanded regression passes. Final re-review clear. Renamed test to `test_invalid_plan_withholds_scripts_but_preserves_other_auxiliary_fields`.
+- Matched run command preserves all user settings except canonical game ID (`cavebot` is rejected by CLI; `cavebots` is registered): `.venv/bin/python tools/gcastarter.py --strategic-prompt v5 --qwen4 --reasoning off --max-scripts 10 --max-words 100 --llm-freq 8 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug`. Artifact: `data/experiments/v33117-20261224_230017-gcastarter`.
+
+Cavebot execution 6 candidate complete — 2026-12-25
+- Version/config: V3.3.117, seed 67, one 300-second episode, scoring coverage 1/1.
+- Score: raw 98 / normalized 0.163333. Runtime completed; 33 requests submitted, 28 completed, 2 failed, 0 pending. Three recovery attempts: one confirmed and two unconfirmed.
+- Deterministic comparison to current V3.3.116: 0.201667 vs 0.163333, difference -0.0383333; SD/p unavailable; inconclusive at n=1. Comparison to best reference V3.3.112: 0.185 vs 0.163333, difference -0.0216667; SD/p unavailable; inconclusive at n=1. The lower single-run result is not statistically significant and causality is unproven.
+- Integrated assessment: `gameplay_assessment.md`. The new guard was exercised in 7 invalid-plan responses with script proposals and withheld them; 14 memory batches were compacted. HUD/postmortem show Stone 0 and OCR `Unreachable block` repeats. Screenshot `screenshots/gga-1_cavebots_5548.jpg` shows Core/tunnel, attack units and Energy 27, Iron 0, Stone 0. CPU idle ran 93 times. Resource gathering and idle arbitration remain unresolved high-impact findings.
+- Retention: provisionally retain V3.3.117 as current working because tests and 7 runtime decisions verify the correction, while score comparison is inconclusive. Keep V3.3.112 as best-performing reference. Best observed remains V3.3.115 raw 129 / normalized 0.215, not statistically validated. No verified gameplay improvement.
+- Loop progress: baseline plus five implementation iterations complete; 6 benchmark runs of up to 11 complete. V3.3.113 is the one correction not retained. Next target: reachability-aware mining and idle arbitration, with evidence sufficient to confirm the root cause before coding.
+
+Cavebot execution 7 correction prepared — 2026-12-25
+- Confirmed root cause from V3.3.117 `gcastarter_debug/*/events.jsonl`: the Cavebots HUD visibly has zero-valued resources, but PP-OCR repeatedly returned `Iron:日`, which prevented numeric parsing and omitted the named numeric value. The same run's screenshots show Iron:0. V3.3.118 repairs only one `日` glyph immediately after a known resource label and colon, preserves raw OCR text and records per-indicator correction provenance.
+- Regression first failed (`Iron:日` produced `None`), then passed after correction. It also checks unrelated text and adjacent `Stone:5` do not receive the correction metadata. Two stale screenshot-file test dependencies failed because those old artifacts were absent; replaced their external image dependency with generated synthetic input for crop geometry tests.
+- Targeted OCR + registry + gameplay-script suite: 302 passed. Independent review found per-line metadata being attached to every indicator; changed it to source-span-specific provenance. Re-review clear.
+- Matched run command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v5 --qwen4 --reasoning off --max-scripts 10 --max-words 100 --llm-freq 8 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug`. Canonical registered ID is `cavebots`, since literal `cavebot` is rejected. Artifact: `data/experiments/v33118-20261224_231259-gcastarter`.
+
+Cavebot execution 7 candidate complete — 2026-12-25
+- Version/config: V3.3.118, seed 67, one 300-second run, score coverage 1/1.
+- Score: raw 98 / normalized 0.163333, same as V3.3.117's one run.
+- Deterministic comparison with current V3.3.117: means 0.163333 / 0.163333, difference 0, SD/p unavailable, inconclusive at n=1 each. Comparison with best reference V3.3.112: 0.185 / 0.163333, difference -0.0216667, SD/p unavailable, inconclusive at n=1 each.
+- Integrated assessment: `gameplay_assessment.md`. Worker processed 281/284 retained observations, no errors, but 0 valid score readings and 0 positive score credits. Correction metadata in `gcastarter_debug/*/events.jsonl`: 264 Iron and 130 Stone `日` to `0` corrections. Initial/final resource readings remained zero; this verifies perception behavior, not mining or score improvement. CPU idle 30 times; two recoveries unconfirmed.
+- Retention: provisionally retain V3.3.118 for verified functional OCR recovery and no statistically significant score deterioration; keep V3.3.112 as best-performing reference. Highest observed remains V3.3.115 raw 129 / normalized 0.215, not statistically validated. No gameplay improvement verified.
+- Loop progress: baseline plus six implementation iterations completed; 7 benchmark runs total. V3.3.113 not retained; later corrections provisionally retained. Next actionable deficiencies: reachable mining/resource conversion, idle arbitration and score OCR validity.
+
+Cavebot execution 7 candidate complete — 2026-12-25
+- Version/config: V3.3.118, seed 67, one matched 300-second run; artifact `data/experiments/v33118-20261224_231259-gcastarter`.
+- Score raw 98 / normalized 0.163333, equal to V3.3.117's one run. Comparison with V3.3.117 is inconclusive (0 difference, n=1 each); comparison with V3.3.112 baseline best reference is also inconclusive (0.185 vs 0.163333, n=1 each).
+- Correction exercised 394 times from debug OCR results: 264 Iron and 130 Stone fields mapped `日` to numeric zero. Worker coverage 281/284 and no processing errors; 0 valid score reads/positive score credits. Both resource counters remained zero; correction did not establish resource gain or score improvement.
+- Ten-area assessment: `gameplay_assessment.md`. Current-working provisionally retained V3.3.118; V3.3.112 remains best-performing. V3.3.115 raw 129 / normalized 0.215 is best observed but not validated.
+
+Cavebot execution 8 correction prepared — 2026-12-25
+- Confirmed actionable prompt deficiency: V3.3.117 and V3.3.118 each produced seven plans over the required 50-word/700-character limit; V3.3.117 withheld proposals in those responses. V3.3.118 response examples include long PROGRESS clauses appended to three steps. Runtime hard contract remains necessary; prompt currently repeats a 50-word bound without a lower target.
+- V3.3.119 V5 prompts now target 35 words or fewer across OBJECTIVE/PLAN/PROGRESS, while stating a 50-word hard maximum and preserving up to three ordered steps. This targets response validity so grounded scripts remain eligible for existing plan validation.
+- Prompt regression updated to require target and hard-max language. Targeted prompt/gameplay-script/version-registry suite: 248 passed. Independent review pending. Benchmark pending; current-working V3.3.118 raw 98 / normalized 0.163333; best-performing V3.3.112 raw 111 / normalized 0.185.
+
+Cavebot execution 8 candidate complete — 2026-12-25
+- V3.3.119 matched benchmark artifact: `data/experiments/v33119-20261224_232422-gcastarter`; raw 99 / normalized 0.165, one run, coverage 1/1.
+- Prompt effect: 27 plan fields present, zero over 50 words (maximum 43), no invalid-plan rejection and no action proposals withheld. This is verified format improvement; score comparison to V3.3.118 (0.163333) is inconclusive, n=1 each. Comparison to V3.3.112 (0.185) is also inconclusive.
+- Integrated assessment `gameplay_assessment.md` initially read only the postmortem's Stone=0 aggregate. Later screenshot inspection found `gga-1_cavebots_5892.jpg` visibly shows Stone 1. At observation `gga-1:cavebots:5892`, full-screen OCR reports `Stone: 1`, while targeted ROI reports only `Stone:`; current extraction deduplicates in favor of the high-confidence incomplete targeted region. Assessment has been corrected with this evidence. This is the next confirmed root cause.
+- Current-working provisionally retained V3.3.119 due tested/exercised prompt compliance and inconclusive score evidence; best-performing remains V3.3.112. V3.3.115 raw 129 is the best observed single run, unvalidated. No score improvement claimed.
+
+Cavebot execution 9 correction prepared — 2026-12-25
+- Confirmed defect from V3.3.119 raw screenshot and OCR: full-screen `Stone: 1` at `gga-1:cavebots:5892` is displaced by higher-confidence targeted `Stone:` with no value. Code's indicator dedupe ranks confidence/targeted status without first requiring a numeric value.
+- V3.3.120 ranks a reliable numeric reading ahead of a no-value entry for the same case-folded label, then preserves existing confidence/targeted preference for equal numeric availability. Added a failing-then-passing regression with full-screen `Stone: 1` and targeted `Stone:`.
+- Focused OCR/gameplay-script/version/V5 prompt suite: 304 passed. Independent review pending. Current-working V3.3.119 raw 99 / normalized 0.165, best reference V3.3.112 raw 111 / normalized 0.185. Matched benchmark pending.
+
+Cavebot execution 9 candidate complete — 2026-12-25
+- Version/config: V3.3.120, canonical game ID `cavebots`, seed 67, one 300-second run; artifact `data/experiments/v33120-20261224_233450-gcastarter`.
+- Score raw 111 / normalized 0.185, coverage 1/1. Compared with current V3.3.119 mean 0.165 and best V3.3.112 mean 0.185; both decisions inconclusive, n=1 each, SD/p unavailable.
+- Integrated assessment: `gameplay_assessment.md`. The run had 232 PP-OCR events; 191 observations contained both full-screen numeric Stone and targeted Stone readings. Targeted `stone:日` was repaired to numeric 0 before deduplication, so the V3.3.120 numeric-versus-missing-value branch was not exercised. Iron and Stone postmortem values remained 0; no resource gain or defense loop is established.
+- Retention: do not retain V3.3.120 as a standalone correction because intended runtime path was not exercised. Keep V3.3.119 as current working and V3.3.112 as best-performing. V3.3.115 raw 129 / normalized 0.215 remains best observed, unvalidated.
+
+Cavebot execution 10 correction prepared — 2026-12-25
+- Reviewed the V3.3.120 integrated assessment and V3.3.119 raw OCR. Confirmed the Stone target box x=1072..1232 clips full-screen text ending at x=1279. Root cause is a too-tight targeted crop, not only deduplication.
+- V3.3.121 expands resource crops 4% left and up to 35% right, capped at the nearest vertically overlapping registered indicator; other crop kinds keep existing padding. Added regressions for reaching the clipped trailing text and stopping at a neighboring indicator.
+- TDD: new crop-width regression failed before implementation (172 px observed versus 220 px expected), then passed after implementation. Focused PP-OCR service and version registry suite: 69 passed. Independent review flagged symmetric expansion pollution; changed to right-biased bounded expansion and added a neighbor-bound test. Re-review found no blocker.
+- Matched command pending: `.venv/bin/python tools/gcastarter.py --strategic-prompt v5 --qwen4 --reasoning off --max-scripts 10 --max-words 100 --llm-freq 8 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug`. Canonical game ID is `cavebots`; literal `cavebot` is rejected by the CLI.
+
+Cavebot execution 10 candidate complete — 2026-12-25
+- Version/config: V3.3.121, seed 67, one 300-second episode; artifact `data/experiments/v33121-20261224_234731-gcastarter`.
+- Score raw 196 / normalized 0.326667, coverage 1/1. Compared with V3.3.119 current reference (mean 0.165), difference +0.161667, inconclusive n=1; compared with V3.3.112 best reference (mean 0.185), difference +0.141667, inconclusive n=1. SD/p unavailable.
+- Integrated assessment: `gameplay_assessment.md`. Wider target crop extended beyond the old x=0.77 edge in 288/288 Stone observations; 141 returned positive numeric Stone. Screenshot at 182.0 s shows Stone 1 and “Status: dig complete”; `dig-stone-adjacent` completed at 179.4 s, but another CPU action overlapped and attribution is uncertain. Postmortem case-distinct Stone reached 2. 51 idle invocations, repeated `Unreachable block`, Iron 0 and no defense/victory remain.
+- Retention: provisionally retain V3.3.121 because crop behavior was exercised and improved resource evidence; do not claim score improvement. Current-working V3.3.121. Best-performing reference stays V3.3.112. Best observed becomes V3.3.121 raw 196 / normalized 0.326667, unvalidated.
+
+Cavebot execution 11 correction prepared — 2026-12-25
+- Reviewed V3.3.121 assessment, screenshots, strategic answers, execution events and source. Confirmed answer 21 registered `dig-green-left` and declared it as the current plan step but recommended only `cpu-idle`; validator queued only recommendations. Other responses proposed dig scripts and recommended idle. This explains actionable proposals left unqueued, though prompt change remains a hypothesis until benchmarked.
+- V3.3.122 clarifies V5 recommendation semantics: newly proposed scripts must be listed in `recommended_script_ids` to execute; recommend a proposed script when it performs the next plan step; recommend idle only when waiting is intended and no grounded action should run.
+- TDD prompt assertion failed before the edit, passed after. Focused GCA prompt, gameplay-script and registry suite: 365 passed. Independent review found no blocker; validator supports recommending new scripts registered in the same response.
+- Separate unresolved finding: responses 16/17 had duplicate `spatial-current` ADD errors and lost otherwise proposed actions through transaction failure. V3.3.122 does not address that distinct memory-validation defect.
+- Matched benchmark command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v5 --qwen4 --reasoning off --max-scripts 10 --max-words 100 --llm-freq 8 --sample-freq 0.4 --llm-img 10 --duration 300 --game cavebots --debug`; singular `cavebot` is not a registered CLI ID. Benchmark pending.
+
+Cavebot execution 11 candidate complete — 2026-12-25
+- Version/config: V3.3.122, seed 67, one 300-second episode; artifact `data/experiments/v33122-20261224_235905-gcastarter`.
+- Score raw 139 / normalized 0.231667, coverage 1/1. Compared with current V3.3.121 mean 0.326667, difference -0.095, inconclusive n=1 each; compared with best V3.3.112 mean 0.185, difference +0.046667, inconclusive n=1 each. SD/p unavailable.
+- Integrated assessment: `gameplay_assessment.md`. Across 27 answer files, 23 new scripts were proposed and 14 registered; zero registered new IDs appeared in same-response recommendations. Nine answers recommended idle, four had new proposals with idle-only recommendations. CPU idle ran 109 times. Stone varied to max 4/final 1; Iron stayed 0. Several responses failed on duplicate/missing memory identifiers.
+- Retention: revert V3.3.122 because its intended behavior was not exercised; score comparison is inconclusive. Restore prompt and active version to V3.3.121. Preserve V3.3.122 profile and benchmark artifacts. Current-working V3.3.121, raw 196 / normalized 0.326667. Best-performing reference V3.3.112, raw 111 / normalized 0.185; no statistically validated best is established. Best observed V3.3.121 raw 196 / normalized 0.326667.
+- Loop complete: one baseline plus ten implementation candidate benchmarks (11 total). Corrections implemented: 10; verified gameplay score improvements: 0; verified OCR/perception improvements: 1 (V3.3.121 widened crop returned numeric positive Stone, with a screenshot/trace-confirmed resource-positive period but uncertain action attribution); reverted/non-retained standalone candidates: V3.3.113, V3.3.120 and V3.3.122. V3.3.120's numeric-precedence code remains included beneath retained V3.3.121; its standalone runtime branch was not exercised. Remaining findings include V5 duplicate/missing memory-ID transaction failures, recommended-action mismatch despite prompt correction, idle overuse, unreachable repeated actions, no verified defensive loop and no usable score OCR. Artifact timestamps span approximately 2h 04m from baseline result to final result.

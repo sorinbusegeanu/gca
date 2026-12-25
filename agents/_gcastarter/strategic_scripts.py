@@ -540,6 +540,60 @@ def _same_executable_steps(left: list[dict[str, Any]],
     return True
 
 
+_PLAN_DIRECTION_WORDS = re.compile(r"\b(?:move|head|go|navigate|travel)\s+(?:toward\s+)?"
+    r"((?:up|down|left|right)(?:(?:[-+/]+|,\s*then\s+|,\s*|"
+    r"\s+and\s+then\s+|\s+(?:and|then)\s+|\s+)"
+    r"(?:up|down|left|right))*)", re.I)
+_DIRECTION_KEY_WORDS = {
+    "arrowup": "up", "arrowdown": "down",
+    "arrowleft": "left", "arrowright": "right",
+}
+_DIRECTION_ORDER = ("up", "down", "left", "right")
+
+
+def _planned_direction_sequence(plan: str) -> list[str]:
+    """Read an explicit direction from the currently active numbered plan step."""
+    if not isinstance(plan, str):
+        return []
+    sections = re.search(r"\bPLAN\s*:\s*(.*?)\bPROGRESS\s*:", plan,
+                         flags=re.I | re.S)
+    if not sections:
+        return []
+    steps = re.findall(r"(?:^|\s)(\d+)\s*[.)]\s*(.*?)(?=\s+\d+\s*[.)]\s*|$)",
+                       sections.group(1).strip(), flags=re.S)
+    if not steps:
+        return []
+    progress = re.search(r"\bPROGRESS\s*:\s*(.*)$", plan, flags=re.I | re.S)
+    active_match = re.search(r"\bStep\s+(\d+)\b", progress.group(1), flags=re.I) \
+        if progress else None
+    active_index = (int(active_match.group(1)) - 1) if active_match else 0
+    if active_index < 0 or active_index >= len(steps):
+        return []
+    match = _PLAN_DIRECTION_WORDS.search(steps[active_index][1])
+    if not match:
+        return []
+    return [word.lower() for word in re.findall(
+        r"up|down|left|right", match.group(1), flags=re.I)]
+
+
+def _script_direction_sequence(script: Mapping[str, Any]) -> list[str]:
+    directions: list[str] = []
+    for step in script.get("steps", []):
+        keys = {str(key).lower() for key in step.get("keys", [])}
+        directions.extend(direction for direction in _DIRECTION_ORDER
+            if any(_DIRECTION_KEY_WORDS.get(key) == direction for key in keys))
+    return directions
+
+
+def _conflicts_with_plan(script: Mapping[str, Any], planned: list[str]) -> bool:
+    if not planned:
+        return False
+    actual = _script_direction_sequence(script)
+    if not actual:
+        return False
+    return actual[:len(planned)] != planned[:len(actual)]
+
+
 def validate_response(response: Any, library: ScriptLibrary, *,
                       max_new_scripts: int = DEFAULT_STRATEGIC_MAX_SCRIPTS,
                       max_findings_words: int = DEFAULT_STRATEGIC_MAX_WORDS,
@@ -606,6 +660,9 @@ def validate_response(response: Any, library: ScriptLibrary, *,
             valid = validate_script(candidate, allowed_keys=library.allowed_keys,
                                     allow_mouse=library.allow_mouse)
             candidate_id = valid["script_id"]
+            planned_directions = _planned_direction_sequence(gameplay_plan)
+            if _conflicts_with_plan(valid, planned_directions):
+                raise ValueError("script conflicts with explicit gameplay-plan direction")
             if normalized_forbidden and any(
                     normalize_key(str(key)) in normalized_forbidden
                     for step in valid["steps"] for key in step["keys"]):
@@ -655,9 +712,11 @@ def validate_response(response: Any, library: ScriptLibrary, *,
     recommendation_aliases = {**deduplicated_script_ids, **renamed_script_ids}
     valid_recommendations = []
     rejected_recommendations = []
+    planned_directions = _planned_direction_sequence(gameplay_plan)
     for requested_id in recommendations:
         resolved_id = recommendation_aliases.get(requested_id, requested_id)
-        if resolved_id in library.scripts:
+        if resolved_id in library.scripts and not _conflicts_with_plan(
+                library.scripts[resolved_id], planned_directions):
             if resolved_id not in valid_recommendations:
                 valid_recommendations.append(resolved_id)
         else:

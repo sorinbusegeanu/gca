@@ -21,11 +21,26 @@ def test_production_ppocr_detector_uses_v6_tiny_native_resolution_profile(tmp_pa
 
     assert captured == {
         "model_name": "PP-OCRv6_tiny_det",
-        "model_dir": str(tmp_path / "data/experiments/ppocrv5_score_recognition/models/PP-OCRv6_tiny_det_infer"),
+        "model_dir": str(tmp_path / "models/ocr/PP-OCRv6_tiny_det"),
         "device": "gpu:0",
         "limit_side_len": 4000,
         "limit_type": "max",
     }
+
+
+def test_production_ppocr_recognizer_uses_project_model_directory(tmp_path):
+    from agents._gcastarter import ppocr_worker
+
+    captured = {}
+    def recognizer_factory(**kwargs):
+        captured.update(kwargs)
+        return object()
+
+    ppocr_worker._create_recognizer(recognizer_factory, tmp_path, "gpu:0")
+
+    assert captured == {"model_name": "PP-OCRv5_mobile_rec",
+        "model_dir": str(tmp_path / "models/ocr/PP-OCRv5_mobile_rec"),
+        "device": "gpu:0"}
 
 
 class _Writer:
@@ -83,6 +98,41 @@ def test_ppocr_service_ocr_preserves_source_observation_correlation():
     assert payload["tool_results"]["GetScore"]["status"] == "missing"
     assert kwargs["observation_id"] == "episode-A:17"
     assert kwargs["screenshot_bytes"] == b"screenshot-A"
+
+
+def test_ppocr_service_traces_device_and_completion_without_debug_writer():
+    class Trace:
+        def __init__(self):
+            self.events = []
+        def emit(self, event_type, payload, **kwargs):
+            self.events.append((event_type, dict(payload), kwargs))
+
+    class Processor:
+        inference_device = "gpu:0"
+        def __call__(self, _image):
+            return {"regions": [{"text": "private OCR text"}],
+                "capabilities": {}, "latency_ms": {"total": 8}}
+
+    trace = Trace()
+    worker = PPOCRService(None, trace_writer=trace, processor_factory=Processor)
+    try:
+        assert worker.wait_until_ready(timeout_s=1) == "gpu:0"
+        observation = SimpleNamespace(image_bytes=b"frame", screenshot_path=None,
+            observation_id="episode:trace", episode_id="episode", t=1.0)
+        assert worker.submit(observation, run_id="run", game_id="game")
+        worker.flush()
+    finally:
+        worker.close()
+
+    ready = next(payload for kind, payload, _ in trace.events
+        if kind == "gcastarter.ppocrv5" and payload.get("state") == "worker_ready")
+    completed = next(payload for kind, payload, _ in trace.events
+        if kind == "gcastarter.ppocrv5" and payload.get("state") == "complete")
+    assert ready["inference_device"] == "gpu:0"
+    assert completed["inference_device"] == "gpu:0"
+    assert completed["source_observation_id"] == "episode:trace"
+    assert completed["region_count"] == 1
+    assert "regions" not in completed
 
 
 def test_ppocr_worker_selects_gpu_only_when_cuda_device_is_available():
@@ -530,7 +580,7 @@ def test_resource_counters_are_health_indicators_and_not_score():
     assert health["indicators"][1]["source_bbox"] == [170, 50, 230, 70]
 
 
-def test_resource_label_is_reported_when_ocr_cannot_read_its_number():
+def test_resource_split_label_and_zero_glyph_are_repaired():
     from agents._gcastarter.ppocr_worker import extract_capabilities
 
     result = extract_capabilities([
@@ -541,7 +591,28 @@ def test_resource_label_is_reported_when_ocr_cannot_read_its_number():
     assert result["GetScore"]["status"] == "missing"
     assert result["GetHealth"]["status"] == "found"
     assert result["GetHealth"]["indicators"][0]["kind"].casefold() == "iron"
-    assert result["GetHealth"]["indicators"][0]["value"] is None
+    assert result["GetHealth"]["indicators"][0]["value"] == "0"
+    assert result["GetHealth"]["indicators"][0]["numeric_corrections"] == [
+        {"from": "日", "to": "0"}]
+
+
+def test_resource_numeric_glyph_repair_is_limited_to_known_label_value_context():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    result = extract_capabilities([
+        {"text": "Iron:日 Stone:5", "bbox": [10, 10, 180, 30]},
+        {"text": "decorative 日", "bbox": [100, 100, 200, 120]},
+    ], (640, 480))
+
+    iron = next(item for item in result["GetHealth"]["indicators"]
+        if item["kind"].casefold() == "iron")
+    assert iron["value"] == "0"
+    assert iron["text"] == "Iron:日 Stone:5"
+    assert iron["numeric_corrections"] == [{"from": "日", "to": "0"}]
+    stone = next(item for item in result["GetHealth"]["indicators"]
+        if item["kind"].casefold() == "stone")
+    assert stone["value"] == "5"
+    assert "numeric_corrections" not in stone
 
 
 def test_high_score_is_separate_and_never_substitutes_for_current_score():
@@ -732,6 +803,22 @@ def test_unreliable_targeted_resource_does_not_replace_reliable_fullscreen_value
     assert energy["targeted"] is False
 
 
+def test_incomplete_targeted_resource_does_not_replace_fullscreen_numeric_value():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    result = extract_capabilities([
+        {"text": "Stone: 1", "bbox": [10, 10, 100, 30], "confidence": .90},
+        {"text": "Stone:", "bbox": [12, 12, 102, 32], "confidence": .98,
+            "targeted": True, "indicator_name": "Stone", "indicator_kind": "resource"},
+    ], (640, 480))
+
+    stone = next(item for item in result["GetHealth"]["indicators"]
+        if item["kind"].casefold() == "stone")
+    assert stone["value"] == "1"
+    assert stone["targeted"] is False
+    assert stone["source_bbox"] == [10, 10, 100, 30]
+
+
 def test_instruction_extraction_covers_objectives_mechanics_and_prerequisites():
     from agents._gcastarter.ppocr_worker import extract_capabilities
 
@@ -906,17 +993,16 @@ def test_ppocr_worker_iterates_numpy_detection_polygons_without_truth_check():
     assert regions == []
 
 
-def test_targeted_ocr_recovers_missed_blarglike_score_from_retained_screenshot():
-    from pathlib import Path
+def test_targeted_ocr_recovers_missed_blarglike_score_from_synthetic_screenshot():
+    from io import BytesIO
     from PIL import Image
 
     from agents._gcastarter.ppocr_worker import _regions_and_text, extract_capabilities
 
-    path = Path("data/experiments/v243-20261221_120059-gcastarter/gcastarter_debug/") / (
-        "v243-20261221_120059-gcastarter_r01_02_blarglike_Blarglike: Ascend. "
-        "Detonate. Bloom./screenshots/gga-1_blarglike_124.jpg")
-    image_bytes = path.read_bytes()
-    image = Image.open(path)
+    image = Image.new("RGB", (1600, 900), (32, 48, 64))
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG")
+    image_bytes = buffer.getvalue()
     requested = [{"name": "Score", "kind": "score",
         "bbox_normalized": [515 / image.width, 0, 650 / image.width, 35 / image.height]}]
 
@@ -945,17 +1031,16 @@ def test_targeted_ocr_recovers_missed_blarglike_score_from_retained_screenshot()
     assert recognizer.shapes[0][0] > 35
 
 
-def test_targeted_ocr_extracts_cavebots_resources_from_retained_screenshot():
-    from pathlib import Path
+def test_targeted_ocr_extracts_cavebots_resources_from_synthetic_screenshot():
+    from io import BytesIO
     from PIL import Image
 
     from agents._gcastarter.ppocr_worker import _regions_and_text, extract_capabilities
 
-    path = Path("data/experiments/v243-20261221_120059-gcastarter/gcastarter_debug/") / (
-        "v243-20261221_120059-gcastarter_r01_03_cavebots_Cavebots/"
-        "screenshots/gga-1_cavebots_112.jpg")
-    image_bytes = path.read_bytes()
-    image = Image.open(path)
+    image = Image.new("RGB", (1600, 900), (32, 48, 64))
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG")
+    image_bytes = buffer.getvalue()
     boxes = [("Energy", "resource", [19, 826, 421, 877]),
         ("Iron", "resource", [553, 826, 729, 878]),
         ("Stone", "resource", [1086, 828, 1284, 876]),
@@ -983,6 +1068,75 @@ def test_targeted_ocr_extracts_cavebots_resources_from_retained_screenshot():
     assert [(item["kind"].casefold(), item["value"]) for item in
             result["GetHealth"]["indicators"]] == [
         ("energy", "20"), ("iron", "0"), ("stone", "0"), ("geodes", "6")]
+
+
+def test_targeted_resource_crop_expands_horizontally_to_keep_trailing_value():
+    from io import BytesIO
+    from PIL import Image
+
+    from agents._gcastarter.ppocr_worker import _regions_and_text
+
+    image = Image.new("RGB", (1600, 900), (32, 48, 64))
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG")
+    requested = [{"name": "Stone", "kind": "resource",
+        "bbox_normalized": [.67, .93, .77, .98]}]
+
+    class Detector:
+        def predict(self, _array):
+            return [{"dt_polys": []}]
+
+    class Recognizer:
+        def __init__(self):
+            self.shape = None
+
+        def predict(self, crop):
+            self.shape = crop.shape
+            return [{"rec_text": "Stone: 1", "rec_score": .9}]
+
+    recognizer = Recognizer()
+    _regions_and_text(Detector(), recognizer, buffer.getvalue(),
+        objective_indicators=requested)
+
+    # The 160 px localization box clips a HUD label extending 47 px farther
+    # right. Rightward resource padding reaches beyond that detected edge.
+    assert recognizer.shape[1] >= 220
+
+
+def test_targeted_resource_crop_stops_before_neighboring_indicator():
+    from io import BytesIO
+    from PIL import Image
+
+    from agents._gcastarter.ppocr_worker import _regions_and_text
+
+    image = Image.new("RGB", (1600, 900), (32, 48, 64))
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG")
+    requested = [
+        {"name": "Stone", "kind": "resource",
+            "bbox_normalized": [.67, .93, .77, .98]},
+        {"name": "Gems", "kind": "resource",
+            "bbox_normalized": [.78125, .93, .84, .98]},
+    ]
+
+    class Detector:
+        def predict(self, _array):
+            return [{"dt_polys": []}]
+
+    class Recognizer:
+        def __init__(self):
+            self.shapes = []
+
+        def predict(self, crop):
+            self.shapes.append(crop.shape)
+            return [{"rec_text": "Stone: 1", "rec_score": .9}]
+
+    recognizer = Recognizer()
+    _regions_and_text(Detector(), recognizer, buffer.getvalue(),
+        objective_indicators=requested)
+
+    # The first ROI ends at the next indicator's left edge (1250 px).
+    assert recognizer.shapes[0][1] == 184
 
 
 def test_ppocr_worker_survives_result_publication_failure_and_closes():
@@ -1013,53 +1167,93 @@ def test_ppocr_worker_survives_result_publication_failure_and_closes():
     assert published == ["obs-2"]
 
 
-def test_ppocr_worker_retries_processor_initialization_and_recovers(monkeypatch):
-    from types import SimpleNamespace
-    import threading
+def test_ppocr_worker_does_not_retry_failed_initialization_silently():
+    import pytest
     import agents._gcastarter.ppocr_service as ppocr_service
 
-    monkeypatch.setattr(ppocr_service, "PPOCR_INITIALIZATION_RETRY_INTERVAL_S", 0)
     attempts = []
-    published = []
-    recovered = threading.Event()
-
-    class Writer:
-        def submit_event(self, _event_type, payload, **_kwargs):
-            published.append(payload)
-            if payload.get("source_observation_id") == "obs-2" and payload.get("status") == "complete":
-                recovered.set()
-
     def factory():
         attempts.append(1)
-        if len(attempts) == 1:
-            raise RuntimeError("model download temporarily unavailable")
-        return lambda _image: {"regions": [], "capabilities": {}}
+        raise RuntimeError("model initialization failed")
 
-    worker = ppocr_service.PPOCRService(Writer(), processor_factory=factory)
+    worker = ppocr_service.PPOCRService(None, processor_factory=factory)
     try:
-        assert worker.submit(SimpleNamespace(image_bytes=b"one", observation_id="obs-1",
-            screenshot_path=None, t=1.0), run_id="run", game_id="game")
-        worker.flush()
-        assert worker.submit(SimpleNamespace(image_bytes=b"two", observation_id="obs-2",
-            screenshot_path=None, t=2.0), run_id="run", game_id="game")
-        worker.flush()
+        with pytest.raises(RuntimeError, match="model initialization failed"):
+            worker.wait_until_ready(timeout_s=1)
+        with pytest.raises(RuntimeError, match="PP-OCR worker failed"):
+            worker.raise_if_failed()
     finally:
         worker.close()
 
-    assert len(attempts) == 2
-    assert recovered.is_set()
-    assert published[0]["status"] == "error"
-    assert published[1]["status"] == "complete"
+    assert len(attempts) == 1
 
 
-def test_ppocr_worker_recreates_failed_subprocess_processor(monkeypatch):
-    from types import SimpleNamespace
-    import threading
+def test_ppocr_startup_failure_is_logged_and_fails_readiness_without_debug(caplog):
+    import pytest
     import agents._gcastarter.ppocr_service as ppocr_service
 
-    monkeypatch.setattr(ppocr_service, "PPOCR_INITIALIZATION_RETRY_INTERVAL_S", 0)
-    attempts, published = [], []
-    recovered = threading.Event()
+    class Trace:
+        def __init__(self):
+            self.events = []
+        def emit(self, event_type, payload, **kwargs):
+            self.events.append((event_type, dict(payload), kwargs))
+
+    trace = Trace()
+
+    def fail_startup():
+        raise RuntimeError("CUDA model initialization failed")
+
+    worker = ppocr_service.PPOCRService(None, trace_writer=trace,
+        processor_factory=fail_startup)
+    try:
+        with pytest.raises(RuntimeError, match="CUDA model initialization failed"):
+            worker.wait_until_ready(timeout_s=1)
+    finally:
+        worker.close()
+
+    assert "PP-OCR worker initialization failed" in caplog.text
+    assert any(kind == "gcastarter.ppocrv5" and
+        payload.get("state") == "worker_error" and
+        "CUDA model initialization failed" in payload.get("error", "")
+        for kind, payload, _ in trace.events)
+
+
+def test_ppocr_inference_failure_is_fatal_and_reported_without_debug(caplog):
+    import pytest
+    import agents._gcastarter.ppocr_service as ppocr_service
+
+    class Trace:
+        def __init__(self):
+            self.events = []
+        def emit(self, event_type, payload, **kwargs):
+            self.events.append((event_type, dict(payload), kwargs))
+
+    trace = Trace()
+    worker = ppocr_service.PPOCRService(None, trace_writer=trace,
+        processor_factory=lambda: lambda _image: (_ for _ in ()).throw(
+            RuntimeError("CUDA inference failed")))
+    try:
+        assert worker.wait_until_ready(timeout_s=1) == "unknown"
+        observation = SimpleNamespace(image_bytes=b"frame", screenshot_path=None,
+            observation_id="episode:failure", episode_id="episode", t=1.0)
+        assert worker.submit(observation, run_id="run", game_id="game")
+        worker.flush()
+        with pytest.raises(RuntimeError, match="CUDA inference failed"):
+            worker.raise_if_failed()
+    finally:
+        worker.close()
+
+    assert "PP-OCR inference failed" in caplog.text
+    assert any(kind == "gcastarter.ppocrv5" and
+        payload.get("state") == "worker_error" and
+        payload.get("source_observation_id") == "episode:failure"
+        for kind, payload, _ in trace.events)
+
+
+def test_ppocr_worker_does_not_hide_or_retry_failed_subprocess_processor():
+    from types import SimpleNamespace
+    import pytest
+    import agents._gcastarter.ppocr_service as ppocr_service
 
     class Process:
         def __init__(self):
@@ -1082,30 +1276,22 @@ def test_ppocr_worker_recreates_failed_subprocess_processor(monkeypatch):
 
     processors = []
     def factory():
-        processor = Processor(fails=not processors)
+        processor = Processor(fails=True)
         processors.append(processor)
         return processor
 
-    class Writer:
-        def submit_event(self, _kind, payload, **_kwargs):
-            published.append(payload)
-            if payload.get("source_observation_id") == "obs-2" and payload.get("status") == "complete":
-                recovered.set()
-
-    worker = ppocr_service.PPOCRService(Writer(), processor_factory=factory)
+    worker = ppocr_service.PPOCRService(None, processor_factory=factory)
     try:
+        assert worker.wait_until_ready(timeout_s=1) == "unknown"
         assert worker.submit(SimpleNamespace(image_bytes=b"first", observation_id="obs-1",
             screenshot_path=None, t=1.0), run_id="r", game_id="g")
         worker.flush()
-        assert worker.submit(SimpleNamespace(image_bytes=b"second", observation_id="obs-2",
-            screenshot_path=None, t=2.0), run_id="r", game_id="g")
-        worker.flush()
+        with pytest.raises(RuntimeError, match="PP-OCR subprocess exited"):
+            worker.raise_if_failed()
     finally:
         worker.close()
 
-    assert recovered.is_set()
-    assert len(processors) == 2 and processors[0].closed
-    assert [row["status"] for row in published] == ["error", "complete"]
+    assert len(processors) == 1 and processors[0].closed
 
 
 def test_ppocr_subprocess_init_and_inference_reads_are_bounded(monkeypatch, tmp_path):

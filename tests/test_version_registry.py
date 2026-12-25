@@ -70,8 +70,8 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.3.106"
-    assert BENCHMARK_VERSION == "V3.3.106-GCA-Starter"
+    assert VERSION == "V3.3.121"
+    assert BENCHMARK_VERSION == "V3.3.121-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
@@ -110,6 +110,21 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     assert "V3.3.104 restores the local OCR model-directory setup required to initialize PP-OCRv6 tiny" in profile["profile_description"]
     assert "V3.3.105 asks strategic prompt V4 to track player identity across screenshots using position continuity and confirmed movement" in profile["profile_description"]
     assert "V3.3.106 makes GetTextRegions return typed uncertainty for malformed OCR capability and region data" in profile["profile_description"]
+    assert "V3.3.107 requires PP-OCR readiness before gameplay" in profile["profile_description"]
+    assert "V3.3.109 requires strategic target hypotheses to remain unverified until supported" in profile["profile_description"]
+    assert "V3.3.110 filters existing and new movement scripts that conflict with an explicit V5 gameplay-plan direction" in profile["profile_description"]
+    assert "V3.3.111 makes resource-budget feasibility a prerequisite for optional targets and floor transitions" in profile["profile_description"]
+    assert "V3.3.112 parses and validates explicit compound V5 plan directions joined by and or then" in profile["profile_description"]
+    assert "V3.3.113 provides episode-memory category word budgets and atomic operation semantics in V5 prompts" in profile["profile_description"]
+    assert "V3.3.114 preserves the V5 memory-budget section in hard-limit fallback" in profile["profile_description"]
+    assert "V3.3.115 atomically compacts or omits touched episode-memory entries newest-touch-first" in profile["profile_description"]
+    assert "V3.3.116 keeps complete memory sentences during overflow compaction" in profile["profile_description"]
+    assert "V3.3.117 withholds gameplay script proposals when the required V5 plan is invalid" in profile["profile_description"]
+    assert "V3.3.118 repairs a single OCR 日 glyph to zero only after a named resource label and colon" in profile["profile_description"]
+    assert "V3.3.119 targets V5 gameplay plans at 35 words to reduce over-limit action withholding" in profile["profile_description"]
+    assert "V3.3.120 preserves a full-screen numeric resource value when a higher-confidence targeted crop omits the number" in profile["profile_description"]
+    assert "V3.3.121 widens targeted resource OCR crops to preserve trailing numeric text" in profile["profile_description"]
+    assert "V3.3.108 grounds V5 object roles in game rules and temporal or outcome evidence" in profile["profile_description"]
     assert "prevents a positive active-game classification from being overridden by similarity to the initial screen" in profile["profile_description"]
     assert "requires lifecycle OCR evidence before visual similarity can trigger recovery from confirmed active gameplay" in profile["profile_description"]
     assert "lets an in-progress gameplay script finish before using a newly returned strategic priority batch" in profile["profile_description"]

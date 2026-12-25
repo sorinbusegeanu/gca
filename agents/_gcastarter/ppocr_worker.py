@@ -14,7 +14,9 @@ import time
 
 MEASUREMENT_CONFIDENCE_THRESHOLD = 0.70
 PPOCR_DETECTION_MODEL_NAME = "PP-OCRv6_tiny_det"
-PPOCR_DETECTION_MODEL_DIRECTORY = "PP-OCRv6_tiny_det_infer"
+PPOCR_DETECTION_MODEL_DIRECTORY = "PP-OCRv6_tiny_det"
+PPOCR_RECOGNITION_MODEL_NAME = "PP-OCRv5_mobile_rec"
+PPOCR_RECOGNITION_MODEL_DIRECTORY = "PP-OCRv5_mobile_rec"
 PPOCR_DETECTION_LIMIT_SIDE_LEN = 4000
 PPOCR_DETECTION_LIMIT_TYPE = "max"
 
@@ -24,11 +26,17 @@ def utc_now():
 
 
 def _create_detector(text_detection_type, root: Path, device: str):
-    models = root / "data/experiments/ppocrv5_score_recognition/models"
+    models = root / "models/ocr"
     return text_detection_type(model_name=PPOCR_DETECTION_MODEL_NAME,
         model_dir=str(models / PPOCR_DETECTION_MODEL_DIRECTORY), device=device,
         limit_side_len=PPOCR_DETECTION_LIMIT_SIDE_LEN,
         limit_type=PPOCR_DETECTION_LIMIT_TYPE)
+
+
+def _create_recognizer(text_recognition_type, root: Path, device: str):
+    models = root / "models/ocr"
+    return text_recognition_type(model_name=PPOCR_RECOGNITION_MODEL_NAME,
+        model_dir=str(models / PPOCR_RECOGNITION_MODEL_DIRECTORY), device=device)
 
 
 def _regions_and_text(detector, recognizer, image_bytes, *, objective_indicators=()):
@@ -120,9 +128,22 @@ def _regions_and_text(detector, recognizer, image_bytes, *, objective_indicators
     for indicator in recognition_indicators:
         name, kind = indicator["name"], indicator["kind"]
         x0, y0, x1, y1 = indicator["box"]
-        pad_x, pad_y = max(2, int((x1-x0) * .04)), max(2, int((y1-y0) * .08))
-        crop_x0, crop_y0 = max(0, x0-pad_x), max(0, y0-pad_y)
-        crop_x1, crop_y1 = min(image.width, x1+pad_x), min(image.height, y1+pad_y)
+        pad_left = max(2, int((x1-x0) * .04))
+        pad_right = max(2, int((x1-x0) * (.35 if kind == "resource" else .04)))
+        if kind == "resource":
+            for other in valid_indicators:
+                if (other["name"] == name and other["box"] == indicator["box"]):
+                    continue
+                ox0, oy0, ox1, oy1 = other["box"]
+                if min(y1, oy1) <= max(y0, oy0):
+                    continue
+                if ox1 <= x0:
+                    pad_left = min(pad_left, x0 - ox1)
+                elif ox0 >= x1:
+                    pad_right = min(pad_right, ox0 - x1)
+        pad_y = max(2, int((y1-y0) * .08))
+        crop_x0, crop_y0 = max(0, x0-pad_left), max(0, y0-pad_y)
+        crop_x1, crop_y1 = min(image.width, x1+pad_right), min(image.height, y1+pad_y)
         crop = array[crop_y0:crop_y1, crop_x0:crop_x1]
         if crop.size == 0:
             continue
@@ -359,20 +380,33 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     health_pattern = re.compile(
         rf"\b({resource_labels})\b"
         r"(?:\s*[:：]?\s*[$£€]?\s*([0-9]+(?:\.[0-9]+)?)(?:\s*/\s*([0-9]+(?:\.[0-9]+)?))?\b)?", re.I)
+    resource_numeric_confusable = re.compile(
+        rf"(\b(?:{resource_labels})\b\s*[:：]\s*)(日)(?=\s|$|/)", re.I)
     indicators = []
     targeted_indices = {index for index, region in enumerate(regions)
         if region.get("targeted")}
     for line in lines:
         confidence = line.get("confidence", min((_region_confidence(regions[index])
             for index in line["region_indices"]), default=1.0))
-        for match in health_pattern.finditer(line["text"]):
-            indicators.append({"kind": match.group(1), "value": match.group(2),
+        raw_text = line["text"]
+        correction_positions = []
+        def repair_resource_zero(match):
+            correction_positions.append(match.start(2))
+            return match.group(1) + "0"
+        numeric_text = resource_numeric_confusable.sub(repair_resource_zero, raw_text)
+        for match in health_pattern.finditer(numeric_text):
+            indicator = {"kind": match.group(1), "value": match.group(2),
                 "max_value": match.group(3),
-                "text": line["text"], "source_region_indices": line["region_indices"],
+                "text": raw_text, "source_region_indices": line["region_indices"],
                 "source_bbox": line["bbox"], "confidence": confidence,
-                "targeted": bool(set(line["region_indices"]) & targeted_indices)})
+                "targeted": bool(set(line["region_indices"]) & targeted_indices)}
+            corrections = [{"from": "日", "to": "0"} for position in
+                correction_positions if match.start(2) <= position < match.end(2)]
+            if corrections:
+                indicator["numeric_corrections"] = corrections
+            indicators.append(indicator)
         has_named_currency = False
-        for match in health_pattern.finditer(line["text"]):
+        for match in health_pattern.finditer(numeric_text):
             if match.group(2) is not None and re.search(r"[$£€]", line["text"]):
                 has_named_currency = True
         for match in re.finditer(r"[$£€]\s*([0-9]+(?:\.[0-9]+)?)\b", line["text"]):
@@ -392,9 +426,15 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
         reliable = indicator["confidence"] >= MEASUREMENT_CONFIDENCE_THRESHOLD
         previous_reliable = bool(previous and previous["confidence"] >=
             MEASUREMENT_CONFIDENCE_THRESHOLD)
-        if (previous is None or (reliable and not previous_reliable) or
-                (reliable == previous_reliable and targeted and not previous_targeted) or
-                (reliable == previous_reliable and targeted == previous_targeted and
+        numeric = reliable and indicator.get("value") is not None
+        previous_numeric = bool(previous and previous_reliable and
+            previous.get("value") is not None)
+        if (previous is None or (numeric and not previous_numeric) or
+                (numeric == previous_numeric and reliable and not previous_reliable) or
+                (numeric == previous_numeric and reliable == previous_reliable and
+                    targeted and not previous_targeted) or
+                (numeric == previous_numeric and reliable == previous_reliable and
+                    targeted == previous_targeted and
                  indicator["confidence"] >= previous["confidence"])):
             deduplicated_indicators[key] = indicator
     indicators = list(deduplicated_indicators.values())
@@ -501,15 +541,13 @@ def _inference_device(paddle_module):
 
 def main():
     root = Path(__file__).resolve().parents[2]
-    models = root / "data/experiments/ppocrv5_score_recognition/models"
     try:
         import paddle
         from paddleocr import TextDetection, TextRecognition
         device = _inference_device(paddle)
         with redirect_stdout(sys.stderr):
             detector = _create_detector(TextDetection, root, device)
-            recognizer = TextRecognition(model_name="PP-OCRv5_mobile_rec",
-                model_dir=str(models / "PP-OCRv5_mobile_rec_infer"), device=device)
+            recognizer = _create_recognizer(TextRecognition, root, device)
         print(json.dumps({"ready": True, "inference_device": device}), flush=True)
     except Exception as exc:
         print(json.dumps({"ready": False, "error": f"{type(exc).__name__}: {exc}"}), flush=True)

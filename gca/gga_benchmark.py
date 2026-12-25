@@ -8246,3 +8246,131 @@ _VERSION_EXECUTION_PROFILES["V3.3.106-GCA-Starter"] = {
         "; V3.3.106 makes GetTextRegions return typed uncertainty for malformed OCR capability and region data",
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.106"}
+_VERSION_EXECUTION_PROFILES["V3.3.107-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.106-GCA-Starter"],
+    "starter_version": "V3.3.107",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.106-GCA-Starter"]["profile_description"] +
+        "; V3.3.107 requires PP-OCR readiness before gameplay, records its device and worker errors without debug capture, and fails gameplay on OCR worker or inference errors",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.107"}
+_VERSION_EXECUTION_PROFILES["V3.3.108-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.107-GCA-Starter"],
+    "starter_version": "V3.3.108",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.107-GCA-Starter"]["profile_description"] +
+        "; V3.3.108 grounds V5 object roles in game rules and temporal or outcome evidence, uses neutral descriptions while identity is uncertain, and rechecks objectives after completed target routes",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.108"}
+_VERSION_EXECUTION_PROFILES["V3.3.109-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.108-GCA-Starter"],
+    "starter_version": "V3.3.109",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.108-GCA-Starter"]["profile_description"] +
+        "; V3.3.109 requires strategic target hypotheses to remain unverified until supported, blocks uncertain-resource memory and routing, and marks completed routes ineffective when expected objectives do not change",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.109"}
+_VERSION_EXECUTION_PROFILES["V3.3.110-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.109-GCA-Starter"],
+    "starter_version": "V3.3.110",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.109-GCA-Starter"]["profile_description"] +
+        "; V3.3.110 filters existing and new movement scripts that conflict with an explicit V5 gameplay-plan direction before they reach CPU selection",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.110"}
+_VERSION_EXECUTION_PROFILES["V3.3.111-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.110-GCA-Starter"],
+    "starter_version": "V3.3.111",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.110-GCA-Starter"]["profile_description"] +
+        "; V3.3.111 makes resource-budget feasibility a prerequisite for optional targets and floor transitions in the V5 strategic plan",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.111"}
+_VERSION_EXECUTION_PROFILES["V3.3.112-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.111-GCA-Starter"],
+    "starter_version": "V3.3.112",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.111-GCA-Starter"]["profile_description"] +
+        "; V3.3.112 parses and validates explicit compound V5 plan directions joined by and or then",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.112"}
+_VERSION_EXECUTION_PROFILES["V3.3.113-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.112-GCA-Starter"],
+    "starter_version": "V3.3.113",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.112-GCA-Starter"]["profile_description"] +
+        "; V3.3.113 provides episode-memory category word budgets and atomic operation semantics in V5 prompts, and frames quoted memory as untrusted evidence",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.113"}
+_VERSION_EXECUTION_PROFILES["V3.3.114-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.113-GCA-Starter"],
+    "starter_version": "V3.3.114",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.113-GCA-Starter"]["profile_description"] +
+        "; V3.3.114 preserves the V5 memory-budget section in hard-limit fallback and places untrusted-note rules in the system prompt",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.114"}
+_VERSION_EXECUTION_PROFILES["V3.3.115-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.114-GCA-Starter"],
+    "starter_version": "V3.3.115",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.114-GCA-Starter"]["profile_description"] +
+        "; V3.3.115 atomically compacts or omits touched episode-memory entries newest-touch-first when model updates exceed category word budgets",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.115"}
+_VERSION_EXECUTION_PROFILES["V3.3.116-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.115-GCA-Starter"],
+    "starter_version": "V3.3.116",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.115-GCA-Starter"]["profile_description"] +
+        "; V3.3.116 keeps complete memory sentences during overflow compaction and omits a touched sentence that cannot fit whole",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.116"}
+_VERSION_EXECUTION_PROFILES["V3.3.117-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.116-GCA-Starter"],
+    "starter_version": "V3.3.117",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.116-GCA-Starter"]["profile_description"] +
+        "; V3.3.117 withholds gameplay script proposals when the required V5 plan is invalid",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.117"}
+_VERSION_EXECUTION_PROFILES["V3.3.118-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.117-GCA-Starter"],
+    "starter_version": "V3.3.118",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.117-GCA-Starter"]["profile_description"] +
+        "; V3.3.118 repairs a single OCR 日 glyph to zero only after a named resource label and colon",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.118"}
+_VERSION_EXECUTION_PROFILES["V3.3.119-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.118-GCA-Starter"],
+    "starter_version": "V3.3.119",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.118-GCA-Starter"]["profile_description"] +
+        "; V3.3.119 targets V5 gameplay plans at 35 words to reduce over-limit action withholding",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.119"}
+_VERSION_EXECUTION_PROFILES["V3.3.120-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.119-GCA-Starter"],
+    "starter_version": "V3.3.120",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.119-GCA-Starter"]["profile_description"] +
+        "; V3.3.120 preserves a full-screen numeric resource value when a higher-confidence targeted crop omits the number",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.120"}
+_VERSION_EXECUTION_PROFILES["V3.3.121-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.120-GCA-Starter"],
+    "starter_version": "V3.3.121",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.120-GCA-Starter"]["profile_description"] +
+        "; V3.3.121 widens targeted resource OCR crops to preserve trailing numeric text",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.121"}
+_VERSION_EXECUTION_PROFILES["V3.3.122-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.121-GCA-Starter"],
+    "starter_version": "V3.3.122",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.121-GCA-Starter"]["profile_description"] +
+        "; V3.3.122 aligns V5 script recommendations with proposed new actions and idle intent",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.121"}

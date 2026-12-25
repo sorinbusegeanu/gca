@@ -469,6 +469,38 @@ def test_pending_decision_reissues_last_cpu_action_until_slow_decision_finishes(
     adapter.close()
 
 
+def test_ppocr_failure_is_fatal_instead_of_becoming_an_empty_action(monkeypatch):
+    from concurrent.futures import Future
+    import time
+    import agents.gga_adapter as adapter_module
+    from agents._gcastarter.ppocr_service import PPOCRServiceError
+
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    harness = SimpleNamespace(strategic_scripts_enabled=True, last_trace={})
+    adapter = GGAAgentAdapter(runtime=runtime, harness=harness)
+    adapter.episode_id = "episode-ocr-failed"
+    adapter.current_game_id = "asteroid_capitalist"
+    adapter._previous_game_id = adapter.current_game_id
+    adapter._previous_observation = SimpleNamespace()
+    adapter._pending_future = Future()
+    adapter._pending_future.set_exception(PPOCRServiceError("CUDA initialization failed"))
+    adapter._pending_kind = "decision"
+    adapter._pending_started_monotonic_s = time.monotonic()
+    adapter._pending_completed_monotonic_s = time.monotonic()
+    adapter._pending_observation_id = "episode-ocr-failed:1"
+    adapter._confirm_previous = lambda _obs: None
+    monkeypatch.setattr(adapter_module, "_episode_is_new", lambda *args: False)
+    obs = runtime.protocol.Observation(image=_jpeg(), elapsed_s=.25,
+        info={"game_id": adapter.current_game_id, "width": 320, "height": 200},
+        frame=5)
+
+    with pytest.raises(RuntimeError, match="GGA gameplay stopped because required PP-OCR failed"):
+        adapter.step(obs, runtime.protocol.tools(320, 200))
+
+    assert adapter._pending_future is None
+    adapter.close()
+
+
 def test_adapter_trace_metrics_include_final_harness_and_tactical_counters(tmp_path, monkeypatch):
     import json
     monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))

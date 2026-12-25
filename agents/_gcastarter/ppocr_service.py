@@ -20,10 +20,14 @@ from agents._gcastarter.observation_tools import (
 )
 
 
-PPOCR_INITIALIZATION_RETRY_INTERVAL_S = 5.0
 PPOCR_PROCESS_INIT_TIMEOUT_S = 60.0
 PPOCR_PROCESS_INFERENCE_TIMEOUT_S = 30.0
+PPOCR_SERVICE_READY_TIMEOUT_S = PPOCR_PROCESS_INIT_TIMEOUT_S + 5.0
 _LOGGER = logging.getLogger(__name__)
+
+
+class PPOCRServiceError(RuntimeError):
+    """A required PP-OCR worker failed and gameplay must stop."""
 
 
 def _utc_now() -> str:
@@ -65,9 +69,78 @@ class PPOCRService:
         self._queue: queue.Queue[Any] = queue.Queue(maxsize=1)
         self._closed = False
         self._lock = threading.Lock()
+        self._ready = threading.Event()
+        self._startup_error: str | None = None
+        self._fatal_error: str | None = None
+        self._inference_device = "unknown"
+        self._worker_pid: int | None = None
         self._thread = threading.Thread(target=self._run, name="gcastarter-ppocr-service",
                                         daemon=True)
         self._thread.start()
+
+    def wait_until_ready(self, timeout_s: float = PPOCR_SERVICE_READY_TIMEOUT_S) -> str:
+        """Wait for model initialization and raise if OCR cannot start."""
+        if not self._ready.wait(max(0.0, float(timeout_s))):
+            error = TimeoutError(
+                f"PP-OCR worker did not become ready within {timeout_s:g}s")
+            self._fail("initialization_timeout", error)
+            raise PPOCRServiceError(str(error)) from error
+        if self._startup_error:
+            raise PPOCRServiceError(self._startup_error)
+        self.raise_if_failed()
+        return self._inference_device
+
+    def raise_if_failed(self) -> None:
+        """Fail the gameplay request after any worker or inference failure."""
+        if self._fatal_error:
+            raise PPOCRServiceError(f"PP-OCR worker failed: {self._fatal_error}")
+
+    def _report_worker_state(self, state: str, *, error: str | None = None,
+                             job: Mapping[str, Any] | None = None) -> None:
+        payload = {"state": state, "inference_device": self._inference_device}
+        if self._worker_pid is not None:
+            payload["worker_pid"] = self._worker_pid
+        if error:
+            payload["error"] = str(error)[:1000]
+        if job is not None:
+            payload["source_observation_id"] = job.get("source_observation_id")
+            elapsed_s = job.get("game_timestamp_s")
+            correlation_id = job.get("source_observation_id")
+        else:
+            elapsed_s = None
+            correlation_id = None
+        if state == "worker_ready":
+            _LOGGER.info("PP-OCR worker ready on %s", self._inference_device)
+        if self.trace_writer is not None:
+            try:
+                self.trace_writer.emit("gcastarter.ppocrv5", payload, elapsed_s=elapsed_s,
+                    correlations={"observation_id": correlation_id} if correlation_id else None,
+                    critical=state == "worker_error")
+            except Exception:
+                _LOGGER.exception("Failed to write PP-OCR %s trace event", state)
+        if self.debug_writer is not None and state != "worker_ready":
+            try:
+                self.debug_writer.submit_event("gcastarter.ppocrv5", payload,
+                    elapsed_s=elapsed_s,
+                    observation_id=correlation_id)
+            except Exception:
+                _LOGGER.exception("Failed to write PP-OCR %s debug event", state)
+
+    def _fail(self, phase: str, error: BaseException,
+              job: Mapping[str, Any] | None = None) -> str:
+        message = f"{type(error).__name__}: {error}"
+        if self._fatal_error is None:
+            self._fatal_error = message
+            if phase.startswith("initialization"):
+                self._startup_error = message
+                _LOGGER.error("PP-OCR worker %s failed: %s", phase, message,
+                    exc_info=(type(error), error, error.__traceback__))
+                self._ready.set()
+            else:
+                _LOGGER.error("PP-OCR inference failed: %s", message,
+                    exc_info=(type(error), error, error.__traceback__))
+            self._report_worker_state("worker_error", error=f"{phase}: {message}", job=job)
+        return self._fatal_error
 
     def submit(self, observation: Any, *, run_id: str, game_id: str,
                objective_indicators=()) -> bool:
@@ -176,14 +249,23 @@ class PPOCRService:
                 screenshot_bytes=job.get("screenshot_bytes"),
                 screenshot_extension=job.get("screenshot_extension", "jpg"))
         if self.trace_writer is not None:
-            self.trace_writer.emit("gcastarter.ppocrv5", {**payload,
-                "state": payload.get("status")}, elapsed_s=job.get("game_timestamp_s"),
+            if self.debug_writer is not None:
+                trace_payload = {**payload, "state": payload.get("status")}
+            else:
+                trace_payload = {"state": payload.get("status"),
+                    "source_observation_id": job.get("source_observation_id"),
+                    "inference_device": payload.get("inference_device", "unknown"),
+                    "worker_pid": payload.get("worker_pid"),
+                    "latency_ms": payload.get("latency_ms"),
+                    "region_count": len(payload.get("regions", ()) or ())}
+                if payload.get("error"):
+                    trace_payload["error"] = str(payload["error"])[:1000]
+            self.trace_writer.emit("gcastarter.ppocrv5", trace_payload,
+                elapsed_s=job.get("game_timestamp_s"),
                 correlations={"observation_id": job.get("source_observation_id")})
 
     def _run(self) -> None:
         processor = None
-        processor_error = None
-        retry_initialization_at = 0.0
 
         def close_processor(value):
             close = getattr(value, "close", None)
@@ -203,6 +285,22 @@ class PPOCRService:
             except Exception:
                 return True
 
+        try:
+            processor = self.processor_factory()
+            if self._fatal_error:
+                close_processor(processor)
+                processor = None
+            else:
+                self._inference_device = str(getattr(
+                    processor, "inference_device", "unknown") or "unknown")
+                process = getattr(processor, "process", None)
+                pid = getattr(process, "pid", None)
+                self._worker_pid = int(pid) if pid is not None else None
+                self._ready.set()
+                self._report_worker_state("worker_ready")
+        except Exception as exc:
+            self._fail("initialization", exc)
+
         while True:
             job = self._queue.get()
             try:
@@ -214,31 +312,29 @@ class PPOCRService:
                         except Exception:
                             pass
                     return
-                now = time.monotonic()
-                if processor is not None and subprocess_exited(processor):
-                    close_processor(processor)
-                    processor = None
-                    processor_error = "PP-OCRv5 subprocess exited"
-                    retry_initialization_at = now + max(0.0,
-                        float(PPOCR_INITIALIZATION_RETRY_INTERVAL_S))
-                if processor is None and now >= retry_initialization_at:
-                    try:
-                        processor = self.processor_factory()
-                        processor_error = None
-                    except Exception as exc:
-                        processor_error = f"{type(exc).__name__}: {exc}"
-                        retry_initialization_at = now + max(0.0,
-                            float(PPOCR_INITIALIZATION_RETRY_INTERVAL_S))
                 started_utc = _utc_now()
                 started_mono = time.monotonic()
                 started_cpu = time.thread_time()
                 child_cpu_started = _child_cpu_seconds(processor)
-                if processor_error:
-                    result = {"status": "error", "error": processor_error,
+                if self._fatal_error:
+                    result = {"status": "error", "error": self._fatal_error,
                         "inference_started_at_utc": started_utc,
                         "inference_completed_at_utc": _utc_now(),
                         "latency_ms": {"detection": None, "recognition": None,
                             "extraction": None, "total": (time.monotonic()-started_mono)*1000}}
+                elif processor is not None and subprocess_exited(processor):
+                    exit_code = getattr(getattr(processor, "process", None), "poll", lambda: None)()
+                    error = RuntimeError(f"PP-OCR subprocess exited with code {exit_code}")
+                    self._fail("process_exit", error, job)
+                    close_processor(processor)
+                    processor = None
+                    result = {"status": "error", "error": self._fatal_error,
+                        "inference_device": self._inference_device,
+                        "inference_started_at_utc": started_utc,
+                        "inference_completed_at_utc": _utc_now(),
+                        "latency_ms": {"detection": None, "recognition": None,
+                            "extraction": None,
+                            "total": round((time.monotonic()-started_mono)*1000, 3)}}
                 else:
                     try:
                         if job.get("objective_indicators"):
@@ -249,18 +345,19 @@ class PPOCRService:
                         if not isinstance(result, Mapping):
                             raise TypeError("PP-OCRv5 processor returned a non-object result")
                         result = {"status": "complete", **dict(result),
+                            "inference_device": str(getattr(
+                                processor, "inference_device", self._inference_device)),
+                            "worker_pid": self._worker_pid,
                             "inference_started_at_utc": started_utc,
                             "inference_completed_at_utc": _utc_now(),
                             "worker_total_ms": round((time.monotonic()-started_mono)*1000, 3)}
                     except Exception as exc:
-                        error = f"{type(exc).__name__}: {exc}"
+                        error = self._fail("inference", exc, job)
                         if getattr(processor, "process", None) is not None:
                             close_processor(processor)
                             processor = None
-                            processor_error = error
-                            retry_initialization_at = time.monotonic() + max(0.0,
-                                float(PPOCR_INITIALIZATION_RETRY_INTERVAL_S))
                         result = {"status": "error", "error": error,
+                            "inference_device": self._inference_device,
                             "inference_started_at_utc": started_utc,
                             "inference_completed_at_utc": _utc_now(),
                             "latency_ms": {"detection": None, "recognition": None,
@@ -270,7 +367,7 @@ class PPOCRService:
                     self._emit(job, result)
                 except Exception as exc:
                     self._report_publication_error(job, exc)
-                if self.trace_writer is not None and self.debug_writer is not None:
+                if self.trace_writer is not None:
                     try:
                         duration = max(1e-9, time.monotonic() - started_mono)
                         child_cpu_finished = _child_cpu_seconds(processor)
@@ -353,7 +450,7 @@ class _PPOCRProcess:
         env["PYTHONPATH"] = os.pathsep.join(filter(None,
             [str(self.root), env.get("PYTHONPATH", "")]))
         self.process = subprocess.Popen([str(python), str(worker)], cwd=self.root,
-            env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None,
             text=True, encoding="utf-8", bufsize=1)
         self._stdout_lines: queue.Queue[str | None] = queue.Queue()
         self._stdout_reader = threading.Thread(target=self._read_stdout,
@@ -378,6 +475,7 @@ class _PPOCRProcess:
             self.close()
             reason = ready.get("error") if isinstance(ready, Mapping) else None
             raise RuntimeError(str(reason or "PP-OCRv5 worker initialization failed"))
+        self.inference_device = str(ready.get("inference_device") or "unknown")
 
     def _read_stdout(self) -> None:
         try:

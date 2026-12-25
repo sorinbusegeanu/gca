@@ -2561,6 +2561,10 @@ class GGAAgentAdapter:
                                 latency_s=pending_latency, status="initialization_failed",
                                 started_monotonic_s=pending_started)
                         raise RuntimeError(f"GGA agent initialization failed before gameplay: {exc}") from exc
+                    from agents._gcastarter.ppocr_service import PPOCRServiceError
+                    if isinstance(exc, PPOCRServiceError):
+                        raise RuntimeError(
+                            f"GGA gameplay stopped because required PP-OCR failed: {exc}") from exc
                     return self._skip(f"GCA {type(exc).__name__}: {exc}")
                 pending_latency = ((pending_completed or time.monotonic()) - pending_started
                     if pending_started is not None else None)

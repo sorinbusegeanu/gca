@@ -51,7 +51,7 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
     assert "controller_effectiveness_monitoring" not in ids
 
 
-def test_gcastarter_ppocr_service_uses_debug_configuration_and_correlated_results():
+def test_gcastarter_ppocr_service_is_independent_of_debug_and_correlates_results():
     config = {"agent": "gcastarter", "games": ["off_line"],
         "gcastarter_debug": True, "gcastarter_architecture": "script_v2"}
     trace = {"episode": [
@@ -79,10 +79,20 @@ def test_gcastarter_ppocr_service_uses_debug_configuration_and_correlated_result
     assert row["successful_outputs"] == 1
     assert row["runtime_errors"] == 1
 
-    disabled = next(item for item in build_capability_health(trace, {
+    no_debug = next(item for item in build_capability_health(trace, {
         **config, "gcastarter_debug": False})["aggregate"]
         if item["capability_id"] == "gcastarter_ppocr_service")
-    assert disabled["status"] == "DISABLED"
+    assert no_debug["enabled"] is True
+    assert no_debug["successful_outputs"] == 1
+
+    startup_failed = next(item for item in build_capability_health({"episode": [
+        _event("gcastarter.ppocrv5", "off_line", {
+            "state": "worker_error", "error": "CUDA model initialization failed"}, 0)]}, {
+                **config, "gcastarter_debug": False})["aggregate"]
+        if item["capability_id"] == "gcastarter_ppocr_service")
+    assert startup_failed["enabled"] is True
+    assert startup_failed["runtime_errors"] == 1
+    assert startup_failed["status"] == "FAIL"
 
     ppocr_disabled = build_capability_health(trace, {
         **config, "gcastarter_ppocr_enabled": False})["aggregate"]

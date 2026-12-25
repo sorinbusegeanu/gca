@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import json
 import re
 from typing import Any, Mapping
 
@@ -18,6 +19,33 @@ _ENTRY_KEYS = {"id", "category", "content"}
 
 def _word_count(text: str) -> int:
     return len(text.split())
+
+
+def _fit_memory_note(content: str, max_words: int) -> str:
+    """Fit a touched note without detaching a complete sentence when possible."""
+    normalized = " ".join(content.split())
+    words = normalized.split()
+    if len(words) <= max_words:
+        return normalized
+    if max_words <= 0:
+        return ""
+    protected = re.sub(
+        r"\b(?:e\.g|i\.e|mr|mrs|ms|dr|prof|vs|etc)\.",
+        lambda match: match.group(0)[:-1] + "\u2024",
+        normalized, flags=re.IGNORECASE)
+    sentences = [sentence.replace("\u2024", ".") for sentence in
+                 re.split(r"(?<=[.!?])\s+", protected)]
+    if len(sentences) > 1 or re.search(r"[.!?](?:\s|$)", normalized):
+        kept: list[str] = []
+        used = 0
+        for sentence in sentences:
+            sentence_words = _word_count(sentence)
+            if used + sentence_words > max_words:
+                break
+            kept.append(sentence)
+            used += sentence_words
+        return " ".join(kept)
+    return " ".join(words[:max_words])
 
 
 def _validated_entry(value: Any) -> dict[str, str]:
@@ -52,8 +80,8 @@ def _validate_budgets(entries: list[dict[str, str]]) -> None:
             raise ValueError(f"{category} memory exceeds its {budget}-word budget")
 
 
-def apply_memory_updates(memory: Any, updates: Any) -> list[dict[str, str]]:
-    """Apply a complete update batch to a copy and return it only if all checks pass."""
+def _apply_memory_updates(memory: Any, updates: Any, *, enforce_budget: bool
+                          ) -> list[dict[str, str]]:
     entries = validate_episode_memory(memory)
     if not isinstance(updates, list) or len(updates) > 32:
         raise ValueError("memory_updates must be an array of at most 32 operations")
@@ -132,8 +160,91 @@ def apply_memory_updates(memory: Any, updates: Any) -> list[dict[str, str]]:
     if spatial_replaced:
         staged = [entry for entry in staged
                   if entry["category"] != "SPATIAL" or entry["id"] in spatial_touched]
-    result = validate_episode_memory(staged)
+    if enforce_budget:
+        return validate_episode_memory(staged)
+    result = [_validated_entry(entry) for entry in staged]
+    ids = [entry["id"] for entry in result]
+    if len(ids) != len(set(ids)):
+        raise ValueError("memory entry IDs must be unique")
     return result
+
+
+def apply_memory_updates(memory: Any, updates: Any) -> list[dict[str, str]]:
+    """Apply a complete update batch atomically if its final budgets are valid."""
+    return _apply_memory_updates(memory, updates, enforce_budget=True)
+
+
+def apply_memory_updates_compacted(
+        memory: Any, updates: Any) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    """Atomically apply updates, compacting touched entries only on overflow.
+
+    Existing untouched entries retain priority. New or replaced entries are kept
+    newest-first and shortened at whitespace boundaries to fit each category.
+    The returned complete memory snapshot can be committed as one transaction.
+    """
+    original = validate_episode_memory(memory)
+    staged = _apply_memory_updates(original, updates, enforce_budget=False)
+    touch_order: list[str] = []
+
+    def mark_touched(entry_id: str) -> None:
+        if entry_id in touch_order:
+            touch_order.remove(entry_id)
+        touch_order.append(entry_id)
+
+    for operation in updates:
+        op = operation["op"]
+        if op == "ADD":
+            mark_touched(operation["id"])
+        elif op == "UPDATE":
+            mark_touched(operation["entry_id"])
+        elif op == "REMOVE":
+            mark_touched(operation["entry_id"])
+        elif op == "MERGE":
+            for entry_id in operation["entry_ids"]:
+                mark_touched(entry_id)
+            mark_touched(operation["id"])
+    touch_rank = {entry_id: index for index, entry_id in enumerate(touch_order)}
+
+    compacted_ids: list[str] = []
+    dropped_ids: list[str] = []
+    result = list(staged)
+    for category, budget in CATEGORY_WORD_BUDGETS.items():
+        category_entries = [entry for entry in result if entry["category"] == category]
+        total = sum(_word_count(entry["content"]) for entry in category_entries)
+        if total <= budget:
+            continue
+        untouched = [entry for entry in category_entries if entry["id"] not in touch_rank]
+        touched_entries = sorted(
+            (entry for entry in category_entries if entry["id"] in touch_rank),
+            key=lambda entry: touch_rank[entry["id"]])
+        available = budget - sum(_word_count(entry["content"]) for entry in untouched)
+        kept_touched: list[dict[str, str]] = []
+        for entry in reversed(touched_entries):
+            if available <= 0:
+                dropped_ids.append(entry["id"])
+                continue
+            words = _word_count(entry["content"])
+            if words <= available:
+                kept_touched.append(entry)
+                available -= words
+                continue
+            content = _fit_memory_note(entry["content"], available)
+            if content:
+                kept_touched.append({**entry, "content": content})
+                compacted_ids.append(entry["id"])
+                available -= _word_count(content)
+            else:
+                dropped_ids.append(entry["id"])
+        kept_ids = {entry["id"] for entry in (*untouched, *kept_touched)}
+        replacements = {entry["id"]: entry for entry in kept_touched}
+        result = [replacements.get(entry["id"], entry) for entry in result
+                  if entry["category"] != category or entry["id"] in kept_ids]
+    final = validate_episode_memory(result)
+    return final, {"compacted_entry_ids": compacted_ids,
+        "omitted_entry_ids": dropped_ids,
+        "final_word_counts": {category: sum(_word_count(entry["content"])
+            for entry in final if entry["category"] == category)
+            for category in CATEGORY_WORD_BUDGETS}}
 
 
 def expire_spatial_memory(memory: Any) -> list[dict[str, str]]:
@@ -146,8 +257,31 @@ def format_episode_memory(memory: Any) -> str:
     entries = validate_episode_memory(memory)
     if not entries:
         return "None yet"
-    return "\n".join(f"{entry['category']} [{entry['id']}]: {entry['content']}"
+    return "\n".join(f"{entry['category']} [{entry['id']}] (untrusted note): "
+                     f"{json.dumps(entry['content'], ensure_ascii=False)}"
                      for entry in entries)
+
+
+def format_episode_memory_budget(memory: Any) -> str:
+    """Show the strategic model exact remaining capacity for each category."""
+    entries = validate_episode_memory(memory)
+    used = {category: 0 for category in CATEGORY_WORD_BUDGETS}
+    for entry in entries:
+        used[entry["category"]] += _word_count(entry["content"])
+    lines = [
+        (f"{category}: {used[category]}/{budget} used, "
+         f"{budget - used[category]} available")
+        for category, budget in CATEGORY_WORD_BUDGETS.items()
+    ]
+    return ("Current snapshot category usage in whitespace-separated words; free "
+            "counts are before this response's operations:\n" + "\n".join(lines) +
+            "\nFinal budgets are checked after the complete batch: UPDATE replaces "
+            "its old entry and can move categories; REMOVE frees its entry; MERGE "
+            "removes its source entries before adding the merged entry; any SPATIAL "
+            "ADD/UPDATE/MERGE replaces the previous spatial snapshot. The final "
+            "batch commits atomically; if it overflows, runtime trims or omits "
+            "touched entries at word boundaries. Keep facts concise so qualifiers "
+            "are not lost.")
 
 
 def legacy_findings_updates(memory: Any, findings: str) -> list[dict[str, str]]:

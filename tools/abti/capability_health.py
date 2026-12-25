@@ -69,7 +69,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("gcastarter_agent57_strategy_selection", "Opt-in score-driven GCA Starter strategy selection", "use_agent57"),
     CapabilityDefinition("gcastarter_visible_score_feedback", "Asynchronous visible-score extraction and strategy reward feedback", "use_agent57"),
     CapabilityDefinition("gcastarter_debug_evidence", "Optional correlated GCA Starter debug evidence capture", "gcastarter_debug"),
-    CapabilityDefinition("gcastarter_ppocr_service", "Asynchronous PP-OCRv5 extraction using CUDA when available, with CPU fallback", "gcastarter_debug"),
+    CapabilityDefinition("gcastarter_ppocr_service", "Asynchronous PP-OCRv5 extraction using CUDA when available, with CPU fallback", "gcastarter_ppocr_enabled"),
     CapabilityDefinition("gcastarter_objective_indicator_change_logging", "Source-correlated changes in valid OCR resource indicator values with overlapping executed scripts", "gcastarter_debug"),
     CapabilityDefinition("gcastarter_objective_reward_learning", "Normalized objective-indicator rewards credited to verified GCA Starter scripts", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_gameplay_failure_feedback", "OCR failure messages correlated with completed executions and applied to CPU action learning", "gcastarter_debug"),
@@ -184,8 +184,7 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
         if definition.capability_id == "gcastarter_debug_evidence":
             return bool(config.get("gcastarter_debug", False))
         if definition.capability_id == "gcastarter_ppocr_service":
-            return bool(config.get("gcastarter_debug", False) and
-                strategic_scripts_enabled and
+            return bool(strategic_scripts_enabled and
                 config.get("gcastarter_ppocr_enabled", True))
         if definition.capability_id == "gcastarter_objective_indicator_change_logging":
             return bool(config.get("gcastarter_debug", False) and
@@ -826,7 +825,7 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
             state in {"failed", "timeout", "timed_out", "invalid"})
     if capability_id == "gcastarter_ppocr_service":
         return kind == "gcastarter.ppocrv5" and state in {
-            "error", "failed", "timeout", "timed_out"}
+            "worker_error", "error", "failed", "timeout", "timed_out"}
     if capability_id == "standalone_lumine_inference":
         return kind == "lumine.inference_attempt" and state in {
             "failed", "timeout", "timed_out", "connection_failed", "parsing_failed", "translation_failed"}
