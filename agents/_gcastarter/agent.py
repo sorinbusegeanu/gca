@@ -51,7 +51,8 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
                     os.environ.get("GAMESCALING_API_KEY") or os.environ.get("MODEL_API_KEY"),
                 max_tokens=int(config.get("gamescaling_max_tokens", 512)),
                 timeout_s=float(config.get("gamescaling_timeout_s", 30.0)),
-                history_len=5, reasoning=True,
+                history_len=int(config.get("gamescaling_history_len", 5)),
+                reasoning=bool(config.get("gamescaling_reasoning", True)),
                 reasoning_effort=config.get("gamescaling_reasoning_effort"))
         self.controller_id = self.backend
         self.explorer = NotebookExplorer(seed=int(config.get("gcastarter_explorer_seed", 7)))

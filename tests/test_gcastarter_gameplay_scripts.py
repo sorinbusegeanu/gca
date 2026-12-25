@@ -212,8 +212,8 @@ def test_latest_valid_score_retains_null_and_ignores_out_of_order_ocr():
     readings = policy._collect_score_readings(4.1)
 
     assert [row["value"] for row in readings] == [None, 15, 20]
-    assert policy._latest_valid_score_reading == {"value": 20,
-        "source_observation_id": "latest", "source_timestamp_s": 4.0}
+    assert policy._latest_valid_score_reading == {"value": 10,
+        "source_observation_id": "old", "source_timestamp_s": 2.0}
 
 
 def test_explicit_ocr_failure_penalizes_one_verified_execution_at_full_weight():
@@ -1128,7 +1128,8 @@ def test_debug_current_state_keeps_source_evidence_and_lifecycle_reset():
     observation = SimpleNamespace(observation_id="obs-current", t=3.0)
 
     policy._emit_a05_current_state(observation, score_readings=[{
-        "value": 11, "source_observation_id": "obs-score", "source_timestamp_s": 2.8}],
+        "value": 11, "source_observation_id": "obs-score", "source_timestamp_s": 2.8,
+        "attribution_status": "baseline_initialized"}],
         history_record={"script_id": "move", "script_execution_id": "exec-1",
             "request_id": "req-1", "physical_execution_status": "completed",
             "after_observation_id": "obs-after", "t": 2.6,
@@ -2847,6 +2848,35 @@ def test_spatial_script_source_context_generation_expires_on_scene_invalidation(
     assert not policy._script_is_applicable("target", 11)
 
 
+def test_spatial_script_source_context_generation_expires_on_time_epoch_reset():
+    from collections import deque
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    from agents._gcastarter.strategic_scripts import ScriptPriorityQueue
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._strategic_context_generation = 2
+    policy._strategic_interval_s = 10
+    policy._script_library = SimpleNamespace(scripts={"menu": {"steps": [
+        {"mouse_buttons": ["left"], "mouse_position": [.5, .8], "duration_ms": 100}]}})
+    policy._script_origin_request_ids = {"menu": "request"}
+    policy._strategic_request_sources = {"request": {
+        "context_generation": 2, "spatial_findings_present": True,
+        "screenshot_observation_ids": ["screen"], "spatial_target_evidence": [{
+            "coordinates": (.5, .8), "persistence": "persistent",
+            "source_observation_ids": ["screen"], "context_generation": 2}]}}
+    policy._strategic_screenshots = deque()
+    policy._strategic_observation_capture_monotonic = {}
+    policy._strategic_history = deque()
+    policy._strategic_objective_changes = deque()
+    policy._script_queue = ScriptPriorityQueue()
+    policy._pending_initial_script_ids = set()
+
+    assert policy._script_is_applicable("menu", 9999)
+    policy._reset_short_term_strategic_context(0)
+    assert not policy._script_is_applicable("menu", 9999)
+
+
 def test_each_spatial_script_step_must_match_its_own_target_evidence():
     from types import SimpleNamespace
     from agents.gcastarter import GcaStarterPolicy
@@ -3206,6 +3236,103 @@ def test_new_spatial_findings_can_ground_same_response_recommendation():
         "spatial_findings_text": "visible button at 0.4, 0.5"}
     policy._script_origin_request_ids["target-button"] = "req"
     assert policy._script_is_applicable("target-button", 21, now_monotonic=11)
+
+
+def test_spatial_evidence_is_target_scoped_and_old_findings_keep_original_age():
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._strategic_interval_s = 10
+    policy._strategic_context_generation = 2
+    policy._script_library = SimpleNamespace(scripts={"two-targets": {"steps": [
+        {"mouse_buttons": ["left"], "mouse_position": [.2, .3], "duration_ms": 100},
+        {"mouse_buttons": ["left"], "mouse_position": [.8, .7], "duration_ms": 100}]}})
+    policy._script_origin_request_ids = {"two-targets": "request"}
+    policy._strategic_request_sources = {"request": {
+        "context_generation": 2, "screenshot_observation_ids": ["old-a", "old-b"],
+        "spatial_findings_present": True,
+        "spatial_target_evidence": [
+            {"target_id": "button a", "coordinates": (.2, .3),
+             "persistence": "persistent", "source_observation_ids": ["old-a"],
+             "source_timestamp_monotonic_s": 1, "context_generation": 2},
+            {"target_id": "enemy b", "coordinates": (.8, .7),
+             "persistence": "moving", "source_observation_ids": ["old-b"],
+             "source_timestamp_monotonic_s": 1, "context_generation": 2}]}}
+
+    # Persistence for the interface button does not keep a moving target alive.
+    assert not policy._script_is_applicable("two-targets", 50, now_monotonic=50)
+    policy._strategic_request_sources["request"]["spatial_target_evidence"][1][
+        "source_timestamp_monotonic_s"] = 45
+    assert policy._script_is_applicable("two-targets", 50, now_monotonic=50)
+
+
+def test_current_spatial_response_refreshes_only_the_named_target():
+    from agents._gcastarter.gameplay import _parse_spatial_target_findings
+
+    old = {"target_id": "interface button", "coordinates": (.2, .3),
+        "persistence": "persistent", "source_observation_ids": ["old"],
+        "source_timestamp_s": 1.0, "source_timestamp_monotonic_s": 10.0,
+        "context_generation": 5}
+    source = {"context_generation": 5, "screenshot_observation_ids": ["new"],
+        "source_timestamp_s": 22.0, "source_timestamp_monotonic_s": 31.0}
+    refreshed = _parse_spatial_target_findings(
+        "SPATIAL: target=moving enemy; coordinates=(0.25,0.35); "
+        "persistence=moving; evidence=enemy visible beside the blue gate.", source)
+
+    registry = {old["target_id"]: old}
+    registry.update({row["target_id"]: row for row in refreshed})
+    assert registry["interface button"]["source_timestamp_s"] == 1.0
+    assert registry["moving enemy"]["source_timestamp_s"] == 22.0
+    assert registry["moving enemy"]["source_observation_ids"] == ["new"]
+
+
+def test_selected_script_keeps_renewed_applicability_metadata_after_pruning():
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    from agents._gcastarter.strategic_scripts import ScriptPriorityQueue
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._strategic_interval_s = 10
+    policy._strategic_context_generation = 3
+    policy._script_library = SimpleNamespace(scripts={"aim": {"steps": [
+        {"mouse_buttons": ["left"], "mouse_position": [.4, .5], "duration_ms": 100}]}})
+    policy._script_provenance = {"aim": "strategic_llm"}
+    policy._script_origin_request_ids = {"aim": "created"}
+    policy._script_recommendation_request_ids = {"aim": "renewal"}
+    policy._script_applicability_request_ids = {"aim": "renewal"}
+    policy._script_queue = ScriptPriorityQueue()
+    policy._script_queue.replace([])  # selection consumed the recommendation
+    policy._strategic_request_sources = {
+        "created": {"context_generation": 3, "spatial_findings_present": True,
+            "screenshot_observation_ids": ["old"], "spatial_target_evidence": [
+                {"coordinates": (.4, .5), "persistence": "moving",
+                 "source_observation_ids": ["old"],
+                 "source_timestamp_monotonic_s": 1, "context_generation": 3}]},
+        "renewal": {"context_generation": 3, "spatial_findings_present": True,
+            "screenshot_observation_ids": ["fresh"], "spatial_target_evidence": [
+                {"coordinates": (.4, .5), "persistence": "moving",
+                 "source_observation_ids": ["fresh"],
+                 "source_timestamp_monotonic_s": 100, "context_generation": 3}]}}
+
+    policy._prune_strategic_request_metadata()
+    assert "renewal" in policy._strategic_request_sources
+    assert policy._script_is_applicable("aim", 101, now_monotonic=101)
+    assert policy._script_origin_request_ids["aim"] == "created"
+
+
+def test_v6_spatial_prompt_requires_normalized_target_grounding():
+    import json
+    from pathlib import Path
+
+    prompt = json.loads(Path(
+        "agents/_gcastarter/prompt_profiles/strategic_scripts_v2_v6.json"
+        ).read_text())["user_prompt"]
+    assert "coordinates=(x,y)" in prompt
+    assert "normalized to 0..1" in prompt
+    assert "current visual evidence" in prompt
+    assert "moving game objects moving" in prompt
+    assert "interface elements persistent" in prompt
 
 
 def test_prepare_strategic_request_always_appends_current_observation_screenshot(
@@ -7580,6 +7707,53 @@ def test_cpu_score_baseline_corrects_after_three_consistent_anomalies_without_re
         "score_decrease_ignored", "score_decrease_ignored",
         "score_baseline_corrected"]
     assert not any(any(stats) for stats in explorer.stats.values())
+
+
+def test_buffered_score_trajectory_uses_cpu_baseline_then_resumes_reward():
+    import queue
+    from collections import deque
+    from types import SimpleNamespace
+    from agents._gcastarter.cpu import NotebookExplorer
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._pending_score_results = queue.SimpleQueue()
+    policy._score_context_generation = 0
+    policy._lifecycle_state = "active"
+    policy._gameplay_confirmed = True
+    policy._lifecycle_confirmed_at = 0.0
+    policy._score_execution_history = ()
+    policy._latest_valid_score_reading = {"value": 1000,
+        "source_observation_id": "inflated", "source_timestamp_s": .5}
+    policy._strategic_objective_changes = deque()
+    policy.explorer = NotebookExplorer()
+    policy.explorer.last_cumulative_score = 1000
+    policy.explorer.last_score_source_timestamp = .5
+    arm = ("keys", ("ArrowRight",))
+    policy.explorer.arms = [arm]
+    policy.explorer.arm = arm
+    for value, timestamp in ((12, 3.0), (10, 1.0), (11, 2.0)):
+        policy._pending_score_results.put((0, value, timestamp, f"score-{value}", None))
+
+    readings = policy._collect_score_readings(3.1)
+    policy.explorer._score_reward(readings, reward_eligible=False)
+    policy._emit_score_debug_events(3.1)
+
+    assert [row["source_timestamp_s"] for row in readings] == [1.0, 2.0, 3.0]
+    assert policy.explorer.last_cumulative_score == 12
+    assert policy._latest_valid_score_reading["value"] == 12
+    assert not policy._strategic_objective_changes
+
+    verified = {"execution_id": "rewarded", "arm": arm,
+        "started_at_s": 3.2, "completed_at_s": 3.8}
+    next_reading = {"value": 13, "source_timestamp_s": 4.0,
+        "source_observation_id": "score-13", "verified_executions": (verified,)}
+    policy.explorer._score_reward((next_reading,), reward_eligible=True)
+    policy._emit_score_debug_events(4.0)
+
+    assert policy.explorer.last_cumulative_score == 13
+    assert policy.explorer.stats[arm][0] == pytest.approx(1.0)
+    assert policy._latest_valid_score_reading["value"] == 13
 
 
 def test_spatial_target_without_recognized_coordinates_is_not_applicable():

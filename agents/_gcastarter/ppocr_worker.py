@@ -246,34 +246,37 @@ def _complete_numeric_reading(raw):
     value = re.sub(r"\s+", "", str(raw or "")).replace("’", "'")
     if not value or not re.fullmatch(r"[+-]?[0-9][0-9.,']*", value):
         return None
-    sign = "-" if value.startswith("-") else ""
+    sign = value[0] if value[0] in "+-" else ""
     value = value.lstrip("+-")
     separators = [char for char in value if char in ".,'"]
-    if separators:
-        grouped_integer = re.fullmatch(r"\d{1,3}([,.'])\d{3}(?:\1\d{3})*", value)
-        if grouped_integer:
-            normalized = sign + re.sub(r"[.,']", "", value)
-        elif len(separators) == 1 and separators[0] == "." and len(
-                value.rsplit(".", 1)[-1]) == 3:
-            normalized = sign + value
-        else:
-            separator = separators[-1]
-            if separator == "'":
-                return None
-            else:
-                head, tail = value.rsplit(separator, 1)
-                valid_head = (head.isdigit() or re.fullmatch(
-                    r"\d{1,3}([,.'])\d{3}(?:\1\d{3})*", head))
-                if not valid_head or not tail.isdigit():
-                    return None
-                normalized = sign + re.sub(r"[.,']", "", head) + "." + tail
-    else:
-        normalized = sign + value
-    try:
-        number = float(normalized)
-    except (TypeError, ValueError, OverflowError):
+    if not separators:
+        return sign + str(int(value))
+
+    grouped = re.fullmatch(r"\d{1,3}([,.'])\d{3}(?:\1\d{3})+", value)
+    if grouped:
+        return sign + re.sub(r"[.,']", "", value)
+    if len(separators) == 1:
+        separator = separators[0]
+        head, tail = value.split(separator, 1)
+        if not head.isdigit() or not tail.isdigit():
+            return None
+        if separator == "'":
+            return sign + head + tail if len(tail) == 3 else None
+        if len(tail) == 3 and head != "0":
+            # A single three-digit comma/dot suffix is locale ambiguous.
+            return None
+        return sign + head + "." + tail
+
+    separator = separators[-1]
+    if separator == "'":
         return None
-    return str(int(number)) if number.is_integer() else format(number, ".12g")
+    head, tail = value.rsplit(separator, 1)
+    if not tail.isdigit():
+        return None
+    if not (head.isdigit() or re.fullmatch(
+            r"\d{1,3}([,.'])\d{3}(?:\1\d{3})*", head)):
+        return None
+    return sign + re.sub(r"[.,']", "", head) + "." + tail
 
 
 def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
@@ -297,14 +300,14 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
                 continue
         label = "Score" if region.get("indicator_kind") == "score" else name
         label_present = re.search(rf"\b{re.escape(label)}\b", recognized, re.I)
-        if label_present or re.search(r"[$£€]\s*[0-9]|\b[0-9]+(?:\.[0-9]+)?\s*(?:pts?\.?|points?)\b",
+        if label_present or re.search(r"[$£€]\s*[+-]?[0-9]|\b[+-]?[0-9]+(?:[.,][0-9]+)?\s*(?:pts?\.?|points?)\b",
                 recognized, re.I):
             target_text = recognized
         elif region.get("indicator_kind") == "score":
-            numeric = re.search(r"[0-9][0-9\s.,']*", recognized)
+            numeric = re.search(r"[+-]?[0-9][0-9\s.,']*", recognized)
             if numeric is None:
                 continue
-            if re.fullmatch(r"[\s\d.,+-]+", recognized):
+            if re.fullmatch(r"[\s\d.,'+-]+", recognized):
                 parsed_number = _complete_numeric_reading(numeric.group(0))
                 if parsed_number is None:
                     targeted_score_unresolved = True
@@ -337,7 +340,7 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     high_score = None
     score_label_pattern = re.compile(
         r"\b(high\s*score|best\s*score|current\s*score|score)\s*[:#]?\s*"
-        r"[$£€]?\s*([0-9][0-9\s.,']*)", re.I)
+        r"[$£€]?\s*([+-]?[0-9][0-9\s.,']*)", re.I)
     for line_index, line in enumerate(lines):
         for match in score_label_pattern.finditer(line["text"]):
             synthetic_label = bool(line.get("synthetic_label", False))
@@ -362,7 +365,7 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     for line in lines:
         line_confidence = line.get("confidence", min((_region_confidence(regions[index])
             for index in line["region_indices"]), default=1.0))
-        for match in re.finditer(r"\b([0-9][0-9\s.,']*)\s*(?:pts?\.?|points?)\b",
+        for match in re.finditer(r"\b([+-]?[0-9][0-9\s.,']*)\s*(?:pts?\.?|points?)\b",
                 line["text"], re.I):
             if (re.search(r"\b(?:high|best)\s*score\b", line["text"], re.I) and
                     not re.search(r"\bcurrent\s*score\b", line["text"], re.I)):
@@ -375,38 +378,36 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
                 "text": line["text"], "source_region_indices": line["region_indices"],
                 "source_bbox": line["bbox"], "confidence": line_confidence,
                 "validated_score_region": True})
-    if not targeted_score_ambiguous:
-        for value, index, box in targeted_numeric_scores:
-            score_candidates.append({"status": "found", "value": value,
-                "text": regions[index].get("text"), "source_region_indices": [index],
-                "source_bbox": box, "confidence": _region_confidence(regions[index]),
-                "validated_score_region": True, "label_rank": 0,
-                "synthetic_label": True,
-                "synthetic_label_provenance": "targeted_numeric_score"})
+    for value, index, box in targeted_numeric_scores:
+        score_candidates.append({"status": "found", "value": value,
+            "text": regions[index].get("text"), "source_region_indices": [index],
+            "source_bbox": box, "confidence": _region_confidence(regions[index]),
+            "validated_score_region": True, "label_rank": 0,
+            "synthetic_label": True,
+            "synthetic_label_provenance": "targeted_numeric_score"})
     reliable_scores = [candidate for candidate in score_candidates
         if candidate["confidence"] >= MEASUREMENT_CONFIDENCE_THRESHOLD]
-    unique_scores = {}
-    for candidate in reliable_scores:
-        previous = unique_scores.get(candidate["value"])
-        rank = (candidate.get("label_rank", 0), candidate["confidence"])
-        previous_rank = ((previous.get("label_rank", 0),
-            previous["confidence"])
-            if previous else None)
-        if previous is None or rank > previous_rank:
-            unique_scores[candidate["value"]] = candidate
-    ordered_scores = sorted(unique_scores.values(),
+    # Keep each candidate's source regions intact. A later consumer may reject
+    # stale indicator definitions before deduplicating numeric values.
+    distinct_scores = {float(candidate["value"]) for candidate in reliable_scores}
+    ordered_scores = sorted(reliable_scores,
         key=lambda item: (item.get("label_rank", 0), item["confidence"]), reverse=True)
-    if len(ordered_scores) > 1 and (
-            ordered_scores[0].get("label_rank", 0) == ordered_scores[1].get("label_rank", 0)
-            and ordered_scores[0]["confidence"] - ordered_scores[1]["confidence"] < .15):
+    by_numeric_value = {}
+    for candidate in ordered_scores:
+        by_numeric_value.setdefault(float(candidate["value"]), candidate)
+    ranked_distinct = sorted(by_numeric_value.values(),
+        key=lambda item: (item.get("label_rank", 0), item["confidence"]), reverse=True)
+    if len(distinct_scores) > 1 and len(ranked_distinct) > 1 and (
+            ranked_distinct[0].get("label_rank", 0) == ranked_distinct[1].get("label_rank", 0)
+            and ranked_distinct[0]["confidence"] - ranked_distinct[1]["confidence"] < .15):
         score = {"status": "uncertain", "value": None,
             "text": "conflicting score candidates have similar recognition confidence",
-            "source_region_indices": list(dict.fromkeys(index for item in ordered_scores
+            "source_region_indices": list(dict.fromkeys(index for item in reliable_scores
                 for index in item["source_region_indices"])),
-            "source_bbox": [item["source_bbox"] for item in ordered_scores],
+            "source_bbox": [item["source_bbox"] for item in reliable_scores],
             "confidence": None}
-    elif ordered_scores:
-        score = dict(ordered_scores[0])
+    elif ranked_distinct:
+        score = dict(ranked_distinct[0])
     elif score_candidates:
         score = {"status": "uncertain", "value": None,
             "text": "score recognition confidence is below the required threshold",
@@ -452,7 +453,7 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
         resource_labels += "|" + "|".join(re.escape(name) for name in targeted_resource_names)
     health_pattern = re.compile(
         rf"\b({resource_labels})\b"
-        r"(?:\s*[:：]?\s*[$£€]?\s*([0-9][0-9\s.,']*)(?:\s*/\s*([0-9][0-9\s.,']*))?)?", re.I)
+        r"(?:\s*[:：]?\s*[$£€]?\s*([+-]?[0-9][0-9\s.,']*)(?:\s*/\s*([+-]?[0-9][0-9\s.,']*))?)?", re.I)
     resource_numeric_confusable = re.compile(
         rf"(\b(?:{resource_labels})\b\s*[:：]\s*)(日)(?=\s|$|/)", re.I)
     indicators = []
@@ -487,10 +488,10 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
         for match in health_pattern.finditer(numeric_text):
             if match.group(2) is not None and re.search(r"[$£€]", line["text"]):
                 has_named_currency = True
-        for match in re.finditer(r"[$£€]\s*([0-9]+(?:\.[0-9]+)?)\b", line["text"]):
+        for match in re.finditer(r"[$£€]\s*([+-]?[0-9]+(?:[.,][0-9]+)?)\b", line["text"]):
             if has_named_currency or re.search(r"\bscore\b", line["text"], re.I):
                 continue
-            indicators.append({"kind": "currency", "value": match.group(1),
+            indicators.append({"kind": "currency", "value": _complete_numeric_reading(match.group(1)),
                 "max_value": None, "text": line["text"],
                 "source_region_indices": line["region_indices"], "source_bbox": line["bbox"],
                 "confidence": confidence, "targeted": False})

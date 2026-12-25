@@ -91,6 +91,7 @@ class NotebookExplorer:
         self.last_score_source_timestamp: float | None = None
         self._suspect_score_value: float | None = None
         self._suspect_score_count = 0
+        self._suspect_score_values: list[float] = []
         if not hasattr(self, "_score_debug_events"):
             self._score_debug_events = []
         self.seen: set[bytes] = set()
@@ -140,6 +141,7 @@ class NotebookExplorer:
         self.last_score_source_timestamp = None
         self._suspect_score_value = None
         self._suspect_score_count = 0
+        self._suspect_score_values = []
         self._score_debug_events.append({"event_type": "gcastarter.score_baseline_reset",
             "reason": str(reason), "previous_score": previous,
             "source_observation_id": source_observation_id,
@@ -305,6 +307,7 @@ class NotebookExplorer:
                 self.last_score_source_timestamp = source_timestamp
                 self._suspect_score_value = None
                 self._suspect_score_count = 0
+                self._suspect_score_values = []
                 if isinstance(reading, dict):
                     reading["candidate_execution_ids"] = ()
                     reading["attribution_status"] = "score_baseline_corrected"
@@ -313,18 +316,26 @@ class NotebookExplorer:
                     status="score_baseline_corrected", candidate_ids=())
                 continue
             # A single implausible OCR jump in either direction cannot move the
-            # cumulative baseline. Three matching reliable observations establish
+            # cumulative baseline. Three consistent observations establish
             # a corrected baseline without manufacturing reward.
             anomalous = (previous is not None and
                 (score < previous or score - previous > max(100.0, abs(previous) * 10.0)))
             if anomalous:
-                if (self._suspect_score_value is not None and
-                        abs(score - self._suspect_score_value) <= max(.01,
-                            abs(score) * .001)):
-                    self._suspect_score_count += 1
+                trajectory = self._suspect_score_values
+                if not trajectory:
+                    trajectory.append(score)
+                elif abs(score - trajectory[-1]) <= max(.01, abs(score) * .001):
+                    trajectory.append(score)
                 else:
-                    self._suspect_score_value = score
-                    self._suspect_score_count = 1
+                    directions = [1 if right > left else -1 for left, right in
+                        zip(trajectory, trajectory[1:]) if right != left]
+                    direction = 1 if score > trajectory[-1] else -1
+                    if not directions or direction == directions[-1]:
+                        trajectory.append(score)
+                    else:
+                        trajectory[:] = [score]
+                self._suspect_score_value = score
+                self._suspect_score_count = len(trajectory)
                 if self._suspect_score_count < 3:
                     pending_status = ("score_decrease_ignored" if score < previous else
                         "score_anomaly_pending_confirmation")
@@ -339,6 +350,7 @@ class NotebookExplorer:
                 self.last_score_source_timestamp = source_timestamp
                 self._suspect_score_value = None
                 self._suspect_score_count = 0
+                self._suspect_score_values = []
                 if isinstance(reading, dict):
                     reading["candidate_execution_ids"] = ()
                     reading["attribution_status"] = "score_baseline_corrected"
@@ -348,6 +360,7 @@ class NotebookExplorer:
                 continue
             self._suspect_score_value = None
             self._suspect_score_count = 0
+            self._suspect_score_values = []
             candidates = {}
             candidate_ids = ()
             allocations = []

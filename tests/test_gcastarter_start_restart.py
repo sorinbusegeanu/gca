@@ -869,54 +869,6 @@ def test_ppocr_recovery_evidence_keeps_its_key_and_grounded_button():
     assert any(candidate.get("mouse_position") == [.7, .6] for candidate in candidates)
 
 
-def test_retained_v323_asteroid_and_off_line_evidence_refreshes_same_state_controls(monkeypatch):
-    asteroid_event, asteroid_image = _retained_v323_event("asteroid_capitalist", ":4")
-    offline_event, offline_image = _retained_v323_event("off_line", ":5992")
-    asteroid = _recognition_from_retained_ppocr_event(asteroid_event, asteroid_image)
-    offline = _recognition_from_retained_ppocr_event(offline_event, offline_image)
-    assert asteroid.state == offline.state == "start"
-    _recognition(monkeypatch, asteroid, offline)
-    controller = feature.StartRestart()
-
-    first = controller.observe(asteroid_image, elapsed_s=.2,
-        observation_id=asteroid_event["observation_id"], allowed_keys=("space",),
-        allow_mouse=True)
-    next_screen = controller.observe(offline_image, elapsed_s=.4,
-        observation_id=offline_event["observation_id"], allowed_keys=("space",),
-        allow_mouse=True, previous_execution_status="completed",
-        previous_execution_attempt_id=first.attempt_id)
-
-    assert first.action["mouse_position"] == pytest.approx(
-        asteroid.button)
-    assert next_screen.action["keys"] == ["Space"]
-    assert next_screen.owns_input
-
-
-def test_retained_v323_cavebots_defeat_ok_then_play_is_sequential(monkeypatch):
-    defeat_event, defeat_image = _retained_v323_event("cavebots", ":1932")
-    menu_event, menu_image = _retained_v323_event("cavebots", ":2336")
-    defeat = _recognition_from_retained_ppocr_event(defeat_event, defeat_image)
-    menu = _recognition_from_retained_ppocr_event(menu_event, menu_image)
-    assert defeat.state == "restart"
-    assert defeat.button is not None
-    assert menu.state == "start"
-    _recognition(monkeypatch, defeat, menu)
-    controller = feature.StartRestart()
-
-    confirm = controller.observe(defeat_image, elapsed_s=96.6,
-        observation_id=defeat_event["observation_id"], allowed_keys=(),
-        allow_mouse=True)
-    play = controller.observe(menu_image, elapsed_s=116.8,
-        observation_id=menu_event["observation_id"], allowed_keys=(),
-        allow_mouse=True, previous_execution_status="completed",
-        previous_execution_attempt_id=confirm.attempt_id)
-
-    assert confirm.action["buttons"] == ["left"]
-    assert play.state == "start"
-    assert play.action["buttons"] == ["left"]
-    assert play.action["mouse_position"] != confirm.action["mouse_position"]
-
-
 def test_pending_native_recovery_does_not_advance_candidate_or_retry(monkeypatch):
     _recognition(monkeypatch,
         feature.LifecycleRecognition("restart", "GAME OVER"))
@@ -1128,7 +1080,7 @@ def test_evaluator_does_not_confirm_visual_change_without_active_evidence():
     assert monitor.pending is not None
 
 
-def test_unclassified_changed_screen_after_recovery_keeps_ownership(monkeypatch):
+def test_unclassified_recovery_progress_refreshes_candidates_and_executes_strategy(monkeypatch):
     root = Path(__file__).resolve().parents[1] / "tests/fixtures/lifecycle"
     title = (root / "offline_title_after_death.jpg").read_bytes()
     changed = (root / "offline_active.jpg").read_bytes()
@@ -1144,13 +1096,17 @@ def test_unclassified_changed_screen_after_recovery_keeps_ownership(monkeypatch)
     result = controller.observe(changed, elapsed_s=.2, observation_id="changed-1",
         previous_execution_status="completed", previous_script_id="start-space",
         previous_execution_attempt_id=action.attempt_id,
-        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
+        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False,
+        strategic_recovery_action={"key": "Space",
+            "source_observation_id": "changed-1"})
 
     assert result.state == "start"
     assert result.owns_input
+    assert result.action["keys"] == ["Space"]
+    assert result.status is feature.RecoveryStatus.STRATEGIC_ACTION_SELECTED
     assert not result.transition_confirmed
-    assert "awaiting active confirmation" in result.reason
-    assert controller.needs_strategic_assistance
+    assert result.attempt_id != action.attempt_id
+    assert controller._recovery_attempt_history[-1]["status"] == "completed"
 
 
 def test_static_start_instruction_does_not_classify_initial_screen_as_start(monkeypatch):

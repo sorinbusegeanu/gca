@@ -310,6 +310,7 @@ class StartRestartDecision:
             "waiting for prior native execution": RecoveryStatus.WAITING_EXECUTION,
             "awaiting fresh active-game confirmation": RecoveryStatus.WAITING_ACTIVE_CONFIRMATION,
             "recovery screen changed; assessing current state": RecoveryStatus.RECOVERY_PROGRESS,
+            "recovery progress observed; awaiting active confirmation": RecoveryStatus.RECOVERY_PROGRESS,
             "waiting for recovery transition": RecoveryStatus.WAITING_RECOVERY_TRANSITION,
             "waiting for execution evidence": RecoveryStatus.WAITING_FOR_EXECUTION_EVIDENCE,
             "OCR assessment pending": RecoveryStatus.OCR_PENDING,
@@ -1077,8 +1078,6 @@ class StartRestart:
                     self._previous_attempt = None
                     self._yield_gameplay_after_attempt = False
                     self._deferred_execution_feedback = None
-                return StartRestartDecision(self.state, self._owns_recovery_input(),
-                    reason="recovery progress observed; awaiting active confirmation")
             if active_evidence:
                 if observation_id != self._active_observation_id:
                     self._active_observation_id = observation_id
@@ -1256,7 +1255,11 @@ class StartRestart:
             return StartRestartDecision(self.state, False,
                 reason="recovery candidates exhausted")
         if not self._candidates:
-            return StartRestartDecision(self.state, False, reason="no supported recovery control")
+            if self._last_confirmed_action is not None:
+                return StartRestartDecision(self.state, self._owns_recovery_input(),
+                    reason="recovery progress observed; awaiting active confirmation")
+            return StartRestartDecision(self.state, False,
+                reason="no supported recovery control")
         if (self._deferred_execution_feedback is not None and
                 self._deferred_execution_feedback.get("attempt_id") !=
                 (self._previous_attempt or {}).get("attempt_id")):

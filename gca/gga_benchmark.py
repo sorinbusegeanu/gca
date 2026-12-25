@@ -8463,4 +8463,22 @@ _VERSION_EXECUTION_PROFILES["V3.4.6-GCA-Starter"] = {
         "classification"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.6"}
+_VERSION_EXECUTION_PROFILES["V3.4.7-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.4.6-GCA-Starter"],
+    "starter_version": "V3.4.7",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.4.6-GCA-Starter"]["profile_description"] +
+        "; V3.4.7 applies configured GameScaling reasoning and history length in the standalone policy"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V3.4.8-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.4.7-GCA-Starter"],
+    "starter_version": "V3.4.8",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.4.7-GCA-Starter"]["profile_description"] +
+        "; V3.4.8 fixes target-scoped spatial evidence, recovery continuity and score "
+        "validation, preserves per-target observation provenance and renews selected "
+        "script applicability through execution"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.8"}

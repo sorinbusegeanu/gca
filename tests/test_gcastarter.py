@@ -1594,6 +1594,21 @@ def test_policy_builds_each_openai_compatible_model_client(
     policy.client._semantic_session.close()
 
 
+def test_policy_respects_reasoning_off_configuration():
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
+
+    policy = GcaStarterGameplayPolicy({
+        "gcastarter_strategic_backend": "gamescaling",
+        "gamescaling_model": "qwen4-35b-a3b-fp8",
+        "gamescaling_api_url": "http://127.0.0.1:8011/v1",
+        "gamescaling_reasoning": False,
+    })
+
+    assert policy.client.reasoning is False
+    policy.client.session.close()
+    policy.client._semantic_session.close()
+
+
 def test_policy_constructs_codex_app_server_backend():
     import asyncio
     from agents._gcastarter.agent import GcaStarterGameplayPolicy

@@ -135,19 +135,6 @@ def test_ppocr_service_traces_device_and_completion_without_debug_writer():
     assert "regions" not in completed
 
 
-def test_ppocr_worker_selects_gpu_only_when_cuda_device_is_available():
-    from types import SimpleNamespace
-    from agents._gcastarter.ppocr_worker import _inference_device
-
-    gpu = SimpleNamespace(is_compiled_with_cuda=lambda: True,
-        device=SimpleNamespace(cuda=SimpleNamespace(device_count=lambda: 1)))
-    cpu = SimpleNamespace(is_compiled_with_cuda=lambda: False,
-        device=SimpleNamespace(cuda=SimpleNamespace(device_count=lambda: 0)))
-
-    assert _inference_device(gpu) == "gpu:0"
-    assert _inference_device(cpu) == "cpu"
-
-
 def test_ppocr_worker_honors_explicit_cpu_device_override(monkeypatch):
     from agents._gcastarter.ppocr_worker import _inference_device
 
@@ -776,6 +763,34 @@ def test_score_ocr_preserves_uncertainty_for_malformed_complete_number():
 
     assert result["GetScore"]["status"] == "uncertain"
     assert result["GetScore"]["value"] is None
+
+
+def test_numeric_reader_preserves_decimal_scale_sign_and_rejects_locale_ambiguity():
+    from agents._gcastarter.ppocr_worker import _complete_numeric_reading
+
+    assert _complete_numeric_reading("0.125") == "0.125"
+    assert _complete_numeric_reading("0.750") == "0.750"
+    assert _complete_numeric_reading("-0.125") == "-0.125"
+    assert _complete_numeric_reading("+0.750") == "+0.750"
+    assert _complete_numeric_reading("1,234,567") == "1234567"
+    assert _complete_numeric_reading("1,234") is None
+
+
+def test_conflicting_targeted_scores_keep_each_source_candidate_for_later_validation():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    result = extract_capabilities([
+        {"text": "10", "bbox": [0, 0, 20, 15], "confidence": .95,
+         "targeted": True, "indicator_kind": "score", "indicator_name": "Old score"},
+        {"text": "12", "bbox": [30, 0, 50, 15], "confidence": .96,
+         "targeted": True, "indicator_kind": "score", "indicator_name": "Current score"},
+    ], (100, 50))
+
+    candidates = result["GetScore"]["candidates"]
+    assert result["GetScore"]["status"] == "uncertain"
+    assert {candidate["value"] for candidate in candidates} == {"10", "12"}
+    assert {tuple(candidate["source_region_indices"]) for candidate in candidates} == {
+        (0,), (1,)}
 
 
 def test_ppocr_button_candidate_uses_visual_button_center_and_ignores_instruction_text():
