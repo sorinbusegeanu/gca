@@ -10,8 +10,8 @@ import zipfile
 NOTEBOOK = Path("docs/gga-starter-qwen4-gcastarter-v3.4.2.ipynb")
 SOURCE_INPUT = Path(".cache/kaggle-dataset/gcastarter-v3-4-2-source")
 PPOCR_INPUT = Path(".cache/kaggle-dataset/gcastarter-ppocr-models")
-RUNTIME_INPUT = Path(".cache/kaggle-dataset/gcastarter-ppocr-runtime-v342")
-RUNTIME_ARCHIVE = Path(".cache/kaggle-dataset/gcastarter-ppocr-runtime/ppocr-site-packages.tar.gz")
+RUNTIME_INPUT = Path(".cache/kaggle-dataset/gcastarter-ppocr-runtime-v342-py313")
+RUNTIME_ARCHIVE = RUNTIME_INPUT / "ppocr-site-packages.tar.gz"
 
 
 def _sources(notebook):
@@ -69,7 +69,7 @@ def test_ppocr_runtime_archive_is_pinned_and_matches_notebook():
     metadata = notebook["metadata"]["gca"]
     manifest = json.loads((RUNTIME_INPUT / "ppocr-runtime-manifest.json").read_text())
     archive_path = RUNTIME_ARCHIVE
-    assert manifest["python_version"] == "3.12.3"
+    assert manifest["python_version"] == "3.13.18"
     part_digest = hashlib.sha256()
     for part in manifest["parts"]:
         part_path = RUNTIME_INPUT / part["name"]
@@ -94,6 +94,8 @@ def test_qwen4_multimodal_path_and_specialist_implementations_are_preserved():
 
     assert "images.append(image.convert('RGB').copy())" in code[11]
     assert "processor(text=prompt, images=images or None, return_tensors='pt')" in code[11]
+    assert "'setuptools': sorted(wheelhouse.glob('setuptools-80.9.0-*.whl'))" in '\n'.join(code)
+    assert "'setuptools==80.9.0'" in '\n'.join(code)
     assert [code[index] for index in range(5, 10)] == [
         "".join(reference["cells"][index].get("source", ())) for index in range(3, 8)
     ]
