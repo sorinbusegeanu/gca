@@ -390,6 +390,47 @@ def test_script_contribution_counts_require_complete_verified_invocations():
     assert metrics["completed_action_count"] == 1
 
 
+def test_gameplay_execution_evidence_counts_during_unknown_lifecycle_state():
+    events = [
+        _event("gcastarter.script_arbitration", 1, {"script_execution_id": "unknown-run",
+            "script_id": "cpu-script", "selected_source": "notebook_script_explorer",
+            "dispatched_ms": 100, "script_provenance": "cpu_generated",
+            "lifecycle_state": "unknown"}),
+        _event("gcastarter.gameplay_execution_evidence", 1.2, {
+            "script_execution_id": "unknown-run", "script_id": "cpu-script",
+            "physical_execution_status": "completed", "physical_execution_verified": True,
+            "step_index": 0, "required_step_count": 1,
+            "lifecycle_state": "unknown", "invocation_terminal": True,
+            "invocation_status": "completed", "invocation_state": "completed"}),
+        _event("gcastarter.script_arbitration", 2, {"script_execution_id": "unknown-partial",
+            "script_id": "cpu-partial", "selected_source": "notebook_script_explorer",
+            "dispatched_ms": 100, "script_provenance": "cpu_generated",
+            "lifecycle_state": "unknown"}),
+        _event("gcastarter.gameplay_execution_evidence", 2.2, {
+            "script_execution_id": "unknown-partial", "script_id": "cpu-partial",
+            "physical_execution_status": "unverified", "physical_execution_verified": False,
+            "step_index": 0, "required_step_count": 1, "lifecycle_state": "unknown",
+            "invocation_terminal": True, "invocation_status": "partially_observed",
+            "invocation_state": "partially_observed"}),
+        _event("gcastarter.script_arbitration", 3, {"script_execution_id": "unknown-progress",
+            "script_id": "cpu-progress", "selected_source": "notebook_script_explorer",
+            "dispatched_ms": 100, "script_provenance": "cpu_generated",
+            "lifecycle_state": "unknown"}),
+        _event("gcastarter.gameplay_execution_evidence", 3.2, {
+            "script_execution_id": "unknown-progress", "script_id": "cpu-progress",
+            "physical_execution_status": "pending", "physical_execution_verified": False,
+            "step_index": 0, "required_step_count": 1, "lifecycle_state": "unknown",
+            "invocation_terminal": False, "invocation_status": None,
+            "invocation_state": "in_progress"})]
+
+    metrics = _strategic_metrics(events, {})
+
+    assert metrics["completed_script_count"] == 1
+    assert metrics["completed_cpu_generated_script_count"] == 1
+    assert metrics["partial_script_count"] == 1
+    assert metrics["in_progress_script_count"] == 1
+
+
 def test_repeated_actions_filters_singletons_and_keeps_renderer_field_names():
     events = [
         _event("action.execution_feedback", 1, {"actual_input": True, "script_id": "a",

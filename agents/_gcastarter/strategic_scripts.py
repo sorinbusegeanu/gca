@@ -252,6 +252,9 @@ def format_execution_history(history: list[Mapping[str, Any]], *,
         step_status: dict[int, str] = {}
         statuses = [str(row.get("physical_execution_status") or "unverified").casefold()
                     for row in rows]
+        declared_states = [str(row.get("invocation_state") or row.get("invocation_status") or
+            "").casefold().replace("-", "_") for row in rows]
+        declared_states = [state for state in declared_states if state]
         interrupted = any(status in {"interrupted", "cancelled", "canceled"}
                           for status in statuses)
         for row, status in zip(rows, statuses):
@@ -264,9 +267,26 @@ def format_execution_history(history: list[Mapping[str, Any]], *,
                 step_status[step] = status
         complete = (not interrupted and bool(expected_steps) and
             all(step_status.get(step) == "completed" for step in expected_steps))
-        status = "interrupted" if interrupted else "completed" if complete else "failed"
-        by_script[sid].append({"status": status, "partial": not complete and not interrupted
-                and not any(item in {"failed", "mismatch"} for item in statuses),
+        explicit = declared_states[-1] if declared_states else ""
+        if explicit in {"in_progress", "partially_observed", "completed", "failed", "interrupted"}:
+            status = explicit
+        elif interrupted:
+            status = "interrupted"
+        elif complete:
+            status = "completed"
+        elif any(item in {"failed", "mismatch", "error", "timeout"} for item in statuses):
+            status = "failed"
+        elif any(item in {"pending", "running", "in_progress"} for item in statuses):
+            status = "in_progress"
+        elif any(item in {"partial", "unverified", "unknown"} for item in statuses):
+            status = "partially_observed"
+        elif expected_steps and any(value == "completed" for value in step_status.values()):
+            status = "in_progress"
+        else:
+            status = "partially_observed"
+        by_script[sid].append({"status": status, "partial": status == "partially_observed"
+                or (status == "failed" and not any(item in {"failed", "mismatch", "error",
+                    "timeout"} for item in statuses)),
             "unverified": any(item in {"unverified", "unknown"} for item in statuses),
             "rows": rows})
     rendered = []
@@ -274,6 +294,8 @@ def format_execution_history(history: list[Mapping[str, Any]], *,
         completed = sum(item["status"] == "completed" for item in calls)
         failed = sum(item["status"] == "failed" for item in calls)
         interrupted = sum(item["status"] == "interrupted" for item in calls)
+        in_progress = sum(item["status"] == "in_progress" for item in calls)
+        partially_observed = sum(item["status"] == "partially_observed" for item in calls)
         partial_failed = sum(item["status"] == "failed" and item["partial"] for item in calls)
         detail = []
         if any(item["partial"] for item in calls): detail.append("partial execution included")
@@ -281,6 +303,8 @@ def format_execution_history(history: list[Mapping[str, Any]], *,
         failed_text = f"{failed} failed" + (" (partial)" if failed and partial_failed == failed else "")
         line = (f"{sid}: {len(calls)} invocations, {completed} completed, {failed_text}, "
             f"{interrupted} interrupted.")
+        if in_progress or partially_observed:
+            line = line[:-1] + f", {in_progress} in progress, {partially_observed} partially observed."
         if detail: line += " " + "; ".join(detail) + "."
         timing_ranges = []
         for call in calls:

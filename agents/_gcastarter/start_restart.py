@@ -970,7 +970,7 @@ class StartRestart:
                 "attempt_id": previous_execution_attempt_id,
                 "status": previous_execution_status,
                 "script_id": previous_script_id}
-            if self.state == "start":
+            if self.state == "start" and previous_execution_status == "completed":
                 self._yield_gameplay_after_attempt = True
         if (not stable and not recovery_fresh and
                 not (ppocr_recognition is not None and
@@ -1064,8 +1064,7 @@ class StartRestart:
             active_evidence = (recognition.state == "active" and
                 bool(_ACTIVE_HUD.search(recognition.text)))
             recovery_progress = (recognition.state == "unknown" and
-                (self._last_confirmed_action is not None or
-                    self._yield_gameplay_after_attempt) and
+                self._last_confirmed_action is not None and
                 self._recovery_from is not None and
                 _visual_similarity(self._recovery_from, image) < self.similarity_threshold)
             if recovery_progress:

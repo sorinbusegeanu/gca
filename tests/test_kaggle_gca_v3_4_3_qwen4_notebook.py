@@ -102,3 +102,32 @@ def test_qwen4_multimodal_path_and_specialist_implementations_are_preserved():
     assert [code[index] for index in range(5, 10)] == [
         "".join(reference["cells"][index].get("source", ())) for index in range(3, 8)
     ]
+
+
+def test_qwen4_accelerated_kernels_are_installed_and_exercised_in_smoke():
+    notebook = json.loads(NOTEBOOK.read_text())
+    code = "\n".join(_sources(notebook))
+
+    assert "causal_conv1d-1.7.0*cu.12.8.torch.2.11-*.whl" in code
+    assert "flash_linear_attention-0.4.2-*.whl" not in code
+    assert "pip', 'uninstall', '-y', 'flash-linear-attention', 'fla-core'" in code
+    assert "Qwen4 grouped-value-head FLA disabled" in code
+    assert "causal_conv_source.name.replace('1.7.0cu.', '1.7.0+cu.')" in code
+    assert "str(causal_conv_wheel)" in code
+    wheelhouse = Path(".cache/qwen4-transformers-deps")
+    wheel_manifest = {
+        line.split("  ", 1)[1]: line.split("  ", 1)[0]
+        for line in (wheelhouse / "wheel-sha256.txt").read_text().splitlines()
+    }
+    wheel = next(wheelhouse.glob("causal_conv1d-1.7.0+cu.12.8.torch.2.11-*.whl"))
+    assert hashlib.sha256(wheel.read_bytes()).hexdigest() == wheel_manifest[wheel.name]
+    assert "import causal_conv1d_cuda" in code
+    assert "multimodal_warmup_ms" in code
+    assert "traceback.print_exc()" in code
+    assert "generated = model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False)" in code
+    assert "prompt_lookup_num_tokens=20" not in code
+    assert "LinearAttentionLayer.update_recurrent_state = _qwen4_update_recurrent_state" in code
+    assert "last_state.shape[1] == 2 * cached.shape[1]" in code
+    assert "Qwen4 recurrent cache resized for grouped value heads" in code
+    assert "Qwen4 non-JSON decoded output" in code
+    assert "Qwen4 schema warm-up returned non-JSON content" in code

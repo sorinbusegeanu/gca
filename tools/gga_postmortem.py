@@ -1372,7 +1372,8 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
         status = str(payload.get("physical_execution_status") or "").casefold()
         if execution_id and status:
             row = invocation_evidence.setdefault(execution_id, {"statuses": [],
-                "verified_steps": set(), "required": 0, "terminal": None})
+                "verified_steps": set(), "required": 0, "terminal": None,
+                "invocation_state": None})
             row["statuses"].append(status)
             step_index = payload.get("step_index")
             physically_verified = (payload.get("physical_execution_verified") is True or
@@ -1386,21 +1387,37 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
                 row["required"] = 1
             if payload.get("invocation_terminal") is True:
                 row["terminal"] = str(payload.get("invocation_status") or status).casefold()
+            invocation_state = str(payload.get("invocation_state") or "").casefold()
+            if invocation_state:
+                row["invocation_state"] = invocation_state
             physical_status[execution_id] = status
     completed_ids = set()
     partial_ids = set()
+    in_progress_ids = set()
+    failed_ids = set()
+    interrupted_ids = set()
     for execution_id, row in invocation_evidence.items():
         required = int(row["required"] or 0)
         if row["terminal"] in {"failed", "error", "timeout", "interrupted", "cancelled"}:
+            if row["terminal"] == "interrupted":
+                interrupted_ids.add(execution_id)
+            else:
+                failed_ids.add(execution_id)
             continue
         if required > 0 and set(range(required)).issubset(row["verified_steps"]):
             completed_ids.add(execution_id)
-        elif row["verified_steps"]:
+        elif (row["verified_steps"] or row["terminal"] == "partially_observed" or
+                row["invocation_state"] == "partially_observed"):
             partial_ids.add(execution_id)
+        elif row["invocation_state"] == "in_progress":
+            in_progress_ids.add(execution_id)
     selected_ids = set(arbitration)
     dispatched_ids = {key for key, row in arbitration.items() if row["dispatched"]}
     completed_ids &= selected_ids
     partial_ids &= selected_ids
+    in_progress_ids &= selected_ids
+    failed_ids &= selected_ids
+    interrupted_ids &= selected_ids
     executed = {(arbitration[key]["request_id"], arbitration[key]["script_id"])
         for key in completed_ids}
     recommendation_influenced = {key for key in completed_ids
@@ -1434,6 +1451,9 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
         "dispatched_script_count": len(dispatched_ids),
         "completed_script_count": len(completed_ids),
         "partial_script_count": len(partial_ids),
+        "in_progress_script_count": len(in_progress_ids),
+        "failed_script_count": len(failed_ids),
+        "interrupted_script_count": len(interrupted_ids),
         "completed_cpu_generated_script_count": len(completed_cpu),
         "completed_strategic_generated_script_count": len(completed_strategic),
         "completed_recommendation_influenced_script_count": len(recommendation_influenced),
@@ -1599,7 +1619,11 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
             f"{strategic.get('pending_count', 0)}",
             f"Scripts selected / dispatched / completed: {strategic.get('selected_script_count', 0)} / "
             f"{strategic.get('dispatched_script_count', 0)} / "
-            f"{strategic.get('completed_script_count', 0)}; completed CPU / strategic / "
+            f"{strategic.get('completed_script_count', 0)}; partial / in-progress / failed / "
+            f"interrupted: {strategic.get('partial_script_count', 0)} / "
+            f"{strategic.get('in_progress_script_count', 0)} / "
+            f"{strategic.get('failed_script_count', 0)} / "
+            f"{strategic.get('interrupted_script_count', 0)}; completed CPU / strategic / "
             f"recommendation-influenced: {strategic.get('completed_cpu_generated_script_count', 0)} / "
             f"{strategic.get('completed_strategic_generated_script_count', 0)} / "
             f"{strategic.get('completed_recommendation_influenced_script_count', 0)}",

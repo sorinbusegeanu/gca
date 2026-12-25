@@ -819,6 +819,15 @@ def test_adjacent_score_regions_are_combined_to_separate_score_from_high_score()
     assert max(recognizer.widths) >= 25
     assert score["value"] == "0"
     assert score["high_score"] == "2"
+    combined = next(region for region in regions if region.get("targeted") and
+        region.get("indicator_name") == "Floor | Score")
+    assert [item["name"] for item in combined["contributing_indicators"]] == [
+        "Floor", "Score"]
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._objective_indicators = indicators
+    value, valid = policy._validated_score_measurement(score, regions, indicators, (100, 100))
+    assert (value, valid) == (0, True)
 
 
 def test_targeted_score_does_not_promote_adjacent_labeled_value_from_partial_text():

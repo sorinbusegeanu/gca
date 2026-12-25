@@ -8439,4 +8439,17 @@ _VERSION_EXECUTION_PROFILES["V3.4.4-GCA-Starter"] = {
         "cadence anchoring, complete-record prompt compaction and verified invocation metrics"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.4"}
+_VERSION_EXECUTION_PROFILES["V3.4.5-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.4.4-GCA-Starter"],
+    "starter_version": "V3.4.5",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.4.4-GCA-Starter"]["profile_description"] +
+        "; V3.4.5 validates all score candidates and combined indicator definitions, "
+        "preserves synthetic OCR provenance, reconciles score feedback and execution "
+        "rewards, separates recommendation provenance, validates complete spatial "
+        "scripts against target-specific current memory, preserves recovery outcomes, "
+        "retains equivalent-objective recommendations, classifies invocation states "
+        "and keeps priority order through prompt compaction and trace evidence"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.5"}

@@ -124,7 +124,12 @@ def _regions_and_text(detector, recognizer, image_bytes, *, objective_indicators
     recognition_indicators = [item for item in valid_indicators
         if item["kind"] != "score" or id(item) not in grouped_score_ids]
     recognition_indicators.extend({"name": " | ".join(item["name"] for item in group["items"]),
-        "kind": "score", "box": group["box"]} for group in score_groups)
+        "kind": "score", "box": group["box"],
+        "contributing_indicators": [{"name": item["name"], "kind": item["kind"],
+            "bbox_normalized": [item["box"][0] / image.width,
+                item["box"][1] / image.height, item["box"][2] / image.width,
+                item["box"][3] / image.height]} for item in group["items"]]}
+        for group in score_groups)
 
     for indicator in recognition_indicators:
         name, kind = indicator["name"], indicator["kind"]
@@ -162,6 +167,8 @@ def _regions_and_text(detector, recognizer, image_bytes, *, objective_indicators
             recognized.get("rec_text", "")), "confidence": float(
             recognized.get("rec_score", 0.0)), "recognition_ms": round(elapsed, 3),
             "targeted": True, "indicator_name": name, "indicator_kind": kind,
+            **({"contributing_indicators": indicator["contributing_indicators"]}
+                if indicator.get("contributing_indicators") else {}),
             "normalized_bbox": [x0 / image.width, y0 / image.height,
                 x1 / image.width, y1 / image.height], "enlargement": round(scale, 3)})
     return image.size, regions, detection_ms, recognition_ms, len(polygons)
@@ -238,7 +245,6 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     from agents._gcastarter.start_restart import _classify_lifecycle
     lines = _joined_lines([region for region in regions if not region.get("targeted")])
     targeted_numeric_scores = []
-    synthetic_score_line_indices = set()
     targeted_score_unresolved = False
     for index, region in enumerate(regions):
         if not region.get("targeted"):
@@ -264,7 +270,6 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
                 continue
             if re.fullmatch(r"[\s\d.,+-]+", recognized):
                 target_text = f"Score: {numeric.group(0)}"
-                synthetic_score_line_indices.add(len(lines))
                 targeted_numeric_scores.append((numeric.group(0), index,
                     list(region["bbox"])))
             else:
@@ -277,7 +282,10 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
             target_text = f"{name}: {recognized}"
         lines.append({"text": target_text, "region_indices": [index],
             "bbox": list(region["bbox"]), "confidence": _region_confidence(region),
-            "targeted": True})
+            "targeted": True,
+            "synthetic_label": bool(region.get("indicator_kind") == "score" and
+                target_text.startswith("Score: ") and not label_present and
+                not re.search(r"[$£€]|\b(?:pts?\.?|points?)\b", recognized, re.I))})
     targeted_score_ambiguous = len({value for value, _index, _box in
         targeted_numeric_scores}) > 1
     if targeted_score_ambiguous:
@@ -292,14 +300,15 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
         r"[$£€]?\s*([0-9]+(?:\.[0-9]+)?)\b", re.I)
     for line_index, line in enumerate(lines):
         for match in score_label_pattern.finditer(line["text"]):
-            synthetic_label = line_index in synthetic_score_line_indices
+            synthetic_label = bool(line.get("synthetic_label", False))
             candidate = {"status": "found", "value": match.group(2),
                 "text": line["text"], "source_region_indices": line["region_indices"],
                 "source_bbox": line["bbox"], "confidence": line.get("confidence",
                     min((_region_confidence(regions[index]) for index in
                         line["region_indices"]), default=1.0)),
                 "validated_score_region": True,
-                "synthetic_label": synthetic_label}
+                "synthetic_label": synthetic_label,
+                "synthetic_label_provenance": ("targeted_numeric_score" if synthetic_label else None)}
             if re.search(r"\b(?:high|best)\s*score\b", match.group(1), re.I):
                 high_score = candidate
             else:
@@ -323,7 +332,9 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
             score_candidates.append({"status": "found", "value": value,
                 "text": regions[index].get("text"), "source_region_indices": [index],
                 "source_bbox": box, "confidence": _region_confidence(regions[index]),
-                "validated_score_region": True, "label_rank": 0})
+                "validated_score_region": True, "label_rank": 0,
+                "synthetic_label": True,
+                "synthetic_label_provenance": "targeted_numeric_score"})
     reliable_scores = [candidate for candidate in score_candidates
         if candidate["confidence"] >= MEASUREMENT_CONFIDENCE_THRESHOLD]
     unique_scores = {}
