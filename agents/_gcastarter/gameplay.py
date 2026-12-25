@@ -242,6 +242,8 @@ class GcaStarterGameplayMixin:
         self._strategic_scene_id = None
         self._pending_score_results = queue.SimpleQueue()
         self._latest_valid_score_reading = None
+        self._score_suspect_value = None
+        self._score_suspect_count = 0
         self._score_context_generation = 0
         self._score_source_generations = {}
         self._indicator_source_generations = {}
@@ -1392,6 +1394,8 @@ class GcaStarterGameplayMixin:
                 break
         self._indicator_baselines.clear()
         self._latest_valid_score_reading = None
+        self._score_suspect_value = None
+        self._score_suspect_count = 0
         getattr(self, "_debug_score_changes", deque()).clear()
         getattr(self, "_debug_indicator_changes", deque()).clear()
         with self._score_source_lock:
@@ -1489,6 +1493,9 @@ class GcaStarterGameplayMixin:
         buffered = self._take_lifecycle_buffered_evidence("score", pending, now)
         if buffered is None:
             return ()
+        initial_latest = getattr(self, "_latest_valid_score_reading", None)
+        initial_baseline = (initial_latest.get("value")
+            if isinstance(initial_latest, Mapping) else None)
         for result in buffered:
             metadata = ()
             if len(result) == 4:
@@ -1507,10 +1514,37 @@ class GcaStarterGameplayMixin:
                         recognition, regions, submitted_definitions, image_size)
                     if score is None and not valid_fullscreen:
                         continue
-            readings.append({"value": score, "source_observation_id": source_id,
+            baseline_correction_confirmed = False
+            baseline = initial_baseline
+            if score is not None and isinstance(baseline, (int, float)):
+                numeric_score = float(score)
+                anomalous = (numeric_score < float(baseline) or numeric_score -
+                    float(baseline) > max(100.0, abs(float(baseline)) * 10.0))
+                if anomalous:
+                    suspect = getattr(self, "_score_suspect_value", None)
+                    if (isinstance(suspect, (int, float)) and abs(numeric_score -
+                            float(suspect)) <= max(.01, abs(numeric_score) * .001)):
+                        self._score_suspect_count = int(getattr(
+                            self, "_score_suspect_count", 0)) + 1
+                    else:
+                        self._score_suspect_value = numeric_score
+                        self._score_suspect_count = 1
+                    if self._score_suspect_count < 3:
+                        score = None
+                    else:
+                        baseline_correction_confirmed = True
+                        self._score_suspect_value = None
+                        self._score_suspect_count = 0
+                else:
+                    self._score_suspect_value = None
+                    self._score_suspect_count = 0
+            reading = {"value": score, "source_observation_id": source_id,
                 "source_timestamp_s": source_time,
                 "verified_executions": tuple(dict(item) for item in
-                    getattr(self, "_score_execution_history", ()))})
+                    getattr(self, "_score_execution_history", ()))}
+            if baseline_correction_confirmed:
+                reading["baseline_correction_confirmed"] = True
+            readings.append(reading)
             if score is not None:
                 previous_latest = getattr(self, "_latest_valid_score_reading", None)
                 previous_time = (previous_latest.get("source_timestamp_s")
@@ -1582,6 +1616,12 @@ class GcaStarterGameplayMixin:
             valid.append((rank, confidence, value, candidate))
         if not valid:
             return None, False
+        distinct = {}
+        for item in valid:
+            if item[2] not in distinct or (item[0], item[1]) > (
+                    distinct[item[2]][0], distinct[item[2]][1]):
+                distinct[item[2]] = item
+        valid = list(distinct.values())
         valid.sort(key=lambda item: (item[0], item[1]), reverse=True)
         if (len(valid) > 1 and valid[0][0] == valid[1][0] and
                 abs(valid[0][1] - valid[1][1]) < .15 and
@@ -1841,13 +1881,13 @@ class GcaStarterGameplayMixin:
         # recognized targets are marked by evidence in their source metadata.
         provenance = (getattr(self, "_script_provenance", {}) or {}).get(
             str(script_id))
+        queued = str(script_id) in set(getattr(self, "_script_queue", ()))
         if request_id is None:
-            if provenance == "strategic_llm" or (provenance is None and
+            if queued and recommendation_origins.get(str(script_id)):
+                request_id = recommendation_origins.get(str(script_id))
+            elif provenance == "strategic_llm" or (provenance is None and
                     str(script_id) in origins):
                 request_id = origins.get(str(script_id))
-            elif str(script_id) in set(getattr(self, "_script_queue", ())):
-                request_id = recommendation_origins.get(str(script_id)) or origins.get(
-                    str(script_id))
         if isinstance(source_override, Mapping):
             source = source_override
         elif request_id:
@@ -1892,8 +1932,6 @@ class GcaStarterGameplayMixin:
             any(abs(position[0] - ex) <= .005 and abs(position[1] - ey) <= .005
                 for ex, ey in evidence_positions) or
             (round(position[0], 4), round(position[1], 4)) in recognized]
-        if request_id and not evidence_positions:
-            dependent_positions = list(target_steps)
         # A strategic action with a coordinate is target-dependent when spatial
         # findings exist; every such action must match its own evidence.
         if request_id and len(dependent_positions) != len(target_steps):
@@ -1970,9 +2008,10 @@ class GcaStarterGameplayMixin:
             sid = str(script_id)
             queued = sid in set(getattr(self, "_script_queue", ()))
             provenance = (getattr(self, "_script_provenance", {}) or {}).get(sid)
-            request_id = (origins.get(sid) if provenance == "strategic_llm" or
-                (provenance is None and sid in origins) else
-                recommendation_origins.get(sid) or origins.get(sid) if queued else None)
+            request_id = (recommendation_origins.get(sid) if queued and
+                recommendation_origins.get(sid) else
+                origins.get(sid) if provenance == "strategic_llm" or
+                (provenance is None and sid in origins) else None)
             if request_id is None:
                 continue
             if not self._script_is_applicable(sid, now, request_id=request_id,
@@ -2764,17 +2803,16 @@ class GcaStarterGameplayMixin:
                         except (TypeError, ValueError):
                             continue
                         if isinstance(value, Mapping):
-                            parsed_rows.append((line, str(value.get("name") or
-                                value.get("indicator_name") or "").casefold(),
+                            parsed_rows.append((line, str(value.get("kind") or "").casefold(),
                                 value.get("source_timestamp_s")))
-                    scores = [row for row in parsed_rows if "score" in row[1] and
-                        "high" not in row[1] and "best" not in row[1]]
-                    resources = [row for row in parsed_rows if any(label in row[1]
-                        for label in ("health", "life", "ammo", "energy", "fuel", "resource"))]
+                    scores = [row for row in parsed_rows if row[1] == "score"]
+                    resources = [row for row in parsed_rows if row[1] == "resource"]
                     scores.sort(key=lambda row: row[2] if isinstance(row[2], (int, float))
                         else -1.0)
+                    resource_count = max(0, count - (1 if scores else 0))
+                    recent_resources = resources[-resource_count:] if resource_count else []
                     retained = list(dict.fromkeys([*([scores[-1][0]] if scores else []),
-                        *[row[0] for row in resources[-max(0, count - 1):]]]))
+                        *[row[0] for row in recent_resources]]))
                     if not retained:
                         retained = lines[-count:] if count else []
                 else:
@@ -2893,10 +2931,8 @@ class GcaStarterGameplayMixin:
                             except (ValueError, TypeError):
                                 continue
                             if isinstance(value, Mapping):
-                                parsed.append((record, str(value.get("name") or
-                                    value.get("indicator_name") or "").casefold()))
-                        score_rows = [record for record, name in parsed
-                            if "score" in name and "high" not in name and "best" not in name]
+                                parsed.append((record, str(value.get("kind") or "").casefold()))
+                        score_rows = [record for record, kind in parsed if kind == "score"]
                         if score_rows:
                             def score_time(record):
                                 try:
@@ -2905,11 +2941,12 @@ class GcaStarterGameplayMixin:
                                 except (ValueError, TypeError, AttributeError):
                                     return -1.0
                             score_rows.sort(key=score_time)
-                        resource_rows = [record for record, name in parsed
-                            if any(word in name for word in ("health", "life", "ammo",
-                                "energy", "fuel", "resource", "lives", "health"))]
-                        chosen = (list(dict.fromkeys([*score_rows[-1:],
-                            *resource_rows[-max(0, count - 1):]])) or records[-count:])
+                        resource_rows = [record for record, kind in parsed if kind == "resource"]
+                        resource_count = max(0, count - (1 if score_rows else 0))
+                        recent_resources = resource_rows[-resource_count:] if resource_count else []
+                        chosen = list(dict.fromkeys([*score_rows[-1:], *recent_resources]))
+                        if not chosen:
+                            chosen = records[-count:] if count else []
                     return "\n".join(record for record in chosen if len(record) <= 3000)
                 lines = [line.strip() for line in body.splitlines() if line.strip()]
                 return "\n".join(lines[-count:]) if lines else ""
@@ -3885,9 +3922,33 @@ class GcaStarterGameplayMixin:
         if bool(set(current.split()) & polarity) != bool(set(staged.split()) & polarity):
             return True
         aliases = {"gather": "collect", "get": "collect", "obtain": "collect",
-            "acquire": "collect", "find": "collect", "move": "reach", "go": "reach"}
+            "acquire": "collect", "find": "collect", "move": "reach", "go": "reach",
+            "travel": "reach", "arrive": "reach", "obtain": "collect",
+            "earn": "collect", "pick": "collect", "grab": "collect",
+            "destroy": "defeat", "kill": "defeat", "eliminate": "defeat",
+            "finish": "complete", "complete": "complete"}
         current_tokens = {aliases.get(token, token) for token in current.split()}
         staged_tokens = {aliases.get(token, token) for token in staged.split()}
+        number_words = {word: f"number_{index}" for index, word in enumerate((
+            "zero", "one", "two", "three", "four", "five", "six", "seven",
+            "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen",
+            "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"))}
+        number_words.update({str(index): f"number_{index}" for index in range(21)})
+        current_tokens = {number_words.get(token, token) for token in current_tokens}
+        staged_tokens = {number_words.get(token, token) for token in staged_tokens}
+        # Quantities, route directions, conditions and named targets carry
+        # objective meaning even when most surrounding wording is paraphrased.
+        semantic = re.compile(r"\b(?:\d+(?:\s+\d+)*|zero|one|two|three|four|five|six|"
+            r"seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|"
+            r"seventeen|eighteen|nineteen|twenty|north|south|east|west|left|right|"
+            r"up|down|before|after|until|without|with|while|if|unless|level|floor|"
+            r"boss|exit|door|key|coin|star|life|health|score)\b")
+        current_anchors = {number_words.get(aliases.get(token, token), aliases.get(token, token)) for token in
+            semantic.findall(current)}
+        staged_anchors = {number_words.get(aliases.get(token, token), aliases.get(token, token)) for token in
+            semantic.findall(staged)}
+        if current_anchors != staged_anchors:
+            return True
         overlap = len(current_tokens & staged_tokens) / len(current_tokens | staged_tokens)
         return overlap < .34
 
@@ -3904,7 +3965,8 @@ class GcaStarterGameplayMixin:
             if str(script_id) in getattr(self._script_library, "scripts", {}) and
             self._script_is_applicable(str(script_id), now,
                 request_id=(getattr(self, "_script_recommendation_request_ids", {}) or {}).get(
-                    str(script_id)), now_monotonic=now_monotonic)]
+                    str(script_id)), now_monotonic=now_monotonic,
+                source_override=staged_source)]
         pending.extend(str(script_id) for script_id in new_ids
             if str(script_id) in (staged_scripts or getattr(
                 self._script_library, "scripts", {})) and
@@ -5036,6 +5098,10 @@ class GcaStarterGameplayMixin:
                     self._script_queue.replace(applicable_recommendations)
                     self._previous_recommended_script_ids = list(applicable_recommendations)
                     recommended_ids = set(applicable_recommendations)
+                    # Recompute after removing expired recommendation influence:
+                    # intrinsic CPU applicability is independent of the queue.
+                    stale_spatial_arms = self._stale_spatial_recommendation_arms(
+                        now, now_monotonic=time.monotonic())
                 if explorer_observed:
                     set_context = getattr(self.explorer, "set_context", None)
                     if callable(set_context):

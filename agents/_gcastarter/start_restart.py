@@ -1068,22 +1068,17 @@ class StartRestart:
                 self._recovery_from is not None and
                 _visual_similarity(self._recovery_from, image) < self.similarity_threshold)
             if recovery_progress:
-                # A completed recovery action changed the screen, but OCR did
-                # not identify the new screen. Treat that as gameplay by
-                # default so an unfamiliar HUD cannot leave the controller in
-                # recovery indefinitely. Explicit start/restart evidence was
-                # handled above and still keeps recovery active.
-                self.state = "active"
-                self._has_been_active = True
+                # A changed screen establishes recovery progress, not active
+                # gameplay. Keep lifecycle ownership until active HUD evidence
+                # confirms the terminal transition.
                 self._active_confirmations = 0
-                self._recovery_candidates_dirty = False
-                self._candidates = []
-                self._candidate_index = 0
-                self._yield_gameplay_after_attempt = False
-                self._previous_attempt = None
-                self._deferred_execution_feedback = None
-                return StartRestartDecision("active", False,
-                    reason="unclassified changed screen assumed active")
+                self._recovery_candidates_dirty = True
+                if matched_attempt and previous_execution_status == "completed":
+                    self._previous_attempt = None
+                    self._yield_gameplay_after_attempt = False
+                    self._deferred_execution_feedback = None
+                return StartRestartDecision(self.state, self._owns_recovery_input(),
+                    reason="recovery progress observed; awaiting active confirmation")
             if active_evidence:
                 if observation_id != self._active_observation_id:
                     self._active_observation_id = observation_id

@@ -8452,4 +8452,15 @@ _VERSION_EXECUTION_PROFILES["V3.4.5-GCA-Starter"] = {
         "and keeps priority order through prompt compaction and trace evidence"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.5"}
+_VERSION_EXECUTION_PROFILES["V3.4.6-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.4.5-GCA-Starter"],
+    "starter_version": "V3.4.6",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.4.5-GCA-Starter"]["profile_description"] +
+        "; V3.4.6 corrects V6 target evidence renewal and expiry, complete OCR numeric "
+        "normalization, repeated score-baseline correction, unresolved recovery completion, "
+        "objective equivalence, score/resource prompt compaction and authoritative invocation "
+        "classification"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.6"}

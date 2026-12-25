@@ -1848,11 +1848,11 @@ def test_emergency_prompt_compaction_prioritizes_score_and_keeps_complete_record
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
 
     policy = SimpleNamespace(client=SimpleNamespace(model="budget-test"))
-    rows = ['{"name":"Ammo","value":"7","detail":"resource",'
+    rows = ['{"name":"Ammo","kind":"resource","value":"7","detail":"resource",'
         '"source_timestamp_s":9}',
-        '{"name":"Score","value":"42","detail":"current",'
+        '{"name":"Score","kind":"score","value":"42","detail":"current",'
         '"source_timestamp_s":10}',
-        '{"name":"Score","value":"39","detail":"older",'
+        '{"name":"Score","kind":"score","value":"39","detail":"older",'
         '"source_timestamp_s":8}']
     prompt = ("## Game\nRules and controls.\n## Current objective values\n" +
         "\n".join(rows) + "\n## Episode memory\n" +
@@ -2757,6 +2757,36 @@ def test_fresh_strategic_spatial_evidence_restores_target_script_eligibility():
         "screenshot_observation_ids": ["fresh-obs"], "spatial_findings_present": True,
         "spatial_findings_text": "Target at 0.4, 0.5."}
     assert policy._script_is_applicable("route", 25.6, now_monotonic=110.45)
+
+
+def test_fresh_recommendation_renews_existing_script_target_without_rewriting_origin():
+    from types import SimpleNamespace
+    from agents.gcastarter import GcaStarterPolicy
+    from agents._gcastarter.strategic_scripts import ScriptPriorityQueue
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._strategic_interval_s = 10.0
+    policy._strategic_context_generation = 4
+    policy._script_library = SimpleNamespace(scripts={"aim": {"steps": [
+        {"mouse_buttons": ["left"], "mouse_position": [.4, .5],
+         "duration_ms": 200}]}})
+    policy._script_provenance = {"aim": "strategic_llm"}
+    policy._script_origin_request_ids = {"aim": "created"}
+    policy._script_recommendation_request_ids = {"aim": "fresh"}
+    policy._script_queue = ScriptPriorityQueue()
+    policy._script_queue.replace(["aim"])
+    policy._strategic_request_sources = {
+        "created": {"context_generation": 4, "source_timestamp_s": 1.0,
+            "screenshot_observation_ids": ["old"], "spatial_findings_present": True,
+            "spatial_findings_text": "Target at 0.4, 0.5."},
+        "fresh": {"context_generation": 4, "source_timestamp_s": 20.0,
+            "source_timestamp_monotonic_s": 200.0,
+            "screenshot_observation_ids": ["new"], "spatial_findings_present": True,
+            "spatial_findings_text": "Target at 0.4, 0.5."}}
+
+    assert policy._script_is_applicable("aim", 20.0, now_monotonic=200.1)
+    assert policy._stale_spatial_recommendation_arms(20.0, now_monotonic=200.1) == set()
+    assert policy._script_origin_request_ids["aim"] == "created"
 
 
 def test_persistent_interface_target_remains_applicable_with_spatial_memory():
@@ -6814,6 +6844,27 @@ def test_pending_recommendation_survives_objective_paraphrase():
     assert superseded == []
 
 
+@pytest.mark.parametrize("staged", [
+    "OBJECTIVE: Gather 4 coins north of the exit before the door closes",
+    "OBJECTIVE: Gather 3 coins south of the exit before the door closes",
+    "OBJECTIVE: Gather 3 coins north of the exit after the door closes",
+    "OBJECTIVE: Gather 3 coins north of the exit without opening the door",
+])
+def test_objective_comparison_supersedes_changed_quantity_direction_condition_or_polarity(staged):
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    assert GcaStarterGameplayMixin._objectives_materially_changed(
+        "OBJECTIVE: Collect 3 coins north of the exit before the door closes", staged)
+
+
+def test_objective_comparison_normalizes_spelled_quantity_paraphrase():
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    assert not GcaStarterGameplayMixin._objectives_materially_changed(
+        "OBJECTIVE: Collect 3 coins north of the exit before the door closes",
+        "OBJECTIVE: Gather three coins north of the exit before the door closes")
+
+
 def test_generic_cpu_script_remains_applicable_after_recommendation_expiration():
     from types import SimpleNamespace
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
@@ -7489,6 +7540,86 @@ def test_score_fallback_discards_low_confidence_remaining_candidates():
         submitted, (100, 100))
 
     assert (value, valid) == (None, False)
+
+
+def test_score_validation_deduplicates_equal_numeric_candidates_before_ambiguity():
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._objective_indicators = []
+    recognition = {"candidates": [
+        {"status": "found", "value": "7", "source_region_indices": [0],
+         "confidence": .99, "label_rank": 2},
+        {"status": "found", "value": 7.0, "source_region_indices": [1],
+         "confidence": .80, "label_rank": 1},
+        {"status": "found", "value": "8", "source_region_indices": [2],
+         "confidence": .99, "label_rank": 1}], "status": "uncertain"}
+
+    assert policy._validated_score_measurement(recognition, [{}, {}, {}], [],
+        (100, 100)) == (7, True)
+
+
+def test_cpu_score_baseline_corrects_after_three_consistent_anomalies_without_reward():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer()
+    explorer.last_cumulative_score = 1000
+    explorer.last_score_source_timestamp = 1.0
+    readings = [{"value": 12, "source_timestamp_s": timestamp,
+        "verified_executions": ()} for timestamp in (2.0, 3.0, 4.0)]
+
+    explorer._score_reward(readings, reward_eligible=True)
+
+    assert explorer.last_cumulative_score == 12
+    assert [row.get("attribution_status") for row in readings] == [
+        "score_decrease_ignored", "score_decrease_ignored",
+        "score_baseline_corrected"]
+    assert not any(any(stats) for stats in explorer.stats.values())
+
+
+def test_spatial_target_without_recognized_coordinates_is_not_applicable():
+    from types import SimpleNamespace
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._strategic_interval_s = 10.0
+    policy._strategic_context_generation = 0
+    policy._script_library = SimpleNamespace(scripts={"click": {"steps": [
+        {"mouse_buttons": ["left"], "mouse_position": [.4, .5],
+         "duration_ms": 200}]}})
+    policy._script_origin_request_ids = {"click": "r1"}
+    policy._script_provenance = {"click": "strategic_llm"}
+    policy._strategic_request_sources = {"r1": {"context_generation": 0,
+        "source_timestamp_s": 1.0, "screenshot_observation_ids": ["obs"],
+        "spatial_findings_present": True, "spatial_findings_text": "A target is visible."}}
+
+    assert not policy._script_is_applicable("click", 1.0, request_id="r1")
+
+
+def test_unclassified_changed_recovery_screen_keeps_start_restart_ownership(monkeypatch):
+    import numpy as np
+    from agents._gcastarter.start_restart import StartRestart, LifecycleRecognition
+    from PIL import Image
+
+    controller = StartRestart(asynchronous_ocr=True)
+    controller.state = "restart"
+    controller._has_been_active = True
+    controller._last_confirmed_action = {"keys": ["Space"]}
+    controller._recovery_from = Image.fromarray(np.zeros((40, 60, 3), dtype=np.uint8))
+    controller._stable = lambda *_args: True
+    controller._apply_visual_reference = lambda recognition, _image: recognition
+    monkeypatch.setattr(controller, "_ppocr_recognition", lambda *_args: None)
+    changed = Image.fromarray(np.full((40, 60, 3), 255, dtype=np.uint8))
+    import io
+    output = io.BytesIO()
+    changed.save(output, format="PNG")
+
+    result = controller.observe(output.getvalue(), elapsed_s=2.0,
+        observation_id="changed", previous_execution_status="completed")
+
+    assert result.state == "restart"
+    assert result.owns_input is True
+    assert "awaiting active confirmation" in result.reason
 
 
 def test_score_objective_history_ignores_rejected_readings_but_keeps_diagnostics():

@@ -282,6 +282,26 @@ def test_script_invocations_require_all_confirmed_steps_and_aggregate_by_script(
     assert "| Incomplete |" in markdown
 
 
+def test_running_invocation_with_verified_intermediate_step_remains_in_progress():
+    from tools.gga_postmortem import _strategic_metrics
+
+    events = [
+        _event("gcastarter.script_arbitration", 1, {
+            "script_execution_id": "running", "script_id": "multi",
+            "selected_source": "gcastarter_cpu_script", "dispatched_ms": 100,
+            "step_count": 3}),
+        _event("gcastarter.gameplay_execution_evidence", 2, {
+            "script_execution_id": "running", "script_id": "multi",
+            "physical_execution_status": "completed", "physical_execution_verified": True,
+            "step_index": 0, "required_step_count": 3, "invocation_state": "in_progress"}),
+    ]
+
+    result = _strategic_metrics(events, {})
+
+    assert result["in_progress_script_count"] == 1
+    assert result["partial_script_count"] == 0
+
+
 def test_registered_scripts_require_registration_event_and_proposals_are_separate():
     events = [
         _event("model.request.created", 1, {"request_type": "strategic_scripts"}, request_id="r1"),

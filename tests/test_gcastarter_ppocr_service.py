@@ -752,6 +752,32 @@ def test_conflicting_targeted_numeric_scores_remain_excluded():
     assert score["value"] is None
 
 
+def test_score_ocr_normalizes_complete_decimal_and_grouped_values():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    result = extract_capabilities([
+        {"text": "Score: 1,234.5", "bbox": [0, 0, 100, 20], "confidence": .99},
+        {"text": "Health: 1 250 / 2 000", "bbox": [0, 30, 120, 50],
+         "confidence": .99},
+    ], (200, 100))
+
+    assert result["GetScore"]["value"] == "1234.5"
+    resource = result["GetHealth"]["indicators"][0]
+    assert resource["value"] == "1250"
+    assert resource["max_value"] == "2000"
+
+
+def test_score_ocr_preserves_uncertainty_for_malformed_complete_number():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    result = extract_capabilities([
+        {"text": "Score: 1,,234.5", "bbox": [0, 0, 100, 20], "confidence": .99},
+    ], (200, 100))
+
+    assert result["GetScore"]["status"] == "uncertain"
+    assert result["GetScore"]["value"] is None
+
+
 def test_ppocr_button_candidate_uses_visual_button_center_and_ignores_instruction_text():
     from agents._gcastarter.ppocr_worker import extract_capabilities
 

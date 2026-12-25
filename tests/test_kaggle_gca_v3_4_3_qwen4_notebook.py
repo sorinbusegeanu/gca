@@ -109,9 +109,14 @@ def test_qwen4_accelerated_kernels_are_installed_and_exercised_in_smoke():
     code = "\n".join(_sources(notebook))
 
     assert "causal_conv1d-1.7.0*cu.12.8.torch.2.11-*.whl" in code
-    assert "flash_linear_attention-0.4.2-*.whl" not in code
-    assert "pip', 'uninstall', '-y', 'flash-linear-attention', 'fla-core'" in code
-    assert "Qwen4 grouped-value-head FLA disabled" in code
+    assert "flash_linear_attention-0.6.2-*.whl" in code
+    assert "fla_core-0.6.2-*.whl" in code
+    assert "triton-3.9.0-cp312-abi3-*.whl" in code
+    assert "flash-linear-attention==0.6.2" in code
+    assert "fla-core==0.6.2" in code
+    assert "triton==3.9.0" in code
+    assert "from fla.ops.gated_delta_rule import chunk_gated_delta_rule, fused_recurrent_gated_delta_rule" in code
+    assert "triton={triton.__version__}" in code
     assert "causal_conv_source.name.replace('1.7.0cu.', '1.7.0+cu.')" in code
     assert "str(causal_conv_wheel)" in code
     wheelhouse = Path(".cache/qwen4-transformers-deps")
@@ -121,8 +126,16 @@ def test_qwen4_accelerated_kernels_are_installed_and_exercised_in_smoke():
     }
     wheel = next(wheelhouse.glob("causal_conv1d-1.7.0+cu.12.8.torch.2.11-*.whl"))
     assert hashlib.sha256(wheel.read_bytes()).hexdigest() == wheel_manifest[wheel.name]
+    for pattern in (
+        "flash_linear_attention-0.6.2-*.whl",
+        "fla_core-0.6.2-*.whl",
+        "triton-3.9.0-cp312-abi3-*.whl",
+    ):
+        wheel = next(wheelhouse.glob(pattern))
+        assert hashlib.sha256(wheel.read_bytes()).hexdigest() == wheel_manifest[wheel.name]
     assert "import causal_conv1d_cuda" in code
     assert "multimodal_warmup_ms" in code
+    assert "multimodal_steady_state_ms" in code
     assert "traceback.print_exc()" in code
     assert "generated = model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False)" in code
     assert "prompt_lookup_num_tokens=20" not in code

@@ -1398,11 +1398,21 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
     interrupted_ids = set()
     for execution_id, row in invocation_evidence.items():
         required = int(row["required"] or 0)
-        if row["terminal"] in {"failed", "error", "timeout", "interrupted", "cancelled"}:
-            if row["terminal"] == "interrupted":
+        authoritative = row["terminal"] or row["invocation_state"]
+        if authoritative in {"failed", "error", "timeout", "interrupted", "cancelled"}:
+            if authoritative == "interrupted":
                 interrupted_ids.add(execution_id)
             else:
                 failed_ids.add(execution_id)
+            continue
+        if authoritative in {"in_progress", "running", "started"}:
+            in_progress_ids.add(execution_id)
+            continue
+        if authoritative in {"partially_observed", "partial", "unverified"}:
+            partial_ids.add(execution_id)
+            continue
+        if authoritative in {"completed", "complete", "succeeded"}:
+            completed_ids.add(execution_id)
             continue
         if required > 0 and set(range(required)).issubset(row["verified_steps"]):
             completed_ids.add(execution_id)

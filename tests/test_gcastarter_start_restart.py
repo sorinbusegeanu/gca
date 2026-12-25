@@ -1128,7 +1128,7 @@ def test_evaluator_does_not_confirm_visual_change_without_active_evidence():
     assert monitor.pending is not None
 
 
-def test_unclassified_changed_screen_after_recovery_defaults_to_active(monkeypatch):
+def test_unclassified_changed_screen_after_recovery_keeps_ownership(monkeypatch):
     root = Path(__file__).resolve().parents[1] / "tests/fixtures/lifecycle"
     title = (root / "offline_title_after_death.jpg").read_bytes()
     changed = (root / "offline_active.jpg").read_bytes()
@@ -1146,9 +1146,11 @@ def test_unclassified_changed_screen_after_recovery_defaults_to_active(monkeypat
         previous_execution_attempt_id=action.attempt_id,
         allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
 
-    assert result.state == "active"
-    assert not result.owns_input
+    assert result.state == "start"
+    assert result.owns_input
     assert not result.transition_confirmed
+    assert "awaiting active confirmation" in result.reason
+    assert controller.needs_strategic_assistance
 
 
 def test_static_start_instruction_does_not_classify_initial_screen_as_start(monkeypatch):

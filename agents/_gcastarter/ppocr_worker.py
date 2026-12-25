@@ -241,11 +241,47 @@ def _button_boxes_from_visual_evidence(regions, visual_button_boxes, image_size)
     return unique
 
 
+def _complete_numeric_reading(raw):
+    """Normalize a complete OCR number; reject malformed or partial readings."""
+    value = re.sub(r"\s+", "", str(raw or "")).replace("’", "'")
+    if not value or not re.fullmatch(r"[+-]?[0-9][0-9.,']*", value):
+        return None
+    sign = "-" if value.startswith("-") else ""
+    value = value.lstrip("+-")
+    separators = [char for char in value if char in ".,'"]
+    if separators:
+        grouped_integer = re.fullmatch(r"\d{1,3}([,.'])\d{3}(?:\1\d{3})*", value)
+        if grouped_integer:
+            normalized = sign + re.sub(r"[.,']", "", value)
+        elif len(separators) == 1 and separators[0] == "." and len(
+                value.rsplit(".", 1)[-1]) == 3:
+            normalized = sign + value
+        else:
+            separator = separators[-1]
+            if separator == "'":
+                return None
+            else:
+                head, tail = value.rsplit(separator, 1)
+                valid_head = (head.isdigit() or re.fullmatch(
+                    r"\d{1,3}([,.'])\d{3}(?:\1\d{3})*", head))
+                if not valid_head or not tail.isdigit():
+                    return None
+                normalized = sign + re.sub(r"[.,']", "", head) + "." + tail
+    else:
+        normalized = sign + value
+    try:
+        number = float(normalized)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return str(int(number)) if number.is_integer() else format(number, ".12g")
+
+
 def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     from agents._gcastarter.start_restart import _classify_lifecycle
     lines = _joined_lines([region for region in regions if not region.get("targeted")])
     targeted_numeric_scores = []
     targeted_score_unresolved = False
+    score_numeric_unresolved = False
     for index, region in enumerate(regions):
         if not region.get("targeted"):
             continue
@@ -265,12 +301,16 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
                 recognized, re.I):
             target_text = recognized
         elif region.get("indicator_kind") == "score":
-            numeric = re.search(r"[0-9]+(?:\.[0-9]+)?", recognized)
+            numeric = re.search(r"[0-9][0-9\s.,']*", recognized)
             if numeric is None:
                 continue
             if re.fullmatch(r"[\s\d.,+-]+", recognized):
-                target_text = f"Score: {numeric.group(0)}"
-                targeted_numeric_scores.append((numeric.group(0), index,
+                parsed_number = _complete_numeric_reading(numeric.group(0))
+                if parsed_number is None:
+                    targeted_score_unresolved = True
+                    continue
+                target_text = f"Score: {parsed_number}"
+                targeted_numeric_scores.append((parsed_number, index,
                     list(region["bbox"])))
             else:
                 # A score crop can overlap another labeled counter. Do not
@@ -297,11 +337,15 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     high_score = None
     score_label_pattern = re.compile(
         r"\b(high\s*score|best\s*score|current\s*score|score)\s*[:#]?\s*"
-        r"[$£€]?\s*([0-9]+(?:\.[0-9]+)?)\b", re.I)
+        r"[$£€]?\s*([0-9][0-9\s.,']*)", re.I)
     for line_index, line in enumerate(lines):
         for match in score_label_pattern.finditer(line["text"]):
             synthetic_label = bool(line.get("synthetic_label", False))
-            candidate = {"status": "found", "value": match.group(2),
+            numeric_value = _complete_numeric_reading(match.group(2))
+            if numeric_value is None:
+                score_numeric_unresolved = True
+                continue
+            candidate = {"status": "found", "value": numeric_value,
                 "text": line["text"], "source_region_indices": line["region_indices"],
                 "source_bbox": line["bbox"], "confidence": line.get("confidence",
                     min((_region_confidence(regions[index]) for index in
@@ -318,12 +362,16 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     for line in lines:
         line_confidence = line.get("confidence", min((_region_confidence(regions[index])
             for index in line["region_indices"]), default=1.0))
-        for match in re.finditer(r"\b([0-9]+(?:\.[0-9]+)?)\s*(?:pts?\.?|points?)\b",
+        for match in re.finditer(r"\b([0-9][0-9\s.,']*)\s*(?:pts?\.?|points?)\b",
                 line["text"], re.I):
             if (re.search(r"\b(?:high|best)\s*score\b", line["text"], re.I) and
                     not re.search(r"\bcurrent\s*score\b", line["text"], re.I)):
                 continue
-            score_candidates.append({"status": "found", "value": match.group(1),
+            numeric_value = _complete_numeric_reading(match.group(1))
+            if numeric_value is None:
+                score_numeric_unresolved = True
+                continue
+            score_candidates.append({"status": "found", "value": numeric_value,
                 "text": line["text"], "source_region_indices": line["region_indices"],
                 "source_bbox": line["bbox"], "confidence": line_confidence,
                 "validated_score_region": True})
@@ -381,6 +429,10 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
             "source_bbox": [region.get("bbox") for region in regions
                 if region.get("targeted") and region.get("indicator_kind") == "score"],
             "confidence": None}
+    elif score_numeric_unresolved:
+        score = {"status": "uncertain", "value": None,
+            "text": "complete score number could not be interpreted reliably",
+            "source_region_indices": [], "source_bbox": None, "confidence": None}
     else:
         score = {"status": "missing", "value": None, "text": None,
             "source_region_indices": [], "source_bbox": None, "confidence": None}
@@ -400,7 +452,7 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
         resource_labels += "|" + "|".join(re.escape(name) for name in targeted_resource_names)
     health_pattern = re.compile(
         rf"\b({resource_labels})\b"
-        r"(?:\s*[:：]?\s*[$£€]?\s*([0-9]+(?:\.[0-9]+)?)(?:\s*/\s*([0-9]+(?:\.[0-9]+)?))?\b)?", re.I)
+        r"(?:\s*[:：]?\s*[$£€]?\s*([0-9][0-9\s.,']*)(?:\s*/\s*([0-9][0-9\s.,']*))?)?", re.I)
     resource_numeric_confusable = re.compile(
         rf"(\b(?:{resource_labels})\b\s*[:：]\s*)(日)(?=\s|$|/)", re.I)
     indicators = []
@@ -416,8 +468,13 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
             return match.group(1) + "0"
         numeric_text = resource_numeric_confusable.sub(repair_resource_zero, raw_text)
         for match in health_pattern.finditer(numeric_text):
-            indicator = {"kind": match.group(1), "value": match.group(2),
-                "max_value": match.group(3),
+            parsed_value = (_complete_numeric_reading(match.group(2))
+                if match.group(2) is not None else None)
+            parsed_max = (_complete_numeric_reading(match.group(3))
+                if match.group(3) is not None else None)
+            indicator = {"kind": match.group(1), "value": parsed_value,
+                "max_value": parsed_max,
+                "numeric_unresolved": (match.group(2) is not None and parsed_value is None),
                 "text": raw_text, "source_region_indices": line["region_indices"],
                 "source_bbox": line["bbox"], "confidence": confidence,
                 "targeted": bool(set(line["region_indices"]) & targeted_indices)}
@@ -460,7 +517,8 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
             deduplicated_indicators[key] = indicator
     indicators = list(deduplicated_indicators.values())
     for indicator in indicators:
-        if indicator["confidence"] < MEASUREMENT_CONFIDENCE_THRESHOLD:
+        if (indicator["confidence"] < MEASUREMENT_CONFIDENCE_THRESHOLD or
+                indicator.get("numeric_unresolved")):
             indicator["status"] = "uncertain"
             indicator["value"] = None
             indicator["max_value"] = None

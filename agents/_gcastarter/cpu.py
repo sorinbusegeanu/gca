@@ -89,6 +89,8 @@ class NotebookExplorer:
         self.previous_observation_id = None
         self.last_cumulative_score: float | None = None
         self.last_score_source_timestamp: float | None = None
+        self._suspect_score_value: float | None = None
+        self._suspect_score_count = 0
         if not hasattr(self, "_score_debug_events"):
             self._score_debug_events = []
         self.seen: set[bytes] = set()
@@ -136,6 +138,8 @@ class NotebookExplorer:
         previous = self.last_cumulative_score if previous_score is None else previous_score
         self.last_cumulative_score = None
         self.last_score_source_timestamp = None
+        self._suspect_score_value = None
+        self._suspect_score_count = 0
         self._score_debug_events.append({"event_type": "gcastarter.score_baseline_reset",
             "reason": str(reason), "previous_score": previous,
             "source_observation_id": source_observation_id,
@@ -295,23 +299,60 @@ class NotebookExplorer:
                     status="stale_reading", candidate_ids=())
                 continue
             previous = self.last_cumulative_score
+            if (previous is not None and isinstance(reading, Mapping) and
+                    reading.get("baseline_correction_confirmed") is True):
+                self.last_cumulative_score = score
+                self.last_score_source_timestamp = source_timestamp
+                self._suspect_score_value = None
+                self._suspect_score_count = 0
+                if isinstance(reading, dict):
+                    reading["candidate_execution_ids"] = ()
+                    reading["attribution_status"] = "score_baseline_corrected"
+                self._record_score_calculation(reading, previous=previous,
+                    current=score, applied=0.0, target_arm=None,
+                    status="score_baseline_corrected", candidate_ids=())
+                continue
+            # A single implausible OCR jump in either direction cannot move the
+            # cumulative baseline. Three matching reliable observations establish
+            # a corrected baseline without manufacturing reward.
+            anomalous = (previous is not None and
+                (score < previous or score - previous > max(100.0, abs(previous) * 10.0)))
+            if anomalous:
+                if (self._suspect_score_value is not None and
+                        abs(score - self._suspect_score_value) <= max(.01,
+                            abs(score) * .001)):
+                    self._suspect_score_count += 1
+                else:
+                    self._suspect_score_value = score
+                    self._suspect_score_count = 1
+                if self._suspect_score_count < 3:
+                    pending_status = ("score_decrease_ignored" if score < previous else
+                        "score_anomaly_pending_confirmation")
+                    if isinstance(reading, dict):
+                        reading["candidate_execution_ids"] = ()
+                        reading["attribution_status"] = pending_status
+                    self._record_score_calculation(reading, previous=previous,
+                        current=score, applied=0.0, target_arm=None,
+                        status=pending_status, candidate_ids=())
+                    continue
+                self.last_cumulative_score = score
+                self.last_score_source_timestamp = source_timestamp
+                self._suspect_score_value = None
+                self._suspect_score_count = 0
+                if isinstance(reading, dict):
+                    reading["candidate_execution_ids"] = ()
+                    reading["attribution_status"] = "score_baseline_corrected"
+                self._record_score_calculation(reading, previous=previous,
+                    current=score, applied=0.0, target_arm=None,
+                    status="score_baseline_corrected", candidate_ids=())
+                continue
+            self._suspect_score_value = None
+            self._suspect_score_count = 0
             candidates = {}
             candidate_ids = ()
             allocations = []
             status = "baseline_initialized" if previous is None else "no_score_change"
             applied = 0.0
-            if previous is not None and score < previous:
-                # A single low OCR result is not enough evidence that gameplay
-                # restarted. Keep both baseline and timestamp until lifecycle
-                # recognition explicitly invalidates this scoring context.
-                status = "score_decrease_ignored"
-                if isinstance(reading, dict):
-                    reading["candidate_execution_ids"] = ()
-                    reading["attribution_status"] = status
-                self._record_score_calculation(reading, previous=previous,
-                    current=score, applied=0.0, target_arm=None,
-                    status=status, candidate_ids=())
-                continue
             self.last_cumulative_score = score
             self.last_score_source_timestamp = source_timestamp
             if previous is not None and score > previous:
