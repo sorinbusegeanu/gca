@@ -15,8 +15,8 @@ import time
 MEASUREMENT_CONFIDENCE_THRESHOLD = 0.70
 PPOCR_DETECTION_MODEL_NAME = "PP-OCRv6_tiny_det"
 PPOCR_DETECTION_MODEL_DIRECTORY = "PP-OCRv6_tiny_det"
-PPOCR_RECOGNITION_MODEL_NAME = "PP-OCRv5_mobile_rec"
-PPOCR_RECOGNITION_MODEL_DIRECTORY = "PP-OCRv5_mobile_rec"
+PPOCR_RECOGNITION_MODEL_NAME = "PP-OCRv6_tiny_rec"
+PPOCR_RECOGNITION_MODEL_DIRECTORY = "PP-OCRv6_tiny_rec"
 PPOCR_DETECTION_LIMIT_SIDE_LEN = 4000
 PPOCR_DETECTION_LIMIT_TYPE = "max"
 
@@ -285,7 +285,8 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     score_candidates = []
     high_score = None
     score_label_pattern = re.compile(
-        r"\b(high\s*score|score)\s*[:#]?\s*([0-9]+(?:\.[0-9]+)?)\b", re.I)
+        r"\b(high\s*score|best\s*score|current\s*score|score)\s*[:#]?\s*"
+        r"[$£€]?\s*([0-9]+(?:\.[0-9]+)?)\b", re.I)
     for line in lines:
         for match in score_label_pattern.finditer(line["text"]):
             candidate = {"status": "found", "value": match.group(2),
@@ -294,36 +295,30 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
                     min((_region_confidence(regions[index]) for index in
                         line["region_indices"]), default=1.0)),
                 "validated_score_region": True}
-            if "high" in match.group(1).casefold():
+            if re.search(r"\b(?:high|best)\s*score\b", match.group(1), re.I):
                 high_score = candidate
             else:
+                candidate["label_rank"] = (2 if "current" in match.group(1).casefold()
+                    else 1)
                 score_candidates.append(candidate)
     for line in lines:
         line_confidence = line.get("confidence", min((_region_confidence(regions[index])
             for index in line["region_indices"]), default=1.0))
-        for match in re.finditer(r"(?<!high )\bscore\b\s*[:#]?\s*[$£€]?\s*"
-                r"([0-9]+(?:\.[0-9]+)?)", line["text"], re.I):
-            score_candidates.append({"status": "found", "value": match.group(1),
-                "text": line["text"], "source_region_indices": line["region_indices"],
-                "source_bbox": line["bbox"], "confidence": line_confidence,
-                "validated_score_region": True})
         for match in re.finditer(r"\b([0-9]+(?:\.[0-9]+)?)\s*(?:pts?\.?|points?)\b",
                 line["text"], re.I):
+            if (re.search(r"\b(?:high|best)\s*score\b", line["text"], re.I) and
+                    not re.search(r"\bcurrent\s*score\b", line["text"], re.I)):
+                continue
             score_candidates.append({"status": "found", "value": match.group(1),
                 "text": line["text"], "source_region_indices": line["region_indices"],
                 "source_bbox": line["bbox"], "confidence": line_confidence,
                 "validated_score_region": True})
-        for match in re.finditer(r"[$£€]\s*([0-9]+(?:\.[0-9]+)?)\b", line["text"]):
-            if re.search(r"\bscore\b", line["text"], re.I):
-                score_candidates.append({"status": "found", "value": match.group(1),
-                    "text": line["text"], "source_region_indices": line["region_indices"],
-                    "source_bbox": line["bbox"], "confidence": line_confidence,
-                    "validated_score_region": True})
-    for value, index, box in targeted_numeric_scores:
-        score_candidates.append({"status": "found", "value": value,
-            "text": regions[index].get("text"), "source_region_indices": [index],
-            "source_bbox": box, "confidence": _region_confidence(regions[index]),
-            "validated_score_region": True})
+    if not targeted_score_ambiguous:
+        for value, index, box in targeted_numeric_scores:
+            score_candidates.append({"status": "found", "value": value,
+                "text": regions[index].get("text"), "source_region_indices": [index],
+                "source_bbox": box, "confidence": _region_confidence(regions[index]),
+                "validated_score_region": True, "label_rank": 0})
     reliable_scores = [candidate for candidate in score_candidates
         if candidate["confidence"] >= MEASUREMENT_CONFIDENCE_THRESHOLD]
     unique_scores = {}
@@ -335,9 +330,11 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
         if previous is None or rank > previous_rank:
             unique_scores[candidate["value"]] = candidate
     ordered_scores = sorted(unique_scores.values(),
-        key=lambda item: (item["validated_score_region"], item["confidence"]), reverse=True)
+        key=lambda item: (item.get("label_rank", 0), item["validated_score_region"],
+            item["confidence"]), reverse=True)
     if len(ordered_scores) > 1 and (
-            ordered_scores[0]["validated_score_region"] == ordered_scores[1]["validated_score_region"]
+            ordered_scores[0].get("label_rank", 0) == ordered_scores[1].get("label_rank", 0)
+            and ordered_scores[0]["validated_score_region"] == ordered_scores[1]["validated_score_region"]
             and ordered_scores[0]["confidence"] - ordered_scores[1]["confidence"] < .15):
         score = {"status": "uncertain", "value": None,
             "text": "conflicting score candidates have similar recognition confidence",
@@ -354,6 +351,13 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
                 for index in item["source_region_indices"])),
             "source_bbox": [item["source_bbox"] for item in score_candidates],
             "confidence": max(item["confidence"] for item in score_candidates)}
+    elif targeted_score_ambiguous:
+        score = {"status": "uncertain", "value": None,
+            "text": "conflicting targeted numeric score readings",
+            "source_region_indices": [index for _value, index, _box in
+                targeted_numeric_scores],
+            "source_bbox": [box for _value, _index, box in targeted_numeric_scores],
+            "confidence": None}
     elif targeted_score_unresolved:
         score = {"status": "uncertain", "value": None,
             "text": "targeted score region contains an adjacent label or partial text",

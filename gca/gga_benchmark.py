@@ -8399,4 +8399,24 @@ _VERSION_EXECUTION_PROFILES["V3.4.0-GCA-Starter"] = {
         "; V3.4.0 adds selectable V6 simplified strategic prompts and a five-field "
         "response schema with findings-based episode knowledge",
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.0"}
+_VERSION_EXECUTION_PROFILES["V3.4.1-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.4.0-GCA-Starter"],
+    "starter_version": "V3.4.1",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.4.0-GCA-Starter"]["profile_description"] +
+        "; V3.4.1 corrects V6 prompt compaction and time windows, always attaches " +
+        "the request screenshot, stages response spatial evidence, supersedes stale " +
+        "recommendations for free-form plans, bounds objective indicators, validates " +
+        "scripts independently, distinguishes score labels, cleans discarded OCR " +
+        "tracking, schedules successor requests after committed response application, " +
+        "and accounts for strategic script provenance independently of CPU selection",
+}
+_VERSION_EXECUTION_PROFILES["V3.4.2-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.4.1-GCA-Starter"],
+    "starter_version": "V3.4.2",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.4.1-GCA-Starter"]["profile_description"] +
+        "; V3.4.2 uses the PP-OCRv6 tiny detector and recognizer from offline model inputs"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.2"}

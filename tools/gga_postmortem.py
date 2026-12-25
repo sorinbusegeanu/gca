@@ -1345,6 +1345,22 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
                 payload.get("registered_scripts", ()) or () if isinstance(script, Mapping)
                 and script.get("script_id"))
     executed = {(row.get("request_id"), row.get("script_id")) for row in freshness_measurements}
+    recommendation_influenced = set()
+    strategic_provenance_executions = set()
+    cpu_provenance_executions = set()
+    for event in events:
+        if event.get("event_type") != "gcastarter.script_arbitration":
+            continue
+        payload = _payload(event)
+        execution_key = (str(_request_id(event) or ""),
+            str(payload.get("script_id") or ""),
+            str(payload.get("script_execution_id") or ""))
+        if payload.get("script_provenance") == "strategic_llm":
+            strategic_provenance_executions.add(execution_key)
+        elif payload.get("script_provenance") == "cpu_generated":
+            cpu_provenance_executions.add(execution_key)
+        if payload.get("strategic_recommendation_influence"):
+            recommendation_influenced.add(execution_key)
     delays = {field: [row.get(field) for row in freshness_measurements]
         for field in ("source_to_response_s", "response_to_execution_s", "source_to_execution_s")}
     return {"submitted_count": len(requests),
@@ -1358,6 +1374,9 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
         "recommended_script_count": len(recommended), "registered_script_count": len(registered),
         "proposed_new_script_count": len(proposed),
         "executed_script_count": len(executed),
+        "strategic_llm_script_execution_count": len(strategic_provenance_executions),
+        "cpu_generated_script_execution_count": len(cpu_provenance_executions),
+        "direct_recommendation_influence_count": len(recommendation_influenced),
         "recommended_scripts_executed_percent": (100.0 * len(recommended & executed) /
             len(recommended) if recommended else None),
         "latency_s": _distribution(response_latencies),

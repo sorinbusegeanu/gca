@@ -132,7 +132,8 @@ def test_postmortem_correlates_strategic_request_recommendation_and_execution(tm
         _event("gcastarter.strategic_scripts", 2.1, {"registered_script_ids": ["script-a"]},
             request_id="req-1"),
         _event("gcastarter.script_arbitration", 3.0, {"selected_source":
-            "gcastarter_strategic_script", "script_id": "script-a",
+            "gcastarter_strategic_script", "script_provenance": "strategic_llm",
+            "strategic_recommendation_influence": True, "script_id": "script-a",
             "request_id": "req-1", "script_execution_id": "invocation-1",
             "execution_observation_id": "obs-2"}, request_id="req-1",
             script_execution_id="invocation-1", observation_id="obs-2"),
@@ -161,6 +162,8 @@ def test_postmortem_correlates_strategic_request_recommendation_and_execution(tm
     assert strategic["recommended_script_count"] == 1
     assert strategic["registered_script_count"] == 1
     assert strategic["executed_script_count"] == 1
+    assert strategic["strategic_llm_script_execution_count"] == 1
+    assert strategic["direct_recommendation_influence_count"] == 1
     assert strategic["recommended_scripts_executed_percent"] == 100
     assert strategic["request_interval_s"]["p50"] == 3
     assert strategic["latency_s"]["p50"] == 1
@@ -292,6 +295,25 @@ def test_registered_scripts_require_registration_event_and_proposals_are_separat
     assert metrics["proposed_new_script_count"] == 1
     assert metrics["requests"][0]["registered_script_ids"] == ["registered"]
     assert metrics["requests"][0]["proposed_script_ids"] == ["proposed"]
+
+
+def test_strategic_provenance_and_recommendation_influence_are_counted_separately():
+    events = [
+        _event("gcastarter.script_arbitration", 1, {
+            "script_id": "cpu-script", "script_execution_id": "cpu-invocation",
+            "script_provenance": "cpu_generated",
+            "strategic_recommendation_influence": True}, request_id="req"),
+        _event("gcastarter.script_arbitration", 2, {
+            "script_id": "llm-script", "script_execution_id": "llm-invocation",
+            "script_provenance": "strategic_llm",
+            "strategic_recommendation_influence": False}, request_id="req"),
+    ]
+
+    metrics = _strategic_metrics(events, {})
+
+    assert metrics["cpu_generated_script_execution_count"] == 1
+    assert metrics["strategic_llm_script_execution_count"] == 1
+    assert metrics["direct_recommendation_influence_count"] == 1
 
 
 def test_repeated_actions_filters_singletons_and_keeps_renderer_field_names():

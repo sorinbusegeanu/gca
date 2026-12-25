@@ -1708,10 +1708,11 @@ def test_strategic_prompt_uses_actual_interval_between_observations_for_all_evid
 
     prompt, images, index = GcaStarterGameplayMixin._strategic_prompt(policy, 14.0)
 
-    assert "before" not in prompt
+    assert "before" in prompt
     assert "inside" in prompt
-    assert [row["observation_id"] for row in index] == ["in", "latest"]
-    assert images == [Path("/tmp/in.jpg"), Path("/tmp/latest.jpg")]
+    assert [row["observation_id"] for row in index] == ["prior", "in", "latest"]
+    assert images == [Path("/tmp/prior.jpg"), Path("/tmp/in.jpg"),
+        Path("/tmp/latest.jpg")]
 
 
 def test_strategic_request_budget_counts_images_and_trims_historical_prompt():
@@ -1742,6 +1743,24 @@ def test_strategic_request_budget_counts_images_and_trims_historical_prompt():
     assert compacted_history in prompt
     assert kept_images == images
     assert kept_index == index
+
+
+def test_strategic_prompt_budget_preserves_full_context_when_under_limit():
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = SimpleNamespace(client=SimpleNamespace(model="v6-small-prompt-test"))
+    prompt = ("## Current gameplay plan\nCollect the key and open the gate.\n\n"
+        "## Transferable knowledge\nVerify the exit after collecting the key.\n\n"
+        "## Decision\nChoose the next scoring action.")
+    system = "Preserve the response contract."
+
+    fitted, images, index, tokens = GcaStarterGameplayMixin._fit_strategic_input_budget(
+        policy, system, prompt, [], [], {"type": "object"})
+
+    assert fitted == prompt
+    assert images == index == []
+    assert tokens > 0
 
 
 def test_input_budget_uses_model_tokenizer_and_preserves_current_objective_contract():
@@ -2945,6 +2964,212 @@ def test_repeated_existing_script_under_new_scripts_is_not_recommended_without_e
     assert library.scripts["explore_right"]["steps"] == existing["steps"]
 
 
+def test_v6_plan_supersession_handles_free_form_objectives():
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, ScriptPriorityQueue
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._script_library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
+    for script_id in ("old", "new"):
+        policy._script_library.register_cpu_script({"script_id": script_id, "steps": [{
+            "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+            "wheel": 0, "duration_ms": 100}]})
+    policy._script_queue = ScriptPriorityQueue()
+    policy._script_queue.replace(["old"])
+    policy._gameplay_plan = "Collect the key, then reach the exit."
+    policy._strategic_request_sources = {}
+
+    pending = policy._pending_recommendation_ids(["new"],
+        "Return to the start area and collect a key.", now=20, now_monotonic=20)
+
+    assert pending == ["new"]
+
+
+def test_objective_indicator_merge_is_bounded():
+    from agents._gcastarter.strategic_scripts import merge_objective_indicators
+
+    def indicator(name, kind="resource"):
+        return {"name": name, "kind": kind,
+            "bbox_normalized": [.1, .1, .2, .2]}
+
+    merged = merge_objective_indicators(
+        [indicator(f"old-{i}") for i in range(24)],
+        [indicator("Score", "score"), indicator("Energy")])
+
+    assert len(merged) == 24
+    assert merged[0]["name"] == "Score"
+    assert "Energy" in {row["name"] for row in merged}
+
+
+def test_new_script_over_four_steps_is_rejected_without_rejecting_response():
+    from agents._gcastarter.strategic_scripts import ScriptLibrary
+
+    library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
+    step = {"keys": ["w"], "mouse_buttons": [], "mouse_position": None,
+        "wheel": 0, "duration_ms": 100}
+    response = {"recommended_script_ids": [], "findings": "valid finding",
+        "new_scripts": [{"script_id": "too-long", "steps": [step] * 5},
+            {"script_id": "valid", "steps": [step]}]}
+
+    result = library.validate_response(response, max_new_scripts=2)
+
+    assert [row["script_id"] for row in result.registered_scripts] == ["valid"]
+    assert "too-long" in result.rejected_scripts
+    assert result.findings == "valid finding"
+
+
+def test_spatial_applicability_uses_fresh_cpu_grounding_and_target_specific_persistence():
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    from agents._gcastarter.strategic_scripts import ScriptLibrary
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._strategic_interval_s = 10
+    policy._strategic_context_generation = 3
+    policy._script_library = ScriptLibrary(allowed_keys=set(), allow_mouse=True)
+    policy._script_library.register_cpu_script({"script_id": "click-target", "steps": [{
+        "keys": [], "mouse_buttons": ["left"], "mouse_position": [.4, .5],
+        "wheel": 0, "duration_ms": 100}]})
+    policy._script_origin_request_ids = {}
+    policy._strategic_request_sources = {}
+    policy._cpu_spatial_sources = {"click-target": {
+        "context_generation": 3, "source_observation_id": "obs-1",
+        "screenshot_observation_ids": ["obs-1"], "source_timestamp_s": 20,
+        "source_timestamp_monotonic_s": 5, "spatial_findings_present": True,
+        "spatial_findings_text": "CPU visual observation grounded target 0.400,0.500"}}
+
+    assert policy._script_is_applicable("click-target", 21, now_monotonic=6)
+    policy._strategic_request_sources["req"] = {
+        "context_generation": 3, "screenshot_observation_ids": ["obs-2"],
+        "source_timestamp_s": 1, "source_timestamp_monotonic_s": 1,
+        "spatial_findings_present": True,
+        "spatial_findings_text": "persistent menu button at 0.800,0.200"}
+    policy._script_origin_request_ids["click-target"] = "req"
+
+    assert not policy._script_is_applicable("click-target", 30, now_monotonic=30)
+
+
+def test_new_spatial_findings_can_ground_same_response_recommendation():
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, ScriptPriorityQueue
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._strategic_interval_s = 10
+    policy._strategic_context_generation = 4
+    policy._script_library = ScriptLibrary(allowed_keys=set(), allow_mouse=True)
+    policy._script_library.register_cpu_script({"script_id": "target-button", "steps": [{
+        "keys": [], "mouse_buttons": ["left"], "mouse_position": [.4, .5],
+        "wheel": 0, "duration_ms": 100}]})
+    policy._script_queue = ScriptPriorityQueue()
+    policy._script_origin_request_ids = {}
+    policy._strategic_request_sources = {"req": {
+        "context_generation": 4, "source_timestamp_s": 20,
+        "source_timestamp_monotonic_s": 10, "screenshot_observation_ids": ["source"]}}
+
+    pending = policy._pending_recommendation_ids(["target-button"],
+        "Click the visible button.", now=21, now_monotonic=11,
+        new_request_id="req", staged_scripts=policy._script_library.scripts,
+        staged_source={"context_generation": 4, "source_timestamp_s": 20,
+            "source_timestamp_monotonic_s": 10,
+            "screenshot_observation_ids": ["source"],
+            "spatial_findings_present": True,
+            "spatial_findings_text": "visible button at 0.4, 0.5"})
+
+    assert pending == ["target-button"]
+    policy._strategic_request_sources["req"] = {
+        "context_generation": 4, "source_timestamp_s": 20,
+        "source_timestamp_monotonic_s": 10,
+        "screenshot_observation_ids": ["source"],
+        "spatial_findings_present": True,
+        "spatial_findings_text": "visible button at 0.4, 0.5"}
+    policy._script_origin_request_ids["target-button"] = "req"
+    assert policy._script_is_applicable("target-button", 21, now_monotonic=11)
+
+
+def test_prepare_strategic_request_always_appends_current_observation_screenshot(
+        tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    image_path = tmp_path / "current.jpg"
+    image_path.write_bytes(b"image")
+    seen = {}
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._strategic_temp = SimpleNamespace(name=str(tmp_path))
+    policy._strategic_context_generation = 2
+    policy.strategic_prompt_variant = "v6"
+    policy._strategic_max_scripts = 3
+    policy._strategic_max_words = 30
+    policy._strategic_max_images = 2
+    policy._strategic_interval_s = 10
+    policy._materialize_strategic_snapshot_screenshots = lambda snapshot, now: (
+        GcaStarterGameplayMixin._materialize_strategic_snapshot_screenshots(
+            policy, snapshot, now=now))
+    def prompt(now, *, snapshot, return_request_evidence):
+        seen["rows"] = snapshot["screenshots"]
+        return "body", [image_path], [{"t": now, "observation_id": "current"}], [], []
+    policy._strategic_prompt = prompt
+    policy._strategic_system_prompt = lambda: "system"
+    policy._fit_strategic_input_budget = lambda _sys, body, images, index, _schema: (
+        body, images, index, 10)
+    monkeypatch.setattr("agents._gcastarter.gameplay.prepare_strategic_screenshot",
+        lambda path, _root: path)
+    observation = SimpleNamespace(t=20, observation_id="current",
+        screenshot_path=str(image_path), image_bytes=None)
+
+    policy._prepare_strategic_request(observation, snapshot={
+        "screenshots": ((5, "old", image_path),), "context_generation": 2})
+
+    assert [item[1] for item in seen["rows"]] == ["current"]
+
+
+def test_strategic_context_window_is_fixed_to_llm_frequency_not_prior_call_time(tmp_path):
+    from collections import deque
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    from agents._gcastarter.strategic_scripts import ScriptLibrary
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy.strategic_prompt_variant = "v6"
+    policy._strategic_max_scripts = 0
+    policy._strategic_max_words = 20
+    policy._strategic_max_images = 10
+    policy._strategic_interval_s = 10
+    policy._strategic_screenshot_frequency_s = 1
+    policy._strategic_screenshots = deque([(5, "outside", tmp_path / "outside"),
+        (12, "inside", tmp_path / "inside")])
+    policy._strategic_history = deque([
+        {"t": 5, "script_id": "outside"},
+        {"t": 5, "script_id": "overlap", "started_at_s": 9, "completed_at_s": 12},
+        {"t": 12, "script_id": "inside"}])
+    policy._context = SimpleNamespace(game=SimpleNamespace(game_name="Test",
+        game_rules="", player=SimpleNamespace(controls=None,
+            context=SimpleNamespace(control_notes=""))))
+    policy._script_library = ScriptLibrary(allowed_keys=set(), allow_mouse=False)
+    policy._episode_memory = []
+    policy._gameplay_plan = ""
+    policy._objective_indicators = []
+    policy._lifecycle_keys = set()
+    policy._strategic_temp = __import__("tempfile").TemporaryDirectory()
+    policy._strategic_previous_observation_timestamp_s = 1
+
+    prompt, _images, index = policy._strategic_prompt(20)
+
+    assert [item["observation_id"] for item in index] == ["inside"]
+    assert any(row.get("script_id") == "overlap"
+        for row in policy._last_strategic_execution_history)
+    assert not any(row.get("script_id") == "outside"
+        for row in policy._last_strategic_execution_history)
+
+
+def test_overlapping_execution_history_keeps_explicit_start_and_completion_times():
+    from agents._gcastarter.strategic_scripts import format_execution_history
+
+    rendered = format_execution_history([{"script_id": "dig", "t": 5,
+        "started_at_s": 9, "completed_at_s": 12}])
+
+    assert "Execution timing (game seconds): 9-12." in rendered
+
+
 def test_existing_script_id_with_different_steps_registers_under_stable_variant_id():
     from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
 
@@ -3038,10 +3263,6 @@ def test_response_reuses_script_when_simultaneous_key_order_differs():
         "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
         "wheel": 0, "duration_ms": 100,
     }]} for i in range(31)]), "at most 30 new scripts"),
-    ("script steps", lambda r: r.update(new_scripts=[{"script_id": "too-long", "steps": [{
-        "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
-        "wheel": 0, "duration_ms": 100,
-    } for _ in range(5)]}]), "at most 4 steps"),
     ("findings", lambda r: r.update(findings=" ".join(f"word{i}" for i in range(301))),
      "at most 300 words"),
 ])
@@ -3531,7 +3752,7 @@ def test_explorer_uses_strategic_recommendations_as_learned_selection_prior():
 
 @pytest.mark.parametrize(("selected_id", "expected_source", "expected_request_id"), [
     ("cpu-choice", "gcastarter_cpu_script", None),
-    ("generated-from-strategy", "gcastarter_cpu_script", "request-2"),
+    ("generated-from-strategy", "gcastarter_strategic_script", "request-2"),
     ("recommended-choice", "gcastarter_strategic_script", "request-1"),
 ])
 def test_gameplay_selection_preserves_strategic_recommendation_provenance(
@@ -3550,6 +3771,8 @@ def test_gameplay_selection_preserves_strategic_recommendation_provenance(
     policy._script_queue.replace(["recommended-choice"])
     policy._script_origin_request_ids = {"recommended-choice": "request-1",
         "generated-from-strategy": "request-2"}
+    policy._script_provenance = {"generated-from-strategy": "strategic_llm",
+        "recommended-choice": "cpu_generated"}
     policy._active_script = None
     policy._previous_script = None
     policy._lifecycle_state = "active"
@@ -3603,6 +3826,8 @@ def test_gameplay_selection_preserves_strategic_recommendation_provenance(
     assert arbitration["cpu_selection_mechanism"] == "cpu_selection"
     assert arbitration["strategic_recommendation_influence"] == (
         selected_id == "recommended-choice")
+    assert arbitration["script_provenance"] == (
+        "strategic_llm" if selected_id == "generated-from-strategy" else "cpu_generated")
 
 
 @pytest.mark.parametrize("first_candidate", ["missing_script", "bad_conversion"])
@@ -4974,7 +5199,8 @@ def test_strategic_call_uses_structured_schema_and_samples_screenshots(monkeypat
         for t in range(19, 31))
     policy._strategic_history = deque([{"t": 19.9}, {"t": 20.0}, {"t": 29.9}])
     observation = type("Observation", (), {"t": 30.0, "observation_id": "obs-30",
-        "episode_id": "ep"})()
+        "episode_id": "ep", "screenshot_path": str(image),
+        "image_bytes": None})()
 
     async def submit_and_drain():
         policy._submit_strategic_request(observation)
@@ -5013,10 +5239,10 @@ def test_strategic_call_uses_structured_schema_and_samples_screenshots(monkeypat
     assert "sampled every 0.6s" in prompt
     assert "new_scripts <= 30" in prompt
     assert "findings <= 300 words" in prompt
-    assert [item["t"] for item in screenshot_index] == [30.0]
+    assert [item["t"] for item in screenshot_index] == [float(t) for t in range(21, 31)]
     assert "19.9" not in prompt
-    assert "unknown:" not in prompt
-    assert "29.9" not in prompt
+    assert "unknown:" in prompt
+    assert "29.9" in prompt
     assert submitted_history == extract_execution_history_text(policy.client.call["prompt"])
     assert policy.client.call["schema"]["required"] == [
         "recommended_script_ids", "new_scripts", "findings", "objective_indicators"]
@@ -5526,6 +5752,7 @@ def test_slow_strategic_response_immediately_uses_latest_snapshot_after_deadline
             _strategic_interval_s=0.01, _next_strategic_deadline_monotonic=time.monotonic()-1,
             _strategic_task=None, _strategic_submission=None, _strategic_request_id=None,
             _strategic_completed=None, _strategic_submissions={},
+            _strategic_response_processed=asyncio.Event(),
             _strategic_scheduler_wake=asyncio.Event(), _strategic_worker_tasks=set(),
             _trace_writer=None, debug_dump_writer=None, _metrics={})
         first = SimpleNamespace(t=1, observation_id="old", episode_id="ep")
@@ -5544,8 +5771,14 @@ def test_slow_strategic_response_immediately_uses_latest_snapshot_after_deadline
             policy._strategic_submission = {"request_id": request_id}
             task = asyncio.create_task(asyncio.sleep(.04, result=({"ok": True}, .04)))
             policy._strategic_task = task
-            task.add_done_callback(lambda done: GcaStarterGameplayMixin._strategic_request_finished(
-                policy, done, request_id, float(obs.t)))
+            def completed(done):
+                GcaStarterGameplayMixin._strategic_request_finished(
+                    policy, done, request_id, float(obs.t))
+                # Model the gameplay-loop harvest boundary committing the
+                # response before the independent scheduler may submit again.
+                policy._strategic_completed = None
+                policy._strategic_response_processed.set()
+            task.add_done_callback(completed)
             if len(submissions) == 2:
                 second_submitted.set()
             return True

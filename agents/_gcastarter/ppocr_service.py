@@ -143,7 +143,7 @@ class PPOCRService:
         return self._fatal_error
 
     def submit(self, observation: Any, *, run_id: str, game_id: str,
-               objective_indicators=()) -> bool:
+               objective_indicators=(), on_discard=None) -> bool:
         image = getattr(observation, "image_bytes", None)
         if not isinstance(image, (bytes, bytearray)):
             path = getattr(observation, "screenshot_path", None)
@@ -168,6 +168,7 @@ class PPOCRService:
             "objective_indicators": [dict(item) for item in objective_indicators
                 if isinstance(item, Mapping)],
             "screenshot_bytes": bytes(image), "screenshot_extension": extension}
+        discarded = None
         with self._lock:
             if self._closed:
                 return False
@@ -175,11 +176,16 @@ class PPOCRService:
                 self._queue.put_nowait(metadata)
             except queue.Full:
                 try:
-                    self._queue.get_nowait()
+                    discarded = self._queue.get_nowait()
                     self._queue.task_done()
                 except queue.Empty:
                     pass
                 self._queue.put_nowait(metadata)
+        if isinstance(discarded, Mapping) and callable(on_discard):
+            try:
+                on_discard(str(discarded.get("source_observation_id") or ""))
+            except Exception:
+                _LOGGER.exception("PP-OCR discard callback failed")
         if self.trace_writer is not None:
             self.trace_writer.emit("gcastarter.ppocrv5", {
                 "state": "started",

@@ -38,8 +38,8 @@ def test_production_ppocr_recognizer_uses_project_model_directory(tmp_path):
 
     ppocr_worker._create_recognizer(recognizer_factory, tmp_path, "gpu:0")
 
-    assert captured == {"model_name": "PP-OCRv5_mobile_rec",
-        "model_dir": str(tmp_path / "models/ocr/PP-OCRv5_mobile_rec"),
+    assert captured == {"model_name": "PP-OCRv6_tiny_rec",
+        "model_dir": str(tmp_path / "models/ocr/PP-OCRv6_tiny_rec"),
         "device": "gpu:0"}
 
 
@@ -457,6 +457,29 @@ def test_ppocr_service_worker_passes_known_indicator_regions_and_keeps_result_so
     assert event["tool_results"]["GetScore"]["source"]["observation_id"] == "ep:9"
 
 
+def test_ppocr_latest_frame_discard_notifies_source_tracker():
+    import queue
+    import threading
+    from types import SimpleNamespace
+    from agents._gcastarter.ppocr_service import PPOCRService
+
+    service = object.__new__(PPOCRService)
+    service._queue = queue.Queue(maxsize=1)
+    service._queue.put({"source_observation_id": "old-observation"})
+    service._closed = False
+    service._lock = threading.Lock()
+    service.trace_writer = None
+    discarded = []
+
+    accepted = service.submit(SimpleNamespace(image_bytes=b"new", screenshot_path="",
+        observation_id="new-observation", episode_id="episode", t=2.0,
+        captured_at_monotonic_s=2.0), run_id="run", game_id="game",
+        on_discard=discarded.append)
+
+    assert accepted
+    assert discarded == ["old-observation"]
+
+
 def test_submits_retained_regions_to_ppocr_service(monkeypatch):
     import os
     import queue
@@ -631,6 +654,33 @@ def test_high_score_is_separate_and_never_substitutes_for_current_score():
     assert high_only["status"] == "missing"
     assert high_only["value"] is None
     assert high_only["high_score"] == "100"
+
+
+def test_high_and_best_score_whitespace_never_become_current_score():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    for label in ("High   Score", "Best Score"):
+        score = extract_capabilities([{"text": f"{label}: 100",
+            "bbox": [1, 2, 200, 30]}], (640, 480))["GetScore"]
+        assert score["status"] == "missing"
+        assert score["value"] is None
+        assert score["high_score"] == "100"
+
+
+def test_conflicting_targeted_numeric_scores_remain_excluded():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    regions = [
+        {"text": "10", "bbox": [10, 10, 30, 25], "confidence": .95,
+         "targeted": True, "indicator_kind": "score", "indicator_name": "Score A"},
+        {"text": "90", "bbox": [330, 10, 350, 25], "confidence": .95,
+         "targeted": True, "indicator_kind": "score", "indicator_name": "Score B"},
+    ]
+
+    score = extract_capabilities(regions, (640, 100))["GetScore"]
+
+    assert score["status"] == "uncertain"
+    assert score["value"] is None
 
 
 def test_ppocr_button_candidate_uses_visual_button_center_and_ignores_instruction_text():

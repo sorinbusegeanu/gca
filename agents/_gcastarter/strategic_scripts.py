@@ -282,6 +282,19 @@ def format_execution_history(history: list[Mapping[str, Any]], *,
         line = (f"{sid}: {len(calls)} invocations, {completed} completed, {failed_text}, "
             f"{interrupted} interrupted.")
         if detail: line += " " + "; ".join(detail) + "."
+        timing_ranges = []
+        for call in calls:
+            starts = [float(row.get("started_at_s", row.get("t"))) for row in call["rows"]
+                if isinstance(row.get("started_at_s", row.get("t")), (int, float)) and
+                math.isfinite(float(row.get("started_at_s", row.get("t"))))]
+            ends = [float(row.get("completed_at_s", row.get("t"))) for row in call["rows"]
+                if isinstance(row.get("completed_at_s", row.get("t")), (int, float)) and
+                math.isfinite(float(row.get("completed_at_s", row.get("t"))))]
+            if starts or ends:
+                timing_ranges.append((min(starts or ends), max(ends or starts)))
+        if timing_ranges:
+            line += " Execution timing (game seconds): " + ", ".join(
+                f"{start:g}-{end:g}" for start, end in timing_ranges[:8]) + "."
         rendered.append(line)
     uniquely_attributed = False
     for change in objective_changes or ():
@@ -680,10 +693,6 @@ def validate_response(response: Any, library: ScriptLibrary, *,
         raise ValueError(f"new_scripts may contain at most {max_new_scripts} new scripts")
     if len(findings.split()) > max_findings_words:
         raise ValueError(f"findings may contain at most {max_findings_words} words")
-    for index, candidate in enumerate(new_scripts):
-        if isinstance(candidate, Mapping) and isinstance(candidate.get("steps"), list) and len(
-                candidate["steps"]) > 4:
-            raise ValueError(f"new_scripts item {index} may contain at most 4 steps")
     registered, rejected = [], {}
     renamed_script_ids: dict[str, str] = {}
     deduplicated_script_ids: dict[str, str] = {}
@@ -693,6 +702,9 @@ def validate_response(response: Any, library: ScriptLibrary, *,
         candidate_id = (str(candidate.get("script_id", f"<item-{index}>"))
                         if isinstance(candidate, Mapping) else f"<item-{index}>")
         try:
+            if isinstance(candidate, Mapping) and isinstance(candidate.get("steps"), list) and len(
+                    candidate["steps"]) > 4:
+                raise ValueError("script may contain at most 4 steps")
             valid = validate_script(candidate, allowed_keys=library.allowed_keys,
                                     allow_mouse=library.allow_mouse)
             candidate_id = valid["script_id"]
@@ -840,12 +852,19 @@ def validate_objective_indicators(value: Any) -> list[dict[str, Any]]:
 
 
 def merge_objective_indicators(existing: Any, discovered: Any) -> list[dict[str, Any]]:
-    """Retain prior named regions and replace coordinates for rediscovered names."""
+    """Merge named regions, prefer fresh definitions and stay within the tool limit."""
     merged: dict[str, dict[str, Any]] = {}
-    for region in (*validate_objective_indicators(existing),
-                   *validate_objective_indicators(discovered)):
+    prior = validate_objective_indicators(existing)
+    fresh = validate_objective_indicators(discovered)
+    fresh_names = {region["name"].casefold() for region in fresh}
+    for region in (*prior, *fresh):
         merged[region["name"].casefold()] = region
-    return list(merged.values())
+    # Keep scoring and resource evidence before less useful overflow entries;
+    # fresh definitions win among indicators with equal reward semantics.
+    priority = {"score": 0, "resource": 1}
+    rows = sorted(merged.values(), key=lambda item: (
+        priority.get(item["kind"], 2), item["name"].casefold() not in fresh_names))
+    return rows[:24]
 
 
 class ScriptPriorityQueue:
