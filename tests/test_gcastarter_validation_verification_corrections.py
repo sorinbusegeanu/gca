@@ -37,6 +37,36 @@ def test_v5_response_schema_requires_fields_selected_by_runtime_profile():
     assert list(Draft202012Validator(schema).iter_errors(response)) == []
 
 
+def test_response_validator_preserves_requested_presence_checks_and_raw_memory_batch():
+    library = ScriptLibrary(allowed_keys=set(), allow_mouse=False)
+    response = _base_response()
+    with pytest.raises(ValueError, match="memory_updates"):
+        validate_response(response, library, require_episode_memory=True,
+                          require_gameplay_plan=True)
+
+    response.update(memory_updates=[{"op": "ADD", "id": "rule", "content": "bad shape"}],
+        gameplay_plan="")
+    validated = validate_response(response, library, require_episode_memory=True,
+        require_gameplay_plan=True)
+    assert validated.memory_updates == response["memory_updates"]
+
+
+def test_ignored_response_diagnostics_cap_field_names_and_report_total_count():
+    library = ScriptLibrary(allowed_keys=set(), allow_mouse=False)
+    response = _base_response()
+    response["x" * 200] = "long name"
+    for index in range(25):
+        response[f"extra-{index}"] = "metadata"
+
+    validated = validate_response(response, library)
+
+    assert len(validated.ignored_response_fields) == 20
+    assert validated.ignored_response_field_count == 26
+    assert all(len(name) <= 128 for name in validated.ignored_response_fields)
+    assert validated.ignored_response_fields[0].endswith("...")
+    assert validated.ignored_response_fields[1:] == [f"extra-{index}" for index in range(19)]
+
+
 def test_keyboard_aliases_cannot_repeat_one_physical_key():
     library = ScriptLibrary(allowed_keys={"ArrowLeft"}, allow_mouse=False)
     script = {"script_id": "duplicate", "steps": [{"keys": ["left", "ArrowLeft"],

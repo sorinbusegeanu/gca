@@ -8388,6 +8388,15 @@ _VERSION_EXECUTION_PROFILES["V3.3.124-GCA-Starter"] = {
     "profile_description": _VERSION_EXECUTION_PROFILES[
         "V3.3.123-GCA-Starter"]["profile_description"] +
         "; V3.3.124 ignores and records unrecognized strategic-response metadata "
-        "without discarding valid script actions or memory updates",
+        "without discarding valid script actions or memory updates; trace diagnostics "
+        "cap ignored field names at 20 entries of 128 characters each",
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.124"}
+_VERSION_EXECUTION_PROFILES["V3.4.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.124-GCA-Starter"],
+    "starter_version": "V3.4.0",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.124-GCA-Starter"]["profile_description"] +
+        "; V3.4.0 adds selectable V6 simplified strategic prompts and a five-field "
+        "response schema with findings-based episode knowledge",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.0"}

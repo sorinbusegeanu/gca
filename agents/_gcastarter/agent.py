@@ -27,8 +27,8 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
             raise ValueError("GCA Starter strategic backend must be codex_app_server or gamescaling")
         self.strategic_prompt_variant = str(
             config.get("gcastarter_strategic_prompt_variant", "v1")).lower()
-        if self.strategic_prompt_variant not in {"v1", "v2", "v3", "v4", "v5"}:
-            raise ValueError("GCA Starter strategic prompt variant must be v1, v2, v3, v4 or v5")
+        if self.strategic_prompt_variant not in {"v1", "v2", "v3", "v4", "v5", "v6"}:
+            raise ValueError("GCA Starter strategic prompt variant must be v1, v2, v3, v4, v5 or v6")
         self._initialize_configuration(config)
         self.strategic_model_id = ("cpu-only" if self.cpu_only else str(
             config.get("gamescaling_model") or

@@ -6,4 +6,22 @@ Requested loop count: 10 total benchmark executions. Execution 1 is baseline; ex
 Starting implementation: V3.3.123. Settings will be preserved exactly; seed and actual agent configuration will be read from the generated run metadata.
 Current-working and best-performing Blarglike references: initialize from the completed baseline for this exact debug-enabled benchmark profile. Prior Blarglike runs used different benchmark settings and are not pooled unless the comparison tool confirms matching identity.
 
-Execution 1 debug-enabled baseline: launch pending.
+Execution 1 — baseline — completed 2026-12-25 08:08 CET
+- Source version: V3.3.123; actual profile: V3.3.123-GCA-Starter.
+- Exact supplied command preserved. Runtime metadata confirms Blarglike, 300 s, seed 67, V5, qwen4-35b-a3b-compact, reasoning off, debug true, llm interval 8, sampling 0.4, 10 max scripts, 100 max words, 10 images, 36 model calls.
+- Artifact: `data/experiments/v33123-20261225_070329-gcastarter/`.
+- Evaluator raw score 2; normalized score 0.0011098779134295228; score coverage 1/1.
+- Baseline assessment: `data/experiments/v33123-20261225_070329-gcastarter/gameplay_assessment.md`.
+- Baseline is the current-working and best-performing score reference for this exact command identity (one repetition; no statistical conclusion).
+- Confirmed first correction: unknown top-level fields caused 8/34 completed responses to fail before action validation. Seven failed responses carry canonical script/recommendation fields; one carries metadata only. Runtime source: `agents/_gcastarter/strategic_scripts.py::validate_response` top-level allowlist. Candidate proposal usefulness remains unverified.
+
+Implementation iteration 1 — V3.3.124 — implemented, benchmark pending
+- Correction: ignore unrecognized top-level strategic metadata while retaining strict validation of required/supported fields; add bounded `ignored_response_fields` and total count to response trace events.
+- Regression coverage: unknown metadata with valid recommendation, new script and memory updates; required fields and invalid recommendations remain rejected; response harvest preserves actions alongside malformed memory and records ignored fields.
+- Validation: `.venv/bin/python -m pytest tests/test_gcastarter_gameplay_scripts.py tests/test_gcastarter_validation_verification_corrections.py tests/test_version_registry.py -q` — 271 passed; focused final diagnostic-order test passed. `py_compile` and `git diff --check` passed.
+- Experiment note: `docs/experiments/GCA-Starter-V3.3.124-ignore-response-metadata.md`.
+- Gameplay exercise/effect and score comparison: pending; no candidate run exists.
+- Review: independent fresh-context review found no remaining blocker after presence checks were preserved and diagnostics were capped at 20 names of 128 characters each. The review's minor suggestion to assert first-20 ordering was added and passed.
+
+Pause: user instructed “do not run next benchmark.” No execution 2 or later was launched. The loop is paused after one baseline and one implemented correction. Baseline references remain V3.3.123, raw 2 / normalized 0.0011098779134295228. Candidate V3.3.124 does not yet have a score result. Remaining requested executions: 9, including the V3.3.124 candidate run if resumed.
+Elapsed wall time at pause: approximately 21 minutes from the recorded start (2026-12-25 08:03 CET); baseline execution itself lasted 5 minutes.

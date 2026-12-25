@@ -2381,7 +2381,8 @@ class GcaStarterGameplayMixin:
         else:
             schema = strategic_response_schema(
                 max_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
-                max_words=int(getattr(self, "_strategic_max_words", 300)))
+                max_words=int(getattr(self, "_strategic_max_words", 300)),
+                prompt_variant=getattr(self, "strategic_prompt_variant", "v1"))
             system_prompt = self._strategic_system_prompt()
         prompt, images, image_index, input_tokens = self._fit_strategic_input_budget(
             system_prompt, prompt, images, image_index, schema)
@@ -2785,7 +2786,8 @@ class GcaStarterGameplayMixin:
             return False
         schema = prep_metrics.pop("schema", None) or strategic_response_schema(
             max_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
-            max_words=int(getattr(self, "_strategic_max_words", 300)))
+            max_words=int(getattr(self, "_strategic_max_words", 300)),
+            prompt_variant=getattr(self, "strategic_prompt_variant", "v1"))
         system_prompt = prep_metrics.pop("system_prompt", None) or self._strategic_system_prompt()
         input_tokens = prep_metrics.pop("prompt_text_tokens", None)
         if input_tokens is None:
@@ -3677,12 +3679,13 @@ class GcaStarterGameplayMixin:
                 result.get("parsed"), Mapping) else result["parsed"]
             rejected_auxiliary_fields: list[dict[str, str]] = []
             raw_plan = parsed.get("gameplay_plan")
-            if ((getattr(self, "strategic_prompt_variant", "v1") == "v5" and
+            prompt_variant = str(getattr(self, "strategic_prompt_variant", "v1"))
+            if ((prompt_variant in {"v5", "v6"} and
                     "gameplay_plan" not in parsed) or
                     ("gameplay_plan" in parsed and (not isinstance(raw_plan, str) or
                     len(raw_plan) > 700 or
                     len(raw_plan.split()) > MAX_GAMEPLAY_PLAN_WORDS or
-                    (getattr(self, "strategic_prompt_variant", "v1") == "v5" and
+                    (prompt_variant == "v5" and
                         not is_complete_gameplay_plan(raw_plan))))):
                 rejected_auxiliary_fields.append({"field": "gameplay_plan",
                     "item": "value", "reason": ("required plan was missing" if
@@ -3737,7 +3740,7 @@ class GcaStarterGameplayMixin:
                 rejected_auxiliary_fields.append({"field": "findings", "item": "all",
                     "reason": "expected a string"})
                 parsed["findings"] = ""
-            elif (getattr(self, "strategic_prompt_variant", "v1") == "v5" and
+            elif (prompt_variant in {"v5", "v6"} and
                     len(parsed.get("findings", "").split()) > int(getattr(
                     self, "_strategic_max_words", 300))):
                 rejected_auxiliary_fields.append({"field": "findings", "item": "all",

@@ -1651,6 +1651,17 @@ def test_gcastarter_cli_accepts_v3_strategic_prompt_variant():
     assert args.strategic_prompt == "v3"
 
 
+def test_gcastarter_cli_and_policy_accept_v6_strategic_prompt_variant():
+    from tools.gcastarter import _argument_parser
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
+
+    args = _argument_parser().parse_args(["--strategic-prompt", "v6", "--qwen4"])
+    assert args.strategic_prompt == "v6"
+    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True,
+        "gcastarter_strategic_prompt_variant": args.strategic_prompt})
+    assert policy.strategic_prompt_variant == "v6"
+
+
 def test_gcastarter_llm_frequency_cli_defaults_to_ten_seconds_and_accepts_override():
     from tools.gcastarter import _argument_parser
 

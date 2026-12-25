@@ -2097,6 +2097,123 @@ def test_strategic_response_schema_and_validator_accept_optional_recovery_action
             "findings": "", "gameplay_plan": "word " * 51}, library)
 
 
+def test_v6_profile_uses_simplified_prompt_and_five_field_response_contract():
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+    from agents._gcastarter.strategic_scripts import strategic_response_schema
+    from agents.gcastarter import GcaStarterPolicy
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
+
+    profile = json.loads(Path(
+        "agents/_gcastarter/prompt_profiles/strategic_scripts_v2_v6.json").read_text())
+    assert profile["version"] == "v2-strategic-scripts-v6"
+    for section in ("Understand the game rules", "Use screenshots, execution history",
+            "Identify the player, targets and resources", "Consider available resources",
+            "Reuse effective scripts", "Maintain a concise gameplay plan"):
+        assert section in profile["system_prompt"]
+    for section in ("## Objective indicators", "## Gameplay feedback",
+            "## Execution history", "## Available scripts", "## Current gameplay plan",
+            "## Transferable knowledge", "## Episode memory", "## Decision"):
+        assert section in profile["user_prompt"]
+    assert "{memory_budget}" not in profile["user_prompt"]
+    rendered = profile["user_prompt"].format(game_name="Blarglike",
+        game_rules="Gather nutrients and descend.", controls="Use arrow keys.",
+        llm_frequency_s=8.0, screenshot_index="8:obs-8", objective_indicators="[]",
+        gameplay_feedback="None", execution_history="None", script_library="move: right",
+        gameplay_plan="Objective: score", cross_game_memory="No transferable knowledge.",
+        episode_memory="MECHANICS [rule]: Each move costs battery.",
+        max_scripts=10, max_words=100)
+    assert "Decision interval: 8s." in rendered
+    assert "findings: updated episode knowledge within 100" in rendered
+    assert "lines beginning MECHANICS:, TECHNIQUES:, FAILURES:," in rendered
+    assert "or SPATIAL: (one category per line)" in rendered
+    assert "{game_name}" not in rendered
+
+    live_policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True,
+        "gcastarter_strategic_prompt_variant": "v6"})
+    live_policy._strategic_max_scripts = 10
+    live_policy._strategic_max_words = 100
+    live_policy._strategic_interval_s = 8.0
+    live_policy._context = SimpleNamespace(game=SimpleNamespace(game_name="Blarglike",
+        game_rules="Gather nutrients and descend.", player=SimpleNamespace(
+            controls=SimpleNamespace(), context=SimpleNamespace(
+                control_notes="Use arrow keys."))))
+    live_policy._episode_memory = [{"id": "rule", "category": "MECHANICS",
+        "content": "Each move costs battery."}]
+    live_prompt, _images, _index = live_policy._strategic_prompt(10.0)
+    assert "Decision interval: 8s." in live_prompt
+    assert "MECHANICS [rule]" in live_prompt
+
+    policy = object.__new__(GcaStarterPolicy)
+    policy.strategic_prompt_variant = "v6"
+    policy._strategic_max_scripts = 10
+    policy._strategic_max_words = 100
+    assert "You are GCA's strategic gameplay controller. Maximize game score." in \
+        policy._strategic_system_prompt()
+    schema = strategic_response_schema(max_scripts=10, max_words=100,
+        prompt_variant="v6")
+    assert schema["required"] == ["recommended_script_ids", "new_scripts",
+        "gameplay_plan", "findings", "objective_indicators"]
+    assert set(schema["properties"]) == set(schema["required"])
+    assert "memory_updates" not in schema["properties"]
+    from jsonschema import Draft202012Validator
+    valid = {"recommended_script_ids": [], "new_scripts": [], "gameplay_plan": "Objective: score",
+        "findings": "Verified scoring rule.", "objective_indicators": []}
+    validator = Draft202012Validator(schema)
+    assert list(validator.iter_errors(valid)) == []
+    assert list(validator.iter_errors({**valid, "memory_updates": []}))
+    overlong_plan = {**valid, "gameplay_plan": "step " * 51}
+    assert list(validator.iter_errors(overlong_plan))
+
+
+def test_v6_harvest_updates_episode_memory_from_findings():
+    from agents.gcastarter import GcaStarterPolicy
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, ScriptPriorityQueue
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy.strategic_prompt_variant = "v6"
+    policy._script_library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
+    policy._script_queue = ScriptPriorityQueue()
+    policy.explorer = type("Explorer", (), {"arms": []})()
+    policy._strategic_completed = ("req", {"parsed": {
+        "recommended_script_ids": [], "new_scripts": [],
+        "gameplay_plan": "Objective: reach the gate; next: move; progress: start",
+        "findings": "MECHANICS: North opens the path.\n"
+            "TECHNIQUES: Move north before approaching the gate.\n"
+            "FAILURES: Moving east at the wall costs battery.\n"
+            "SPATIAL: Player is next to the gate.",
+        "objective_indicators": []}}, .2, None, 1.0, 1.2)
+    policy._strategic_submission = {"request_id": "req", "context_generation": 0}
+    policy._strategic_submissions = {"req": policy._strategic_submission}
+    policy._strategic_context_generation = 0
+    policy._strategic_max_words = 100
+    policy._strategic_max_scripts = 0
+    policy._lifecycle_script_ids = set()
+    policy._lifecycle_keys = set()
+    policy._script_origin_request_ids = {}
+    policy._metrics = {}
+    policy._trace_writer = None
+    policy.debug_dump_writer = None
+    policy._queued_batch_request_id = None
+    policy._previous_recommended_script_ids = []
+    policy._newly_registered_script_ids = []
+    policy._episode_memory = []
+
+    policy._harvest_strategic_response(type("Observation", (), {"t": 2.0})())
+
+    assert policy._episode_memory == [
+        {"id": "legacy-mechanics", "category": "MECHANICS",
+            "content": "North opens the path."},
+        {"id": "legacy-techniques", "category": "TECHNIQUES",
+            "content": "Move north before approaching the gate."},
+        {"id": "legacy-failures", "category": "FAILURES",
+            "content": "Moving east at the wall costs battery."},
+        {"id": "legacy-spatial", "category": "SPATIAL",
+            "content": "Player is next to the gate."},
+    ]
+
+
 def test_recovery_strategic_request_uses_latest_screenshot_and_waits_for_recovery_help(monkeypatch):
     import numpy as np
 

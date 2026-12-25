@@ -143,7 +143,8 @@ def _is_number(value: Any) -> bool:
 def strategic_response_schema(*, max_scripts: int = DEFAULT_STRATEGIC_MAX_SCRIPTS,
                               max_words: int = DEFAULT_STRATEGIC_MAX_WORDS,
                               require_episode_memory: bool = False,
-                              require_gameplay_plan: bool = False) -> dict[str, Any]:
+                              require_gameplay_plan: bool = False,
+                              prompt_variant: str | None = None) -> dict[str, Any]:
     """Return a response schema bounded by the active CLI output limits."""
     if (not isinstance(max_scripts, int) or isinstance(max_scripts, bool) or max_scripts < 0 or
             not isinstance(max_words, int) or isinstance(max_words, bool) or max_words < 0 or
@@ -158,6 +159,15 @@ def strategic_response_schema(*, max_scripts: int = DEFAULT_STRATEGIC_MAX_SCRIPT
         schema["required"].append("memory_updates")
     if require_gameplay_plan:
         schema["required"].append("gameplay_plan")
+    if str(prompt_variant or "").lower() == "v6":
+        if require_episode_memory:
+            raise ValueError("V6 response schema stores episode knowledge in findings")
+        v6_fields = ("recommended_script_ids", "new_scripts", "gameplay_plan",
+                     "findings", "objective_indicators")
+        schema["properties"] = {key: schema["properties"][key] for key in v6_fields}
+        schema["required"] = list(v6_fields)
+        schema["properties"]["gameplay_plan"]["pattern"] = (
+            r"^\s*(?:\S+(?:\s+\S+){0,49})?\s*$")
     return schema
 
 
@@ -622,12 +632,25 @@ def validate_response(response: Any, library: ScriptLibrary, *,
     if not isinstance(response, Mapping) or not frozenset(base_fields) <= frozenset(response):
         raise ValueError("strategic response must contain the script fields and optional objective_indicators")
     allowed_fields = base_fields | optional_fields
-    ignored_fields = sorted(str(key) for key in response if key not in allowed_fields)
-    ignored_response_fields = ignored_fields[:20]
+    ignored_response_fields = []
+    ignored_response_field_count = 0
+    for key in response:
+        if key in allowed_fields:
+            continue
+        ignored_response_field_count += 1
+        if len(ignored_response_fields) < 20:
+            field_name = str(key)
+            if len(field_name) > 128:
+                field_name = field_name[:125] + "..."
+            ignored_response_fields.append(field_name)
     # Models sometimes add analysis or auxiliary fields outside the declared
     # response contract. Ignore those fields while retaining strict validation
     # for every supported field and action proposal below.
     response = {key: value for key, value in response.items() if key in allowed_fields}
+    if require_episode_memory and "memory_updates" not in response:
+        raise ValueError("strategic response must contain memory_updates")
+    if require_gameplay_plan and "gameplay_plan" not in response:
+        raise ValueError("strategic response must contain gameplay_plan")
     recommendations, new_scripts, findings = (response["recommended_script_ids"],
         response["new_scripts"], response["findings"])
     objective_indicators = validate_objective_indicators(
@@ -738,7 +761,7 @@ def validate_response(response: Any, library: ScriptLibrary, *,
                               rejected_recommendations, findings, objective_indicators,
                               recovery_action, renamed_script_ids,
                               deduplicated_script_ids, gameplay_plan, memory_updates,
-                              ignored_response_fields, len(ignored_fields))
+                              ignored_response_fields, ignored_response_field_count)
 
 
 def validate_recovery_action(value: Any) -> dict[str, Any] | None:
