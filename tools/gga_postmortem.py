@@ -1112,6 +1112,8 @@ def _script_execution_metrics(events: list[Mapping[str, Any]],
             outcome = "completed"
         elif expected > 0 and set(range(expected)).issubset(completed_indexes):
             outcome = "completed"
+        elif completed_indexes:
+            outcome = "partial"
         else:
             outcome = "incomplete"
         start = min(event_times.get(invocation, ()), default=None)
@@ -1138,7 +1140,8 @@ def _script_execution_metrics(events: list[Mapping[str, Any]],
         script_id = str(invocation.get("script_id") or "unknown")
         aggregate = by_script.setdefault(script_id, {"script_id": script_id,
             "invocation_count": 0, "completed_count": 0, "failed_count": 0,
-            "interrupted_count": 0, "incomplete_count": 0, "requested_step_count": 0,
+            "interrupted_count": 0, "partial_count": 0, "incomplete_count": 0,
+            "requested_step_count": 0,
             "confirmed_step_count": 0, "requested_inputs": [], "physically_executed_inputs": [],
             "execution_durations_s": []})
         aggregate["invocation_count"] += 1
@@ -1359,6 +1362,7 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
             "dispatched": _finite_number(payload.get("dispatched_ms")) is not None and
                 float(payload.get("dispatched_ms") or 0) > 0}
     physical_status = {}
+    invocation_evidence: dict[str, dict[str, Any]] = {}
     for event in events:
         if event.get("event_type") != "gcastarter.gameplay_execution_evidence":
             continue
@@ -1367,12 +1371,36 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
             payload.get("execution_id") or "")
         status = str(payload.get("physical_execution_status") or "").casefold()
         if execution_id and status:
+            row = invocation_evidence.setdefault(execution_id, {"statuses": [],
+                "verified_steps": set(), "required": 0, "terminal": None})
+            row["statuses"].append(status)
+            step_index = payload.get("step_index")
+            physically_verified = (payload.get("physical_execution_verified") is True or
+                payload.get("verified") is True)
+            if status == "completed" and physically_verified:
+                row["verified_steps"].add(step_index if isinstance(step_index, int) and
+                    not isinstance(step_index, bool) else 0)
+            if isinstance(payload.get("required_step_count"), int):
+                row["required"] = max(row["required"], payload["required_step_count"])
+            if physically_verified and row["required"] == 0:
+                row["required"] = 1
+            if payload.get("invocation_terminal") is True:
+                row["terminal"] = str(payload.get("invocation_status") or status).casefold()
             physical_status[execution_id] = status
-    completed_ids = {execution_id for execution_id, status in physical_status.items()
-        if status == "completed"}
+    completed_ids = set()
+    partial_ids = set()
+    for execution_id, row in invocation_evidence.items():
+        required = int(row["required"] or 0)
+        if row["terminal"] in {"failed", "error", "timeout", "interrupted", "cancelled"}:
+            continue
+        if required > 0 and set(range(required)).issubset(row["verified_steps"]):
+            completed_ids.add(execution_id)
+        elif row["verified_steps"]:
+            partial_ids.add(execution_id)
     selected_ids = set(arbitration)
     dispatched_ids = {key for key, row in arbitration.items() if row["dispatched"]}
     completed_ids &= selected_ids
+    partial_ids &= selected_ids
     executed = {(arbitration[key]["request_id"], arbitration[key]["script_id"])
         for key in completed_ids}
     recommendation_influenced = {key for key in completed_ids
@@ -1383,14 +1411,35 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
         if arbitration[key]["script_provenance"] == "cpu_generated"}
     delays = {field: [row.get(field) for row in freshness_measurements]
         for field in ("source_to_response_s", "response_to_execution_s", "source_to_execution_s")}
+    response_statuses = {request_id: str(_payload(responses[request_id]).get(
+        "status") or "").casefold() for request_id in requests if request_id in responses}
+    completed_requests = {request_id for request_id, status in response_statuses.items()
+        if status in {"valid", "complete", "completed", "empty"}}
+    invalidated_requests = {request_id for request_id, status in response_statuses.items()
+        if status == "invalidated"}
+    failed_requests = {request_id for request_id, status in response_statuses.items()
+        if status not in {"valid", "complete", "completed", "empty",
+            "invalidated"}}
+    pending_requests = set(requests) - set(responses)
+    completed_cpu = {key for key in completed_ids if
+        arbitration[key]["script_provenance"] == "cpu_generated"}
+    completed_strategic = {key for key in completed_ids if
+        arbitration[key]["script_provenance"] == "strategic_llm"}
     return {"submitted_count": len(requests),
-        "completed_count": sum(1 for request_id in requests if request_id in responses and
+        "completed_count": len(completed_requests),
+        "failed_count": len(failed_requests),
+        "invalidated_count": len(invalidated_requests),
+        "pending_count": len(pending_requests),
+        "selected_script_count": len(selected_ids),
+        "dispatched_script_count": len(dispatched_ids),
+        "completed_script_count": len(completed_ids),
+        "partial_script_count": len(partial_ids),
+        "completed_cpu_generated_script_count": len(completed_cpu),
+        "completed_strategic_generated_script_count": len(completed_strategic),
+        "completed_recommendation_influenced_script_count": len(recommendation_influenced),
+        "legacy_completed_count": sum(1 for request_id in requests if request_id in responses and
             str(_payload(responses[request_id]).get("status") or "").casefold() in
             {"valid", "complete", "completed", "empty", "invalid"}),
-        "failed_count": sum(1 for request_id in requests if request_id in responses and
-            str(_payload(responses[request_id]).get("status") or "").casefold() in
-            {"failed", "error", "timeout", "timed_out", "cancelled"}),
-        "pending_count": sum(1 for request_id in requests if request_id not in responses),
         "recommended_script_count": len(recommended), "registered_script_count": len(registered),
         "proposed_new_script_count": len(proposed),
         "executed_script_count": len(executed),
@@ -1510,16 +1559,17 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
             lines.append(f"| {name} | {item.get('initial_value')} | {item.get('final_value')} | "
                 f"{item.get('minimum')} | {item.get('maximum')} | {len(item.get('changes', []))} |")
         scripts = episode.get("script_execution_metrics", {}).get("scripts", ())
-        lines += ["", "### Script execution", "", "| Script | Invocations | Completed | Failed | Interrupted | Incomplete | Requested / confirmed steps |", "|---|---:|---:|---:|---:|---:|---:|"]
+        lines += ["", "### Script execution", "", "| Script | Invocations | Completed | Failed | Interrupted | Partial | Incomplete | Requested / confirmed steps |", "|---|---:|---:|---:|---:|---:|---:|---:|"]
         if scripts:
             for item in scripts:
                 lines.append(f"| {item.get('script_id')} | {item.get('invocation_count', 0)} | "
                     f"{item.get('completed_count', 0)} | {item.get('failed_count', 0)} | "
-                    f"{item.get('interrupted_count', 0)} | {item.get('incomplete_count', 0)} | "
+                    f"{item.get('interrupted_count', 0)} | {item.get('partial_count', 0)} | "
+                    f"{item.get('incomplete_count', 0)} | "
                     f"{item.get('requested_step_count', 0)} / "
                     f"{item.get('confirmed_step_count', 0)} |")
         else:
-            lines.append("| N/A | 0 | 0 | 0 | 0 | 0 | 0 / 0 |")
+            lines.append("| N/A | 0 | 0 | 0 | 0 | 0 | 0 | 0 / 0 |")
         repeated = episode.get("repeated_actions", ())
         lines += ["", "### Repeated physical actions", ""]
         if repeated:
@@ -1543,9 +1593,16 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
             lines.append("No OCR messages were measured.")
         strategic = episode.get("strategic_metrics", {})
         lines += ["", "### Strategic requests", "",
-            f"Submitted / completed / failed / pending: {strategic.get('submitted_count', 0)} / "
+            f"Submitted / completed / failed / invalidated / pending: {strategic.get('submitted_count', 0)} / "
             f"{strategic.get('completed_count', 0)} / {strategic.get('failed_count', 0)} / "
+            f"{strategic.get('invalidated_count', 0)} / "
             f"{strategic.get('pending_count', 0)}",
+            f"Scripts selected / dispatched / completed: {strategic.get('selected_script_count', 0)} / "
+            f"{strategic.get('dispatched_script_count', 0)} / "
+            f"{strategic.get('completed_script_count', 0)}; completed CPU / strategic / "
+            f"recommendation-influenced: {strategic.get('completed_cpu_generated_script_count', 0)} / "
+            f"{strategic.get('completed_strategic_generated_script_count', 0)} / "
+            f"{strategic.get('completed_recommendation_influenced_script_count', 0)}",
             f"Latency P50 / P95: {strategic.get('latency_s', {}).get('p50')} / "
             f"{strategic.get('latency_s', {}).get('p95')} s; request interval P50 / P95: "
             f"{strategic.get('request_interval_s', {}).get('p50')} / "

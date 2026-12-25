@@ -53,6 +53,10 @@ class SourceEvidence:
     screenshot_path: str | None = None
     timestamp_s: float | None = None
     related_observation_ids: tuple[str, ...] = ()
+    recognition: Mapping[str, Any] | None = None
+    regions: tuple[Mapping[str, Any], ...] = ()
+    image_size: tuple[int, int] | None = None
+    objective_indicators: tuple[Mapping[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)

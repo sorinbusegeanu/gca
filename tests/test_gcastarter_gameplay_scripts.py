@@ -1843,6 +1843,36 @@ def test_strategic_budget_compacts_current_indicator_feedback_and_objective_sect
     assert "objective-0" not in fitted
 
 
+def test_emergency_prompt_compaction_prioritizes_score_and_keeps_complete_records():
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = SimpleNamespace(client=SimpleNamespace(model="budget-test"))
+    rows = ['{"name":"Ammo","value":"7","detail":"resource",'
+        '"source_timestamp_s":9}',
+        '{"name":"Score","value":"42","detail":"current",'
+        '"source_timestamp_s":10}',
+        '{"name":"Score","value":"39","detail":"older",'
+        '"source_timestamp_s":8}']
+    prompt = ("## Game\nRules and controls.\n## Current objective values\n" +
+        "\n".join(rows) + "\n## Episode memory\n" +
+        "\n".join('{"id":"mem-%d","content":"%s"}' %
+            (i, "transferable finding " * 18) for i in range(40)) +
+        "\n## Transferable knowledge\n" + "\n".join(
+            f"- Lesson {i}: transferable knowledge." for i in range(40)))
+
+    fitted, _, _, estimate = GcaStarterGameplayMixin._fit_strategic_input_budget(
+        policy, "brief system prompt", prompt, [], [], {})
+
+    assert estimate <= 3000
+    assert rows[1] in fitted and rows[0] in fitted
+    assert rows[2] not in fitted
+    import json
+    for line in fitted.splitlines():
+        if line.startswith('{'):
+            json.loads(line)
+
+
 def test_strategic_text_budget_preserves_all_selected_images_and_reports_text_only_tokens():
     from pathlib import Path
     from types import SimpleNamespace
@@ -2693,7 +2723,7 @@ def test_spatial_dependency_is_specific_to_targeted_scripts_and_requires_evidenc
             "screenshot_observation_ids": ["obs-1"]}}
 
     assert policy._stale_spatial_recommendation_arms(30.1) == {
-        ("script", "aim-old"), ("script", "cpu-click")}
+        ("script", "aim-old")}
     assert not policy._script_is_applicable("cpu-click", 21.0)
     assert policy._script_is_applicable("move-old", 31.0)
     assert policy._script_is_applicable("route-old", 31.0)
@@ -2745,6 +2775,8 @@ def test_persistent_interface_target_remains_applicable_with_spatial_memory():
     policy._episode_memory = [{"category": "SPATIAL", "content": "Persistent interface button."}]
 
     assert policy._script_is_applicable("menu", 1000.0)
+    policy._episode_memory.clear()
+    assert not policy._script_is_applicable("menu", 1000.0)
     policy._episode_memory = []
     assert not policy._script_is_applicable("menu", 1000.0)
 
@@ -2775,6 +2807,28 @@ def test_spatial_script_source_context_generation_expires_on_scene_invalidation(
     assert policy._script_is_applicable("target", 11)
     policy._invalidate_stale_gameplay_recommendations()
     assert not policy._script_is_applicable("target", 11)
+
+
+def test_each_spatial_script_step_must_match_its_own_target_evidence():
+    from types import SimpleNamespace
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._strategic_context_generation = 2
+    policy._strategic_interval_s = 10
+    policy._script_library = SimpleNamespace(scripts={"two-targets": {"steps": [
+        {"mouse_buttons": ["left"], "mouse_position": [.2, .3], "duration_ms": 100},
+        {"mouse_buttons": ["left"], "mouse_position": [.8, .7], "duration_ms": 100}]}})
+    policy._script_origin_request_ids = {"two-targets": "request"}
+    policy._strategic_request_sources = {"request": {"context_generation": 2,
+        "source_timestamp_s": 5, "screenshot_observation_ids": ["frame"],
+        "spatial_findings_present": True,
+        "spatial_findings_text": "Button A at 0.2,0.3."}}
+
+    assert not policy._script_is_applicable("two-targets", 6)
+    policy._strategic_request_sources["request"]["spatial_findings_text"] += \
+        " Button B at 0.8,0.7."
+    assert policy._script_is_applicable("two-targets", 6)
 
 
 def test_terminal_script_step_releases_its_verification_accumulator():
@@ -3348,6 +3402,8 @@ def test_strategic_response_replaces_pending_queue_and_adds_scripts_to_cpu_explo
 
     policy._harvest_strategic_response(observation)
 
+    assert not policy._metrics.get("gcastarter_strategic_validation_errors"), \
+        getattr(policy, "_strategic_last_validation_error", None)
     assert list(policy._script_queue) == ["existing", "generated"]
     assert policy._script_library.scripts["generated"]["steps"][0]["duration_ms"] == 250
     assert ("script", "generated") in policy.explorer.arms
@@ -5503,6 +5559,46 @@ def test_scheduler_submits_prepared_request_when_newer_observation_has_same_cont
     asyncio.run(run())
 
 
+def test_strategic_cadence_deadline_does_not_shift_by_request_preparation_time():
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    async def run():
+        submitted = asyncio.Event()
+        due = time.monotonic() - .1
+        policy = SimpleNamespace(cpu_only=False, client=object(), _script_library=object(),
+            _gameplay_confirmed=True, _lifecycle_state="active", _next_strategic_at=1.0,
+            _strategic_interval_s=.5, _next_strategic_deadline_monotonic=due,
+            _strategic_task=None, _strategic_submission=None,
+            _strategic_scheduler_wake=asyncio.Event(), _strategic_latest_snapshot=None,
+            _strategic_worker_tasks=set())
+        obs = SimpleNamespace(t=2., observation_id="obs")
+        policy._strategic_latest_snapshot = (obs, True, None, False, {})
+        policy._strategic_scheduler_wake.set()
+        def prepare(*_args):
+            time.sleep(.04)
+            return ("prompt", [], [], [], {"prompt_construction_s": 0,
+                "screenshot_preparation_s": 0})
+        policy._prepare_strategic_request = prepare
+        def submit(*_args, **_kwargs):
+            policy._strategic_submission = {"request_id": "req"}
+            policy._strategic_task = asyncio.create_task(asyncio.sleep(0))
+            submitted.set()
+            return True
+        policy._submit_strategic_request_internal = submit
+        task = asyncio.create_task(GcaStarterGameplayMixin._run_strategic_scheduler(policy))
+        try:
+            await asyncio.wait_for(submitted.wait(), 1)
+            assert abs(policy._next_strategic_deadline_monotonic - (due + .5)) < .01
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+
+
 def test_scheduler_reprepares_when_recovery_identity_changes_during_preparation():
     import asyncio
     import threading
@@ -5515,7 +5611,8 @@ def test_scheduler_reprepares_when_recovery_identity_changes_during_preparation(
             _gameplay_confirmed=False, _lifecycle_state="restart", _next_strategic_at=0.0,
             _strategic_interval_s=10.0, _strategic_task=None, _strategic_submission=None,
             _strategic_context_generation=3, _strategic_scheduler_wake=asyncio.Event(),
-            _strategic_latest_snapshot=None, _strategic_worker_tasks=set())
+            _strategic_latest_snapshot=None, _strategic_worker_tasks=set(),
+            _start_restart=SimpleNamespace(needs_strategic_assistance=True))
         old = SimpleNamespace(t=4.0, observation_id="old", episode_id="episode-1")
         new = SimpleNamespace(t=5.0, observation_id="new", episode_id="episode-1")
         def snapshot(obs, recovery_id, state):
@@ -5557,7 +5654,7 @@ def test_scheduler_reprepares_when_recovery_identity_changes_during_preparation(
     asyncio.run(run())
 
 
-def test_independent_scheduler_submits_during_eligible_unresolved_recovery():
+def test_scheduler_waits_for_start_restart_strategic_assistance_eligibility():
     import asyncio
     from types import SimpleNamespace
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
@@ -5570,13 +5667,13 @@ def test_independent_scheduler_submits_during_eligible_unresolved_recovery():
             _strategic_submission=None, _strategic_interval_s=10.0,
             _strategic_latest_snapshot=None, _strategic_scheduler_wake=asyncio.Event(),
             _strategic_worker_tasks=set(), _strategic_context_generation=2,
-            _next_recovery_strategic_deadline_monotonic=None, _trace_writer=None)
+            _next_recovery_strategic_deadline_monotonic=None, _trace_writer=None,
+            _start_restart=SimpleNamespace(needs_strategic_assistance=False))
         observation = SimpleNamespace(t=12.0, observation_id="obs-recovery",
             episode_id="episode-recovery")
         snapshot = {"episode_id": "episode-recovery", "context_generation": 2,
             "lifecycle_state": "restart", "recovery_id": "recovery-7"}
-        # Recovery may need strategic help before StartRestart has exhausted its
-        # own candidates; the identity itself is the eligibility signal.
+        # Recovery identity alone cannot bypass StartRestart's ordinary attempts.
         policy._strategic_latest_snapshot = (observation, False, "recovery-7", False, snapshot)
         policy._strategic_scheduler_wake.set()
         policy._prepare_strategic_request = lambda *_args: (
@@ -5594,6 +5691,11 @@ def test_independent_scheduler_submits_during_eligible_unresolved_recovery():
         policy._submit_strategic_request_internal = submit
         task = asyncio.create_task(GcaStarterGameplayMixin._run_strategic_scheduler(policy))
         try:
+            await asyncio.sleep(.03)
+            assert submissions == []
+            policy._start_restart.needs_strategic_assistance = True
+            policy._strategic_latest_snapshot = (observation, False, "recovery-7", True, snapshot)
+            policy._strategic_scheduler_wake.set()
             await asyncio.wait_for(submitted.wait(), 1.0)
             assert submissions == [("obs-recovery", "recovery-7")]
         finally:
@@ -6392,7 +6494,7 @@ def test_policy_connects_local_get_score_to_cpu_reward_queue(monkeypatch):
     assert policy._submit_ppocr_service(observation)
     source = SimpleNamespace(observation_id="episode-score:1", timestamp_s=1.0)
     workers[0].callbacks["score_callback"](12, source)
-    generation, score, timestamp, source_id = policy._pending_score_results.get_nowait()
+    generation, score, timestamp, source_id = policy._pending_score_results.get_nowait()[:4]
     assert (generation, score, timestamp, source_id) == (0, 12, 1.0, "episode-score:1")
 
 
@@ -6557,6 +6659,8 @@ def test_harvest_migrates_legacy_findings_into_structured_episode_memory():
     policy._newly_registered_script_ids = []
     policy._episode_memory = []
     policy._harvest_strategic_response(type("Observation", (), {"t": 2.0})())
+    assert not policy._metrics.get("gcastarter_strategic_validation_errors"), \
+        getattr(policy, "_strategic_last_validation_error", None)
     assert policy._episode_memory == [{"id": "legacy-mechanics", "category": "MECHANICS",
         "content": "one two three …"}]
 
@@ -6573,6 +6677,8 @@ def test_lifecycle_change_expires_position_specific_findings_but_keeps_durable_m
 
 def test_lifecycle_context_invalidation_clears_short_term_evidence_only():
     from collections import deque
+    import queue
+    import threading
     from agents.gcastarter import GcaStarterPolicy
     from agents._gcastarter.strategic_scripts import ScriptLibrary, ScriptPriorityQueue
 
@@ -6588,6 +6694,25 @@ def test_lifecycle_context_invalidation_clears_short_term_evidence_only():
         {"id": "rule", "category": "MECHANICS", "content": "D moves right."},
         {"id": "position", "category": "SPATIAL", "content": "Player is at x=0.8."},
         {"id": "technique", "category": "TECHNIQUES", "content": "Short bursts increased score."}]
+    policy._score_context_generation = 3
+    policy._score_source_lock = threading.Lock()
+    policy._score_source_generations = {"old-score": 3}
+    policy._indicator_source_generations = {"old-indicator": 3}
+    policy._indicator_source_definitions = {"old-indicator": [{"name": "Score"}]}
+    policy._gameplay_text_source_generations = {"old-text": 3}
+    policy._pending_score_results = queue.SimpleQueue()
+    policy._pending_indicator_results = queue.SimpleQueue()
+    policy._pending_gameplay_text_results = queue.SimpleQueue()
+    policy._pending_gameplay_text_results.put((3, [], 1.0, "old-text"))
+    policy._gameplay_text_observations = deque([{"source_observation_id": "old-text"}])
+    policy._failure_message_events = deque([{"failure_event_id": "old-failure"}])
+    policy._failure_message_states = {"old-failure": {"state": "pending"}}
+    policy._processed_failure_event_ids = {"old-failure"}
+    policy._pending_failure_event_ids = {"old-failure"}
+    policy._failure_feedback_delivered_revisions = {"old-failure": 1}
+    policy._failure_assessment_keys = {"old-failure"}
+    policy._pending_cpu_failure_feedback = deque([{"failure_event_id": "old-failure"}])
+    policy._failure_feedback_execution_ids = {"old-execution"}
     policy._script_library = ScriptLibrary(allowed_keys={"d"}, allow_mouse=False)
     policy._script_library.register_cpu_script({"script_id": "move", "steps": [{
         "keys": ["d"], "mouse_buttons": [], "mouse_position": None,
@@ -6596,9 +6721,40 @@ def test_lifecycle_context_invalidation_clears_short_term_evidence_only():
     policy._invalidate_stale_gameplay_recommendations()
 
     assert policy._strategic_context_generation == 5
+    assert policy._score_context_generation == 4
     assert not policy._strategic_screenshots and not policy._strategic_history
     assert not policy._script_queue and policy._script_library.scripts["move"]
     assert {item["id"] for item in policy._episode_memory} == {"rule", "technique"}
+    assert not policy._gameplay_text_observations
+    assert not policy._failure_message_events and not policy._failure_message_states
+    assert not policy._pending_cpu_failure_feedback
+    assert not policy._gameplay_text_source_generations
+    with pytest.raises(queue.Empty):
+        policy._pending_gameplay_text_results.get_nowait()
+
+
+def test_pending_recommendations_survive_progress_reformulation_but_not_objective_change():
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    from agents._gcastarter.strategic_scripts import ScriptPriorityQueue
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._gameplay_plan = "OBJECTIVE: Collect the crystal PLAN: search; Progress: 0/3."
+    policy._script_library = SimpleNamespace(scripts={"collect": {"steps": [
+        {"keys": ["a"], "mouse_buttons": [], "mouse_position": None,
+         "wheel": 0, "duration_ms": 100}]}})
+    policy._script_queue = ScriptPriorityQueue()
+    policy._script_queue.replace(["collect"])
+    policy._script_is_applicable = lambda *_args, **_kwargs: True
+
+    retained = policy._pending_recommendation_ids([],
+        "OBJECTIVE: Collect the crystal PLAN: approach; Progress: 2/3.",
+        now=2, now_monotonic=2)
+    superseded = policy._pending_recommendation_ids([], "Reach the exit; Progress: 0/1",
+        now=2, now_monotonic=2)
+
+    assert retained == ["collect"]
+    assert superseded == []
 
 
 def test_game_time_reset_clears_history_and_delays_strategic_schedule():
@@ -7185,3 +7341,84 @@ def test_episode_memory_compaction_does_not_split_common_abbreviations():
 
     assert [entry["id"] for entry in final] == ["known"]
     assert details["omitted_entry_ids"] == ["fresh"]
+
+
+def test_targeted_score_result_uses_submission_definition_and_keeps_fullscreen_fallback():
+    import queue
+    import threading
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._pending_score_results = queue.SimpleQueue()
+    policy._score_context_generation = 0
+    policy._score_source_lock = threading.Lock()
+    policy._score_source_generations = {"obs": 0}
+    old = {"name": "Score", "kind": "score", "bbox_normalized": [.7, 0, .9, .1]}
+    policy._objective_indicators = [{**old, "bbox_normalized": [.6, 0, .8, .1]}]
+    targeted = {"status": "found", "value": "8", "source_region_indices": [0],
+        "label_rank": 0, "confidence": .99}
+    fullscreen = {"status": "found", "value": "5", "source_region_indices": [1],
+        "label_rank": 1, "confidence": .8}
+    source = SimpleNamespace(observation_id="obs", timestamp_s=1.0,
+        recognition={"value": "8", "source_region_indices": [0],
+            "candidates": [targeted, fullscreen]},
+        regions=[{"targeted": True, "indicator_kind": "score",
+            "indicator_name": "Score"}, {"targeted": False}],
+        objective_indicators=(old,), image_size=(100, 100))
+
+    policy._receive_score_result(8, source)
+    readings = policy._collect_score_readings(2.0)
+
+    assert [row["value"] for row in readings] == [5]
+
+
+def test_harvest_indicator_omission_and_invalid_replacement_preserve_catalogue():
+    from types import SimpleNamespace
+    from agents.gcastarter import GcaStarterPolicy
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, ScriptPriorityQueue
+
+    def harvest(indicators, *, include=True):
+        policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+        policy.strategic_prompt_variant = "v6"
+        policy.strategic_model_id = "test-model"
+        policy._script_library = ScriptLibrary(allowed_keys={"a"}, allow_mouse=False)
+        policy._script_queue = ScriptPriorityQueue()
+        policy.explorer = SimpleNamespace(arms=[])
+        policy._objective_indicators = [{"name": "Existing", "kind": "resource",
+            "bbox_normalized": [.1, .1, .2, .2],
+            "reward_semantics": {"direction": "decrease"}}]
+        policy._episode_memory = []
+        policy._gameplay_plan = "OBJECTIVE: collect resources"
+        policy._strategic_completed = ("req", {"parsed": {
+            "recommended_script_ids": [], "new_scripts": [], "gameplay_plan":
+                "OBJECTIVE: collect resources", "findings": "",
+                **({"objective_indicators": indicators} if include else {})}},
+            .1, None, 1., 1.1)
+        policy._strategic_submission = {"request_id": "req", "context_generation": 0}
+        policy._strategic_submissions = {"req": policy._strategic_submission}
+        policy._strategic_context_generation = 0
+        policy._strategic_max_scripts = 0
+        policy._strategic_max_words = 50
+        policy._lifecycle_script_ids = set()
+        policy._lifecycle_keys = set()
+        policy._script_origin_request_ids = {}
+        policy._metrics = {}
+        policy._trace_writer = None
+        policy.debug_dump_writer = None
+        policy._queued_batch_request_id = None
+        policy._previous_recommended_script_ids = []
+        policy._newly_registered_script_ids = []
+        policy._harvest_strategic_response(SimpleNamespace(t=2., episode_id="ep"))
+        assert not policy._metrics.get("gcastarter_strategic_validation_errors"), \
+            getattr(policy, "_strategic_last_validation_error", None)
+        return policy
+
+    omitted = harvest(None, include=False)
+    invalid = harvest([{"name": "Broken", "kind": "score",
+        "bbox_normalized": [0, 0, 2, 2]}])
+    explicitly_empty = harvest([])
+
+    assert [item["name"] for item in omitted._objective_indicators] == ["Existing"]
+    assert [item["name"] for item in invalid._objective_indicators] == ["Existing"]
+    assert explicitly_empty._objective_indicators == []

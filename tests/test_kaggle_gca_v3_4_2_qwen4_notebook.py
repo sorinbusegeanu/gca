@@ -96,6 +96,9 @@ def test_qwen4_multimodal_path_and_specialist_implementations_are_preserved():
     assert "processor(text=prompt, images=images or None, return_tensors='pt')" in code[11]
     assert "'setuptools': sorted(wheelhouse.glob('setuptools-80.9.0-*.whl'))" in '\n'.join(code)
     assert "'setuptools==80.9.0'" in '\n'.join(code)
+    assert "'--no-deps'" in '\n'.join(code)
+    assert "sys.path.insert(0, str(PPOCR_SITE_PACKAGES))" in '\n'.join(code)
+    assert "--no-deps --find-links {kit}/wheels playwright compressed-tensors" in '\n'.join(code)
     assert [code[index] for index in range(5, 10)] == [
         "".join(reference["cells"][index].get("source", ())) for index in range(3, 8)
     ]

@@ -8429,4 +8429,14 @@ _VERSION_EXECUTION_PROFILES["V3.4.3-GCA-Starter"] = {
         "queue terminal accounting, and physical strategic execution metrics"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.3"}
+_VERSION_EXECUTION_PROFILES["V3.4.4-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.4.3-GCA-Starter"],
+    "starter_version": "V3.4.4",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.4.3-GCA-Starter"]["profile_description"] +
+        "; V3.4.4 corrects persistent spatial target freshness, staged objective-indicator "
+        "fallback, targeted score provenance, recovery assistance eligibility, scheduler "
+        "cadence anchoring, complete-record prompt compaction and verified invocation metrics"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.4"}

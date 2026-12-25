@@ -252,8 +252,20 @@ class PPOCRService:
         except Exception:
             _LOGGER.exception("PP-OCR score extraction failed")
         else:
+            score_source = SourceEvidence(
+                observation_id=source.observation_id,
+                screenshot_path=source.screenshot_path,
+                timestamp_s=source.timestamp_s,
+                recognition=dict(score.measurements),
+                regions=tuple(dict(item) for item in result.get("regions", ())
+                    if isinstance(item, Mapping)),
+                image_size=(tuple(result.get("image_size"))
+                    if isinstance(result.get("image_size"), (tuple, list)) and
+                    len(result.get("image_size")) == 2 else None),
+                objective_indicators=tuple(dict(item) for item in
+                    job.get("objective_indicators", ()) if isinstance(item, Mapping)))
             publish("score", self.score_callback,
-                score.measurements.get("value"), score.source)
+                score.measurements.get("value"), score_source)
         publish("indicator", self.indicator_callback, GetHealth(capability_input), source)
         publish("text", self.text_callback, GetTextRegions(capability_input), source)
         publish("lifecycle", self.lifecycle_callback, StartRestart(capability_input), source,

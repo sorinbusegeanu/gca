@@ -346,6 +346,7 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | V3.4.0-GCA-Starter (run v340-20261225_104559-gcastarter) | notebook generic explorer + qwen4-35b-a3b-compact | 210.000 / 0.036458 | 2.000 / 0.001110 | 153.000 / 0.255000 | 87.000 / 0.111396 | 0.100991 | 0.100991 | 4/4 | 60.304 / 88.600 | 0.054 / 0.167 | 0.114 / 0.221 | 0.6417 | 146 | N/A | 0 errors / 794 timeouts |
 | V3.4.2-GCA-Starter | notebook generic explorer + qwen4-35b-a3b-compact | 120.000 / 0.020833 | 1.000 / 0.000000 | 220.000 / 0.366667 | 62.000 / 0.079385 | 0.116721 | 0.116721 | 4/4 | 62.054 / 98.700 | 0.053 / 0.165 | 0.115 / 0.229 | 0.6958 | 111 | N/A | 0 errors / 596 timeouts |
 | V3.4.3-GCA-Starter | notebook generic explorer + qwen4-35b-a3b-compact | 130.000 / 0.022569 | 1.000 / 0.000000 | 166.000 / 0.276667 | 86.000 / 0.110115 | 0.102338 | 0.102338 | 4/4 | 59.389 / 88.200 | 0.048 / 0.167 | 0.107 / 0.228 | 0.5933 | 108 | N/A | 0 errors / 666 timeouts |
+| V3.4.3-GCA-Starter (run v343-20261225_164029-gcastarter) | notebook generic explorer + qwen4-35b-a3b-compact | 430.000 / 0.074653 | 1.000 / 0.000000 | 169.000 / 0.281667 | 82.000 / 0.104994 | 0.115328 | 0.115328 | 4/4 | 59.923 / 92.600 | 0.056 / 0.165 | 0.116 / 0.233 | 0.7200 | 124 | N/A | 0 errors / 571 timeouts |
 
 ### V8.8.8 tactical ablation runs
 

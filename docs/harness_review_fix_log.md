@@ -82,3 +82,41 @@ Re-read the final active implementation and tests across instructions/memory, to
 | Checks | 1 | 0 | 0 | 1 |
 | Enforcement | 2 | 0 | 0 | 2 |
 | **Total** | **14** | **0** | **0** | **14** |
+
+## V3.4.4 correction review — Loop 1 findings
+
+| ID | Loop / component | Priority | Defect and evidence | Required correction | Status / verification |
+|---|---|---:|---|---|---|
+| HCR-016 | 1 / Enforcement (EN04) | P1 | Persistent applicability could rely on stale response memory after commit or retain coordinates after the current spatial finding changed. | Use staged memory during response validation, current episode memory at runtime, and invalidate removed, changed or expired evidence. | Implemented; persistent target freshness regression passed |
+| HCR-017 | 1 / Enforcement (EN05) | P1 | Applicability did not require every coordinate-bearing mouse action in a script to match its corresponding spatial evidence. | Enumerate all target-dependent steps and validate each; leave generic exploration independent. | Implemented; multi-target regression passed |
+| HCR-018 | 1 / Enforcement (EN06) | P1 | Recommendation expiry could remove an underlying generic CPU exploration action, and source provenance did not distinguish creation from recommendation influence. | Track origin request separately and expire only stale recommendation provenance. | Implemented; CPU exploration and stale recommendation regressions passed |
+| HCR-019 | 1 / Control flow (CF06) | P1 | Strategic recovery could be scheduled without StartRestart assistance eligibility or before recovery readiness. | Gate preparation and revalidate eligibility immediately before submission. | Implemented; recovery eligibility regression passed |
+| HCR-020 | 1 / Control flow (CF07) | P1 | Plan progress or wording reformulation could supersede valid unevaluated recommendations. | Compare canonical objective identity and keep applicable recommendations until the objective changes or applicability expires. | Implemented; plan reformulation regression passed |
+| HCR-021 | 1 / Control flow (CF08) | P1 | Preparation and submission duration shifted future strategic deadlines. | Advance from the intended cadence deadline and catch up after outstanding response processing. | Implemented; delayed preparation cadence regression passed |
+| HCR-022 | 1 / Tools (TL04) | P1 | Delayed targeted score results lacked enough provenance to validate their region against current definitions. | Preserve recognition, regions, image size and submission-time definitions; reject stale targeted results and retain valid full-screen readings. | Implemented; targeted stale/full-screen fallback regression passed |
+| HCR-023 | 1 / Tools (TL05) | P1 | Omitted, invalid and explicitly empty indicator fields were conflated; a bad replacement could disrupt unrelated response fields. | Validate and deduplicate individual indicators before applying the limit; preserve existing indicators on omission or invalid replacement, and allow validated empty arrays. | Implemented; V6 response regression passed |
+| HCR-024 | 1 / Tools (TL06) | P1 | A synthetic score label could make a numeric-only targeted candidate appear explicitly labelled. | Preserve synthetic-label provenance and rank by recognition semantics before confidence. | Implemented; OCR ranking regression passed |
+| HCR-025 | 1 / Instructions and memory (IM04) | P1 | Later and emergency compaction stages could drop the current score/resources or cut serialized records. | Prioritize current score, retain resources/findings/transferable knowledge, and remove complete records at every stage under the 3,000-token budget. | Implemented; complete-record budget regressions passed |
+| HCR-026 | 1 / Instructions and memory (IM05) | P1 | Scene changes left queued gameplay text and failure feedback active, allowing delayed OCR to affect the new context. | Clear transient observations, feedback and processing state and reject old-generation OCR while preserving durable findings and scripts. | Implemented; scene invalidation regression passed |
+| HCR-027 | 1 / Checks (CH02) | P1 | Debug-only or per-step evidence could not reliably distinguish invocation completion, partial execution, interruption and failure. | Emit essential execution evidence in all modes, aggregate required verified steps by invocation, and report completed contribution by script origin and recommendation influence. | Implemented; execution and postmortem regressions passed |
+| HCR-028 | 1 / Checks (CH03) | P1 | Strategic request reporting omitted invalidated outcomes and did not reconcile submitted requests. | Reconcile each request to completed, failed, invalidated or pending and display invalidated counts. | Implemented; request reconciliation regression passed |
+
+## Loop 2 — reassessment
+
+Re-inspected all six harness components and cross-component boundaries. Confirmed recommendation-origin expiry does not discard generic CPU actions; staged spatial findings are used only within the response transaction and current memory governs later applicability; recovery eligibility is checked both before preparation and before submission; cadence remains deadline-anchored with one outstanding request; score readings retain enough source provenance to reject stale targeted crops while permitting independent full-screen evidence; indicator failures do not block unrelated response fields; all compaction paths preserve complete records; and physical execution records reconcile with strategic request outcomes. The affected suite passed 695 tests; 3 cases were deselected because two require unavailable retained screenshots and the GPU-selection test was run separately. The separate GPU-selection regression passed.
+
+## Loop 3 — final reassessment
+
+Reviewed the final diff and regression coverage against the requested 13 defects. No additional confirmed defect was established within scope. The 695-test affected suite and separate GPU-selection test passed; compilation and `git diff --check` passed. No gameplay benchmark was run, so score impact is unvalidated. The three suspected issues remain separate investigation items.
+
+## V3.4.4 review totals
+
+| Component | Loop 1 | Loop 2 | Loop 3 | Total |
+|---|---:|---:|---:|---:|
+| Instructions and memory | 2 | 0 | 0 | 2 |
+| Tools | 3 | 0 | 0 | 3 |
+| Execution environment | 0 | 0 | 0 | 0 |
+| Control flow | 3 | 0 | 0 | 3 |
+| Checks | 2 | 0 | 0 | 2 |
+| Enforcement | 3 | 0 | 0 | 3 |
+| **Total** | **13** | **0** | **0** | **13** |

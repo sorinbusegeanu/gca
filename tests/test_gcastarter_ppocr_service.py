@@ -720,6 +720,22 @@ def test_high_and_best_score_whitespace_never_become_current_score():
         assert score["high_score"] == "100"
 
 
+def test_numeric_target_crop_keeps_synthetic_score_label_at_lowest_priority():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    regions = [
+        {"text": "8", "bbox": [5, 5, 25, 20], "confidence": .99,
+         "targeted": True, "indicator_kind": "score", "indicator_name": "Score"},
+        {"text": "Score: 5", "bbox": [30, 5, 90, 20], "confidence": .75},
+    ]
+    score = extract_capabilities(regions, (100, 100))["GetScore"]
+
+    assert score["value"] == "5"
+    assert any(candidate.get("synthetic_label") is True and
+        candidate.get("label_rank") == 0 for candidate in score["candidates"])
+    assert any(candidate.get("label_rank") == 1 for candidate in score["candidates"])
+
+
 def test_conflicting_targeted_numeric_scores_remain_excluded():
     from agents._gcastarter.ppocr_worker import extract_capabilities
 

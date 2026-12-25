@@ -140,6 +140,7 @@ def test_postmortem_correlates_strategic_request_recommendation_and_execution(tm
         _event("gcastarter.gameplay_execution_evidence", 3.1, {"request_id": "req-1",
             "script_id": "script-a", "execution_id": "invocation-1",
             "physical_execution_status": "completed", "physical_execution_verified": True,
+                "step_index": 0, "required_step_count": 1,
             "physical_execution_record": {"confirmed": True},
             "execution_observation_id": "obs-2", "before_observation_id": "obs-1",
             "after_observation_id": "obs-2"}, request_id="req-1",
@@ -262,17 +263,17 @@ def test_script_invocations_require_all_confirmed_steps_and_aggregate_by_script(
 
     assert len(metrics["invocations"]) == 7
     by_id = {row["execution_id"]: row for row in metrics["invocations"]}
-    assert by_id["incomplete"]["status"] == "incomplete"
+    assert by_id["incomplete"]["status"] == "partial"
     assert by_id["complete"]["status"] == "completed"
     assert by_id["failed"]["status"] == "failed"
     assert by_id["interrupted"]["status"] == "interrupted"
     assert by_id["terminal"]["status"] == "completed"
-    assert by_id["unknown"]["status"] == "incomplete"
+    assert by_id["unknown"]["status"] == "partial"
     assert by_id["unverified-terminal"]["status"] == "incomplete"
     aggregate = {row["script_id"]: row for row in metrics["scripts"]}
     assert aggregate["same-script"]["invocation_count"] == 2
     assert aggregate["same-script"]["completed_count"] == 1
-    assert aggregate["same-script"]["incomplete_count"] == 1
+    assert aggregate["same-script"]["partial_count"] == 1
     assert aggregate["same-script"]["requested_step_count"] == 4
     assert aggregate["same-script"]["confirmed_step_count"] == 3
     markdown = render_postmortem({"episodes": [{"game_id": "cavebots", "episode_id": "e1",
@@ -315,7 +316,9 @@ def test_strategic_provenance_and_recommendation_influence_are_counted_separatel
             "request_id": "req", "script_id": "cpu-script",
             "script_execution_id": "cpu-invocation",
             "execution_id": "cpu-invocation",
-            "physical_execution_status": "completed"}, request_id="req"),
+            "physical_execution_status": "completed",
+            "physical_execution_verified": True, "step_index": 0,
+            "required_step_count": 1}, request_id="req"),
     ]
 
     metrics = _strategic_metrics(events, {})
@@ -323,8 +326,67 @@ def test_strategic_provenance_and_recommendation_influence_are_counted_separatel
     assert metrics["cpu_generated_script_execution_count"] == 1
     assert metrics["strategic_llm_script_execution_count"] == 0
     assert metrics["direct_recommendation_influence_count"] == 1
+
+
+def test_strategic_requests_reconcile_invalidated_failed_completed_and_pending():
+    events = [
+        _event("model.request.created", .1, {"request_type": "strategic_scripts"},
+            request_id="done"),
+        _event("model.response", .2, {"request_type": "strategic_scripts", "status": "valid"}, request_id="done"),
+        _event("model.request.created", .3, {"request_type": "strategic_scripts"},
+            request_id="failed"),
+        _event("model.response", .4, {"request_type": "strategic_scripts", "status": "invalid"}, request_id="failed"),
+        _event("model.request.created", .5, {"request_type": "strategic_scripts"},
+            request_id="stale"),
+        _event("model.response", .6, {"request_type": "strategic_scripts", "status": "invalidated"}, request_id="stale"),
+        _event("model.request.created", .7, {"request_type": "strategic_scripts"},
+            request_id="pending"),
+    ]
+
+    metrics = _strategic_metrics(events, {})
+
+    assert (metrics["submitted_count"], metrics["completed_count"],
+        metrics["failed_count"], metrics["invalidated_count"],
+        metrics["pending_count"]) == (4, 1, 1, 1, 1)
+
+
+def test_script_contribution_counts_require_complete_verified_invocations():
+    events = [
+        _event("gcastarter.script_arbitration", 1, {"script_execution_id": "cpu-done",
+            "script_id": "cpu", "selected_source": "notebook_script_explorer",
+            "dispatched_ms": 100, "script_provenance": "cpu_generated",
+            "strategic_recommendation_influence": True, "step_count": 2}),
+        _event("gcastarter.gameplay_execution_evidence", 1.1, {
+            "script_execution_id": "cpu-done", "script_id": "cpu",
+            "physical_execution_status": "completed", "physical_execution_verified": True,
+            "step_index": 0, "required_step_count": 2}),
+        _event("gcastarter.gameplay_execution_evidence", 1.2, {
+            "script_execution_id": "cpu-done", "script_id": "cpu",
+            "physical_execution_status": "completed", "physical_execution_verified": True,
+            "step_index": 1, "required_step_count": 2}),
+        _event("gcastarter.script_arbitration", 2, {"script_execution_id": "partial",
+            "script_id": "llm", "selected_source": "gcastarter_strategic_script",
+            "dispatched_ms": 100, "script_provenance": "strategic_llm",
+            "step_count": 2}),
+        _event("gcastarter.gameplay_execution_evidence", 2.1, {
+            "script_execution_id": "partial", "script_id": "llm",
+            "physical_execution_status": "completed", "physical_execution_verified": True,
+            "step_index": 0, "required_step_count": 2}),
+        _event("gcastarter.script_arbitration", 3, {"selected_source": "none",
+            "script_id": None, "script_execution_id": None}),
+    ]
+
+    metrics = _strategic_metrics(events, {})
+
+    assert metrics["selected_script_count"] == 2
+    assert metrics["dispatched_script_count"] == 2
+    assert metrics["completed_script_count"] == 1
+    assert metrics["partial_script_count"] == 1
+    assert metrics["completed_cpu_generated_script_count"] == 1
+    assert metrics["completed_strategic_generated_script_count"] == 0
+    assert metrics["completed_recommendation_influenced_script_count"] == 1
     assert metrics["selected_action_count"] == 2
-    assert metrics["dispatched_action_count"] == 1
+    assert metrics["dispatched_action_count"] == 2
     assert metrics["completed_action_count"] == 1
 
 

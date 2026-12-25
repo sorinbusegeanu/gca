@@ -238,6 +238,7 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     from agents._gcastarter.start_restart import _classify_lifecycle
     lines = _joined_lines([region for region in regions if not region.get("targeted")])
     targeted_numeric_scores = []
+    synthetic_score_line_indices = set()
     targeted_score_unresolved = False
     for index, region in enumerate(regions):
         if not region.get("targeted"):
@@ -263,6 +264,7 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
                 continue
             if re.fullmatch(r"[\s\d.,+-]+", recognized):
                 target_text = f"Score: {numeric.group(0)}"
+                synthetic_score_line_indices.add(len(lines))
                 targeted_numeric_scores.append((numeric.group(0), index,
                     list(region["bbox"])))
             else:
@@ -288,19 +290,21 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     score_label_pattern = re.compile(
         r"\b(high\s*score|best\s*score|current\s*score|score)\s*[:#]?\s*"
         r"[$£€]?\s*([0-9]+(?:\.[0-9]+)?)\b", re.I)
-    for line in lines:
+    for line_index, line in enumerate(lines):
         for match in score_label_pattern.finditer(line["text"]):
+            synthetic_label = line_index in synthetic_score_line_indices
             candidate = {"status": "found", "value": match.group(2),
                 "text": line["text"], "source_region_indices": line["region_indices"],
                 "source_bbox": line["bbox"], "confidence": line.get("confidence",
                     min((_region_confidence(regions[index]) for index in
                         line["region_indices"]), default=1.0)),
-                "validated_score_region": True}
+                "validated_score_region": True,
+                "synthetic_label": synthetic_label}
             if re.search(r"\b(?:high|best)\s*score\b", match.group(1), re.I):
                 high_score = candidate
             else:
-                candidate["label_rank"] = (2 if "current" in match.group(1).casefold()
-                    else 1)
+                candidate["label_rank"] = (0 if synthetic_label else
+                    2 if "current" in match.group(1).casefold() else 1)
                 score_candidates.append(candidate)
     for line in lines:
         line_confidence = line.get("confidence", min((_region_confidence(regions[index])
@@ -325,19 +329,16 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     unique_scores = {}
     for candidate in reliable_scores:
         previous = unique_scores.get(candidate["value"])
-        rank = (candidate.get("label_rank", 0),
-            bool(candidate["validated_score_region"]), candidate["confidence"])
+        rank = (candidate.get("label_rank", 0), candidate["confidence"])
         previous_rank = ((previous.get("label_rank", 0),
-            bool(previous["validated_score_region"]), previous["confidence"])
+            previous["confidence"])
             if previous else None)
         if previous is None or rank > previous_rank:
             unique_scores[candidate["value"]] = candidate
     ordered_scores = sorted(unique_scores.values(),
-        key=lambda item: (item.get("label_rank", 0), item["validated_score_region"],
-            item["confidence"]), reverse=True)
+        key=lambda item: (item.get("label_rank", 0), item["confidence"]), reverse=True)
     if len(ordered_scores) > 1 and (
             ordered_scores[0].get("label_rank", 0) == ordered_scores[1].get("label_rank", 0)
-            and ordered_scores[0]["validated_score_region"] == ordered_scores[1]["validated_score_region"]
             and ordered_scores[0]["confidence"] - ordered_scores[1]["confidence"] < .15):
         score = {"status": "uncertain", "value": None,
             "text": "conflicting score candidates have similar recognition confidence",
@@ -377,6 +378,8 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     score["high_score_source_region_indices"] = (high_score["source_region_indices"]
         if high_score else [])
     score["high_score_source_bbox"] = high_score["source_bbox"] if high_score else None
+    score["candidates"] = [dict(item) for item in sorted(score_candidates,
+        key=lambda item: (item.get("label_rank", 0), item["confidence"]), reverse=True)]
     targeted_resource_names = [str(region.get("indicator_name") or "").strip()
         for region in regions if region.get("targeted") and
         region.get("indicator_kind") == "resource" and region.get("indicator_name")]
