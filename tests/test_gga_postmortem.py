@@ -299,21 +299,33 @@ def test_registered_scripts_require_registration_event_and_proposals_are_separat
 
 def test_strategic_provenance_and_recommendation_influence_are_counted_separately():
     events = [
+        _event("model.request.created", .5, {"request_type": "strategic_scripts"},
+            request_id="req"),
         _event("gcastarter.script_arbitration", 1, {
             "script_id": "cpu-script", "script_execution_id": "cpu-invocation",
+            "selected_source": "notebook_script_explorer", "dispatched_ms": 100,
             "script_provenance": "cpu_generated",
             "strategic_recommendation_influence": True}, request_id="req"),
         _event("gcastarter.script_arbitration", 2, {
             "script_id": "llm-script", "script_execution_id": "llm-invocation",
+            "selected_source": "gcastarter_strategic_script", "dispatched_ms": 0,
             "script_provenance": "strategic_llm",
             "strategic_recommendation_influence": False}, request_id="req"),
+        _event("gcastarter.gameplay_execution_evidence", 1.5, {
+            "request_id": "req", "script_id": "cpu-script",
+            "script_execution_id": "cpu-invocation",
+            "execution_id": "cpu-invocation",
+            "physical_execution_status": "completed"}, request_id="req"),
     ]
 
     metrics = _strategic_metrics(events, {})
 
     assert metrics["cpu_generated_script_execution_count"] == 1
-    assert metrics["strategic_llm_script_execution_count"] == 1
+    assert metrics["strategic_llm_script_execution_count"] == 0
     assert metrics["direct_recommendation_influence_count"] == 1
+    assert metrics["selected_action_count"] == 2
+    assert metrics["dispatched_action_count"] == 1
+    assert metrics["completed_action_count"] == 1
 
 
 def test_repeated_actions_filters_singletons_and_keeps_renderer_field_names():

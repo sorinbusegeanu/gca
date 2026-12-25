@@ -5,6 +5,7 @@ from contextlib import redirect_stdout
 import base64
 from datetime import datetime, timezone
 import json
+import os
 from difflib import SequenceMatcher
 from pathlib import Path
 import re
@@ -324,8 +325,10 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     unique_scores = {}
     for candidate in reliable_scores:
         previous = unique_scores.get(candidate["value"])
-        rank = (bool(candidate["validated_score_region"]), candidate["confidence"])
-        previous_rank = ((bool(previous["validated_score_region"]), previous["confidence"])
+        rank = (candidate.get("label_rank", 0),
+            bool(candidate["validated_score_region"]), candidate["confidence"])
+        previous_rank = ((previous.get("label_rank", 0),
+            bool(previous["validated_score_region"]), previous["confidence"])
             if previous else None)
         if previous is None or rank > previous_rank:
             unique_scores[candidate["value"]] = candidate
@@ -534,12 +537,19 @@ def _recognize_screenshot(detector, recognizer, image_bytes, *,
 
 def _inference_device(paddle_module):
     """Use the installed Paddle CUDA backend when it exposes a device."""
+    requested = os.environ.get("GCA_PPOCR_DEVICE", "auto").strip().lower()
+    if requested == "cpu":
+        return "cpu"
+    if requested not in {"auto", "gpu", "gpu:0"}:
+        raise ValueError(f"unsupported GCA_PPOCR_DEVICE value: {requested!r}")
     try:
         if (paddle_module.is_compiled_with_cuda() and
                 int(paddle_module.device.cuda.device_count()) > 0):
             return "gpu:0"
     except Exception:
         pass
+    if requested in {"gpu", "gpu:0"}:
+        raise RuntimeError("GCA_PPOCR_DEVICE requests GPU but Paddle CUDA is unavailable")
     return "cpu"
 
 

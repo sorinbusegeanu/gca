@@ -148,6 +148,24 @@ def test_ppocr_worker_selects_gpu_only_when_cuda_device_is_available():
     assert _inference_device(cpu) == "cpu"
 
 
+def test_ppocr_worker_honors_explicit_cpu_device_override(monkeypatch):
+    from agents._gcastarter.ppocr_worker import _inference_device
+
+    class GpuPaddle:
+        @staticmethod
+        def is_compiled_with_cuda():
+            return True
+
+        class device:
+            class cuda:
+                @staticmethod
+                def device_count():
+                    return 1
+
+    monkeypatch.setenv("GCA_PPOCR_DEVICE", "cpu")
+    assert _inference_device(GpuPaddle) == "cpu"
+
+
 def test_ppocr_service_worker_delivers_source_correlated_resource_indicators():
     from agents._gcastarter.observation_tools import ScreenshotEvidence, ToolResult
     delivered = []
@@ -468,7 +486,9 @@ def test_ppocr_latest_frame_discard_notifies_source_tracker():
     service._queue.put({"source_observation_id": "old-observation"})
     service._closed = False
     service._lock = threading.Lock()
-    service.trace_writer = None
+    service_events = []
+    service.trace_writer = SimpleNamespace(emit=lambda kind, payload, **kwargs:
+        service_events.append((kind, dict(payload), kwargs)))
     discarded = []
 
     accepted = service.submit(SimpleNamespace(image_bytes=b"new", screenshot_path="",
@@ -478,6 +498,39 @@ def test_ppocr_latest_frame_discard_notifies_source_tracker():
 
     assert accepted
     assert discarded == ["old-observation"]
+    assert any(payload.get("state") == "discarded" and
+        payload.get("status") == "discarded" and
+        payload.get("source_observation_id") == "old-observation"
+        for _kind, payload, _kwargs in service_events)
+
+
+def test_indicator_result_is_rejected_when_submission_definition_changed():
+    import queue
+    import threading
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._score_source_lock = threading.Lock()
+    policy._indicator_source_generations = {"obs": 0}
+    policy._indicator_source_definitions = {"obs": [{"name": "Iron",
+        "kind": "resource", "bbox_normalized": [0, 0, .1, .1]}]}
+    policy._pending_indicator_results = queue.SimpleQueue()
+    policy._objective_indicators = [{"name": "Iron", "kind": "resource",
+        "bbox_normalized": [0, 0, .2, .2]}]
+    policy._indicator_baselines = {"iron": {"name": "Iron", "value": 8,
+        "source_observation_id": "old", "source_timestamp_s": 1}}
+    policy._score_context_generation = 0
+    policy._take_lifecycle_buffered_evidence = lambda _name, pending, _now: [pending.get_nowait()]
+    policy._indicator_numeric_value = GcaStarterGameplayMixin._indicator_numeric_value
+    policy._emit_debug_event = lambda *_args: None
+    policy._score_execution_history = []
+    policy._receive_indicator_result(SimpleNamespace(measurements={
+        "indicators": [{"name": "Iron", "kind": "resource", "value": 10}]}),
+        SimpleNamespace(observation_id="obs", timestamp_s=2))
+
+    assert GcaStarterGameplayMixin._collect_indicator_changes(policy, 2) == []
+    assert policy._indicator_baselines["iron"]["value"] == 8
 
 
 def test_submits_retained_regions_to_ppocr_service(monkeypatch):
@@ -800,6 +853,18 @@ def test_conflicting_score_candidates_use_confidence_or_remain_uncertain():
     regions[1]["confidence"] = .89
     score = extract_capabilities(regions, (160, 100))["GetScore"]
     assert score["status"] == "uncertain" and score["value"] is None
+
+
+def test_score_deduplication_preserves_explicit_current_label_priority():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    score = extract_capabilities([
+        {"text": "Score: 12", "bbox": [5, 5, 70, 22], "confidence": .99},
+        {"text": "Current Score: 12", "bbox": [5, 35, 100, 52], "confidence": .72},
+    ], (160, 100))["GetScore"]
+
+    assert score["value"] == "12"
+    assert score["source_region_indices"] == [1]
 
 
 def test_unlabelled_currency_is_resource_not_score():

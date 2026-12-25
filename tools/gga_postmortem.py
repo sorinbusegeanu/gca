@@ -1344,23 +1344,43 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
             registered.update((request_id, str(script.get("script_id"))) for script in
                 payload.get("registered_scripts", ()) or () if isinstance(script, Mapping)
                 and script.get("script_id"))
-    executed = {(row.get("request_id"), row.get("script_id")) for row in freshness_measurements}
-    recommendation_influenced = set()
-    strategic_provenance_executions = set()
-    cpu_provenance_executions = set()
+    arbitration = {}
     for event in events:
         if event.get("event_type") != "gcastarter.script_arbitration":
             continue
         payload = _payload(event)
-        execution_key = (str(_request_id(event) or ""),
-            str(payload.get("script_id") or ""),
-            str(payload.get("script_execution_id") or ""))
-        if payload.get("script_provenance") == "strategic_llm":
-            strategic_provenance_executions.add(execution_key)
-        elif payload.get("script_provenance") == "cpu_generated":
-            cpu_provenance_executions.add(execution_key)
-        if payload.get("strategic_recommendation_influence"):
-            recommendation_influenced.add(execution_key)
+        execution_id = str(payload.get("script_execution_id") or "")
+        script_id = str(payload.get("script_id") or "")
+        if not execution_id or not script_id or not payload.get("selected_source"):
+            continue
+        arbitration[execution_id] = {"request_id": str(_request_id(event) or ""),
+            "script_id": script_id, "script_provenance": payload.get("script_provenance"),
+            "influenced": bool(payload.get("strategic_recommendation_influence")),
+            "dispatched": _finite_number(payload.get("dispatched_ms")) is not None and
+                float(payload.get("dispatched_ms") or 0) > 0}
+    physical_status = {}
+    for event in events:
+        if event.get("event_type") != "gcastarter.gameplay_execution_evidence":
+            continue
+        payload = _payload(event)
+        execution_id = str(payload.get("script_execution_id") or
+            payload.get("execution_id") or "")
+        status = str(payload.get("physical_execution_status") or "").casefold()
+        if execution_id and status:
+            physical_status[execution_id] = status
+    completed_ids = {execution_id for execution_id, status in physical_status.items()
+        if status == "completed"}
+    selected_ids = set(arbitration)
+    dispatched_ids = {key for key, row in arbitration.items() if row["dispatched"]}
+    completed_ids &= selected_ids
+    executed = {(arbitration[key]["request_id"], arbitration[key]["script_id"])
+        for key in completed_ids}
+    recommendation_influenced = {key for key in completed_ids
+        if arbitration[key]["influenced"]}
+    strategic_provenance_executions = {key for key in completed_ids
+        if arbitration[key]["script_provenance"] == "strategic_llm"}
+    cpu_provenance_executions = {key for key in completed_ids
+        if arbitration[key]["script_provenance"] == "cpu_generated"}
     delays = {field: [row.get(field) for row in freshness_measurements]
         for field in ("source_to_response_s", "response_to_execution_s", "source_to_execution_s")}
     return {"submitted_count": len(requests),
@@ -1374,6 +1394,9 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
         "recommended_script_count": len(recommended), "registered_script_count": len(registered),
         "proposed_new_script_count": len(proposed),
         "executed_script_count": len(executed),
+        "selected_action_count": len(selected_ids),
+        "dispatched_action_count": len(dispatched_ids),
+        "completed_action_count": len(completed_ids),
         "strategic_llm_script_execution_count": len(strategic_provenance_executions),
         "cpu_generated_script_execution_count": len(cpu_provenance_executions),
         "direct_recommendation_influence_count": len(recommendation_influenced),

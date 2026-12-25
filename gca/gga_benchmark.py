@@ -8419,4 +8419,14 @@ _VERSION_EXECUTION_PROFILES["V3.4.2-GCA-Starter"] = {
         "; V3.4.2 uses the PP-OCRv6 tiny detector and recognizer from offline model inputs"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.2"}
+_VERSION_EXECUTION_PROFILES["V3.4.3-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.4.2-GCA-Starter"],
+    "starter_version": "V3.4.3",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.4.2-GCA-Starter"]["profile_description"] +
+        "; V3.4.3 corrects V6 spatial applicability, response staging, scheduler reset, "
+        "indicator provenance, memory compaction and validation, score ranking, OCR "
+        "queue terminal accounting, and physical strategic execution metrics"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.3"}

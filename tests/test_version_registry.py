@@ -70,8 +70,8 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.4.2"
-    assert BENCHMARK_VERSION == "V3.4.2-GCA-Starter"
+    assert VERSION == "V3.4.3"
+    assert BENCHMARK_VERSION == "V3.4.3-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
@@ -129,6 +129,7 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     assert "V3.4.0 adds selectable V6 simplified strategic prompts and a five-field response schema with findings-based episode knowledge" in profile["profile_description"]
     assert "V3.4.1 corrects V6 prompt compaction and time windows" in profile["profile_description"]
     assert "V3.4.2 uses the PP-OCRv6 tiny detector and recognizer from offline model inputs" in profile["profile_description"]
+    assert "V3.4.3 corrects V6 spatial applicability" in profile["profile_description"]
     assert "V3.3.108 grounds V5 object roles in game rules and temporal or outcome evidence" in profile["profile_description"]
     assert "prevents a positive active-game classification from being overridden by similarity to the initial screen" in profile["profile_description"]
     assert "requires lifecycle OCR evidence before visual similarity can trigger recovery from confirmed active gameplay" in profile["profile_description"]

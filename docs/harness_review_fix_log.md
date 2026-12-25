@@ -41,3 +41,44 @@ Re-read all six components and the final implementation independently of Loop 2 
 | Checks | 0 | 0 | 0 | 0 |
 | Enforcement | 0 | 0 | 0 | 0 |
 | **Total** | **1** | **0** | **0** | **1** |
+
+## V3.4.3 correction review — Loop 1 findings
+
+The owner supplied 14 confirmed defect IDs. Findings below retain those IDs in the description and continue the cumulative HCR numbering.
+
+| ID | Loop / component | Priority | Defect and evidence | Required correction | Status / verification |
+|---|---|---:|---|---|---|
+| HCR-002 | 1 / Instructions and memory (IM01) | P1 | Emergency compaction truncated serialized records and could omit plan or current objective context. | Keep complete records and core context inside the existing 3,000-token limit. | Implemented; prompt-budget suite passed |
+| HCR-003 | 1 / Instructions and memory (IM02) | P1 | Scene invalidation left objective measurements, changes and gameplay plan active. | Clear short-term scene state while retaining transferable findings. | Implemented; gameplay regression suite passed |
+| HCR-004 | 1 / Instructions and memory (IM03) | P1 | V6 findings consolidation did not consistently enforce configured word limits or protect against extra response fields. | Route findings through category consolidation, cap words, and whitelist V6 fields. | Implemented; V6 memory regression passed |
+| HCR-005 | 1 / Tools (TL01) | P1 | Score deduplication did not use the final selection's semantic label priority. | Apply current-score, generic-score, unlabelled and confidence ranking consistently. | Implemented; OCR suite passed |
+| HCR-006 | 1 / Tools (TL02) | P1 | Indicator validation failures could interfere with other response fields and accepted items lacked aggregate limit handling. | Validate each item independently, deduplicate and cap the catalogue while preserving existing valid entries. | Implemented; gameplay response suite passed |
+| HCR-007 | 1 / Tools (TL03) | P1 | Delayed OCR was interpreted with current indicator definitions and baselines did not follow definition changes. | Carry submission-time definitions, discard obsolete results and invalidate only changed/removed baselines. | Implemented; focused indicator regression passed |
+| HCR-008 | 1 / Execution environment (EE01) | P1 | Queue replacement silently discarded an OCR request without a terminal status. | Emit a terminal `discarded` event with source correlation. | Implemented; OCR service regression passed |
+| HCR-009 | 1 / Control flow (CF01) | P1 | New scripts were checked against live rather than same-response staged spatial memory. | Evaluate with staged findings, scripts and source metadata, then commit the validated response as one transaction. | Implemented; same-response spatial regression passed |
+| HCR-010 | 1 / Control flow (CF02) | P1 | Pending recommendation retention treated plan wording and progress as objective changes. | Preserve applicable unevaluated recommendations when the objective remains stable. | Implemented; pending recommendation regression passed |
+| HCR-011 | 1 / Control flow (CF03) | P1 | Context reset cleared pending responses without releasing the response-processing wait. | Set the processing event and wake the scheduler on reset. | Implemented; scheduler regression suite passed |
+| HCR-012 | 1 / Control flow (CF04) | P1 | Recovery scheduling did not consistently defer to StartRestart's ordinary attempts and assistance eligibility. | Gate strategic recovery through `needs_strategic_assistance`. | Implemented; lifecycle regression suite passed |
+| HCR-013 | 1 / Checks (CH01) | P1 | Arbitration records conflated selected, dispatched and physically completed actions, including empty records. | Count valid execution IDs and physical outcomes separately; retain CPU, strategic and recommendation-influence provenance. | Implemented; postmortem regression passed |
+| HCR-014 | 1 / Enforcement (EN01) | P1 | CPU mouse exploration registrations were gated as if all clicks depended on recognized targets. | Keep generic click, fire and combined mouse/keyboard exploration eligible; require target evidence only for recognized targets. | Implemented; CPU and spatial gameplay suites passed |
+| HCR-015 | 1 / Enforcement (EN02) | P1 | Persistent spatial applicability was not tied to each action's matching target evidence. | Validate every target-dependent coordinate against current evidence and expire it when that evidence is invalid. | Implemented; persistent spatial applicability regression passed |
+
+## Loop 2 — reassessment
+
+Re-inspected all six harness components after the changes. The staged response state now supplies spatial memory to same-response applicability; scene invalidation clears objective baselines and queued readings; unchanged objective definitions retain their baselines while removed or changed definitions reject delayed results. The response-processing event is released on context reset, and independent cadence fields remain separate. Generic CPU mouse actions stay in the normal candidate pool, while target coordinates with conflicting explicit spatial evidence are rejected. The consolidated relevant regression run passed 717 tests, skipped 2 tests requiring unavailable local screenshots, and deselected 3 retained-artifact/GPU-selection cases. The GPU-selection case passed separately.
+
+## Loop 3 — final reassessment
+
+Re-read the final active implementation and tests across instructions/memory, tools, execution environment, control flow, checks and enforcement. Confirmed the 14 V3.4.3 corrections above remain present and no additional distinct confirmed defect was established. The same relevant regression set passed (717 passed, 2 skipped, 3 deselected); the separate GPU device-selection regression passed. No gameplay benchmark was run, so normalized score impact remains unvalidated. Three additional suspected issues remain unresolved because their identifiers and supporting evidence were not included in the request.
+
+## V3.4.3 review totals
+
+| Component | Loop 1 | Loop 2 | Loop 3 | Total |
+|---|---:|---:|---:|---:|
+| Instructions and memory | 3 | 0 | 0 | 3 |
+| Tools | 3 | 0 | 0 | 3 |
+| Execution environment | 1 | 0 | 0 | 1 |
+| Control flow | 4 | 0 | 0 | 4 |
+| Checks | 1 | 0 | 0 | 1 |
+| Enforcement | 2 | 0 | 0 | 2 |
+| **Total** | **14** | **0** | **0** | **14** |

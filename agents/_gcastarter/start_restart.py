@@ -698,7 +698,8 @@ class StartRestart:
     def needs_strategic_assistance(self) -> bool:
         """Whether recovery is exhausted or a completed attempt did not confirm play."""
         exhausted = not self._candidates or self._candidate_index >= len(self._candidates)
-        unconfirmed = bool(self._recovery_attempt_history)
+        unconfirmed = any(item.get("status") == "completed"
+            for item in self._recovery_attempt_history if isinstance(item, Mapping))
         return (self.state in {"start", "restart"} and self._previous_attempt is None and
             (exhausted or unconfirmed))
 

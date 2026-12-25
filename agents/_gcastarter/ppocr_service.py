@@ -186,6 +186,16 @@ class PPOCRService:
                 on_discard(str(discarded.get("source_observation_id") or ""))
             except Exception:
                 _LOGGER.exception("PP-OCR discard callback failed")
+        if isinstance(discarded, Mapping) and self.trace_writer is not None:
+            discarded_id = str(discarded.get("source_observation_id") or "")
+            self.trace_writer.emit("gcastarter.ppocrv5", {
+                "state": "discarded", "status": "discarded",
+                "reason": "queue_capacity_replaced_oldest_request",
+                "source_observation_id": discarded_id,
+                "game_timestamp_s": discarded.get("game_timestamp_s"),
+            }, elapsed_s=discarded.get("game_timestamp_s"),
+                correlations={"observation_id": discarded_id} if discarded_id else None,
+                critical=False)
         if self.trace_writer is not None:
             self.trace_writer.emit("gcastarter.ppocrv5", {
                 "state": "started",
@@ -451,7 +461,7 @@ class _PPOCRProcess:
             self.root / "data/experiments/.ppocrv5-venv/bin/python")))
         worker = Path(__file__).with_name("ppocr_worker.py")
         if not python.is_file():
-            raise FileNotFoundError(f"PP-OCRv5 Python environment not found: {python}")
+            raise FileNotFoundError(f"PP-OCR worker Python interpreter not found: {python}")
         env = os.environ.copy()
         env["PYTHONPATH"] = os.pathsep.join(filter(None,
             [str(self.root), env.get("PYTHONPATH", "")]))
