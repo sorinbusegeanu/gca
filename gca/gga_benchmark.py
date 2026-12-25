@@ -8374,3 +8374,20 @@ _VERSION_EXECUTION_PROFILES["V3.3.122-GCA-Starter"] = {
         "; V3.3.122 aligns V5 script recommendations with proposed new actions and idle intent",
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.121"}
+_VERSION_EXECUTION_PROFILES["V3.3.123-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.122-GCA-Starter"],
+    "starter_version": "V3.3.123",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.122-GCA-Starter"]["profile_description"] +
+        "; V3.3.123 isolates auxiliary validation, prioritizes new scripts, "
+        "grounds object identity and resolves overlapping failure evidence",
+}
+_VERSION_EXECUTION_PROFILES["V3.3.124-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.3.123-GCA-Starter"],
+    "starter_version": "V3.3.124",
+    "profile_description": _VERSION_EXECUTION_PROFILES[
+        "V3.3.123-GCA-Starter"]["profile_description"] +
+        "; V3.3.124 ignores and records unrecognized strategic-response metadata "
+        "without discarding valid script actions or memory updates",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.3.124"}

@@ -668,6 +668,23 @@ class NotebookExplorer:
                 best, best_score = arm, score
         return best
 
+    def _is_idle_arm(self, arm: tuple[Any, ...]) -> bool:
+        if arm == ("idle",):
+            return True
+        signature = getattr(self, "_action_signatures", {}).get(arm)
+        if not isinstance(signature, (tuple, list)) or not signature:
+            return False
+        if len(signature) == 5 and signature[0] == "action":
+            return not (signature[1] or signature[2] or signature[3] is not None or
+                signature[4])
+        for step in signature:
+            if not isinstance(step, (tuple, list)) or len(step) < 4:
+                return False
+            keys, buttons, position, wheel = step[:4]
+            if keys or buttons or position is not None or wheel:
+                return False
+        return True
+
     def _action(self, info: Mapping[str, Any], arm: tuple[Any, ...]) -> dict[str, Any]:
         if arm[0] == "script":
             return {"action": "script_ref", "script_id": str(arm[1])}
@@ -834,7 +851,8 @@ class NotebookExplorer:
                     continue
         return False
 
-    def select_action(self, *, recommended_arms=(), excluded_arms=()) -> dict[str, Any]:
+    def select_action(self, *, recommended_arms=(), excluded_arms=(),
+                      priority_arms=()) -> dict[str, Any]:
         """Advance exploration and return one new CPU proposal."""
         externally_excluded = set(excluded_arms or ())
         context_exclusions = {arm for arm in self._failure_excluded_arms
@@ -845,9 +863,19 @@ class NotebookExplorer:
             not row.get("resolved_by_objective_progress")
             for semantic in self._semantic_action_signatures(row.get("action_signature"))}
         excluded = externally_excluded | context_exclusions
+        priority = set(priority_arms or ()) - excluded
         candidates = [arm for arm in self.arms if arm not in excluded and
             not (self._semantic_action_signatures(self._action_signatures.get(arm)) &
                 failed_signatures)]
+        applicable_priority = [arm for arm in candidates if arm in priority and
+            not self._is_idle_arm(arm)]
+        recommendations = set(recommended_arms or ()) - excluded
+        explicitly_waiting = (not applicable_priority and bool(recommendations) and
+            all(self._is_idle_arm(arm) for arm in recommendations))
+        if not explicitly_waiting:
+            non_idle = [arm for arm in candidates if not self._is_idle_arm(arm)]
+            if non_idle:
+                candidates = non_idle
         if not candidates:
             # Do not immediately repeat a directly failed action. If every
             # supported arm is excluded, use a neutral wait until context or
@@ -862,7 +890,19 @@ class NotebookExplorer:
                 return self._action(self._selection_info, self.arm)
         if not candidates:
             raise ValueError("CPU exploration has no eligible action candidates")
-        recommendations = set(recommended_arms or ()) - excluded
+        applicable_priority = [arm for arm in candidates if arm in priority and
+            not self._is_idle_arm(arm)]
+        if applicable_priority:
+            self.arm = self._choose(candidates=applicable_priority)
+            self.arm_age = 0
+            self._last_selection_details = {
+                "mechanism": "ucb_new_script_first_attempt",
+                "strategic_recommendation_influence": False,
+                "recommended_candidate_count": len(recommendations),
+                "selected_arm": self.arm,
+            }
+            self.last_kind = "arm"
+            return self._action(self._selection_info, self.arm)
         untried_recommendations = [arm for arm in candidates
             if arm in recommendations and arm not in self._strategic_recommendation_attempted]
         if untried_recommendations:

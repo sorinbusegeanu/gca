@@ -171,6 +171,19 @@ def retain_gameplay_plan(current: str, proposed: str) -> str:
     return proposed.strip()
 
 
+def is_complete_gameplay_plan(value: Any) -> bool:
+    """Check the V5 replacement-plan headings and their non-empty sections."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    headings = list(re.finditer(r"\b(OBJECTIVE|PLAN|PROGRESS)\s*:\s*", value,
+        flags=re.IGNORECASE))
+    if [match.group(1).upper() for match in headings] != [
+            "OBJECTIVE", "PLAN", "PROGRESS"]:
+        return False
+    return all(value[match.end():headings[index + 1].start() if index + 1 < len(headings)
+        else len(value)].strip() for index, match in enumerate(headings))
+
+
 def describe_script_steps(steps: list[dict[str, Any]]) -> str:
     """Build compact executable notation from normalized timed steps."""
     descriptions: list[str] = []
@@ -483,6 +496,8 @@ class ResponseValidation:
     deduplicated_script_ids: dict[str, str] = field(default_factory=dict)
     gameplay_plan: str = ""
     memory_updates: Any = field(default_factory=list)
+    ignored_response_fields: list[str] = field(default_factory=list)
+    ignored_response_field_count: int = 0
 
 
 class ScriptLibrary:
@@ -604,13 +619,15 @@ def validate_response(response: Any, library: ScriptLibrary, *,
     base_fields = {"recommended_script_ids", "new_scripts", "findings"}
     optional_fields = {"objective_indicators", "recovery_action", "gameplay_plan",
         "memory_updates"}
-    if require_episode_memory and isinstance(response, Mapping) and "memory_updates" not in response:
-        raise ValueError("strategic response is missing required memory_updates")
-    if require_gameplay_plan and isinstance(response, Mapping) and "gameplay_plan" not in response:
-        raise ValueError("strategic response is missing required gameplay_plan")
-    if not isinstance(response, Mapping) or not frozenset(base_fields) <= frozenset(response) or \
-            not frozenset(response) <= frozenset(base_fields | optional_fields):
+    if not isinstance(response, Mapping) or not frozenset(base_fields) <= frozenset(response):
         raise ValueError("strategic response must contain the script fields and optional objective_indicators")
+    allowed_fields = base_fields | optional_fields
+    ignored_fields = sorted(str(key) for key in response if key not in allowed_fields)
+    ignored_response_fields = ignored_fields[:20]
+    # Models sometimes add analysis or auxiliary fields outside the declared
+    # response contract. Ignore those fields while retaining strict validation
+    # for every supported field and action proposal below.
+    response = {key: value for key, value in response.items() if key in allowed_fields}
     recommendations, new_scripts, findings = (response["recommended_script_ids"],
         response["new_scripts"], response["findings"])
     objective_indicators = validate_objective_indicators(
@@ -619,14 +636,10 @@ def validate_response(response: Any, library: ScriptLibrary, *,
     if (not isinstance(gameplay_plan, str) or len(gameplay_plan) > 700 or
             len(gameplay_plan.split()) > MAX_GAMEPLAY_PLAN_WORDS):
         raise ValueError("gameplay_plan must be a string of at most 50 words")
+    # Memory is committed by the response coordinator independently of action
+    # validation. Keep the raw value there so a malformed memory batch cannot
+    # reject otherwise valid script proposals here.
     memory_updates = response.get("memory_updates", [])
-    from jsonschema import Draft202012Validator
-    memory_errors = list(Draft202012Validator(
-        STRATEGIC_RESPONSE_SCHEMA["properties"]["memory_updates"]).iter_errors(
-            memory_updates))
-    if memory_errors:
-        raise ValueError("memory_updates " + "; ".join(error.message
-            for error in memory_errors[:4]))
     recovery_action = validate_recovery_action(response.get("recovery_action"))
     if (not isinstance(recommendations, list) or any(not isinstance(item, str) or not item
             for item in recommendations) or len(set(recommendations)) != len(recommendations)):
@@ -724,7 +737,8 @@ def validate_response(response: Any, library: ScriptLibrary, *,
     return ResponseValidation(valid_recommendations, registered, rejected,
                               rejected_recommendations, findings, objective_indicators,
                               recovery_action, renamed_script_ids,
-                              deduplicated_script_ids, gameplay_plan, memory_updates)
+                              deduplicated_script_ids, gameplay_plan, memory_updates,
+                              ignored_response_fields, len(ignored_fields))
 
 
 def validate_recovery_action(value: Any) -> dict[str, Any] | None:

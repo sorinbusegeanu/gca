@@ -1,0 +1,9 @@
+
+## GCA score optimization — Blarglike (started 2026-12-25 08:03 CET)
+
+Benchmark command: `.venv/bin/python tools/gcastarter.py --strategic-prompt v5 --qwen4 --reasoning off --max-scripts 10 --max-words 100 --llm-freq 8 --sample-freq 0.4 --llm-img 10 --duration 300 --game blarglike --debug`
+Requested loop count: 10 total benchmark executions. Execution 1 is baseline; executions 2–10 are up to nine one-correction implementation iterations. Benchmark repetitions per version: 1.
+Starting implementation: V3.3.123. Settings will be preserved exactly; seed and actual agent configuration will be read from the generated run metadata.
+Current-working and best-performing Blarglike references: initialize from the completed baseline for this exact debug-enabled benchmark profile. Prior Blarglike runs used different benchmark settings and are not pooled unless the comparison tool confirms matching identity.
+
+Execution 1 debug-enabled baseline: launch pending.

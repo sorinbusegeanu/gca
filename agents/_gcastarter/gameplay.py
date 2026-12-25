@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -22,14 +23,15 @@ import numpy as np
 from harnesses.actions import ActionPlan, normalize_key
 from harnesses.base import Decision
 from agents._gcastarter.strategic_scripts import (
-    MAX_GAMEPLAY_PLAN_WORDS, ScriptLibrary, ScriptPriorityQueue, action_to_script, cpu_arm_to_script,
+    MAX_GAMEPLAY_PLAN_WORDS, STRATEGIC_RESPONSE_SCHEMA, ScriptLibrary, ScriptPriorityQueue,
+    action_to_script, cpu_arm_to_script, is_complete_gameplay_plan,
     format_execution_history, extract_execution_history_text, limit_findings_words, merge_objective_indicators,
     script_step_to_action, select_strategic_script_catalogue, strategic_response_schema,
     retain_gameplay_plan, script_has_spatial_target, validate_recovery_action,
 )
 from agents._gcastarter.episode_memory import (
     apply_memory_updates, apply_memory_updates_compacted,
-    expire_spatial_memory, format_episode_memory,
+    expire_spatial_memory, format_episode_memory, validate_spatial_identity_updates,
     format_episode_memory_budget,
     legacy_findings_updates,
 )
@@ -216,6 +218,7 @@ class GcaStarterGameplayMixin:
         self._strategic_history = deque(maxlen=MAX_EPISODE_EVIDENCE_RECORDS)
         self._previous_recommended_script_ids = []
         self._newly_registered_script_ids = []
+        self._pending_initial_script_ids = set()
         self._previous_script = None
         self._active_script = None
         self._active_script_step = 0
@@ -943,8 +946,12 @@ class GcaStarterGameplayMixin:
             rows = [dict(row) for row in history if
                 row.get("physical_execution_status") == "completed" and
                 row.get("execution_id") and
+                isinstance(row.get("started_at_s"), (int, float)) and
                 isinstance(row.get("completed_at_s"), (int, float)) and
-                start <= float(row["completed_at_s"]) <= float(source_time)]
+                start <= float(row["completed_at_s"]) and
+                float(row["started_at_s"]) <= float(source_time) and
+                (float(row["completed_at_s"]) <= float(source_time) or
+                    float(row["completed_at_s"]) <= float(now))]
             grouped = {}
             for row in rows:
                 grouped.setdefault(str(row["execution_id"]), []).append(row)
@@ -977,7 +984,7 @@ class GcaStarterGameplayMixin:
             status = ("unresolved_no_execution_evidence" if not execution_ids else
                 "unique_verified_execution" if len(execution_ids) == 1 and len(script_ids) == 1 else
                 "ambiguous_multiple_executions")
-            attribution_basis = ("single_input_bearing_execution_in_temporal_window"
+            attribution_basis = ("single_input_bearing_execution_overlapping_failure_time"
                 if status == "unique_verified_execution" else
                 "multiple_input_bearing_executions_in_temporal_window"
                 if execution_ids else "no_input_bearing_execution_in_temporal_window")
@@ -1625,6 +1632,7 @@ class GcaStarterGameplayMixin:
         self._strategic_batch_yield_request_id = None
         self._previous_recommended_script_ids = []
         self._newly_registered_script_ids = []
+        getattr(self, "_pending_initial_script_ids", set()).clear()
         self._strategic_screenshots.clear()
         self._strategic_history.clear()
         self._episode_memory = expire_spatial_memory(
@@ -1719,6 +1727,7 @@ class GcaStarterGameplayMixin:
         self._strategic_batch_yield_request_id = None
         self._previous_recommended_script_ids = []
         self._newly_registered_script_ids = []
+        getattr(self, "_pending_initial_script_ids", set()).clear()
         self._next_strategic_at = float(now) + float(
             getattr(self, "_strategic_initial_wait_s", STRATEGIC_INTERVAL_S))
         initial_wait = max(0.0, float(getattr(self, "_strategic_initial_wait_s",
@@ -2372,9 +2381,7 @@ class GcaStarterGameplayMixin:
         else:
             schema = strategic_response_schema(
                 max_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
-                max_words=int(getattr(self, "_strategic_max_words", 300)),
-                require_episode_memory=self.strategic_prompt_variant == "v5",
-                require_gameplay_plan=self.strategic_prompt_variant == "v5")
+                max_words=int(getattr(self, "_strategic_max_words", 300)))
             system_prompt = self._strategic_system_prompt()
         prompt, images, image_index, input_tokens = self._fit_strategic_input_budget(
             system_prompt, prompt, images, image_index, schema)
@@ -3670,24 +3677,72 @@ class GcaStarterGameplayMixin:
                 result.get("parsed"), Mapping) else result["parsed"]
             rejected_auxiliary_fields: list[dict[str, str]] = []
             raw_plan = parsed.get("gameplay_plan")
-            if ("gameplay_plan" in parsed and (not isinstance(raw_plan, str) or
+            if ((getattr(self, "strategic_prompt_variant", "v1") == "v5" and
+                    "gameplay_plan" not in parsed) or
+                    ("gameplay_plan" in parsed and (not isinstance(raw_plan, str) or
                     len(raw_plan) > 700 or
-                    len(raw_plan.split()) > MAX_GAMEPLAY_PLAN_WORDS)):
+                    len(raw_plan.split()) > MAX_GAMEPLAY_PLAN_WORDS or
+                    (getattr(self, "strategic_prompt_variant", "v1") == "v5" and
+                        not is_complete_gameplay_plan(raw_plan))))):
                 rejected_auxiliary_fields.append({"field": "gameplay_plan",
-                    "item": "value", "reason": "plan exceeded its 50-word or 700-character limit"})
-                proposed_scripts = parsed.get("new_scripts", [])
-                proposed_recommendations = parsed.get("recommended_script_ids", [])
-                proposal_count = sum(len(value) if isinstance(value, list)
-                    else int(bool(value)) for value in (proposed_scripts,
-                        proposed_recommendations))
-                if getattr(self, "strategic_prompt_variant", "v1") == "v5":
-                    if proposal_count:
-                        rejected_auxiliary_fields.append({"field": "gameplay_scripts",
-                            "item": str(proposal_count),
-                            "reason": "action proposals withheld because the required gameplay plan was invalid"})
-                    parsed["new_scripts"] = []
-                    parsed["recommended_script_ids"] = []
+                    "item": "value", "reason": ("required plan was missing" if
+                        "gameplay_plan" not in parsed else
+                        "plan failed the V5 format or exceeded its 50-word or "
+                        "700-character limit")})
                 parsed["gameplay_plan"] = ""
+            from jsonschema import Draft202012Validator
+            raw_memory_updates = parsed.get("memory_updates", [])
+            memory_errors = list(Draft202012Validator(
+                STRATEGIC_RESPONSE_SCHEMA["properties"]["memory_updates"]).iter_errors(
+                    raw_memory_updates))
+            memory_validation_error = None
+            if memory_errors:
+                memory_validation_error = "; ".join(error.message
+                    for error in memory_errors[:4])
+                rejected_auxiliary_fields.append({"field": "memory_updates",
+                    "item": "all", "reason": memory_validation_error[:160]})
+                parsed["memory_updates"] = []
+            raw_recommendations = parsed.get("recommended_script_ids", [])
+            if not isinstance(raw_recommendations, list):
+                rejected_auxiliary_fields.append({"field": "recommended_script_ids",
+                    "item": "all", "reason": "expected an array"})
+                parsed["recommended_script_ids"] = []
+            else:
+                normalized_recommendations = []
+                for index, candidate_id in enumerate(raw_recommendations):
+                    if (not isinstance(candidate_id, str) or not candidate_id or
+                            candidate_id in normalized_recommendations):
+                        rejected_auxiliary_fields.append({"field": "recommended_script_ids",
+                            "item": str(index), "reason": "expected a unique non-empty script ID"})
+                        continue
+                    if len(normalized_recommendations) < 5:
+                        normalized_recommendations.append(candidate_id)
+                    else:
+                        rejected_auxiliary_fields.append({"field": "recommended_script_ids",
+                            "item": str(index), "reason": "maximum of five recommendations"})
+                parsed["recommended_script_ids"] = normalized_recommendations
+            raw_scripts = parsed.get("new_scripts", [])
+            if not isinstance(raw_scripts, list):
+                rejected_auxiliary_fields.append({"field": "new_scripts", "item": "all",
+                    "reason": "expected an array"})
+                parsed["new_scripts"] = []
+            else:
+                max_new_scripts = max(0, int(getattr(self, "_strategic_max_scripts", 30)))
+                if len(raw_scripts) > max_new_scripts:
+                    rejected_auxiliary_fields.append({"field": "new_scripts",
+                        "item": str(len(raw_scripts) - max_new_scripts),
+                        "reason": "new script limit exceeded"})
+                    parsed["new_scripts"] = raw_scripts[:max_new_scripts]
+            if not isinstance(parsed.get("findings", ""), str):
+                rejected_auxiliary_fields.append({"field": "findings", "item": "all",
+                    "reason": "expected a string"})
+                parsed["findings"] = ""
+            elif (getattr(self, "strategic_prompt_variant", "v1") == "v5" and
+                    len(parsed.get("findings", "").split()) > int(getattr(
+                    self, "_strategic_max_words", 300))):
+                rejected_auxiliary_fields.append({"field": "findings", "item": "all",
+                    "reason": "findings word limit exceeded"})
+                parsed["findings"] = ""
             raw_indicators = parsed.get("objective_indicators", [])
             if isinstance(raw_indicators, list):
                 from agents._gcastarter.strategic_scripts import validate_objective_indicators
@@ -3699,10 +3754,16 @@ class GcaStarterGameplayMixin:
                         rejected_auxiliary_fields.append({"field": "objective_indicators",
                             "item": str(index), "reason": str(exc)[:160]})
                 parsed["objective_indicators"] = accepted_indicators
-            elif raw_indicators:
+            elif "objective_indicators" in parsed:
                 rejected_auxiliary_fields.append({"field": "objective_indicators",
                     "item": "all", "reason": "expected an array"})
                 parsed["objective_indicators"] = []
+            try:
+                validate_recovery_action(parsed.get("recovery_action"))
+            except (TypeError, ValueError) as exc:
+                rejected_auxiliary_fields.append({"field": "recovery_action",
+                    "item": "all", "reason": str(exc)[:160]})
+                parsed["recovery_action"] = None
             if (getattr(self, "strategic_prompt_variant", "v1") != "v5" and
                     isinstance(parsed, dict) and isinstance(parsed.get("findings"), str)):
                 parsed["findings"] = limit_findings_words(parsed["findings"],
@@ -3712,8 +3773,6 @@ class GcaStarterGameplayMixin:
             validation = staged_library.validate_response(parsed,
                 max_new_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
                 max_findings_words=int(getattr(self, "_strategic_max_words", 300)),
-                require_episode_memory=(getattr(self, "strategic_prompt_variant", "v1") == "v5"),
-                require_gameplay_plan=(getattr(self, "strategic_prompt_variant", "v1") == "v5"),
                 forbidden_keys=getattr(self, "_lifecycle_keys", set()))
             prior_plan = str(getattr(self, "_gameplay_plan", "") or "")
             staged_plan = retain_gameplay_plan(prior_plan, validation.gameplay_plan)
@@ -3750,20 +3809,55 @@ class GcaStarterGameplayMixin:
                     not memory_updates):
                 memory_updates = legacy_findings_updates(
                     getattr(self, "_episode_memory", []), validation.findings)
-            memory_update_status = "applied"
+            memory_update_status = "applied" if memory_validation_error is None else "rejected_preserved"
             memory_update_compaction = None
-            try:
-                staged_memory = apply_memory_updates(
-                    getattr(self, "_episode_memory", []), memory_updates)
-            except ValueError as exc:
-                # Memory is auxiliary to actionable scripts and their plan. A
-                # well-formed over-budget memory remains auxiliary to actionable
-                # scripts and is compacted atomically without discarding them.
-                if "memory exceeds its" not in str(exc):
-                    raise
-                staged_memory, memory_update_compaction = apply_memory_updates_compacted(
-                    getattr(self, "_episode_memory", []), memory_updates)
-                memory_update_status = "applied_compacted"
+            memory_update_error = memory_validation_error
+            staged_memory = list(getattr(self, "_episode_memory", []))
+            if memory_validation_error is None:
+                try:
+                    if getattr(self, "strategic_prompt_variant", "v1") == "v5":
+                        observation_ids = set()
+                        for item in getattr(self, "_strategic_screenshots", ()):
+                            value = (item.get("observation_id") if isinstance(item, Mapping)
+                                else item[1] if isinstance(item, (tuple, list)) and len(item) > 1
+                                else getattr(item, "observation_id", None))
+                            if value:
+                                observation_ids.add(str(value))
+                        interaction_outcome_ids = set()
+                        for change in getattr(self, "_strategic_objective_changes", ()):
+                            if (not isinstance(change, Mapping) or
+                                    change.get("progress_attribution") != "action-associated" or
+                                    not isinstance(change.get("delta"), (int, float)) or
+                                    abs(float(change["delta"])) <= 1e-12):
+                                continue
+                            for execution in change.get("executions", ()) or ():
+                                if (isinstance(execution, Mapping) and
+                                        execution.get("physical_execution_status") == "completed" and
+                                        execution.get("execution_id")):
+                                    interaction_outcome_ids.add(str(execution["execution_id"]))
+                        context = getattr(self, "_context", None)
+                        game_rules = str(getattr(getattr(context, "game", None),
+                            "game_rules", "") or "")
+                        validate_spatial_identity_updates(memory_updates,
+                            getattr(self, "_episode_memory", []),
+                            known_observation_ids=observation_ids,
+                            interaction_outcome_ids=interaction_outcome_ids,
+                            game_rules=game_rules)
+                    staged_memory = apply_memory_updates(staged_memory, memory_updates)
+                except ValueError as exc:
+                    if "memory exceeds its" in str(exc):
+                        try:
+                            staged_memory, memory_update_compaction = apply_memory_updates_compacted(
+                                staged_memory, memory_updates)
+                            memory_update_status = "applied_compacted"
+                        except (TypeError, ValueError) as compact_exc:
+                            memory_update_status = "rejected_preserved"
+                            memory_update_error = str(compact_exc)
+                            staged_memory = list(getattr(self, "_episode_memory", []))
+                    else:
+                        memory_update_status = "rejected_preserved"
+                        memory_update_error = str(exc)
+                        staged_memory = list(getattr(self, "_episode_memory", []))
             previous_state = {
                 "library": self._script_library.scripts,
                 "queue": list(self._script_queue),
@@ -3774,6 +3868,7 @@ class GcaStarterGameplayMixin:
                 "plan": getattr(self, "_gameplay_plan", ""),
                 "recommended": getattr(self, "_previous_recommended_script_ids", []),
                 "registered": getattr(self, "_newly_registered_script_ids", []),
+                "pending_initial": set(getattr(self, "_pending_initial_script_ids", set())),
                 "queued_request": getattr(self, "_queued_batch_request_id", None),
                 "yield_request": getattr(self, "_strategic_batch_yield_request_id", None),
                 "recommendation_attempted": set(getattr(self.explorer,
@@ -3791,6 +3886,9 @@ class GcaStarterGameplayMixin:
                 self._strategic_batch_yield_request_id = request_key
                 self._previous_recommended_script_ids = list(queue_ids)
                 self._newly_registered_script_ids = registered_script_ids
+                pending_initial = set(getattr(self, "_pending_initial_script_ids", set()))
+                pending_initial.update(registered_script_ids)
+                self._pending_initial_script_ids = pending_initial
                 reset_attempts = getattr(self.explorer, "reset_recommendation_attempts", None)
                 if callable(reset_attempts):
                     reset_attempts()
@@ -3804,6 +3902,7 @@ class GcaStarterGameplayMixin:
                 self._gameplay_plan = previous_state["plan"]
                 self._previous_recommended_script_ids = previous_state["recommended"]
                 self._newly_registered_script_ids = previous_state["registered"]
+                self._pending_initial_script_ids = previous_state["pending_initial"]
                 self._queued_batch_request_id = previous_state["queued_request"]
                 self._strategic_batch_yield_request_id = previous_state["yield_request"]
                 attempts = getattr(self.explorer, "_strategic_recommendation_attempted", None)
@@ -3837,8 +3936,11 @@ class GcaStarterGameplayMixin:
                 "gameplay_plan": validation.gameplay_plan,
                 "memory_updates": memory_updates,
                 "memory_update_status": memory_update_status,
+                "memory_update_error": memory_update_error,
                 "memory_update_compaction": memory_update_compaction,
                 "rejected_auxiliary_fields": rejected_auxiliary_fields,
+                "ignored_response_fields": validation.ignored_response_fields,
+                "ignored_response_field_count": validation.ignored_response_field_count,
                 "episode_memory": list(self._episode_memory),
                 "objective_indicators": list(self._objective_indicators)}
             if writer is not None:
@@ -4451,13 +4553,34 @@ class GcaStarterGameplayMixin:
                     selected_id = ""
                     failed_selection_arms = set(stale_spatial_arms)
                     cpu_action = None
+                    pending_initial_ids = set(getattr(self,
+                        "_pending_initial_script_ids", set()))
+                    applicable_initial_arms = []
+                    for script_id in pending_initial_ids:
+                        arm = ("script", script_id)
+                        if (arm in getattr(self.explorer, "arms", ()) and
+                                arm not in failed_selection_arms and
+                                self._script_is_applicable(script_id, now,
+                                    now_monotonic=time.monotonic())):
+                            applicable_initial_arms.append(arm)
                     max_selection_attempts = max(1, len(getattr(self.explorer, "arms", ())) + 1)
                     for _attempt in range(max_selection_attempts):
-                        raw_action = self.explorer.select_action(
-                            recommended_arms=[("script", script_id)
+                        selection_kwargs = {
+                            "recommended_arms": [("script", script_id)
                                 for script_id in recommended_ids
                                 if ("script", script_id) not in failed_selection_arms],
-                            excluded_arms=failed_selection_arms)
+                            "excluded_arms": failed_selection_arms}
+                        try:
+                            parameters = inspect.signature(
+                                self.explorer.select_action).parameters.values()
+                            supports_priority = any(parameter.name == "priority_arms" or
+                                parameter.kind == inspect.Parameter.VAR_KEYWORD
+                                for parameter in parameters)
+                        except (TypeError, ValueError):
+                            supports_priority = False
+                        if supports_priority:
+                            selection_kwargs["priority_arms"] = applicable_initial_arms
+                        raw_action = self.explorer.select_action(**selection_kwargs)
                         cpu_action = self._cpu_action(raw_action) if raw_action else None
                         selected_details = dict(getattr(self.explorer,
                             "_last_selection_details", {}) or {})
@@ -4511,6 +4634,9 @@ class GcaStarterGameplayMixin:
                                 if item != selected_id])
                             recommended_ids.discard(selected_id)
                     if selected_script is not None:
+                        if selected_id in pending_initial_ids:
+                            pending_initial_ids.discard(selected_id)
+                            self._pending_initial_script_ids = pending_initial_ids
                         cpu_action = {"action": "script_ref", "script_id": selected_id}
                     else:
                         cpu_action = None

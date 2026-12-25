@@ -3082,12 +3082,19 @@ def test_strategic_response_with_mismatched_submission_id_preserves_pending_meta
     assert policy._metrics["gcastarter_strategic_invalidated_responses"] == 1
 
 
-def test_strategic_response_application_is_atomic_when_memory_update_fails():
+@pytest.mark.parametrize("memory_updates", [
+    [{"op": "UPDATE", "entry_id": "missing", "content": "Bad."}],
+    [{"op": "ADD", "id": "duplicate", "category": "MECHANICS", "content": "One."},
+     {"op": "ADD", "id": "duplicate", "category": "MECHANICS", "content": "Two."}],
+])
+def test_invalid_memory_update_preserves_memory_and_does_not_block_valid_actions(
+        memory_updates):
     from agents.gcastarter import GcaStarterPolicy
     from agents._gcastarter.strategic_scripts import ScriptLibrary, ScriptPriorityQueue
 
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
     policy.strategic_prompt_variant = "v5"
+    policy.strategic_model_id = "test-model"
     policy._script_library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
     existing = policy._script_library.register_cpu_script({"script_id": "existing", "steps": [{
         "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
@@ -3104,8 +3111,10 @@ def test_strategic_response_application_is_atomic_when_memory_update_fails():
             "wheel": 0, "duration_ms": 200}]}], "findings": "",
         "objective_indicators": [{"name": "New score", "kind": "score",
             "bbox_normalized": [.8, .8, .9, .9], "reward_semantics": {"direction": "increase"}}],
-        "memory_updates": [{"op": "UPDATE", "entry_id": "missing", "content": "Bad."}],
-        "gameplay_plan": "OBJECTIVE: new target"}
+        "memory_updates": memory_updates,
+        "gameplay_plan": "OBJECTIVE: collect score PLAN: move PROGRESS: start",
+        "analysis": "Keep the valid new action.",
+        "spatial_updates": [{"id": "player", "content": "uncertain"}]}
     policy._strategic_completed = ("atomic-1", {"parsed": response}, .1, None, 1., 1.1)
     submission = {"request_id": "atomic-1", "context_generation": 0,
         "request_type": "strategic_scripts"}
@@ -3118,21 +3127,28 @@ def test_strategic_response_application_is_atomic_when_memory_update_fails():
     policy._lifecycle_keys = set()
     policy._script_origin_request_ids = {}
     policy._metrics = {}
-    policy._trace_writer = None
+    events = []
+    policy._trace_writer = type("Trace", (), {"emit": lambda self, *args, **kwargs:
+        events.append((args, kwargs))})()
     policy.debug_dump_writer = None
 
     policy._harvest_strategic_response(type("Observation", (), {"t": 2., "episode_id": "ep"})())
 
-    assert policy._script_library.scripts == {"existing": existing}
-    assert list(policy._script_queue) == ["existing"]
-    assert policy.explorer.arms == [("script", "existing")]
-    assert policy._objective_indicators[0]["name"] == "Old score"
+    assert set(policy._script_library.scripts) == {"existing", "new"}
+    assert list(policy._script_queue) == ["new"]
+    assert policy.explorer.arms == [("script", "existing"), ("script", "new")]
+    assert "New score" in {item["name"] for item in policy._objective_indicators}
     assert policy._episode_memory == [{"id": "known", "category": "MECHANICS", "content": "Known."}]
-    assert policy._gameplay_plan == "OBJECTIVE: old"
-    assert policy._metrics["gcastarter_strategic_validation_errors"] == 1
+    assert policy._gameplay_plan == "OBJECTIVE: collect score PLAN: move PROGRESS: start"
+    assert policy._metrics.get("gcastarter_strategic_validation_errors", 0) == 0
+    response_event = next(args[1] for args, _ in events if args[0] == "model.response")
+    assert response_event["ignored_response_fields"] == ["analysis", "spatial_updates"]
+    assert response_event["ignored_response_field_count"] == 2
 
 
-def test_invalid_plan_withholds_scripts_but_preserves_other_auxiliary_fields():
+@pytest.mark.parametrize("invalid_plan", [" ".join(["target"] * 51), None,
+    "Just move to the bright block"])
+def test_invalid_plan_preserves_valid_scripts_and_previous_plan(invalid_plan):
     from agents.gcastarter import GcaStarterPolicy
     from agents._gcastarter.strategic_scripts import ScriptLibrary, ScriptPriorityQueue
 
@@ -3161,8 +3177,9 @@ def test_invalid_plan_withholds_scripts_but_preserves_other_auxiliary_fields():
             "kind": "resource", "bbox_normalized": [.8, 0, 1, .1],
             "reward_semantics": {"direction": "increase"}}],
         "memory_updates": [{"op": "ADD", "id": "too-large",
-            "category": "SPATIAL", "content": "".join(["position "] * 31)}],
-        "gameplay_plan": " ".join(["target"] * 51)}
+            "category": "SPATIAL", "content": "Identity: UNCERTAIN Evidence: "
+                "OBSERVATION observation_id=obs-1 " + " ".join(["position"] * 31)}],
+        **({} if invalid_plan is None else {"gameplay_plan": invalid_plan})}
     policy._strategic_completed = ("salvage-1", {"parsed": response}, .1, None, 1., 1.1)
     submission = {"request_id": "salvage-1", "context_generation": 0,
         "request_type": "strategic_scripts"}
@@ -3183,18 +3200,21 @@ def test_invalid_plan_withholds_scripts_but_preserves_other_auxiliary_fields():
     policy._strategic_batch_yield_request_id = None
     policy._previous_recommended_script_ids = []
     policy._newly_registered_script_ids = []
+    policy._strategic_screenshots = [(1.0, "obs-1", b"")]
     policy._strategic_max_scripts = 10
 
     policy._harvest_strategic_response(type("Observation", (), {"t": 2., "episode_id": "ep"})())
 
-    assert "useful" not in policy._script_library.scripts
-    assert list(policy._script_queue) == []
+    assert "useful" in policy._script_library.scripts
+    assert list(policy._script_queue) == ["useful"]
+    assert policy._pending_initial_script_ids == {"useful"}
     assert policy._gameplay_plan == "OBJECTIVE: old"
     assert [item["name"] for item in policy._objective_indicators] == ["Battery"]
     assert policy._episode_memory == [
         {"id": "known", "category": "MECHANICS", "content": "Known fact."},
         {"id": "too-large", "category": "SPATIAL",
-         "content": " ".join(["position"] * 30)},
+         "content": "Identity: UNCERTAIN Evidence: OBSERVATION observation_id=obs-1 " +
+            " ".join(["position"] * 25)},
     ]
     assert policy._metrics.get("gcastarter_strategic_validation_errors", 0) == 0
     response_event = next(args[1] for args, _ in events if args[0] == "model.response")
@@ -3202,7 +3222,7 @@ def test_invalid_plan_withholds_scripts_but_preserves_other_auxiliary_fields():
     assert response_event["memory_update_status"] == "applied_compacted"
     assert response_event["memory_update_compaction"]["compacted_entry_ids"] == ["too-large"]
     assert {item["field"] for item in response_event["rejected_auxiliary_fields"]} == {
-        "objective_indicators", "gameplay_plan", "gameplay_scripts"}
+        "objective_indicators", "gameplay_plan"}
 
     malformed_auxiliary = {"recommended_script_ids": None, "new_scripts": None,
         "findings": "", "objective_indicators": [],
@@ -3224,6 +3244,156 @@ def test_invalid_plan_withholds_scripts_but_preserves_other_auxiliary_fields():
         "content": "Updated despite malformed action fields."}
     malformed_event = [args[1] for args, _ in events if args[0] == "model.response"][-1]
     assert malformed_event["status"] == "valid"
+
+
+def test_explorer_gives_new_applicable_script_first_opportunity_and_uses_idle_as_fallback():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=4)
+    idle = ("idle",)
+    old = ("script", "old")
+    new = ("script", "new")
+    explorer.arms = [idle, old, new]
+    explorer.arm = idle
+    explorer.stats[old] = [100.0, 1.0]
+    explorer.set_action_signatures({old: (("w",), (), None, 0, 100),
+        new: (("a",), (), None, 0, 100)})
+
+    action = explorer.select_action(priority_arms=[new])
+
+    assert action == {"action": "script_ref", "script_id": "new"}
+    assert explorer._last_selection_details["mechanism"] == "ucb_new_script_first_attempt"
+    action = explorer.select_action()
+    assert action["action"] == "script_ref"
+    assert action["script_id"] != "cpu-idle"
+
+    blocked = NotebookExplorer(seed=4)
+    blocked.arms = [idle]
+    assert blocked.select_action()["action"] == "wait"
+
+    idle_script = ("script", "cpu-idle-a77f8b3e4821")
+    work_script = ("script", "dig-nearby")
+    explorer.arms = [idle_script, work_script]
+    explorer.set_action_signatures({idle_script: (((), (), None, 0, 200),),
+        work_script: (((), ("left",), (.5, .5), 0, 200),)})
+    assert explorer.select_action()["script_id"] == "dig-nearby"
+    assert explorer.select_action(recommended_arms=[idle_script])["script_id"] == (
+        "cpu-idle-a77f8b3e4821")
+
+
+def test_direct_failure_exclusion_expires_when_gameplay_context_changes():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=1)
+    blocked = ("script", "blocked-target")
+    explorer.arms = [blocked]
+    explorer.set_context("before-blockage")
+    assert explorer.penalize_action(blocked, message="Unreachable block",
+        target_coordinates=(.7, .4), context_id="before-blockage",
+        action_signature=("action", (), ("left",), (.7, .4), 0))
+
+    explorer.set_context("after-navigation")
+    action = explorer.select_action()
+
+    assert action == {"action": "script_ref", "script_id": "blocked-target"}
+
+
+def test_v5_prompt_requires_evidence_and_marks_uncertain_object_identity():
+    import json
+    from pathlib import Path
+
+    profile = json.loads(Path("agents/_gcastarter/prompt_profiles/strategic_scripts_v2_v5.json")
+        .read_text())
+    prompt = profile["system_prompt"]
+    assert "Do not infer object identity from color or shape alone" in prompt
+    assert "mark it uncertain" in prompt
+    assert "repeated completed interactions produce no expected objective change" in prompt
+    assert "Every valid, newly registered applicable script receives one initial CPU execution opportunity" in profile["user_prompt"]
+
+
+def test_v5_spatial_memory_requires_explicit_identity_confidence_and_evidence():
+    from agents._gcastarter.episode_memory import validate_spatial_identity_updates
+
+    with pytest.raises(ValueError, match="Identity: CONFIRMED or UNCERTAIN"):
+        validate_spatial_identity_updates([{"op": "ADD", "id": "core",
+            "category": "SPATIAL", "content": "Core is offscreen to the right."}])
+    validate_spatial_identity_updates([{"op": "ADD", "id": "core",
+        "category": "SPATIAL", "content": "Identity: UNCERTAIN Core. "
+            "Evidence: OBSERVATION observation_id=obs-1; role not confirmed."}],
+        known_observation_ids={"obs-1"})
+    with pytest.raises(ValueError, match="screenshot alone cannot confirm"):
+        validate_spatial_identity_updates([{"op": "ADD", "id": "core",
+            "category": "SPATIAL", "content": "Identity: CONFIRMED Core. "
+                "Evidence: OBSERVATION observation_id=obs-1"}],
+            known_observation_ids={"obs-1"})
+    with pytest.raises(ValueError, match="reference a current observation"):
+        validate_spatial_identity_updates([{"op": "ADD", "id": "core",
+            "category": "SPATIAL", "content": "Identity: UNCERTAIN Core. "
+                "Evidence: OBSERVATION observation_id=bogus"}],
+            known_observation_ids=set())
+    prior = [{"id": "core", "category": "SPATIAL", "content":
+        "Identity: UNCERTAIN Core. Evidence: OBSERVATION observation_id=obs-1"}]
+    promotion = [{"op": "UPDATE", "entry_id": "core", "content":
+        "Identity: CONFIRMED Core. Evidence: CONTINUITY observation_ids=obs-1,obs-2"}]
+    with pytest.raises(ValueError, match="promoting an uncertain role"):
+        validate_spatial_identity_updates(promotion, prior,
+            known_observation_ids={"obs-1", "obs-2"})
+    confirmed = [{"op": "UPDATE", "entry_id": "core", "content":
+        "Identity: CONFIRMED Core. Evidence: INTERACTION execution_id=exec-1; "
+        "objective_change=stone+1"}]
+    validate_spatial_identity_updates(confirmed, prior,
+        interaction_outcome_ids={"exec-1"})
+    with pytest.raises(ValueError, match="recorded execution"):
+        validate_spatial_identity_updates(confirmed, prior,
+            interaction_outcome_ids=set())
+    staged_updates = [
+        {"op": "ADD", "id": "new-role", "category": "SPATIAL", "content":
+            "Identity: UNCERTAIN exit. Evidence: OBSERVATION observation_id=obs-1"},
+        {"op": "UPDATE", "entry_id": "new-role", "content": "The switch is the exit."},
+    ]
+    with pytest.raises(ValueError, match="typed Evidence"):
+        validate_spatial_identity_updates(staged_updates,
+            known_observation_ids={"obs-1"})
+    with pytest.raises(ValueError, match="quote a matching game rule"):
+        validate_spatial_identity_updates([{"op": "ADD", "id": "exit",
+            "category": "SPATIAL", "content": "Identity: CONFIRMED exit. "
+                "Evidence: RULE quote=\"the Core is the player\""}],
+            game_rules="The Core powers the station.")
+    validate_spatial_identity_updates([{"op": "ADD", "id": "exit",
+        "category": "SPATIAL", "content": "Identity: CONFIRMED exit. "
+            "Evidence: RULE quote=\"The Core powers the station\""}],
+        game_rules="The Core powers the station.")
+
+
+def test_unreachable_feedback_can_resolve_action_that_finished_after_failure_frame():
+    import queue
+    import threading
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._failure_message_events = [{"failure_event_id": "failure-1",
+        "source_timestamp_s": 1.4, "association_status": "unresolved_no_execution_evidence",
+        "revision": 1}]
+    policy._cpu_failure_execution_history = [{"execution_id": "exec-overlap",
+        "physical_execution_status": "completed", "arm": ("script", "dig-target"),
+        "started_at_s": 1.3, "completed_at_s": 1.6,
+        "requested_inputs": {"keys": [], "mouse_buttons": ["left"],
+            "mouse_position": [0.7, 0.4], "wheel": 0}}]
+    policy._strategic_interval_s = 3.0
+    policy._pending_cpu_failure_feedback = deque()
+    policy._pending_failure_event_ids = set()
+    policy._processed_failure_event_ids = set()
+
+    policy._resolve_pending_failure_events(1.4)
+    assert policy._failure_message_events[0]["association_status"] == (
+        "unresolved_no_execution_evidence")
+    policy._resolve_pending_failure_events(1.7)
+
+    failure = policy._failure_message_events[0]
+    assert failure["association_status"] == "unique_verified_execution"
+    assert failure["execution_id"] == "exec-overlap"
+    assert failure["script_id"] == "dig-target"
+    assert failure["target_coordinates"] == [0.7, 0.4]
 
 
 def test_explorer_uses_strategic_recommendations_as_learned_selection_prior():

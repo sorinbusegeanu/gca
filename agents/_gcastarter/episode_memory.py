@@ -15,6 +15,88 @@ CATEGORY_WORD_BUDGETS = {
 }
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
 _ENTRY_KEYS = {"id", "category", "content"}
+_SPATIAL_IDENTITY_STATUS = re.compile(
+    r"\bidentity\s*:\s*(confirmed|uncertain)\b", re.I)
+
+
+def validate_spatial_identity_updates(updates: Any,
+        current_memory: Any = (), *, known_observation_ids: Any = (),
+        interaction_outcome_ids: Any = (), game_rules: str = "") -> None:
+    """Require typed, trace-linkable identity evidence on spatial updates."""
+    existing = {entry.get("id"): entry for entry in current_memory
+        if isinstance(entry, Mapping)}
+    observations = {str(value) for value in known_observation_ids if value}
+    interactions = {str(value) for value in interaction_outcome_ids if value}
+    for operation in updates if isinstance(updates, (list, tuple)) else ():
+        if not isinstance(operation, Mapping):
+            continue
+        if operation.get("op") == "REMOVE":
+            existing.pop(operation.get("entry_id"), None)
+            continue
+        entry_id = operation.get("id", operation.get("entry_id"))
+        prior = existing.get(entry_id, {})
+        category = operation.get("category", prior.get("category"))
+        content = operation.get("content", prior.get("content", ""))
+        if category != "SPATIAL" or not isinstance(content, str):
+            continue
+        status_match = _SPATIAL_IDENTITY_STATUS.search(content)
+        evidence = re.search(r"\bevidence\s*:\s*(RULE|LABEL|CONTINUITY|INTERACTION|OBSERVATION)\b"
+            r"\s*([^\n]*)", content, re.I)
+        if not status_match or not evidence:
+            raise ValueError("SPATIAL notes require Identity: CONFIRMED or UNCERTAIN and "
+                "typed Evidence: RULE, LABEL, CONTINUITY, INTERACTION or OBSERVATION")
+        status = status_match.group(1).upper()
+        evidence_type = evidence.group(1).upper()
+        details = evidence.group(2)
+        if status == "CONFIRMED" and evidence_type == "OBSERVATION":
+            raise ValueError("a screenshot alone cannot confirm a SPATIAL object role")
+        if evidence_type == "RULE":
+            quoted_rule = re.search(r"(?:quote|text)\s*=\s*['\"]([^'\"]+)['\"]",
+                details, re.I)
+            if (not quoted_rule or not game_rules or
+                    quoted_rule.group(1).casefold() not in game_rules.casefold()):
+                raise ValueError("RULE identity evidence must quote a matching game rule")
+        elif evidence_type in {"LABEL", "OBSERVATION"}:
+            observation_id = re.search(r"\b(?:observation_id|observation_ids)\s*=\s*([\w:.-]+)",
+                details, re.I)
+            if (not observation_id or observation_id.group(1) not in observations):
+                raise ValueError("visual identity evidence must reference a current observation")
+            if evidence_type == "LABEL" and not re.search(r"\blabel\s*=\s*\S", details, re.I):
+                raise ValueError("LABEL identity evidence must include the visible label")
+        elif evidence_type == "CONTINUITY":
+            listed = re.search(r"\b(?:observation_ids|observations)\s*=\s*([\w:., -]+)",
+                details, re.I)
+            ids = [item.strip() for item in listed.group(1).split(",") if item.strip()] \
+                if listed else []
+            if len(ids) < 2 or not set(ids) <= observations:
+                raise ValueError("CONTINUITY identity evidence requires two current observation IDs")
+        elif evidence_type == "INTERACTION":
+            execution_id = re.search(r"\bexecution_id\s*=\s*([\w:.-]+)", details, re.I)
+            if (not execution_id or execution_id.group(1) not in interactions or
+                    not re.search(r"\bobjective_change\s*=\s*\S", details, re.I)):
+                raise ValueError("INTERACTION identity evidence requires a recorded execution "
+                    "with an objective outcome")
+        prior_status = _SPATIAL_IDENTITY_STATUS.search(str(prior.get("content", "")))
+        if (status == "CONFIRMED" and prior_status and
+                prior_status.group(1).upper() == "UNCERTAIN" and
+                evidence_type != "INTERACTION"):
+            raise ValueError("promoting an uncertain role to confirmed requires interaction evidence")
+        operation_type = operation.get("op")
+        if operation_type == "MERGE":
+            for source_id in operation.get("entry_ids", ()):
+                existing.pop(source_id, None)
+            existing[operation.get("id")] = {"category": operation.get("category"),
+                "content": operation.get("content", "")}
+        elif operation_type == "ADD":
+            existing[operation.get("id")] = {"category": operation.get("category"),
+                "content": operation.get("content", "")}
+        elif operation_type == "UPDATE":
+            staged = dict(prior)
+            if "category" in operation:
+                staged["category"] = operation["category"]
+            if "content" in operation:
+                staged["content"] = operation["content"]
+            existing[operation.get("entry_id")] = staged
 
 
 def _word_count(text: str) -> int:

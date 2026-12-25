@@ -14,24 +14,27 @@ def _base_response(**extra):
             "objective_indicators": [], **extra}
 
 
-def test_memory_update_operations_are_structurally_validated_by_response_validator():
+def test_response_validator_leaves_memory_operations_for_independent_validation():
     library = ScriptLibrary(allowed_keys=set(), allow_mouse=False)
     response = _base_response(memory_updates=[{"op": "ADD", "id": "rule",
         "category": "MECHANICS", "content": "A target grants points."}])
     assert validate_response(response, library).memory_updates == response["memory_updates"]
     response["memory_updates"] = [{"op": "ADD", "id": "rule", "content": "Missing category."}]
-    with pytest.raises(ValueError, match="memory_updates"):
-        validate_response(response, library)
+    assert validate_response(response, library).memory_updates == response["memory_updates"]
 
 
-def test_v5_runtime_validation_requires_fields_from_selected_prompt_schema():
-    library = ScriptLibrary(allowed_keys=set(), allow_mouse=False)
-    with pytest.raises(ValueError, match="memory_updates"):
-        validate_response(_base_response(), library, require_episode_memory=True,
-                          require_gameplay_plan=True)
-    validated = validate_response(_base_response(memory_updates=[], gameplay_plan=""),
-        library, require_episode_memory=True, require_gameplay_plan=True)
-    assert validated.memory_updates == []
+def test_v5_response_schema_requires_fields_selected_by_runtime_profile():
+    from jsonschema import Draft202012Validator
+    from agents._gcastarter.strategic_scripts import strategic_response_schema
+
+    schema = strategic_response_schema(require_episode_memory=True, require_gameplay_plan=True)
+    response = _base_response()
+    errors = list(Draft202012Validator(schema).iter_errors(response))
+    assert {error.message for error in errors} == {
+        "'memory_updates' is a required property", "'gameplay_plan' is a required property"}
+
+    response.update(memory_updates=[], gameplay_plan="")
+    assert list(Draft202012Validator(schema).iter_errors(response)) == []
 
 
 def test_keyboard_aliases_cannot_repeat_one_physical_key():
@@ -124,3 +127,34 @@ def test_score_and_confidence_must_be_finite_numbers(score, confidence):
         "expected_score_label": "Score"})
     assert not result["schema_valid"]
 
+
+
+def test_unknown_top_level_metadata_does_not_discard_valid_actions_or_memory():
+    library = ScriptLibrary(allowed_keys={"ArrowRight"}, allow_mouse=False)
+    script = {"script_id": "step-right", "steps": [{"keys": ["ArrowRight"],
+        "mouse_buttons": [], "mouse_position": None, "wheel": 0, "duration_ms": 200}]}
+    response = _base_response(recommended_script_ids=["step-right"],
+        new_scripts=[script], memory_updates=[{"op": "ADD", "id": "rule",
+            "category": "MECHANICS", "content": "Every move costs battery."}],
+        analysis="Use the visible route.", plan="OBJECTIVE: Move. PLAN: Right.",
+        spatial_updates=[{"id": "player", "content": "uncertain"}])
+
+    validated = validate_response(response, library)
+
+    assert validated.recommended_script_ids == ["step-right"]
+    assert [item["script_id"] for item in validated.registered_scripts] == ["step-right"]
+    assert validated.memory_updates == response["memory_updates"]
+    assert validated.ignored_response_fields == ["analysis", "plan", "spatial_updates"]
+    assert validated.ignored_response_field_count == 3
+
+
+def test_ignoring_unknown_fields_does_not_relax_required_or_action_validation():
+    library = ScriptLibrary(allowed_keys={"ArrowRight"}, allow_mouse=False)
+    with pytest.raises(ValueError, match="script fields"):
+        validate_response({"analysis": "metadata"}, library)
+
+    response = _base_response(recommended_script_ids=["missing-script"], analysis="metadata")
+    validated = validate_response(response, library)
+    assert validated.recommended_script_ids == []
+    assert validated.rejected_recommendations == ["missing-script"]
+    assert validated.ignored_response_fields == ["analysis"]
