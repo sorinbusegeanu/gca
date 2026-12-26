@@ -11,9 +11,13 @@ import json
 import math
 import os
 from pathlib import Path
+import re
+import socket
 import sys
 import shutil
 import statistics
+import subprocess
+import time
 import urllib.error
 import urllib.request
 
@@ -25,8 +29,11 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V3.4.17"
-BENCHMARK_VERSION = "V3.4.17-GCA-Starter"
+VERSION = "V3.5.0"
+BENCHMARK_VERSION = "V3.5.0-GCA-Starter"
+HTML_PORT = 8089
+HTML_BIND_HOST = "0.0.0.0"
+HTML_PUBLIC_HOST = "192.168.0.51"
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 FASTEVAL3_GAME_ORDER = OFFICIAL_GAME_ORDER
 MODEL_NAMES = {
@@ -239,6 +246,8 @@ def _argument_parser() -> argparse.ArgumentParser:
         metavar="COUNT", help="maximum screenshots attached to each strategic LLM request (default: 10)")
     parser.add_argument("--debug", action="store_true",
         help="asynchronously save raw LLM evidence locally and publish summary Markdown to abti")
+    parser.add_argument("--html", action="store_true",
+        help="save debug screenshots, build a standalone screen/LLM history page, and publish the latest page over HTTP")
     parser.add_argument("--ppocr-off", action="store_true",
         help="disable PP-OCR worker processing for this run")
     parser.add_argument("--no-postmortem", action="store_true",
@@ -300,15 +309,106 @@ async def _run_training_games(config: GcaStarterConfig,
     return 0
 
 
+def _history_game_id(debug_dir: Path) -> str:
+    events_path = debug_dir / "events.jsonl"
+    if events_path.is_file():
+        for line in events_path.read_text(encoding="utf-8").splitlines():
+            try:
+                episode_id = json.loads(line).get("episode_id")
+            except (json.JSONDecodeError, AttributeError):
+                continue
+            if isinstance(episode_id, str) and episode_id:
+                return episode_id.rsplit(":", 1)[-1]
+    return debug_dir.name
+
+
+def _http_port_is_open(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=0.4):
+            return True
+    except OSError:
+        return False
+
+
+def _ensure_history_http_server(web_root: Path, page_bytes: bytes) -> tuple[str | None, str | None]:
+    """Serve the stable latest report on port 8089, without replacing another server."""
+    url = f"http://{HTML_PUBLIC_HOST}:{HTML_PORT}/screen_prompt_history.html"
+    local_url = f"http://127.0.0.1:{HTML_PORT}/screen_prompt_history.html"
+    def matches_current_page() -> bool:
+        try:
+            with urllib.request.urlopen(local_url, timeout=0.7) as response:
+                return response.read() == page_bytes
+        except (urllib.error.URLError, TimeoutError, OSError):
+            return False
+    if matches_current_page():
+        return url, None
+    if _http_port_is_open("127.0.0.1", HTML_PORT):
+        return None, (f"port {HTML_PORT} already serves a different directory; "
+            "the existing server was left running")
+    try:
+        subprocess.Popen([sys.executable, "-m", "http.server", str(HTML_PORT),
+                "--bind", HTML_BIND_HOST, "--directory", str(Path(web_root).resolve())],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as exc:
+        return None, f"could not start the HTTP server: {type(exc).__name__}: {exc}"
+    for _ in range(30):
+        if matches_current_page():
+            return url, None
+        time.sleep(0.1)
+    return None, f"HTTP server did not begin serving {local_url}"
+
+
+def _publish_screen_history(output: Path, abti_target: Path
+        ) -> tuple[str | None, str | None, str]:
+    """Create one portable report per game and publish the latest page at the HTTP root."""
+    from tools.gcastarter_html import render_screen_prompt_history, write_history_zip
+
+    debug_root = Path(output) / "gcastarter_debug"
+    debug_dirs = [path.parent for path in debug_root.glob("*/events.jsonl")]
+    latest_by_game: dict[str, Path] = {}
+    for debug_dir in debug_dirs:
+        game_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", _history_game_id(debug_dir)).strip(".")
+        game_id = game_id or "unknown_game"
+        previous = latest_by_game.get(game_id)
+        if previous is None or (debug_dir / "events.jsonl").stat().st_mtime_ns > (
+                previous / "events.jsonl").stat().st_mtime_ns:
+            latest_by_game[game_id] = debug_dir
+    if not latest_by_game:
+        raise FileNotFoundError(f"no GCA Starter debug event files found under {debug_root}")
+
+    generated: list[tuple[int, str, Path]] = []
+    for game_id, debug_dir in latest_by_game.items():
+        title = f"{game_id.replace('_', ' ').title()} · {Path(output).name}"
+        page = render_screen_prompt_history(debug_dir, title=title)
+        local_page = Path(output) / "html" / game_id / "screen_prompt_history.html"
+        local_page.parent.mkdir(parents=True, exist_ok=True)
+        local_page.write_text(page, encoding="utf-8")
+        game_abti_dir = Path(abti_target) / game_id
+        write_history_zip(local_page, game_abti_dir / "screen_prompt_history.zip")
+        generated.append(((debug_dir / "events.jsonl").stat().st_mtime_ns,
+            game_id, local_page))
+
+    _, latest_game, latest_page = max(generated)
+    root_page = Path(output) / "screen_prompt_history.html"
+    shutil.copy2(latest_page, root_page)
+    web_root = ROOT / ".cache" / "gcastarter-html"
+    web_root.mkdir(parents=True, exist_ok=True)
+    temporary = web_root / ".screen_prompt_history.html.tmp"
+    temporary.write_bytes(latest_page.read_bytes())
+    temporary.replace(web_root / "screen_prompt_history.html")
+    url, server_error = _ensure_history_http_server(web_root,
+        (web_root / "screen_prompt_history.html").read_bytes())
+    return url, server_error, latest_game
+
+
 def _publish_run_artifacts(output: Path, run_id: str, stdout_lines: list[str], *,
-                           include_debug_evidence: bool = False) -> None:
+                           include_debug_evidence: bool = False,
+                           include_html: bool = False) -> None:
     if include_debug_evidence:
         dump_root = output / "gcastarter_debug"
         _import_debug_trace_events(output, dump_root)
         _write_ppocr_service_report(output)
-    sysout = "\n".join(stdout_lines) + ("\n" if stdout_lines else "")
-    sysout_path = output / "sysout.md"
-    sysout_path.write_text(sysout, encoding="utf-8")
     abti_root = ROOT / "abti"
     abti_root.mkdir(parents=True, exist_ok=True)
     target = abti_root / run_id
@@ -317,6 +417,18 @@ def _publish_run_artifacts(output: Path, run_id: str, stdout_lines: list[str], *
         target = abti_root / f"{run_id}-{suffix}"
         suffix += 1
     target.mkdir(parents=True, exist_ok=True)
+    if include_html:
+        url, server_error, latest_game = _publish_screen_history(output, target)
+        html_lines = []
+        for game_zip in sorted(target.glob("*/screen_prompt_history.zip")):
+            html_lines.append(f"html_download={game_zip}")
+        if url:
+            html_lines.append(f"html_url={url} (game={latest_game})")
+        else:
+            html_lines.append(f"html_url=unavailable ({server_error})")
+        stdout_lines.extend(html_lines)
+        for line in html_lines:
+            print(line, flush=True)
     summary_files = {
         path for path in output.glob("*.md")
         if path.name in {"results.md", "sysout.md", "start_restart_eval.md"} or
@@ -331,6 +443,10 @@ def _publish_run_artifacts(output: Path, run_id: str, stdout_lines: list[str], *
     consolidation = output / "postmortem" / "script_consolidation.md"
     if consolidation.is_file():
         shutil.copy2(consolidation, target / "script_consolidation.md")
+    sysout = "\n".join(stdout_lines) + ("\n" if stdout_lines else "")
+    sysout_path = output / "sysout.md"
+    sysout_path.write_text(sysout, encoding="utf-8")
+    shutil.copy2(sysout_path, target / "sysout.md")
 
 
 def _write_ppocr_service_report(output: Path) -> Path:
@@ -469,6 +585,8 @@ def _import_debug_trace_events(output: Path, dump_root: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = _argument_parser()
     cli = parser.parse_args(argv)
+    if cli.html and cli.train:
+        parser.error("--html is available for evaluation runs, not --train")
     if (not cli.eval_start_restart and cli.reasoning in {"off", "xhigh"} and
             not (cli.qwen4 or cli.cpu)):
         parser.error("--reasoning off/xhigh is only supported with --qwen4")
@@ -521,7 +639,7 @@ def main(argv: list[str] | None = None) -> int:
             run_id=run_id, output=output, eval_start_restart=eval_start_restart,
             start_restart_opportunity_limit=5, no_postmortem=cli.no_postmortem),
         strategic_model=model_settings, strategic_prompt=prompt_settings,
-        script_execution=ScriptExecutionSettings(), debug=DebugSettings(cli.debug),
+        script_execution=ScriptExecutionSettings(), debug=DebugSettings(cli.debug or cli.html),
         ppocr_enabled=not cli.ppocr_off)
     output_stream = sys.stdout
     stdout_lines: list[str] = []
@@ -566,7 +684,8 @@ def main(argv: list[str] | None = None) -> int:
         emit_stdout(report_path.read_text(encoding="utf-8").rstrip())
         try:
             _publish_run_artifacts(output, run_id, stdout_lines,
-                                   include_debug_evidence=cli.debug)
+                                   include_debug_evidence=cli.debug or cli.html,
+                                   include_html=cli.html)
         except Exception as exc:
             print(f"Could not publish GCA Starter run artifacts: {type(exc).__name__}: {exc}",
                   file=sys.stderr)
@@ -629,7 +748,8 @@ def main(argv: list[str] | None = None) -> int:
         f"model_response_time_p95={p95:.6f}s")
     try:
         _publish_run_artifacts(output, run_id, stdout_lines,
-                               include_debug_evidence=cli.debug)
+                               include_debug_evidence=cli.debug or cli.html,
+                               include_html=cli.html)
     except Exception as exc:
         print(f"Could not publish GCA Starter run artifacts: {type(exc).__name__}: {exc}",
               file=sys.stderr)

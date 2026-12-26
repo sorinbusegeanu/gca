@@ -8561,4 +8561,18 @@ _VERSION_EXECUTION_PROFILES["V3.4.17-GCA-Starter"] = {
         _VERSION_EXECUTION_PROFILES["V3.4.16-GCA-Starter"]["profile_description"] +
         "; V3.4.17 records exact request start and response arrival monotonic timestamps "
         "for both strategic gameplay and lifecycle recovery inference calls")}
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.17"}
+_VERSION_EXECUTION_PROFILES["V3.4.18-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.4.17-GCA-Starter"],
+    "starter_version": "V3.4.18",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.4.17-GCA-Starter"]["profile_description"] +
+        "; V3.4.18 corrects 15 confirmed V6 harness defects across memory, OCR, "
+        "request prompts, lifecycle control, execution attribution and applicability")}
+_VERSION_EXECUTION_PROFILES["V3.5.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.4.18-GCA-Starter"],
+    "starter_version": "V3.5.0",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.4.18-GCA-Starter"]["profile_description"] +
+        "; V3.5.0 adds standalone per-game screen and inference history HTML, "
+        "ABTI download ZIPs, and a stable latest-run HTTP page behind --html")}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.5.0"}

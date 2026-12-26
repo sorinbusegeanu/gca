@@ -269,6 +269,7 @@ class GcaStarterGameplayMixin:
         self._script_origin_request_ids = {}
         self._script_recommendation_request_ids = {}
         self._script_applicability_request_ids = {}
+        self._expired_cpu_recommendation_applicability: set[str] = set()
         self._spatial_target_evidence = {}
         self._script_provenance = {}
         self._strategic_request_sources: dict[str, dict[str, Any]] = {}
@@ -1859,7 +1860,8 @@ class GcaStarterGameplayMixin:
             {"keys": [], "buttons": [], "wheel": 0, "duration_ms": 33}
             for _ in range(6)], "release_at_end": False, "gamescaling_native": True}
 
-    def _invalidate_stale_gameplay_recommendations(self) -> None:
+    def _invalidate_stale_gameplay_recommendations(self, *,
+            score_context_already_invalidated: bool = False) -> None:
         self._strategic_context_generation = int(
             getattr(self, "_strategic_context_generation", 0)) + 1
         script_queue = getattr(self, "_script_queue", None)
@@ -1876,8 +1878,23 @@ class GcaStarterGameplayMixin:
         getattr(self, "_spatial_target_evidence", {}).clear()
         # A scene transition invalidates observations and feedback derived from
         # the old pixels. Durable learned scripts and strategic findings stay.
-        self._score_context_generation = int(getattr(
-            self, "_score_context_generation", 0)) + 1
+        if not score_context_already_invalidated:
+            self._score_context_generation = int(getattr(
+                self, "_score_context_generation", 0)) + 1
+            reset_score = getattr(getattr(self, "explorer", None),
+                "reset_score_baseline", None)
+            if callable(reset_score):
+                reset_score(reason="scene_invalidated",
+                    source_observation_id=None,
+                    source_timestamp_s=getattr(self, "_lifecycle_last_elapsed_s", None),
+                    previous_score=getattr(getattr(self, "explorer", None),
+                        "last_cumulative_score", None))
+            for history_name in ("_score_execution_history", "_cpu_failure_execution_history",
+                    "_debug_score_changes", "_debug_indicator_changes",
+                    "_debug_failure_assessments"):
+                history = getattr(self, history_name, None)
+                if history is not None:
+                    history.clear()
         getattr(self, "_strategic_objective_changes", deque()).clear()
         getattr(self, "_indicator_baselines", {}).clear()
         self._latest_valid_score_reading = None
@@ -1921,7 +1938,8 @@ class GcaStarterGameplayMixin:
                               request_id: str | None = None,
                               now_monotonic: float | None = None,
                               script_override: Mapping[str, Any] | None = None,
-                              source_override: Mapping[str, Any] | None = None) -> bool:
+                              source_override: Mapping[str, Any] | None = None,
+                              ignore_recommendation_evidence: bool = False) -> bool:
         """Check target applicability for this script, independent of selector."""
         library = getattr(self, "_script_library", None)
         scripts = getattr(library, "scripts", {}) or {}
@@ -1932,6 +1950,8 @@ class GcaStarterGameplayMixin:
             self, "_script_applicability_request_ids", {}) or {}
         sources = getattr(self, "_strategic_request_sources", {}) or {}
         cpu_sources = getattr(self, "_cpu_spatial_sources", {}) or {}
+        expired_cpu_recommendations = getattr(
+            self, "_expired_cpu_recommendation_applicability", set())
         interval = max(0.0, float(getattr(self, "_strategic_interval_s",
             STRATEGIC_INTERVAL_S)))
         script = script_override if isinstance(script_override, Mapping) else scripts.get(
@@ -1944,7 +1964,9 @@ class GcaStarterGameplayMixin:
         provenance = (getattr(self, "_script_provenance", {}) or {}).get(
             str(script_id))
         queued = str(script_id) in set(getattr(self, "_script_queue", ()))
-        if request_id is None:
+        if (request_id is None and not ignore_recommendation_evidence and not
+                (provenance == "cpu_generated" and
+                    str(script_id) in expired_cpu_recommendations)):
             if queued and recommendation_origins.get(str(script_id)):
                 request_id = recommendation_origins.get(str(script_id))
             elif (getattr(self, "_script_applicability_request_ids", {}) or {}).get(
@@ -1958,6 +1980,8 @@ class GcaStarterGameplayMixin:
             source = source_override
         elif request_id:
             source = sources.get(str(request_id), {})
+        elif ignore_recommendation_evidence:
+            source = cpu_sources.get(str(script_id), {})
         else:
             source = cpu_sources.get(str(script_id), {})
         source_time = source.get("source_timestamp_s") if isinstance(source, Mapping) else None
@@ -2161,8 +2185,14 @@ class GcaStarterGameplayMixin:
                 if (provenance == "cpu_generated" and request_id and
                         applicability_origins.get(sid) == request_id):
                     applicability_origins.pop(sid, None)
-                    if self._script_is_applicable(sid, now,
-                            now_monotonic=now_monotonic):
+                    expired = getattr(self,
+                        "_expired_cpu_recommendation_applicability", None)
+                    if not isinstance(expired, set):
+                        expired = self._expired_cpu_recommendation_applicability = set()
+                    expired.add(sid)
+                    if self._script_is_applicable(sid, now, request_id=None,
+                            now_monotonic=now_monotonic,
+                            ignore_recommendation_evidence=True):
                         continue
                 stale.add(("script", sid))
         return stale
@@ -2297,6 +2327,12 @@ class GcaStarterGameplayMixin:
                 self._strategic_recovery_recommendation.get("recovery_id") ==
                     prior_recovery.get("recovery_id") else None)))
         result = tool_result.value
+        prior_gameplay_evidence_eligible = isinstance(
+            getattr(self, "_gameplay_evidence_eligible_since", None), (int, float))
+        recovery_owns_input = result.state in {"start", "restart"} and result.owns_input
+        if recovery_owns_input:
+            # Close the source-time gate before any pending-native-action return.
+            self._gameplay_evidence_eligible_since = None
         evaluator = getattr(self, "_start_restart_eval", None)
         if evaluator is not None:
             self._start_restart_eval_last_elapsed = float(observation.t)
@@ -2326,7 +2362,7 @@ class GcaStarterGameplayMixin:
                     self._start_restart_eval_complete_emitted = True
         was_gameplay_confirmed = bool(getattr(self, "_gameplay_confirmed", False))
         yielded_gameplay_reacquired = (
-            isinstance(getattr(self, "_gameplay_evidence_eligible_since", None), (int, float)) and
+            prior_gameplay_evidence_eligible and
             result.state in {"start", "restart"} and result.owns_input)
         new_gameplay_attempt = (result.state in {"start", "restart"} and
             result.owns_input and
@@ -2357,11 +2393,13 @@ class GcaStarterGameplayMixin:
                 previous.get("source") == "gcastarter_lifecycle_script"):
             self._gameplay_evidence_eligible_since = float(observation.t)
         if yielded_gameplay_reacquired:
-            self._invalidate_stale_gameplay_recommendations()
-            self._invalidate_score_context(reason="lifecycle_recovery_reacquired",
-                source_observation_id=getattr(observation, "observation_id", None),
-                source_timestamp_s=float(observation.t),
-                previous_score=getattr(self.explorer, "last_cumulative_score", None))
+            if not new_gameplay_attempt:
+                self._invalidate_score_context(reason="lifecycle_recovery_reacquired",
+                    source_observation_id=getattr(observation, "observation_id", None),
+                    source_timestamp_s=float(observation.t),
+                    previous_score=getattr(self.explorer, "last_cumulative_score", None))
+            self._invalidate_stale_gameplay_recommendations(
+                score_context_already_invalidated=True)
             if writer := getattr(self, "_trace_writer", None):
                 writer.emit("gcastarter.gameplay_context_invalidated", {
                     "reason": "lifecycle_recovery_reacquired",
@@ -2448,7 +2486,8 @@ class GcaStarterGameplayMixin:
                 self._active_script_step = 0
                 self._active_script_execution_id = None
                 self._active_step_total_frames = self._active_step_remaining_frames = 0
-                self._invalidate_stale_gameplay_recommendations()
+                self._invalidate_stale_gameplay_recommendations(
+                    score_context_already_invalidated=True)
             return False, None
         if not result.owns_input:
             if isinstance(prior_recovery, dict) and writer is not None:
@@ -2476,7 +2515,8 @@ class GcaStarterGameplayMixin:
             self._active_script_step = 0
             self._active_script_execution_id = None
             self._active_step_total_frames = self._active_step_remaining_frames = 0
-            self._invalidate_stale_gameplay_recommendations()
+            self._invalidate_stale_gameplay_recommendations(
+                score_context_already_invalidated=True)
             if writer is not None:
                 writer.emit("gcastarter.start_restart", {
                     "phase": "recovery_started", "kind": result.state,
@@ -3429,6 +3469,7 @@ class GcaStarterGameplayMixin:
         writer = getattr(self, "_trace_writer", None)
         request_event_payload = {"request_id": request_id,
             "request_type": request_type, "model": self.strategic_model_id,
+            "system_prompt": system_prompt, "prompt": prompt,
             "strategic_prompt_variant": self.strategic_prompt_variant,
             "reasoning_effort": self._strategic_submission["reasoning_effort"],
             "source_observation_id": getattr(observation, "observation_id", None),
@@ -4581,15 +4622,27 @@ class GcaStarterGameplayMixin:
                 if isinstance(item, Mapping) and item.get("category") == "SPATIAL"]
             source_meta = getattr(self, "_strategic_request_sources", {}).get(request_key, {})
             staged_source = dict(source_meta) if isinstance(source_meta, Mapping) else {}
-            accepted_target_evidence = []
+            accepted_target_records = {}
             for spatial_entry in staged_spatial:
-                accepted_target_evidence.extend(_parse_spatial_target_findings(
-                    "SPATIAL: " + str(spatial_entry.get("content") or ""),
-                    source_meta))
-            # Applicability is rebuilt from the accepted consolidated snapshot;
-            # rejected, omitted, expired and replaced records cannot linger.
-            staged_target_evidence = {row["target_id"]: row
-                for row in accepted_target_evidence}
+                spatial_text = str(spatial_entry.get("content") or "")
+                if not re.match(r"^\s*SPATIAL:", spatial_text, re.I):
+                    spatial_text = "SPATIAL: " + spatial_text
+                for row in _parse_spatial_target_findings(spatial_text, source_meta):
+                    accepted_target_records[row["target_id"]] = row
+            old_target_evidence = getattr(self, "_spatial_target_evidence", {}) or {}
+            staged_target_evidence = {target_id: row for target_id, row in
+                old_target_evidence.items() if target_id in accepted_target_records and
+                isinstance(row, Mapping) and row.get("context_generation") ==
+                    getattr(self, "_strategic_context_generation", None) and
+                all(row.get(field) == accepted_target_records[target_id].get(field)
+                    for field in ("coordinates", "persistence", "visual_evidence"))}
+            current_target_evidence = _parse_spatial_target_findings(
+                validation.findings, source_meta)
+            for row in current_target_evidence:
+                accepted = accepted_target_records.get(row["target_id"])
+                if accepted and all(row.get(field) == accepted.get(field)
+                        for field in ("coordinates", "persistence", "visual_evidence")):
+                    staged_target_evidence[row["target_id"]] = row
             staged_spatial_target_evidence = list(staged_target_evidence.values())
             staged_source.update({
                 "spatial_findings_present": bool(staged_spatial or
@@ -4695,6 +4748,10 @@ class GcaStarterGameplayMixin:
                     attempts.update(previous_state["recommendation_attempted"])
                 raise
             application_committed = True
+            expired_applicability = getattr(self,
+                "_expired_cpu_recommendation_applicability", None)
+            if isinstance(expired_applicability, set):
+                expired_applicability.difference_update(queue_ids)
             delivered_revisions = getattr(self,
                 "_failure_feedback_delivered_revisions", None)
             if not isinstance(delivered_revisions, dict):
@@ -5263,6 +5320,9 @@ class GcaStarterGameplayMixin:
                 "partially_observed", "error", "timeout", "cancelled"}
             self._emit_debug_event("gcastarter.gameplay_execution_evidence", {
                 "request_id": history_record.get("request_id"),
+                "script_origin_request_id": history_record.get("script_origin_request_id"),
+                "recommendation_request_id": history_record.get("recommendation_request_id"),
+                "applicability_request_id": history_record.get("applicability_request_id"),
                 "recommendation_source_observation_id": (
                     self._strategic_request_sources.get(
                         str(history_record.get("request_id") or ""), {}).get(

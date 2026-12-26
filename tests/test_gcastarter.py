@@ -2132,7 +2132,7 @@ def test_gamescaling_structured_request_sends_schema_and_screenshots(tmp_path):
     client.system_prompt = "Return a JSON script review."
 
     result, latency = asyncio.run(client.run_structured(prompt="Assess gameplay.",
-        image_paths=[image_path], schema=schema))
+        image_paths=[image_path], schema=schema, system_prompt="Request-specific system"))
 
     assert result["parsed"] == parsed
     assert latency >= 0
@@ -2144,7 +2144,7 @@ def test_gamescaling_structured_request_sends_schema_and_screenshots(tmp_path):
     assert body["max_tokens"] == 4096
     assert "reasoning_effort" not in body
     assert body["response_format"]["json_schema"]["schema"] == schema
-    assert body["messages"][0]["content"] == client.system_prompt
+    assert body["messages"][0]["content"] == "Request-specific system"
     image_url = body["messages"][1]["content"][1]["image_url"]["url"]
     assert image_url.startswith("data:image/jpeg;base64,")
     assert base64.b64decode(image_url.split(",", 1)[1])

@@ -237,7 +237,8 @@ def test_indicator_change_logging_preserves_missing_values_and_correlates_script
             "reward_semantics": {"direction": "increase", "group": "upgrade"}}],
         _indicator_source_generations={}, _score_source_lock=threading.Lock(),
         _lifecycle_state="active", _gameplay_confirmed=True,
-        _score_execution_history=[{"execution_id": "exec-1", "arm": ("script", "script-A"),
+        _score_execution_history=[{"execution_id": "exec-1", "context_generation": 0,
+            "arm": ("script", "script-A"),
             "started_at_s": 1.1, "completed_at_s": 1.8}], events=[],
         _lifecycle_confirmed_at=None)
     policy._take_lifecycle_buffered_evidence = MethodType(
@@ -316,7 +317,8 @@ def test_gameplay_text_observation_preserves_ocr_and_overlapping_execution_evide
         _score_source_lock=threading.Lock(), _gameplay_text_source_generations={"o2": 0},
         _pending_gameplay_text_results=queue.SimpleQueue(),
         _gameplay_text_observations=__import__("collections").deque(maxlen=64),
-        _score_execution_history=[{"execution_id": "exec-1", "arm": ("script", "script-A"),
+        _score_execution_history=[{"execution_id": "exec-1", "context_generation": 0,
+            "arm": ("script", "script-A"),
             "started_at_s": 1.0, "completed_at_s": 2.0}],
         _lifecycle_state="active", _gameplay_confirmed=True, events=[],
         _lifecycle_confirmed_at=None)
@@ -1100,6 +1102,27 @@ def test_registered_targeted_score_accepts_currency_formatted_values(currency, e
     assert result["status"] == "found"
     assert result["value"] == expected
     assert result["candidates"][0]["source_region_indices"] == [0]
+
+
+def test_resource_maximum_requires_complete_numeric_measurement_and_missing_value_is_uncertain():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    malformed = extract_capabilities([{"text": "Health: 12/12-34",
+        "bbox": [1, 1, 100, 20], "confidence": .99}], (120, 40))["GetHealth"]
+    assert malformed["status"] == "uncertain"
+    assert malformed["indicators"][0]["value"] is None
+    missing = extract_capabilities([{"text": "Health:", "bbox": [1, 1, 100, 20],
+        "confidence": .99}], (120, 40))["GetHealth"]
+    assert missing["status"] == "uncertain"
+
+
+def test_synthesized_targeted_measurement_cannot_create_lifecycle_evidence():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    result = extract_capabilities([{"text": "", "bbox": [1, 1, 90, 20],
+        "confidence": .99, "targeted": True, "indicator_name": "Restart",
+        "indicator_kind": "resource"}], (120, 40))
+    assert result["StartRestart"]["state"] == "unknown"
 
 
 def test_instruction_extraction_covers_objectives_mechanics_and_prerequisites():

@@ -1448,7 +1448,9 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
             str(arbitration[key].get("selected_source") or "").startswith(
                 "gcastarter_lifecycle_")))}
     gameplay_completed_ids = all_completed_ids - lifecycle_recovery
-    executed = {(arbitration[key]["request_id"], arbitration[key]["script_id"])
+    executed = {((arbitration[key]["recommendation_request_id"]
+            if arbitration[key]["influenced"] else arbitration[key]["request_id"]),
+            arbitration[key]["script_id"])
         for key in gameplay_completed_ids if key in arbitration}
     recommendation_influenced = {key for key in gameplay_completed_ids
         if key in arbitration and arbitration[key]["influenced"] and

@@ -445,6 +445,40 @@ def test_script_contribution_counts_require_complete_verified_invocations():
     assert metrics["completed_action_count"] == 1
 
 
+def test_recommendation_influence_uses_recommendation_request_provenance():
+    from tools.gga_postmortem import _strategic_metrics
+
+    events = [
+        _event("model.request.created", 1.0, {"request_type": "strategic_scripts"},
+            request_id="created"),
+        _event("model.response", 1.1, {"request_type": "strategic_scripts", "status": "valid",
+            "parsed": {"new_scripts": [{"script_id": "script-a"}],
+                "recommended_script_ids": []}}, request_id="created"),
+        _event("model.request.created", 2.0, {"request_type": "strategic_scripts"},
+            request_id="recommended"),
+        _event("model.response", 2.1, {"request_type": "strategic_scripts", "status": "valid",
+            "parsed": {"recommended_script_ids": ["script-a"], "new_scripts": []}},
+            request_id="recommended"),
+        _event("gcastarter.script_arbitration", 3.0, {"selected_source":
+            "gcastarter_strategic_script", "script_id": "script-a",
+            "script_execution_id": "invocation", "request_id": "created",
+            "script_origin_request_id": "created",
+            "recommendation_request_id": "recommended",
+            "applicability_request_id": "recommended",
+            "strategic_recommendation_influence": True, "dispatched_ms": 200},
+            request_id="created", script_execution_id="invocation"),
+        _event("gcastarter.gameplay_execution_evidence", 3.1, {
+            "script_execution_id": "invocation", "physical_execution_status": "completed",
+            "physical_execution_verified": True, "required_step_count": 1,
+            "step_index": 0, "invocation_terminal": True,
+            "invocation_status": "completed", "execution_kind": "gameplay",
+            "script_provenance": "strategic_llm"}),
+    ]
+    metrics = _strategic_metrics(events, {})
+    assert metrics["completed_recommendation_influenced_script_count"] == 1
+    assert metrics["recommended_scripts_executed_percent"] == 100.0
+
+
 def test_gameplay_execution_evidence_counts_during_unknown_lifecycle_state():
     events = [
         _event("gcastarter.script_arbitration", 1, {"script_execution_id": "unknown-run",

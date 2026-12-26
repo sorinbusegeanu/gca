@@ -83,6 +83,89 @@ def test_debug_writer_correlates_inference_with_saved_screenshot(tmp_path):
     assert prompt["image"]["type"] == "image_ref"
 
 
+def test_screen_history_is_full_view_and_embeds_attached_and_timeline_images(tmp_path):
+    import base64
+    from tools.gcastarter_html import render_screen_prompt_history
+
+    image = b"standalone screenshot bytes"
+    (tmp_path / "screenshots").mkdir()
+    (tmp_path / "screenshots" / "obs-1.jpg").write_bytes(image)
+    (tmp_path / "prompt_000001.json").write_text(json.dumps({
+        "system_prompt": "System instruction", "prompt": "User asks to play",
+        "images": [{"type": "image_ref", "observation_id": "episode:obs-1"}]}),
+        encoding="utf-8")
+    (tmp_path / "answer_000001.json").write_text(json.dumps({
+        "raw_text": "raw answer", "parsed": {"action": "fire"},
+        "validation": {"status": "valid"}}), encoding="utf-8")
+    events = [
+        {"event_type": "observation.captured", "episode_id": "episode",
+         "observation_id": "episode:obs-1", "timestamp_monotonic": 100.0,
+         "elapsed_s": 1.0, "screenshot_ref": "screenshots/obs-1.jpg"},
+        {"event_type": "vlm.request", "episode_id": "episode",
+         "observation_id": "episode:obs-1", "request_id": "request-1",
+         "timestamp_monotonic": 105.0, "payload": {
+             "request_type": "strategic_scripts", "model": "test-model",
+             "prompt_ref": "prompt_000001.json", "response_ref": "answer_000001.json",
+             "request_started_monotonic": 105.0, "status": "valid"}},
+        {"event_type": "vlm.response", "episode_id": "episode",
+         "observation_id": "episode:obs-1", "request_id": "request-1",
+         "timestamp_monotonic": 106.25, "payload": {
+             "response_arrived_monotonic": 106.25, "status": "valid"}},
+    ]
+    (tmp_path / "events.jsonl").write_text(
+        "\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8")
+
+    page = render_screen_prompt_history(tmp_path)
+
+    encoded = base64.b64encode(image).decode("ascii")
+    assert f"data:image/jpeg;base64,{encoded}" in page
+    assert page.count(f"data:image/jpeg;base64,{encoded}") == 2
+    assert "System instruction" in page and "User asks to play" in page
+    assert "raw answer" in page and "action&quot;: &quot;fire" in page
+    assert "00:00:05.000" in page and "00:00:06.250" in page
+    assert "00:00:01.250" in page
+    assert "<details" not in page
+    assert ".request-screens{display:grid;grid-template-columns:1fr;" in page
+
+
+def test_screen_history_zip_contains_only_the_standalone_html_page(tmp_path):
+    import zipfile
+    from tools.gcastarter_html import write_history_zip
+
+    page = tmp_path / "screen_prompt_history.html"
+    page.write_text("<!doctype html><title>history</title>", encoding="utf-8")
+    archive_path = write_history_zip(page, tmp_path / "game" / "screen_prompt_history.zip")
+
+    with zipfile.ZipFile(archive_path) as archive:
+        assert archive.namelist() == ["screen_prompt_history.html"]
+        assert archive.read("screen_prompt_history.html").decode() == page.read_text()
+
+
+def test_html_server_refuses_to_replace_an_existing_server_with_another_page(monkeypatch):
+    from pathlib import Path
+    import tools.gcastarter as runner
+
+    monkeypatch.setattr(runner, "_http_port_is_open", lambda _host, _port: True)
+    monkeypatch.setattr(runner.urllib.request, "urlopen",
+        lambda *_args, **_kwargs: _OldPage())
+    monkeypatch.setattr(runner.subprocess, "Popen",
+        lambda *_args, **_kwargs: pytest.fail("existing server must not be replaced"))
+
+    url, error = runner._ensure_history_http_server(Path("/stable/report-root"), b"new page")
+
+    assert url is None
+    assert "already serves a different directory" in error
+
+
+class _OldPage:
+    def __enter__(self):
+        return self
+    def __exit__(self, *_args):
+        return False
+    def read(self):
+        return b"historical page"
+
+
 
 
 def test_debug_publisher_keeps_raw_files_local_and_publishes_only_markdown(tmp_path, monkeypatch):
@@ -304,4 +387,49 @@ def test_debug_cli_enables_policy_capture_and_writes_sysout(tmp_path, monkeypatc
     assert f"overall normalized score=0.000000" in sysout
     assert "postmortem_analysis=" not in sysout
     assert "script_consolidation=" not in sysout
+
+
+def test_html_cli_enables_debug_publishes_latest_page_and_game_zip(tmp_path, monkeypatch):
+    import json
+    import zipfile
+    import tools.gcastarter as runner
+
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "_ensure_history_http_server",
+        lambda _root, _page: ("http://192.168.0.51:8089/screen_prompt_history.html", None))
+
+    async def fake_benchmark(config, *, game_started=None):
+        assert config.debug.enabled is True
+        game_started("Asteroid Capitalist")
+        output = Path(config.evaluation.output)
+        episode = output / "gcastarter_debug" / "episode-asteroid"
+        (episode / "screenshots").mkdir(parents=True)
+        (episode / "screenshots" / "screen.jpg").write_bytes(b"screen-image")
+        (episode / "events.jsonl").write_text(json.dumps({
+            "event_type": "observation.captured", "episode_id": "gga-1:asteroid_capitalist",
+            "observation_id": "gga-1:asteroid_capitalist:1", "elapsed_s": 0.2,
+            "timestamp_monotonic": 10.0, "screenshot_ref": "screenshots/screen.jpg"}) + "\n")
+        (output / "results.json").write_text(json.dumps({"aggregate_score": 0.0,
+            "runs": [{"games": [{"game_id": "asteroid_capitalist", "raw_score": 0,
+                "normalized_score": 0.0, "status": "complete",
+                "model_response_latency_s": []}]}]}))
+        return 0
+
+    from pathlib import Path
+    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
+
+    assert runner.main(["--cpu", "--game", "asteroid_capitalist", "--html"]) == 0
+
+    run_dir = next((tmp_path / "data" / "experiments").iterdir())
+    page = run_dir / "screen_prompt_history.html"
+    assert "data:image/jpeg;base64," in page.read_text(encoding="utf-8")
+    archive_path = tmp_path / "abti" / run_dir.name / "asteroid_capitalist" / "screen_prompt_history.zip"
+    assert archive_path.is_file()
+    with zipfile.ZipFile(archive_path) as archive:
+        assert archive.namelist() == ["screen_prompt_history.html"]
+        assert b"screen-image" not in archive.read("screen_prompt_history.html")
+        assert b"data:image/jpeg;base64," in archive.read("screen_prompt_history.html")
+    sysout = (run_dir / "sysout.md").read_text(encoding="utf-8")
+    assert "html_url=http://192.168.0.51:8089/screen_prompt_history.html" in sysout
+    assert "html_download=" in sysout
 

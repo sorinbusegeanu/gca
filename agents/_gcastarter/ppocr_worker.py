@@ -337,7 +337,7 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
             target_text = (f"{name}: " + "/".join(normalized_parts))
             lines.append({"text": target_text, "region_indices": [index],
                 "bbox": list(region["bbox"]), "confidence": _region_confidence(region),
-                "targeted": True})
+                "targeted": True, "synthetic_label": target_text != recognized})
             continue
         label = "Score" if region.get("indicator_kind") == "score" else name
         label_present = re.search(rf"\b{re.escape(label)}\b", recognized, re.I)
@@ -406,7 +406,8 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
         lines.append({"text": target_text, "region_indices": [index],
             "bbox": list(region["bbox"]), "confidence": _region_confidence(region),
             "targeted": True,
-            "synthetic_label": bool(region.get("indicator_kind") == "score" and
+            "synthetic_label": bool(target_text != recognized or
+                region.get("indicator_kind") == "score" and
                 target_text.startswith("Score: ") and not label_present and
                 not re.search(r"[$£€]|\b(?:pts?\.?|points?)\b", recognized, re.I))})
     targeted_score_ambiguous = len({value for value, _index, _box in

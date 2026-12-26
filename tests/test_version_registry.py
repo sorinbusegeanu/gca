@@ -70,8 +70,8 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.4.17"
-    assert BENCHMARK_VERSION == "V3.4.17-GCA-Starter"
+    assert VERSION == "V3.5.0"
+    assert BENCHMARK_VERSION == "V3.5.0-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
@@ -143,6 +143,8 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     assert "V3.4.15 attributes OCR failure feedback only to verified actions completed within the latest 0.5 seconds before its source observation" in profile["profile_description"]
     assert "V3.4.16 preserves recovery candidate progression and gameplay handoff" in profile["profile_description"]
     assert "V3.4.17 records exact request start and response arrival monotonic timestamps" in profile["profile_description"]
+    assert "V3.4.18 corrects 15 confirmed V6 harness defects" in profile["profile_description"]
+    assert "V3.5.0 adds standalone per-game screen and inference history HTML" in profile["profile_description"]
     assert "V3.4.8" in profile["profile_description"]
     assert "V3.3.108 grounds V5 object roles in game rules and temporal or outcome evidence" in profile["profile_description"]
     assert "prevents a positive active-game classification from being overridden by similarity to the initial screen" in profile["profile_description"]

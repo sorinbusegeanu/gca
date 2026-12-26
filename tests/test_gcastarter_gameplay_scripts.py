@@ -979,7 +979,7 @@ def test_strategic_prompt_includes_failure_attribution_and_delayed_feedback_outs
     assert "uncertain" in revised_prompt
 
 
-def test_successful_strategic_submission_marks_included_failure_revision_delivered():
+def test_cancelled_strategic_submission_keeps_included_failure_revision_eligible():
     import asyncio
     from pathlib import Path
     from types import SimpleNamespace
@@ -1020,7 +1020,7 @@ def test_successful_strategic_submission_marks_included_failure_revision_deliver
         accepted = policy._submit_strategic_request_internal(
             SimpleNamespace(t=40.0, observation_id="obs-now"), prepared=prepared)
         assert accepted
-        assert policy._failure_feedback_delivered_revisions == {"failure-17": 3}
+        assert policy._failure_feedback_delivered_revisions == {}
         task = policy._strategic_task
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -1112,8 +1112,9 @@ def test_strategic_request_trace_counts_images_passed_to_client():
         def __init__(self):
             self.image_paths = None
             self.wait = asyncio.Event()
-        async def run_structured(self, *, prompt, image_paths, schema):
+        async def run_structured(self, *, prompt, image_paths, schema, system_prompt=None):
             self.image_paths = list(image_paths)
+            self.system_prompt = system_prompt
             await self.wait.wait()
 
     async def run():
@@ -1156,7 +1157,11 @@ def test_strategic_request_trace_counts_images_passed_to_client():
         request = next(row for row in policy._trace_writer.events
             if row[0] == "model.request.created")
         assert len(policy.client.image_paths) == 2
+        assert policy.client.system_prompt == "system"
         assert request[1]["attached_image_count"] == len(policy.client.image_paths)
+        assert request[1]["system_prompt"] == "system"
+        assert request[1]["prompt"] == "request prompt"
+        assert policy.client.system_prompt == request[1]["system_prompt"]
         assert request[1]["prompt_text_tokens"] == 100
         assert request[1]["request_summary"] == "Prompt 100tok + 2 imgs"
         debug_request = next(row for row in policy.debug_dump_writer.events
@@ -2339,7 +2344,8 @@ def test_v6_harvest_updates_episode_memory_from_findings():
             "FAILURES: Moving east at the wall costs battery.\n"
             "SPATIAL: Player is next to the gate.",
         "objective_indicators": []}}, .2, None, 1.0, 1.2)
-    policy._strategic_submission = {"request_id": "req", "context_generation": 0}
+    policy._strategic_submission = {"request_id": "req", "context_generation": 0,
+        "failure_feedback_event_revisions": [("failure-v6", 2)]}
     policy._strategic_submissions = {"req": policy._strategic_submission}
     policy._strategic_context_generation = 0
     policy._strategic_max_words = 100
@@ -2354,6 +2360,7 @@ def test_v6_harvest_updates_episode_memory_from_findings():
     policy._previous_recommended_script_ids = []
     policy._newly_registered_script_ids = []
     policy._episode_memory = []
+    policy._failure_feedback_delivered_revisions = {}
 
     policy._harvest_strategic_response(type("Observation", (), {"t": 2.0})())
 
@@ -2367,6 +2374,25 @@ def test_v6_harvest_updates_episode_memory_from_findings():
         {"id": "legacy-spatial", "category": "SPATIAL",
             "content": "Player is next to the gate."},
     ]
+    assert policy._failure_feedback_delivered_revisions == {"failure-v6": 2}
+
+
+def test_v6_findings_limit_keeps_complete_spatial_blocks_and_continuations():
+    from agents._gcastarter.strategic_scripts import (
+        _limit_findings_preserving_spatial_records)
+
+    text = ("MECHANICS: verified switch rule\n"
+        "SPATIAL: target=blue gate; coordinates=(0.2,0.3); "
+        "persistence=persistent; evidence=visible label\n"
+        "continuation describes the nearby wall\n"
+        "SPATIAL: target=red enemy; coordinates=(0.8,0.7); "
+        "persistence=moving; evidence=visible sprite\n"
+        "tail explanation")
+    bounded = _limit_findings_preserving_spatial_records(text, 16)
+    assert "continuation describes the nearby wall" in bounded
+    assert "target=blue gate" in bounded
+    assert "target=red enemy" not in bounded
+    assert "persistence=moving; evidence=visible sprite" not in bounded
 
 
 def test_recovery_strategic_request_uses_latest_screenshot_and_waits_for_recovery_help(monkeypatch):
@@ -2500,8 +2526,8 @@ def test_recovery_request_uses_async_client_and_extended_response_schema(monkeyp
 
     class Client:
         reasoning_effort = "off"
-        async def run_structured(self, *, prompt, image_paths, schema):
-            calls.append((prompt, list(image_paths), schema))
+        async def run_structured(self, *, prompt, image_paths, schema, system_prompt=None):
+            calls.append((prompt, list(image_paths), schema, system_prompt))
             return {"parsed": {"recommended_script_ids": [], "new_scripts": [],
                 "findings": "", "objective_indicators": [],
                 "recovery_action": {"key": "Space"}}, "text": "ok"}, .25
@@ -2746,7 +2772,7 @@ def test_reacquired_recovery_invalidates_yielded_gameplay_context_and_keeps_reco
     assert handled and action is not None
     assert policy._lifecycle_recovery["recovery_id"] == "opportunity-7"
     assert policy._strategic_context_generation == 5
-    assert policy._score_context_generation == 5
+    assert policy._score_context_generation == 4
     assert policy._episode_memory == [policy._episode_memory[0]]
     assert policy._episode_memory[0]["id"] == "durable"
     assert policy._spatial_target_evidence == {}
@@ -5193,7 +5219,8 @@ def test_recovery_events_and_memory_invalidation_follow_owned_transition(monkeyp
         "emit": lambda _self, event_type, payload, **_kwargs:
             emitted.append((event_type, dict(payload))),
     })()
-    policy._invalidate_stale_gameplay_recommendations = lambda: invalidations.append("invalidate")
+    policy._invalidate_stale_gameplay_recommendations = lambda **_kwargs: invalidations.append(
+        "invalidate")
     results = iter((
         StartRestartDecision("restart", False, reason="candidates exhausted"),
         StartRestartDecision("start", True,
@@ -7310,9 +7337,17 @@ def test_generic_cpu_script_remains_applicable_after_recommendation_expiration()
     policy._script_provenance = {"cpu": "cpu_generated"}
     policy._script_origin_request_ids = {}
     policy._script_recommendation_request_ids = {"cpu": "expired"}
-    policy._strategic_request_sources = {"expired": {"spatial_findings_present": True}}
+    policy._script_applicability_request_ids = {"cpu": "expired"}
+    policy._strategic_request_sources = {"expired": {"spatial_findings_present": True,
+        "source_timestamp_s": 1, "context_generation": 1}}
     policy._script_queue = ScriptPriorityQueue()
+    policy._script_queue.replace(["cpu"])
+    policy._strategic_context_generation = 1
+    policy._strategic_interval_s = 10
+    policy._cpu_spatial_sources = {}
 
+    assert not policy._stale_spatial_recommendation_arms(1000, now_monotonic=1000)
+    assert "cpu" not in policy._script_applicability_request_ids
     assert policy._script_is_applicable("cpu", 1000, now_monotonic=1000)
 
 
@@ -7339,6 +7374,7 @@ def test_spatial_applicability_resolves_inherited_pointer_for_drag_and_wheel():
 
 def test_game_time_reset_clears_history_and_delays_strategic_schedule():
     from collections import deque
+    from types import SimpleNamespace
     from agents.gcastarter import GcaStarterPolicy
 
     policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
@@ -7347,12 +7383,31 @@ def test_game_time_reset_clears_history_and_delays_strategic_schedule():
     policy._strategic_initial_wait_s = 7.0
     policy._next_strategic_at = 10.0
     policy._strategic_submission = {"context_generation": 2}
+    policy._gameplay_evidence_eligible_since = 4.0
+    policy._gameplay_plan = "old plan"
+    policy._objective_indicators = [{"name": "old score"}]
+    policy._active_script = {"script_id": "old"}
+    policy._active_script_step = 2
+    policy._active_script_execution_id = "old-execution"
+    policy._active_script_request_id = "old-request"
+    policy._active_script_selection_details = {"old": True}
+    policy._active_step_total_frames = 10
+    policy._active_step_remaining_frames = 5
+    policy._previous_script = {"script_id": "old"}
+    policy.explorer = SimpleNamespace(arm=("script", "old"))
 
     policy._reset_short_term_strategic_context(0.0)
 
     assert not policy._strategic_screenshots and not policy._strategic_history
     assert policy._next_strategic_at == 7.0
     assert policy._strategic_submission is None
+    assert policy._gameplay_evidence_eligible_since is None
+    assert policy._gameplay_plan == ""
+    assert policy._objective_indicators == []
+    assert policy._active_script is None
+    assert policy._active_script_execution_id is None
+    assert policy._previous_script is None
+    assert policy.explorer.arm is None
 
 
 def test_strategic_scheduling_is_disabled_until_active_gameplay():
@@ -7430,7 +7485,8 @@ def test_lifecycle_is_assessed_before_response_harvest_or_request_scheduling():
         policy._gameplay_confirmed = False
         policy._lifecycle_state = "restart"
         policy._invalidate_score_context()
-        policy._invalidate_stale_gameplay_recommendations()
+        policy._invalidate_stale_gameplay_recommendations(
+            score_context_already_invalidated=True)
         return True, None
 
     policy._lifecycle_decision = lifecycle

@@ -1518,6 +1518,16 @@ def test_failed_strategic_recovery_coordinate_yields_to_untried_visible_target()
     assert result is None
 
 
+def test_strategic_recovery_cannot_reopen_an_exhausted_mouse_candidate_on_same_screen():
+    failed = {"keys": [], "buttons": ["left"], "mouse_position": [.5, .5],
+        "wheel": 0, "duration_ms": 50}
+    result = feature.StartRestart._ground_strategic_recovery_action(
+        {"click_coordinates": [.5, .5]}, [failed], allow_mouse=True,
+        button_regions=(("retry", (.4, .4, .6, .6)),),
+        unsuccessful_actions=[failed])
+    assert result is None
+
+
 def test_strategic_click_inside_visual_target_dispatches_at_button_center():
     result = feature.StartRestart._ground_strategic_recovery_action(
         {"click_coordinates": [.78, .61]}, [], allow_mouse=True,

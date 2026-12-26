@@ -110,6 +110,21 @@ def test_v6_spatial_memory_budget_drops_complete_records_without_cutting_them():
         assert "; evidence=" in record["content"]
 
 
+def test_accumulated_memory_limit_keeps_or_drops_structured_spatial_records_whole():
+    from agents._gcastarter.episode_memory import apply_memory_updates_compacted
+
+    spatial = "target=gate; coordinates=(0.2,0.3); persistence=persistent; evidence=blue gate visible"
+    memory, report = apply_memory_updates_compacted([], [
+        {"op": "ADD", "id": "learned", "category": "MECHANICS",
+         "content": "A switch opens gate"},
+        {"op": "ADD", "id": "spatial", "category": "SPATIAL", "content": spatial},
+    ], max_words=7)
+    assert sum(len(item["content"].split()) for item in memory) <= 7
+    retained_spatial = next(item for item in memory if item["id"] == "spatial")
+    assert retained_spatial["content"] == spatial
+    assert "learned" in report["compacted_entry_ids"]
+
+
 def test_response_contract_exposes_incremental_memory_operations_and_50_word_plan():
     from agents._gcastarter.strategic_scripts import (
         ScriptLibrary, retain_gameplay_plan, strategic_response_schema,

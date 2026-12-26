@@ -671,6 +671,7 @@ class StartRestart:
         self._recovery_candidates_dirty = False
         self._recovery_context_initialized = False
         self._recovery_attempt_history: list[dict[str, Any]] = []
+        self._recovery_screen_generation = 0
         self._awaiting_transition = 0
         self._previous_attempt: dict[str, Any] | None = None
         self._deferred_execution_feedback: dict[str, Any] | None = None
@@ -707,6 +708,12 @@ class StartRestart:
         # this flag and reacquires ownership. Restart screens retain ownership.
         return (self.state == "restart" or
             (self.state == "start" and not self._yield_gameplay_after_attempt))
+
+    def _unsuccessful_actions_for_current_screen(self):
+        generation = int(getattr(self, "_recovery_screen_generation", 0))
+        return [item.get("action") for item in self._recovery_attempt_history
+            if isinstance(item, Mapping) and
+            item.get("screen_generation", generation) == generation]
 
     @property
     def needs_strategic_assistance(self) -> bool:
@@ -1025,6 +1032,8 @@ class StartRestart:
                 self._recovery_attempt_history.append({"attempt_id": attempt_id,
                     "action": dict(self._previous_attempt.get("action") or {}),
                     "status": str(previous_execution_status),
+                    "screen_generation": int(getattr(
+                        self, "_recovery_screen_generation", 0)),
                     "script_id": previous_script_id})
         if matched_attempt and previous_execution_status == "completed" and previous_script_id:
             self._last_confirmed_script_id = str(previous_script_id)
@@ -1162,6 +1171,8 @@ class StartRestart:
             self._candidate_index = 0
             self._candidate_failures = 0
             self._recovery_attempt_history = []
+            self._recovery_screen_generation = int(getattr(
+                self, "_recovery_screen_generation", 0)) + 1
             self._awaiting_transition = 0
             self._yield_gameplay_after_attempt = False
             self._previous_attempt = None
@@ -1229,6 +1240,8 @@ class StartRestart:
                 self._deferred_execution_feedback = None
 
         if screen_changed:
+            self._recovery_screen_generation = int(getattr(
+                self, "_recovery_screen_generation", 0)) + 1
             refreshed = self._candidates_for_current(recognition, allowed_keys,
                 lifecycle_keys, start_keys, restart_keys, allow_mouse, instructions,
                 strategic_recovery_action)
@@ -1256,8 +1269,7 @@ class StartRestart:
         recommended = self._ground_strategic_recovery_action(
             strategic_recovery_action, self._candidates, allow_mouse=allow_mouse,
             button_regions=recognition.button_regions_normalized,
-            unsuccessful_actions=[item.get("action") for item in
-                self._recovery_attempt_history])
+            unsuccessful_actions=self._unsuccessful_actions_for_current_screen())
         if recommended is not None:
             recommended_index = next((index for index, candidate in
                 enumerate(self._candidates) if candidate == recommended), None)
@@ -1294,8 +1306,7 @@ class StartRestart:
         recommended = self._ground_strategic_recovery_action(
             strategic_recovery_action, self._candidates, allow_mouse=allow_mouse,
             button_regions=recognition.button_regions_normalized,
-            unsuccessful_actions=[item.get("action") for item in
-                self._recovery_attempt_history])
+            unsuccessful_actions=self._unsuccessful_actions_for_current_screen())
         is_recommended = recommended is not None and action == recommended
         attempt_id = uuid.uuid4().hex
         self._yield_gameplay_after_attempt = False
@@ -1322,7 +1333,10 @@ class StartRestart:
             preferred_action=preferred)
         attempted = {json.dumps(item.get("action"), sort_keys=True, separators=(",", ":"))
             for item in self._recovery_attempt_history
-            if isinstance(item, Mapping) and isinstance(item.get("action"), Mapping)}
+            if isinstance(item, Mapping) and isinstance(item.get("action"), Mapping) and
+            item.get("screen_generation", getattr(self,
+                "_recovery_screen_generation", 0)) == getattr(self,
+                    "_recovery_screen_generation", 0)}
         untried = [candidate for candidate in candidates if json.dumps(candidate,
             sort_keys=True, separators=(",", ":")) not in attempted]
         tried = [candidate for candidate in candidates if json.dumps(candidate,
@@ -1332,8 +1346,7 @@ class StartRestart:
         recommendation = self._ground_strategic_recovery_action(
             strategic_recovery_action, candidates, allow_mouse=allow_mouse,
             button_regions=recognition.button_regions_normalized,
-            unsuccessful_actions=[item.get("action") for item in
-                self._recovery_attempt_history])
+            unsuccessful_actions=self._unsuccessful_actions_for_current_screen())
         if recommendation is not None:
             return [recommendation, *(item for item in candidates if item != recommendation)]
         return candidates

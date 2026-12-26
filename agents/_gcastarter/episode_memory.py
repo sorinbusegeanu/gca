@@ -104,6 +104,14 @@ def _word_count(text: str) -> int:
     return len(text.split())
 
 
+def _is_structured_spatial_record(content: str) -> bool:
+    return bool(re.fullmatch(
+        r"(?:SPATIAL:\s*)?target=[^;\n]{1,100};\s*coordinates=\(\s*"
+        r"(?:0(?:\.\d+)?|1(?:\.0+)?),\s*(?:0(?:\.\d+)?|1(?:\.0+)?)"
+        r"\s*\);\s*persistence=(?:moving|persistent);\s*evidence=[^\n]{3,240}",
+        str(content or ""), re.I))
+
+
 def _fit_memory_note(content: str, max_words: int) -> str:
     """Fit a touched note without detaching a complete sentence when possible."""
     normalized = " ".join(content.split())
@@ -313,7 +321,8 @@ def apply_memory_updates_compacted(
                 kept_touched.append(entry)
                 available -= words
                 continue
-            if category == "SPATIAL" and entry["id"].startswith("v6-spatial-"):
+            if category == "SPATIAL" and _is_structured_spatial_record(
+                    entry["content"]):
                 dropped_ids.append(entry["id"])
                 continue
             content = _fit_memory_note(entry["content"], available)

@@ -13,8 +13,8 @@ Record request start and response arrival monotonic timestamps for lifecycle rec
 - `_harvest_strategic_response()` places its captured response-arrival boundary on the submission before response handling.
 - `_schedule_strategic_debug_dump()` fills either timing field from the submission when a response branch does not pass it explicitly. The writer continues to put the same exact boundary on both the event timestamp and its payload field.
 - The recovery response regression uses the real asynchronous dump writer and verifies request and response event timestamps and payload timing fields.
-- The active benchmark profile is registered as `V3.4.17-GCA-Starter`.
+- The fix was registered in `V3.4.17-GCA-Starter`; the current V3.4.18 profile inherits it.
 
 ## Validation
 
-The focused recovery timing regression and relevant GCA Starter debug and version-registry tests are run for this correction. No gameplay benchmark has run for V3.4.17; gameplay score impact is unvalidated.
+The focused recovery timing regression passes. The GCA Starter debug and version-registry tests pass (25 passed), and the selected recovery regression set passes (3 passed). The combined gameplay, debug and version-registry command reports 316 passed and 3 failures in other cases: one failure-feedback delivery expectation and two client test doubles that do not accept the current `system_prompt` argument. None of those assertions cover timing metadata. No gameplay benchmark has run for V3.4.17; gameplay score impact is unvalidated.
