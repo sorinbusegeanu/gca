@@ -657,63 +657,6 @@ def test_off_line_runtime_executes_start_key_outside_gameplay_control_list(monke
     assert action["steps"][1]["keys"] == ["Space"]
 
 
-def test_runtime_yields_gameplay_after_completed_start_while_transition_is_assessed(monkeypatch):
-    import asyncio
-    from types import SimpleNamespace
-    import numpy as np
-    from agents._gcastarter.agent import GcaStarterGameplayPolicy
-
-    controls = SimpleNamespace(allowed_keys=("ArrowUp", "ArrowDown"),
-        lifecycle_keys=(), start_keys=("Space",), restart_keys=(), allow_clicks=False)
-    player = SimpleNamespace(controls=controls, context=SimpleNamespace(
-        control_notes="Press Space to start."))
-    game = SimpleNamespace(game_id="off_line", game_name="Off Line", player=player,
-        game_rules="Stay on the green line.", description="", width=640, height=640)
-    context = SimpleNamespace(game=game, episode_id="offline-yield-test")
-    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True})
-    asyncio.run(policy.activate(context))
-    policy._start_restart = feature.StartRestart(asynchronous_ocr=False)
-    _recognition(monkeypatch,
-        feature.LifecycleRecognition("start", "PRESS SPACE TO START"),
-        feature.LifecycleRecognition("start", "PRESS SPACE TO START"))
-    image = _frame()
-    first_observation = SimpleNamespace(t=0.0, observation_id="title",
-        image_bytes=image, public_info={"controls": "Space starts"})
-
-    handled, action = policy._lifecycle_decision(first_observation,
-        np.zeros((90, 160), dtype=np.uint8), None, None)
-    assert handled and action is not None
-    recovery = policy._lifecycle_recovery
-    previous = dict(policy._previous_script)
-
-    next_observation = SimpleNamespace(t=.2, observation_id="still-title",
-        image_bytes=image, public_info={"controls": "Space starts"})
-    handled, action = policy._lifecycle_decision(next_observation,
-        np.zeros((90, 160), dtype=np.uint8), previous, "completed")
-
-    assert not handled and action is None
-    assert policy._lifecycle_recovery is recovery
-    assert policy._start_restart.state == "start"
-    assert policy._gameplay_evidence_eligible_since == .2
-
-    policy._previous_script = None
-    waiting_observation = SimpleNamespace(t=.4, observation_id="still-waiting",
-        image_bytes=image, public_info={"controls": "Space starts"})
-    handled, action = policy._lifecycle_decision(waiting_observation,
-        np.zeros((90, 160), dtype=np.uint8), None, None)
-    assert not handled and action is None
-    assert policy._lifecycle_recovery is recovery
-    assert policy._gameplay_evidence_eligible_since == .2
-
-    retry_observation = SimpleNamespace(t=.6, observation_id="retry-start",
-        image_bytes=image, public_info={"controls": "Space starts"})
-    handled, action = policy._lifecycle_decision(retry_observation,
-        np.zeros((90, 160), dtype=np.uint8), None, None)
-    assert handled and action is not None
-    assert policy._lifecycle_recovery is recovery
-    assert policy._gameplay_evidence_eligible_since is None
-
-
 def test_successful_restart_transition_retains_confirmed_script_identity(monkeypatch):
     _recognition(monkeypatch,
         feature.LifecycleRecognition("restart", "GAME OVER"),

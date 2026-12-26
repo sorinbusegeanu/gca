@@ -154,7 +154,7 @@ def test_structured_bonus_changes_ucb_selection_without_changing_reward_or_explo
     explorer._selection_info = {"width": 100, "height": 100}
     assert explorer._choose() == desired
     details = explorer._last_ucb_details
-    assert details["objective_relevance"] == 1.0
+    assert details["objective_relevance"] == 0.8
     assert details["learned_mean_reward"] == 1.0
     assert details["ucb_exploration_bonus"] > 0
 
@@ -191,13 +191,72 @@ def test_recommendation_attempts_are_scoped_to_accepted_generation():
     explorer.arm_age = 4
     explorer.select_action(recommended_arms=(recommended,), recommendation_generation=4)
     assert explorer._last_selection_details["mechanism"] != "ucb_untried_recommendation"
-
     explorer.arm_age = 4
     repeated = explorer.select_action(recommended_arms=(recommended,),
         recommendation_generation=5)
     assert repeated["script_id"] == "reused"
     assert explorer._last_selection_details["mechanism"] == "ucb_untried_recommendation"
 
+
+def test_neutral_strategy_does_not_favour_medium_risk_scripts():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=2)
+    explorer.set_strategic_context("Collect the key", "Move toward the key",
+        required_capabilities=("collection",), script_metadata={
+            "medium": {"capabilities": ["collection"], "target_types": [],
+                "risk_level": "medium"},
+            "low": {"capabilities": ["collection"], "target_types": [],
+                "risk_level": "low"}})
+    medium = explorer._objective_relevance(("script", "medium"))
+    low = explorer._objective_relevance(("script", "low"))
+    assert medium == low
+
+    explorer.set_strategic_context("", "Accept medium risk", script_metadata={
+        "r1": {"capabilities": [], "target_types": [], "risk_level": "medium"},
+        "r2": {"capabilities": [], "target_types": [], "risk_level": "low"}})
+    assert explorer._objective_relevance(("script", "r1")) > explorer._objective_relevance(
+        ("script", "r2"))
+
+
+def test_response_validation_registration_publication_and_cpu_selection_flow():
+    from agents._gcastarter.cpu import NotebookExplorer
+    from agents._gcastarter.strategic_scripts import ScriptLibrary
+
+    library = ScriptLibrary(allowed_keys={"w", "f"}, allow_mouse=False)
+    validated = library.validate_response({
+        "recommended_script_ids": [],
+        "new_scripts": [
+            {"script_id": "collect-route", "description": "Collect the nearby key",
+             "steps": [{"keys": ["w"], "mouse_buttons": [],
+                 "mouse_position": None, "wheel": 0, "duration_ms": 100}],
+             "capabilities": ["collection", "movement"],
+             "target_types": ["resource"], "risk_level": "low"},
+            {"script_id": "combat-route", "description": "Fight the nearby enemy",
+             "steps": [{"keys": ["f"], "mouse_buttons": [],
+                 "mouse_position": None, "wheel": 0, "duration_ms": 100}],
+             "capabilities": ["combat"], "target_types": ["enemy"],
+             "risk_level": "high"}],
+        "findings": "", "objective_indicators": [],
+        "gameplay_plan": "OBJECTIVE: Collect the key. STRATEGY: Move toward it.",
+        "required_capabilities": ["collection"],
+        "preferred_target_types": ["resource"]})
+    assert [item["script_id"] for item in validated.registered_scripts] == [
+        "collect-route", "combat-route"]
+    assert library.scripts["collect-route"]["description"] == "Collect the nearby key"
+
+    explorer = NotebookExplorer(seed=23)
+    explorer.arms = [("script", script_id) for script_id in library.scripts]
+    explorer._selection_info = {"width": 100, "height": 100}
+    explorer.set_strategic_context("Collect the key", "Move toward it",
+        {script_id: script["description"] for script_id, script in library.scripts.items()},
+        required_capabilities=validated.required_capabilities,
+        preferred_target_types=validated.preferred_target_types,
+        script_metadata=library.scripts)
+
+    selected = explorer.select_action()
+    assert selected["script_id"] == "collect-route"
+    assert explorer._last_selection_details["objective_relevance"] > 0
 
 def test_progress_feedback_reports_changes_and_repeated_actions_without_progress():
     history = [

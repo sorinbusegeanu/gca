@@ -1657,6 +1657,36 @@ def test_strategic_script_description_is_optional_validated_and_preserved():
     assert described["description"] == "Navigate safely toward the visible stairs."
 
 
+def test_cpu_script_registration_enriches_metadata_without_replacing_steps():
+    from agents._gcastarter.strategic_scripts import ScriptLibrary
+
+    library = ScriptLibrary(allowed_keys={"w", "f"}, allow_mouse=False)
+    original_steps = [{"keys": ["w"], "mouse_buttons": [],
+        "mouse_position": None, "wheel": 0, "duration_ms": 100}]
+    original = library.register_cpu_script({"script_id": "route", "steps": original_steps})
+    enriched = library.register_cpu_script({"script_id": "route", "description": "Reach the exit",
+        "steps": [{"keys": ["f"], "mouse_buttons": [], "mouse_position": None,
+            "wheel": 0, "duration_ms": 500}], "capabilities": ["movement"],
+        "target_types": ["exit"], "risk_level": "low"})
+
+    assert enriched is original
+    assert enriched["steps"] == original_steps
+    assert enriched["description"] == "Reach the exit"
+    assert enriched["capabilities"] == ["movement"]
+    assert enriched["target_types"] == ["exit"]
+    assert enriched["risk_level"] == "low"
+
+    unchanged = library.register_cpu_script({"script_id": "route", "steps": [
+        {"keys": ["f"], "mouse_buttons": [], "mouse_position": None,
+         "wheel": 0, "duration_ms": 500}]})
+    assert unchanged is original
+    assert unchanged["steps"] == original_steps
+    assert unchanged["description"] == "Reach the exit"
+    assert unchanged["capabilities"] == ["movement"]
+    assert unchanged["target_types"] == ["exit"]
+    assert unchanged["risk_level"] == "low"
+
+
 def test_strategic_objective_indicator_regions_are_validated_and_update_by_name():
     from agents._gcastarter.strategic_scripts import (
         ScriptLibrary, merge_objective_indicators, validate_response)

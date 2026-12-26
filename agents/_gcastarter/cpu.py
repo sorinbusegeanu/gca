@@ -828,12 +828,20 @@ class NotebookExplorer:
         target_match = len(preferred & targets) / len(preferred) if preferred else 0.0
         strategy_terms = self._relevance_terms(self._strategic_strategy_text)
         risk = metadata.get("risk_level")
-        cautious = bool(strategy_terms & {"avoid", "careful", "conserve", "preserve", "safe", "cautious"})
-        aggressive = bool(strategy_terms & {"aggressive", "attack", "rush", "commit"})
-        risk_match = (1.0 if (cautious and risk == "low") or
-                      (aggressive and risk == "high") or
-                      (not cautious and not aggressive and risk == "medium") else
-                      0.5 if risk == "medium" else 0.0)
+        has_risk_label = "risk" in strategy_terms
+        cautious = bool(strategy_terms & {"avoid", "careful", "conserve", "preserve", "safe", "cautious"}) or (
+            has_risk_label and "low" in strategy_terms)
+        aggressive = bool(strategy_terms & {"aggressive", "attack", "rush", "commit"}) or (
+            has_risk_label and "high" in strategy_terms)
+        moderate = bool(strategy_terms & {"balanced", "moderate", "measured"}) or (
+            has_risk_label and "medium" in strategy_terms)
+        risk_preference = ("low" if cautious and not aggressive else
+            "high" if aggressive and not cautious else
+            "medium" if moderate and not cautious and not aggressive else None)
+        risk_distance = {"low": 0, "medium": 1, "high": 2}
+        risk_match = (max(0.0, 1.0 - 0.5 * abs(
+            risk_distance[risk] - risk_distance[risk_preference]))
+            if risk_preference is not None and risk in risk_distance else 0.0)
         structured_relevance = (0.5 * capability_match + 0.3 * target_match +
             0.2 * risk_match)
         return min(1.0, structured_relevance + 0.25 * lexical_relevance)

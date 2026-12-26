@@ -757,11 +757,21 @@ class ScriptLibrary:
         return valid
 
     def register_cpu_script(self, script: Any) -> dict[str, Any]:
-        """Store deterministic CPU/library entries idempotently."""
+        """Store deterministic entries, enriching missing metadata without replacing steps."""
         valid = validate_script(script, allowed_keys=self.allowed_keys,
                                 allow_mouse=self.allow_mouse)
         existing = self.scripts.get(valid["script_id"])
         if existing is not None:
+            existing_steps_description = describe_script_steps(existing.get("steps", []))
+            supplied_description = (script.get("description")
+                if isinstance(script, Mapping) else None)
+            if (isinstance(supplied_description, str) and supplied_description.strip() and
+                    existing.get("description", existing_steps_description) ==
+                        existing_steps_description):
+                existing["description"] = valid["description"]
+            for key in ("capabilities", "target_types", "risk_level"):
+                if key not in existing and key in valid:
+                    existing[key] = valid[key]
             return existing
         self.scripts[valid["script_id"]] = valid
         return valid

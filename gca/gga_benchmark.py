@@ -8739,3 +8739,13 @@ _VERSION_EXECUTION_PROFILES["V3.7.4-GCA-Starter"] = {
         "and scopes one recommendation opportunity to each accepted response generation"),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V3.7.4"}
+_VERSION_EXECUTION_PROFILES["V3.7.5-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.7.4-GCA-Starter"],
+    "starter_version": "V3.7.5",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.7.4-GCA-Starter"]["profile_description"] +
+        "; V3.7.5 applies risk compatibility only for explicit strategic risk "
+        "preferences and enriches existing CPU scripts with missing descriptions "
+        "and capability metadata without replacing executable steps"),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.7.5"}
