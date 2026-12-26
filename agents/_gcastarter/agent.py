@@ -53,7 +53,8 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
                 timeout_s=float(config.get("gamescaling_timeout_s", 30.0)),
                 history_len=int(config.get("gamescaling_history_len", 5)),
                 reasoning=bool(config.get("gamescaling_reasoning", True)),
-                reasoning_effort=config.get("gamescaling_reasoning_effort"))
+                reasoning_effort=config.get("gamescaling_reasoning_effort"),
+                strata_prefix_cache=bool(config.get("gcastarter_strata_prefix_cache", False)))
         self.controller_id = self.backend
         self.explorer = NotebookExplorer(seed=int(config.get("gcastarter_explorer_seed", 7)))
         self._context = None

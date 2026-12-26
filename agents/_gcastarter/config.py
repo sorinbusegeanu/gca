@@ -29,6 +29,7 @@ class StrategicModelSettings:
     reasoning_effort: str | None
     max_tokens: int | None = 4096
     timeout_s: float = 120.0
+    strata_prefix_cache: bool = False
 
 
 @dataclass(frozen=True)

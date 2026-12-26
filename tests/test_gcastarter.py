@@ -1573,7 +1573,7 @@ def test_official_boundary_persists_only_starter_configuration(monkeypatch, tmp_
         evaluation=EvaluationSettings(("asteroid_capitalist",), 12, 1, 67,
             BENCHMARK_VERSION, "run-v2", tmp_path, no_postmortem=True),
         strategic_model=StrategicModelSettings("gamescaling", "qwen4-35b-a3b-compact",
-            "http://127.0.0.1:8080/v1", "off"),
+            "http://127.0.0.1:8080/v1", "off", strata_prefix_cache=True),
         strategic_prompt=StrategicPromptSettings("v2", 10, 10, .6, 10, 50),
         script_execution=ScriptExecutionSettings(), debug=DebugSettings(True),
         ppocr_enabled=False)
@@ -1589,6 +1589,8 @@ def test_official_boundary_persists_only_starter_configuration(monkeypatch, tmp_
         "start_restart_opportunity_limit", "no_postmortem"}
     assert persisted["no_postmortem"] is True
     assert persisted["ppocr_enabled"] is False
+    assert persisted["strategic_model"]["strata_prefix_cache"] is True
+    assert agent["gcastarter_strata_prefix_cache"] is True
     assert "agent57" not in repr(persisted).casefold()
     assert "tactical" not in repr(persisted).casefold()
     assert "agent57" not in repr(agent).casefold()
@@ -1654,12 +1656,15 @@ def test_postmortem_disabled_does_not_import_or_call_analysis(monkeypatch, tmp_p
 def test_policy_builds_each_openai_compatible_model_client(
         backend, model, endpoint):
     from agents._gcastarter.agent import GcaStarterGameplayPolicy
+    strata_cache_enabled = endpoint == "http://127.0.0.1:8080/v1"
     policy = GcaStarterGameplayPolicy({"gcastarter_strategic_backend": backend,
         "gamescaling_model": model, "gamescaling_api_url": endpoint,
-        "gamescaling_reasoning_effort": "off" if model.startswith("qwen4") else None})
+        "gamescaling_reasoning_effort": "off" if model.startswith("qwen4") else None,
+        "gcastarter_strata_prefix_cache": strata_cache_enabled})
     assert policy.client.model == model
     assert policy.client.url == endpoint + "/chat/completions"
     assert policy.client.reasoning_effort == ("off" if model.startswith("qwen4") else None)
+    assert policy.client.strata_prefix_cache is strata_cache_enabled
     policy.client.session.close()
     policy.client._semantic_session.close()
 
@@ -1989,7 +1994,8 @@ def test_gcastarter_qwen38_runner_uses_configured_local_endpoint(
         observed.update(model=args.strategic_model.model_id, backend=args.strategic_model.backend,
             endpoint=args.strategic_model.endpoint, version=args.evaluation.benchmark_version,
             strategic_prompt=args.strategic_prompt.variant,
-            reasoning_effort=args.strategic_model.reasoning_effort)
+            reasoning_effort=args.strategic_model.reasoning_effort,
+            strata_prefix_cache=args.strategic_model.strata_prefix_cache)
         output = Path(args.evaluation.output)
         output.mkdir(parents=True, exist_ok=True)
         (output / "results.json").write_text(json.dumps({"aggregate_score": 0.0,
@@ -2052,7 +2058,8 @@ def test_gcastarter_qwen4_runner_uses_strata_endpoint(
     assert observed == {"preflight_endpoint": expected_endpoint,
         "model": "qwen4-server-alias", "backend": "gamescaling",
         "endpoint": expected_endpoint, "version": runner.BENCHMARK_VERSION,
-        "strategic_prompt": "v2", "reasoning_effort": "low"}
+        "strategic_prompt": "v2", "reasoning_effort": "low",
+        "strata_prefix_cache": True}
     assert f"version={runner.VERSION}" in capsys.readouterr().out
 
 
@@ -2237,7 +2244,9 @@ def test_gamescaling_structured_request_keeps_text_history_and_only_current_imag
             return None
 
         def json(self):
-            return {"choices": [{"message": {"content": json.dumps({"ok": True})}}]}
+            return {"choices": [{"message": {"content": json.dumps({"ok": True})}}],
+                "usage": {"prompt_tokens": 91, "completion_tokens": 4,
+                    "total_tokens": 95, "prompt_tokens_details": {"cached_tokens": 73}}}
 
     client = GameScalingProposalClient()
     client.session.post = lambda _url, **kwargs: (captured.update(body=kwargs["json"])
@@ -2258,6 +2267,47 @@ def test_gamescaling_structured_request_keeps_text_history_and_only_current_imag
     assert messages[1:4] == context
     assert messages[-1]["content"][0] == {"type": "text", "text": "Current decision."}
     assert sum(part.get("type") == "image_url" for message in messages
+        for part in message.get("content", []) if isinstance(message.get("content"), list)) == 1
+
+
+def test_strata_chat_request_pins_stable_system_and_episode_prefix(tmp_path):
+    import asyncio
+    import json
+    from PIL import Image
+    from agents.gamescaling import GameScalingProposalClient
+
+    screenshot = tmp_path / "current.png"
+    Image.new("RGB", (8, 8), "#654321").save(screenshot)
+    captured = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": json.dumps({"ok": True})}}],
+                "usage": {"prompt_tokens": 91, "completion_tokens": 4,
+                    "total_tokens": 95, "prompt_tokens_details": {"cached_tokens": 73}}}
+
+    client = GameScalingProposalClient(base_url="http://127.0.0.1:8080/v1",
+        model="qwen4-35b-a3b-compact", strata_prefix_cache=True)
+    client.session.post = lambda _url, **kwargs: (captured.update(body=kwargs["json"])
+                                                   or Response())
+    bootstrap = {"role": "user", "content": "Episode rules and strategic memory."}
+    history = [bootstrap, {"role": "user", "content": "Prior text turn."},
+        {"role": "assistant", "content": "Prior answer."}]
+
+    asyncio.run(client.run_structured(prompt="Current decision.", image_paths=[screenshot],
+        schema={"type": "object"}, system_prompt="Stable system instructions.",
+        text_context_messages=history))
+
+    body = captured["body"]
+    assert body["strata_prefix"] == {"messages": 2}
+    assert body["messages"][:2] == [
+        {"role": "system", "content": "Stable system instructions."}, bootstrap]
+    assert client.metrics["cached_prompt_tokens"] == 73
+    assert client.metrics["prompt_tokens"] == 91
+    assert sum(part.get("type") == "image_url" for message in body["messages"]
         for part in message.get("content", []) if isinstance(message.get("content"), list)) == 1
 
 

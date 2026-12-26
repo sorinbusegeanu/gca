@@ -232,6 +232,8 @@ Structured response validation, script and control validation, physical executio
 
 V3.6.1 defines an indicator's `direction` as the desirable direction of value change. Increasing a beneficial remaining resource (health, lives, battery, fuel or similar) earns positive progress; its depletion earns negative progress. The existing generic indicator reward paths apply this signed delta, and unchanged values earn zero. A decrease is desirable only when reducing that measured quantity is itself part of the objective.
 
+V3.6.2 uses Strata's server-side Chat Completions conversation/KV cache. Each request replays the episode's stable textual history, marks the invariant system prompt and episode bootstrap as the shared prefix, and includes only the current screenshot set. Strata must start with `--prompt-cache 3` or higher for its pinned prefix to remain resident; `--conversation-cache-mib` separately bounds parked conversation state. The client records `usage.prompt_tokens_details.cached_tokens` so cache reuse is observable. No client session ID is required: reuse depends on exact matching prompt tokens and images at the cached boundary.
+
 ### 2.6 Enforcement
 
 Engine-permitted controls, exclusive lifecycle ownership, CPU gameplay ownership, strategic context-generation checks, bounded memory and observation windows, native action duration constraints and benchmark deadlines.

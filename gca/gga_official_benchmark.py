@@ -1306,7 +1306,8 @@ async def run_gcastarter_benchmark(starter_config, *, game_started=None) -> int:
         "strategic_model": (None if model is None else {
             "backend": model.backend, "model_id": model.model_id,
             "endpoint": model.endpoint, "reasoning_effort": model.reasoning_effort,
-            "max_tokens": model.max_tokens, "timeout_s": model.timeout_s}),
+            "max_tokens": model.max_tokens, "timeout_s": model.timeout_s,
+            "strata_prefix_cache": model.strata_prefix_cache}),
         "strategic_prompt": (None if prompt is None else {
             "variant": prompt.variant, "call_interval_s": prompt.call_interval_s,
             "initial_wait_s": prompt.initial_wait_s,
@@ -1339,6 +1340,7 @@ async def run_gcastarter_benchmark(starter_config, *, game_started=None) -> int:
             "gamescaling_max_tokens": model.max_tokens,
             "gamescaling_timeout_s": model.timeout_s,
             "gamescaling_reasoning_effort": model.reasoning_effort,
+            "gcastarter_strata_prefix_cache": model.strata_prefix_cache,
             "gcastarter_codex_effort": model.reasoning_effort,
             "gcastarter_codex_timeout_s": model.timeout_s,
             "gcastarter_strategic_prompt_variant": prompt.variant,

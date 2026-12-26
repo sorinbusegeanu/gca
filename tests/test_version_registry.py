@@ -70,8 +70,8 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.6.1"
-    assert BENCHMARK_VERSION == "V3.6.1-GCA-Starter"
+    assert VERSION == "V3.6.2"
+    assert BENCHMARK_VERSION == "V3.6.2-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
@@ -148,6 +148,7 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     assert "V3.5.12 validates and retains strategic score, resource and failure measurements through response application and reporting" in profile["profile_description"]
     assert "V3.6.0 retains episode-scoped strategic text context, replaces prior screens with current images, and compacts spatial memory by identity, player state, objective relevance and age" in profile["profile_description"]
     assert "V3.6.1 defines indicator direction as desirable value change, so beneficial remaining resources use increase and depletion is negative while replenishment is positive" in profile["profile_description"]
+    assert "V3.6.2 pins the stable system and episode prefix in Strata Chat Completions, replays text-only conversation history with current screenshots, and records server-reported cached prompt tokens" in profile["profile_description"]
     assert "V3.5.0 adds standalone per-game screen and inference history HTML" in profile["profile_description"]
     assert "V3.5.1 compacts strategic screenshot references and omits empty prompt sections" in profile["profile_description"]
     assert "V3.5.2 removes zero-delta objective noise and internal episode-memory IDs from V6 prompts" in profile["profile_description"]

@@ -83,7 +83,8 @@ class GameScalingProposalClient:
                  max_tokens: int = 512, timeout_s: float = 30.0,
                  history_len: int = 5, reasoning: bool = True,
                  json_action_prompt_variant: str | None = None,
-                 reasoning_effort: str | None = None):
+                 reasoning_effort: str | None = None,
+                 strata_prefix_cache: bool = False):
         if max_tokens <= 0 or timeout_s <= 0 or history_len < 0:
             raise ValueError("GameScaling token, timeout and history settings are invalid")
         self.url = _normalize_endpoint(base_url)
@@ -95,6 +96,7 @@ class GameScalingProposalClient:
         self.reasoning = bool(reasoning)
         self.reasoning_effort = (str(reasoning_effort).lower()
                                  if reasoning_effort is not None else None)
+        self.strata_prefix_cache = bool(strata_prefix_cache)
         self.json_action_prompt_variant = (str(json_action_prompt_variant).upper()
                                            if json_action_prompt_variant else None)
         self.json_action_schema: dict[str, Any] | None = None
@@ -199,6 +201,13 @@ class GameScalingProposalClient:
                                 "schema": schema}}}
         if self.reasoning_effort is not None:
             body["reasoning_effort"] = self.reasoning_effort
+        # Strata can pin a stable request prefix in its server-side KV cache.
+        # The system prompt and episode bootstrap are invariant within an episode;
+        # later text and current images remain request-specific after this boundary.
+        if (self.strata_prefix_cache and len(messages) >= 2 and
+                messages[0].get("role") == "system" and
+                messages[1].get("role") == "user"):
+            body["strata_prefix"] = {"messages": 2}
         started = time.perf_counter()
         self.metrics["http_requests"] = int(self.metrics.get("http_requests", 0)) + 1
         self.metrics["model_calls"] = int(self.metrics.get("model_calls", 0)) + 1
@@ -223,6 +232,12 @@ class GameScalingProposalClient:
                 for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
                     if isinstance(usage.get(key), (int, float)) and not isinstance(usage.get(key), bool):
                         self.metrics[key] = int(self.metrics.get(key, 0)) + max(0, int(usage[key]))
+                prompt_details = usage.get("prompt_tokens_details")
+                cached_tokens = (prompt_details.get("cached_tokens")
+                    if isinstance(prompt_details, Mapping) else usage.get("cached_tokens"))
+                if isinstance(cached_tokens, (int, float)) and not isinstance(cached_tokens, bool):
+                    self.metrics["cached_prompt_tokens"] = int(
+                        self.metrics.get("cached_prompt_tokens", 0)) + max(0, int(cached_tokens))
             return {"text": text, "parsed": parsed, "usage": usage or {}}, latency
         except Exception:
             self.metrics["inference_failures"] = int(

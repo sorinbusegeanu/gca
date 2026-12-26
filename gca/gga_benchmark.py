@@ -8681,3 +8681,12 @@ _VERSION_EXECUTION_PROFILES["V3.6.1-GCA-Starter"] = {
         "beneficial remaining resources use increase and depletion is negative "
         "while replenishment is positive")}
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V3.6.1"}
+_VERSION_EXECUTION_PROFILES["V3.6.2-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.6.1-GCA-Starter"],
+    "starter_version": "V3.6.2",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.6.1-GCA-Starter"]["profile_description"] +
+        "; V3.6.2 pins the stable system and episode prefix in Strata Chat Completions, "
+        "replays text-only conversation history with current screenshots, and records "
+        "server-reported cached prompt tokens")}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.6.2"}
