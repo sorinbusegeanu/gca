@@ -219,44 +219,82 @@ def test_neutral_strategy_does_not_favour_medium_risk_scripts():
         ("script", "r2"))
 
 
-def test_response_validation_registration_publication_and_cpu_selection_flow():
-    from agents._gcastarter.cpu import NotebookExplorer
-    from agents._gcastarter.strategic_scripts import ScriptLibrary
+def test_response_validation_registration_publication_and_cpu_selection_flow(monkeypatch):
+    from agents._gcastarter.agent import GcaStarterGameplayPolicy
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, ScriptPriorityQueue
 
-    library = ScriptLibrary(allowed_keys={"w", "f"}, allow_mouse=False)
-    validated = library.validate_response({
-        "recommended_script_ids": [],
-        "new_scripts": [
-            {"script_id": "collect-route", "description": "Collect the nearby key",
-             "steps": [{"keys": ["w"], "mouse_buttons": [],
-                 "mouse_position": None, "wheel": 0, "duration_ms": 100}],
-             "capabilities": ["collection", "movement"],
-             "target_types": ["resource"], "risk_level": "low"},
-            {"script_id": "combat-route", "description": "Fight the nearby enemy",
-             "steps": [{"keys": ["f"], "mouse_buttons": [],
-                 "mouse_position": None, "wheel": 0, "duration_ms": 100}],
-             "capabilities": ["combat"], "target_types": ["enemy"],
-             "risk_level": "high"}],
-        "findings": "", "objective_indicators": [],
-        "gameplay_plan": "OBJECTIVE: Collect the key. STRATEGY: Move toward it.",
+    monkeypatch.setattr(GcaStarterGameplayMixin, "_apply_strategic_measurements",
+        staticmethod(lambda *_args: None))
+    monkeypatch.setattr(GcaStarterGameplayMixin, "_process_accepted_strategic_measurements",
+        staticmethod(lambda *_args: None))
+    monkeypatch.setattr(GcaStarterGameplayMixin, "_commit_strategic_text_context",
+        staticmethod(lambda *_args: None))
+
+    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True,
+        "gcastarter_strategic_prompt_variant": "v7"})
+    policy._script_library = ScriptLibrary(allowed_keys={"w", "f"}, allow_mouse=False)
+    policy._script_queue = ScriptPriorityQueue()
+    policy.explorer.arms = []
+    policy.explorer._selection_info = {"width": 100, "height": 100}
+    policy._strategic_max_scripts = 10
+    policy._strategic_max_words = 50
+    policy._lifecycle_script_ids = set()
+    policy._lifecycle_keys = set()
+    policy._script_origin_request_ids = {}
+    policy._script_recommendation_request_ids = {}
+    policy._script_applicability_request_ids = {}
+    policy._script_provenance = {}
+    policy._strategic_request_sources = {}
+    policy._strategic_submissions = {}
+    policy._metrics = {}
+    policy._trace_writer = None
+    policy.debug_dump_writer = None
+    policy._strategic_completed_queue.clear()
+
+    response = {"recommended_script_ids": ["alpha", "beta"], "new_scripts": [
+        {"script_id": "alpha", "description": "first input sequence",
+         "steps": [{"keys": ["w"], "mouse_buttons": [],
+             "mouse_position": None, "wheel": 0, "duration_ms": 100}],
+         "capabilities": ["collection", "movement"],
+         "target_types": ["resource"], "risk_level": "low"},
+        {"script_id": "beta", "description": "second input sequence",
+         "steps": [{"keys": ["f"], "mouse_buttons": [],
+             "mouse_position": None, "wheel": 0, "duration_ms": 100}],
+         "capabilities": ["combat"], "target_types": ["enemy"],
+         "risk_level": "high"}],
+        "gameplay_plan": "OBJECTIVE: Complete the task. STRATEGY: Proceed steadily.",
         "required_capabilities": ["collection"],
-        "preferred_target_types": ["resource"]})
-    assert [item["script_id"] for item in validated.registered_scripts] == [
-        "collect-route", "combat-route"]
-    assert library.scripts["collect-route"]["description"] == "Collect the nearby key"
+        "preferred_target_types": ["resource"], "findings": "",
+        "objective_indicators": [], "score": None, "indicator_values": [],
+        "gameplay_failures": []}
+    request_id = "integration-response"
+    policy._strategic_completed = (request_id, {"parsed": response},
+        .1, None, 1.0, 1.1)
+    submission = {"request_id": request_id, "context_generation": 0,
+        "request_type": "strategic_scripts", "source_observation_id": "source-observation",
+        "strategic_prompt_variant": "v7"}
+    policy._strategic_submission = submission
+    policy._strategic_submissions[request_id] = submission
 
-    explorer = NotebookExplorer(seed=23)
-    explorer.arms = [("script", script_id) for script_id in library.scripts]
-    explorer._selection_info = {"width": 100, "height": 100}
-    explorer.set_strategic_context("Collect the key", "Move toward it",
-        {script_id: script["description"] for script_id, script in library.scripts.items()},
-        required_capabilities=validated.required_capabilities,
-        preferred_target_types=validated.preferred_target_types,
-        script_metadata=library.scripts)
+    policy._harvest_strategic_response(SimpleNamespace(t=2.0, episode_id="integration-episode"))
 
-    selected = explorer.select_action()
-    assert selected["script_id"] == "collect-route"
-    assert explorer._last_selection_details["objective_relevance"] > 0
+    assert set(policy._script_library.scripts) == {"alpha", "beta"}
+    assert list(policy._script_queue) == ["alpha", "beta"]
+    assert policy._gameplay_plan == response["gameplay_plan"]
+    assert policy._required_capabilities == ("collection",)
+    assert policy._preferred_target_types == ("resource",)
+    policy._update_cpu_strategic_context()
+    assert policy.explorer._script_metadata == policy._script_library.scripts
+    assert policy.explorer._objective_relevance(("script", "alpha")) > \
+        policy.explorer._objective_relevance(("script", "beta"))
+
+    selected = policy.explorer.select_action(
+        recommended_arms=[("script", script_id) for script_id in policy._script_queue],
+        priority_arms=[("script", "alpha"), ("script", "beta")],
+        recommendation_generation=policy._strategic_recommendation_generation)
+    assert selected["script_id"] == "alpha"
+    assert policy.explorer._last_selection_details["objective_relevance"] > 0
 
 def test_progress_feedback_reports_changes_and_repeated_actions_without_progress():
     history = [

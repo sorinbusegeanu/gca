@@ -8749,3 +8749,12 @@ _VERSION_EXECUTION_PROFILES["V3.7.5-GCA-Starter"] = {
         "and capability metadata without replacing executable steps"),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V3.7.5"}
+_VERSION_EXECUTION_PROFILES["V3.7.6-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.7.5-GCA-Starter"],
+    "starter_version": "V3.7.6",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.7.5-GCA-Starter"]["profile_description"] +
+        "; V3.7.6 validates the strategic response application integration path "
+        "through atomic script registration, CPU context publication and selection"),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.7.6"}
