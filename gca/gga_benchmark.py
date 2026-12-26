@@ -8575,4 +8575,18 @@ _VERSION_EXECUTION_PROFILES["V3.5.0-GCA-Starter"] = {
         _VERSION_EXECUTION_PROFILES["V3.4.18-GCA-Starter"]["profile_description"] +
         "; V3.5.0 adds standalone per-game screen and inference history HTML, "
         "ABTI download ZIPs, and a stable latest-run HTTP page behind --html")}
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.5.0"}
+_VERSION_EXECUTION_PROFILES["V3.5.1-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.5.0-GCA-Starter"],
+    "starter_version": "V3.5.1",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.5.0-GCA-Starter"]["profile_description"] +
+        "; V3.5.1 compacts strategic screenshot references and omits empty prompt "
+        "sections and repetitive CPU execution summaries while retaining progress and feedback")}
+_VERSION_EXECUTION_PROFILES["V3.5.2-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.5.1-GCA-Starter"],
+    "starter_version": "V3.5.2",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.5.1-GCA-Starter"]["profile_description"] +
+        "; V3.5.2 removes zero-delta objective noise and internal episode-memory IDs "
+        "from V6 prompts, and omits indicator-budget placeholders")}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.5.2"}

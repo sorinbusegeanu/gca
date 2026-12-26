@@ -29,6 +29,7 @@ from agents._gcastarter.strategic_scripts import (
     _limit_findings_preserving_spatial_records, merge_objective_indicators,
     script_step_to_action, select_strategic_script_catalogue, strategic_response_schema,
     retain_gameplay_plan, script_has_spatial_target, validate_recovery_action,
+    format_strategic_prompt_evidence,
 )
 from agents._gcastarter.episode_memory import (
     apply_memory_updates, apply_memory_updates_compacted,
@@ -45,6 +46,43 @@ from agents._gcastarter.start_restart import (StartRestart, StartRestartEvaluati
     LifecycleRecognition, RecoveryStatus, _recovery_target_matches)
 from agents._gcastarter.observation_tools import (
     ScreenshotEvidence, StartRestart as StartRestartTool, StartRestartInput)
+
+
+def _format_prompt_screenshot_index(screenshots: list[tuple[Any, str, Any]]) -> str:
+    """Show compact observation numbers while retaining their chronological order."""
+    numbers = [str(observation_id).rsplit(":", 1)[-1]
+        for _timestamp, observation_id, _path in screenshots if observation_id]
+    if len(numbers) > 4:
+        numbers = [*numbers[:2], "...", numbers[-1]]
+    return ", ".join(numbers)
+
+
+def _omit_empty_prompt_sections(prompt: str) -> str:
+    """Drop optional prompt sections whose only content is an empty-state marker."""
+    optional = {"Objective indicators", "Gameplay feedback", "Execution history",
+        "Available scripts", "Current gameplay plan", "Transferable knowledge",
+        "Episode memory", "Current objective values"}
+    empty_markers = {"none", "none yet", "no transferable advice has been recorded yet.",
+        "no transferable knowledge.", "no transferable advice has been recorded yet"}
+    pattern = re.compile(r"(?ms)^(## [^\n]+\n)(.*?)(?=^## |\Z)")
+    kept: list[str] = []
+    cursor = 0
+    for match in pattern.finditer(prompt):
+        kept.append(prompt[cursor:match.start()])
+        heading = match.group(1)[3:].strip()
+        body = match.group(2)
+        lines = [line.strip() for line in body.splitlines() if line.strip()]
+        first = lines[0].casefold() if lines else ""
+        last = lines[-1].casefold() if lines else ""
+        empty = not lines or first in empty_markers or (
+            heading == "Current objective values" and last in empty_markers)
+        if heading in optional and empty:
+            kept.append("\n")
+        else:
+            kept.append(match.group(0))
+        cursor = match.end()
+    kept.append(prompt[cursor:])
+    return re.sub(r"\n{3,}", "\n\n", "".join(kept)).strip()
 
 STRATEGIC_INTERVAL_S = 10.0
 STRATEGIC_SCREENSHOT_INTERVAL_S = 0.6
@@ -2731,16 +2769,16 @@ class GcaStarterGameplayMixin:
         objective_indicator_text = "\n".join(json.dumps(row, ensure_ascii=False,
             separators=(",", ":")) for row in objective_indicators)
         episode_memory = format_episode_memory(snapshot.get(
-            "episode_memory", getattr(self, "_episode_memory", [])))
+            "episode_memory", getattr(self, "_episode_memory", [])),
+            include_metadata=str(getattr(self, "strategic_prompt_variant", "v6")) != "v6")
         episode_memory_budget = format_episode_memory_budget(snapshot.get(
             "episode_memory", getattr(self, "_episode_memory", [])))
         cross_game_memory = load_memory(getattr(self, "_strategic_memory_path", DEFAULT_MEMORY_PATH))
         profile = self._strategic_prompt_profile()
         prompt = str(profile["user_prompt"]).format(
             game_name=game_name, game_rules=game_rules, controls=controls,
-            screenshot_index=" ".join(f"{t:g}:{oid}" for t, oid, _ in screenshots),
-            execution_history=format_execution_history(history,
-                script_library=library, objective_changes=objective_changes),
+            screenshot_index=_format_prompt_screenshot_index(screenshots),
+            execution_history="",
             script_library="\n".join(f"{script['script_id']}: {script['description']}"
                                      for script in catalogue),
             previous_findings=episode_memory,
@@ -2800,21 +2838,22 @@ class GcaStarterGameplayMixin:
                 break
         feedback_text = "\n".join(json.dumps(row, ensure_ascii=False,
             separators=(",", ":")) for row in feedback)
-        prompt = prompt.replace("__GAMEPLAY_FEEDBACK__", feedback_text or "None")
-        history_text = format_execution_history(history, script_library=library,
-            objective_changes=objective_changes,
-            feedback=[{"messages": [row["message"]]} for row in feedback])
-        # Keep execution, OCR and objective evidence in the same consecutive-observation interval.
-        prompt = re.sub(r"(?im)(^#{1,6}\s*Execution history\s*$).*?(?=^#{1,6}\s+|\Z)",
-            lambda match: match.group(1) + "\n" + history_text + "\n", prompt, count=1,
-            flags=re.S)
+        prompt = prompt.replace("__GAMEPLAY_FEEDBACK__", feedback_text)
+        evidence_text = format_strategic_prompt_evidence(history, objective_changes, feedback)
+        objective_changes_text = "\n".join(line for line in evidence_text.splitlines()
+            if line.startswith("Objective change:"))
+        prompt = re.sub(r"(?im)(^## Execution history\s*$).*?(?=^## |\Z)",
+            lambda match: match.group(1) + "\n" + objective_changes_text + "\n",
+            prompt, count=1, flags=re.S)
         objective_values = snapshot.get("objective_values")
         if objective_values is None:
             objective_values = self._current_strategic_objective_values()
-        prompt += ("\n\n## Current objective values\n"
-            "OCR values include their source observation and game timestamp; one JSON value per line.\n"
-            + ("\n".join(json.dumps(row, ensure_ascii=False,
-                separators=(",", ":")) for row in objective_values) or "None"))
+        if objective_values:
+            prompt += ("\n\n## Current objective values\n"
+                "OCR values include their source observation and game timestamp; one JSON value per line.\n"
+                + "\n".join(json.dumps(row, ensure_ascii=False,
+                    separators=(",", ":")) for row in objective_values))
+        prompt = _omit_empty_prompt_sections(prompt)
         result = (prompt, [path for _, _, path in screenshots], [
             {"t": t, "observation_id": oid} for t, oid, _ in screenshots])
         if return_request_evidence:
@@ -3067,7 +3106,8 @@ class GcaStarterGameplayMixin:
                 # A one-line record or lesson is indivisible. Keep it or drop
                 # it; never manufacture malformed JSON or partial memory.
                 shortened = body if preserve_latest_objective or keep_fraction >= .5 else ""
-            replacement = marker if not shortened else shortened + "\n" + marker
+            replacement = marker if not shortened else shortened + (
+                "\n" + marker if marker else "")
             return source[:body_start] + replacement + source[end:]
 
         # Retain the current screenshot and core game/rules/controls/objective
@@ -3078,7 +3118,7 @@ class GcaStarterGameplayMixin:
             ("## Transferable knowledge", .5,
                 "[transferable memory compacted]", False),
             ("## Objective indicators", .5,
-                "[older indicator regions omitted]", True),
+                "", True),
             ("## Gameplay feedback", .5,
                 "[older gameplay feedback omitted]", True),
             ("## Episode memory", .75,

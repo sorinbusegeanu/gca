@@ -320,12 +320,11 @@ def format_execution_history(history: list[Mapping[str, Any]], *,
             line += " Execution timing (game seconds): " + ", ".join(
                 f"{start:g}-{end:g}" for start, end in timing_ranges[:8]) + "."
         rendered.append(line)
-    uniquely_attributed = False
     for change in objective_changes or ():
         if not isinstance(change, Mapping): continue
         name = str(change.get("indicator_name") or change.get("name") or "Objective")
         delta = change.get("delta", change.get("score_delta"))
-        if not _is_number(delta): continue
+        if not _is_number(delta) or float(delta) == 0.0: continue
         attribution = str(change.get("progress_attribution") or
                           change.get("attribution_status") or "uncertain").casefold()
         executions = change.get("executions") or ()
@@ -339,18 +338,60 @@ def format_execution_history(history: list[Mapping[str, Any]], *,
         if attribution in {"action-associated", "uniquely-attributed", "unique"} and len(sids) == 1:
             label = "Objective changes: "
             suffix = f" (attributed to {next(iter(sids))})"
-            uniquely_attributed = True
         else:
             label = "Unattributed objective changes: "
             suffix = " (attribution uncertain)"
         rendered.append(f"{label}{name} {float(delta):+g}{suffix}.")
-    if not uniquely_attributed:
-        rendered.append("Objective changes: none uniquely attributed.")
     messages = [str(message) for row in feedback or () if isinstance(row, Mapping)
                 for message in row.get("messages", ()) if str(message).strip()]
-    rendered.append("Feedback: " + ("; ".join(dict.fromkeys(
-        message.rstrip(".") for message in messages)) or "None") + ".")
-    return "\n".join(rendered) if rendered else "None"
+    if messages:
+        rendered.append("Feedback: " + "; ".join(dict.fromkeys(
+            message.rstrip(".") for message in messages)) + ".")
+    return "\n".join(rendered)
+
+
+def format_strategic_prompt_evidence(history: list[Mapping[str, Any]],
+        objective_changes: list[Mapping[str, Any]],
+        feedback: list[Mapping[str, Any]]) -> str:
+    """Render only progress and feedback that can change the next decision."""
+    execution_by_id: dict[str, set[str]] = {}
+    for row in history:
+        if not isinstance(row, Mapping):
+            continue
+        execution_id = row.get("script_execution_id") or row.get("execution_id")
+        script_id = row.get("script_id")
+        if execution_id and script_id:
+            execution_by_id.setdefault(str(execution_id), set()).add(str(script_id))
+
+    rendered: list[str] = []
+    for change in objective_changes:
+        if not isinstance(change, Mapping):
+            continue
+        delta = change.get("delta", change.get("score_delta"))
+        if not _is_number(delta) or float(delta) == 0.0:
+            continue
+        name = str(change.get("indicator_name") or change.get("name") or "Objective")
+        attribution = str(change.get("progress_attribution") or
+            change.get("attribution_status") or "uncertain").casefold()
+        execution_ids = {str(row.get("execution_id")) for row in
+            (change.get("executions") or ()) if isinstance(row, Mapping) and
+            row.get("execution_id")}
+        execution_ids.update(str(value) for value in change.get("execution_ids", ()) if value)
+        scripts = {script for execution_id in execution_ids
+            for script in execution_by_id.get(execution_id, ())}
+        if attribution in {"action-associated", "uniquely-attributed", "unique"} and len(scripts) == 1:
+            rendered.append(f"Objective change: {name} {float(delta):+g} "
+                f"(attributed to {next(iter(scripts))}).")
+        else:
+            rendered.append(f"Objective change: {name} {float(delta):+g} "
+                "(attribution uncertain).")
+
+    messages = [str(message).strip().rstrip(".") for row in feedback
+        if isinstance(row, Mapping) for message in row.get("messages", ())
+        if str(message).strip()]
+    if messages:
+        rendered.append("Feedback: " + "; ".join(dict.fromkeys(messages)) + ".")
+    return "\n".join(rendered)
 
 
 def extract_execution_history_text(prompt: str) -> str:

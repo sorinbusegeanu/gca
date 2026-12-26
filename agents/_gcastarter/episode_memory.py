@@ -387,10 +387,14 @@ def expire_spatial_memory(memory: Any) -> list[dict[str, str]]:
             if entry["category"] != "SPATIAL"]
 
 
-def format_episode_memory(memory: Any) -> str:
+def format_episode_memory(memory: Any, *, include_metadata: bool = True) -> str:
+    """Render episode memory, optionally omitting record IDs and category wrappers."""
     entries = validate_episode_memory(memory)
     if not entries:
         return "None yet"
+    if not include_metadata:
+        return "\n".join(json.dumps(entry["content"], ensure_ascii=False)
+                         for entry in entries)
     return "\n".join(f"{entry['category']} [{entry['id']}] (untrusted note): "
                      f"{json.dumps(entry['content'], ensure_ascii=False)}"
                      for entry in entries)
