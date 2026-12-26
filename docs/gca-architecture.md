@@ -127,7 +127,109 @@ The advisory script consolidation review uses confirmed executions, nearby scree
 
 `agents/_gcastarter/start_restart.py` implements Start_Restart. It assesses screenshots and public controls, uses asynchronous OCR and visual references to identify recovery actions, and verifies transitions using fresh post-action observations. The gameplay policy dispatches recovery actions through the shared native executor and records correlated lifecycle events. Findings are bounded by `--max-words`.
 
-### 1.5 Evaluation post-mortem
+### 1.5 Strategic planner directing an autonomous CPU agent
+
+The strategic LLM is a planner that directs the autonomous CPU agent. It is not a delayed tactical controller. It reasons about objectives and reusable behaviours using historical observations and measured progress; the CPU interprets the plan against current observations and owns real-time action selection and execution.
+
+#### Five operating principles
+
+1. **LLM = strategic planner.** Understand the game, select objectives and priorities, choose an overall strategy, and define conditions for reassessment.
+2. **CPU = autonomous executor.** Continuously interpret current observations, select and execute applicable behaviours, and adapt tactical actions to the current game state. CPU execution continues while strategic inference is pending.
+3. **Scripts = reusable capabilities.** Provide behaviours such as navigation, collection, exploration, avoidance, engagement and recovery. The CPU applies them using current observations and controls.
+4. **Feedback = measurable progress.** Track score, resource trends, objective completion, actual execution outcomes and gameplay failures. Use this feedback for CPU selection and subsequent strategic planning.
+5. **Persistent context = strategic continuity.** Retain the current objective, strategy, prior decisions, findings and execution feedback throughout a game episode. Add recent observations and new feedback to each strategic review; reset context when the episode ends.
+
+#### Responsibility boundary
+
+The strategic planner defines:
+- Current objective, priority and high-level strategy.
+- Target categories or validated target identities relevant to the objective.
+- Preferred reusable behaviours and their parameters.
+- Resource priorities and acceptable trade-offs.
+- Conditions for continuing, adjusting, abandoning or completing the strategy.
+- Expected outcomes and observable success criteria.
+
+The planner does not prescribe immediate keys, mouse coordinates, frame durations or movement sequences. Those depend on the current frame and belong to the CPU executor.
+
+The CPU:
+- Uses the latest available observations to ground the player and relevant entities.
+- Selects behaviours that are applicable to the current state and advance the active objective.
+- Determines immediate movement and interaction actions.
+- Continues, adapts or interrupts behaviours as current conditions change.
+- Operates autonomously when the strategic plan is absent, stale or awaiting an LLM response.
+
+#### Strategic planning cycle
+
+1. **Observe:** The asynchronous strategic worker receives game instructions and controls, a recent screenshot sample, current indicators, the active plan, and actual execution feedback since the preceding request.
+2. **Assess:** Evaluate objective progress, resource consumption, behaviour effectiveness, failures and whether the current strategy remains appropriate.
+3. **Plan:** Continue the current strategy, adjust it, select another behaviour or replace the objective.
+4. **Validate and publish:** Validate the structured plan and its references to available CPU capabilities. Publish the latest plan with episode identity and source time.
+5. **Execute autonomously:** At each CPU decision boundary, evaluate the plan against fresh observations and choose the applicable behaviour and immediate action. The CPU does not wait for another LLM call.
+6. **Measure:** Record actual behaviour selection, execution, observed outcome, objective progress and resource changes. Supply this feedback to the next strategic review.
+
+#### Strategic cadence and observation age
+
+Strategic inference is asynchronous. The configured review interval should support 7, 10 and 15 seconds; use 10 seconds as the initial default. This interval controls strategic reassessment, not CPU action frequency.
+
+A request may contain ten screenshots sampled approximately every 0.3–0.5 seconds, representing roughly 3–5 seconds of visual history. The information can be several seconds old when inference completes. This is acceptable for strategic reasoning. Historical coordinates and target positions are evidence for planning, not immediate movement instructions. The CPU refreshes spatial grounding from current perception before position-dependent execution.
+
+#### Strategic plan contract
+
+The strategic response represents a durable, replaceable plan rather than an immediate action queue. Its logical content is:
+
+| Field | Purpose |
+|---|---|
+| `objective` | Desired gameplay outcome |
+| `priority` | Relative importance |
+| `strategy` | High-level approach |
+| `targets` | Relevant target types or validated entity references |
+| `preferred_behaviours` | Available CPU behaviours and parameters |
+| `resource_policy` | Resource priorities and trade-offs |
+| `continue_conditions` | Evidence that the strategy remains effective |
+| `reassess_conditions` | Stagnation, failure, resource change or changed state that warrants replanning |
+| `success_criteria` | Observable evidence of completion |
+| `rationale` | Concise reasoning that supports continuity across calls |
+
+The plan remains active until replaced, completed, invalidated by a lifecycle transition or made inapplicable by current evidence. The planner may revise only the relevant parts while retaining the rest of the accepted plan.
+
+The existing `recommended_script_ids` field is a preference signal for CPU selection, not a mandatory ordered execution queue. Registering a new script makes it available as a capability; registration alone does not authorize or trigger execution. The CPU decides when a capability is applicable and whether its use advances the active objective.
+
+#### CPU selection and adaptation
+
+At each CPU decision boundary:
+- Read the latest applicable plan and current observations.
+- Ground relevant entities and refresh their positions and mobility from current-frame evidence.
+- Identify behaviours whose preconditions hold.
+- Rank eligible behaviours by objective relevance, current conditions, observed effectiveness and resource impact.
+- Execute the selected behaviour for a bounded interval.
+- Reassess its preconditions and observed effects; continue, adapt or interrupt it as needed.
+
+A behaviour can be interrupted when its preconditions cease to hold, its target is no longer grounded, it repeatedly fails, or current observations show it is no longer useful. Lifecycle and recovery ownership remain with Start_Restart and the existing native execution path.
+
+#### Progress feedback and replanning
+
+The harness maintains episode progress from accepted score and indicator values, objective changes, actual behaviour executions, resource consumption and detected gameplay failures. Feedback is associated with source observations and execution identities.
+
+At each strategic review, assess whether the objective advanced, which behaviours produced measurable progress, whether resources were consumed without progress, whether targets remain relevant and reachable, and whether another behaviour or objective is preferable. Repeated resource consumption without progress triggers strategic reassessment. Preserve attribution uncertainty when multiple actions or autonomous game events could explain an outcome.
+
+#### Persistent episode context
+
+Maintain one strategic text context per game episode. Retain the active plan, prior strategic decisions, consolidated findings, indicator trends and summarized execution feedback. Each new request adds recent screenshots and new feedback. Historical screenshots are not accumulated as persistent session content; only current relevant screenshots are attached to each request.
+
+Compact textual history at complete turn boundaries while preserving the current plan and useful decision history within the existing context budget. Reset context when a new game episode begins. An in-game restart follows the existing lifecycle policy and does not create a new episode unless the runtime reports a new episode.
+
+#### Relationship to the current script runtime
+
+The current `strategic_scripts.py` schema stores timed input steps. These are executable action sequences, not inherently state-aware behaviours. The target design distinguishes:
+
+- **Action scripts:** Existing validated timed input sequences used as low-level CPU execution candidates.
+- **Reusable behaviours:** Objective-oriented capabilities that use current observations, preconditions, parameters and termination conditions to select or invoke low-level action scripts.
+
+The CPU remains responsible for selecting low-level actions and adapting them to current observations. Strategic recommendations should increasingly reference reusable behaviours. Existing action scripts remain available during this evolution and can be used by behaviours and the CPU selector.
+
+The design builds on the existing asynchronous strategic worker, CPU selector, script library, episode memory, indicator/reward pipeline and execution feedback. It retains one gameplay action-dispatch path and keeps the LLM outside the real-time control loop.
+
+### 1.6 Evaluation post-mortem
 
 The official evaluation runner writes `postmortem/postmortem.json` and
 `postmortem/postmortem.md` after every completed evaluation. Trace-derived request
