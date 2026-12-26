@@ -156,18 +156,18 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
                 self.client.debug_writer = self.debug_dump_writer
                 if self.backend == "codex_app_server":
                     self.client.backend.debug_writer = self.debug_dump_writer
-        # PP-OCR remains an independent asynchronous pass. Its non-lifecycle
-        # capabilities retain their existing consumers; only StartRestart
-        # receives the lifecycle result in the gameplay path.
+        # PP-OCR remains active for instructions and lifecycle recovery. V6
+        # obtains gameplay score, resource and failure measurements itself.
         if self._ppocr_enabled and self._ppocr_service is None:
             from agents._gcastarter.ppocr_service import PPOCRService
             self._ppocr_service = PPOCRService(
                 self.debug_dump_writer, root=Path(__file__).resolve().parents[2],
                 trace_writer=self._trace_writer,
-                score_callback=self._receive_score_result,
+                score_callback=None,
                 lifecycle_callback=self._receive_lifecycle_result,
-                indicator_callback=self._receive_indicator_result,
-                text_callback=self._receive_gameplay_text_result)
+                indicator_callback=None,
+                text_callback=None,
+                enable_gameplay_measurements=False)
             try:
                 device = await asyncio.to_thread(
                     self._ppocr_service.wait_until_ready)

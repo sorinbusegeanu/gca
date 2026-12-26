@@ -30,8 +30,8 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V3.5.9"
-BENCHMARK_VERSION = "V3.5.9-GCA-Starter"
+VERSION = "V3.6.1"
+BENCHMARK_VERSION = "V3.6.1-GCA-Starter"
 HTML_PORT = 8089
 HTML_BIND_HOST = "0.0.0.0"
 HTML_PUBLIC_HOST = "192.168.0.51"
@@ -439,8 +439,7 @@ def _restart_history_http_server(web_root: Path, page_bytes: bytes
     return None, f"HTTP server did not begin serving {local_url}"
 
 
-def _publish_screen_history(output: Path, abti_target: Path
-        ) -> tuple[str | None, str | None, str]:
+def _publish_screen_history(output: Path) -> tuple[str | None, str | None, str]:
     """Create one portable report per game and publish the latest page at the HTTP root."""
     from tools.gcastarter_html import render_screen_prompt_history, write_history_zip
 
@@ -464,8 +463,7 @@ def _publish_screen_history(output: Path, abti_target: Path
         local_page = Path(output) / "html" / game_id / "screen_prompt_history.html"
         local_page.parent.mkdir(parents=True, exist_ok=True)
         local_page.write_text(page, encoding="utf-8")
-        game_abti_dir = Path(abti_target) / game_id
-        write_history_zip(local_page, game_abti_dir / "screen_prompt_history.zip")
+        write_history_zip(local_page, local_page.with_suffix(".zip"))
         generated.append(((debug_dir / "events.jsonl").stat().st_mtime_ns,
             game_id, local_page))
 
@@ -498,9 +496,9 @@ def _publish_run_artifacts(output: Path, run_id: str, stdout_lines: list[str], *
         suffix += 1
     target.mkdir(parents=True, exist_ok=True)
     if include_html:
-        url, server_error, latest_game = _publish_screen_history(output, target)
+        url, server_error, latest_game = _publish_screen_history(output)
         html_lines = []
-        for game_zip in sorted(target.glob("*/screen_prompt_history.zip")):
+        for game_zip in sorted((output / "html").glob("*/screen_prompt_history.zip")):
             html_lines.append(f"html_download={game_zip}")
         if url:
             html_lines.append(f"html_url={url} (game={latest_game})")

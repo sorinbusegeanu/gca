@@ -57,13 +57,15 @@ class PPOCRService:
                  score_callback: Callable[[float | int | None, SourceEvidence], None] | None = None,
                  indicator_callback: Callable[[Any, SourceEvidence], None] | None = None,
                  text_callback: Callable[[Any, SourceEvidence], None] | None = None,
-                 lifecycle_callback: Callable[[Any, SourceEvidence, bytes], None] | None = None):
+                 lifecycle_callback: Callable[[Any, SourceEvidence, bytes], None] | None = None,
+                 enable_gameplay_measurements: bool = True):
         self.debug_writer = debug_writer
         self.trace_writer = trace_writer
         self.score_callback = score_callback
         self.indicator_callback = indicator_callback
         self.text_callback = text_callback
         self.lifecycle_callback = lifecycle_callback
+        self.enable_gameplay_measurements = bool(enable_gameplay_measurements)
         self.root = Path(root) if root is not None else Path(__file__).resolve().parents[2]
         self.processor_factory = processor_factory or (lambda: _PPOCRProcess(self.root))
         self._queue: queue.Queue[Any] = queue.Queue(maxsize=1)
@@ -212,6 +214,12 @@ class PPOCRService:
         payload = {key: value for key, value in job.items()
             if key not in {"screenshot_bytes", "screenshot_extension"}}
         payload.update(dict(result))
+        if not self.enable_gameplay_measurements:
+            capabilities = payload.get("capabilities")
+            if isinstance(capabilities, Mapping):
+                payload["capabilities"] = {key: capabilities[key]
+                    for key in ("ReadInstructions", "StartRestart")
+                    if key in capabilities}
         source = ScreenshotEvidence(bytes(job.get("screenshot_bytes") or b""),
             str(job.get("source_observation_id") or "") or None,
             str(job.get("screenshot_path") or "") or None,
@@ -220,11 +228,12 @@ class PPOCRService:
             regions=tuple(result.get("regions", ()) or ()),
             capabilities=(result.get("capabilities", {})
                 if isinstance(result.get("capabilities"), Mapping) else {}))
-        tool_results = {"GetTextRegions": asdict(GetTextRegions(capability_input)),
-            "ReadInstructions": asdict(ReadInstructions(capability_input)),
-            "GetScore": asdict(GetScore(capability_input)),
-            "GetHealth": asdict(GetHealth(capability_input)),
+        tool_results = {"ReadInstructions": asdict(ReadInstructions(capability_input)),
             "StartRestart": asdict(StartRestart(capability_input))}
+        if self.enable_gameplay_measurements:
+            tool_results.update({"GetTextRegions": asdict(GetTextRegions(capability_input)),
+                "GetScore": asdict(GetScore(capability_input)),
+                "GetHealth": asdict(GetHealth(capability_input))})
         payload["tool_results"] = tool_results
         payload["screenshot_ref"] = "screenshots/" + re.sub(
             r"[^A-Za-z0-9_.-]", "_", str(job["source_observation_id"])) + "." + str(
@@ -247,27 +256,28 @@ class PPOCRService:
                     except Exception:
                         _LOGGER.exception("PP-OCR callback error trace publication failed")
 
-        try:
-            score = GetScore(capability_input)
-        except Exception:
-            _LOGGER.exception("PP-OCR score extraction failed")
-        else:
-            score_source = SourceEvidence(
-                observation_id=source.observation_id,
-                screenshot_path=source.screenshot_path,
-                timestamp_s=source.timestamp_s,
-                recognition=dict(score.measurements),
-                regions=tuple(dict(item) for item in result.get("regions", ())
-                    if isinstance(item, Mapping)),
-                image_size=(tuple(result.get("image_size"))
-                    if isinstance(result.get("image_size"), (tuple, list)) and
-                    len(result.get("image_size")) == 2 else None),
-                objective_indicators=tuple(dict(item) for item in
-                    job.get("objective_indicators", ()) if isinstance(item, Mapping)))
-            publish("score", self.score_callback,
-                score.measurements.get("value"), score_source)
-        publish("indicator", self.indicator_callback, GetHealth(capability_input), source)
-        publish("text", self.text_callback, GetTextRegions(capability_input), source)
+        if self.enable_gameplay_measurements:
+            try:
+                score = GetScore(capability_input)
+            except Exception:
+                _LOGGER.exception("PP-OCR score extraction failed")
+            else:
+                score_source = SourceEvidence(
+                    observation_id=source.observation_id,
+                    screenshot_path=source.screenshot_path,
+                    timestamp_s=source.timestamp_s,
+                    recognition=dict(score.measurements),
+                    regions=tuple(dict(item) for item in result.get("regions", ())
+                        if isinstance(item, Mapping)),
+                    image_size=(tuple(result.get("image_size"))
+                        if isinstance(result.get("image_size"), (tuple, list)) and
+                        len(result.get("image_size")) == 2 else None),
+                    objective_indicators=tuple(dict(item) for item in
+                        job.get("objective_indicators", ()) if isinstance(item, Mapping)))
+                publish("score", self.score_callback,
+                    score.measurements.get("value"), score_source)
+            publish("indicator", self.indicator_callback, GetHealth(capability_input), source)
+            publish("text", self.text_callback, GetTextRegions(capability_input), source)
         publish("lifecycle", self.lifecycle_callback, StartRestart(capability_input), source,
             bytes(job.get("screenshot_bytes") or b""))
         if self.debug_writer is not None:

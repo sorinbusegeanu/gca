@@ -76,6 +76,7 @@ class GameScalingProposalClient:
     """OpenAI-compatible vLLM client that only learns from GCA execution history."""
 
     controller_id = "gamescaling"
+    supports_episode_text_context = True
 
     def __init__(self, *, base_url: str = "http://127.0.0.1:8000/v1",
                  model: str = "gamescaling", api_key: str | None = None,
@@ -170,16 +171,23 @@ class GameScalingProposalClient:
             mouse_aim=bool(getattr(getattr(player, "controls", None), "allow_clicks", True)))
 
     async def run_structured(self, *, prompt: str, image_paths, schema,
-                             system_prompt: str | None = None):
+                             system_prompt: str | None = None,
+                             text_context_messages=None):
         """Issue a structured multimodal request for GCA Starter V2 strategy."""
         return await asyncio.to_thread(self._run_structured, prompt, image_paths, schema,
-            system_prompt)
+            system_prompt, text_context_messages)
 
-    def _run_structured(self, prompt: str, image_paths, schema, system_prompt=None):
+    def _run_structured(self, prompt: str, image_paths, schema, system_prompt=None,
+                        text_context_messages=None):
         messages = []
         active_system_prompt = system_prompt if system_prompt is not None else self.system_prompt
         if active_system_prompt:
             messages.append({"role": "system", "content": active_system_prompt})
+        for item in text_context_messages or ():
+            if (not isinstance(item, Mapping) or item.get("role") not in {
+                    "user", "assistant"} or not isinstance(item.get("content"), str)):
+                continue
+            messages.append({"role": item["role"], "content": item["content"]})
         content = [{"type": "text", "text": str(prompt)}]
         for path in image_paths:
             content.append({"type": "image_url", "image_url": {

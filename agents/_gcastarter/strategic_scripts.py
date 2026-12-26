@@ -120,6 +120,16 @@ STRATEGIC_RESPONSE_SCHEMA = {
         ]}},
         "objective_indicators": {"type": "array", "items":
             _OBJECTIVE_INDICATOR_SCHEMA, "maxItems": 24},
+        "score": {"type": ["number", "null"]},
+        "indicator_values": {"type": "array", "maxItems": 24, "items": {
+            "type": "object", "properties": {
+                "name": {"type": "string", "minLength": 1, "maxLength": 80},
+                "value": {"type": ["number", "null"]},
+                "max_value": {"type": ["number", "null"]}},
+            "required": ["name", "value", "max_value"],
+            "additionalProperties": False}},
+        "gameplay_failures": {"type": "array", "maxItems": 12,
+            "items": {"type": "string", "minLength": 1, "maxLength": 240}},
         "recovery_action": {"oneOf": [
             {"type": "object", "properties": {
                 "key": {"type": "string", "minLength": 1}},
@@ -163,7 +173,8 @@ def strategic_response_schema(*, max_scripts: int = DEFAULT_STRATEGIC_MAX_SCRIPT
         if require_episode_memory:
             raise ValueError("V6 response schema stores episode knowledge in findings")
         v6_fields = ("recommended_script_ids", "new_scripts", "gameplay_plan",
-                     "findings", "objective_indicators")
+                     "findings", "objective_indicators", "score",
+                     "indicator_values", "gameplay_failures")
         schema["properties"] = {key: schema["properties"][key] for key in v6_fields}
         schema["required"] = list(v6_fields)
         schema["properties"]["gameplay_plan"]["pattern"] = (
@@ -615,6 +626,10 @@ class ResponseValidation:
     rejected_recommendations: list[str]
     findings: str
     objective_indicators: list[dict[str, Any]]
+    score: int | float | None = None
+    indicator_values: list[dict[str, Any]] = field(default_factory=list)
+    gameplay_failures: list[str] = field(default_factory=list)
+    rejected_measurement_fields: list[dict[str, Any]] = field(default_factory=list)
     recovery_action: dict[str, Any] | None = None
     renamed_script_ids: dict[str, str] = field(default_factory=dict)
     deduplicated_script_ids: dict[str, str] = field(default_factory=dict)
@@ -743,7 +758,7 @@ def validate_response(response: Any, library: ScriptLibrary, *,
                       ) -> ResponseValidation:
     base_fields = {"recommended_script_ids", "new_scripts", "findings"}
     optional_fields = {"objective_indicators", "recovery_action", "gameplay_plan",
-        "memory_updates"}
+        "memory_updates", "score", "indicator_values", "gameplay_failures"}
     if not isinstance(response, Mapping) or not frozenset(base_fields) <= frozenset(response):
         raise ValueError("strategic response must contain the script fields and optional objective_indicators")
     allowed_fields = base_fields | optional_fields
@@ -770,6 +785,62 @@ def validate_response(response: Any, library: ScriptLibrary, *,
         response["new_scripts"], response["findings"])
     objective_indicators = validate_objective_indicators(
         response.get("objective_indicators", []))
+    rejected_measurement_fields: list[dict[str, Any]] = []
+    score = response.get("score")
+    if score is not None and not _is_number(score):
+        rejected_measurement_fields.append({"field": "score", "item": "value",
+            "reason": "expected a finite number or null"})
+        score = None
+
+    raw_indicator_values = response.get("indicator_values", [])
+    indicator_values: list[dict[str, Any]] = []
+    if not isinstance(raw_indicator_values, list):
+        rejected_measurement_fields.append({"field": "indicator_values", "item": "all",
+            "reason": "expected an array"})
+    else:
+        seen_indicator_names: set[str] = set()
+        for index, item in enumerate(raw_indicator_values[:24]):
+            if not isinstance(item, Mapping):
+                rejected_measurement_fields.append({"field": "indicator_values",
+                    "item": index, "reason": "expected an object"})
+                continue
+            name, value, maximum = item.get("name"), item.get("value"), item.get("max_value")
+            if not isinstance(name, str) or not name.strip() or len(name) > 80:
+                rejected_measurement_fields.append({"field": "indicator_values",
+                    "item": index, "reason": "name must be a non-empty string of at most 80 characters"})
+                continue
+            if ((value is not None and not _is_number(value)) or
+                    (maximum is not None and not _is_number(maximum))):
+                rejected_measurement_fields.append({"field": "indicator_values",
+                    "item": index, "reason": "value and max_value must be finite numbers or null"})
+                continue
+            key = name.strip().casefold()
+            if key in seen_indicator_names:
+                rejected_measurement_fields.append({"field": "indicator_values",
+                    "item": index, "reason": "duplicate indicator name"})
+                continue
+            seen_indicator_names.add(key)
+            indicator_values.append({"name": name.strip(), "value": value,
+                "max_value": maximum})
+        if len(raw_indicator_values) > 24:
+            rejected_measurement_fields.append({"field": "indicator_values",
+                "item": "tail", "reason": "indicator_values may contain at most 24 entries"})
+
+    raw_gameplay_failures = response.get("gameplay_failures", [])
+    gameplay_failures: list[str] = []
+    if not isinstance(raw_gameplay_failures, list):
+        rejected_measurement_fields.append({"field": "gameplay_failures", "item": "all",
+            "reason": "expected an array"})
+    else:
+        for index, item in enumerate(raw_gameplay_failures[:12]):
+            if not isinstance(item, str) or not item.strip():
+                rejected_measurement_fields.append({"field": "gameplay_failures",
+                    "item": index, "reason": "expected a non-empty string"})
+                continue
+            gameplay_failures.append(item.strip()[:240])
+        if len(raw_gameplay_failures) > 12:
+            rejected_measurement_fields.append({"field": "gameplay_failures",
+                "item": "tail", "reason": "gameplay_failures may contain at most 12 entries"})
     gameplay_plan = response.get("gameplay_plan", "")
     if (not isinstance(gameplay_plan, str) or len(gameplay_plan) > 700 or
             len(gameplay_plan.split()) > MAX_GAMEPLAY_PLAN_WORDS):
@@ -881,6 +952,9 @@ def validate_response(response: Any, library: ScriptLibrary, *,
             rejected_recommendations.append(requested_id)
     return ResponseValidation(valid_recommendations, registered, rejected,
         rejected_recommendations, findings, objective_indicators,
+        score=score, indicator_values=indicator_values,
+        gameplay_failures=gameplay_failures,
+        rejected_measurement_fields=rejected_measurement_fields,
         recovery_action=recovery_action, renamed_script_ids=renamed_script_ids,
         deduplicated_script_ids=deduplicated_script_ids, gameplay_plan=gameplay_plan,
         memory_updates=memory_updates, rejected_memory_updates=rejected_memory_updates,

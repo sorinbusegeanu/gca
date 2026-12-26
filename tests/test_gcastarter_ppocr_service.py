@@ -177,6 +177,46 @@ def test_ppocr_service_worker_delivers_source_correlated_resource_indicators():
     assert source.timestamp_s == 2.0
 
 
+def test_ppocr_service_can_keep_instruction_and_lifecycle_without_gameplay_measurements():
+    delivered = []
+    debug_events = []
+    class DebugWriter:
+        def submit_event(self, event_type, payload, **kwargs):
+            debug_events.append((event_type, payload))
+
+    worker = PPOCRService(DebugWriter(), processor_factory=lambda: lambda image: {
+        "regions": [{"text": "Score 99"}], "capabilities": {
+            "GetScore": {"status": "found", "value": "99"},
+            "GetHealth": {"status": "found", "indicators": [
+                {"name": "Lives", "value": "3"}]},
+            "ReadInstructions": {"status": "found", "text": "Press Space"},
+            "StartRestart": {"status": "found", "state": "active"}}},
+        enable_gameplay_measurements=False,
+        score_callback=lambda *args: delivered.append(("score", args)),
+        indicator_callback=lambda *args: delivered.append(("indicator", args)),
+        text_callback=lambda *args: delivered.append(("text", args)),
+        lifecycle_callback=lambda *args: delivered.append(("lifecycle", args)))
+    observation = SimpleNamespace(image_bytes=b"frame", screenshot_path="/frame.jpg",
+        observation_id="ep:measurements-disabled", episode_id="ep", t=2.0,
+        public_info={})
+    try:
+        assert worker.submit(observation, run_id="run", game_id="game")
+        assert _wait_for(lambda: any(kind == "lifecycle" for kind, _ in delivered))
+    finally:
+        worker.close()
+    assert [kind for kind, _ in delivered] == ["lifecycle"]
+    completed = next(payload for event, payload in debug_events
+        if event == "gcastarter.ppocrv5")
+    assert "ReadInstructions" in completed["tool_results"]
+    assert "StartRestart" in completed["tool_results"]
+    assert not {"GetScore", "GetHealth", "GetTextRegions"} & set(
+        completed["tool_results"])
+    assert not {"GetScore", "GetHealth", "GetTextRegions"} & set(
+        completed["capabilities"])
+    assert "ReadInstructions" in completed["capabilities"]
+    assert "StartRestart" in completed["capabilities"]
+
+
 def test_ppocr_service_worker_delivers_get_text_regions_with_source_evidence():
     from agents._gcastarter.observation_tools import ScreenshotEvidence, ToolResult
     delivered = []

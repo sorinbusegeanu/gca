@@ -42,6 +42,7 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
         "gcastarter_training_memory_consolidation",
         "gcastarter_debug_evidence",
         "gcastarter_ppocr_service",
+        "gcastarter_strategic_llm_measurements",
         "gcastarter_objective_indicator_change_logging",
         "gcastarter_objective_reward_learning",
         "gcastarter_gameplay_failure_feedback",
@@ -100,16 +101,50 @@ def test_gcastarter_ppocr_service_is_independent_of_debug_and_correlates_results
         if item["capability_id"] == "gcastarter_ppocr_service")["status"] == "DISABLED"
     assert next(item for item in ppocr_disabled
         if item["capability_id"] == "gcastarter_objective_indicator_change_logging")[
-            "status"] == "DISABLED"
+            "status"] == "NOT_EXERCISED"
     assert next(item for item in ppocr_disabled
         if item["capability_id"] == "gcastarter_gameplay_failure_feedback")[
-            "status"] == "DISABLED"
+            "enabled"] is True
+    assert next(item for item in ppocr_disabled
+        if item["capability_id"] == "gcastarter_gameplay_failure_feedback")[
+            "status"] == "NOT_EXERCISED"
 
 
-def test_gcastarter_indicator_logging_requires_a_source_correlated_change_output():
+def test_v6_strategic_measurement_health_uses_source_correlated_outputs_and_errors():
+    config = {"agent": "gcastarter", "games": ["off_line"],
+        "gcastarter_architecture": "strategic_scripts",
+        "gcastarter_strategic_prompt_variant": "v6", "cpu_only": False}
+    trace = {"episode": [
+        _event("gcastarter.strategic_measurement", "off_line", {
+            "state": "completed", "source_observation_id": "ep:2",
+            "source_timestamp_s": 2.0, "score_present": True,
+            "indicator_value_count": 1, "gameplay_failure_count": 0}, 1),
+        _event("model.response", "off_line", {
+            "request_type": "strategic_scripts", "strategic_prompt_variant": "v6",
+            "status": "invalid"}, 2),
+    ]}
+    row = next(item for item in build_capability_health(trace, config)["aggregate"]
+        if item["capability_id"] == "gcastarter_strategic_llm_measurements")
+    assert row["enabled"] is True
+    assert row["activation_opportunities"] == 1
+    assert row["activations"] == 1
+    assert row["successful_outputs"] == 1
+    assert row["runtime_errors"] == 1
+
+    disabled = next(item for item in build_capability_health(trace, {
+        **config, "gcastarter_strategic_prompt_variant": "v5"})["aggregate"]
+        if item["capability_id"] == "gcastarter_strategic_llm_measurements")
+    assert disabled["status"] == "DISABLED"
+
+
+def test_gcastarter_indicator_logging_uses_strategic_measurements_and_correlated_change():
     config = {"agent": "gcastarter", "games": ["cavebots"],
         "gcastarter_debug": True, "gcastarter_architecture": "script_v2"}
     trace = {"episode": [
+        _event("gcastarter.strategic_measurement", "cavebots", {
+            "state": "completed", "source_observation_id": "ep:2",
+            "source_timestamp_s": 2.0, "score_present": False,
+            "indicator_value_count": 1, "gameplay_failure_count": 0}, 0),
         _event("gcastarter.objective_indicator_baseline", "cavebots", {
             "indicator_name": "Stone", "current_value": 4,
             "source_observation_id": "ep:1"}, 1),
@@ -121,8 +156,8 @@ def test_gcastarter_indicator_logging_requires_a_source_correlated_change_output
     row = next(item for item in build_capability_health(trace, config)["aggregate"]
         if item["capability_id"] == "gcastarter_objective_indicator_change_logging")
     assert row["enabled"] is True
-    assert row["activation_opportunities"] == 2
-    assert row["activations"] == 2
+    assert row["activation_opportunities"] == 1
+    assert row["activations"] == 1
     assert row["successful_outputs"] == 1
 
 
@@ -151,13 +186,14 @@ def test_gcastarter_objective_reward_learning_requires_attributed_reward():
     assert row["successful_outputs"] == 3
 
 
-def test_gcastarter_failure_feedback_requires_ocr_input_and_applied_cpu_penalty():
+def test_gcastarter_failure_feedback_requires_visible_message_and_applied_cpu_penalty():
     config = {"agent": "gcastarter", "games": ["cavebots"],
         "gcastarter_debug": True, "gcastarter_architecture": "script_v2"}
     trace = {"episode": [
-        _event("gcastarter.gameplay_text_observation", "cavebots", {
-            "source_observation_id": "o1", "regions": [{"text": "Cannot reach that block"}],
-            "executions": [{"script_id": "mine", "execution_id": "e1"}]}, 1),
+        _event("gcastarter.strategic_measurement", "cavebots", {
+            "state": "completed", "source_observation_id": "o1",
+            "source_timestamp_s": 1.0, "score_present": False,
+            "indicator_value_count": 0, "gameplay_failure_count": 1}, 1),
         _event("gcastarter.cpu_failure_feedback", "cavebots", {
             "source_observation_id": "o1", "message": "Cannot reach that block",
             "penalty_applied": False, "penalty_allocations": []}, 2),

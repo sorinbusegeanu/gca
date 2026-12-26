@@ -1018,6 +1018,40 @@ def test_resource_consumption_is_rewarded_only_with_grouped_progress():
     assert unproductive_resolves is False
 
 
+def test_beneficial_resource_direction_rewards_replenishment_and_penalizes_depletion():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=3)
+    arm = ("script", "resource-action")
+    explorer.arms.append(arm)
+
+    def change(previous, current):
+        return {"indicator_name": "Battery", "indicator_kind": "resource",
+            "previous_value": previous, "current_value": current,
+            "reward_semantics": {"direction": "increase"},
+            "progress_attribution": "action-associated",
+            "executions": [{"script_id": arm[1], "execution_id": "exec-1",
+                "physical_execution_status": "completed"}]}
+
+    depleted = change(10, 8)
+    replenished = change(8, 10)
+    unchanged = change(10, 10)
+    assert explorer._indicator_reward([depleted])[0] < 0
+    assert explorer._indicator_reward([replenished])[0] > 0
+    unchanged_reward, unchanged_arms, resolves_failure = explorer._indicator_reward([unchanged])
+    assert unchanged_reward == 0
+    assert unchanged_arms == set()
+    assert resolves_failure is False
+
+    execution_rewards = explorer._indicator_execution_rewards(
+        [depleted, replenished, unchanged])
+    assert execution_rewards["exec-1"]["reward"] == pytest.approx(0.0)
+    assert execution_rewards["exec-1"]["resolves_failure"] is True
+    assert explorer._indicator_execution_rewards([depleted])["exec-1"]["reward"] < 0
+    assert explorer._indicator_execution_rewards([replenished])["exec-1"]["reward"] > 0
+    assert explorer._indicator_execution_rewards([unchanged])["exec-1"]["reward"] == 0
+
+
 def test_reward_weights_remain_fixed_when_components_are_unavailable():
     from agents._gcastarter.cpu import NotebookExplorer
 
@@ -2186,6 +2220,45 @@ def test_gamescaling_structured_request_sends_schema_and_screenshots(tmp_path):
     image_url = body["messages"][1]["content"][1]["image_url"]["url"]
     assert image_url.startswith("data:image/jpeg;base64,")
     assert base64.b64decode(image_url.split(",", 1)[1])
+
+
+def test_gamescaling_structured_request_keeps_text_history_and_only_current_images(tmp_path):
+    import asyncio
+    import json
+    from PIL import Image
+    from agents.gamescaling import GameScalingProposalClient
+
+    screenshot = tmp_path / "current.png"
+    Image.new("RGB", (8, 8), "#654321").save(screenshot)
+    captured = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": json.dumps({"ok": True})}}]}
+
+    client = GameScalingProposalClient()
+    client.session.post = lambda _url, **kwargs: (captured.update(body=kwargs["json"])
+                                                   or Response())
+    context = [
+        {"role": "user", "content": "Episode rules and strategic memory."},
+        {"role": "user", "content": "Previous execution and objective feedback."},
+        {"role": "assistant", "content": '{"findings":"The gate stayed closed."}'},
+    ]
+
+    asyncio.run(client.run_structured(prompt="Current decision.", image_paths=[screenshot],
+        schema={"type": "object"}, system_prompt="Stable system instructions.",
+        text_context_messages=context))
+
+    messages = captured["body"]["messages"]
+    assert [message["role"] for message in messages] == [
+        "system", "user", "user", "assistant", "user"]
+    assert messages[1:4] == context
+    assert messages[-1]["content"][0] == {"type": "text", "text": "Current decision."}
+    assert sum(part.get("type") == "image_url" for message in messages
+        for part in message.get("content", []) if isinstance(message.get("content"), list)) == 1
 
 
 def test_gamescaling_structured_request_sets_strata_reasoning_effort():

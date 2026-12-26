@@ -110,6 +110,51 @@ def test_v6_spatial_memory_budget_drops_complete_records_without_cutting_them():
         assert "; evidence=" in record["content"]
 
 
+def test_new_spatial_record_replaces_older_record_for_same_entity_identity():
+    from agents._gcastarter.episode_memory import apply_memory_updates
+
+    memory = [{"id": "v6-spatial-player-old", "category": "SPATIAL",
+        "content": "SPATIAL: target=player; coordinates=(0.2,0.3); "
+            "persistence=moving; evidence=yellow player"}]
+    updates = [{"op": "ADD", "id": "v6-spatial-player-new", "category": "SPATIAL",
+        "content": "SPATIAL: target=PLAYER; coordinates=(0.7,0.8); "
+            "persistence=moving; evidence=yellow player at stairs"}]
+
+    final = apply_memory_updates(memory, updates)
+
+    assert len(final) == 1
+    assert final[0]["id"] == "v6-spatial-player-new"
+    assert "coordinates=(0.7,0.8)" in final[0]["content"]
+
+
+def test_spatial_compaction_keeps_latest_player_and_objective_target_before_old_objects():
+    from agents._gcastarter.episode_memory import apply_memory_updates_compacted
+
+    memory = [
+        {"id": "v6-spatial-enemy", "category": "SPATIAL", "content":
+            "SPATIAL: target=enemy; coordinates=(0.1,0.1); persistence=moving; evidence=red enemy"},
+        {"id": "v6-spatial-crate", "category": "SPATIAL", "content":
+            "SPATIAL: target=crate; coordinates=(0.2,0.2); persistence=persistent; evidence=wood crate"},
+        {"id": "v6-spatial-player", "category": "SPATIAL", "content":
+            "SPATIAL: target=player; coordinates=(0.3,0.3); persistence=moving; evidence=yellow player"},
+        {"id": "v6-spatial-stairs", "category": "SPATIAL", "content":
+            "SPATIAL: target=stairs; coordinates=(0.8,0.8); persistence=persistent; evidence=blue stairs"},
+        {"id": "route-rule", "category": "MECHANICS", "content":
+            "The stairs advance the floor."},
+    ]
+    updates = [{"op": "UPDATE", "entry_id": "v6-spatial-player", "content":
+        "SPATIAL: target=player; coordinates=(0.6,0.7); persistence=moving; evidence=yellow player"}]
+
+    compacted, details = apply_memory_updates_compacted(memory, updates,
+        max_words=20, strategic_objective="Reach the stairs")
+
+    by_id = {entry["id"]: entry["content"] for entry in compacted}
+    assert "coordinates=(0.6,0.7)" in by_id["v6-spatial-player"]
+    assert "v6-spatial-stairs" in by_id and "route-rule" in by_id
+    assert "v6-spatial-enemy" not in by_id and "v6-spatial-crate" not in by_id
+    assert set(details["omitted_entry_ids"]) == {"v6-spatial-enemy", "v6-spatial-crate"}
+
+
 def test_accumulated_memory_limit_keeps_or_drops_structured_spatial_records_whole():
     from agents._gcastarter.episode_memory import apply_memory_updates_compacted
 
@@ -120,9 +165,9 @@ def test_accumulated_memory_limit_keeps_or_drops_structured_spatial_records_whol
         {"op": "ADD", "id": "spatial", "category": "SPATIAL", "content": spatial},
     ], max_words=7)
     assert sum(len(item["content"].split()) for item in memory) <= 7
-    retained_spatial = next(item for item in memory if item["id"] == "spatial")
-    assert retained_spatial["content"] == spatial
-    assert "learned" in report["compacted_entry_ids"]
+    assert {item["id"] for item in memory} == {"learned"}
+    assert "spatial" in report["omitted_entry_ids"]
+    assert "learned" not in report["omitted_entry_ids"]
 
 
 def test_response_contract_exposes_incremental_memory_operations_and_50_word_plan():

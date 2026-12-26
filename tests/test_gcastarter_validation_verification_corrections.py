@@ -70,6 +70,38 @@ def test_ignored_response_diagnostics_cap_field_names_and_report_total_count():
     assert validated.ignored_response_fields[1:] == [f"extra-{index}" for index in range(19)]
 
 
+def test_v6_measurements_are_validated_and_retained_as_supported_response_fields():
+    library = ScriptLibrary(allowed_keys=set(), allow_mouse=False)
+    response = _base_response(score=12.5,
+        indicator_values=[{"name": "Battery", "value": 4, "max_value": 8}],
+        gameplay_failures=["Battery empty"])
+
+    validated = validate_response(response, library)
+
+    assert validated.score == 12.5
+    assert validated.indicator_values == response["indicator_values"]
+    assert validated.gameplay_failures == response["gameplay_failures"]
+    assert validated.ignored_response_fields == []
+
+
+def test_malformed_measurements_are_isolated_without_rejecting_gameplay_response():
+    library = ScriptLibrary(allowed_keys=set(), allow_mouse=False)
+    response = _base_response(score=float("nan"), indicator_values=[
+        {"name": "Battery", "value": 4, "max_value": 8},
+        {"name": "Broken", "value": "4", "max_value": 8}],
+        gameplay_failures=["Battery empty", ""])
+
+    validated = validate_response(response, library)
+
+    assert validated.score is None
+    assert validated.indicator_values == [
+        {"name": "Battery", "value": 4, "max_value": 8}]
+    assert validated.gameplay_failures == ["Battery empty"]
+    assert validated.ignored_response_fields == []
+    assert {item["field"] for item in validated.rejected_measurement_fields} == {
+        "score", "indicator_values", "gameplay_failures"}
+
+
 def test_keyboard_aliases_cannot_repeat_one_physical_key():
     library = ScriptLibrary(allowed_keys={"ArrowLeft"}, allow_mouse=False)
     script = {"script_id": "duplicate", "steps": [{"keys": ["left", "ArrowLeft"],

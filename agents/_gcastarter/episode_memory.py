@@ -104,6 +104,20 @@ def _word_count(text: str) -> int:
     return len(text.split())
 
 
+def _spatial_compaction_priority(entry: Mapping[str, Any], objective: str,
+        recency: Mapping[str, int]) -> tuple[int, int, int]:
+    """Rank player state, objective-relevant targets and then recent evidence."""
+    content = str(entry.get("content") or "")
+    match = re.search(r"\btarget=([^;\n]+)", content, re.I)
+    target = " ".join(match.group(1).casefold().split()) if match else ""
+    player = int(target in {"player", "avatar", "controlled player", "controlled character"})
+    objective_words = set(re.findall(r"[a-z0-9]+", str(objective or "").casefold()))
+    target_words = set(re.findall(r"[a-z0-9]+", target))
+    relevant = int(bool(target and (target in str(objective or "").casefold() or
+        target_words.intersection(objective_words))))
+    return player, relevant, int(recency.get(str(entry.get("id")), -1))
+
+
 def _is_structured_spatial_record(content: str) -> bool:
     return bool(re.fullmatch(
         r"(?:SPATIAL:\s*)?target=[^;\n]{1,100};\s*coordinates=\(\s*"
@@ -182,6 +196,12 @@ def _apply_memory_updates(memory: Any, updates: Any, *, enforce_budget: bool
     # New spatial observations replace the previous spatial snapshot together.
     spatial_replaced = False
     spatial_touched: set[str] = set()
+    spatial_touch_order: list[str] = []
+
+    def mark_spatial_touched(entry_id: str) -> None:
+        if entry_id in spatial_touch_order:
+            spatial_touch_order.remove(entry_id)
+        spatial_touch_order.append(entry_id)
 
     for operation in updates:
         if not isinstance(operation, Mapping):
@@ -199,6 +219,7 @@ def _apply_memory_updates(memory: Any, updates: Any, *, enforce_budget: bool
             if entry["category"] == "SPATIAL":
                 spatial_replaced = True
                 spatial_touched.add(entry["id"])
+                mark_spatial_touched(entry["id"])
         elif op == "UPDATE":
             if set(operation) - {"op", "entry_id", "category", "content"} or \
                     "entry_id" not in operation or not ({"category", "content"} & set(operation)):
@@ -216,6 +237,7 @@ def _apply_memory_updates(memory: Any, updates: Any, *, enforce_budget: bool
             if replacement["category"] == "SPATIAL":
                 spatial_replaced = True
                 spatial_touched.add(entry_id)
+                mark_spatial_touched(entry_id)
         elif op == "REMOVE":
             if set(operation) != {"op", "entry_id"}:
                 raise ValueError("REMOVE requires only entry_id")
@@ -245,6 +267,7 @@ def _apply_memory_updates(memory: Any, updates: Any, *, enforce_budget: bool
             if merged["category"] == "SPATIAL":
                 spatial_replaced = True
                 spatial_touched.add(merged["id"])
+                mark_spatial_touched(merged["id"])
         else:
             raise ValueError(f"unsupported memory operation: {op}")
 
@@ -252,6 +275,31 @@ def _apply_memory_updates(memory: Any, updates: Any, *, enforce_budget: bool
         staged = [entry for entry in staged
                   if entry["category"] != "SPATIAL" or entry["id"] in spatial_touched or
                   entry["id"].startswith("v6-spatial-")]
+        latest_by_target: dict[str, dict[str, str]] = {}
+        touch_rank = {entry_id: index for index, entry_id in
+                      enumerate(spatial_touch_order)}
+        for position, entry in enumerate(staged):
+            if entry["category"] != "SPATIAL":
+                continue
+            match = re.search(r"\btarget=([^;\n]+)", entry["content"], re.I)
+            if not match:
+                continue
+            target = " ".join(match.group(1).casefold().split())
+            previous = latest_by_target.get(target)
+            rank = (int(entry["id"] in touch_rank),
+                    touch_rank.get(entry["id"], position), position)
+            if previous is None:
+                latest_by_target[target] = entry
+                continue
+            previous_position = staged.index(previous)
+            previous_rank = (int(previous["id"] in touch_rank),
+                touch_rank.get(previous["id"], previous_position), previous_position)
+            if rank > previous_rank:
+                latest_by_target[target] = entry
+        retained_spatial_ids = {entry["id"] for entry in latest_by_target.values()}
+        staged = [entry for entry in staged if entry["category"] != "SPATIAL" or
+            not re.search(r"\btarget=([^;\n]+)", entry["content"], re.I) or
+            entry["id"] in retained_spatial_ids]
     if enforce_budget:
         return validate_episode_memory(staged)
     result = [_validated_entry(entry) for entry in staged]
@@ -267,7 +315,8 @@ def apply_memory_updates(memory: Any, updates: Any) -> list[dict[str, str]]:
 
 
 def apply_memory_updates_compacted(
-        memory: Any, updates: Any, *, max_words: int | None = None
+        memory: Any, updates: Any, *, max_words: int | None = None,
+        strategic_objective: str = ""
         ) -> tuple[list[dict[str, str]], dict[str, Any]]:
     """Atomically apply updates, compacting touched entries only on overflow.
 
@@ -298,6 +347,12 @@ def apply_memory_updates_compacted(
             mark_touched(operation["id"])
     touch_rank = {entry_id: index for index, entry_id in enumerate(touch_order)}
 
+    def spatial_recency(rows: list[dict[str, str]]) -> dict[str, int]:
+        base = len(rows)
+        return {entry["id"]: (base + touch_rank[entry["id"]]
+            if entry["id"] in touch_rank else index)
+            for index, entry in enumerate(rows)}
+
     compacted_ids: list[str] = []
     dropped_ids: list[str] = []
     result = list(staged)
@@ -305,6 +360,49 @@ def apply_memory_updates_compacted(
         category_entries = [entry for entry in result if entry["category"] == category]
         total = sum(_word_count(entry["content"]) for entry in category_entries)
         if total <= budget:
+            continue
+        if category == "SPATIAL":
+            rank = spatial_recency(category_entries)
+            structured = [entry for entry in category_entries
+                if _is_structured_spatial_record(entry["content"])]
+            unstructured = [entry for entry in category_entries
+                if not _is_structured_spatial_record(entry["content"])]
+            prioritized = sorted(structured, key=lambda entry:
+                _spatial_compaction_priority(entry, strategic_objective, rank), reverse=True)
+            kept_ids: set[str] = set()
+            available = budget
+            for entry in prioritized:
+                words = _word_count(entry["content"])
+                if words <= available:
+                    kept_ids.add(entry["id"])
+                    available -= words
+                else:
+                    dropped_ids.append(entry["id"])
+            untouched = [entry for entry in unstructured if entry["id"] not in touch_rank]
+            available -= sum(_word_count(entry["content"]) for entry in untouched)
+            kept_unstructured = list(untouched)
+            touched_entries = sorted(
+                (entry for entry in unstructured if entry["id"] in touch_rank),
+                key=lambda entry: touch_rank[entry["id"]], reverse=True)
+            for entry in touched_entries:
+                if available <= 0:
+                    dropped_ids.append(entry["id"])
+                    continue
+                words = _word_count(entry["content"])
+                content = (entry["content"] if words <= available else
+                    _fit_memory_note(entry["content"], available))
+                if content:
+                    kept_unstructured.append({**entry, "content": content})
+                    if content != entry["content"]:
+                        compacted_ids.append(entry["id"])
+                    available -= _word_count(content)
+                else:
+                    dropped_ids.append(entry["id"])
+            kept_ids.update(entry["id"] for entry in kept_unstructured)
+            result = [entry for entry in result if entry["category"] != category or
+                entry["id"] in kept_ids]
+            replacements = {entry["id"]: entry for entry in kept_unstructured}
+            result = [replacements.get(entry["id"], entry) for entry in result]
             continue
         untouched = [entry for entry in category_entries if entry["id"] not in touch_rank]
         touched_entries = sorted(
@@ -320,10 +418,6 @@ def apply_memory_updates_compacted(
             if words <= available:
                 kept_touched.append(entry)
                 available -= words
-                continue
-            if category == "SPATIAL" and _is_structured_spatial_record(
-                    entry["content"]):
-                dropped_ids.append(entry["id"])
                 continue
             content = _fit_memory_note(entry["content"], available)
             if content:
@@ -341,16 +435,23 @@ def apply_memory_updates_compacted(
         limit = max(0, int(max_words))
         total = sum(_word_count(entry["content"]) for entry in final)
         if total > limit:
-            # Preserve complete spatial records; newest touched entries retain
-            # priority, and ordinary notes may be shortened at word boundaries.
+            # Keep the player and objective-relevant spatial records first,
+            # preserve durable findings next, then spend remaining words on
+            # newer incidental spatial observations.
             spatial = [entry for entry in final if entry["category"] == "SPATIAL"]
             ordinary = [entry for entry in final if entry["category"] != "SPATIAL"]
             rank = {entry_id: index for index, entry_id in enumerate(touch_order)}
-            spatial.sort(key=lambda entry: rank.get(entry["id"], -1), reverse=True)
+            spatial_recency_rank = spatial_recency(spatial)
+            spatial.sort(key=lambda entry: _spatial_compaction_priority(
+                entry, strategic_objective, spatial_recency_rank), reverse=True)
             ordinary.sort(key=lambda entry: rank.get(entry["id"], -1), reverse=True)
+            important_spatial = [entry for entry in spatial
+                if _spatial_compaction_priority(entry, strategic_objective,
+                    spatial_recency_rank)[:2] != (0, 0)]
+            incidental_spatial = [entry for entry in spatial if entry not in important_spatial]
             kept: list[dict[str, str]] = []
             remaining = limit
-            for entry in spatial:
+            for entry in important_spatial:
                 words = _word_count(entry["content"])
                 if words <= remaining:
                     kept.append(entry)
@@ -370,6 +471,13 @@ def apply_memory_updates_compacted(
                         remaining -= _word_count(content)
                     else:
                         dropped_ids.append(entry["id"])
+                else:
+                    dropped_ids.append(entry["id"])
+            for entry in incidental_spatial:
+                words = _word_count(entry["content"])
+                if words <= remaining:
+                    kept.append(entry)
+                    remaining -= words
                 else:
                     dropped_ids.append(entry["id"])
             final = validate_episode_memory(kept)

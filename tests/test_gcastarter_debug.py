@@ -101,6 +101,11 @@ def test_screen_history_is_full_view_and_embeds_attached_and_timeline_images(tmp
         {"event_type": "observation.captured", "episode_id": "episode",
          "observation_id": "episode:obs-1", "timestamp_monotonic": 100.0,
          "elapsed_s": 1.0, "screenshot_ref": "screenshots/obs-1.jpg"},
+        {"event_type": "gcastarter.current_game_state", "episode_id": "episode",
+         "observation_id": "episode:obs-1", "timestamp_monotonic": 101.0,
+         "elapsed_s": 1.0, "payload": {"score": {"value": 12,
+             "source_observation_id": "episode:obs-1"}, "health_resources": [
+                 {"name": "Battery", "value": 4}]}},
         {"event_type": "vlm.request", "episode_id": "episode",
          "observation_id": "episode:obs-1", "request_id": "request-1",
          "timestamp_monotonic": 105.0, "payload": {
@@ -122,7 +127,11 @@ def test_screen_history_is_full_view_and_embeds_attached_and_timeline_images(tmp
     assert page.count(f"data:image/jpeg;base64,{encoded}") == 2
     assert "System instruction" in page and "User asks to play" in page
     assert "raw answer" in page and "action&quot;: &quot;fire" in page
-    assert "00:00:05.000" in page and "00:00:06.250" in page
+    assert "Last accepted score: 12" in page and "Battery: 4" in page
+    assert "score unavailable" not in page
+    # Request timestamps are episode-relative: the first observation was at
+    # game time 1.0 s, so monotonic 105.0 is game time 6.0 s.
+    assert "00:00:06.000" in page and "00:00:07.250" in page
     assert "00:00:01.250" in page
     assert "<details" not in page
     assert ".request-screens{display:grid;grid-template-columns:1fr;" in page
@@ -416,7 +425,7 @@ def test_debug_cli_enables_policy_capture_and_writes_sysout(tmp_path, monkeypatc
     assert "script_consolidation=" not in sysout
 
 
-def test_html_cli_enables_debug_publishes_latest_page_and_game_zip(tmp_path, monkeypatch):
+def test_html_cli_enables_debug_and_keeps_game_zip_in_experiment_run(tmp_path, monkeypatch):
     import json
     import zipfile
     import tools.gcastarter as runner
@@ -450,8 +459,10 @@ def test_html_cli_enables_debug_publishes_latest_page_and_game_zip(tmp_path, mon
     run_dir = next((tmp_path / "data" / "experiments").iterdir())
     page = run_dir / "screen_prompt_history.html"
     assert "data:image/jpeg;base64," in page.read_text(encoding="utf-8")
-    archive_path = tmp_path / "abti" / run_dir.name / "asteroid_capitalist" / "screen_prompt_history.zip"
+    archive_path = run_dir / "html" / "asteroid_capitalist" / "screen_prompt_history.zip"
     assert archive_path.is_file()
+    assert not (tmp_path / "abti" / run_dir.name / "asteroid_capitalist" /
+        "screen_prompt_history.zip").exists()
     with zipfile.ZipFile(archive_path) as archive:
         assert archive.namelist() == ["screen_prompt_history.html"]
         assert b"screen-image" not in archive.read("screen_prompt_history.html")

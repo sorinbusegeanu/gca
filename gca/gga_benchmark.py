@@ -8640,4 +8640,44 @@ _VERSION_EXECUTION_PROFILES["V3.5.9-GCA-Starter"] = {
         _VERSION_EXECUTION_PROFILES["V3.5.8-GCA-Starter"]["profile_description"] +
         "; V3.5.9 keeps each indicator's source-time execution snapshot attached "
         "to its OCR row so later measurements cannot shadow attribution evidence")}
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.5.9"}
+_VERSION_EXECUTION_PROFILES["V3.5.10-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.5.9-GCA-Starter"],
+    "starter_version": "V3.5.10",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.5.9-GCA-Starter"]["profile_description"] +
+        "; V3.5.10 keeps per-game HTML ZIP downloads in the experiment's html "
+        "directory instead of publishing them to ABTI")}
+_VERSION_EXECUTION_PROFILES["V3.5.11-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.5.10-GCA-Starter"],
+    "starter_version": "V3.5.11",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.5.10-GCA-Starter"]["profile_description"] +
+        "; V3.5.11 obtains V6 score, resource and visible failure measurements "
+        "from the strategic LLM and disables PP-OCR gameplay measurement consumers "
+        "while retaining instruction and lifecycle recognition")}
+_VERSION_EXECUTION_PROFILES["V3.5.12-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.5.11-GCA-Starter"],
+    "starter_version": "V3.5.12",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.5.11-GCA-Starter"]["profile_description"] +
+        "; V3.5.12 validates and retains strategic score, resource and failure "
+        "measurements through response application and reporting")}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.5.12"}
+_VERSION_EXECUTION_PROFILES["V3.6.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.5.12-GCA-Starter"],
+    "starter_version": "V3.6.0",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.5.12-GCA-Starter"]["profile_description"] +
+        "; V3.6.0 retains episode-scoped strategic text context, replaces prior "
+        "screens with current images, and compacts spatial memory by identity, "
+        "player state, objective relevance and age")}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.6.0"}
+_VERSION_EXECUTION_PROFILES["V3.6.1-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.6.0-GCA-Starter"],
+    "starter_version": "V3.6.1",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.6.0-GCA-Starter"]["profile_description"] +
+        "; V3.6.1 defines indicator direction as desirable value change, so "
+        "beneficial remaining resources use increase and depletion is negative "
+        "while replenishment is positive")}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.6.1"}

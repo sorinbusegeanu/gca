@@ -1963,6 +1963,105 @@ def test_strategic_request_budget_counts_images_and_trims_historical_prompt():
     assert kept_index == index
 
 
+def test_strategic_text_context_compaction_drops_oldest_turns_and_keeps_current_images(monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    monkeypatch.setattr("agents._gcastarter.gameplay.STRATEGIC_TEXT_INPUT_TOKEN_LIMIT", 1800)
+    policy = SimpleNamespace(client=SimpleNamespace(model="qwen4",
+        input_tokenizer=lambda text: len(text.split())))
+    context = [
+        {"role": "user", "content": "Episode rules and memory."},
+        {"role": "user", "content": "old execution feedback " * 200},
+        {"role": "assistant", "content": "old strategic findings " * 200},
+        {"role": "user", "content": "recent execution feedback " * 200},
+        {"role": "assistant", "content": "recent indicators and decision " * 200},
+    ]
+    images = [Path("/tmp/current.png")]
+    index = [{"t": 3.0, "observation_id": "current"}]
+
+    prompt, kept, kept_index, tokens, retained_context = \
+        GcaStarterGameplayMixin._fit_strategic_input_budget(policy, "Stable system rules.",
+            "Current screenshot decision.", images, index, {"type": "object"},
+            conversation_messages=context, return_conversation_messages=True)
+
+    assert tokens <= 3000
+    assert retained_context[0] == context[0]
+    assert "old execution feedback" not in " ".join(
+        item["content"] for item in retained_context)
+    assert "recent indicators and decision" in " ".join(
+        item["content"] for item in retained_context)
+    assert prompt == "Current screenshot decision."
+    assert kept == images and kept_index == index
+
+
+def test_strategic_text_context_bootstraps_rules_controls_and_existing_memory(tmp_path):
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    memory_path = tmp_path / "memory.md"
+    memory_path.write_text("- Hold Space to maintain thrust.\n", encoding="utf-8")
+    game = SimpleNamespace(game_id="demo-game", game_name="Demo Game",
+        game_rules="Collect stars and avoid hazards.",
+        player=SimpleNamespace(context=SimpleNamespace(control_notes="Arrow keys move."),
+            controls=SimpleNamespace(allowed_keys=["ArrowLeft", "ArrowRight", "Space"],
+                lifecycle_keys=["Space"], start_keys=["Space"], restart_keys=[],
+                allow_clicks=False)))
+    policy = SimpleNamespace(client=SimpleNamespace(supports_episode_text_context=True),
+        _context=SimpleNamespace(game=game, episode_id="episode-1"),
+        _episode_memory=[{"id": "finding", "category": "MECHANICS",
+            "content": "Stars increase score."}], _strategic_memory_path=memory_path)
+    observation = SimpleNamespace(episode_id="episode-1")
+
+    messages = GcaStarterGameplayMixin._strategic_text_context_for_request(policy, observation)
+
+    assert len(messages) == 1 and messages[0]["role"] == "user"
+    assert "Collect stars and avoid hazards." in messages[0]["content"]
+    assert "Arrow keys move." in messages[0]["content"]
+    assert "Stars increase score." in messages[0]["content"]
+    assert "Hold Space to maintain thrust." in messages[0]["content"]
+    assert "ArrowLeft" in messages[0]["content"]
+    assert policy._strategic_text_context_episode_id == "episode-1"
+
+
+def test_accepted_strategic_turn_appends_text_and_never_persists_screenshots():
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = SimpleNamespace(client=SimpleNamespace(supports_episode_text_context=True))
+    submission = {"prompt": "Current score is 12.",
+        "text_context_messages": [{"role": "user", "content": "Episode rules."}],
+        "image_paths": ["/tmp/current-screen.png"]}
+
+    GcaStarterGameplayMixin._commit_strategic_text_context(policy, submission,
+        {"findings": "Collect stars.", "score": 12})
+
+    assert [message["role"] for message in policy._strategic_text_context_messages] == [
+        "user", "user", "assistant"]
+    serialized = " ".join(message["content"] for message in
+        policy._strategic_text_context_messages)
+    assert "Current score is 12." in serialized
+    assert "Collect stars." in serialized
+    assert "current-screen.png" not in serialized
+
+
+def test_episode_reset_clears_persistent_strategic_text_context():
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._strategic_initial_wait_s = 10.0
+    policy._reset_episode_state()
+    policy._strategic_text_context_messages = [
+        {"role": "user", "content": "Old episode's rules."}]
+    policy._strategic_text_context_episode_id = "old-episode"
+
+    policy._reset_episode_state()
+
+    assert policy._strategic_text_context_messages == []
+    assert policy._strategic_text_context_episode_id is None
+
+
 def test_strategic_request_budget_omits_indicator_regions_without_placeholder():
     from types import SimpleNamespace
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
@@ -2390,6 +2489,9 @@ def test_v6_profile_uses_simplified_prompt_and_five_field_response_contract():
     profile = json.loads(Path(
         "agents/_gcastarter/prompt_profiles/strategic_scripts_v2_v6.json").read_text())
     assert profile["version"] == "v2-strategic-scripts-v6"
+    assert "Define reward_semantics.direction as the desirable direction of change" in profile["user_prompt"]
+    assert "their depletion is negative progress and replenishment is positive progress" in profile["user_prompt"]
+    assert "beneficial remaining resources such as health, lives, battery, energy, fuel and ammunition" in profile["user_prompt"]
     for section in ("Understand the game rules", "Use screenshots, execution history",
             "Identify the player, targets and resources", "Consider available resources",
             "Reuse effective scripts", "Maintain a concise gameplay plan"):
@@ -2437,20 +2539,29 @@ def test_v6_profile_uses_simplified_prompt_and_five_field_response_contract():
     schema = strategic_response_schema(max_scripts=10, max_words=100,
         prompt_variant="v6")
     assert schema["required"] == ["recommended_script_ids", "new_scripts",
-        "gameplay_plan", "findings", "objective_indicators"]
+        "gameplay_plan", "findings", "objective_indicators", "score",
+        "indicator_values", "gameplay_failures"]
     assert set(schema["properties"]) == set(schema["required"])
     assert "memory_updates" not in schema["properties"]
     from jsonschema import Draft202012Validator
     valid = {"recommended_script_ids": [], "new_scripts": [], "gameplay_plan": "Objective: score",
-        "findings": "Verified scoring rule.", "objective_indicators": []}
+        "findings": "Verified scoring rule.", "objective_indicators": [],
+        "score": 12, "indicator_values": [{"name": "Health", "value": 3,
+            "max_value": 5}], "gameplay_failures": ["Blocked"]}
     validator = Draft202012Validator(schema)
     assert list(validator.iter_errors(valid)) == []
+    uncertain = {**valid, "score": None, "indicator_values": [
+        {"name": "Health", "value": None, "max_value": None}],
+        "gameplay_failures": []}
+    assert list(validator.iter_errors(uncertain)) == []
+    assert list(validator.iter_errors({**valid, "score": "12"}))
     assert list(validator.iter_errors({**valid, "memory_updates": []}))
     overlong_plan = {**valid, "gameplay_plan": "step " * 51}
     assert list(validator.iter_errors(overlong_plan))
 
 
 def test_v6_harvest_updates_episode_memory_from_findings():
+    import queue
     from agents.gcastarter import GcaStarterPolicy
     from agents._gcastarter.strategic_scripts import ScriptLibrary, ScriptPriorityQueue
 
@@ -2466,9 +2577,14 @@ def test_v6_harvest_updates_episode_memory_from_findings():
             "TECHNIQUES: Move north before approaching the gate.\n"
             "FAILURES: Moving east at the wall costs battery.\n"
             "SPATIAL: Player is next to the gate.",
-        "objective_indicators": []}}, .2, None, 1.0, 1.2)
+        "objective_indicators": [{"name": "Health", "kind": "resource",
+            "bbox_normalized": [.8, .1, .95, .2],
+            "reward_semantics": {"direction": "increase"}}],
+        "score": 8, "indicator_values": [{"name": "Health", "value": 4,
+            "max_value": 5}], "gameplay_failures": ["Cannot move"]}}, .2, None, 1.0, 1.2)
     policy._strategic_submission = {"request_id": "req", "context_generation": 0,
-        "failure_feedback_event_revisions": [("failure-v6", 2)]}
+        "failure_feedback_event_revisions": [("failure-v6", 2)],
+        "image_index": [{"t": 1.5, "observation_id": "source-v6"}]}
     policy._strategic_submissions = {"req": policy._strategic_submission}
     policy._strategic_context_generation = 0
     policy._strategic_max_words = 100
@@ -2484,6 +2600,18 @@ def test_v6_harvest_updates_episode_memory_from_findings():
     policy._newly_registered_script_ids = []
     policy._episode_memory = []
     policy._failure_feedback_delivered_revisions = {}
+    policy._score_context_generation = 0
+    policy._pending_score_results = queue.SimpleQueue()
+    policy._pending_indicator_results = queue.SimpleQueue()
+    policy._score_execution_history = []
+    policy._failure_message_states = {}
+    policy._failure_message_events = []
+    policy._failure_event_sequence = 0
+    policy._pending_cpu_failure_feedback = []
+    policy._pending_failure_event_ids = set()
+    policy._processed_failure_event_ids = set()
+    policy._cpu_failure_execution_history = []
+    policy._strategic_interval_s = 8.0
 
     policy._harvest_strategic_response(type("Observation", (), {"t": 2.0})())
 
@@ -2498,6 +2626,91 @@ def test_v6_harvest_updates_episode_memory_from_findings():
             "content": "Player is next to the gate."},
     ]
     assert policy._failure_feedback_delivered_revisions == {"failure-v6": 2}
+    assert policy._pending_score_results.get_nowait()[:4] == (
+        0, 8, 1.5, "source-v6")
+    assert policy._pending_indicator_results.get_nowait()[1][0]["value"] == 4
+    assert policy._failure_message_events[0]["message"] == "Cannot move"
+
+
+def test_v6_measurements_keep_source_identity_and_missing_values_do_not_replace_score():
+    import queue
+    from collections import deque
+    from types import MethodType
+    from types import SimpleNamespace
+    from agents._gcastarter.cpu import NotebookExplorer
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
+
+    policy = SimpleNamespace(_score_context_generation=4,
+        _score_execution_history=[{"execution_id": "exec-before",
+            "started_at_s": 1.0}],
+        _pending_score_results=queue.SimpleQueue(),
+        _pending_indicator_results=queue.SimpleQueue(),
+        _objective_indicators=[{"name": "Health", "kind": "resource",
+            "bbox_normalized": [.8, .1, .95, .2],
+            "reward_semantics": {"direction": "increase"}}],
+        _indicator_baselines={"health": {"name": "Health", "kind": "resource",
+            "value": 2.0, "max_value": 5.0, "normalization_scale": 5.0,
+            "reward_semantics": {"direction": "increase"},
+            "source_observation_id": "baseline", "source_timestamp_s": 1.0}},
+        _strategic_objective_changes=deque(maxlen=32), _debug_indicator_changes=deque(maxlen=32),
+        debug_dump_writer=None, _lifecycle_state="active", _gameplay_confirmed=True,
+        _failure_message_states={}, _failure_message_events=[],
+        _failure_event_sequence=0, _pending_cpu_failure_feedback=[],
+        _pending_failure_event_ids=set(), _processed_failure_event_ids=set(),
+        _cpu_failure_execution_history=[], _strategic_interval_s=8.0)
+    policy._take_lifecycle_buffered_evidence = MethodType(
+        GcaStarterGameplayMixin._take_lifecycle_buffered_evidence, policy)
+    policy._indicator_numeric_value = GcaStarterGameplayMixin._indicator_numeric_value
+    policy._emit_debug_event = lambda *_args: None
+    submission = {"image_index": [{"t": 1.0, "observation_id": "old"},
+        {"t": 2.0, "observation_id": "latest"}]}
+    observation = SimpleNamespace(t=3.0)
+    response = validate_response({"recommended_script_ids": [], "new_scripts": [],
+        "findings": "", "objective_indicators": [], "score": 12,
+        "indicator_values": [{"name": "Health", "value": 3, "max_value": 5}],
+        "gameplay_failures": ["Cannot move"]},
+        ScriptLibrary(allowed_keys=set(), allow_mouse=False))
+    assert response.ignored_response_fields == []
+    GcaStarterGameplayMixin._apply_strategic_measurements(policy, {
+        "score": response.score, "indicator_values": response.indicator_values,
+        "gameplay_failures": response.gameplay_failures},
+        submission, observation)
+    score = policy._pending_score_results.get_nowait()
+    assert score[:4] == (4, 12, 2.0, "latest")
+    assert score[-1] == ({"execution_id": "exec-before", "started_at_s": 1.0},)
+    policy._pending_score_results.put(score)
+    readings = GcaStarterGameplayMixin._collect_score_readings(policy, 3.0)
+    explorer = NotebookExplorer()
+    policy.explorer = explorer
+    explorer.last_cumulative_score = 10
+    explorer.last_score_source_timestamp = 1.0
+    explorer._score_reward(readings, reward_eligible=False)
+    assert explorer.last_cumulative_score == 12
+    indicator = policy._pending_indicator_results.get_nowait()
+    assert indicator[0:4] == (4, [{"name": "Health", "kind": "resource",
+        "value": 3, "max_value": 5,
+        "reward_semantics": {"direction": "increase"}}], 2.0, "latest")
+    policy._pending_indicator_results.put(indicator)
+    changes = GcaStarterGameplayMixin._collect_indicator_changes(policy, 3.0)
+    assert changes[0]["delta"] == 1.0
+    assert changes[0]["source_observation_id"] == "latest"
+    assert policy._failure_message_events[0]["message"] == "Cannot move"
+    GcaStarterGameplayMixin._emit_score_debug_events(policy)
+    values = GcaStarterGameplayMixin._current_strategic_objective_values(policy)
+    assert {row["name"]: row["value"] for row in values} == {
+        "score": 12, "Health": 3.0}
+
+    missing = validate_response({"recommended_script_ids": [], "new_scripts": [],
+        "findings": "", "objective_indicators": [], "score": None,
+        "indicator_values": [{"name": "Health", "value": None, "max_value": None}],
+        "gameplay_failures": []}, ScriptLibrary(allowed_keys=set(), allow_mouse=False))
+    GcaStarterGameplayMixin._apply_strategic_measurements(policy, {
+        "score": missing.score, "indicator_values": missing.indicator_values,
+        "gameplay_failures": missing.gameplay_failures}, submission, observation)
+    assert policy._pending_score_results.empty()
+    missing_indicator = policy._pending_indicator_results.get_nowait()
+    assert missing_indicator[1][0]["value"] is None
 
 
 def test_v6_findings_limit_keeps_complete_spatial_blocks_and_continuations():
@@ -7241,9 +7454,8 @@ def test_gcastarter_policy_uses_start_restart_without_a_second_ocr_engine():
     assert not hasattr(policy._start_restart, "tesseract_enabled")
 
 
-def test_policy_connects_local_get_score_to_cpu_reward_queue(monkeypatch):
+def test_policy_disables_ppocr_gameplay_measurement_callbacks(monkeypatch):
     import asyncio
-    import queue
     from types import SimpleNamespace
     from agents._gcastarter.agent import GcaStarterGameplayPolicy
     import agents._gcastarter.ppocr_service as ppocr_service
@@ -7252,10 +7464,12 @@ def test_policy_connects_local_get_score_to_cpu_reward_queue(monkeypatch):
     class Worker:
         def __init__(self, _writer, **kwargs):
             self.callbacks = kwargs
+            self.submitted = []
             workers.append(self)
         def wait_until_ready(self):
             return "unknown"
-        def submit(self, *_args, **_kwargs):
+        def submit(self, *args, **kwargs):
+            self.submitted.append((args, kwargs))
             return True
         def close(self):
             pass
@@ -7271,15 +7485,16 @@ def test_policy_connects_local_get_score_to_cpu_reward_queue(monkeypatch):
 
     asyncio.run(policy.activate(SimpleNamespace(game=game, episode_id="episode-score")))
     assert len(workers) == 1
-    assert workers[0].callbacks["score_callback"] == policy._receive_score_result
+    assert workers[0].callbacks["score_callback"] is None
+    assert workers[0].callbacks["indicator_callback"] is None
+    assert workers[0].callbacks["text_callback"] is None
+    assert workers[0].callbacks["enable_gameplay_measurements"] is False
+    assert workers[0].callbacks["lifecycle_callback"] == policy._receive_lifecycle_result
     observation = SimpleNamespace(image_bytes=b"frame", screenshot_path="/frame.jpg",
         observation_id="episode-score:1", episode_id="episode-score", t=1.0,
         public_info={})
     assert policy._submit_ppocr_service(observation)
-    source = SimpleNamespace(observation_id="episode-score:1", timestamp_s=1.0)
-    workers[0].callbacks["score_callback"](12, source)
-    generation, score, timestamp, source_id = policy._pending_score_results.get_nowait()[:4]
-    assert (generation, score, timestamp, source_id) == (0, 12, 1.0, "episode-score:1")
+    assert workers[0].submitted[-1][1].get("objective_indicators", []) == []
 
 
 def test_scheduled_strategic_submission_is_skipped_while_request_pending():

@@ -77,12 +77,24 @@ def render_screen_prompt_history(debug_dir: Path, *, title: str | None = None) -
             if isinstance(row, dict):
                 events.append(row)
 
-    monotonic_values = [row.get("timestamp_monotonic") for row in events
-        if isinstance(row.get("timestamp_monotonic"), (int, float)) and
-        not isinstance(row.get("timestamp_monotonic"), bool)]
-    origin = min(monotonic_values) if monotonic_values else None
+    # Anchor displayed timestamps to game start (elapsed_s == 0), not to the
+    # first debug event. Debug capture can begin several seconds into a game.
+    game_start_candidates: list[tuple[float, float]] = []
+    for row in events:
+        elapsed = row.get("elapsed_s")
+        if not isinstance(elapsed, (int, float)) or isinstance(elapsed, bool):
+            continue
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        captured_at = payload.get("captured_at_monotonic")
+        if not isinstance(captured_at, (int, float)) or isinstance(captured_at, bool):
+            captured_at = row.get("timestamp_monotonic")
+        if isinstance(captured_at, (int, float)) and not isinstance(captured_at, bool):
+            game_start_candidates.append((float(elapsed), float(captured_at) - float(elapsed)))
+    origin = min(game_start_candidates, key=lambda candidate: candidate[0])[1] \
+        if game_start_candidates else None
     observations: dict[str, dict[str, Any]] = {}
     ocr_by_observation: dict[str, dict[str, Any]] = {}
+    game_state_by_observation: dict[str, dict[str, Any]] = {}
     executions_by_observation: dict[str, list[dict[str, Any]]] = {}
     requests: dict[str, dict[str, Any]] = {}
     responses: dict[str, dict[str, Any]] = {}
@@ -96,6 +108,8 @@ def render_screen_prompt_history(debug_dir: Path, *, title: str | None = None) -
             observations[observation_id] = event
         elif kind == "gcastarter.ppocrv5" and observation_id:
             ocr_by_observation[observation_id] = event
+        elif kind == "gcastarter.current_game_state" and observation_id:
+            game_state_by_observation[observation_id] = event
         elif kind == "gcastarter.gameplay_execution_evidence" and observation_id:
             executions_by_observation.setdefault(observation_id, []).append(payload)
         elif kind == "vlm.request" and request_id:
@@ -167,11 +181,25 @@ def render_screen_prompt_history(debug_dir: Path, *, title: str | None = None) -
             ocr_payload.get("capabilities"), dict) else {}
         lifecycle = capabilities.get("StartRestart") if isinstance(
             capabilities.get("StartRestart"), dict) else {}
-        score = capabilities.get("GetScore") if isinstance(
-            capabilities.get("GetScore"), dict) else {}
         ocr_summary = (f"OCR: {ocr_payload.get('status', 'not recorded')} · "
-            f"lifecycle {lifecycle.get('state', 'unavailable')} · "
-            f"score {score.get('value', 'unavailable')}")
+            f"lifecycle {lifecycle.get('state', 'unavailable')}")
+        state_event = game_state_by_observation.get(observation_id, {})
+        state_payload = state_event.get("payload") if isinstance(
+            state_event.get("payload"), dict) else {}
+        score_state = state_payload.get("score")
+        if isinstance(score_state, Mapping) and score_state.get("value") is not None:
+            score_source = score_state.get("source_observation_id") or "unknown source"
+            game_state_summary = (f"Last accepted score: {score_state['value']} · "
+                f"source {score_source}")
+        else:
+            game_state_summary = "No accepted strategic score measurement yet"
+        resources = state_payload.get("health_resources")
+        if isinstance(resources, list):
+            resource_values = [f"{row.get('name')}: {row.get('value')}"
+                for row in resources if isinstance(row, Mapping) and
+                row.get("name") and row.get("value") is not None]
+            if resource_values:
+                game_state_summary += " · " + ", ".join(resource_values)
         execution_rows = executions_by_observation.get(observation_id, ())
         execution_summary = "; ".join(
             f"{row.get('script_id', 'script')} ({row.get('invocation_state', 'unknown')})"
@@ -179,6 +207,7 @@ def render_screen_prompt_history(debug_dir: Path, *, title: str | None = None) -
         timeline_cards.append(f'''<article class="card screen-card searchable" data-kind="screen">
 <h3 id="screen-{index}">{_safe(caption)}</h3>{_screen_image(debug_dir,
     event.get('screenshot_ref'), caption)}<p class="meta">{_safe(ocr_summary)}</p>
+<p class="meta">{_safe(game_state_summary)}</p>
 <p class="meta">{_safe(execution_summary)}</p></article>''')
 
     page_title = title or debug_dir.name
