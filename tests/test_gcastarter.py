@@ -1997,7 +1997,8 @@ def test_v7_strategic_prompt_and_schema_are_configured():
     assert "gameplay_plan" in schema["properties"]
     assert "strategic_plan" not in schema["properties"]
     assert set(schema["properties"]) == {
-        "recommended_script_ids", "new_scripts", "gameplay_plan", "findings",
+        "recommended_script_ids", "new_scripts", "gameplay_plan",
+        "required_capabilities", "preferred_target_types", "findings",
         "objective_indicators", "score", "indicator_values", "gameplay_failures"}
     policy = object.__new__(GcaStarterPolicy)
     policy.strategic_prompt_variant = "v7"

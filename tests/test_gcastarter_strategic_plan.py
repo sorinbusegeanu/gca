@@ -159,6 +159,46 @@ def test_structured_bonus_changes_ucb_selection_without_changing_reward_or_explo
     assert details["ucb_exploration_bonus"] > 0
 
 
+def test_description_and_script_id_contribute_relevance_only_for_script_candidates():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=3)
+    explorer.set_strategic_context("Reach the stairs", "Move toward the exit", {
+        "stair-route": "Navigate safely toward the stairs", "other": "wait"})
+    assert explorer._objective_relevance(("script", "stair-route")) > 0
+    assert explorer._objective_relevance(("script", "other")) == 0
+    assert explorer._objective_relevance(("key", "ArrowUp")) == 0
+    assert explorer._objective_relevance(("click", (0.5, 0.5))) == 0
+
+
+def test_recommendation_attempts_are_scoped_to_accepted_generation():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=7)
+    recommended = ("script", "reused")
+    productive = ("script", "productive")
+    explorer.arms = [recommended, productive]
+    explorer._selection_info = {"width": 100, "height": 100}
+    explorer.stats[productive] = [100, 100]
+    explorer.stats[recommended] = [0, 100]
+    explorer.rng.random = lambda: 1.0
+
+    first = explorer.select_action(recommended_arms=(recommended,),
+        recommendation_generation=4)
+    assert first["script_id"] == "reused"
+    assert explorer._last_selection_details["mechanism"] == "ucb_untried_recommendation"
+
+    explorer.arm_age = 4
+    explorer.select_action(recommended_arms=(recommended,), recommendation_generation=4)
+    assert explorer._last_selection_details["mechanism"] != "ucb_untried_recommendation"
+
+    explorer.arm_age = 4
+    repeated = explorer.select_action(recommended_arms=(recommended,),
+        recommendation_generation=5)
+    assert repeated["script_id"] == "reused"
+    assert explorer._last_selection_details["mechanism"] == "ucb_untried_recommendation"
+
+
 def test_progress_feedback_reports_changes_and_repeated_actions_without_progress():
     history = [
         {"script_id": "collect", "execution_id": "e1"},

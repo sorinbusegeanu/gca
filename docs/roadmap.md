@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 7.240
+# GCA Development Roadmap — Revision 7.241
 
 **Revision date:** 2026-12-26
 **Status:** Authoritative development roadmap  
@@ -7,6 +7,7 @@
 ## Revision history
 
 | Revision | Date | Change |
+| 7.241 | 2026-12-26 | Registers GCA Starter V3.7.4 structured script capability matching. New scripts carry validated capabilities, target types and risk level through library registration; V7 plans can provide required capabilities and preferred target types. The CPU UCB selection bonus uses capability and target overlap plus compatibility with the current strategy's risk posture; metadata only ranks candidates, and existing applicability/execution checks remain authoritative. Learned reward, UCB exploration and adaptive exploration remain active. Focused structured matching and validation tests pass; full-suite status is recorded in `docs/experiments/GCA-Starter-V3.7.4-structured-script-matching.md`. No gameplay benchmark has run, so score impact is unvalidated. |
 |---|---|---|
 | 7.240 | 2026-12-26 | Registers GCA Starter V3.7.3 after a three-loop harness review. V7 gameplay plans are cleared when lifecycle recovery reacquires input ownership or a game-time epoch reset invalidates the plan's evidence; scene-only invalidation retains the plan. The architecture contract now describes V7's compact progress feedback and Strata's client-replayed text with server-side KV prefix caching accurately. Focused regressions verify lifecycle clearing, scene retention and epoch-reset clearing. Full regression results are recorded in `docs/experiments/GCA-Starter-V3.7.3-harness-review.md`; no gameplay benchmark has run, so score impact is unvalidated. |
 | 7.232 | 2026-12-26 | Registers GCA Starter V3.5.11: V6 strategic responses now return nullable current score and named resource measurements plus visible gameplay failure messages. Valid values enter the existing source-correlated score reward and objective-change paths using the latest attached screenshot; null values preserve baselines. Active PP-OCR gameplay score, health/resource and failure consumers are disabled while instructions and StartRestart lifecycle recognition remain active. Focused suites pass (562 tests); a retained V3.5.10 trace correctly reports the new capability as NOT_EXERCISED. No V3.5.11 gameplay benchmark has run, so score impact is unvalidated. See `docs/experiments/GCA-Starter-V3.5.11-strategic-measurements.md`. |

@@ -107,6 +107,7 @@ class NotebookExplorer:
         self._strategic_objective_text = ""
         self._strategic_strategy_text = ""
         self._script_descriptions: dict[str, str] = {}
+        self._strategic_recommendation_generation: Any = None
         self._script_metadata: dict[str, Mapping[str, Any]] = {}
         self._required_capabilities: tuple[str, ...] = ()
         self._preferred_target_types: tuple[str, ...] = ()
@@ -213,9 +214,11 @@ class NotebookExplorer:
             return set()
         return {signature} if signature is not None else set()
 
-    def reset_recommendation_attempts(self) -> None:
+    def reset_recommendation_attempts(self, generation: Any = None) -> None:
         """Give recommendations from a new response batch a fresh opportunity."""
         self._strategic_recommendation_attempted.clear()
+        if generation is not None:
+            self._strategic_recommendation_generation = generation
 
     def record_execution_attempt(self, execution_id: str,
                                  arm: tuple[Any, ...]) -> bool:
@@ -808,9 +811,15 @@ class NotebookExplorer:
         if not isinstance(arm, tuple) or len(arm) < 2 or arm[0] != "script":
             return 0.0
         script_id = str(arm[1])
+        plan_terms = (self._relevance_terms(self._strategic_objective_text) |
+            self._relevance_terms(self._strategic_strategy_text))
+        script_terms = self._relevance_terms(script_id + " " +
+            self._script_descriptions.get(script_id, ""))
+        lexical_relevance = (min(1.0, len(plan_terms & script_terms) /
+            min(3, len(plan_terms))) if plan_terms else 0.0)
         metadata = self._script_metadata.get(script_id)
         if not metadata or not {"capabilities", "target_types", "risk_level"} <= set(metadata):
-            return 0.0
+            return 0.25 * lexical_relevance
         required = set(self._required_capabilities)
         preferred = set(self._preferred_target_types)
         capabilities = set(metadata.get("capabilities", ()))
@@ -825,7 +834,9 @@ class NotebookExplorer:
                       (aggressive and risk == "high") or
                       (not cautious and not aggressive and risk == "medium") else
                       0.5 if risk == "medium" else 0.0)
-        return 0.5 * capability_match + 0.3 * target_match + 0.2 * risk_match
+        structured_relevance = (0.5 * capability_match + 0.3 * target_match +
+            0.2 * risk_match)
+        return min(1.0, structured_relevance + 0.25 * lexical_relevance)
 
     def _choose(self, recommended_arms=(), *, candidates=None) -> tuple[Any, ...]:
         recommended = set(recommended_arms or ())
@@ -1071,8 +1082,11 @@ class NotebookExplorer:
         return False
 
     def select_action(self, *, recommended_arms=(), excluded_arms=(),
-                      priority_arms=()) -> dict[str, Any]:
+                      priority_arms=(), recommendation_generation=None) -> dict[str, Any]:
         """Advance exploration and return one new CPU proposal."""
+        if (recommendation_generation is not None and
+                recommendation_generation != self._strategic_recommendation_generation):
+            self.reset_recommendation_attempts(recommendation_generation)
         externally_excluded = set(excluded_arms or ())
         context_exclusions = {arm for arm in self._failure_excluded_arms
             if self._failure_context_by_arm.get(arm) == self._selection_context_id}

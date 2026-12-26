@@ -62,6 +62,7 @@ _STRATEGIC_NEW_SCRIPT_SCHEMA = {
     **GAMEPLAY_SCRIPT_SCHEMA,
     "properties": {
         **GAMEPLAY_SCRIPT_SCHEMA["properties"],
+        "description": {"type": "string", "minLength": 1, "maxLength": 300},
         "steps": {**GAMEPLAY_SCRIPT_SCHEMA["properties"]["steps"], "maxItems": 4},
     },
 }
@@ -623,9 +624,19 @@ def select_strategic_script_catalogue(
     for script_id, _script in remaining:
         add(script_id)
 
-    return [{"script_id": script_id,
-             "description": describe_script_steps(scripts[script_id]["steps"])}
-            for script_id in selected]
+    return [{key: value for key, value in {
+                "script_id": script_id,
+                "description": (
+                    f"{scripts[script_id]['description']} | "
+                    f"{describe_script_steps(scripts[script_id]['steps'])}"
+                    if scripts[script_id].get("description") and
+                    scripts[script_id]["description"] != describe_script_steps(
+                        scripts[script_id]["steps"])
+                    else describe_script_steps(scripts[script_id]["steps"])),
+                "capabilities": scripts[script_id].get("capabilities"),
+                "target_types": scripts[script_id].get("target_types"),
+                "risk_level": scripts[script_id].get("risk_level"),
+            }.items() if value is not None} for script_id in selected]
 
 
 def validate_script(script: Any, *, allowed_keys: set[str], allow_mouse: bool) -> dict[str, Any]:
@@ -638,8 +649,8 @@ def validate_script(script: Any, *, allowed_keys: set[str], allow_mouse: bool) -
     if (set(script) & metadata) and not metadata <= set(script):
         raise ValueError("script capability metadata must include capabilities, target_types and risk_level")
     if "description" in script and (not isinstance(script["description"], str) or
-            not script["description"].strip()):
-        raise ValueError("description must be a non-empty string")
+            not script["description"].strip() or len(script["description"]) > 300):
+        raise ValueError("description must be a non-empty string of at most 300 characters")
     script_id = script["script_id"]
     if (not isinstance(script_id, str) or not script_id or len(script_id) > 128 or
             not script_id[0].isalnum() or any(not (c.isalnum() or c in "_.:-") for c in script_id)):
@@ -690,15 +701,15 @@ def validate_script(script: Any, *, allowed_keys: set[str], allow_mouse: bool) -
         clean_steps.append({"keys": normalized, "mouse_buttons": list(buttons),
             "mouse_position": (None if position is None else [float(position[0]), float(position[1])]),
             "wheel": wheel, "duration_ms": duration})
-    # Always derive catalogue text from the normalized executable steps. A supplied
-    # description is metadata only and is replaced if it no longer matches them.
-    result = {"script_id": script_id, "description": describe_script_steps(clean_steps),
+    result = {"script_id": script_id,
+            "description": script.get("description", "").strip() or describe_script_steps(clean_steps),
             "steps": clean_steps}
     if metadata <= set(script):
         for key, allowed in (("capabilities", SCRIPT_CAPABILITIES), ("target_types", SCRIPT_TARGET_TYPES)):
             value = script[key]
-            if (not isinstance(value, list) or len(value) != len(set(value)) or
-                    any(item not in allowed for item in value)):
+            if (not isinstance(value, list) or
+                    any(not isinstance(item, str) or item not in allowed for item in value) or
+                    len(value) != len(set(value))):
                 raise ValueError(f"{key} must contain unique supported values")
             result[key] = list(value)
         if script["risk_level"] not in SCRIPT_RISK_LEVELS:
@@ -1064,7 +1075,8 @@ def validate_response(response: Any, library: ScriptLibrary, *,
 
 def _validate_plan_categories(value: Any, allowed: tuple[str, ...], name: str) -> list[str]:
     if (not isinstance(value, list) or len(value) > len(allowed) or
-            len(value) != len(set(value)) or any(item not in allowed for item in value)):
+            any(not isinstance(item, str) or item not in allowed for item in value) or
+            len(value) != len(set(value))):
         raise ValueError(f"{name} must contain unique supported values")
     return list(value)
 

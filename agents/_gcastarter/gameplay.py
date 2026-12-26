@@ -339,6 +339,7 @@ class GcaStarterGameplayMixin:
         self._gameplay_evidence_eligible_since = None
         self._episode_memory: list[dict[str, str]] = []
         self._gameplay_plan = ""
+        self._strategic_recommendation_generation = 0
         self._required_capabilities = ()
         self._preferred_target_types = ()
         self._objective_indicators: list[dict[str, Any]] = []
@@ -3173,8 +3174,12 @@ class GcaStarterGameplayMixin:
             game_name=game_name, game_rules=game_rules, controls=controls,
             screenshot_index=_format_prompt_screenshot_index(screenshots),
             execution_history="",
-            script_library="\n".join(f"{script['script_id']}: {script['description']}"
-                                     for script in catalogue),
+            script_library="\n".join(
+                f"{script['script_id']}: {script['description']}" +
+                (f" [capabilities={','.join(script['capabilities'])}; "
+                 f"targets={','.join(script['target_types'])}; risk={script['risk_level']}]"
+                 if {"capabilities", "target_types", "risk_level"} <= set(script) else "")
+                for script in catalogue),
             previous_findings=episode_memory,
             episode_memory=episode_memory,
             memory_budget=episode_memory_budget,
@@ -5221,6 +5226,8 @@ class GcaStarterGameplayMixin:
                 "required_capabilities": getattr(self, "_required_capabilities", ()),
                 "preferred_target_types": getattr(self, "_preferred_target_types", ()),
                 "recommended": getattr(self, "_previous_recommended_script_ids", []),
+                "recommendation_generation": getattr(
+                    self, "_strategic_recommendation_generation", 0),
                 "registered": getattr(self, "_newly_registered_script_ids", []),
                 "pending_initial": set(getattr(self, "_pending_initial_script_ids", set())),
                 "queued_request": getattr(self, "_queued_batch_request_id", None),
@@ -5248,6 +5255,8 @@ class GcaStarterGameplayMixin:
                 self._gameplay_plan = staged_plan
                 self._required_capabilities = tuple(validation.required_capabilities)
                 self._preferred_target_types = tuple(validation.preferred_target_types)
+                self._strategic_recommendation_generation = (
+                    previous_state["recommendation_generation"] + 1)
                 self._queued_batch_request_id = request_key
                 self._strategic_batch_yield_request_id = request_key
                 self._previous_recommended_script_ids = list(queue_ids)
@@ -5258,7 +5267,10 @@ class GcaStarterGameplayMixin:
                 self._pending_initial_script_ids = pending_initial
                 reset_attempts = getattr(self.explorer, "reset_recommendation_attempts", None)
                 if callable(reset_attempts):
-                    reset_attempts()
+                    try:
+                        reset_attempts(self._strategic_recommendation_generation)
+                    except TypeError:
+                        reset_attempts()
             except Exception:
                 self._script_library.scripts = previous_state["library"]
                 self._script_queue.replace(previous_state["queue"])
@@ -5278,6 +5290,8 @@ class GcaStarterGameplayMixin:
                 self._gameplay_plan = previous_state["plan"]
                 self._required_capabilities = previous_state["required_capabilities"]
                 self._preferred_target_types = previous_state["preferred_target_types"]
+                self._strategic_recommendation_generation = previous_state[
+                    "recommendation_generation"]
                 self._previous_recommended_script_ids = previous_state["recommended"]
                 self._newly_registered_script_ids = previous_state["registered"]
                 self._pending_initial_script_ids = previous_state["pending_initial"]
@@ -5287,6 +5301,9 @@ class GcaStarterGameplayMixin:
                 if isinstance(attempts, set):
                     attempts.clear()
                     attempts.update(previous_state["recommendation_attempted"])
+                if hasattr(self.explorer, "_strategic_recommendation_generation"):
+                    self.explorer._strategic_recommendation_generation = previous_state[
+                        "recommendation_generation"]
                 raise
             application_committed = True
             if prompt_variant in {"v6", "v7"}:
@@ -6043,10 +6060,18 @@ class GcaStarterGameplayMixin:
                             supports_priority = any(parameter.name == "priority_arms" or
                                 parameter.kind == inspect.Parameter.VAR_KEYWORD
                                 for parameter in parameters)
+                            supports_generation = any(
+                                parameter.name == "recommendation_generation" or
+                                parameter.kind == inspect.Parameter.VAR_KEYWORD
+                                for parameter in parameters)
                         except (TypeError, ValueError):
                             supports_priority = False
+                            supports_generation = False
                         if supports_priority:
                             selection_kwargs["priority_arms"] = applicable_initial_arms
+                        if supports_generation:
+                            selection_kwargs["recommendation_generation"] = getattr(
+                                self, "_strategic_recommendation_generation", 0)
                         raw_action = self.explorer.select_action(**selection_kwargs)
                         cpu_action = self._cpu_action(raw_action) if raw_action else None
                         selected_details = dict(getattr(self.explorer,

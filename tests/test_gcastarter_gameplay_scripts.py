@@ -1577,7 +1577,8 @@ def test_strategic_prompt_receives_compact_script_catalogue():
     policy._script_library = ScriptLibrary(allowed_keys={"w", "Space"}, allow_mouse=False)
     policy._script_library.register_cpu_script({"script_id": "forward", "steps": [{
         "keys": ["w"], "mouse_buttons": [], "mouse_position": None,
-        "wheel": 0, "duration_ms": 500}]})
+        "wheel": 0, "duration_ms": 500}], "capabilities": ["movement"],
+        "target_types": ["exit"], "risk_level": "low"})
     policy._strategic_screenshots = deque()
     policy._strategic_history = deque()
     policy._previous_recommended_script_ids = []
@@ -1587,6 +1588,7 @@ def test_strategic_prompt_receives_compact_script_catalogue():
     prompt, images, _ = policy._strategic_prompt(10.0)
 
     assert "forward: w 500ms" in prompt
+    assert "capabilities=movement; targets=exit; risk=low" in prompt
     assert "Current script catalogue" not in prompt
     assert images == []
     assert "Call cadence: 4.5s" in prompt
@@ -1635,7 +1637,24 @@ def test_gameplay_response_schema_is_strict_and_contains_script_contract():
         "steps"]["items"]
     assert step["required"] == [
         "keys", "mouse_buttons", "mouse_position", "wheel", "duration_ms"]
-    assert set(GAMEPLAY_SCRIPT_SCHEMA["properties"]) == {"script_id", "steps"}
+    assert set(GAMEPLAY_SCRIPT_SCHEMA["properties"]) == {
+        "script_id", "steps", "capabilities", "target_types", "risk_level"}
+    assert "description" in STRATEGIC_RESPONSE_SCHEMA["properties"]["new_scripts"]["items"]["properties"]
+
+
+def test_strategic_script_description_is_optional_validated_and_preserved():
+    from agents._gcastarter.strategic_scripts import ScriptLibrary
+
+    base = {"script_id": "stair-route", "steps": [{"keys": ["w"],
+        "mouse_buttons": [], "mouse_position": None, "wheel": 0,
+        "duration_ms": 100}], "capabilities": ["movement"],
+        "target_types": ["exit"], "risk_level": "low"}
+    library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
+    without_description = library.register_cpu_script(base)
+    assert without_description["description"]
+    described = library.register_cpu_script({**base, "script_id": "stair-route-described",
+        "description": "Navigate safely toward the visible stairs."})
+    assert described["description"] == "Navigate safely toward the visible stairs."
 
 
 def test_strategic_objective_indicator_regions_are_validated_and_update_by_name():

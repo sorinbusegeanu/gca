@@ -9,17 +9,17 @@ GCA Starter uses the script-based runtime in `agents/_gcastarter/agent.py` and `
 ### 1.1 Episode-local scripts and transferable knowledge
 
 - **CPU agent:** Selects and executes one script at a time from the current library. Scripts may be individual actions or ordered multi-step behaviours. CPU execution continues while the strategic request is pending.
-- **Strategic LLM:** Runs asynchronously at the configured `--llm-freq` cadence (10 seconds by default), after the configured initial `--wait-llm-call` delay, and only during confirmed active gameplay. Lifecycle state and context invalidation are processed before responses are harvested or new requests are scheduled. Requests include up to ten screenshots, recent execution history, the current episode's script catalogue bounded by `--max-scripts`, structured episode memory, the current gameplay plan, and transferable advice from `agents/_gcastarter/memory.md`. Game-time resets clear short-term evidence and restart the initial wait. Responses recommend existing episode-local IDs, register new episode-local scripts, incrementally update episode memory and discover or update objective indicator regions. The LLM never sends input directly.
+- **Strategic LLM:** Runs asynchronously at the configured `--llm-freq` cadence (10 seconds by default), after the configured initial `--wait-llm-call` delay, and only during confirmed active gameplay. Lifecycle state and context invalidation are processed before responses are harvested or new requests are scheduled. V7 requests contain up to ten screenshots, compact progress feedback, the current episode's script catalogue bounded by `--max-scripts`, structured episode memory, the current gameplay plan, and transferable advice from `agents/_gcastarter/memory.md`; V7 does not have a separate execution-history prompt section. Game-time resets clear short-term evidence and restart the initial wait. V7 responses can return `recommended_script_ids`, `new_scripts`, `gameplay_plan`, `required_capabilities`, `preferred_target_types`, findings, objective indicators, score and indicator values, and gameplay failures. The LLM never sends input directly.
 - **Episode script library:** Starts empty on each new game episode. Initial CPU exploration arms are constructed from engine-provided controls; CPU discoveries and validated LLM scripts are registered during play. The library survives in-game restarts and is discarded when the episode ends. No executable script is loaded from a cross-game file.
 - **Lifecycle handling:** Start_Restart is the only lifecycle decision owner. Lifecycle inputs and recommendations are absent from the strategic LLM schema. Dynamic lifecycle actions continue through native execution verification.
 - **Shared memory infrastructure:** `agents/_gcastarter/memory.md` is empty. Gameplay prompts continue to read it through the existing shared-memory loader, and the gameplay policy never writes it. `tools/gcastarter.py --train` runs the same gameplay policy one game at a time without automatically accumulating transferable knowledge. The standalone `tools.gcastarter_memory_training` module and `agents/_gcastarter/strategic_memory.py` read/write APIs remain available for future explicitly selected workflows.
 - **Standalone configuration:** `GcaStarterV2Config` contains evaluation, strategic model, strategic prompt, script execution and debug settings. `--cpu` sets the strategic model and prompt configuration to `None`, and initializes CPU script execution and lifecycle handling without model setup or inference. Otherwise the selectable strategic backends are Codex app-server and the configured OpenAI-compatible inference endpoint. The same gameplay policy is used in training and competition; `--train` changes only the outer orchestration.
-- **Strategic prompt and model selection:** GCA Starter defaults to prompt V1 and GPT-6-Luna through Codex app-server. V1 through V7 remain selectable. `--strategic-prompt v5` selects structured episode memory and a bounded text plan. `--strategic-prompt v7` selects a compact, episode-persistent `gameplay_plan`; the CPU uses its objective and strategy as bounded relevance evidence alongside recommendations and learned effectiveness.
+- **Strategic prompt and model selection:** GCA Starter defaults to prompt V1 and GPT-6-Luna through Codex app-server. V1 through V7 remain selectable. `--strategic-prompt v5` selects structured episode memory and a bounded text plan. `--strategic-prompt v7` selects a compact, episode-persistent `gameplay_plan`; the response also supports optional `required_capabilities` and `preferred_target_types`. The CPU uses plan text, structured capability metadata, recommendations and learned effectiveness for script ranking.
 - **Script registration:** A new script is admitted only after schema validation, unique-ID checking, and validation against the game's public controls, native action interface, and engine-declared lifecycle keys. CPU-generated scripts receive the same lifecycle-key exclusion. An admitted script is available to later CPU selections in the same episode. Recommendations must refer to identifiers already present in that episode's library or admitted from the same response.
 
 ### 1.2 Canonical executable script schema
 
-The runtime contract in `agents/_gcastarter/strategic_scripts.py` is the canonical JSON Schema for storage, prompts, structured responses, validation, and execution. A script has a unique `script_id` and ordered `steps`. Each step holds keys and mouse buttons simultaneously for 1–10,000 ms; mouse coordinates are normalized absolute viewport coordinates or `null` to preserve the pointer; wheel is a signed integer displacement. Scripts contain 1–200 steps, with no aggregate batch time cap. GGA cannot combine scrolling with held keys or buttons in one step, so that combination is rejected during per-script validation. Library-wide ID uniqueness is checked at registration.
+The runtime contract in `agents/_gcastarter/strategic_scripts.py` is the canonical JSON Schema for storage, prompts, structured responses, validation, and execution. A script has a unique `script_id`, ordered `steps`, optional `description`, and optional capability metadata (`capabilities`, `target_types`, and `risk_level`) for existing library entries. Newly proposed strategic scripts include the capability metadata. Each step holds keys and mouse buttons simultaneously for 1–10,000 ms; mouse coordinates are normalized absolute viewport coordinates or `null` to preserve the pointer; wheel is a signed integer displacement. Scripts contain 1–200 steps, with no aggregate batch time cap. GGA cannot combine scrolling with held keys or buttons in one step, so that combination is rejected during per-script validation. Library-wide ID uniqueness is checked at registration.
 
 ```json
 {
@@ -34,6 +34,10 @@ The runtime contract in `agents/_gcastarter/strategic_scripts.py` is the canonic
       "maxLength": 128,
       "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
     },
+    "description": { "type": "string", "minLength": 1, "maxLength": 300 },
+    "capabilities": { "type": "array", "items": { "enum": ["movement", "collection", "combat", "exploration", "avoidance", "recovery"] }, "uniqueItems": true },
+    "target_types": { "type": "array", "items": { "enum": ["resource", "enemy", "exit", "obstacle"] }, "uniqueItems": true },
+    "risk_level": { "type": "string", "enum": ["low", "medium", "high"] },
     "steps": {
       "type": "array",
       "minItems": 1,
@@ -41,7 +45,7 @@ The runtime contract in `agents/_gcastarter/strategic_scripts.py` is the canonic
       "items": { "$ref": "#/$defs/input_step" }
     }
   },
-  "required": ["script_id", "steps"],
+  "required": ["script_id", "steps", "capabilities", "target_types", "risk_level"],
   "additionalProperties": false,
   "$defs": {
     "input_step": {
@@ -113,7 +117,7 @@ The response returns both recommendations and new scripts. Each new script uses 
 
 The response schema's relative `$ref` resolves to the canonical gameplay-script schema above. The schema sent to the model combines these definitions through that reference; it does not maintain a separately editable copy of the executable script definition.
 
-The strategic prompt contains game rules and controls, up to ten screenshots sampled at the configured interval from the preceding ten seconds, timestamped execution history and visual effects, the current library, and previous strategic findings. Recommendations must reference library IDs. Each new script is validated independently; invalid scripts are reported and omitted while valid scripts from the same response can still be registered.
+The V7 prompt contains game rules and controls, up to ten screenshots sampled at the configured interval, compact measured progress feedback, the current library, the gameplay plan, and previous strategic findings. It does not add a separate execution-history prompt section. Recommendations must reference library IDs. Each new script is validated independently; invalid scripts are reported and omitted while valid scripts from the same response can still be registered.
 
 The advisory script consolidation review uses confirmed executions, nearby screenshots, score evidence and public game rules to produce `postmortem/script_consolidation.md` for manual review.
 
@@ -175,7 +179,7 @@ A request may contain ten screenshots sampled approximately every 0.3–0.5 seco
 
 #### Strategic plan contract
 
-The V7 response retains the existing `gameplay_plan` string field, bounded to 50 words. It represents a durable, replaceable plan rather than an immediate action queue. The plan is applied through the existing staged response transaction and remains active when a response omits an invalid or incomplete plan. A valid replacement is visible to CPU selection and later prompts; episode reset clears it.
+The V7 response retains the existing `gameplay_plan` string field, bounded to 50 words, and adds optional `required_capabilities` and `preferred_target_types` fields. It represents a durable, replaceable plan rather than an immediate action queue. The plan and capability fields are applied through the existing staged response transaction and remain active when an optional plan is omitted or invalid. A valid replacement is visible to CPU selection and later prompts; episode reset clears it. A new accepted recommendation set advances its generation and grants each recommended script one new execution opportunity; attempts from earlier generations do not consume that opportunity, and an invocation already in progress is unaffected.
 
 Its logical content is:
 
@@ -187,7 +191,7 @@ Its logical content is:
 
 The plan remains active until replaced, completed, invalidated by a lifecycle transition or made inapplicable by current evidence. The planner may revise only the relevant parts while retaining the rest of the accepted plan.
 
-The existing `recommended_script_ids` field defines the strategic script candidates from the latest accepted response; it is not a mandatory ordered execution schedule. A new response replaces pending recommendation IDs. Newly registered scripts that are not recommended remain in the episode library but do not become strategic candidates through registration alone. V7 extracts objective and strategy text from the active `gameplay_plan` and compares its terms with script IDs and descriptions. Objective relevance and recommendation preference add bounded influence to the existing UCB score; learned effectiveness and adaptive exploration remain active. Candidates still pass current applicability and spatial freshness checks before selection and execution, so strategic preference cannot force an unsuitable action. An invocation already in progress may finish after a new response, while later selections follow the latest accepted recommendations.
+The existing `recommended_script_ids` field defines the strategic script candidates from the latest accepted response; it is not a mandatory ordered execution schedule. A new response replaces pending recommendation IDs. Newly registered scripts that are not recommended remain in the episode library but do not become strategic candidates through registration alone. V7 extracts objective and strategy text from the active `gameplay_plan` and compares it with script IDs, preserved optional descriptions, and structured script capability metadata. Objective relevance and recommendation preference add bounded influence to the existing UCB score; learned effectiveness and adaptive exploration remain active. Non-script exploration actions receive zero script objective relevance. Candidates still pass current applicability and spatial freshness checks before selection and execution, so strategic preference cannot force an unsuitable action. An invocation already in progress may finish after a new response, while later selections follow the latest accepted recommendations.
 
 #### CPU selection and adaptation
 
@@ -215,7 +219,7 @@ Compact textual history at complete turn boundaries while preserving the current
 
 #### Relationship to the current script runtime
 
-The current `strategic_scripts.py` schema stores timed input steps. These are executable action sequences, not inherently state-aware behaviours. The target design distinguishes:
+The current `strategic_scripts.py` schema stores timed input steps. These timed input scripts are the runtime's current executable capabilities; they are action sequences, not inherently state-aware behaviours. The target strategic architecture distinguishes:
 
 - **Action scripts:** Existing validated timed input sequences used as low-level CPU execution candidates.
 - **Reusable behaviours:** Objective-oriented capabilities that use current observations, preconditions, parameters and termination conditions to select or invoke low-level action scripts.
