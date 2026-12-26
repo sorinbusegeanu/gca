@@ -141,29 +141,56 @@ def test_screen_history_zip_contains_only_the_standalone_html_page(tmp_path):
         assert archive.read("screen_prompt_history.html").decode() == page.read_text()
 
 
-def test_html_server_refuses_to_replace_an_existing_server_with_another_page(monkeypatch):
+def test_html_server_restarts_on_the_stable_report_directory(tmp_path, monkeypatch):
     from pathlib import Path
+    from types import SimpleNamespace
     import tools.gcastarter as runner
 
-    monkeypatch.setattr(runner, "_http_port_is_open", lambda _host, _port: True)
+    stopped = []
+    started = []
+    monkeypatch.setattr(runner, "_stop_history_http_servers",
+        lambda root: stopped.append(root) or None)
+    monkeypatch.setattr(runner, "_http_port_is_open", lambda _host, _port: False)
     monkeypatch.setattr(runner.urllib.request, "urlopen",
-        lambda *_args, **_kwargs: _OldPage())
+        lambda *_args, **_kwargs: _NewPage(b"new page"))
     monkeypatch.setattr(runner.subprocess, "Popen",
-        lambda *_args, **_kwargs: pytest.fail("existing server must not be replaced"))
+        lambda args, **kwargs: started.append((args, kwargs)) or SimpleNamespace(pid=4567))
 
-    url, error = runner._ensure_history_http_server(Path("/stable/report-root"), b"new page")
+    web_root = tmp_path / "stable"
+    web_root.mkdir()
+    url, error = runner._restart_history_http_server(web_root, b"new page")
+
+    assert error is None
+    assert url == "http://192.168.0.51:8089/screen_prompt_history.html"
+    assert stopped == [web_root]
+    assert started[0][0][2:5] == ["http.server", "8089", "--bind"]
+    assert started[0][0][-2:] == ["--directory", str(web_root.resolve())]
+    assert (web_root / "server.pid").read_text() == "4567"
+
+
+def test_html_server_leaves_unmanaged_port_owner_running(tmp_path, monkeypatch):
+    import tools.gcastarter as runner
+
+    monkeypatch.setattr(runner, "_stop_history_http_servers", lambda _root: None)
+    monkeypatch.setattr(runner, "_http_port_is_open", lambda _host, _port: True)
+    monkeypatch.setattr(runner.subprocess, "Popen",
+        lambda *_args, **_kwargs: pytest.fail("unmanaged server must not be stopped"))
+
+    url, error = runner._restart_history_http_server(tmp_path, b"new page")
 
     assert url is None
-    assert "already serves a different directory" in error
+    assert "owned by a server outside the GCA project" in error
 
 
-class _OldPage:
+class _NewPage:
+    def __init__(self, content):
+        self.content = content
     def __enter__(self):
         return self
     def __exit__(self, *_args):
         return False
     def read(self):
-        return b"historical page"
+        return self.content
 
 
 
@@ -395,7 +422,7 @@ def test_html_cli_enables_debug_publishes_latest_page_and_game_zip(tmp_path, mon
     import tools.gcastarter as runner
 
     monkeypatch.setattr(runner, "ROOT", tmp_path)
-    monkeypatch.setattr(runner, "_ensure_history_http_server",
+    monkeypatch.setattr(runner, "_restart_history_http_server",
         lambda _root, _page: ("http://192.168.0.51:8089/screen_prompt_history.html", None))
 
     async def fake_benchmark(config, *, game_started=None):

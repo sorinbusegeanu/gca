@@ -12,6 +12,7 @@ import math
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import sys
 import shutil
@@ -34,6 +35,7 @@ BENCHMARK_VERSION = "V3.5.0-GCA-Starter"
 HTML_PORT = 8089
 HTML_BIND_HOST = "0.0.0.0"
 HTML_PUBLIC_HOST = "192.168.0.51"
+PROC_ROOT = Path("/proc")
 FASTEVAL_GAME_ORDER = ("asteroid_capitalist", "off_line")
 FASTEVAL3_GAME_ORDER = OFFICIAL_GAME_ORDER
 MODEL_NAMES = {
@@ -330,8 +332,83 @@ def _http_port_is_open(host: str, port: int) -> bool:
         return False
 
 
-def _ensure_history_http_server(web_root: Path, page_bytes: bytes) -> tuple[str | None, str | None]:
-    """Serve the stable latest report on port 8089, without replacing another server."""
+def _history_server_processes(web_root: Path) -> list[int]:
+    """Find project-owned Python HTTP servers on the report port."""
+    managed: set[int] = set()
+    pid_file = Path(web_root) / "server.pid"
+    try:
+        recorded_pid = int(pid_file.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        recorded_pid = None
+    for process_dir in PROC_ROOT.iterdir():
+        if not process_dir.name.isdigit():
+            continue
+        try:
+            args = [item.decode(errors="replace") for item in
+                (process_dir / "cmdline").read_bytes().split(b"\0") if item]
+        except OSError:
+            continue
+        module_index = next((index for index, arg in enumerate(args[:-1])
+            if arg == "-m" and args[index + 1] == "http.server"), None)
+        if module_index is None or len(args) <= module_index + 2:
+            continue
+        if str(HTML_PORT) not in args[module_index + 2:]:
+            continue
+        directory = None
+        if "--directory" in args:
+            directory_index = args.index("--directory")
+            if len(args) > directory_index + 1:
+                directory = Path(args[directory_index + 1])
+        if directory is None:
+            try:
+                directory = (process_dir / "cwd").resolve()
+            except OSError:
+                continue
+        try:
+            is_project_server = directory.resolve().is_relative_to(ROOT.resolve())
+        except (OSError, ValueError):
+            is_project_server = False
+        pid = int(process_dir.name)
+        if is_project_server or pid == recorded_pid:
+            managed.add(pid)
+    return sorted(managed)
+
+
+def _stop_history_http_servers(web_root: Path) -> str | None:
+    """Gracefully stop managed report servers so each --html run restarts the root."""
+    pids = _history_server_processes(web_root)
+    pid_file = Path(web_root) / "server.pid"
+    if not pids:
+        pid_file.unlink(missing_ok=True)
+        return None
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            continue
+        except OSError as exc:
+            return f"could not stop managed HTTP server {pid}: {type(exc).__name__}: {exc}"
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        running = []
+        for pid in pids:
+            try:
+                os.kill(pid, 0)
+                running.append(pid)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                running.append(pid)
+        if not running and not _http_port_is_open("127.0.0.1", HTML_PORT):
+            pid_file.unlink(missing_ok=True)
+            return None
+        time.sleep(0.05)
+    return f"managed HTTP server did not release port {HTML_PORT}"
+
+
+def _restart_history_http_server(web_root: Path, page_bytes: bytes
+        ) -> tuple[str | None, str | None]:
+    """Restart the stable report server on port 8089 after publishing a run."""
     url = f"http://{HTML_PUBLIC_HOST}:{HTML_PORT}/screen_prompt_history.html"
     local_url = f"http://127.0.0.1:{HTML_PORT}/screen_prompt_history.html"
     def matches_current_page() -> bool:
@@ -340,18 +417,20 @@ def _ensure_history_http_server(web_root: Path, page_bytes: bytes) -> tuple[str 
                 return response.read() == page_bytes
         except (urllib.error.URLError, TimeoutError, OSError):
             return False
-    if matches_current_page():
-        return url, None
+    stop_error = _stop_history_http_servers(web_root)
+    if stop_error:
+        return None, stop_error
     if _http_port_is_open("127.0.0.1", HTML_PORT):
-        return None, (f"port {HTML_PORT} already serves a different directory; "
-            "the existing server was left running")
+        return None, (f"port {HTML_PORT} is owned by a server outside the GCA project; "
+            "that process was left running")
     try:
-        subprocess.Popen([sys.executable, "-m", "http.server", str(HTML_PORT),
+        server = subprocess.Popen([sys.executable, "-m", "http.server", str(HTML_PORT),
                 "--bind", HTML_BIND_HOST, "--directory", str(Path(web_root).resolve())],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as exc:
         return None, f"could not start the HTTP server: {type(exc).__name__}: {exc}"
+    (Path(web_root) / "server.pid").write_text(str(server.pid), encoding="ascii")
     for _ in range(30):
         if matches_current_page():
             return url, None
@@ -397,7 +476,7 @@ def _publish_screen_history(output: Path, abti_target: Path
     temporary = web_root / ".screen_prompt_history.html.tmp"
     temporary.write_bytes(latest_page.read_bytes())
     temporary.replace(web_root / "screen_prompt_history.html")
-    url, server_error = _ensure_history_http_server(web_root,
+    url, server_error = _restart_history_http_server(web_root,
         (web_root / "screen_prompt_history.html").read_bytes())
     return url, server_error, latest_game
 

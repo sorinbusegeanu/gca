@@ -10,7 +10,7 @@ Add an opt-in `--html` mode that captures debug evidence, builds a self-containe
 - The HTML embeds every retained screenshot as a data URI. Each request shows system and user prompts, attached screenshots at full width, raw and parsed responses, validation data, and start/end/duration fields in `HH:MM:SS.mmm` trace-relative format.
 - The most recent episode for each game is rendered at `data/experiments/<run-id>/html/<game>/screen_prompt_history.html`. The selected latest-game page is also copied to the run root.
 - ABTI receives `abti/<run-id>/<game>/screen_prompt_history.zip`; its archive contains only the standalone HTML page.
-- The CLI atomically updates `.cache/gcastarter-html/screen_prompt_history.html`. When port 8089 is free, it starts the stable HTTP server. If another server already occupies that port, it preserves that process and reports the conflict.
+- The CLI atomically updates `.cache/gcastarter-html/screen_prompt_history.html`, gracefully restarts the project-owned port 8089 server after each HTML run, and verifies the page served at the stable URL. It identifies project-owned servers by exact Python `http.server` command and document root. A process outside the GCA project is preserved and reported as a conflict.
 
 ## Validation
 
