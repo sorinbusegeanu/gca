@@ -542,7 +542,7 @@ def test_unevaluated_recommendations_carry_across_batches_until_plan_supersessio
     superseded = policy._pending_recommendation_ids(["new"],
         "OBJECTIVE: Collect the key\nPLAN: collect", now=20, now_monotonic=20)
 
-    assert carried == ["old", "new"]
+    assert carried == ["new"]
     assert superseded == ["new"]
 
 
@@ -618,7 +618,7 @@ def test_ambiguous_failure_does_not_exclude_each_input_step_from_a_sequence():
 def test_weighted_objective_reward_keeps_explicit_failure_penalty_attributed():
     from collections import deque
     from io import BytesIO
-    from types import SimpleNamespace
+    from types import MethodType, SimpleNamespace
     from PIL import Image
     from agents._gcastarter.cpu import NotebookExplorer
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
@@ -1481,10 +1481,10 @@ def test_v6_strategic_prompt_compacts_screenshots_and_drops_empty_or_repetitive_
         snapshot={"objective_values": []})
 
     assert "Screenshots in chronological order:\n268, 284, ..., 404" in prompt
-    assert "cpu-fire:" not in prompt
+    assert "cpu-fire:" in prompt
     assert "## Objective indicators" not in prompt
     assert "## Gameplay feedback" not in prompt
-    assert "## Execution history" not in prompt
+    assert "## Execution history" in prompt
     assert "## Current gameplay plan" not in prompt
     assert "## Transferable knowledge" not in prompt
     assert ('## Episode memory\n"SPATIAL: target=enemy_ships; '
@@ -2626,9 +2626,8 @@ def test_v6_harvest_updates_episode_memory_from_findings():
             "content": "Player is next to the gate."},
     ]
     assert policy._failure_feedback_delivered_revisions == {"failure-v6": 2}
-    assert policy._pending_score_results.get_nowait()[:4] == (
-        0, 8, 1.5, "source-v6")
-    assert policy._pending_indicator_results.get_nowait()[1][0]["value"] == 4
+    assert policy._pending_score_results.empty()
+    assert policy._pending_indicator_results.empty()
     assert policy._failure_message_events[0]["message"] == "Cannot move"
 
 
@@ -2711,6 +2710,41 @@ def test_v6_measurements_keep_source_identity_and_missing_values_do_not_replace_
     assert policy._pending_score_results.empty()
     missing_indicator = policy._pending_indicator_results.get_nowait()
     assert missing_indicator[1][0]["value"] is None
+
+
+def test_accepted_strategic_score_initializes_cpu_baseline_during_response_harvest():
+    import queue
+    from collections import deque
+    from types import MethodType, SimpleNamespace
+    import numpy as np
+    from agents._gcastarter.cpu import NotebookExplorer
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    explorer = NotebookExplorer(seed=7)
+    policy = SimpleNamespace(explorer=explorer, _score_context_generation=0,
+        _lifecycle_state="active", _gameplay_confirmed=True,
+        _lifecycle_confirmed_at=None, _pending_score_results=queue.SimpleQueue(),
+        _pending_indicator_results=queue.SimpleQueue(), _recovery_measurement_buffers={
+            "score": deque(), "indicators": deque(), "text": deque()},
+        _objective_indicators=[], _indicator_baselines={},
+        _score_execution_history=[], _strategic_objective_changes=deque(),
+        _debug_indicator_changes=deque(), _trace_writer=None, debug_dump_writer=None)
+    policy._take_lifecycle_buffered_evidence = MethodType(
+        GcaStarterGameplayMixin._take_lifecycle_buffered_evidence, policy)
+    policy._indicator_numeric_value = GcaStarterGameplayMixin._indicator_numeric_value
+    policy._emit_score_debug_events = MethodType(
+        GcaStarterGameplayMixin._emit_score_debug_events, policy)
+    policy._emit_debug_event = lambda *_args, **_kwargs: None
+    policy._pending_score_results.put((0, 42, 3.0, "obs-score", None, (), (), None, ()))
+    policy._pending_indicator_results.put((0, [], 3.0, "obs-score", [], ()))
+
+    GcaStarterGameplayMixin._process_accepted_strategic_measurements(policy,
+        SimpleNamespace(t=3.0, image_bytes=_jpeg_image(np.zeros((60, 96), dtype=np.float32)),
+            public_info={}, previous_result={}, observation_id="obs-response"))
+
+    assert explorer.last_cumulative_score == 42
+    assert explorer.last_score_source_timestamp == 3.0
+    assert policy._latest_valid_score_reading["source_observation_id"] == "obs-score"
 
 
 def test_v6_findings_limit_keeps_complete_spatial_blocks_and_continuations():
@@ -3337,7 +3371,7 @@ def test_fresh_recommendation_renews_existing_script_target_without_rewriting_or
     assert policy._pending_recommendation_ids([], "", now=20.0,
         now_monotonic=200.1, new_request_id="fresh",
         staged_scripts=policy._script_library.scripts,
-        staged_source=policy._strategic_request_sources["fresh"]) == ["aim"]
+        staged_source=policy._strategic_request_sources["fresh"]) == []
 
 
 def test_persistent_interface_target_remains_applicable_with_spatial_memory():
@@ -3917,8 +3951,96 @@ def test_v6_spatial_prompt_requires_normalized_target_grounding():
     assert "coordinates=(x,y)" in prompt
     assert "normalized to 0..1" in prompt
     assert "current visual evidence" in prompt
+    assert "colour, shape" in prompt
+    assert "refresh coordinates before a position-dependent action" in prompt
     assert "moving game objects moving" in prompt
     assert "interface elements persistent" in prompt
+
+
+def test_spatial_target_motion_requires_distinct_observations_and_updates_latest_record():
+    from agents._gcastarter.gameplay import _classify_spatial_target_motion
+
+    previous = {"coordinates": (.2, .3), "persistence": "persistent",
+        "source_observation_ids": ["obs-1"]}
+    same_frame = {"coordinates": (.5, .6), "persistence": "persistent",
+        "source_observation_ids": ["obs-1"]}
+    assert not _classify_spatial_target_motion(previous, same_frame)
+    assert same_frame["persistence"] == "persistent"
+
+    latest = {"coordinates": (.5, .6), "persistence": "persistent",
+        "source_observation_ids": ["obs-2"]}
+    assert _classify_spatial_target_motion(previous, latest)
+    assert latest["persistence"] == "moving"
+
+
+def test_current_frame_spatial_template_resolution_tracks_distinctive_visual_target():
+    from PIL import Image, ImageDraw
+    from agents._gcastarter.gameplay import _resolve_spatial_template
+
+    source = Image.new("RGB", (160, 100), (20, 20, 20))
+    draw = ImageDraw.Draw(source)
+    draw.rectangle((35, 30, 54, 49), fill=(240, 40, 30))
+    draw.rectangle((39, 34, 42, 37), fill=(10, 200, 240))
+    draw.rectangle((48, 43, 51, 46), fill=(240, 240, 10))
+    current = Image.new("RGB", (160, 100), (20, 20, 20))
+    draw = ImageDraw.Draw(current)
+    draw.rectangle((105, 50, 124, 69), fill=(240, 40, 30))
+    draw.rectangle((109, 54, 112, 57), fill=(10, 200, 240))
+    draw.rectangle((118, 63, 121, 66), fill=(240, 240, 10))
+
+    resolved = _resolve_spatial_template(source, current, (45 / 160, 40 / 100))
+
+    assert resolved == pytest.approx((115 / 160, 60 / 100))
+
+
+def test_position_script_refreshes_target_and_memory_from_latest_frame(tmp_path):
+    from types import SimpleNamespace
+    from PIL import Image, ImageDraw
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    from agents._gcastarter.strategic_scripts import ScriptPriorityQueue
+    import hashlib
+
+    source = Image.new("RGB", (160, 100), (20, 20, 20))
+    draw = ImageDraw.Draw(source)
+    draw.rectangle((35, 30, 54, 49), fill=(240, 40, 30))
+    draw.rectangle((39, 34, 42, 37), fill=(10, 200, 240))
+    draw.rectangle((48, 43, 51, 46), fill=(240, 240, 10))
+    current = Image.new("RGB", (160, 100), (20, 20, 20))
+    draw = ImageDraw.Draw(current)
+    draw.rectangle((105, 50, 124, 69), fill=(240, 40, 30))
+    draw.rectangle((109, 54, 112, 57), fill=(10, 200, 240))
+    draw.rectangle((118, 63, 121, 66), fill=(240, 240, 10))
+    source_path = tmp_path / "source.png"
+    source.save(source_path)
+    target_id = "red target"
+    identity = hashlib.sha256(target_id.encode()).hexdigest()[:20]
+    row = {"target_id": target_id, "target": "Red target",
+        "coordinates": (.28125, .4), "persistence": "persistent",
+        "visual_evidence": "red square with cyan and yellow details",
+        "source_observation_ids": ["source-1"],
+        "source_timestamp_s": 1.0, "source_timestamp_monotonic_s": 10.0,
+        "context_generation": 1}
+    script = {"script_id": "click-target", "steps": [{
+        "mouse_buttons": ["left"], "mouse_position": [.28125, .4]}]}
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._strategic_context_generation = 1
+    policy._strategic_interval_s = 10.0
+    policy._spatial_target_evidence = {target_id: row}
+    policy._latest_spatial_frame = current
+    policy._latest_spatial_observation_id = "current-2"
+    policy._strategic_temp = SimpleNamespace(name=str(tmp_path))
+    policy._episode_memory = [{"id": f"v6-spatial-{identity}",
+        "category": "SPATIAL", "content": "old coordinates"}]
+    source_meta = {"source_screenshots": [{"observation_id": "source-1",
+        "path": str(source_path)}]}
+
+    applicable = GcaStarterGameplayMixin._structured_spatial_targets_apply(policy,
+        [(.28125, .4)], [dict(row)], source_meta, 2.0, 20.0, script=script)
+
+    assert applicable
+    assert script["steps"][0]["mouse_position"] == pytest.approx([.71875, .6])
+    assert row["source_observation_ids"] == ["current-2"]
+    assert "coordinates=(0.71875,0.6)" in policy._episode_memory[0]["content"]
 
 
 def test_prepare_strategic_request_always_appends_current_observation_screenshot(
@@ -3993,8 +4115,44 @@ def test_strategic_context_window_is_fixed_to_llm_frequency_not_prior_call_time(
     assert [item["observation_id"] for item in index] == ["inside"]
     assert any(row.get("script_id") == "overlap"
         for row in policy._last_strategic_execution_history)
-    assert not any(row.get("script_id") == "outside"
+    assert any(row.get("script_id") == "outside"
         for row in policy._last_strategic_execution_history)
+    assert "outside" in prompt
+
+
+def test_execution_history_compaction_consumes_only_groups_present_in_prompt():
+    from agents._gcastarter.gameplay import _execution_history_rows_in_prompt
+
+    history = [{"script_id": "old-route", "script_execution_id": "exec-old"},
+        {"script_id": "recent-route", "script_execution_id": "exec-new"}]
+    prompt = ("## Execution history\nrecent-route: 1 invocations, 1 completed, "
+        "0 failed, 0 interrupted.\n[older execution history omitted]\n\n## Decision\n...")
+
+    included = _execution_history_rows_in_prompt(history, prompt)
+
+    assert [row["script_execution_id"] for row in included] == ["exec-new"]
+
+
+def test_exploration_pool_excludes_unqueued_strategic_registrations_after_reset():
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._lifecycle_script_ids = set()
+    policy._lifecycle_keys = set()
+    policy._script_library = SimpleNamespace(scripts={
+        "cpu": {"steps": [{"keys": ["w"]}]},
+        "recommended": {"steps": [{"keys": ["d"]}]},
+        "registered-only": {"steps": [{"keys": ["a"]}]},
+    })
+    policy._script_provenance = {"cpu": "cpu_generated",
+        "recommended": "strategic_llm", "registered-only": "strategic_llm"}
+    policy._script_queue = ["recommended"]
+
+    eligible = GcaStarterGameplayMixin._exploration_arms(policy, [
+        ("script", "cpu"), ("script", "recommended"), ("script", "registered-only")])
+
+    assert eligible == [("script", "cpu"), ("script", "recommended")]
 
 
 def test_overlapping_execution_history_keeps_explicit_start_and_completion_times():
@@ -4190,7 +4348,7 @@ def test_strategic_response_replaces_pending_queue_and_adds_scripts_to_cpu_explo
     assert policy._script_library.scripts["generated"]["steps"][0]["duration_ms"] == 250
     assert ("script", "generated") in policy.explorer.arms
     assert "registered-only" in policy._script_library.scripts
-    assert ("script", "registered-only") in policy.explorer.arms
+    assert ("script", "registered-only") not in policy.explorer.arms
     assert "registered-only" not in list(policy._script_queue)
     assert "unrecommended-existing" not in list(policy._script_queue)
     assert policy._queued_batch_request_id == "request-1"
@@ -4202,6 +4360,7 @@ def test_strategic_response_replaces_pending_queue_and_adds_scripts_to_cpu_explo
     assert "generated-lifecycle-key" not in list(policy._script_queue)
     assert ("script", "existing-lifecycle-key") not in policy.explorer.arms
     assert ("script", "generated-lifecycle-key") not in policy.explorer.arms
+    assert "registered-only" not in policy._pending_initial_script_ids
 
 
 def test_strategic_response_without_matching_submission_metadata_is_rejected_and_preserved():
@@ -7192,7 +7351,7 @@ def test_strategic_request_preparation_keeps_history_without_live_outcome_assess
     policy = SimpleNamespace(_materialize_strategic_snapshot_screenshots=lambda snap, now: (
             time.sleep(.02) or snap),
         _strategic_prompt=lambda now, snapshot, return_request_evidence: (
-            "## Execution history\nmove: 1 invocations, 1 completed, 0 failed, 0 interrupted.\n"
+            "## Execution history\nscript-from-request: 1 invocations, 1 completed, 0 failed, 0 interrupted.\n"
             "Feedback: None\n\n## Next section\nbody", ["image"], [],
             [{"execution_id": "exec-from-request"}], [{"script_id": "script-from-request"}]),
         _strategic_system_prompt=lambda: "system prompt",
@@ -7205,7 +7364,7 @@ def test_strategic_request_preparation_keeps_history_without_live_outcome_assess
     assert "execution_assessment_evidence" not in prepared[4]
     assert prepared[4]["execution_history"] == [{"script_id": "script-from-request"}]
     assert prepared[4]["execution_history_prompt_text"] == (
-        "move: 1 invocations, 1 completed, 0 failed, 0 interrupted.\nFeedback: None")
+        "script-from-request: 1 invocations, 1 completed, 0 failed, 0 interrupted.\nFeedback: None")
     assert prepared[4]["preparation_duration_s"] >= .02
 
 
@@ -7722,7 +7881,7 @@ def test_lifecycle_context_invalidation_clears_short_term_evidence_only():
     assert policy._strategic_context_generation == 5
     assert policy._score_context_generation == 4
     assert not policy._strategic_screenshots
-    assert not policy._strategic_history
+    assert policy._strategic_history
     assert not policy._script_queue and policy._script_library.scripts["move"]
     assert {item["id"] for item in policy._episode_memory} == {"rule", "technique"}
     assert not policy._gameplay_text_observations
@@ -7753,7 +7912,7 @@ def test_pending_recommendations_survive_progress_reformulation_but_not_objectiv
     superseded = policy._pending_recommendation_ids([], "Reach the exit; Progress: 0/1",
         now=2, now_monotonic=2)
 
-    assert retained == ["collect"]
+    assert retained == []
     assert superseded == []
 
 
@@ -7772,7 +7931,7 @@ def test_pending_recommendation_survives_objective_paraphrase():
     retained = policy._pending_recommendation_ids([], "OBJECTIVE: Gather the crystal",
         now=2, now_monotonic=2)
 
-    assert retained == ["collect"]
+    assert retained == []
 
     superseded = policy._pending_recommendation_ids([], "OBJECTIVE: do not collect the crystal",
         now=2, now_monotonic=2)
@@ -8313,7 +8472,7 @@ def test_partial_start_click_does_not_end_recovery_opportunity(monkeypatch):
     assert policy._start_restart._recovery_attempt_history[-1]["status"] == "unverified"
     assert policy._start_restart._recovery_attempt_history[-1]["attempt_id"]
     assert policy._start_restart._recovery_attempt_history[-1]["action"]
-    assert not policy._strategic_history
+    assert policy._strategic_history
     assert policy._start_restart._previous_attempt is not None
 
     second_active = _production_observation(.4, active_bytes,

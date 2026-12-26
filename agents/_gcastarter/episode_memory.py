@@ -546,9 +546,11 @@ def legacy_findings_updates(memory: Any, findings: str, *, max_words: int | None
     structured_spatial_identity: str | None = None
     consumed_words = 0
     current: str | None = None
+    saw_category_label = False
     for line in findings.splitlines():
         match = re.match(r"^\s*([A-Za-z_]+):\s*(.*)$", line)
         if match:
+            saw_category_label = True
             label = match.group(1).upper()
             current = labels.get(label)
             if current:
@@ -578,7 +580,8 @@ def legacy_findings_updates(memory: Any, findings: str, *, max_words: int | None
                         buckets.setdefault(current, []).append(content)
                         structured_spatial_identity = None
                 else:
-                    buckets.setdefault(current, []).append(content)
+                    if content:
+                        buckets.setdefault(current, []).append(content)
                     structured_spatial_identity = None
         elif current and line.strip():
             if current == "SPATIAL" and structured_spatial_identity is not None:
@@ -594,12 +597,15 @@ def legacy_findings_updates(memory: Any, findings: str, *, max_words: int | None
                     spatial_records[structured_spatial_identity] = updated
             else:
                 buckets[current].append(line.strip())
-    if not buckets and not spatial_records and current is None:
+    if not buckets and not spatial_records and not saw_category_label:
         buckets["MECHANICS"] = [findings.strip()]
+    replacement_categories = set(buckets)
+    if spatial_records:
+        replacement_categories.add("SPATIAL")
     updates: list[dict[str, str]] = [
         {"op": "REMOVE", "entry_id": entry["id"]}
         for entry in entries if entry["id"].startswith("legacy-") and
-        entry["category"] != "SPATIAL"]
+        entry["category"] in replacement_categories]
     existing_spatial = {entry["id"]: entry for entry in entries
         if entry["id"].startswith("v6-spatial-") and entry["category"] == "SPATIAL"}
     for identity, content in spatial_records.items():

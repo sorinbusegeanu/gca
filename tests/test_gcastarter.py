@@ -1977,6 +1977,33 @@ def test_strategic_prompt_v5_is_selectable_and_requests_a_bounded_plan():
     assert "The final batch commits atomically" in rendered
 
 
+def test_v7_strategic_prompt_and_schema_are_configured():
+    import json
+    from pathlib import Path
+    from tools.gcastarter import _argument_parser
+    from agents._gcastarter.strategic_scripts import strategic_response_schema
+    from agents.gcastarter import GcaStarterPolicy
+
+    args = _argument_parser().parse_args(["--strategic-prompt", "v7", "--qwen4"])
+    assert args.strategic_prompt == "v7"
+    profile = json.loads(Path(
+        "agents/_gcastarter/prompt_profiles/strategic_scripts_v2_v7.json").read_text())
+    assert "autonomous" in profile["system_prompt"]
+    assert "immediate keys" in profile["system_prompt"]
+    assert "{screenshot_index}" in profile["user_prompt"]
+    assert "{gameplay_plan}" in profile["user_prompt"]
+    assert "## Execution history" not in profile["user_prompt"]
+    schema = strategic_response_schema(prompt_variant="v7")
+    assert "gameplay_plan" in schema["properties"]
+    assert "strategic_plan" not in schema["properties"]
+    assert set(schema["properties"]) == {
+        "recommended_script_ids", "new_scripts", "gameplay_plan", "findings",
+        "objective_indicators", "score", "indicator_values", "gameplay_failures"}
+    policy = object.__new__(GcaStarterPolicy)
+    policy.strategic_prompt_variant = "v7"
+    assert policy._strategic_prompt_profile()["version"].endswith("v7")
+
+
 
 
 def test_gcastarter_qwen38_runner_uses_configured_local_endpoint(

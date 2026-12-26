@@ -127,6 +127,35 @@ def test_new_spatial_record_replaces_older_record_for_same_entity_identity():
     assert "coordinates=(0.7,0.8)" in final[0]["content"]
 
 
+def test_unlabelled_or_empty_legacy_findings_preserve_existing_findings():
+    from agents._gcastarter.episode_memory import legacy_findings_updates, apply_memory_updates
+
+    memory = [
+        {"id": "legacy-mechanics", "category": "MECHANICS", "content": "doors open with a key"},
+        {"id": "legacy-techniques", "category": "TECHNIQUES", "content": "the upper route worked"},
+        {"id": "legacy-failures", "category": "FAILURES", "content": "the lower route was blocked"},
+    ]
+
+    for findings in ("", "MECHANICS:", "Unknown: ignored text"):
+        updates = legacy_findings_updates(memory, findings)
+        assert not any(update["op"] == "REMOVE" for update in updates)
+        assert apply_memory_updates(memory, updates) == memory
+
+
+def test_unprefixed_legacy_finding_replaces_mechanics_only():
+    from agents._gcastarter.episode_memory import legacy_findings_updates, apply_memory_updates
+
+    memory = [
+        {"id": "legacy-mechanics", "category": "MECHANICS", "content": "old rule"},
+        {"id": "legacy-techniques", "category": "TECHNIQUES", "content": "known route"},
+    ]
+    updates = legacy_findings_updates(memory, "A new rule was confirmed.")
+    result = apply_memory_updates(memory, updates)
+
+    assert {row["category"]: row["content"] for row in result} == {
+        "MECHANICS": "A new rule was confirmed.", "TECHNIQUES": "known route"}
+
+
 def test_spatial_compaction_keeps_latest_player_and_objective_target_before_old_objects():
     from agents._gcastarter.episode_memory import apply_memory_updates_compacted
 

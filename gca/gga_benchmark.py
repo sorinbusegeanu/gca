@@ -8690,3 +8690,41 @@ _VERSION_EXECUTION_PROFILES["V3.6.2-GCA-Starter"] = {
         "replays text-only conversation history with current screenshots, and records "
         "server-reported cached prompt tokens")}
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V3.6.2"}
+_VERSION_EXECUTION_PROFILES["V3.7.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.6.2-GCA-Starter"],
+    "starter_version": "V3.7.0",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.6.2-GCA-Starter"]["profile_description"] +
+        "; V3.7.0 adds an episode-bound structured strategic plan and lets its "
+        "validated capability preferences inform autonomous CPU selection while "
+        "preserving current-state applicability, adaptive exploration and reward learning")}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.7.0"}
+_VERSION_EXECUTION_PROFILES["V3.7.1-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.7.0-GCA-Starter"],
+    "starter_version": "V3.7.1",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.7.0-GCA-Starter"]["profile_description"] +
+        "; V3.7.1 separates strategic script registration from selection so only "
+        "the latest accepted recommendation queue can execute; preserves complete "
+        "action history until submission, applies accepted score and indicator "
+        "measurements immediately, maintains valid findings, and refreshes grounded "
+        "spatial targets from current-frame visual templates")}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.7.1"}
+_VERSION_EXECUTION_PROFILES["V3.7.2-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.7.1-GCA-Starter"],
+    "starter_version": "V3.7.2",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.7.1-GCA-Starter"]["profile_description"] +
+        "; V3.7.2 uses the compact V7 gameplay_plan contract, supplies objective "
+        "and strategy text to the existing CPU selector, adds bounded plan-relevance "
+        "to UCB alongside recommendation preference and learned effectiveness, and "
+        "summarizes measured progress and stagnation in the next strategic request")}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.7.2"}
+_VERSION_EXECUTION_PROFILES["V3.7.3-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.7.2-GCA-Starter"],
+    "starter_version": "V3.7.3",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.7.2-GCA-Starter"]["profile_description"] +
+        "; V3.7.3 clears the accepted V7 gameplay plan when lifecycle recovery "
+        "reacquires input ownership or a game-time epoch reset invalidates its context")}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.7.3"}

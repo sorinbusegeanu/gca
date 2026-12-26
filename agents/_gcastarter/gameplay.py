@@ -13,12 +13,14 @@ import time
 import tempfile
 import threading
 import uuid
+from io import BytesIO
 from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Mapping
 
 import numpy as np
+from PIL import Image
 
 from harnesses.actions import ActionPlan, normalize_key
 from harnesses.base import Decision
@@ -134,6 +136,78 @@ def _parse_spatial_target_findings(text: str, source: Mapping[str, Any]) -> list
             "context_generation": source.get("context_generation"),
         })
     return rows
+
+
+def _execution_history_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    """Identify one recorded action so submitted history can be consumed exactly."""
+    return (str(row.get("script_execution_id") or row.get("execution_id") or ""),
+        str(row.get("script_id") or ""), row.get("step_index"),
+        str(row.get("before_observation_id") or ""),
+        str(row.get("after_observation_id") or ""), row.get("t"))
+
+
+def _execution_history_rows_in_prompt(history: list[Mapping[str, Any]],
+        prompt: str) -> list[dict[str, Any]]:
+    """Return only script groups visibly retained after prompt-budget compaction."""
+    section = extract_execution_history_text(prompt)
+    included_ids = {line.split(":", 1)[0].strip() for line in section.splitlines()
+        if ":" in line and not line.lstrip().startswith("[")}
+    return [dict(row) for row in history if isinstance(row, Mapping) and
+        str(row.get("script_id") or "unknown") in included_ids]
+
+
+def _classify_spatial_target_motion(previous: Mapping[str, Any] | None,
+        current: dict[str, Any], *, minimum_displacement: float = .015) -> bool:
+    """Mark a target mobile only after distinct grounded observations move it."""
+    if (not isinstance(previous, Mapping) or
+            previous.get("source_observation_ids") == current.get("source_observation_ids")):
+        return False
+    old, new = previous.get("coordinates"), current.get("coordinates")
+    if (not isinstance(old, (tuple, list)) or len(old) != 2 or
+            not isinstance(new, (tuple, list)) or len(new) != 2):
+        return False
+    try:
+        displacement = math.dist(tuple(map(float, old)), tuple(map(float, new)))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if displacement <= max(0.0, float(minimum_displacement)):
+        return False
+    current["persistence"] = "moving"
+    return True
+
+
+def _resolve_spatial_template(source_image: Image.Image, current_image: Image.Image,
+        coordinates: tuple[float, float]) -> tuple[float, float] | None:
+    """Find a source-frame colour and shape patch in the current screenshot."""
+    try:
+        import cv2
+        source = np.asarray(source_image.convert("RGB"))
+        current = np.asarray(current_image.convert("RGB"))
+        height, width = source.shape[:2]
+        center_x, center_y = round(coordinates[0] * width), round(coordinates[1] * height)
+        patch_w, patch_h = max(12, round(width * .035)), max(12, round(height * .05))
+        x0, y0 = max(0, center_x - patch_w // 2), max(0, center_y - patch_h // 2)
+        x1, y1 = min(width, x0 + patch_w), min(height, y0 + patch_h)
+        patch = source[y0:y1, x0:x1]
+        if patch.shape[0] < 8 or patch.shape[1] < 8 or min(current.shape[:2]) < min(patch.shape[:2]):
+            return None
+        scores = cv2.matchTemplate(current, patch, cv2.TM_CCOEFF_NORMED)
+        _minimum, maximum, _minimum_location, location = cv2.minMaxLoc(scores)
+        if not math.isfinite(maximum) or maximum < .86:
+            return None
+        masked = scores.copy()
+        margin_x, margin_y = patch.shape[1] // 2, patch.shape[0] // 2
+        left, top = max(0, location[0] - margin_x), max(0, location[1] - margin_y)
+        right = min(masked.shape[1], location[0] + margin_x + 1)
+        bottom = min(masked.shape[0], location[1] + margin_y + 1)
+        masked[top:bottom, left:right] = -1
+        second = float(masked.max()) if masked.size else -1.0
+        if maximum - second < .035:
+            return None
+        return ((location[0] + patch.shape[1] / 2) / current.shape[1],
+            (location[1] + patch.shape[0] / 2) / current.shape[0])
+    except (ImportError, AttributeError, TypeError, ValueError, cv2.error if "cv2" in locals() else Exception):
+        return None
 
 
 def _instruction_recovery_keys(instructions: str, state: str) -> tuple[str, ...]:
@@ -813,6 +887,26 @@ class GcaStarterGameplayMixin:
                     for item in values),
                 "gameplay_failure_count": len(normalized_failures),
                 "objective_indicator_count": len(definitions)})
+
+    def _process_accepted_strategic_measurements(self, observation: Any) -> None:
+        """Apply accepted V6 readings at response harvest, not a later tick."""
+        now = float(getattr(observation, "t", 0.0))
+        readings = GcaStarterGameplayMixin._collect_score_readings(self, now)
+        changes = GcaStarterGameplayMixin._collect_indicator_changes(self, now)
+        if not readings and not changes:
+            return
+        image = getattr(observation, "image_bytes", None)
+        if image is None and getattr(observation, "screenshot_path", None):
+            try:
+                image = Path(observation.screenshot_path).read_bytes()
+            except OSError:
+                image = b""
+        cpu_observation = SimpleNamespace(image=image or b"", elapsed_s=now,
+            info=dict(getattr(observation, "public_info", {}) or {}),
+            last_action=getattr(observation, "previous_result", {}) or {},
+            observation_id=getattr(observation, "observation_id", None))
+        GcaStarterGameplayMixin._observe_explorer(self, cpu_observation, None,
+            False, readings, changes)
 
     def _receive_indicator_result(self, health: Any, source: Any) -> None:
         source_id = getattr(source, "observation_id", None)
@@ -2045,9 +2139,14 @@ class GcaStarterGameplayMixin:
                 provenance = self._script_provenance = {}
             provenance[script["script_id"]] = "cpu_generated"
             arms.append(("script", script["script_id"]))
+        queue_ids = set(str(script_id) for script_id in
+            getattr(self, "_script_queue", ()) or ())
+        script_provenance = getattr(self, "_script_provenance", {}) or {}
         standard_gameplay = [("script", script_id)
             for script_id in (self._script_library.scripts if self._script_library else ())
-            if script_id not in getattr(self, "_lifecycle_script_ids", set())]
+            if script_id not in getattr(self, "_lifecycle_script_ids", set()) and
+            (script_provenance.get(script_id) != "strategic_llm" or
+                script_id in queue_ids)]
         self.explorer.arms = self._exploration_arms(list(dict.fromkeys(
             [*arms, *standard_gameplay])))
         # NotebookExplorer normally resets once on its first screenshot.
@@ -2055,12 +2154,14 @@ class GcaStarterGameplayMixin:
         self.explorer.last_elapsed = float(elapsed_s) - 0.001
 
     def _exploration_arms(self, arms: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
-        """Exclude lifecycle scripts and every script using a declared lifecycle key."""
+        """Keep CPU scripts and only currently queued strategic registrations."""
         lifecycle_ids = set(getattr(self, "_lifecycle_script_ids", set()))
         library = getattr(self, "_script_library", None)
         scripts = getattr(library, "scripts", {}) if library is not None else {}
         lifecycle_keys = {normalize_key(str(key)) for key in
                           (getattr(self, "_lifecycle_keys", set()) or set())}
+        queued = {str(script_id) for script_id in getattr(self, "_script_queue", ()) or ()}
+        provenance = getattr(self, "_script_provenance", {}) or {}
         eligible = []
         for arm in arms:
             if not (isinstance(arm, tuple) and len(arm) > 1 and arm[0] == "script"):
@@ -2068,6 +2169,8 @@ class GcaStarterGameplayMixin:
                 continue
             script_id = str(arm[1])
             script = scripts.get(script_id)
+            if provenance.get(script_id) == "strategic_llm" and script_id not in queued:
+                continue
             uses_lifecycle_key = bool(lifecycle_keys and isinstance(script, Mapping) and any(
                 normalize_key(str(key)) in lifecycle_keys
                 for step in script.get("steps", ()) if isinstance(step, Mapping)
@@ -2091,7 +2194,8 @@ class GcaStarterGameplayMixin:
             for _ in range(6)], "release_at_end": False, "gamescaling_native": True}
 
     def _invalidate_stale_gameplay_recommendations(self, *,
-            score_context_already_invalidated: bool = False) -> None:
+            score_context_already_invalidated: bool = False,
+            lifecycle_transition: bool = False) -> None:
         self._strategic_context_generation = int(
             getattr(self, "_strategic_context_generation", 0)) + 1
         script_queue = getattr(self, "_script_queue", None)
@@ -2109,7 +2213,6 @@ class GcaStarterGameplayMixin:
             self._strategic_request_started_at is None)
         if not score_context_already_invalidated or not first_request_pending:
             self._strategic_screenshots.clear()
-        self._strategic_history.clear()
         self._episode_memory = expire_spatial_memory(
             getattr(self, "_episode_memory", []))
         getattr(self, "_spatial_target_evidence", {}).clear()
@@ -2164,7 +2267,9 @@ class GcaStarterGameplayMixin:
         self._failure_event_sequence = 0
         self._last_ocr_failure_messages = set()
         self._objective_indicators = []
-        self._gameplay_plan = ""
+        if lifecycle_transition or str(getattr(
+                self, "strategic_prompt_variant", "v1")) != "v7":
+            self._gameplay_plan = ""
         # A lifecycle screen can arrive after the episode's initial strategic
         # wait has started. Preserve that deadline until the first request is
         # submitted; resetting here would turn --wait-llm-call into
@@ -2256,7 +2361,7 @@ class GcaStarterGameplayMixin:
         structured = source.get("spatial_target_evidence")
         if isinstance(structured, (tuple, list)):
             return self._structured_spatial_targets_apply(
-                target_steps, structured, source, now, now_monotonic)
+                target_steps, structured, source, now, now_monotonic, script=script)
         spatial_text = str(source.get("spatial_findings_text") or "").casefold()
         evidence_positions = [(float(match.group(1)), float(match.group(2)))
             for match in re.finditer(
@@ -2328,14 +2433,19 @@ class GcaStarterGameplayMixin:
 
     def _structured_spatial_targets_apply(self, target_steps, evidence_rows,
             source: Mapping[str, Any], now: float,
-            now_monotonic: float | None) -> bool:
+            now_monotonic: float | None, script: Mapping[str, Any] | None = None) -> bool:
         """Check each script target against its own timestamped visual evidence."""
         generation = getattr(self, "_strategic_context_generation", None)
         interval = max(0.0, float(getattr(self, "_strategic_interval_s",
             STRATEGIC_INTERVAL_S)))
         latest_by_target = getattr(self, "_spatial_target_evidence", {}) or {}
+        if not isinstance(latest_by_target, Mapping):
+            latest_by_target = {}
         for x, y in target_steps:
-            matches = [row for row in evidence_rows if isinstance(row, Mapping) and
+            candidate_rows = list(evidence_rows)
+            candidate_rows.extend(row for row in latest_by_target.values()
+                if isinstance(row, Mapping))
+            matches = [row for row in candidate_rows if isinstance(row, Mapping) and
                 isinstance(row.get("coordinates"), (tuple, list)) and
                 len(row["coordinates"]) == 2 and
                 abs(float(row["coordinates"][0]) - x) <= .005 and
@@ -2363,9 +2473,79 @@ class GcaStarterGameplayMixin:
                 if not isinstance(row, Mapping):
                     row = historical_row
                 coordinates = row.get("coordinates")
-                if (not isinstance(coordinates, (tuple, list)) or len(coordinates) != 2 or
-                        abs(float(coordinates[0]) - x) > .005 or
-                        abs(float(coordinates[1]) - y) > .005):
+                resolved_current_frame = False
+                current_frame = getattr(self, "_latest_spatial_frame", None)
+                if isinstance(current_frame, Image.Image):
+                    screenshot_rows = source.get("source_screenshots", ()) or ()
+                    source_ids = set(str(value) for value in
+                        row.get("source_observation_ids", ()) or ())
+                    source_image = None
+                    resolved_frame_path = row.get("resolved_frame_path")
+                    if resolved_frame_path:
+                        try:
+                            source_image = Image.open(str(resolved_frame_path)).convert("RGB")
+                        except (OSError, ValueError, TypeError):
+                            source_image = None
+                    if source_image is None:
+                        source_row = next((item for item in reversed(screenshot_rows)
+                            if isinstance(item, Mapping) and str(item.get("observation_id"))
+                                in source_ids), None)
+                        if source_row is not None:
+                            try:
+                                source_image = Image.open(str(source_row.get("path"))).convert("RGB")
+                            except (OSError, ValueError, TypeError):
+                                source_image = None
+                    if (source_image is not None and isinstance(coordinates, (tuple, list))
+                            and len(coordinates) == 2):
+                        resolved = _resolve_spatial_template(source_image, current_frame,
+                            tuple(map(float, coordinates)))
+                        if resolved is not None:
+                            resolved_current_frame = True
+                            if math.dist(tuple(map(float, coordinates)), resolved) > .015:
+                                row["persistence"] = "moving"
+                            coordinates = resolved
+                            row["coordinates"] = resolved
+                            current_observation_id = str(getattr(
+                                self, "_latest_spatial_observation_id", "") or "")
+                            if current_observation_id:
+                                row["source_observation_ids"] = [current_observation_id]
+                            row["source_timestamp_s"] = float(now)
+                            row["source_timestamp_monotonic_s"] = (
+                                float(now_monotonic) if isinstance(now_monotonic, (int, float))
+                                else time.monotonic())
+                            temporary = getattr(self, "_strategic_temp", None)
+                            if temporary is not None and current_observation_id:
+                                safe_observation_id = re.sub(r"[^A-Za-z0-9_.-]", "_",
+                                    current_observation_id)[:120]
+                                frame_path = Path(temporary.name) / (
+                                    f"spatial-current-{safe_observation_id}.png")
+                                try:
+                                    current_frame.save(frame_path)
+                                    row["resolved_frame_path"] = str(frame_path)
+                                except OSError:
+                                    pass
+                            if isinstance(script, Mapping):
+                                for step in script.get("steps", ()) or ():
+                                    if (isinstance(step, dict) and
+                                            isinstance(step.get("mouse_position"), (tuple, list)) and
+                                            len(step["mouse_position"]) == 2 and
+                                            math.dist(tuple(map(float, step["mouse_position"])),
+                                                (x, y)) <= .005):
+                                        step["mouse_position"] = resolved
+                            target_id = str(row.get("target_id") or "")
+                            identity = hashlib.sha256(target_id.encode("utf-8")).hexdigest()[:20]
+                            for entry in getattr(self, "_episode_memory", ()):
+                                if (isinstance(entry, dict) and
+                                        entry.get("id") == f"v6-spatial-{identity}"):
+                                    entry["content"] = (f"SPATIAL: target={row.get('target', target_id)}; "
+                                        f"coordinates=({resolved[0]:g},{resolved[1]:g}); "
+                                        f"persistence={row.get('persistence', 'moving')}; "
+                                        f"evidence={row.get('visual_evidence', 'current-frame visual match')}")
+                                    break
+                if (not resolved_current_frame and
+                        (not isinstance(coordinates, (tuple, list)) or len(coordinates) != 2 or
+                         abs(float(coordinates[0]) - x) > .005 or
+                         abs(float(coordinates[1]) - y) > .005)):
                     continue
                 if row.get("context_generation") != generation:
                     continue
@@ -2642,7 +2822,7 @@ class GcaStarterGameplayMixin:
                     source_timestamp_s=float(observation.t),
                     previous_score=getattr(self.explorer, "last_cumulative_score", None))
             self._invalidate_stale_gameplay_recommendations(
-                score_context_already_invalidated=True)
+                score_context_already_invalidated=True, lifecycle_transition=True)
             if writer := getattr(self, "_trace_writer", None):
                 writer.emit("gcastarter.gameplay_context_invalidated", {
                     "reason": "lifecycle_recovery_reacquired",
@@ -2732,7 +2912,7 @@ class GcaStarterGameplayMixin:
                 self._active_script_execution_id = None
                 self._active_step_total_frames = self._active_step_remaining_frames = 0
                 self._invalidate_stale_gameplay_recommendations(
-                    score_context_already_invalidated=True)
+                    score_context_already_invalidated=True, lifecycle_transition=True)
             return False, None
         if not result.owns_input:
             if isinstance(prior_recovery, dict) and writer is not None:
@@ -2761,7 +2941,7 @@ class GcaStarterGameplayMixin:
             self._active_script_execution_id = None
             self._active_step_total_frames = self._active_step_remaining_frames = 0
             self._invalidate_stale_gameplay_recommendations(
-                score_context_already_invalidated=True)
+                score_context_already_invalidated=True, lifecycle_transition=True)
             if writer is not None:
                 writer.emit("gcastarter.start_restart", {
                     "phase": "recovery_started", "kind": result.state,
@@ -2936,23 +3116,23 @@ class GcaStarterGameplayMixin:
         all_history = [dict(row) for row in snapshot.get(
             "history", tuple(self._strategic_history))]
         history = [row for row in all_history if
-            (isinstance(row.get("t"), (int, float)) and window_start <= float(row["t"]) <= now)
+            (isinstance(row.get("t"), (int, float)) and float(row["t"]) <= now)
             or (isinstance(row.get("started_at_s"), (int, float)) and
-                isinstance(row.get("completed_at_s"), (int, float)) and
-                float(row["started_at_s"]) <= now and
-                float(row["completed_at_s"]) >= window_start)]
+                float(row["started_at_s"]) <= now)]
         objective_changes = [dict(row) for row in snapshot.get("indicator_changes", ())
             if isinstance(row, Mapping) and isinstance(row.get("source_timestamp_s"),
-                (int, float)) and window_start <= float(row["source_timestamp_s"]) <= now]
+                (int, float)) and float(row["source_timestamp_s"]) <= now]
         objective_changes.extend(dict(row) for row in snapshot.get("score_changes", ())
             if isinstance(row, Mapping) and isinstance(row.get("source_timestamp_s"),
-                (int, float)) and window_start <= float(row["source_timestamp_s"]) <= now)
+            (int, float)) and float(row["source_timestamp_s"]) <= now)
         # Keep the exact structured history used both in the prompt and in the
         # request trace. Recovery requests intentionally have no gameplay history.
         self._last_strategic_execution_history = [dict(row) for row in history]
         script_library = getattr(self, "_script_library", None)
         library = snapshot.get("script_library",
             script_library.scripts if script_library is not None else {})
+        action_history_text = format_execution_history(history,
+            script_library=library)
         recently_executed = []
         recent_seen = set()
         for row in reversed(history):
@@ -2977,7 +3157,8 @@ class GcaStarterGameplayMixin:
             separators=(",", ":")) for row in objective_indicators)
         episode_memory = format_episode_memory(snapshot.get(
             "episode_memory", getattr(self, "_episode_memory", [])),
-            include_metadata=str(getattr(self, "strategic_prompt_variant", "v6")) != "v6")
+            include_metadata=str(getattr(self, "strategic_prompt_variant", "v6"))
+                not in {"v6", "v7"})
         episode_memory_budget = format_episode_memory_budget(snapshot.get(
             "episode_memory", getattr(self, "_episode_memory", [])))
         cross_game_memory = load_memory(getattr(self, "_strategic_memory_path", DEFAULT_MEMORY_PATH))
@@ -3045,17 +3226,26 @@ class GcaStarterGameplayMixin:
                 break
         feedback_text = "\n".join(json.dumps(row, ensure_ascii=False,
             separators=(",", ":")) for row in feedback)
-        prompt = prompt.replace("__GAMEPLAY_FEEDBACK__", feedback_text)
-        evidence_text = format_strategic_prompt_evidence(history, objective_changes, feedback)
-        objective_changes_text = "\n".join(line for line in evidence_text.splitlines()
-            if line.startswith("Objective change:"))
-        prompt = re.sub(r"(?im)(^## Execution history\s*$).*?(?=^## |\Z)",
-            lambda match: match.group(1) + "\n" + objective_changes_text + "\n",
-            prompt, count=1, flags=re.S)
+        prompt_variant = str(getattr(self, "strategic_prompt_variant", "v1"))
+        if prompt_variant == "v7":
+            from agents._gcastarter.strategic_scripts import format_compact_progress_feedback
+            progress_feedback = format_compact_progress_feedback(
+                history, objective_changes, feedback)
+            prompt = prompt.replace("__GAMEPLAY_FEEDBACK__", progress_feedback or "No new measured progress.")
+        else:
+            prompt = prompt.replace("__GAMEPLAY_FEEDBACK__", feedback_text)
+            evidence_text = format_strategic_prompt_evidence(history, objective_changes, feedback)
+            objective_changes_text = "\n".join(line for line in evidence_text.splitlines()
+                if line.startswith("Objective change:"))
+            execution_history_text = "\n".join(text for text in (
+                action_history_text, objective_changes_text) if text)
+            prompt = re.sub(r"(?im)(^## Execution history\s*$).*?(?=^## |\Z)",
+                lambda match: match.group(1) + "\n" + execution_history_text + "\n",
+                prompt, count=1, flags=re.S)
         objective_values = snapshot.get("objective_values")
         if objective_values is None:
             objective_values = self._current_strategic_objective_values()
-        if objective_values:
+        if objective_values and prompt_variant != "v7":
             prompt += ("\n\n## Current objective values\n"
                 "OCR values include their source observation and game timestamp; one JSON value per line.\n"
                 + "\n".join(json.dumps(row, ensure_ascii=False,
@@ -3066,6 +3256,23 @@ class GcaStarterGameplayMixin:
         if return_request_evidence:
             return (*result, [], [dict(row) for row in history])
         return result
+
+    def _update_cpu_strategic_context(self) -> None:
+        """Publish the latest V7 objective and script labels to the CPU selector."""
+        setter = getattr(getattr(self, "explorer", None),
+            "set_strategic_context", None)
+        if not callable(setter):
+            return
+        from agents._gcastarter.strategic_scripts import gameplay_plan_focus
+        if str(getattr(self, "strategic_prompt_variant", "v1")) == "v7":
+            objective, strategy = gameplay_plan_focus(
+                getattr(self, "_gameplay_plan", ""))
+        else:
+            objective, strategy = "", ""
+        scripts = getattr(getattr(self, "_script_library", None), "scripts", {}) or {}
+        setter(objective, strategy, {
+            str(script_id): str(script.get("description") or script_id)
+            for script_id, script in scripts.items() if isinstance(script, Mapping)})
 
     def _submit_strategic_request(self, observation, *, recovery_id=None) -> bool:
         return self._submit_strategic_request_internal(observation, recovery_id=recovery_id)
@@ -3197,6 +3404,8 @@ class GcaStarterGameplayMixin:
         else:
             prompt, images, image_index, input_tokens = self._fit_strategic_input_budget(
                 system_prompt, prompt, images, image_index, schema)
+        if recovery_id is None:
+            execution_history = _execution_history_rows_in_prompt(execution_history, prompt)
         feedback_event_revisions = []
         for line in prompt.splitlines():
             try:
@@ -3702,6 +3911,9 @@ class GcaStarterGameplayMixin:
                     "strategic_scripts" else [],
             "submitted_screenshot_observation_ids": [str(item["observation_id"])
                 for item in image_index if item.get("observation_id")],
+            "source_screenshots": [{"observation_id": str(item.get("observation_id")),
+                "path": str(path)} for item, path in zip(image_index, images)
+                if item.get("observation_id")],
             "attached_image_count": attached_image_count,
             "prompt_text_tokens": input_tokens,
             "request_summary": (f"Prompt {input_tokens}tok + {attached_image_count} "
@@ -3805,6 +4017,14 @@ class GcaStarterGameplayMixin:
                 "text_context_messages", ()))
         self._strategic_task = asyncio.create_task(
             self.client.run_structured(**request_kwargs))
+        if request_type == "strategic_scripts":
+            consumed_keys = {_execution_history_key(row) for row in
+                prep_metrics.get("execution_history", ()) if isinstance(row, Mapping)}
+            if consumed_keys:
+                self._strategic_history = deque((row for row in
+                    getattr(self, "_strategic_history", ())
+                    if _execution_history_key(row) not in consumed_keys),
+                    maxlen=MAX_EPISODE_EVIDENCE_RECORDS)
         task = self._strategic_task
         task.add_done_callback(lambda completed: self._strategic_request_finished(
             completed, request_id, float(observation.t)))
@@ -4497,16 +4717,8 @@ class GcaStarterGameplayMixin:
                                     new_request_id: str | None = None,
                                     staged_scripts: Mapping[str, Any] | None = None,
                                     staged_source: Mapping[str, Any] | None = None) -> list[str]:
-        """Keep eligible, unevaluated recommendations unless the objective changed."""
-        superseded = self._objectives_materially_changed(
-            getattr(self, "_gameplay_plan", ""), staged_plan)
-        pending = [] if superseded else [str(script_id)
-            for script_id in getattr(self, "_script_queue", ())
-            if str(script_id) in getattr(self._script_library, "scripts", {}) and
-            self._script_is_applicable(str(script_id), now,
-                request_id=(getattr(self, "_script_recommendation_request_ids", {}) or {}).get(
-                    str(script_id)), now_monotonic=now_monotonic,
-                source_override=staged_source)]
+        """Accept only recommendations from this response as pending priorities."""
+        pending = []
         pending.extend(str(script_id) for script_id in new_ids
             if str(script_id) in (staged_scripts or getattr(
                 self._script_library, "scripts", {})) and
@@ -4632,7 +4844,8 @@ class GcaStarterGameplayMixin:
                 event = {"request_id": request_id, "request_type": request_type,
                     "model": self.strategic_model_id, "status": "invalid",
                     "error": str(exc), "latency_s": latency,
-                    "recovery_id": recovery_id}
+                    "recovery_id": recovery_id,
+                    "usage": result.get("usage", {}) if isinstance(result, Mapping) else {}}
             else:
                 if action is not None:
                     self._strategic_recovery_recommendation = {
@@ -4645,6 +4858,7 @@ class GcaStarterGameplayMixin:
                 event = {"request_id": request_id, "request_type": request_type,
                     "model": self.strategic_model_id, "status": "valid",
                     "latency_s": latency, "recovery_id": recovery_id,
+                    "usage": result.get("usage", {}) if isinstance(result, Mapping) else {},
                     "recovery_action": action}
             if writer is not None:
                 writer.emit("model.response", event, elapsed_s=observation.t,
@@ -4667,16 +4881,17 @@ class GcaStarterGameplayMixin:
                 result.get("parsed"), Mapping) else result["parsed"]
             rejected_auxiliary_fields: list[dict[str, str]] = []
             prompt_variant = str(getattr(self, "strategic_prompt_variant", "v1"))
-            if prompt_variant == "v6":
-                allowed_v6_fields = {"recommended_script_ids", "new_scripts",
+            if prompt_variant in {"v6", "v7"}:
+                allowed_fields = ({"recommended_script_ids", "new_scripts",
                     "gameplay_plan", "findings", "objective_indicators", "score",
-                    "indicator_values", "gameplay_failures"}
-                extras = sorted(str(key) for key in parsed if key not in allowed_v6_fields)
+                    "indicator_values", "gameplay_failures"} if prompt_variant == "v6" else
+                    {"recommended_script_ids", "new_scripts", "gameplay_plan", "findings",
+                    "objective_indicators", "score", "indicator_values", "gameplay_failures"})
+                extras = sorted(str(key) for key in parsed if key not in allowed_fields)
                 for key in extras:
                     rejected_auxiliary_fields.append({"field": key[:128],
-                        "item": "all", "reason": "field is outside the V6 response contract"})
-                parsed = {key: value for key, value in parsed.items()
-                    if key in allowed_v6_fields}
+                        "item": "all", "reason": f"field is outside the {prompt_variant.upper()} response contract"})
+                parsed = {key: value for key, value in parsed.items() if key in allowed_fields}
             raw_plan = parsed.get("gameplay_plan")
             if ((prompt_variant in {"v5", "v6"} and
                     "gameplay_plan" not in parsed) or
@@ -4688,8 +4903,9 @@ class GcaStarterGameplayMixin:
                 rejected_auxiliary_fields.append({"field": "gameplay_plan",
                     "item": "value", "reason": ("required plan was missing" if
                         "gameplay_plan" not in parsed else
-                        "plan failed the V5 format or exceeded its 50-word or "
-                        "700-character limit")})
+                        ("plan failed the V5 format or exceeded its 50-word or "
+                         "700-character limit" if prompt_variant == "v5" else
+                         "plan exceeded its 50-word or 700-character limit"))})
                 parsed["gameplay_plan"] = ""
             from jsonschema import Draft202012Validator
             raw_memory_updates = parsed.get("memory_updates", [])
@@ -4753,7 +4969,7 @@ class GcaStarterGameplayMixin:
                 rejected_auxiliary_fields.append({"field": "findings", "item": "all",
                     "reason": "expected a string"})
                 parsed["findings"] = ""
-            elif prompt_variant in {"v5", "v6"}:
+            elif prompt_variant in {"v5", "v6", "v7"}:
                 bounded_findings = _limit_findings_preserving_spatial_records(
                     parsed.get("findings", ""),
                     int(getattr(self, "_strategic_max_words", 300)))
@@ -4780,7 +4996,7 @@ class GcaStarterGameplayMixin:
                         indicator_validation_failed = True
                         rejected_auxiliary_fields.append({"field": "objective_indicators",
                             "item": str(index), "reason": str(exc)[:160]})
-                if prompt_variant == "v6" and not indicator_validation_failed:
+                if prompt_variant in {"v6", "v7"} and not indicator_validation_failed:
                     parsed["objective_indicators"] = validate_objective_indicators(
                         accepted_indicators)
                 else:
@@ -4802,7 +5018,7 @@ class GcaStarterGameplayMixin:
                 rejected_auxiliary_fields.append({"field": "recovery_action",
                     "item": "all", "reason": str(exc)[:160]})
                 parsed["recovery_action"] = None
-            if (getattr(self, "strategic_prompt_variant", "v1") not in {"v5", "v6"} and
+            if (getattr(self, "strategic_prompt_variant", "v1") not in {"v5", "v6", "v7"} and
                     isinstance(parsed, dict) and isinstance(parsed.get("findings"), str)):
                 parsed["findings"] = limit_findings_words(parsed["findings"],
                     int(getattr(self, "_strategic_max_words", 300)))
@@ -4829,18 +5045,10 @@ class GcaStarterGameplayMixin:
             for script in validation.registered_scripts:
                 origin_request_ids[script["script_id"]] = request_key
                 script_provenance[script["script_id"]] = "strategic_llm"
-            for script_id in validation.recommended_script_ids:
+            for script_id in dict.fromkeys(validation.recommended_script_ids):
                 recommendation_request_ids[script_id] = request_key
             staged_arms = list(getattr(self.explorer, "arms", ()))
-            for script in validation.registered_scripts:
-                script_id = script["script_id"]
-                if (script_id in getattr(self, "_lifecycle_script_ids", set()) or
-                        self._script_uses_declared_lifecycle_key(script)):
-                    continue
-                arm = ("script", script_id)
-                if arm not in staged_arms:
-                    staged_arms.append(arm)
-            if prompt_variant == "v6":
+            if prompt_variant in {"v6", "v7"}:
                 staged_objectives = list(parsed.get("objective_indicators", ()))
             else:
                 staged_objectives = merge_objective_indicators(
@@ -4936,6 +5144,18 @@ class GcaStarterGameplayMixin:
                 accepted = accepted_target_records.get(row["target_id"])
                 if accepted and all(row.get(field) == accepted.get(field)
                         for field in ("coordinates", "persistence", "visual_evidence")):
+                    previous = old_target_evidence.get(row["target_id"])
+                    if (isinstance(previous, Mapping) and
+                            previous.get("persistence") == "persistent" and
+                            _classify_spatial_target_motion(previous, row)):
+                        entry_id = "v6-spatial-" + hashlib.sha256(
+                            row["target_id"].encode("utf-8")).hexdigest()[:20]
+                        for entry in staged_memory:
+                            if isinstance(entry, dict) and entry.get("id") == entry_id:
+                                entry["content"] = (f"SPATIAL: target={row['target']}; "
+                                    f"coordinates=({row['coordinates'][0]:g},{row['coordinates'][1]:g}); "
+                                    f"persistence=moving; evidence={row['visual_evidence']}")
+                                break
                     staged_target_evidence[row["target_id"]] = row
             staged_spatial_target_evidence = list(staged_target_evidence.values())
             staged_source.update({
@@ -4957,10 +5177,20 @@ class GcaStarterGameplayMixin:
             for key in list(staged_baselines):
                 if old_definitions.get(key) != new_definitions.get(key):
                     staged_baselines.pop(key, None)
-            queue_ids = self._pending_recommendation_ids(validated_queue_ids, staged_plan,
+            queue_ids = self._pending_recommendation_ids(validated_queue_ids,
+                staged_plan,
                 now=float(observation.t), now_monotonic=time.monotonic(),
                 new_request_id=request_key, staged_scripts=staged_library.scripts,
                 staged_source=staged_source)
+            queue_id_set = set(queue_ids)
+            staged_arms = [arm for arm in staged_arms
+                if not (isinstance(arm, tuple) and len(arm) > 1 and arm[0] == "script" and
+                    script_provenance.get(str(arm[1])) == "strategic_llm" and
+                    str(arm[1]) not in queue_id_set)]
+            for script_id in queue_ids:
+                arm = ("script", script_id)
+                if arm not in staged_arms:
+                    staged_arms.append(arm)
             previous_state = {
                 "library": self._script_library.scripts,
                 "queue": list(self._script_queue),
@@ -5009,7 +5239,8 @@ class GcaStarterGameplayMixin:
                 self._previous_recommended_script_ids = list(queue_ids)
                 self._newly_registered_script_ids = registered_script_ids
                 pending_initial = set(getattr(self, "_pending_initial_script_ids", set()))
-                pending_initial.update(registered_script_ids)
+                pending_initial.update(script_id for script_id in registered_script_ids
+                    if script_id in queue_id_set)
                 self._pending_initial_script_ids = pending_initial
                 reset_attempts = getattr(self.explorer, "reset_recommendation_attempts", None)
                 if callable(reset_attempts):
@@ -5042,12 +5273,14 @@ class GcaStarterGameplayMixin:
                     attempts.update(previous_state["recommendation_attempted"])
                 raise
             application_committed = True
-            if prompt_variant == "v6":
+            if prompt_variant in {"v6", "v7"}:
                 GcaStarterGameplayMixin._apply_strategic_measurements(
                     self, {"score": validation.score,
                         "indicator_values": validation.indicator_values,
                         "gameplay_failures": validation.gameplay_failures},
                     submission, observation)
+                GcaStarterGameplayMixin._process_accepted_strategic_measurements(
+                    self, observation)
             GcaStarterGameplayMixin._commit_strategic_text_context(
                 self, submission, parsed)
             expired_applicability = getattr(self,
@@ -5069,6 +5302,7 @@ class GcaStarterGameplayMixin:
                 "strategic_prompt_variant": submission.get("strategic_prompt_variant"),
                 "reasoning_effort": submission.get("reasoning_effort"),
                 "status": "valid", "latency_s": latency,
+                "usage": result.get("usage", {}) if isinstance(result, Mapping) else {},
                 "source_observation_id": submission.get("source_observation_id"),
                 "proposed_script_count": len(result.get("parsed", {}).get("new_scripts", [])),
                 "recommended_script_ids": validation.recommended_script_ids,
@@ -5083,7 +5317,7 @@ class GcaStarterGameplayMixin:
                     if script_id not in validation.recommended_script_ids],
                 "queue": list(self._script_queue),
                 "findings": validation.findings,
-                "gameplay_plan": validation.gameplay_plan,
+                "gameplay_plan": staged_plan,
                 "memory_updates": memory_updates,
                 "memory_update_status": memory_update_status,
                 "memory_update_error": memory_update_error,
@@ -5437,6 +5671,13 @@ class GcaStarterGameplayMixin:
         image = observation.image_bytes
         if image is None and observation.screenshot_path:
             image = observation.screenshot_path.read_bytes()
+        try:
+            self._latest_spatial_frame = Image.open(BytesIO(bytes(image))).convert("RGB")
+            self._latest_spatial_observation_id = str(
+                getattr(observation, "observation_id", "") or "")
+        except (TypeError, ValueError, OSError):
+            self._latest_spatial_frame = None
+            self._latest_spatial_observation_id = None
         gray = _gray(bytes(image))
         cpu_observation = SimpleNamespace(image=bytes(image), elapsed_s=float(observation.t),
             info=info, last_action=observation.previous_result or {},
@@ -5557,9 +5798,7 @@ class GcaStarterGameplayMixin:
         active_gameplay = bool(getattr(self, "_gameplay_confirmed", False))
         now = float(observation.t)
         if (history_record is not None and not active_gameplay and
-                history_record.get("source") in {"gcastarter_cpu",
-                    "gcastarter_repetition_cpu_fallback", "gcastarter_cpu_script",
-                    "gcastarter_strategic_script"}):
+                history_record.get("source") is not None):
             history_record["visual_response"] = round(float(getattr(
                 getattr(self, "explorer", None), "diff", 0.0)), 4)
             self._strategic_history.append(history_record)
@@ -5748,6 +5987,7 @@ class GcaStarterGameplayMixin:
                     stale_spatial_arms = self._stale_spatial_recommendation_arms(
                         now, now_monotonic=time.monotonic())
                 if explorer_observed:
+                    self._update_cpu_strategic_context()
                     set_context = getattr(self.explorer, "set_context", None)
                     if callable(set_context):
                         set_context(getattr(self, "_score_context_generation", None))
@@ -5919,6 +6159,10 @@ class GcaStarterGameplayMixin:
                             "visual_exploration_bonus"),
                         "strategic_recommendation_bonus": selected_details.get(
                             "strategic_recommendation_bonus"),
+                        "objective_relevance": selected_details.get(
+                            "objective_relevance"),
+                        "strategic_objective_bonus": selected_details.get(
+                            "strategic_objective_bonus"),
                         "selection_value": selected_details.get("selection_value"),
                         "script_origin_request_id": origin_request_id,
                         "recommendation_request_id": recommendation_request_id,
@@ -5933,7 +6177,13 @@ class GcaStarterGameplayMixin:
                 request_id = self._active_script_request_id
                 script_id = self._active_script["script_id"]
                 arm = ("script", script_id)
-                if arm not in self.explorer.arms and script_id not in self._lifecycle_script_ids:
+                strategic_candidate = (getattr(self, "_script_provenance", {}).get(
+                    script_id) == "strategic_llm")
+                currently_queued = script_id in {str(value) for value in
+                    getattr(self, "_script_queue", ()) or ()}
+                if (arm not in self.explorer.arms and
+                        script_id not in self._lifecycle_script_ids and
+                        (not strategic_candidate or currently_queued)):
                     self.explorer.arms.append(arm)
                 record_attempt = getattr(self.explorer, "record_execution_attempt", None)
                 if callable(record_attempt):

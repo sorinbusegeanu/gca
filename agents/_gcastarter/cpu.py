@@ -104,6 +104,9 @@ class NotebookExplorer:
         self._failure_context_by_arm: dict[tuple[Any, ...], Any] = {}
         self._action_signatures: dict[tuple[Any, ...], Any] = {}
         self._selection_context_id: Any = None
+        self._strategic_objective_text = ""
+        self._strategic_strategy_text = ""
+        self._script_descriptions: dict[str, str] = {}
         self.failure_evidence = deque(maxlen=128)
         self._strategic_recommendation_attempted: set[tuple[Any, ...]] = set()
         self.stats: dict[tuple[Any, ...], list[float]] = {}
@@ -775,6 +778,35 @@ class NotebookExplorer:
         return (min(width - 1, max(0, int(fx * width))),
                 min(height - 1, max(0, int(fy * height))))
 
+    def set_strategic_context(self, objective: str = "", strategy: str = "",
+                              script_descriptions: Mapping[str, str] | None = None) -> None:
+        """Publish the current compact plan and script labels for objective-aware UCB."""
+        self._strategic_objective_text = str(objective or "")
+        self._strategic_strategy_text = str(strategy or "")
+        self._script_descriptions = {str(key): str(value)
+            for key, value in (script_descriptions or {}).items()
+            if str(key) and str(value)}
+
+    @staticmethod
+    def _relevance_terms(value: str) -> set[str]:
+        stop_words = {"about", "after", "before", "from", "into", "then", "their",
+            "there", "these", "this", "those", "with", "while", "when", "where",
+            "will", "without", "your", "and", "for", "the", "use", "using"}
+        return {token for token in re.findall(r"[a-z0-9]+", str(value or "").casefold())
+            if len(token) > 2 and token not in stop_words}
+
+    def _objective_relevance(self, arm: tuple[Any, ...]) -> float:
+        plan_terms = (self._relevance_terms(self._strategic_objective_text) |
+            self._relevance_terms(self._strategic_strategy_text))
+        if not plan_terms or not isinstance(arm, tuple) or len(arm) < 2:
+            return 0.0
+        script_id = str(arm[1])
+        script_terms = self._relevance_terms(script_id + " " +
+            self._script_descriptions.get(script_id, ""))
+        if not script_terms:
+            return 0.0
+        return min(1.0, len(plan_terms & script_terms) / min(3, len(plan_terms)))
+
     def _choose(self, recommended_arms=(), *, candidates=None) -> tuple[Any, ...]:
         recommended = set(recommended_arms or ())
         candidate_pool = self.arms if candidates is None else list(candidates)
@@ -792,8 +824,11 @@ class NotebookExplorer:
             visual_mean = visual_total / visual_updates if visual_updates else 0.0
             visual_bonus = 0.15 * visual_mean / (self.visual_update_counts.get(arm, 0) + 1.0)
             strategic_bonus = 0.25 / (count + 1.0) if arm in recommended else 0.0
+            objective_relevance = self._objective_relevance(arm)
+            objective_bonus = 0.45 * objective_relevance / (count + 1.0)
             tie_noise = self.rng.random() * 0.02
-            score = mean_reward + exploration_bonus + visual_bonus + strategic_bonus + tie_noise
+            score = (mean_reward + exploration_bonus + visual_bonus + strategic_bonus +
+                objective_bonus + tie_noise)
             if score > best_score:
                 best, best_score = arm, score
                 best_details = {"learned_mean_reward": float(mean_reward),
@@ -802,6 +837,8 @@ class NotebookExplorer:
                     "ucb_exploration_bonus": float(exploration_bonus),
                     "visual_exploration_bonus": float(visual_bonus),
                     "strategic_recommendation_bonus": float(strategic_bonus),
+                    "objective_relevance": float(objective_relevance),
+                    "strategic_objective_bonus": float(objective_bonus),
                     "selection_value": float(score),
                     "selected_script_id": str(arm[1]) if arm and arm[0] == "script" else None}
         self._last_ucb_details = best_details

@@ -912,7 +912,8 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
                   "browser_frame_age_s": [], "image_preparation_s": [],
                   "screenshot_persistence_s": [], "decision_s": [],
                   "observation_to_action_s": [], "action_dispatch_s": []}
-        usage_totals = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        usage_totals = {"prompt_tokens": 0, "completion_tokens": 0,
+            "total_tokens": 0, "cached_prompt_tokens": 0}
         usage_counts = {key: 0 for key in usage_totals}
         for step in steps:
             spans = step.get("timings_s") or {}
@@ -1013,6 +1014,13 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
                         {"prompt_tokens", "completion_tokens"} <= event_usage.keys()):
                     event_usage["total_tokens"] = (
                         event_usage["prompt_tokens"] + event_usage["completion_tokens"])
+                prompt_details = model_usage.get("prompt_tokens_details")
+                cached_tokens = model_usage.get("cached_prompt_tokens")
+                if cached_tokens is None and isinstance(prompt_details, Mapping):
+                    cached_tokens = prompt_details.get("cached_tokens")
+                if (isinstance(cached_tokens, (int, float)) and
+                        not isinstance(cached_tokens, bool)):
+                    event_usage["cached_prompt_tokens"] = max(0, int(cached_tokens))
                 for field, value in event_usage.items():
                     usage_totals[field] += value
                     usage_counts[field] += 1
@@ -1057,6 +1065,12 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
                         and not isinstance(value, bool)):
                     usage_totals[field] = int(value)
                     usage_counts[field] = model_calls
+        for field in usage_totals:
+            value = agent_metrics.get(field)
+            if (usage_counts[field] == 0 and isinstance(value, (int, float))
+                    and not isinstance(value, bool)):
+                usage_totals[field] = int(value)
+                usage_counts[field] = model_calls
         if model_calls == 0 and not unique_responses and not inference_events:
             # CPU-only episodes have known zero model/token usage.
             usage = {key: 0 for key in usage_totals}

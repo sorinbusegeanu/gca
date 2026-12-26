@@ -14,7 +14,7 @@ GCA Starter uses the script-based runtime in `agents/_gcastarter/agent.py` and `
 - **Lifecycle handling:** Start_Restart is the only lifecycle decision owner. Lifecycle inputs and recommendations are absent from the strategic LLM schema. Dynamic lifecycle actions continue through native execution verification.
 - **Shared memory infrastructure:** `agents/_gcastarter/memory.md` is empty. Gameplay prompts continue to read it through the existing shared-memory loader, and the gameplay policy never writes it. `tools/gcastarter.py --train` runs the same gameplay policy one game at a time without automatically accumulating transferable knowledge. The standalone `tools.gcastarter_memory_training` module and `agents/_gcastarter/strategic_memory.py` read/write APIs remain available for future explicitly selected workflows.
 - **Standalone configuration:** `GcaStarterV2Config` contains evaluation, strategic model, strategic prompt, script execution and debug settings. `--cpu` sets the strategic model and prompt configuration to `None`, and initializes CPU script execution and lifecycle handling without model setup or inference. Otherwise the selectable strategic backends are Codex app-server and the configured OpenAI-compatible inference endpoint. The same gameplay policy is used in training and competition; `--train` changes only the outer orchestration.
-- **Strategic prompt and model selection:** GCA Starter defaults to prompt V1 and GPT-6-Luna through Codex app-server. V1 through V4 remain selectable. `--strategic-prompt v5` selects a score-focused controller with structured episode memory, incremental memory operations and a bounded gameplay plan. Prompt variants share the per-game script library, CPU selection and executor; V5 requires its memory and plan response fields.
+- **Strategic prompt and model selection:** GCA Starter defaults to prompt V1 and GPT-6-Luna through Codex app-server. V1 through V7 remain selectable. `--strategic-prompt v5` selects structured episode memory and a bounded text plan. `--strategic-prompt v7` selects a compact, episode-persistent `gameplay_plan`; the CPU uses its objective and strategy as bounded relevance evidence alongside recommendations and learned effectiveness.
 - **Script registration:** A new script is admitted only after schema validation, unique-ID checking, and validation against the game's public controls, native action interface, and engine-declared lifecycle keys. CPU-generated scripts receive the same lifecycle-key exclusion. An admitted script is available to later CPU selections in the same episode. Recommendations must refer to identifiers already present in that episode's library or admitted from the same response.
 
 ### 1.2 Canonical executable script schema
@@ -121,8 +121,8 @@ The advisory script consolidation review uses confirmed executions, nearby scree
 
 1. CPU selects and executes scripts using adaptive exploration; the first strategic request waits for the configured initial delay.
 2. Strategic inference runs asynchronously at the configured cadence while CPU gameplay continues. Overdue requests resume when the previous response is harvested.
-3. Validated recommendations and newly registered scripts enter the CPU preference pool.
-4. CPU ranks recommended and other eligible scripts using adaptive exploration at script selection boundaries.
+3. Newly registered scripts enter the episode library as capabilities. Only scripts in the latest accepted recommendation set enter the strategic candidate pool; a new response replaces pending strategic recommendations. An invocation already in progress may finish.
+4. CPU selects among the current strategic candidates and independently generated CPU scripts using current applicability and adaptive exploration. Recommendation membership does not prescribe execution order or transfer action ownership from the CPU.
 5. Execution feedback and visual effects inform subsequent CPU selection and strategic reasoning.
 
 `agents/_gcastarter/start_restart.py` implements Start_Restart. It assesses screenshots and public controls, uses asynchronous OCR and visual references to identify recovery actions, and verifies transitions using fresh post-action observations. The gameplay policy dispatches recovery actions through the shared native executor and records correlated lifecycle events. Findings are bounded by `--max-words`.
@@ -175,24 +175,19 @@ A request may contain ten screenshots sampled approximately every 0.3–0.5 seco
 
 #### Strategic plan contract
 
-The strategic response represents a durable, replaceable plan rather than an immediate action queue. Its logical content is:
+The V7 response retains the existing `gameplay_plan` string field, bounded to 50 words. It represents a durable, replaceable plan rather than an immediate action queue. The plan is applied through the existing staged response transaction and remains active when a response omits an invalid or incomplete plan. A valid replacement is visible to CPU selection and later prompts; episode reset clears it.
+
+Its logical content is:
 
 | Field | Purpose |
 |---|---|
-| `objective` | Desired gameplay outcome |
-| `priority` | Relative importance |
-| `strategy` | High-level approach |
-| `targets` | Relevant target types or validated entity references |
-| `preferred_behaviours` | Available CPU behaviours and parameters |
-| `resource_policy` | Resource priorities and trade-offs |
-| `continue_conditions` | Evidence that the strategy remains effective |
-| `reassess_conditions` | Stagnation, failure, resource change or changed state that warrants replanning |
-| `success_criteria` | Observable evidence of completion |
-| `rationale` | Concise reasoning that supports continuity across calls |
+| Objective | Desired gameplay outcome, optionally labeled `OBJECTIVE:` |
+| Strategy | High-level approach, optionally labeled `STRATEGY:` |
+| Progress | Concise status or reassessment condition when useful |
 
 The plan remains active until replaced, completed, invalidated by a lifecycle transition or made inapplicable by current evidence. The planner may revise only the relevant parts while retaining the rest of the accepted plan.
 
-The existing `recommended_script_ids` field is a preference signal for CPU selection, not a mandatory ordered execution queue. Registering a new script makes it available as a capability; registration alone does not authorize or trigger execution. The CPU decides when a capability is applicable and whether its use advances the active objective.
+The existing `recommended_script_ids` field defines the strategic script candidates from the latest accepted response; it is not a mandatory ordered execution schedule. A new response replaces pending recommendation IDs. Newly registered scripts that are not recommended remain in the episode library but do not become strategic candidates through registration alone. V7 extracts objective and strategy text from the active `gameplay_plan` and compares its terms with script IDs and descriptions. Objective relevance and recommendation preference add bounded influence to the existing UCB score; learned effectiveness and adaptive exploration remain active. Candidates still pass current applicability and spatial freshness checks before selection and execution, so strategic preference cannot force an unsuitable action. An invocation already in progress may finish after a new response, while later selections follow the latest accepted recommendations.
 
 #### CPU selection and adaptation
 
@@ -208,7 +203,7 @@ A behaviour can be interrupted when its preconditions cease to hold, its target 
 
 #### Progress feedback and replanning
 
-The harness maintains episode progress from accepted score and indicator values, objective changes, actual behaviour executions, resource consumption and detected gameplay failures. Feedback is associated with source observations and execution identities.
+The harness maintains episode progress from accepted score and indicator values, objective changes, actual behaviour executions, resource consumption and detected gameplay failures. Feedback is associated with source observations and execution identities. V7 summarizes measured changes and repeated execution without progress in the existing gameplay-feedback section; it does not add an execution-history prompt field.
 
 At each strategic review, assess whether the objective advanced, which behaviours produced measurable progress, whether resources were consumed without progress, whether targets remain relevant and reachable, and whether another behaviour or objective is preferable. Repeated resource consumption without progress triggers strategic reassessment. Preserve attribution uncertainty when multiple actions or autonomous game events could explain an outcome.
 
@@ -248,7 +243,7 @@ and does not change the gameplay score or model-call totals.
 ### 2.1 Instructions and memory
 
 - Strategic system prompts, public game objectives, rules and controls.
-- Short-term screenshot and execution history covering the preceding ten seconds.
+- Short-term screenshot and execution history covering the preceding ten seconds for prompt variants that include action history. V7 uses its simplified prompt contract and sends compact progress feedback in the existing gameplay-feedback section instead of an execution-history section.
 - Game-specific strategic findings bounded by the configured word limit, reviewed at each strategic call. Empty responses retain prior findings. Only the explicit `SPATIAL` field is temporary; lifecycle and scene changes clear that field and short-term evidence while retaining durable findings and learned scripts.
 - Dynamic game-local script library, seeded from engine controls and expanded through CPU exploration and strategic proposals.
 - Cross-game `agents/_gcastarter/memory.md`, containing up to 1,200 complete Markdown words of transferable strategic advice accumulated during training and supplied to strategic prompts. Both loading and consolidation enforce the bound without cutting a lesson in half.
@@ -334,7 +329,7 @@ Structured response validation, script and control validation, physical executio
 
 V3.6.1 defines an indicator's `direction` as the desirable direction of value change. Increasing a beneficial remaining resource (health, lives, battery, fuel or similar) earns positive progress; its depletion earns negative progress. The existing generic indicator reward paths apply this signed delta, and unchanged values earn zero. A decrease is desirable only when reducing that measured quantity is itself part of the objective.
 
-V3.6.2 uses Strata's server-side Chat Completions conversation/KV cache. Each request replays the episode's stable textual history, marks the invariant system prompt and episode bootstrap as the shared prefix, and includes only the current screenshot set. Strata must start with `--prompt-cache 3` or higher for its pinned prefix to remain resident; `--conversation-cache-mib` separately bounds parked conversation state. The client records `usage.prompt_tokens_details.cached_tokens` so cache reuse is observable. No client session ID is required: reuse depends on exact matching prompt tokens and images at the cached boundary.
+V3.6.2 replays the episode's stable textual history in each Strata Chat Completions request, marks the invariant system prompt and episode bootstrap as a shared prefix, and includes only the current screenshot set. This uses Strata's server-side KV prefix cache; it does not continue a server-side conversation session. Strata must start with `--prompt-cache 3` or higher for its pinned prefix to remain resident; `--conversation-cache-mib` separately bounds parked conversation state. The client records `usage.prompt_tokens_details.cached_tokens` so cache reuse is observable. No client session ID is required: reuse depends on exact matching prompt tokens and images at the cached boundary.
 
 ### 2.6 Enforcement
 

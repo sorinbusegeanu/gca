@@ -30,8 +30,8 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V3.6.2"
-BENCHMARK_VERSION = "V3.6.2-GCA-Starter"
+VERSION = "V3.7.3"
+BENCHMARK_VERSION = "V3.7.3-GCA-Starter"
 HTML_PORT = 8089
 HTML_BIND_HOST = "0.0.0.0"
 HTML_PUBLIC_HOST = "192.168.0.51"
@@ -255,7 +255,7 @@ def _argument_parser() -> argparse.ArgumentParser:
         help="disable PP-OCR worker processing for this run")
     parser.add_argument("--no-postmortem", action="store_true",
         help="after gameplay, skip post-game analysis and report scores and model response times")
-    parser.add_argument("--strategic-prompt", choices=("v1", "v2", "v3", "v4", "v5", "v6"), default="v1",
+    parser.add_argument("--strategic-prompt", choices=("v1", "v2", "v3", "v4", "v5", "v6", "v7"), default="v1",
         help="Strategic prompt variant (default: v1)")
     fast_modes = parser.add_mutually_exclusive_group()
     fast_modes.add_argument("--fasteval", action="store_true",

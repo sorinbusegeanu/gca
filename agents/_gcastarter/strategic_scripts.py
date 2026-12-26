@@ -179,6 +179,15 @@ def strategic_response_schema(*, max_scripts: int = DEFAULT_STRATEGIC_MAX_SCRIPT
         schema["required"] = list(v6_fields)
         schema["properties"]["gameplay_plan"]["pattern"] = (
             r"^\s*(?:\S+(?:\s+\S+){0,49})?\s*$")
+    if str(prompt_variant or "").lower() == "v7":
+        v7_fields = ("recommended_script_ids", "new_scripts", "gameplay_plan",
+                     "findings", "objective_indicators", "score",
+                     "indicator_values", "gameplay_failures")
+        schema["properties"] = {key: schema["properties"][key] for key in v7_fields}
+        schema["properties"]["gameplay_plan"]["pattern"] = (
+            r"^\s*(?:\S+(?:\s+\S+){0,49})?\s*$")
+        # An omitted or invalid plan must not erase the last accepted plan.
+        schema["required"] = [key for key in v7_fields if key != "gameplay_plan"]
     return schema
 
 
@@ -190,6 +199,33 @@ def retain_gameplay_plan(current: str, proposed: str) -> str:
     if len(proposed) > 700 or len(proposed.split()) > MAX_GAMEPLAY_PLAN_WORDS:
         raise ValueError("gameplay_plan must be a string of at most 50 words")
     return proposed.strip()
+
+
+def gameplay_plan_focus(value: Any) -> tuple[str, str]:
+    """Extract objective and strategy text from the compact V7 plan."""
+    text = str(value or "").strip()
+    if not text:
+        return "", ""
+    sections: dict[str, list[str]] = {"objective": [], "strategy": []}
+    labels = list(re.finditer(
+        r"\b(OBJECTIVE|GOAL|STRATEGY|PLAN|PROGRESS)\s*:\s*", text, flags=re.I))
+    if not labels:
+        return text, ""
+    if text[:labels[0].start()].strip():
+        sections["objective"].append(text[:labels[0].start()].strip())
+    for index, label in enumerate(labels):
+        heading = label.group(1).casefold()
+        end = labels[index + 1].start() if index + 1 < len(labels) else len(text)
+        value = text[label.end():end].strip(" \t\r\n;")
+        if heading in {"objective", "goal"} and value:
+            sections["objective"].append(value)
+        elif heading in {"strategy", "plan"} and value:
+            sections["strategy"].append(value)
+    objective = " ".join(sections["objective"]).strip()
+    strategy = " ".join(sections["strategy"]).strip()
+    if not objective and not strategy:
+        return text, ""
+    return objective, strategy
 
 
 def is_complete_gameplay_plan(value: Any) -> bool:
@@ -398,11 +434,39 @@ def format_strategic_prompt_evidence(history: list[Mapping[str, Any]],
                 "(attribution uncertain).")
 
     messages = [str(message).strip().rstrip(".") for row in feedback
-        if isinstance(row, Mapping) for message in row.get("messages", ())
-        if str(message).strip()]
+        if isinstance(row, Mapping)
+        for message in ([row.get("message")] if row.get("message") else
+            row.get("messages", ())) if str(message).strip()]
     if messages:
         rendered.append("Feedback: " + "; ".join(dict.fromkeys(messages)) + ".")
     return "\n".join(rendered)
+
+
+def format_compact_progress_feedback(history: list[Mapping[str, Any]],
+        objective_changes: list[Mapping[str, Any]],
+        feedback: list[Mapping[str, Any]]) -> str:
+    """Summarize progress and stagnation without rendering an execution-history section."""
+    invocations: set[tuple[str, str]] = set()
+    for index, row in enumerate(history or ()):
+        if not isinstance(row, Mapping):
+            continue
+        script_id = str(row.get("script_id") or "gameplay")
+        execution_id = row.get("script_execution_id") or row.get("execution_id")
+        invocations.add((script_id, str(execution_id) if execution_id else f"row-{index}"))
+    changed = [row for row in objective_changes or ()
+        if isinstance(row, Mapping) and _is_number(
+            row.get("delta", row.get("score_delta"))) and
+        abs(float(row.get("delta", row.get("score_delta")))) > 1e-12][-8:]
+    rendered: list[str] = []
+    if invocations:
+        outcome = ("measurable score or indicator changes were observed"
+            if changed else "no measurable score or indicator change was observed")
+        rendered.append(f"Since the prior review, {len(invocations)} gameplay "
+            f"invocation(s) completed or were observed; {outcome}.")
+    detail = format_strategic_prompt_evidence(history, changed, feedback)
+    if detail:
+        rendered.append(detail)
+    return "\n".join(rendered)[:3000]
 
 
 def extract_execution_history_text(prompt: str) -> str:

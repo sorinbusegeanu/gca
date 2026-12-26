@@ -120,3 +120,54 @@ Reviewed the final diff and regression coverage against the requested 13 defects
 | Checks | 2 | 0 | 0 | 2 |
 | Enforcement | 3 | 0 | 0 | 3 |
 | **Total** | **13** | **0** | **0** | **13** |
+
+## V3.7.2 V7 planner integration — scoped harness review
+
+| ID | Component | Priority | Defect and evidence | Required correction | Status / verification |
+|---|---|---:|---|---|---|
+| HCR-029 | Instructions and memory | P1 | V7 used a separate typed `strategic_plan` contract and an execution-history prompt, contrary to the requested existing `gameplay_plan` contract and simplified prompt. | Restore the bounded gameplay_plan field, keep the V7 field set closed, and render no execution-history section. | Implemented and verified; prompt/schema regressions pass within the 474-test focused suite |
+| HCR-030 | Control flow | P1 | V7 plan objective and strategy were not supplied to the CPU selector; only typed preferred IDs influenced selection. | Extract objective/strategy text and pass it with script labels into the existing UCB selector as bounded relevance evidence. | Implemented and verified; objective relevance, recommendation preference, learned effectiveness and pending-inference CPU-selection regressions pass |
+| HCR-031 | Checks | P1 | V7 lacked compact feedback for score/indicator changes and repeated gameplay execution without measured progress in the next request. | Summarize existing attributed changes and observed invocation count through the existing gameplay-feedback section. | Implemented and verified; feedback-to-next-request regression passes |
+
+## V3.7.2 full harness review — Loop 1 findings
+
+| ID | Component | Priority | Defect and evidence | Required correction | Status / verification |
+|---|---|---:|---|---|---|
+| HCR-032 | Control flow | P1 | V7's accepted plan survived lifecycle ownership transitions: `_invalidate_stale_gameplay_recommendations()` cleared plans only for non-V7 profiles, although Section 1.5 says lifecycle transitions invalidate stale gameplay context. | Clear the active plan on a lifecycle transition and game-time epoch reset; preserve it for a scene-only invalidation unless lifecycle evidence also changed. | Implemented and verified; lifecycle clear, scene retention and game-time reset regression passed in the 475-test focused suite |
+| HCR-033 | Instructions and memory | P2 | Section 2.1 required short-term execution history for all variants, contradicting the V7 contract and regression in `tests/test_gcastarter_strategic_plan.py`, which verify compact progress feedback and no execution-history section. | State the variant-specific prompt behavior in the architecture contract. | Implemented and verified; V7 prompt regression and full suite confirm contract consistency |
+| HCR-034 | Instructions and memory | P2 | Section 2.5 called replayed Chat Completions text a server-side conversation session. `agents/gamescaling.py::_run_structured()` rebuilds the request message history and marks a shared `strata_prefix`; there is no conversation/session identifier. | Describe client-replayed episode text and server-side KV prefix caching separately. | Implemented and verified; Strata request-shape and cached-token regressions passed in the 475-test focused suite |
+
+## Loop 2 — full reassessment
+
+Re-inspected all six components in order after Loop 1 corrections. Instructions/memory now describes V7 feedback and Strata prefix caching accurately. Tool contracts and full-value OCR validation were checked against `observation_tools.py`, `ppocr_service.py`, and the numeric/OCR regressions. Execution setup was checked across policy initialization, engine configuration, model and OCR lifecycle. Control flow was re-read across lifecycle handoff, asynchronous scheduling, plan propagation and response replacement; HCR-032 remains covered by a focused regression. Reward and execution checks were reviewed in CPU attribution and postmortem accounting. Applicability and request-generation enforcement were checked at selection and execution boundaries. No additional confirmed defect or regression was found. Focused suites passed (475 tests).
+
+## Loop 3 — final reassessment
+
+Re-read the corrected source, architecture statements and regression coverage for all six components. HCR-032 through HCR-034 remain distinct and in scope; the plan invalidation behavior is covered by lifecycle, scene-only and game-time reset assertions, and both documentation statements now match the implementation and V7 prompt tests. No additional confirmed defect was established. The broad suite excluding the PP-OCR/CUDA startup test passed 2,637 tests, skipped 14 and deselected one GPU-related test; one unrelated Lumine deadline floating-point boundary assertion failed. That same assertion had failed in the earlier full-suite run and on isolated rerun before this review. No gameplay benchmark was run.
+
+## V3.7.2 full harness review totals
+
+| Component | Loop 1 | Loop 2 | Loop 3 | Total |
+|---|---:|---:|---:|---:|
+| Instructions and memory | 2 | 0 | 0 | 2 |
+| Tools | 0 | 0 | 0 | 0 |
+| Execution environment | 0 | 0 | 0 | 0 |
+| Control flow | 1 | 0 | 0 | 1 |
+| Checks | 0 | 0 | 0 | 0 |
+| Enforcement | 0 | 0 | 0 | 0 |
+| **Total** | **3** | **0** | **0** | **3** |
+
+## V3.7.3 requested single-loop review — 2026-12-26
+
+The owner requested one loop for this pass. The six components were assessed in Section 2 order. No new confirmed defect was found, so no new HCR ID or production version is registered.
+
+| Component | Expected responsibility and current evidence | Result |
+|---|---|---|
+| Instructions and memory | Section 2.1 requires bounded, episode-specific context and durable findings. Re-read `episode_memory.py::legacy_findings_updates()`, `gameplay.py::_commit_strategic_text_context()`, and V7 prompt tests. Structured spatial records remain atomic and only accepted text turns enter episode context. | No confirmed defect |
+| Tools | Section 2.2 requires typed, source-correlated results. Re-read `observation_tools.py::GetTextRegions()`, `ppocr_worker.py::_complete_numeric_reading()`, and tool/OCR regressions. Malformed capability data is uncertain and numeric readings require a complete value. | No confirmed defect |
+| Execution environment | Section 2.3 assigns browser, public observations, controls and clock to the official engine. Re-read `agent.py::activate()` and active profile registration in `gga_benchmark.py`; policy activation derives controls from the game context and initializes the episode OCR service. | No confirmed defect |
+| Control flow | Section 2.4 separates lifecycle input, CPU selection and asynchronous strategy. Re-read `gameplay.py::_lifecycle_decision()`, `_run_strategic_scheduler()`, `_harvest_strategic_response()`, and `cpu.py::_choose()`. The scheduler tests cover gameplay handoff and independent requests. | No confirmed defect |
+| Checks | Section 2.5 requires validated responses and measured execution/reward. Re-read `cpu.py::_indicator_reward()` and `tools/gga_postmortem.py::_strategic_metrics()` with the focused reward and execution regressions. | No confirmed defect |
+| Enforcement | Section 2.6 requires applicable scripts, current context and exclusive input ownership. Re-read `gameplay.py::_script_is_applicable()` and response context-generation rejection in `_harvest_strategic_response()`, plus spatial and lifecycle tests. | No confirmed defect |
+
+Verification: `.venv/bin/python -m pytest -q tests/test_gcastarter_episode_memory.py tests/test_gcastarter_tools.py tests/test_gcastarter_start_restart.py tests/test_gcastarter_strategic_plan.py tests/test_gga_postmortem.py -k 'not test_runtime_yields_gameplay_after_completed_start_while_transition_is_assessed'` — **157 passed, 1 deselected**. The excluded test starts PP-OCR/CUDA and was excluded under the owner's prior instruction to ignore GPU tests. No gameplay run was performed; live Strata cache reuse and gameplay score impact remain unvalidated runtime questions, not confirmed defects from this pass.
