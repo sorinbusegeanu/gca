@@ -4,6 +4,7 @@ from agents._gcastarter.episode_memory import (
     CATEGORY_WORD_BUDGETS,
     apply_memory_updates,
     expire_spatial_memory,
+    legacy_findings_updates,
 )
 
 
@@ -46,6 +47,53 @@ def test_category_budgets_and_spatial_expiration_are_enforced():
     replaced = apply_memory_updates(current, [{"op": "ADD", "id": "new-spot",
         "category": "SPATIAL", "content": "Player reached the upper platform."}])
     assert [entry["id"] for entry in replaced if entry["category"] == "SPATIAL"] == ["new-spot"]
+
+
+def test_v6_spatial_findings_remain_one_complete_structured_entry_per_target():
+    findings = ("SPATIAL: target=blue door; coordinates=(0.25,0.75); "
+        "persistence=persistent; evidence=blue door label visible\n"
+        "SPATIAL: target=enemy 2; coordinates=(0.8,0.4); "
+        "persistence=moving; evidence=red sprite beside player")
+    updates = legacy_findings_updates([], findings)
+    spatial = [item for item in updates if item["category"] == "SPATIAL"]
+    assert len(spatial) == 2
+    assert spatial[0]["id"] != spatial[1]["id"]
+    assert "target=blue door; coordinates=(0.25,0.75); persistence=persistent; " \
+        "evidence=blue door label visible" in spatial[0]["content"]
+    assert "target=enemy 2; coordinates=(0.8,0.4); persistence=moving; " \
+        "evidence=red sprite beside player" in spatial[1]["content"]
+
+    updated = legacy_findings_updates([{
+        "id": spatial[0]["id"], "category": "SPATIAL",
+        "content": spatial[0]["content"]}], findings.replace("0.25,0.75", "0.3,0.7"))
+    changed = next(item for item in updated if item.get("entry_id") == spatial[0]["id"])
+    assert "coordinates=(0.3,0.7)" in changed["content"]
+    assert "coordinates=(0.25,0.75)" not in changed["content"]
+    retained = apply_memory_updates([{
+        "id": spatial[0]["id"], "category": "SPATIAL",
+        "content": spatial[0]["content"]}], updated)
+    from agents._gcastarter.episode_memory import format_episode_memory
+    rendered = format_episode_memory(retained)
+    assert '"SPATIAL: target=blue door; coordinates=(0.3,0.7); persistence=persistent; ' \
+        'evidence=blue door label visible"' in rendered
+    assert len([entry for entry in retained if entry["category"] == "SPATIAL"]) == 2
+
+
+def test_v6_spatial_memory_budget_drops_complete_records_without_cutting_them():
+    from agents._gcastarter.episode_memory import apply_memory_updates_compacted
+
+    records = [
+        {"op": "ADD", "id": "v6-spatial-target-a", "category": "SPATIAL",
+         "content": "SPATIAL: target=a; coordinates=(0.1,0.2); persistence=persistent; evidence=visible blue door"},
+        {"op": "ADD", "id": "v6-spatial-target-b", "category": "SPATIAL",
+         "content": "SPATIAL: target=b; coordinates=(0.8,0.7); persistence=moving; evidence=visible red enemy"},
+    ]
+    memory, _ = apply_memory_updates_compacted([], records)
+    for record in memory:
+        assert record["content"].startswith("SPATIAL: target=")
+        assert "; coordinates=(" in record["content"]
+        assert "; persistence=" in record["content"]
+        assert "; evidence=" in record["content"]
 
 
 def test_response_contract_exposes_incremental_memory_operations_and_50_word_plan():

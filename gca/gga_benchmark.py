@@ -8481,4 +8481,68 @@ _VERSION_EXECUTION_PROFILES["V3.4.8-GCA-Starter"] = {
         "script applicability through execution"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.8"}
+_VERSION_EXECUTION_PROFILES["V3.4.9-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.4.8-GCA-Starter"],
+    "starter_version": "V3.4.9",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.4.8-GCA-Starter"]["profile_description"] +
+        "; V3.4.9 preserves each structured V6 spatial target, validates complete OCR "
+        "numbers, maintains recovery progression and initialization, aligns strategic "
+        "scheduling with CPU eligibility, confirms score anomalies chronologically, "
+        "separates lifecycle execution accounting and supersedes stale target evidence"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V3.4.10-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.4.9-GCA-Starter"],
+    "starter_version": "V3.4.10",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.4.9-GCA-Starter"]["profile_description"] +
+        "; V3.4.10 preserves gameplay input yield when a completed start action "
+        "changes the screen but OCR cannot classify it, while keeping lifecycle "
+        "state unconfirmed and monitoring for explicit recovery evidence"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V3.4.11-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.4.10-GCA-Starter"],
+    "starter_version": "V3.4.11",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.4.10-GCA-Starter"]["profile_description"] +
+        "; V3.4.11 schedules ordinary strategic gameplay requests whenever CPU "
+        "gameplay is eligible, while retaining recovery requests during lifecycle "
+        "input ownership"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V3.4.12-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.4.11-GCA-Starter"],
+    "starter_version": "V3.4.12",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.4.11-GCA-Starter"]["profile_description"] +
+        "; V3.4.12 admits gameplay OCR evidence from the source-time boundary after a "
+        "completed lifecycle action yields input, and closes that gate on recovery ownership"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V3.4.13-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.4.12-GCA-Starter"],
+    "starter_version": "V3.4.13",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.4.12-GCA-Starter"]["profile_description"] +
+        "; V3.4.13 recognizes lifecycle phrases when OCR inserts one short noise token between phrase words"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V3.4.14-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.4.13-GCA-Starter"],
+    "starter_version": "V3.4.14",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.4.13-GCA-Starter"]["profile_description"] +
+        "; V3.4.14 restricts targeted resource OCR to its named indicator when a wide crop also contains neighboring labels"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V3.4.15-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.4.14-GCA-Starter"],
+    "starter_version": "V3.4.15",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.4.14-GCA-Starter"]["profile_description"] +
+        "; V3.4.15 attributes OCR failure feedback only to verified actions completed within the latest 0.5 seconds before its source observation"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.15"}

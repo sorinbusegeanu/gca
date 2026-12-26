@@ -5,6 +5,8 @@ from types import MethodType
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from agents._gcastarter.ppocr_service import PPOCRService
 
 
@@ -723,6 +725,38 @@ def test_numeric_target_crop_keeps_synthetic_score_label_at_lowest_priority():
     assert any(candidate.get("label_rank") == 1 for candidate in score["candidates"])
 
 
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("0.125", "0.125"), ("0.500", "0.500"), ("-0.125", "-0.125"),
+    ("1.234", None), ("1,234,567", "1234567"), ("1.234,56", "1234.56"),
+])
+def test_complete_numeric_reading_preserves_decimals_and_rejects_ambiguous_locale(raw, expected):
+    from agents._gcastarter.ppocr_worker import _complete_numeric_reading
+
+    assert _complete_numeric_reading(raw) == expected
+
+
+@pytest.mark.parametrize("raw", ["12-34", "12+34", "Score: 12-34", "Score: 12+34"])
+def test_targeted_numeric_score_requires_the_complete_ocr_value(raw):
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    score = extract_capabilities([{"text": raw, "bbox": [1, 2, 50, 20],
+        "confidence": .99, "targeted": True, "indicator_kind": "score",
+        "indicator_name": "Score"}], (100, 100))["GetScore"]
+    assert score["status"] == "uncertain"
+    assert score["value"] is None
+
+
+@pytest.mark.parametrize("raw", ["12-34", "12+34", "Iron: 12-34"])
+def test_targeted_numeric_resource_requires_the_complete_ocr_value(raw):
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    result = extract_capabilities([{"text": raw, "bbox": [1, 2, 50, 20],
+        "confidence": .99, "targeted": True, "indicator_kind": "resource",
+        "indicator_name": "Iron"}], (100, 100))["GetHealth"]
+    assert result["status"] == "uncertain"
+    assert result["indicators"][0]["value"] is None
+
+
 def test_conflicting_targeted_numeric_scores_remain_excluded():
     from agents._gcastarter.ppocr_worker import extract_capabilities
 
@@ -982,6 +1016,27 @@ def test_unreliable_targeted_resource_does_not_replace_reliable_fullscreen_value
     assert energy["value"] == "24"
     assert energy["status"] == "found"
     assert energy["targeted"] is False
+
+
+def test_targeted_resource_crop_cannot_override_neighboring_indicator_value():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    result = extract_capabilities([
+        {"text": "Battery: 9 / 50 | Nutrients: 1", "bbox": [80, 8, 390, 28],
+            "confidence": .98},
+        {"text": "Battery: 9 / 50 | Nutrients: 11", "bbox": [80, 10, 400, 40],
+            "confidence": .90, "targeted": True, "indicator_name": "Battery",
+            "indicator_kind": "resource"},
+        {"text": "Floor: 1 | Score: 1", "bbox": [400, 10, 560, 40],
+            "confidence": .89, "targeted": True, "indicator_name": "Nutrients",
+            "indicator_kind": "resource"},
+    ], (1600, 900))
+
+    indicators = {item["kind"].casefold(): item for item in
+        result["GetHealth"]["indicators"]}
+    assert indicators["battery"]["value"] == "9"
+    assert indicators["nutrients"]["value"] == "1"
+    assert indicators["nutrients"]["targeted"] is False
 
 
 def test_incomplete_targeted_resource_does_not_replace_fullscreen_numeric_value():

@@ -91,7 +91,7 @@ class NotebookExplorer:
         self.last_score_source_timestamp: float | None = None
         self._suspect_score_value: float | None = None
         self._suspect_score_count = 0
-        self._suspect_score_values: list[float] = []
+        self._suspect_score_values: list[dict[str, Any]] = []
         if not hasattr(self, "_score_debug_events"):
             self._score_debug_events = []
         self.seen: set[bytes] = set()
@@ -322,18 +322,60 @@ class NotebookExplorer:
                 (score < previous or score - previous > max(100.0, abs(previous) * 10.0)))
             if anomalous:
                 trajectory = self._suspect_score_values
-                if not trajectory:
-                    trajectory.append(score)
-                elif abs(score - trajectory[-1]) <= max(.01, abs(score) * .001):
-                    trajectory.append(score)
-                else:
-                    directions = [1 if right > left else -1 for left, right in
-                        zip(trajectory, trajectory[1:]) if right != left]
-                    direction = 1 if score > trajectory[-1] else -1
-                    if not directions or direction == directions[-1]:
-                        trajectory.append(score)
-                    else:
-                        trajectory[:] = [score]
+                observation_id = (str(reading.get("source_observation_id") or "")
+                    if isinstance(reading, Mapping) else "")
+                if source_timestamp is not None and not observation_id:
+                    observation_id = f"timestamp:{source_timestamp:.9f}"
+                if source_timestamp is None or not observation_id:
+                    # An anomaly without a distinct source observation and
+                    # timestamp cannot confirm a replacement baseline.
+                    self._suspect_score_value = score
+                    self._suspect_score_count = len(trajectory)
+                    pending_status = ("score_decrease_ignored" if score < previous else
+                        "score_anomaly_pending_confirmation")
+                    if isinstance(reading, dict):
+                        reading["candidate_execution_ids"] = ()
+                        reading["attribution_status"] = pending_status
+                    self._record_score_calculation(reading, previous=previous,
+                        current=score, applied=0.0, target_arm=None,
+                        status=pending_status, candidate_ids=())
+                    continue
+                if any(row.get("observation_id") == observation_id for row in trajectory):
+                    self._suspect_score_value = score
+                    self._suspect_score_count = len(trajectory)
+                    if isinstance(reading, dict):
+                        reading["candidate_execution_ids"] = ()
+                        reading["attribution_status"] = "score_anomaly_duplicate_observation"
+                    self._record_score_calculation(reading, previous=previous,
+                        current=score, applied=0.0, target_arm=None,
+                        status="score_anomaly_duplicate_observation", candidate_ids=())
+                    continue
+                if trajectory and source_timestamp <= float(trajectory[-1]["timestamp_s"]):
+                    self._suspect_score_value = score
+                    self._suspect_score_count = len(trajectory)
+                    if isinstance(reading, dict):
+                        reading["candidate_execution_ids"] = ()
+                        reading["attribution_status"] = "stale_reading"
+                    self._record_score_calculation(reading, previous=previous,
+                        current=score, applied=0.0, target_arm=None,
+                        status="stale_reading", candidate_ids=())
+                    continue
+                if trajectory:
+                    prior_delta = float(trajectory[-1]["value"]) - float(
+                        trajectory[-2]["value"]) if len(trajectory) > 1 else None
+                    delta = score - float(trajectory[-1]["value"])
+                    consistent = prior_delta is None
+                    if prior_delta is not None:
+                        same_direction = ((delta > 0 and prior_delta > 0) or
+                            (delta < 0 and prior_delta < 0) or
+                            (abs(delta) <= .01 and abs(prior_delta) <= .01))
+                        magnitude_tolerance = max(1.0, abs(prior_delta) * .25)
+                        consistent = same_direction and abs(abs(delta) -
+                            abs(prior_delta)) <= magnitude_tolerance
+                    if not consistent:
+                        trajectory.clear()
+                trajectory.append({"value": score, "timestamp_s": source_timestamp,
+                    "observation_id": observation_id})
                 self._suspect_score_value = score
                 self._suspect_score_count = len(trajectory)
                 if self._suspect_score_count < 3:

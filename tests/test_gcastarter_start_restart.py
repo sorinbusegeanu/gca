@@ -78,6 +78,28 @@ def test_initial_start_uses_ocr_grounded_button_and_confirms_active_transition(m
     assert not d.owns_input
 
 
+def test_changed_unknown_screen_after_completed_start_yields_when_no_control_is_grounded(monkeypatch):
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition("start", "PLAY", button=(0.5, 0.625)),
+        feature.LifecycleRecognition("unknown", ""))
+    controller = feature.StartRestart()
+    first = controller.observe(_frame(), elapsed_s=0, observation_id="yield-title",
+        allowed_keys=("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "w", "a", "s", "d"),
+        allow_mouse=True, instructions="Click Play; use WASD to move.")
+    assert first.action["buttons"] == ["left"]
+
+    changed = controller.observe(_frame((40, 80, 120)), elapsed_s=0.2,
+        observation_id="yield-gameplay", previous_execution_status="completed",
+        previous_execution_attempt_id=first.attempt_id,
+        allowed_keys=("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "w", "a", "s", "d"),
+        allow_mouse=True, instructions="Click Play; use WASD to move.")
+
+    assert changed.state == "start"  # pixel change alone does not confirm active play
+    assert not changed.transition_confirmed
+    assert not changed.owns_input
+    assert changed.action is None
+
+
 def test_fresh_ppocr_restart_is_the_lifecycle_classification(monkeypatch):
     image = _frame((40, 60, 90))
     controller = feature.StartRestart()
@@ -426,21 +448,20 @@ def test_new_recovery_opportunity_refreshes_reference_before_pending_execution_r
         allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False)
     assert active.transition_confirmed
 
-    controller.observe(restart_screen, elapsed_s=.6, observation_id="new-restart-sample-1",
-        allowed_keys=("Space",), restart_keys=("Space",), allow_mouse=False)
-    controller.observe(restart_screen, elapsed_s=.8, observation_id="new-restart-sample-2",
-        allowed_keys=("Space",), restart_keys=("Space",), allow_mouse=False)
-    waiting = controller.observe(restart_screen, elapsed_s=1.0,
+    waiting = controller.observe(restart_screen, elapsed_s=.6,
         observation_id="new-restart-pending", previous_execution_pending=True,
         allowed_keys=("Space",), restart_keys=("Space",), allow_mouse=False)
     assert waiting.reason == "waiting for prior native execution"
     assert feature._screen_similarity(controller._recovery_from,
         Image.open(BytesIO(restart_screen)).convert("RGB")) == 1.0
+    assert controller._candidates == []
 
-    controller.observe(restart_screen, elapsed_s=1.2, observation_id="new-restart-ready",
+    ready = controller.observe(restart_screen, elapsed_s=.8, observation_id="new-restart-ready",
         allowed_keys=("Space",), restart_keys=("Space",), allow_mouse=False)
     assert feature._screen_similarity(controller._recovery_from,
         Image.open(BytesIO(restart_screen)).convert("RGB")) == 1.0
+    assert ready.action["keys"] == ["Space"]
+    assert controller._recovery_attempt_history == []
 
 
 def test_restart_key_quotes_and_retries_until_screen_transition(monkeypatch):
@@ -457,6 +478,28 @@ def test_restart_key_quotes_and_retries_until_screen_transition(monkeypatch):
         allowed_keys=("r", "Space"), restart_keys=("Space",),
         previous_execution_status="failed", previous_execution_attempt_id=decision.attempt_id)
     assert second_attempt.action["keys"] == ["Space"]
+
+
+def test_recovery_candidate_progress_survives_same_screen_observations(monkeypatch):
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition("restart", "GAME OVER", restart_key="r"),
+        feature.LifecycleRecognition("restart", "GAME OVER", restart_key="r"),
+        feature.LifecycleRecognition("restart", "GAME OVER", restart_key="r"))
+    controller = feature.StartRestart()
+    first = controller.observe(_frame(), elapsed_s=0, observation_id="same-0",
+        allowed_keys=("r", "Space"), restart_keys=("r", "Space"), allow_mouse=False)
+    second = controller.observe(_frame(), elapsed_s=.2, observation_id="same-1",
+        allowed_keys=("r", "Space"), restart_keys=("r", "Space"), allow_mouse=False,
+        previous_execution_status="failed", previous_execution_attempt_id=first.attempt_id)
+    index = controller._candidate_index
+    history = list(controller._recovery_attempt_history)
+    controller.observe(_frame(), elapsed_s=.4, observation_id="same-2",
+        allowed_keys=("r", "Space"), restart_keys=("r", "Space"), allow_mouse=False)
+
+    assert first.action["keys"] == ["r"]
+    assert second.action["keys"] == ["Space"]
+    assert controller._candidate_index == index
+    assert controller._recovery_attempt_history == history
 
 
 def test_fresh_strategic_click_without_visible_target_is_rejected(monkeypatch):
@@ -632,6 +675,7 @@ def test_runtime_yields_gameplay_after_completed_start_while_transition_is_asses
     assert not handled and action is None
     assert policy._lifecycle_recovery is recovery
     assert policy._start_restart.state == "start"
+    assert policy._gameplay_evidence_eligible_since == .2
 
     policy._previous_script = None
     waiting_observation = SimpleNamespace(t=.4, observation_id="still-waiting",
@@ -640,6 +684,7 @@ def test_runtime_yields_gameplay_after_completed_start_while_transition_is_asses
         np.zeros((90, 160), dtype=np.uint8), None, None)
     assert not handled and action is None
     assert policy._lifecycle_recovery is recovery
+    assert policy._gameplay_evidence_eligible_since == .2
 
     retry_observation = SimpleNamespace(t=.6, observation_id="retry-start",
         image_bytes=image, public_info={"controls": "Space starts"})
@@ -647,6 +692,7 @@ def test_runtime_yields_gameplay_after_completed_start_while_transition_is_asses
         np.zeros((90, 160), dtype=np.uint8), None, None)
     assert handled and action is not None
     assert policy._lifecycle_recovery is recovery
+    assert policy._gameplay_evidence_eligible_since is None
 
 
 def test_successful_restart_transition_retains_confirmed_script_identity(monkeypatch):
@@ -1508,3 +1554,12 @@ def test_strategic_recovery_reopens_exhausted_candidate_pool_after_failed_attemp
 
     assert recommended.action is not None
     assert recommended.reason == "strategic recovery recommendation"
+
+
+def test_ocr_lifecycle_phrase_allows_one_inserted_short_noise_token():
+    from agents._gcastarter.start_restart import _classify_lifecycle
+
+    text = "Battery: 0 / 50 MI8SION H SUcCESs Press 2 tD rastar"
+    lifecycle = _classify_lifecycle(text, [], (1280, 720))
+
+    assert lifecycle.state == "restart"

@@ -66,12 +66,24 @@ def _fuzzy_phrase(text: str, phrase: str) -> bool:
             previous = current
         return previous[-1] <= 1
 
+    def token_matches(word: str, expected: str) -> bool:
+        return word == expected or (min(len(word), len(expected)) >= 4 and
+            one_edit_apart(word, expected))
+
+    # OCR may emit one isolated glyph between phrase words. Permit exactly one
+    # short noise token while still matching every phrase word in order.
     for offset in range(len(words) - len(target) + 1):
         candidate = words[offset:offset + len(target)]
-        if all(word == expected or (min(len(word), len(expected)) >= 4 and
-                one_edit_apart(word, expected))
+        if all(token_matches(word, expected)
                 for word, expected in zip(candidate, target)):
             return True
+    for offset in range(max(0, len(words) - len(target))):
+        candidate = words[offset:offset + len(target) + 1]
+        for skipped in range(len(candidate)):
+            if len(candidate[skipped]) <= 2 and all(
+                    token_matches(word, expected) for word, expected in zip(
+                        candidate[:skipped] + candidate[skipped + 1:], target)):
+                return True
     # OCR sometimes removes the word boundary and absorbs a nearby glyph into
     # the final token (for example, "MISSIONSUCCESSF"). Compare one bounded
     # character window so a single OCR edit does not hide a known lifecycle cue.
@@ -657,6 +669,7 @@ class StartRestart:
         self._candidate_index = 0
         self._candidate_failures = 0
         self._recovery_candidates_dirty = False
+        self._recovery_context_initialized = False
         self._recovery_attempt_history: list[dict[str, Any]] = []
         self._awaiting_transition = 0
         self._previous_attempt: dict[str, Any] | None = None
@@ -1045,6 +1058,7 @@ class StartRestart:
                 # initialization cannot reliably detect the context change.
                 self._recovery_from = image.copy()
                 self._recovery_screen_image = image.copy()
+                self._recovery_context_initialized = False
                 self._recovery_started_at = float(elapsed_s)
                 # Confirmed input from the previous lifecycle cycle cannot
                 # establish progress for this new recovery opportunity.
@@ -1070,13 +1084,15 @@ class StartRestart:
                 _visual_similarity(self._recovery_from, image) < self.similarity_threshold)
             if recovery_progress:
                 # A changed screen establishes recovery progress, not active
-                # gameplay. Keep lifecycle ownership until active HUD evidence
-                # confirms the terminal transition.
+                # gameplay. A completed start attempt has already yielded
+                # input while its transition is assessed; preserve that yield
+                # when OCR cannot classify the new screen. Explicit lifecycle
+                # cues or a grounded candidate below can still reacquire it.
                 self._active_confirmations = 0
                 self._recovery_candidates_dirty = True
                 if matched_attempt and previous_execution_status == "completed":
                     self._previous_attempt = None
-                    self._yield_gameplay_after_attempt = False
+                    self._yield_gameplay_after_attempt = True
                     self._deferred_execution_feedback = None
             if active_evidence:
                 if observation_id != self._active_observation_id:
@@ -1126,7 +1142,7 @@ class StartRestart:
                 reason="waiting for prior native execution")
 
         new_recovery_context = (not was_recovering or
-            self._recovery_screen_image is None)
+            not self._recovery_context_initialized)
         if new_recovery_context:
             recovery_context_changed = not was_recovering
             if recovery_context_changed:
@@ -1150,6 +1166,7 @@ class StartRestart:
                 self._last_confirmed_script_id = None
                 self._last_confirmed_action = None
             self._recovery_screen_image = image.copy()
+            self._recovery_context_initialized = True
 
         screen_changed = (self._recovery_candidates_dirty or
             self._recovery_screen_image is not None and

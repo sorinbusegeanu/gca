@@ -48,6 +48,7 @@ from agents._gcastarter.observation_tools import (
 STRATEGIC_INTERVAL_S = 10.0
 STRATEGIC_SCREENSHOT_INTERVAL_S = 0.6
 STRATEGIC_TEXT_INPUT_TOKEN_LIMIT = 3000
+FAILURE_ATTRIBUTION_WINDOW_S = 0.5
 # Preserve enough compact episode evidence for summaries in later strategic
 # requests. At the maximum 600-second benchmark duration, the CPU can execute
 # around 3,000 200 ms scripts; 4,096 records retain that full history while
@@ -220,6 +221,9 @@ class GcaStarterGameplayMixin:
         self._lifecycle_seen_non_title = False
         self._lifecycle_state = "start"
         self._gameplay_confirmed = False
+        # OCR evidence becomes eligible when a completed lifecycle action
+        # yields input to CPU gameplay, even if lifecycle OCR stays unconfirmed.
+        self._gameplay_evidence_eligible_since = None
         self._episode_memory: list[dict[str, str]] = []
         self._gameplay_plan = ""
         self._objective_indicators: list[dict[str, Any]] = []
@@ -371,6 +375,7 @@ class GcaStarterGameplayMixin:
         # lifecycle state is still decided from the current screenshot.
         self._lifecycle_state = "unknown"
         self._gameplay_confirmed = False
+        self._gameplay_evidence_eligible_since = None
         self.explorer.arms = self._exploration_arms(list(dict.fromkeys(script_arms)))
         self.explorer.last_elapsed = -1.0
         if getattr(self, "_strategic_temp", None) is not None:
@@ -473,7 +478,7 @@ class GcaStarterGameplayMixin:
 
     def _take_lifecycle_buffered_evidence(self, kind: str, pending: Any,
                                              now: float) -> list[Any] | None:
-        """Buffer OCR measurements until gameplay is positively confirmed.
+        """Buffer OCR until active confirmation or a completed gameplay handoff.
 
         Recovery-screen values are discarded at confirmation. Rows from an OCR
         source explicitly classified active, or captured after confirmation,
@@ -490,9 +495,24 @@ class GcaStarterGameplayMixin:
                 buffer.append(pending.get_nowait())
             except queue.Empty:
                 break
-        if (getattr(self, "_lifecycle_state", "active") != "active" or
-                not bool(getattr(self, "_gameplay_confirmed", True))):
+        confirmed = (getattr(self, "_lifecycle_state", "active") == "active" and
+            bool(getattr(self, "_gameplay_confirmed", True)))
+        handoff_at = getattr(self, "_gameplay_evidence_eligible_since", None)
+        if not confirmed and not isinstance(handoff_at, (int, float)):
             return None
+        if not confirmed:
+            ready, deferred = [], deque(maxlen=buffer.maxlen)
+            while buffer:
+                item = buffer.popleft()
+                if not isinstance(item, (tuple, list)) or len(item) < 4:
+                    continue
+                source_time = item[2]
+                if isinstance(source_time, (int, float)) and float(source_time) > float(now):
+                    deferred.append(item)
+                elif isinstance(source_time, (int, float)) and float(source_time) >= float(handoff_at):
+                    ready.append(item)
+            buffer.extend(deferred)
+            return ready
         confirmed_at = getattr(self, "_lifecycle_confirmed_at", None)
         if confirmed_at is None:
             ready, deferred = [], deque(maxlen=buffer.maxlen)
@@ -1016,7 +1036,8 @@ class GcaStarterGameplayMixin:
         history = getattr(self, "_cpu_failure_execution_history", None)
         if history is None:
             history = getattr(self, "_score_execution_history", ())
-        interval = float(getattr(self, "_strategic_interval_s", STRATEGIC_INTERVAL_S))
+        interval = min(FAILURE_ATTRIBUTION_WINDOW_S, max(0.0, float(getattr(
+            self, "_strategic_interval_s", STRATEGIC_INTERVAL_S))))
         pending = getattr(self, "_pending_cpu_failure_feedback", None)
         pending_ids = getattr(self, "_pending_failure_event_ids", None)
         if not isinstance(pending_ids, set):
@@ -2031,6 +2052,7 @@ class GcaStarterGameplayMixin:
         generation = getattr(self, "_strategic_context_generation", None)
         interval = max(0.0, float(getattr(self, "_strategic_interval_s",
             STRATEGIC_INTERVAL_S)))
+        latest_by_target = getattr(self, "_spatial_target_evidence", {}) or {}
         for x, y in target_steps:
             matches = [row for row in evidence_rows if isinstance(row, Mapping) and
                 isinstance(row.get("coordinates"), (tuple, list)) and
@@ -2038,7 +2060,32 @@ class GcaStarterGameplayMixin:
                 abs(float(row["coordinates"][0]) - x) <= .005 and
                 abs(float(row["coordinates"][1]) - y) <= .005]
             applicable = False
-            for row in matches:
+            for historical_row in matches:
+                target_id = str(historical_row.get("target_id") or "")
+                current_row = (latest_by_target.get(target_id)
+                    if target_id and isinstance(latest_by_target, Mapping) else None)
+                row = current_row
+                if isinstance(current_row, Mapping):
+                    for key in ("source_timestamp_monotonic_s", "source_timestamp_s"):
+                        historical_time, current_time = (historical_row.get(key),
+                            current_row.get(key))
+                        if (isinstance(historical_time, (int, float)) and
+                                math.isfinite(float(historical_time)) and
+                                isinstance(current_time, (int, float)) and
+                                math.isfinite(float(current_time))):
+                            if float(historical_time) > float(current_time):
+                                row = historical_row
+                            break
+                # Keep historical request evidence for correlation, but current
+                # applicability follows the latest validated observation for
+                # that target identity.
+                if not isinstance(row, Mapping):
+                    row = historical_row
+                coordinates = row.get("coordinates")
+                if (not isinstance(coordinates, (tuple, list)) or len(coordinates) != 2 or
+                        abs(float(coordinates[0]) - x) > .005 or
+                        abs(float(coordinates[1]) - y) > .005):
+                    continue
                 if row.get("context_generation") != generation:
                     continue
                 supporting = {str(value) for value in
@@ -2250,6 +2297,7 @@ class GcaStarterGameplayMixin:
         self._lifecycle_state = result.state
         self._gameplay_confirmed = result.state == "active"
         if new_gameplay_attempt:
+            self._gameplay_evidence_eligible_since = None
             self._invalidate_score_context(reason=f"lifecycle_{result.state}",
                 source_observation_id=getattr(observation, "observation_id", None),
                 source_timestamp_s=float(observation.t),
@@ -2257,8 +2305,15 @@ class GcaStarterGameplayMixin:
             self._lifecycle_confirmed_at = None
             self._lifecycle_attempt_context_open = True
         elif result.state == "active" and not was_gameplay_confirmed:
+            self._gameplay_evidence_eligible_since = None
             self._lifecycle_confirmed_at = float(observation.t)
             self._lifecycle_attempt_context_open = False
+        elif (result.state in {"start", "restart"} and not result.owns_input and
+                status == "completed" and previous and
+                previous.get("source") == "gcastarter_lifecycle_script"):
+            # The current screenshot follows a physically completed lifecycle
+            # action. It is the earliest safe source boundary for gameplay OCR.
+            self._gameplay_evidence_eligible_since = float(observation.t)
         writer = getattr(self, "_trace_writer", None)
         if (writer is not None and result.state in {"start", "restart"} and
                 result.action is None):
@@ -2312,6 +2367,10 @@ class GcaStarterGameplayMixin:
             self._next_recovery_strategic_at = None
             self._strategic_recovery_recommendation = None
             return result.owns_input, None
+        if result.state in {"start", "restart"} and result.owns_input and result.action is not None:
+            # Lifecycle recovery is taking input ownership again. New OCR
+            # sources must wait for another completed handoff or active proof.
+            self._gameplay_evidence_eligible_since = None
         if (result.state in {"start", "restart"} and not result.owns_input and
                 result.status in {RecoveryStatus.WAITING_ACTIVE_CONFIRMATION,
                     RecoveryStatus.WAITING_RECOVERY_TRANSITION, RecoveryStatus.OCR_PENDING,
@@ -2438,6 +2497,9 @@ class GcaStarterGameplayMixin:
         self._active_script_source = "gcastarter_lifecycle_script"
         self._active_script_request_id = None
         self._lifecycle_script_ids.add(script_id)
+        provenance = getattr(self, "_script_provenance", None)
+        if isinstance(provenance, dict):
+            provenance[script_id] = "lifecycle_recovery"
         action, frames = self._script_action_chunk(self._active_script, 0,
             self._active_step_remaining_frames, fps=fps, final_chunk=True)
         action["steps"] = [{"keys": [], "buttons": [], "wheel": 0,
@@ -3611,7 +3673,11 @@ class GcaStarterGameplayMixin:
                 continue
             lifecycle_state = str(request_snapshot.get("lifecycle_state",
                 getattr(self, "_lifecycle_state", "unknown")))
-            if active_gameplay and bool(getattr(self, "_gameplay_confirmed", False)):
+            # Once lifecycle has yielded input, CPU gameplay and ordinary
+            # strategic scheduling are eligible even if the recovery context
+            # remains open. Recovery advice takes priority only while lifecycle
+            # still blocks gameplay.
+            if active_gameplay:
                 due_game_time = float(getattr(self, "_next_strategic_at", 0.0))
                 deadline = getattr(self, "_next_strategic_deadline_monotonic", None)
                 if deadline is None:
@@ -3620,8 +3686,7 @@ class GcaStarterGameplayMixin:
                     self._next_strategic_deadline_monotonic = deadline
                 due = time.monotonic() >= deadline
                 request_recovery_id = None
-            elif (not active_gameplay and recovery_id and
-                    lifecycle_state in {"start", "restart"} and recovery_ready and
+            elif (recovery_id and lifecycle_state in {"start", "restart"} and recovery_ready and
                     bool(getattr(getattr(self, "_start_restart", None),
                         "needs_strategic_assistance", False))):
                 deadline = getattr(self, "_next_recovery_strategic_deadline_monotonic", None)
@@ -3715,10 +3780,9 @@ class GcaStarterGameplayMixin:
                     request_snapshot.get("context_generation") or
                     latest[4].get("episode_id") != request_snapshot.get("episode_id") or
                     not same_lifecycle_context or
-                    (request_recovery_id is None and not (
-                        (latest[1] and bool(getattr(self, "_gameplay_confirmed", False))) or
-                        (not latest[1] and latest[2] is None and
-                            str(latest[4].get("lifecycle_state", "unknown")) == "unknown"))) or
+                    (request_recovery_id is None and not (latest[1] or
+                        (latest[2] is None and str(latest[4].get(
+                            "lifecycle_state", "unknown")) == "unknown"))) or
                     (request_recovery_id is not None and
                         (latest[2] != request_recovery_id or
                          not latest[3] or not recovery_ready or
@@ -5120,6 +5184,11 @@ class GcaStarterGameplayMixin:
                 "execution_id": history_record.get("script_execution_id"),
                 "script_execution_id": history_record.get("script_execution_id"),
                 "source": history_record.get("source"),
+                "execution_kind": ("lifecycle_recovery" if history_record.get("source") ==
+                    "gcastarter_lifecycle_script" else "gameplay"),
+                "script_provenance": (getattr(self, "_script_provenance", {}) or {}).get(
+                    script_id, "lifecycle_recovery" if history_record.get("source") ==
+                        "gcastarter_lifecycle_script" else None),
                 "physical_execution_status": physical_status,
                 "physical_execution_verified": history_record.get(
                     "physical_execution_verified"),
@@ -5146,7 +5215,7 @@ class GcaStarterGameplayMixin:
                 if request_to_yield is not None:
                     self._preserve_active_script_for_strategic_batch(request_to_yield)
             self._publish_strategic_scheduler_snapshot(observation,
-                active_gameplay=active_gameplay)
+                active_gameplay=bool(active_gameplay or not lifecycle_handled))
         action_id = None
         if lifecycle_handled:
             if native_execution_pending and previous is not None:
@@ -5452,6 +5521,8 @@ class GcaStarterGameplayMixin:
                 for step in script_steps]
             self._trace_writer.emit("gcastarter.script_arbitration", {
                 "selected_source": source if chosen is not None else "none",
+                "execution_kind": ("lifecycle_recovery" if source ==
+                    "gcastarter_lifecycle_script" else "gameplay"),
                 "script_provenance": (getattr(self, "_script_provenance", {}) or {}).get(
                     self._active_script.get("script_id") if self._active_script else "",
                     "cpu_generated"),

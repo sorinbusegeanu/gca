@@ -252,9 +252,6 @@ def _complete_numeric_reading(raw):
     if not separators:
         return sign + str(int(value))
 
-    grouped = re.fullmatch(r"\d{1,3}([,.'])\d{3}(?:\1\d{3})+", value)
-    if grouped:
-        return sign + re.sub(r"[.,']", "", value)
     if len(separators) == 1:
         separator = separators[0]
         head, tail = value.split(separator, 1)
@@ -266,6 +263,12 @@ def _complete_numeric_reading(raw):
             # A single three-digit comma/dot suffix is locale ambiguous.
             return None
         return sign + head + "." + tail
+
+    # A single separator is resolved as decimal or ambiguous above. Only
+    # multi-group forms reach this thousands-separator validation.
+    grouped = re.fullmatch(r"\d{1,3}([,.'])\d{3}(?:\1\d{3})+", value)
+    if grouped:
+        return sign + re.sub(r"[.,']", "", value)
 
     separator = separators[-1]
     if separator == "'":
@@ -284,6 +287,7 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     lines = _joined_lines([region for region in regions if not region.get("targeted")])
     targeted_numeric_scores = []
     targeted_score_unresolved = False
+    targeted_resource_unresolved_indices = set()
     score_numeric_unresolved = False
     for index, region in enumerate(regions):
         if not region.get("targeted"):
@@ -298,17 +302,54 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
                 continue
             if "high score" in name.casefold() or "best score" in name.casefold():
                 continue
+        elif region.get("indicator_kind") == "resource":
+            numeric_text = re.sub(rf"^{re.escape(name)}\s*[:：]?\s*", "",
+                recognized, count=1, flags=re.I)
+            if re.fullmatch(r"[\s\d.,'+/-]+", numeric_text):
+                parts = re.split(r"\s*/\s*", numeric_text.strip())
+                if (len(parts) > 2 or any(_complete_numeric_reading(part) is None
+                        for part in parts)):
+                    targeted_resource_unresolved_indices.add(index)
         label = "Score" if region.get("indicator_kind") == "score" else name
         label_present = re.search(rf"\b{re.escape(label)}\b", recognized, re.I)
-        if label_present or re.search(r"[$£€]\s*[+-]?[0-9]|\b[+-]?[0-9]+(?:[.,][0-9]+)?\s*(?:pts?\.?|points?)\b",
+        if region.get("indicator_kind") == "score" and label_present:
+            candidates = list(re.finditer(
+                r"\b(?:current\s+)?score\s*[:#]?\s*[$£€]?\s*"
+                r"([+-]?[0-9][0-9\s.,'+-]*)", recognized, re.I))
+            current_match = next((match for match in candidates if not re.search(
+                r"\b(?:high|best)\s*$", recognized[:match.start()], re.I)), None)
+            if current_match is not None:
+                parsed_number = _complete_numeric_reading(current_match.group(1))
+                if parsed_number is None:
+                    targeted_score_unresolved = True
+                    continue
+                # Keep adjacent values such as High Score in the validated
+                # text; downstream extraction still needs that distinction.
+                target_text = recognized
+                targeted_numeric_scores.append((parsed_number, index,
+                    list(region["bbox"])))
+            else:
+                continue
+        elif label_present or re.search(r"[$£€]\s*[+-]?[0-9]|\b[+-]?[0-9]+(?:[.,][0-9]+)?\s*(?:pts?\.?|points?)\b",
                 recognized, re.I):
             target_text = recognized
+            if region.get("targeted") and region.get("indicator_kind") == "resource" and label_present:
+                target_start = label_present.start()
+                other_labels = [str(candidate.get("indicator_name") or "").strip()
+                    for candidate in regions if candidate.get("targeted") and
+                    candidate.get("indicator_kind") == "resource" and
+                    str(candidate.get("indicator_name") or "").strip().casefold() != name.casefold()]
+                other_starts = [match.start() for other_name in other_labels
+                    if (match := re.search(rf"\b{re.escape(other_name)}\b",
+                        recognized[target_start + len(name):], re.I))]
+                if other_starts:
+                    target_text = recognized[target_start:target_start + len(name) +
+                        min(other_starts)]
         elif region.get("indicator_kind") == "score":
-            numeric = re.search(r"[+-]?[0-9][0-9\s.,']*", recognized)
-            if numeric is None:
-                continue
             if re.fullmatch(r"[\s\d.,'+-]+", recognized):
-                parsed_number = _complete_numeric_reading(numeric.group(0))
+                # Validate the full OCR crop. Taking the first numeric prefix
+                # would turn malformed values such as 12-34 into a valid 12.
+                parsed_number = _complete_numeric_reading(recognized)
                 if parsed_number is None:
                     targeted_score_unresolved = True
                     continue
@@ -475,7 +516,8 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
                 if match.group(3) is not None else None)
             indicator = {"kind": match.group(1), "value": parsed_value,
                 "max_value": parsed_max,
-                "numeric_unresolved": (match.group(2) is not None and parsed_value is None),
+                "numeric_unresolved": ((match.group(2) is not None and parsed_value is None) or
+                    bool(set(line["region_indices"]) & targeted_resource_unresolved_indices)),
                 "text": raw_text, "source_region_indices": line["region_indices"],
                 "source_bbox": line["bbox"], "confidence": confidence,
                 "targeted": bool(set(line["region_indices"]) & targeted_indices)}

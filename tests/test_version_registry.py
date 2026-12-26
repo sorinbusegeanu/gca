@@ -70,8 +70,8 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.4.8"
-    assert BENCHMARK_VERSION == "V3.4.8-GCA-Starter"
+    assert VERSION == "V3.4.15"
+    assert BENCHMARK_VERSION == "V3.4.15-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
@@ -134,6 +134,13 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     assert "V3.4.5 validates all score candidates and combined indicator definitions" in profile["profile_description"]
     assert "V3.4.7 applies configured GameScaling reasoning and history length in the standalone policy" in profile["profile_description"]
     assert "V3.4.8 fixes target-scoped spatial evidence, recovery continuity and score validation" in profile["profile_description"]
+    assert "V3.4.9 preserves each structured V6 spatial target" in profile["profile_description"]
+    assert "V3.4.10 preserves gameplay input yield when a completed start action changes the screen but OCR cannot classify it" in profile["profile_description"]
+    assert "V3.4.11 schedules ordinary strategic gameplay requests whenever CPU gameplay is eligible" in profile["profile_description"]
+    assert "V3.4.12 admits gameplay OCR evidence from the source-time boundary after a completed lifecycle action yields input" in profile["profile_description"]
+    assert "V3.4.13 recognizes lifecycle phrases when OCR inserts one short noise token between phrase words" in profile["profile_description"]
+    assert "V3.4.14 restricts targeted resource OCR to its named indicator when a wide crop also contains neighboring labels" in profile["profile_description"]
+    assert "V3.4.15 attributes OCR failure feedback only to verified actions completed within the latest 0.5 seconds before its source observation" in profile["profile_description"]
     assert "V3.4.8" in profile["profile_description"]
     assert "V3.3.108 grounds V5 object roles in game rules and temporal or outcome evidence" in profile["profile_description"]
     assert "prevents a positive active-game classification from being overridden by similarity to the initial screen" in profile["profile_description"]

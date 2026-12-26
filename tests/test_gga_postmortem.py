@@ -348,6 +348,35 @@ def test_strategic_provenance_and_recommendation_influence_are_counted_separatel
     assert metrics["direct_recommendation_influence_count"] == 1
 
 
+def test_lifecycle_recovery_execution_is_separate_from_gameplay_invocations():
+    events = [
+        _event("gcastarter.script_arbitration", 1, {
+            "script_id": "restart-space", "script_execution_id": "recovery",
+            "selected_source": "gcastarter_lifecycle_script", "dispatched_ms": 100,
+            "script_provenance": "lifecycle_recovery", "execution_kind": "lifecycle_recovery"}),
+        _event("gcastarter.gameplay_execution_evidence", 1.1, {
+            "script_id": "restart-space", "script_execution_id": "recovery",
+            "physical_execution_status": "completed", "physical_execution_verified": True,
+            "step_index": 0, "required_step_count": 1}),
+        _event("gcastarter.script_arbitration", 2, {
+            "script_id": "move", "script_execution_id": "gameplay",
+            "selected_source": "gcastarter_cpu_script", "dispatched_ms": 100,
+            "script_provenance": "cpu_generated", "execution_kind": "gameplay"}),
+        _event("gcastarter.gameplay_execution_evidence", 2.1, {
+            "script_id": "move", "script_execution_id": "gameplay",
+            "physical_execution_status": "completed", "physical_execution_verified": True,
+            "step_index": 0, "required_step_count": 1}),
+    ]
+
+    metrics = _strategic_metrics(events, {})
+
+    assert metrics["completed_script_count"] == 2
+    assert metrics["completed_gameplay_script_count"] == 1
+    assert metrics["completed_lifecycle_recovery_script_count"] == 1
+    assert metrics["cpu_generated_script_execution_count"] == 1
+    assert metrics["executed_script_count"] == 1
+
+
 def test_strategic_requests_reconcile_invalidated_failed_completed_and_pending():
     events = [
         _event("model.request.created", .1, {"request_type": "strategic_scripts"},

@@ -149,6 +149,8 @@ def test_recovery_ocr_buffers_valid_gameplay_evidence_and_discards_recovery_scre
     policy._pending_gameplay_text_results.put((0, [{"text": "GAME OVER"}],
         1.2, "results-screen"))
     policy._score_context_generation = 0
+    policy._indicator_baselines = {}
+    policy._objective_indicators = []
     policy._lifecycle_state = "restart"
     policy._gameplay_confirmed = False
     policy._lifecycle_confirmed_at = None
@@ -190,6 +192,71 @@ def test_recovery_ocr_buffers_valid_gameplay_evidence_and_discards_recovery_scre
     policy._collect_gameplay_text_observations(2.1)
     assert [row["source_observation_id"] for row in policy._gameplay_text_observations] == [
         "active-1"]
+
+
+def test_completed_lifecycle_handoff_releases_only_post_boundary_ocr_evidence():
+    import queue
+    from collections import deque
+    from agents.gcastarter import GcaStarterPolicy
+
+    policy = GcaStarterPolicy.__new__(GcaStarterPolicy)
+    policy._pending_score_results = queue.SimpleQueue()
+    policy._pending_indicator_results = queue.SimpleQueue()
+    policy._pending_gameplay_text_results = queue.SimpleQueue()
+    policy._score_context_generation = 0
+    policy._indicator_baselines = {}
+    policy._objective_indicators = []
+    policy._lifecycle_state = "start"
+    policy._gameplay_confirmed = False
+    policy._gameplay_evidence_eligible_since = None
+    policy._recovery_measurement_buffers = {name: deque(maxlen=16)
+        for name in ("score", "indicators", "text")}
+    policy._score_execution_history = ()
+    policy._gameplay_text_observations = deque(maxlen=16)
+    policy._strategic_interval_s = 10
+    policy._emit_debug_event = lambda *_args: None
+    policy._failure_feedback_execution_ids = set()
+    policy._cpu_failure_execution_history = []
+    policy._failure_assessment_keys = set()
+    policy._register_discovered_control_candidates = lambda *_args: None
+
+    policy._pending_score_results.put((0, 5000, 1.0, "menu", None))
+    policy._pending_indicator_results.put((0, [{"name": "Ore", "value": "3"}],
+        1.0, "menu"))
+    policy._pending_gameplay_text_results.put((0, [{"text": "PLAY"}], 1.0, "menu"))
+    assert policy._collect_score_readings(2.0) == ()
+    assert policy._collect_indicator_changes(2.0) == []
+    policy._collect_gameplay_text_observations(2.0)
+
+    # A delayed pre-handoff OCR completion must remain ineligible too.
+    policy._pending_score_results.put((0, 5000, 1.5, "late-menu", None))
+    policy._pending_indicator_results.put((0, [{"name": "Ore", "value": "4"}],
+        1.5, "late-menu"))
+    policy._pending_gameplay_text_results.put((0, [{"text": "PLAY"}], 1.5, "late-menu"))
+    policy._gameplay_evidence_eligible_since = 2.0
+    policy._pending_score_results.put((0, 5180, 2.1, "game", None))
+    policy._pending_indicator_results.put((0, [{"name": "Ore", "value": "5"}],
+        2.1, "game"))
+    policy._pending_gameplay_text_results.put((0, [{"text": "enemy visible"}],
+        2.1, "game"))
+    readings = policy._collect_score_readings(2.2)
+    assert [(row["value"], row["source_observation_id"]) for row in readings] == [
+        (5180, "game")]
+    from agents._gcastarter.cpu import NotebookExplorer
+    policy.explorer = NotebookExplorer()
+    policy.explorer._score_reward(readings, reward_eligible=False)
+    assert policy.explorer.last_cumulative_score == 5180
+    assert not any(any(stats) for stats in policy.explorer.stats.values())
+    policy._collect_indicator_changes(2.2)
+    policy._collect_gameplay_text_observations(2.2)
+    assert [row["source_observation_id"] for row in policy._gameplay_text_observations] == [
+        "game"]
+
+    # A later lifecycle reacquisition closes the gate for future sources.
+    policy._gameplay_evidence_eligible_since = None
+    policy._pending_score_results.put((0, 5200, 2.3, "recovery", None))
+    assert policy._collect_score_readings(2.4) == ()
+    assert list(policy._recovery_measurement_buffers["score"])[0][3] == "recovery"
 
 
 def test_latest_valid_score_retains_null_and_ignores_out_of_order_ocr():
@@ -3267,6 +3334,47 @@ def test_spatial_evidence_is_target_scoped_and_old_findings_keep_original_age():
     assert policy._script_is_applicable("two-targets", 50, now_monotonic=50)
 
 
+def test_latest_validated_target_coordinates_supersede_historical_persistent_evidence():
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._strategic_interval_s = 10
+    policy._strategic_context_generation = 6
+    policy._script_library = SimpleNamespace(scripts={
+        "old-coordinate": {"steps": [{"mouse_buttons": ["left"],
+            "mouse_position": [.2, .3], "duration_ms": 100}]},
+        "unchanged-coordinate": {"steps": [{"mouse_buttons": ["left"],
+            "mouse_position": [.8, .7], "duration_ms": 100}]}})
+    old_a = {"target_id": "blue door", "coordinates": (.2, .3),
+        "persistence": "persistent", "source_observation_ids": ["old"],
+        "source_timestamp_monotonic_s": 1, "context_generation": 6}
+    old_b = {"target_id": "green door", "coordinates": (.8, .7),
+        "persistence": "persistent", "source_observation_ids": ["old"],
+        "source_timestamp_monotonic_s": 1, "context_generation": 6}
+    source = {"context_generation": 6, "screenshot_observation_ids": ["old"],
+        "spatial_findings_present": True,
+        "spatial_target_evidence": [old_a, old_b]}
+    policy._strategic_request_sources = {"request": source}
+    policy._script_origin_request_ids = {"old-coordinate": "request",
+        "unchanged-coordinate": "request"}
+    policy._spatial_target_evidence = {"blue door": {**old_a,
+        "coordinates": (.4, .5), "source_observation_ids": ["new"],
+        "source_timestamp_monotonic_s": 9}, "green door": old_b}
+
+    assert not policy._script_is_applicable("old-coordinate", 10, now_monotonic=10)
+    assert policy._script_is_applicable("unchanged-coordinate", 10, now_monotonic=10)
+    staged_current = {"context_generation": 6, "screenshot_observation_ids": ["new"],
+        "spatial_findings_present": True, "spatial_target_evidence": [
+            {**old_a, "coordinates": (.4, .5), "source_observation_ids": ["new"],
+             "source_timestamp_monotonic_s": 11}]}
+    policy._script_library.scripts["new-coordinate"] = {"steps": [{
+        "mouse_buttons": ["left"], "mouse_position": [.4, .5], "duration_ms": 100}]}
+    policy._script_origin_request_ids["new-coordinate"] = "request"
+    assert policy._script_is_applicable("new-coordinate", 12, now_monotonic=12,
+        source_override=staged_current)
+
+
 def test_current_spatial_response_refreshes_only_the_named_target():
     from agents._gcastarter.gameplay import _parse_spatial_target_findings
 
@@ -5902,6 +6010,83 @@ def test_scheduler_waits_for_start_restart_strategic_assistance_eligibility():
     asyncio.run(run())
 
 
+def test_scheduler_allows_ordinary_request_when_lifecycle_yielded_cpu_ownership():
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    async def run():
+        submitted = asyncio.Event()
+        observation = SimpleNamespace(t=5.0, observation_id="yielded", episode_id="e1")
+        policy = SimpleNamespace(cpu_only=False, client=object(), _script_library=object(),
+            _gameplay_confirmed=False, _lifecycle_state="restart", _next_strategic_at=0.0,
+            _strategic_interval_s=10.0, _strategic_task=None, _strategic_submission=None,
+            _strategic_context_generation=2, _strategic_scheduler_wake=asyncio.Event(),
+            _strategic_latest_snapshot=(observation, True, None, False, {
+                "context_generation": 2, "episode_id": "e1",
+                "lifecycle_state": "restart", "recovery_id": None}),
+            _strategic_worker_tasks=set(), _start_restart=SimpleNamespace(
+                needs_strategic_assistance=False))
+        policy._strategic_scheduler_wake.set()
+        policy._prepare_strategic_request = lambda *args: ("prompt", [], [], [], {})
+        def submit(obs, *, recovery_id=None, **kwargs):
+            policy.request_kind = recovery_id
+            policy._strategic_submission = {"request_id": "ordinary"}
+            policy._strategic_task = asyncio.create_task(asyncio.sleep(0))
+            submitted.set()
+            return True
+        policy._submit_strategic_request_internal = submit
+        scheduler = asyncio.create_task(GcaStarterGameplayMixin._run_strategic_scheduler(policy))
+        try:
+            await asyncio.wait_for(submitted.wait(), 1)
+            assert policy.request_kind is None
+        finally:
+            scheduler.cancel()
+            await asyncio.gather(scheduler, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_scheduler_prefers_ordinary_request_when_gameplay_and_recovery_are_both_eligible():
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    async def run():
+        submitted = asyncio.Event()
+        observation = SimpleNamespace(t=20.0, observation_id="yielded-with-recovery",
+            episode_id="e-recovery-yielded")
+        policy = SimpleNamespace(cpu_only=False, client=object(), _script_library=object(),
+            _gameplay_confirmed=False, _lifecycle_state="start", _next_strategic_at=0.0,
+            _strategic_interval_s=10.0, _strategic_task=None, _strategic_submission=None,
+            _strategic_context_generation=4, _strategic_scheduler_wake=asyncio.Event(),
+            _strategic_latest_snapshot=(observation, True, "recovery-1", True, {
+                "context_generation": 4, "episode_id": "e-recovery-yielded",
+                "lifecycle_state": "start", "recovery_id": "recovery-1"}),
+            _strategic_worker_tasks=set(), _start_restart=SimpleNamespace(
+                needs_strategic_assistance=True))
+        policy._strategic_scheduler_wake.set()
+        policy._prepare_strategic_request = lambda *args: ("gameplay prompt", [], [], [], {})
+
+        def submit(_obs, *, recovery_id=None, **_kwargs):
+            policy.request_kind = recovery_id
+            policy._strategic_submission = {"request_id": "ordinary-with-recovery-context"}
+            policy._strategic_task = asyncio.create_task(asyncio.sleep(0))
+            submitted.set()
+            return True
+
+        policy._submit_strategic_request_internal = submit
+        task = asyncio.create_task(GcaStarterGameplayMixin._run_strategic_scheduler(policy))
+        try:
+            await asyncio.wait_for(submitted.wait(), 1)
+            assert policy.request_kind is None
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+
+
 def test_independent_scheduler_submits_normal_request_during_unresolved_unknown_state():
     import asyncio
     from types import SimpleNamespace
@@ -7512,7 +7697,7 @@ def test_episode_memory_budget_summary_reports_remaining_words_and_update_replac
     assert "SPATIAL: 4/30 used, 26 available" in rendered
     assert "UPDATE replaces its old entry and can move categories" in rendered
     assert "MERGE removes its source entries before adding the merged entry" in rendered
-    assert "SPATIAL ADD/UPDATE/MERGE replaces the previous spatial snapshot" in rendered
+    assert "V6 structured records update by target identity" in rendered
     assert "TECHNIQUES: 0/100 used, 100 available" in rendered
 
 
@@ -7709,6 +7894,62 @@ def test_cpu_score_baseline_corrects_after_three_consistent_anomalies_without_re
     assert not any(any(stats) for stats in explorer.stats.values())
 
 
+def test_rising_anomalous_score_trajectory_corrects_erroneous_baseline_without_reward():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer()
+    explorer.last_cumulative_score = 100
+    explorer.last_score_source_timestamp = 1.0
+    readings = [{"value": value, "source_timestamp_s": timestamp,
+        "source_observation_id": f"rise-{timestamp}", "verified_executions": ()}
+        for value, timestamp in ((1200, 2.0), (1300, 3.0), (1400, 4.0))]
+
+    explorer._score_reward(readings, True)
+
+    assert explorer.last_cumulative_score == 1400
+    assert readings[-1]["attribution_status"] == "score_baseline_corrected"
+    assert not any(any(stats) for stats in explorer.stats.values())
+
+
+def test_score_anomaly_confirmation_requires_distinct_ordered_observations():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer()
+    explorer.last_cumulative_score = 100
+    explorer.last_score_source_timestamp = 1.0
+    readings = [
+        {"value": 1200, "source_timestamp_s": 2.0,
+         "source_observation_id": "same", "verified_executions": ()},
+        {"value": 1300, "source_timestamp_s": 3.0,
+         "source_observation_id": "same", "verified_executions": ()},
+        {"value": 1400, "source_timestamp_s": 4.0,
+         "source_observation_id": "different", "verified_executions": ()},
+    ]
+
+    explorer._score_reward(readings, True)
+
+    assert explorer.last_cumulative_score == 100
+    assert [row["attribution_status"] for row in readings] == [
+        "score_anomaly_pending_confirmation", "score_anomaly_duplicate_observation",
+        "score_anomaly_pending_confirmation"]
+
+
+def test_inconsistent_score_anomaly_magnitude_does_not_replace_baseline():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer()
+    explorer.last_cumulative_score = 100
+    explorer.last_score_source_timestamp = 1.0
+    readings = [{"value": value, "source_timestamp_s": timestamp,
+        "source_observation_id": f"o{timestamp}", "verified_executions": ()}
+        for value, timestamp in ((1200, 2.0), (1300, 3.0), (1800, 4.0))]
+
+    explorer._score_reward(readings, True)
+
+    assert explorer.last_cumulative_score == 100
+    assert readings[-1]["attribution_status"] == "score_anomaly_pending_confirmation"
+
+
 def test_buffered_score_trajectory_uses_cpu_baseline_then_resumes_reward():
     import queue
     from collections import deque
@@ -7876,3 +8117,34 @@ def test_harvest_indicator_omission_and_invalid_replacement_preserve_catalogue()
     assert [item["name"] for item in omitted._objective_indicators] == ["Existing"]
     assert [item["name"] for item in invalid._objective_indicators] == ["Existing"]
     assert explicitly_empty._objective_indicators == []
+
+
+def test_failure_attribution_ignores_older_actions_outside_recent_observation_window():
+    from collections import deque
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._failure_message_events = [{"failure_event_id": "failure-cavebots",
+        "source_timestamp_s": 7.6, "association_status": "unresolved_no_execution_evidence",
+        "revision": 1}]
+    policy._cpu_failure_execution_history = [
+        {"execution_id": "older-click", "physical_execution_status": "completed",
+         "arm": ("script", "click-other"), "started_at_s": 6.4, "completed_at_s": 6.8,
+         "requested_inputs": {"keys": [], "mouse_buttons": ["left"],
+            "mouse_position": [.875, .8], "wheel": 0}},
+        {"execution_id": "failed-click", "physical_execution_status": "completed",
+         "arm": ("script", "click-wall"), "started_at_s": 7.2, "completed_at_s": 7.6,
+         "requested_inputs": {"keys": [], "mouse_buttons": ["left"],
+            "mouse_position": [.125, .6], "wheel": 0}},
+    ]
+    policy._strategic_interval_s = 15.0
+    policy._pending_cpu_failure_feedback = deque()
+    policy._pending_failure_event_ids = set()
+    policy._processed_failure_event_ids = set()
+
+    policy._resolve_pending_failure_events(7.6)
+
+    failure = policy._failure_message_events[0]
+    assert failure["association_status"] == "unique_verified_execution"
+    assert failure["execution_id"] == "failed-click"
+    assert failure["target_coordinates"] == [.125, .6]

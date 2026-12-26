@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import hashlib
 import json
 import re
 from typing import Any, Mapping
@@ -241,7 +242,8 @@ def _apply_memory_updates(memory: Any, updates: Any, *, enforce_budget: bool
 
     if spatial_replaced:
         staged = [entry for entry in staged
-                  if entry["category"] != "SPATIAL" or entry["id"] in spatial_touched]
+                  if entry["category"] != "SPATIAL" or entry["id"] in spatial_touched or
+                  entry["id"].startswith("v6-spatial-")]
     if enforce_budget:
         return validate_episode_memory(staged)
     result = [_validated_entry(entry) for entry in staged]
@@ -310,6 +312,9 @@ def apply_memory_updates_compacted(
                 kept_touched.append(entry)
                 available -= words
                 continue
+            if category == "SPATIAL" and entry["id"].startswith("v6-spatial-"):
+                dropped_ids.append(entry["id"])
+                continue
             content = _fit_memory_note(entry["content"], available)
             if content:
                 kept_touched.append({**entry, "content": content})
@@ -359,11 +364,13 @@ def format_episode_memory_budget(memory: Any) -> str:
             "counts are before this response's operations:\n" + "\n".join(lines) +
             "\nFinal budgets are checked after the complete batch: UPDATE replaces "
             "its old entry and can move categories; REMOVE frees its entry; MERGE "
-            "removes its source entries before adding the merged entry; any SPATIAL "
-            "ADD/UPDATE/MERGE replaces the previous spatial snapshot. The final "
+            "removes its source entries before adding the merged entry; ordinary SPATIAL "
+            "updates replace the previous snapshot, while V6 structured records update "
+            "by target identity. The final "
             "batch commits atomically; if it overflows, runtime trims or omits "
-            "touched entries at word boundaries. Keep facts concise so qualifiers "
-            "are not lost.")
+            "ordinary touched notes at word boundaries. V6 spatial records are kept "
+            "or dropped whole if the 30-word budget overflows. Keep facts concise "
+            "so qualifiers are not lost.")
 
 
 def legacy_findings_updates(memory: Any, findings: str) -> list[dict[str, str]]:
@@ -375,20 +382,51 @@ def legacy_findings_updates(memory: Any, findings: str) -> list[dict[str, str]]:
               "EFFECTIVE": "TECHNIQUES", "FAILURES": "FAILURES",
               "INEFFECTIVE": "FAILURES", "SPATIAL": "SPATIAL"}
     buckets: dict[str, list[str]] = {}
+    spatial_records: dict[str, str] = {}
     current: str | None = None
     for line in findings.splitlines():
         match = re.match(r"^\s*([A-Za-z_]+):\s*(.*)$", line)
         if match:
-            current = labels.get(match.group(1).upper())
+            label = match.group(1).upper()
+            current = labels.get(label)
             if current:
-                buckets.setdefault(current, []).append(match.group(2).strip())
+                content = match.group(2).strip()
+                if label == "SPATIAL":
+                    structured = re.fullmatch(
+                        r"target=(?P<target>[^;\n]{1,100});\s*"
+                        r"coordinates=\(\s*(?P<x>(?:0(?:\.\d+)?|1(?:\.0+)?))\s*,\s*"
+                        r"(?P<y>(?:0(?:\.\d+)?|1(?:\.0+)?))\s*\);\s*"
+                        r"persistence=(?P<persistence>moving|persistent);\s*"
+                        r"evidence=(?P<evidence>[^\n]{3,240})", content, re.I)
+                    if structured:
+                        target = " ".join(structured.group("target").casefold().split())
+                        identity = hashlib.sha256(target.encode("utf-8")).hexdigest()[:20]
+                        record = (f"SPATIAL: target={structured.group('target').strip()}; "
+                            f"coordinates=({structured.group('x')},{structured.group('y')}); "
+                            f"persistence={structured.group('persistence').lower()}; "
+                            f"evidence={structured.group('evidence').strip()}")
+                        spatial_records[identity] = record
+                    else:
+                        buckets.setdefault(current, []).append(content)
+                else:
+                    buckets.setdefault(current, []).append(content)
         elif current and line.strip():
             buckets[current].append(line.strip())
-    if not buckets:
+    if not buckets and not spatial_records:
         buckets["MECHANICS"] = [findings.strip()]
     updates: list[dict[str, str]] = [
         {"op": "REMOVE", "entry_id": entry["id"]}
-        for entry in entries if entry["id"].startswith("legacy-")]
+        for entry in entries if entry["id"].startswith("legacy-") and
+        entry["category"] != "SPATIAL"]
+    existing_spatial = {entry["id"]: entry for entry in entries
+        if entry["id"].startswith("v6-spatial-") and entry["category"] == "SPATIAL"}
+    for identity, content in spatial_records.items():
+        entry_id = f"v6-spatial-{identity}"
+        if entry_id in existing_spatial:
+            updates.append({"op": "UPDATE", "entry_id": entry_id, "content": content})
+        else:
+            updates.append({"op": "ADD", "id": entry_id,
+                "category": "SPATIAL", "content": content})
     for category, lines in buckets.items():
         content = " ".join(" ".join(lines).split())
         content = " ".join(content.split()[:CATEGORY_WORD_BUDGETS[category]])
