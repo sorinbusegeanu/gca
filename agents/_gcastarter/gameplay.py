@@ -1354,7 +1354,8 @@ class GcaStarterGameplayMixin:
             "arm": ("script", script_id), "started_at_s": float(start_time),
             "completed_at_s": float(completed_at_s),
             "requested_inputs": requested_inputs,
-            "physical_execution_status": physical}
+            "physical_execution_status": physical,
+            "context_generation": int(getattr(self, "_score_context_generation", 0))}
         for recorded in failure_history:
             if (recorded.get("execution_id") == execution_id and
                     recorded.get("step_index") == step_index):
@@ -1370,6 +1371,7 @@ class GcaStarterGameplayMixin:
             "arm": ("script", script_id),
             "started_at_s": float(start_time),
             "completed_at_s": float(completed_at_s),
+            "context_generation": int(getattr(self, "_score_context_generation", 0)),
             "input_bearing": input_bearing,
             "requested_inputs": requested_inputs,
             "physical_execution_status": physical}
@@ -1389,6 +1391,9 @@ class GcaStarterGameplayMixin:
 
     def _recovery_execution_source_is_gameplay(self, source_id: Any,
                                                timestamp_s: Any) -> bool:
+        handoff_at = getattr(self, "_gameplay_evidence_eligible_since", None)
+        if isinstance(handoff_at, (int, float)):
+            return isinstance(timestamp_s, (int, float)) and float(timestamp_s) >= float(handoff_at)
         confirmed_at = getattr(self, "_lifecycle_confirmed_at", None)
         if confirmed_at is None:
             return bool(getattr(self, "_gameplay_confirmed", False))
@@ -1410,14 +1415,18 @@ class GcaStarterGameplayMixin:
         evidence = getattr(self, "_recovery_execution_evidence", None)
         if evidence is None:
             evidence = self._recovery_execution_evidence = deque(maxlen=512)
-        if getattr(self, "_gameplay_confirmed", False):
+        handoff_at = getattr(self, "_gameplay_evidence_eligible_since", None)
+        gameplay_eligible = (getattr(self, "_gameplay_confirmed", False) or
+            isinstance(handoff_at, (int, float)))
+        if gameplay_eligible:
             while evidence:
                 item = evidence.popleft()
                 if self._recovery_execution_source_is_gameplay(
                         item.get("source_observation_id"), item.get("timestamp_s")):
                     self._record_score_execution(item["previous"], item["physical"],
                         item["timestamp_s"])
-            self._record_score_execution(previous, physical, timestamp_s)
+            if self._recovery_execution_source_is_gameplay(observation_id, timestamp_s):
+                self._record_score_execution(previous, physical, timestamp_s)
             return
         if physical != "pending":
             evidence.append({"previous": dict(previous), "physical": str(physical),
@@ -2207,6 +2216,7 @@ class GcaStarterGameplayMixin:
             "gcastarter_lifecycle_script" else None
         prior_lifecycle_state = str(getattr(self, "_lifecycle_state", "unknown"))
         prior_recovery = getattr(self, "_lifecycle_recovery", None)
+        yielded_gameplay_reacquired = False
         if (isinstance(prior_recovery, dict) and previous and
                 previous.get("start_restart_attempt_id") and physical_status in {
                     "completed", "failed", "partial", "mismatch", "interrupted", "unverified"}):
@@ -2291,6 +2301,9 @@ class GcaStarterGameplayMixin:
                         elapsed_s=float(observation.t))
                     self._start_restart_eval_complete_emitted = True
         was_gameplay_confirmed = bool(getattr(self, "_gameplay_confirmed", False))
+        yielded_gameplay_reacquired = (
+            isinstance(getattr(self, "_gameplay_evidence_eligible_since", None), (int, float)) and
+            result.state in {"start", "restart"} and result.owns_input)
         new_gameplay_attempt = (result.state in {"start", "restart"} and
             result.owns_input and
             not bool(getattr(self, "_lifecycle_attempt_context_open", False)))
@@ -2314,6 +2327,26 @@ class GcaStarterGameplayMixin:
             # The current screenshot follows a physically completed lifecycle
             # action. It is the earliest safe source boundary for gameplay OCR.
             self._gameplay_evidence_eligible_since = float(observation.t)
+        elif (result.state == "unknown" and not result.owns_input and
+                result.reason == "completed lifecycle input yielded gameplay" and
+                status == "completed" and previous and
+                previous.get("source") == "gcastarter_lifecycle_script"):
+            self._gameplay_evidence_eligible_since = float(observation.t)
+        if yielded_gameplay_reacquired:
+            self._invalidate_stale_gameplay_recommendations()
+            self._invalidate_score_context(reason="lifecycle_recovery_reacquired",
+                source_observation_id=getattr(observation, "observation_id", None),
+                source_timestamp_s=float(observation.t),
+                previous_score=getattr(self.explorer, "last_cumulative_score", None))
+            if writer := getattr(self, "_trace_writer", None):
+                writer.emit("gcastarter.gameplay_context_invalidated", {
+                    "reason": "lifecycle_recovery_reacquired",
+                    "recovery_id": (prior_recovery.get("recovery_id")
+                        if isinstance(prior_recovery, Mapping) else None),
+                    "strategic_context_generation": self._strategic_context_generation,
+                    "score_context_generation": self._score_context_generation},
+                    elapsed_s=float(observation.t), correlations={
+                        "observation_id": getattr(observation, "observation_id", None)})
         writer = getattr(self, "_trace_writer", None)
         if (writer is not None and result.state in {"start", "restart"} and
                 result.action is None):
@@ -2332,7 +2365,8 @@ class GcaStarterGameplayMixin:
                 elapsed_s=float(observation.t),
                 correlations={"observation_id": getattr(observation, "observation_id", None)})
         if result.state == "unknown":
-            if isinstance(prior_recovery, dict) and not result.owns_input:
+            if (isinstance(prior_recovery, dict) and not result.owns_input and
+                    result.reason != "completed lifecycle input yielded gameplay"):
                 if writer is not None:
                     writer.emit("gcastarter.start_restart", {
                         "phase": "recovery_unconfirmed",
@@ -4300,16 +4334,31 @@ class GcaStarterGameplayMixin:
                 parsed["gameplay_plan"] = ""
             from jsonschema import Draft202012Validator
             raw_memory_updates = parsed.get("memory_updates", [])
-            memory_errors = list(Draft202012Validator(
-                STRATEGIC_RESPONSE_SCHEMA["properties"]["memory_updates"]).iter_errors(
-                    raw_memory_updates))
-            memory_validation_error = None
-            if memory_errors:
-                memory_validation_error = "; ".join(error.message
-                    for error in memory_errors[:4])
-                rejected_auxiliary_fields.append({"field": "memory_updates",
-                    "item": "all", "reason": memory_validation_error[:160]})
+            memory_schema = STRATEGIC_RESPONSE_SCHEMA["properties"]["memory_updates"]
+            item_validator = Draft202012Validator({"oneOf": memory_schema["items"]["oneOf"]})
+            memory_rejected = []
+            if not isinstance(raw_memory_updates, list):
+                memory_rejected.append({"index": 0, "reason": "expected an array"})
                 parsed["memory_updates"] = []
+            else:
+                accepted_memory = []
+                for index, operation in enumerate(raw_memory_updates[:32]):
+                    errors = list(item_validator.iter_errors(operation))
+                    if errors:
+                        memory_rejected.append({"index": index,
+                            "reason": errors[0].message[:160]})
+                    else:
+                        accepted_memory.append(operation)
+                if len(raw_memory_updates) > 32:
+                    memory_rejected.extend({"index": index,
+                        "reason": "memory_updates may contain at most 32 operations"}
+                        for index in range(32, len(raw_memory_updates)))
+                parsed["memory_updates"] = accepted_memory
+            memory_validation_error = None
+            if memory_rejected:
+                rejected_auxiliary_fields.append({"field": "memory_updates",
+                    "item": "invalid_entries", "reason": json.dumps(memory_rejected[:8],
+                        ensure_ascii=False)[:500]})
             raw_recommendations = parsed.get("recommended_script_ids", [])
             if not isinstance(raw_recommendations, list):
                 rejected_auxiliary_fields.append({"field": "recommended_script_ids",
@@ -4440,7 +4489,8 @@ class GcaStarterGameplayMixin:
                     validation.findings.strip() and
                     not memory_updates):
                 memory_updates = legacy_findings_updates(
-                    getattr(self, "_episode_memory", []), validation.findings)
+                    getattr(self, "_episode_memory", []), validation.findings,
+                    max_words=getattr(self, "_strategic_max_words", None))
             memory_update_status = "applied" if memory_validation_error is None else "rejected_preserved"
             memory_update_compaction = None
             memory_update_error = memory_validation_error
@@ -5180,6 +5230,7 @@ class GcaStarterGameplayMixin:
                             "screenshot_observation_ids", [])),
                 "execution_observation_id": getattr(observation,
                     "observation_id", None),
+                "context_generation": int(getattr(self, "_score_context_generation", 0)),
                 "script_id": script_id,
                 "execution_id": history_record.get("script_execution_id"),
                 "script_execution_id": history_record.get("script_execution_id"),

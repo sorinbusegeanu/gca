@@ -1079,7 +1079,8 @@ class StartRestart:
             active_evidence = (recognition.state == "active" and
                 bool(_ACTIVE_HUD.search(recognition.text)))
             recovery_progress = (recognition.state == "unknown" and
-                self._last_confirmed_action is not None and
+                (self._last_confirmed_action is not None or
+                    matched_attempt and previous_execution_status == "completed") and
                 self._recovery_from is not None and
                 _visual_similarity(self._recovery_from, image) < self.similarity_threshold)
             if recovery_progress:
@@ -1094,6 +1095,14 @@ class StartRestart:
                     self._previous_attempt = None
                     self._yield_gameplay_after_attempt = True
                     self._deferred_execution_feedback = None
+                if self._yield_gameplay_after_attempt and prior_state == "start":
+                    # A changed, unclassified screen after the start input
+                    # is a gameplay handoff. Declared lifecycle keys alone
+                    # do not establish that another recovery screen exists.
+                    self._recovery_candidates_dirty = False
+                    self._recovery_screen_image = image.copy()
+                    return StartRestartDecision("unknown", False,
+                        reason="completed lifecycle input yielded gameplay")
             if active_evidence:
                 if observation_id != self._active_observation_id:
                     self._active_observation_id = observation_id
@@ -1338,9 +1347,17 @@ class StartRestart:
         key = action.get("key")
         if isinstance(key, str):
             normalized = key.strip().casefold()
-            return next((dict(candidate) for candidate in candidates
+            candidate = next((dict(candidate) for candidate in candidates
                 if len(candidate.get("keys", ())) == 1 and
                 str(candidate["keys"][0]).casefold() == normalized), None)
+            if candidate is not None and any(
+                    isinstance(item, Mapping) and
+                    [str(value).casefold() for value in item.get("keys", ())] == [normalized]
+                    and not item.get("buttons") and
+                    item.get("mouse_position") is None
+                    for item in unsuccessful_actions):
+                return None
+            return candidate
         coordinates = action.get("click_coordinates")
         if allow_mouse and isinstance(coordinates, (list, tuple)) and len(coordinates) == 2:
             if any(not isinstance(value, (int, float)) or isinstance(value, bool)

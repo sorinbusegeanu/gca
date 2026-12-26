@@ -14,13 +14,15 @@ def _base_response(**extra):
             "objective_indicators": [], **extra}
 
 
-def test_response_validator_leaves_memory_operations_for_independent_validation():
+def test_response_validator_isolates_malformed_memory_operations():
     library = ScriptLibrary(allowed_keys=set(), allow_mouse=False)
     response = _base_response(memory_updates=[{"op": "ADD", "id": "rule",
         "category": "MECHANICS", "content": "A target grants points."}])
     assert validate_response(response, library).memory_updates == response["memory_updates"]
     response["memory_updates"] = [{"op": "ADD", "id": "rule", "content": "Missing category."}]
-    assert validate_response(response, library).memory_updates == response["memory_updates"]
+    validated = validate_response(response, library)
+    assert validated.memory_updates == []
+    assert validated.rejected_memory_updates
 
 
 def test_v5_response_schema_requires_fields_selected_by_runtime_profile():
@@ -37,7 +39,7 @@ def test_v5_response_schema_requires_fields_selected_by_runtime_profile():
     assert list(Draft202012Validator(schema).iter_errors(response)) == []
 
 
-def test_response_validator_preserves_requested_presence_checks_and_raw_memory_batch():
+def test_response_validator_preserves_presence_checks_and_isolates_malformed_memory():
     library = ScriptLibrary(allowed_keys=set(), allow_mouse=False)
     response = _base_response()
     with pytest.raises(ValueError, match="memory_updates"):
@@ -48,7 +50,8 @@ def test_response_validator_preserves_requested_presence_checks_and_raw_memory_b
         gameplay_plan="")
     validated = validate_response(response, library, require_episode_memory=True,
         require_gameplay_plan=True)
-    assert validated.memory_updates == response["memory_updates"]
+    assert validated.memory_updates == []
+    assert validated.rejected_memory_updates
 
 
 def test_ignored_response_diagnostics_cap_field_names_and_report_total_count():

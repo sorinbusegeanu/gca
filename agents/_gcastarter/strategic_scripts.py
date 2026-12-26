@@ -383,6 +383,42 @@ def limit_findings_words(text: str, max_words: int = 50) -> str:
     return (prefix + "\n…") if prefix else "…"
 
 
+def _limit_findings_preserving_spatial_records(text: str, max_words: int) -> str:
+    """Apply the findings limit without cutting a structured spatial record."""
+    lines = str(text or "").splitlines()
+    blocks: list[tuple[bool, list[str]]] = []
+    current: list[str] = []
+    current_spatial = False
+    for line in lines:
+        label = re.match(r"^\s*([A-Za-z_]+):", line)
+        if label:
+            if current:
+                blocks.append((current_spatial, current))
+            current_spatial = label.group(1).casefold() == "spatial"
+            current = [line]
+        elif current:
+            current.append(line)
+        else:
+            blocks.append((False, [line]))
+    if current:
+        blocks.append((current_spatial, current))
+    remaining = max(0, int(max_words))
+    kept: list[str] = []
+    for spatial, block in blocks:
+        count = len(" ".join(block).split())
+        if count <= remaining:
+            kept.extend(block)
+            remaining -= count
+            continue
+        if spatial or remaining <= 0:
+            continue
+        ordinary = " ".join(block).split()[:remaining]
+        if ordinary:
+            kept.append(" ".join(ordinary))
+            remaining = 0
+    return "\n".join(kept).strip()
+
+
 def expire_temporary_spatial_findings(text: str, max_words: int = 300) -> str:
     """Remove only the explicitly temporary SPATIAL field from strategic memory."""
     memory = str(text or "")
@@ -543,6 +579,7 @@ class ResponseValidation:
     deduplicated_script_ids: dict[str, str] = field(default_factory=dict)
     gameplay_plan: str = ""
     memory_updates: Any = field(default_factory=list)
+    rejected_memory_updates: list[dict[str, Any]] = field(default_factory=list)
     ignored_response_fields: list[str] = field(default_factory=list)
     ignored_response_field_count: int = 0
 
@@ -699,7 +736,8 @@ def validate_response(response: Any, library: ScriptLibrary, *,
     # Memory is committed by the response coordinator independently of action
     # validation. Keep the raw value there so a malformed memory batch cannot
     # reject otherwise valid script proposals here.
-    memory_updates = response.get("memory_updates", [])
+    raw_memory_updates = response.get("memory_updates", [])
+    memory_updates, rejected_memory_updates = _isolate_memory_updates(raw_memory_updates)
     recovery_action = validate_recovery_action(response.get("recovery_action"))
     if (not isinstance(recommendations, list) or any(not isinstance(item, str) or not item
             for item in recommendations) or len(set(recommendations)) != len(recommendations)):
@@ -716,7 +754,14 @@ def validate_response(response: Any, library: ScriptLibrary, *,
     if len(new_scripts) > max_new_scripts:
         raise ValueError(f"new_scripts may contain at most {max_new_scripts} new scripts")
     if len(findings.split()) > max_findings_words:
-        raise ValueError(f"findings may contain at most {max_findings_words} words")
+        has_structured_spatial = re.search(
+            r"(?im)^\s*SPATIAL:\s*target=[^;]+;\s*coordinates=\([^\n]+\);\s*"
+            r"persistence=(?:moving|persistent);\s*evidence=\S.*$", findings)
+        if has_structured_spatial:
+            findings = _limit_findings_preserving_spatial_records(findings,
+                max_findings_words)
+        else:
+            raise ValueError(f"findings may contain at most {max_findings_words} words")
     registered, rejected = [], {}
     renamed_script_ids: dict[str, str] = {}
     deduplicated_script_ids: dict[str, str] = {}
@@ -794,10 +839,56 @@ def validate_response(response: Any, library: ScriptLibrary, *,
         else:
             rejected_recommendations.append(requested_id)
     return ResponseValidation(valid_recommendations, registered, rejected,
-                              rejected_recommendations, findings, objective_indicators,
-                              recovery_action, renamed_script_ids,
-                              deduplicated_script_ids, gameplay_plan, memory_updates,
-                              ignored_response_fields, ignored_response_field_count)
+        rejected_recommendations, findings, objective_indicators,
+        recovery_action=recovery_action, renamed_script_ids=renamed_script_ids,
+        deduplicated_script_ids=deduplicated_script_ids, gameplay_plan=gameplay_plan,
+        memory_updates=memory_updates, rejected_memory_updates=rejected_memory_updates,
+        ignored_response_fields=ignored_response_fields,
+        ignored_response_field_count=ignored_response_field_count)
+
+
+def _isolate_memory_updates(value: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Drop malformed memory operations without rejecting gameplay proposals."""
+    if not isinstance(value, list):
+        return [], [{"index": 0, "reason": "memory_updates must be an array"}]
+    accepted, rejected = [], []
+    allowed = {
+        "ADD": {"op", "id", "category", "content"},
+        "UPDATE": {"op", "entry_id", "category", "content"},
+        "REMOVE": {"op", "entry_id"},
+        "MERGE": {"op", "entry_ids", "id", "category", "content"},
+    }
+    for index, operation in enumerate(value):
+        try:
+            if not isinstance(operation, Mapping):
+                raise ValueError("operation must be an object")
+            name = str(operation.get("op", "")).upper()
+            if name not in allowed:
+                raise ValueError("unsupported memory operation")
+            required = {"ADD": allowed["ADD"], "UPDATE": {"op", "entry_id"},
+                "REMOVE": allowed["REMOVE"], "MERGE": allowed["MERGE"]}[name]
+            if not required <= set(operation) or set(operation) - allowed[name]:
+                raise ValueError("operation fields do not match its schema")
+            if name == "UPDATE" and not ({"category", "content"} & set(operation)):
+                raise ValueError("UPDATE requires category or content")
+            if name == "MERGE" and (not isinstance(operation["entry_ids"], list) or
+                    not operation["entry_ids"] or any(not isinstance(item, str) or not item
+                        for item in operation["entry_ids"])):
+                raise ValueError("entry_ids must contain non-empty strings")
+            if name in {"ADD", "MERGE"} and any(not isinstance(operation[key], str) or
+                    not operation[key].strip() for key in ("id", "category", "content")):
+                raise ValueError("id, category and content must be non-empty strings")
+            if name == "UPDATE" and (not isinstance(operation["entry_id"], str) or
+                    not operation["entry_id"] or not isinstance(operation["content"], str) or
+                    ("category" in operation and not isinstance(operation["category"], str))):
+                raise ValueError("entry_id and content must be valid strings")
+            if name == "REMOVE" and (not isinstance(operation["entry_id"], str) or
+                    not operation["entry_id"]):
+                raise ValueError("entry_id must be a non-empty string")
+            accepted.append(dict(operation, op=name))
+        except (TypeError, ValueError) as exc:
+            rejected.append({"index": index, "reason": str(exc)[:240]})
+    return accepted, rejected
 
 
 def validate_recovery_action(value: Any) -> dict[str, Any] | None:

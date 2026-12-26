@@ -8545,4 +8545,13 @@ _VERSION_EXECUTION_PROFILES["V3.4.15-GCA-Starter"] = {
         "; V3.4.15 attributes OCR failure feedback only to verified actions completed within the latest 0.5 seconds before its source observation"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.15"}
+_VERSION_EXECUTION_PROFILES["V3.4.16-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.4.15-GCA-Starter"],
+    "starter_version": "V3.4.16",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.4.15-GCA-Starter"]["profile_description"] +
+        "; V3.4.16 preserves recovery candidate progression and gameplay handoff, "
+        "admits verified post-handoff executions into learning attribution, isolates "
+        "targeted OCR resources, validates complete numeric measurements and reports "
+        "lifecycle and gameplay execution provenance separately")}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.16"}

@@ -79,6 +79,20 @@ def test_v6_spatial_findings_remain_one_complete_structured_entry_per_target():
     assert len([entry for entry in retained if entry["category"] == "SPATIAL"]) == 2
 
 
+def test_v6_spatial_continuations_stay_inside_complete_records_and_budget():
+    findings = ("SPATIAL: target=door; coordinates=(0.2,0.3); "
+        "persistence=persistent; evidence=blue door visible\n"
+        "near the upper platform\n"
+        "SPATIAL: target=enemy; coordinates=(0.8,0.7); "
+        "persistence=moving; evidence=red enemy visible")
+    updates = legacy_findings_updates([], findings, max_words=12)
+    spatial = [item for item in updates if item["category"] == "SPATIAL"]
+    assert len(spatial) == 1
+    assert spatial[0]["content"].startswith("SPATIAL: target=door;")
+    assert "near the upper platform" in spatial[0]["content"]
+    assert not any(item["id"] == "legacy-spatial" for item in updates)
+
+
 def test_v6_spatial_memory_budget_drops_complete_records_without_cutting_them():
     from agents._gcastarter.episode_memory import apply_memory_updates_compacted
 

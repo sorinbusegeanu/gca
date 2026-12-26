@@ -289,6 +289,12 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     targeted_score_unresolved = False
     targeted_resource_unresolved_indices = set()
     score_numeric_unresolved = False
+    targeted_resource_unresolved = {}
+    currency_symbols = "$£€¥₹₩"
+    resource_names = [str(region.get("indicator_name") or "").strip()
+        for region in regions if region.get("targeted") and
+        region.get("indicator_kind") == "resource" and region.get("indicator_name")]
+    resource_names = list(dict.fromkeys(resource_names))
     for index, region in enumerate(regions):
         if not region.get("targeted"):
             continue
@@ -303,13 +309,36 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
             if "high score" in name.casefold() or "best score" in name.casefold():
                 continue
         elif region.get("indicator_kind") == "resource":
-            numeric_text = re.sub(rf"^{re.escape(name)}\s*[:：]?\s*", "",
-                recognized, count=1, flags=re.I)
-            if re.fullmatch(r"[\s\d.,'+/-]+", numeric_text):
-                parts = re.split(r"\s*/\s*", numeric_text.strip())
-                if (len(parts) > 2 or any(_complete_numeric_reading(part) is None
-                        for part in parts)):
-                    targeted_resource_unresolved_indices.add(index)
+            label_match = re.search(rf"(?<!\w){re.escape(name)}(?!\w)\s*[:：]?\s*",
+                recognized, re.I)
+            if label_match:
+                next_labels = [match.start() for other_name in resource_names
+                    if other_name.casefold() != name.casefold()
+                    for match in re.finditer(rf"(?<!\w){re.escape(other_name)}(?!\w)",
+                        recognized[label_match.end():], re.I)]
+                value_end = label_match.end() + min(next_labels) if next_labels else len(recognized)
+                numeric_text = recognized[label_match.end():value_end].strip(" \t|;,")
+                numeric_text = re.sub(r"\s*\([+-]\s*\d[\d.,']*\)\s*$", "", numeric_text)
+            elif re.fullmatch(rf"\s*[{re.escape(currency_symbols)}]?\s*[+-]?[\d.,']+"
+                    r"(?:\s*/\s*[+-]?[\d.,']+)?\s*", recognized):
+                numeric_text = recognized.strip()
+            else:
+                numeric_text = ""
+            parts = re.split(r"\s*/\s*", numeric_text.strip()) if numeric_text else []
+            normalized_parts = [part.strip() for part in parts]
+            if normalized_parts and normalized_parts[0][:1] in currency_symbols:
+                normalized_parts[0] = normalized_parts[0][1:].strip()
+            valid_parts = (len(normalized_parts) in {1, 2} and all(
+                _complete_numeric_reading(part) is not None for part in normalized_parts))
+            if not valid_parts:
+                targeted_resource_unresolved_indices.add(index)
+                targeted_resource_unresolved[name.casefold()] = region
+                continue
+            target_text = (f"{name}: " + "/".join(normalized_parts))
+            lines.append({"text": target_text, "region_indices": [index],
+                "bbox": list(region["bbox"]), "confidence": _region_confidence(region),
+                "targeted": True})
+            continue
         label = "Score" if region.get("indicator_kind") == "score" else name
         label_present = re.search(rf"\b{re.escape(label)}\b", recognized, re.I)
         if region.get("indicator_kind") == "score" and label_present:
@@ -330,6 +359,16 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
                     list(region["bbox"])))
             else:
                 continue
+        elif (region.get("indicator_kind") == "score" and
+                re.fullmatch(rf"\s*[{re.escape(currency_symbols)}]\s*"
+                    r"[+-]?[0-9][0-9\s.,']*\s*", recognized)):
+            raw_number = re.sub(rf"[{re.escape(currency_symbols)}]", "", recognized).strip()
+            parsed_number = _complete_numeric_reading(raw_number)
+            if parsed_number is None:
+                targeted_score_unresolved = True
+                continue
+            target_text = f"Score: {parsed_number}"
+            targeted_numeric_scores.append((parsed_number, index, list(region["bbox"])))
         elif label_present or re.search(r"[$£€]\s*[+-]?[0-9]|\b[+-]?[0-9]+(?:[.,][0-9]+)?\s*(?:pts?\.?|points?)\b",
                 recognized, re.I):
             target_text = recognized
@@ -381,7 +420,7 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     high_score = None
     score_label_pattern = re.compile(
         r"\b(high\s*score|best\s*score|current\s*score|score)\s*[:#]?\s*"
-        r"[$£€]?\s*([+-]?[0-9][0-9\s.,']*)", re.I)
+        rf"[{re.escape(currency_symbols)}]?\s*([+-]?[0-9][0-9\s.,'+-]*)", re.I)
     for line_index, line in enumerate(lines):
         for match in score_label_pattern.finditer(line["text"]):
             synthetic_label = bool(line.get("synthetic_label", False))
@@ -494,7 +533,7 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
         resource_labels += "|" + "|".join(re.escape(name) for name in targeted_resource_names)
     health_pattern = re.compile(
         rf"\b({resource_labels})\b"
-        r"(?:\s*[:：]?\s*[$£€]?\s*([+-]?[0-9][0-9\s.,']*)(?:\s*/\s*([+-]?[0-9][0-9\s.,']*))?)?", re.I)
+        rf"(?:\s*[:：]?\s*[{re.escape(currency_symbols)}]?\s*([+-]?[0-9][0-9\s.,'+-]*)(?:\s*/\s*([+-]?[0-9][0-9\s.,'+-]*))?)?", re.I)
     resource_numeric_confusable = re.compile(
         rf"(\b(?:{resource_labels})\b\s*[:：]\s*)(日)(?=\s|$|/)", re.I)
     indicators = []
@@ -530,7 +569,7 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
         for match in health_pattern.finditer(numeric_text):
             if match.group(2) is not None and re.search(r"[$£€]", line["text"]):
                 has_named_currency = True
-        for match in re.finditer(r"[$£€]\s*([+-]?[0-9]+(?:[.,][0-9]+)?)\b", line["text"]):
+        for match in re.finditer(rf"[{re.escape(currency_symbols)}]\s*([+-]?[0-9][0-9.,']*)\b", line["text"]):
             if has_named_currency or re.search(r"\bscore\b", line["text"], re.I):
                 continue
             indicators.append({"kind": "currency", "value": _complete_numeric_reading(match.group(1)),
@@ -538,6 +577,14 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
                 "source_region_indices": line["region_indices"], "source_bbox": line["bbox"],
                 "confidence": confidence, "targeted": False})
     deduplicated_indicators = {}
+    for name, region in targeted_resource_unresolved.items():
+        if not any(item["kind"].casefold() == name for item in indicators):
+            indicators.append({"kind": str(region.get("indicator_name") or name),
+                "value": None, "max_value": None, "numeric_unresolved": True,
+                "text": str(region.get("text") or ""),
+                "source_region_indices": [next(index for index, candidate in enumerate(regions)
+                    if candidate is region)], "source_bbox": list(region.get("bbox") or []),
+                "confidence": _region_confidence(region), "targeted": True})
     for indicator in indicators:
         key = indicator["kind"].casefold()
         previous = deduplicated_indicators.get(key)

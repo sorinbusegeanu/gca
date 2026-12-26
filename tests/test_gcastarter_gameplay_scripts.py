@@ -133,6 +133,44 @@ def test_v5_direction_filter_parses_conjoined_movement_directions():
         assert result.rejected_recommendations == ["left-up"]
 
 
+def test_malformed_memory_entries_do_not_discard_valid_strategic_output():
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
+
+    library = ScriptLibrary(allowed_keys={"ArrowRight"}, allow_mouse=False)
+    library.register_cpu_script({"script_id": "move-right", "steps": [
+        {"keys": ["ArrowRight"], "mouse_buttons": [], "mouse_position": None,
+            "wheel": 0, "duration_ms": 100}]})
+    result = validate_response({"recommended_script_ids": ["move-right"],
+        "new_scripts": [], "findings": "Move right gathers the item.",
+        "objective_indicators": [], "memory_updates": [
+            "bad entry", {"op": "ADD", "id": "tip", "category": "TECHNIQUES",
+                "content": "Short movement reaches the item."}]}, library)
+
+    assert result.recommended_script_ids == ["move-right"]
+    assert result.objective_indicators == []
+    assert len(result.memory_updates) == 1
+    assert result.rejected_memory_updates == [{"index": 0,
+        "reason": "operation must be an object"}]
+
+
+def test_findings_word_limit_drops_whole_spatial_records():
+    from agents._gcastarter.strategic_scripts import ScriptLibrary, validate_response
+
+    findings = ("SPATIAL: target=door; coordinates=(0.2,0.3); "
+        "persistence=persistent; evidence=blue door visible\n"
+        "near the upper platform\n"
+        "SPATIAL: target=enemy; coordinates=(0.8,0.7); "
+        "persistence=moving; evidence=red enemy visible")
+    response = {"recommended_script_ids": [], "new_scripts": [], "findings": findings}
+    result = validate_response(response,
+        ScriptLibrary(allowed_keys=set(), allow_mouse=False), max_findings_words=12)
+
+    assert "target=door" in result.findings
+    assert "near the upper platform" in result.findings
+    assert "target=enemy" not in result.findings
+    assert len(result.findings.split()) <= 12
+
+
 def test_recovery_ocr_buffers_valid_gameplay_evidence_and_discards_recovery_screen():
     import queue
     from collections import deque
@@ -2662,6 +2700,44 @@ def test_lifecycle_attempt_invalidates_objective_context_once_until_active_confi
     assert policy._lifecycle_confirmed_at == .9
 
 
+def test_reacquired_recovery_invalidates_yielded_gameplay_context_and_keeps_recovery_id(monkeypatch):
+    import numpy as np
+    from agents._gcastarter.start_restart import StartRestartDecision
+
+    policy = _activated_real_policy(monkeypatch, allowed_keys={"Space"},
+        control_notes="Press Space to start.")
+    policy._lifecycle_state = "unknown"
+    policy._gameplay_confirmed = False
+    policy._gameplay_evidence_eligible_since = 1.0
+    policy._lifecycle_attempt_context_open = True
+    policy._lifecycle_recovery = {"kind": "start", "recovery_id": "opportunity-7",
+        "started_at": .2, "attempts": []}
+    policy._episode_memory = [
+        {"id": "durable", "category": "MECHANICS", "content": "The gate opens after collecting ore."},
+        {"id": "temporary", "category": "SPATIAL", "content":
+            "SPATIAL: target=gate; coordinates=(0.2,0.4); persistence=persistent; evidence=gate visible"}]
+    policy._strategic_context_generation = 4
+    policy._score_context_generation = 3
+    policy._spatial_target_evidence = {"gate": {"x": .2, "y": .4}}
+    policy._indicator_baselines = {"ore": 9}
+    policy._start_restart.observe = lambda *_args, **_kwargs: StartRestartDecision(
+        "start", True, action={"keys": ["Space"]}, reason="grounded lifecycle recovery")
+    image = _jpeg_image(np.zeros((60, 96), dtype=np.float32))
+
+    handled, action = policy._lifecycle_decision(_production_observation(2.0, image),
+        np.zeros((60, 96)), None, "unverified")
+
+    assert handled and action is not None
+    assert policy._lifecycle_recovery["recovery_id"] == "opportunity-7"
+    assert policy._strategic_context_generation == 5
+    assert policy._score_context_generation == 5
+    assert policy._episode_memory == [policy._episode_memory[0]]
+    assert policy._episode_memory[0]["id"] == "durable"
+    assert policy._spatial_target_evidence == {}
+    assert policy._indicator_baselines == {}
+    assert policy._gameplay_evidence_eligible_since is None
+
+
 def test_recovery_execution_evidence_replays_only_after_positive_active_source():
     from collections import deque
     from types import SimpleNamespace
@@ -2694,6 +2770,30 @@ def test_recovery_execution_evidence_replays_only_after_positive_active_source()
 
     assert [row["execution_id"] for row in policy._score_execution_history] == [
         "active-exec", "confirmed-exec"]
+
+
+def test_verified_gameplay_execution_after_lifecycle_handoff_is_attributed_immediately():
+    from collections import deque
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = object.__new__(GcaStarterGameplayMixin)
+    policy._gameplay_confirmed = False
+    policy._gameplay_evidence_eligible_since = 2.0
+    policy._lifecycle_confirmed_at = None
+    policy._lifecycle_active_observation_ids = set()
+    policy._ppocr_lifecycle_results = {}
+    policy._recovery_execution_evidence = deque(maxlen=16)
+    policy._score_execution_history = deque(maxlen=16)
+    policy._cpu_failure_execution_history = deque(maxlen=16)
+    previous = {"source": "gcastarter_cpu_script", "script_id": "move",
+        "script_execution_id": "handoff-exec", "step_index": 0, "t": 2.1,
+        "step": {"keys": ["ArrowRight"], "mouse_buttons": [],
+            "mouse_position": None, "wheel": 0}}
+
+    policy._buffer_or_process_execution_evidence(previous, "completed", "after-handoff", 2.4)
+
+    assert [row["execution_id"] for row in policy._score_execution_history] == ["handoff-exec"]
+    assert not policy._recovery_execution_evidence
 
 
 def test_delayed_ppocr_recovery_result_passes_freshness_gate_on_matching_button():
@@ -3876,7 +3976,8 @@ def test_invalid_plan_preserves_valid_scripts_and_previous_plan(invalid_plan):
             "reward_semantics": {"direction": "increase"}}],
         "memory_updates": [{"op": "ADD", "id": "too-large",
             "category": "SPATIAL", "content": "Identity: UNCERTAIN Evidence: "
-                "OBSERVATION observation_id=obs-1 " + " ".join(["position"] * 31)}],
+                    "OBSERVATION observation_id=obs-1 " + " ".join(["position"] * 31)},
+                "malformed memory row"],
         **({} if invalid_plan is None else {"gameplay_plan": invalid_plan})}
     policy._strategic_completed = ("salvage-1", {"parsed": response}, .1, None, 1., 1.1)
     submission = {"request_id": "salvage-1", "context_generation": 0,
@@ -3920,7 +4021,7 @@ def test_invalid_plan_preserves_valid_scripts_and_previous_plan(invalid_plan):
     assert response_event["memory_update_status"] == "applied_compacted"
     assert response_event["memory_update_compaction"]["compacted_entry_ids"] == ["too-large"]
     assert {item["field"] for item in response_event["rejected_auxiliary_fields"]} == {
-        "objective_indicators", "gameplay_plan"}
+        "objective_indicators", "gameplay_plan", "memory_updates"}
 
     malformed_auxiliary = {"recommended_script_ids": None, "new_scripts": None,
         "findings": "", "objective_indicators": [],

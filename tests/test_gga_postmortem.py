@@ -322,6 +322,8 @@ def test_strategic_provenance_and_recommendation_influence_are_counted_separatel
     events = [
         _event("model.request.created", .5, {"request_type": "strategic_scripts"},
             request_id="req"),
+        _event("model.response", .6, {"request_type": "strategic_scripts", "status": "valid",
+            "parsed": {"recommended_script_ids": ["cpu-script"]}}, request_id="req"),
         _event("gcastarter.script_arbitration", 1, {
             "script_id": "cpu-script", "script_execution_id": "cpu-invocation",
             "selected_source": "notebook_script_explorer", "dispatched_ms": 100,
@@ -401,10 +403,14 @@ def test_strategic_requests_reconcile_invalidated_failed_completed_and_pending()
 
 def test_script_contribution_counts_require_complete_verified_invocations():
     events = [
+        _event("model.request.created", .5, {"request_type": "strategic_scripts"},
+            request_id="req"),
+        _event("model.response", .6, {"request_type": "strategic_scripts", "status": "valid",
+            "parsed": {"recommended_script_ids": ["cpu"]}}, request_id="req"),
         _event("gcastarter.script_arbitration", 1, {"script_execution_id": "cpu-done",
             "script_id": "cpu", "selected_source": "notebook_script_explorer",
             "dispatched_ms": 100, "script_provenance": "cpu_generated",
-            "strategic_recommendation_influence": True, "step_count": 2}),
+            "strategic_recommendation_influence": True, "step_count": 2}, request_id="req"),
         _event("gcastarter.gameplay_execution_evidence", 1.1, {
             "script_execution_id": "cpu-done", "script_id": "cpu",
             "physical_execution_status": "completed", "physical_execution_verified": True,
@@ -478,6 +484,37 @@ def test_gameplay_execution_evidence_counts_during_unknown_lifecycle_state():
     assert metrics["completed_cpu_generated_script_count"] == 1
     assert metrics["partial_script_count"] == 1
     assert metrics["in_progress_script_count"] == 1
+
+
+def test_execution_accounting_uses_provenance_without_strategic_arbitration():
+    events = [
+        _event("gcastarter.gameplay_execution_evidence", 1, {
+            "script_execution_id": "cpu-only", "script_id": "cpu-move",
+            "execution_kind": "gameplay", "script_provenance": "cpu_generated",
+            "physical_execution_status": "completed", "physical_execution_verified": True,
+            "step_index": 0, "required_step_count": 1, "invocation_terminal": True,
+            "invocation_status": "completed"}),
+        _event("gcastarter.gameplay_execution_evidence", 2, {
+            "script_execution_id": "strategic-only", "script_id": "llm-move",
+            "execution_kind": "gameplay", "script_provenance": "strategic_llm",
+            "physical_execution_status": "completed", "physical_execution_verified": True,
+            "step_index": 0, "required_step_count": 1, "invocation_terminal": True,
+            "invocation_status": "completed"}),
+        _event("gcastarter.gameplay_execution_evidence", 3, {
+            "script_execution_id": "recovery-only", "script_id": "start-space",
+            "execution_kind": "lifecycle_recovery", "script_provenance": "lifecycle_recovery",
+            "physical_execution_status": "completed", "physical_execution_verified": True,
+            "step_index": 0, "required_step_count": 1, "invocation_terminal": True,
+            "invocation_status": "completed"}),
+    ]
+
+    metrics = _strategic_metrics(events, {})
+
+    assert metrics["completed_cpu_generated_script_count"] == 1
+    assert metrics["completed_strategic_generated_script_count"] == 1
+    assert metrics["completed_recommendation_influenced_script_count"] == 0
+    assert metrics["completed_lifecycle_recovery_script_count"] == 1
+    assert metrics["completed_gameplay_script_count"] == 2
 
 
 def test_repeated_actions_filters_singletons_and_keeps_renderer_field_names():

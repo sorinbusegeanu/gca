@@ -1428,29 +1428,31 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
             partial_ids.add(execution_id)
         elif row["invocation_state"] == "in_progress":
             in_progress_ids.add(execution_id)
+    all_completed_ids = set(completed_ids)
     selected_ids = set(arbitration)
     dispatched_ids = {key for key, row in arbitration.items() if row["dispatched"]}
-    completed_ids &= selected_ids
     partial_ids &= selected_ids
     in_progress_ids &= selected_ids
     failed_ids &= selected_ids
     interrupted_ids &= selected_ids
-    lifecycle_recovery = {key for key in completed_ids
-        if arbitration[key].get("execution_kind") == "lifecycle_recovery" or
-        arbitration[key].get("script_provenance") == "lifecycle_recovery" or
-        str(arbitration[key].get("selected_source") or "").startswith(
-            "gcastarter_lifecycle_") or
-        invocation_evidence.get(key, {}).get("execution_kind") == "lifecycle_recovery" or
-        invocation_evidence.get(key, {}).get("script_provenance") == "lifecycle_recovery"}
-    gameplay_completed_ids = completed_ids - lifecycle_recovery
+    lifecycle_recovery = {key for key in all_completed_ids
+        if invocation_evidence.get(key, {}).get("execution_kind") == "lifecycle_recovery" or
+        invocation_evidence.get(key, {}).get("script_provenance") == "lifecycle_recovery" or
+        (key in arbitration and (
+            arbitration[key].get("execution_kind") == "lifecycle_recovery" or
+            arbitration[key].get("script_provenance") == "lifecycle_recovery" or
+            str(arbitration[key].get("selected_source") or "").startswith(
+                "gcastarter_lifecycle_")))}
+    gameplay_completed_ids = all_completed_ids - lifecycle_recovery
     executed = {(arbitration[key]["request_id"], arbitration[key]["script_id"])
-        for key in gameplay_completed_ids}
+        for key in gameplay_completed_ids if key in arbitration}
     recommendation_influenced = {key for key in gameplay_completed_ids
-        if arbitration[key]["influenced"]}
+        if key in arbitration and arbitration[key]["influenced"] and
+        (arbitration[key]["request_id"], arbitration[key]["script_id"]) in recommended}
     strategic_provenance_executions = {key for key in gameplay_completed_ids
-        if arbitration[key]["script_provenance"] == "strategic_llm"}
+        if key in arbitration and arbitration[key]["script_provenance"] == "strategic_llm"}
     cpu_provenance_executions = {key for key in gameplay_completed_ids
-        if arbitration[key]["script_provenance"] == "cpu_generated"}
+        if key in arbitration and arbitration[key]["script_provenance"] == "cpu_generated"}
     delays = {field: [row.get(field) for row in freshness_measurements]
         for field in ("source_to_response_s", "response_to_execution_s", "source_to_execution_s")}
     response_statuses = {request_id: str(_payload(responses[request_id]).get(
@@ -1464,9 +1466,11 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
             "invalidated"}}
     pending_requests = set(requests) - set(responses)
     completed_cpu = {key for key in gameplay_completed_ids if
-        arbitration[key]["script_provenance"] == "cpu_generated"}
+        invocation_evidence.get(key, {}).get("script_provenance") == "cpu_generated" or
+        (key in arbitration and arbitration[key]["script_provenance"] == "cpu_generated")}
     completed_strategic = {key for key in gameplay_completed_ids if
-        arbitration[key]["script_provenance"] == "strategic_llm"}
+        invocation_evidence.get(key, {}).get("script_provenance") == "strategic_llm" or
+        (key in arbitration and arbitration[key]["script_provenance"] == "strategic_llm")}
     return {"submitted_count": len(requests),
         "completed_count": len(completed_requests),
         "failed_count": len(failed_requests),
@@ -1474,7 +1478,7 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
         "pending_count": len(pending_requests),
         "selected_script_count": len(selected_ids),
         "dispatched_script_count": len(dispatched_ids),
-        "completed_script_count": len(completed_ids),
+        "completed_script_count": len(all_completed_ids),
         "completed_gameplay_script_count": len(gameplay_completed_ids),
         "completed_lifecycle_recovery_script_count": len(lifecycle_recovery),
         "partial_script_count": len(partial_ids),
@@ -1492,7 +1496,7 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
         "executed_script_count": len(executed),
         "selected_action_count": len(selected_ids),
         "dispatched_action_count": len(dispatched_ids),
-        "completed_action_count": len(completed_ids),
+        "completed_action_count": len(all_completed_ids),
         "strategic_llm_script_execution_count": len(strategic_provenance_executions),
         "cpu_generated_script_execution_count": len(cpu_provenance_executions),
         "direct_recommendation_influence_count": len(recommendation_influenced),

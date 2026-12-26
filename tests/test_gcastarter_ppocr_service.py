@@ -1055,6 +1055,53 @@ def test_incomplete_targeted_resource_does_not_replace_fullscreen_numeric_value(
     assert stone["source_bbox"] == [10, 10, 100, 30]
 
 
+def test_targeted_resource_crop_isolates_requested_indicator_on_either_side():
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    regions = [
+        {"text": "Iron: 7 | Stone: 12", "bbox": [1, 1, 140, 20], "confidence": .96},
+        {"text": "Stone: 12 | Iron: 99", "bbox": [1, 1, 140, 20],
+            "confidence": .99, "targeted": True, "indicator_name": "Iron",
+            "indicator_kind": "resource"},
+        {"text": "Iron: 99 | Stone: 12", "bbox": [1, 1, 140, 20],
+            "confidence": .99, "targeted": True, "indicator_name": "Stone",
+            "indicator_kind": "resource"},
+    ]
+    indicators = {item["kind"].casefold(): item for item in
+        extract_capabilities(regions, (200, 100))["GetHealth"]["indicators"]}
+    assert indicators["iron"]["value"] == "99"
+    assert indicators["stone"]["value"] == "12"
+    assert indicators["iron"]["targeted"] is True
+    assert indicators["stone"]["targeted"] is True
+
+
+@pytest.mark.parametrize("text", ["Score: 12-34", "Battery: 12+34"])
+def test_fullscreen_numeric_measurements_validate_the_complete_token(text):
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    result = extract_capabilities([{"text": text, "bbox": [1, 1, 140, 20],
+        "confidence": .99}], (200, 100))
+    if text.startswith("Score"):
+        assert result["GetScore"]["status"] == "uncertain"
+        assert result["GetScore"]["value"] is None
+    else:
+        assert result["GetHealth"]["indicators"][0]["status"] == "uncertain"
+        assert result["GetHealth"]["indicators"][0]["value"] is None
+
+
+@pytest.mark.parametrize(("currency", "expected"), [("$180", "180"),
+    ("€180", "180"), ("¥180", "180")])
+def test_registered_targeted_score_accepts_currency_formatted_values(currency, expected):
+    from agents._gcastarter.ppocr_worker import extract_capabilities
+
+    result = extract_capabilities([{"text": currency, "bbox": [2, 3, 70, 22],
+        "confidence": .98, "targeted": True, "indicator_name": "Score",
+        "indicator_kind": "score"}], (100, 100))["GetScore"]
+    assert result["status"] == "found"
+    assert result["value"] == expected
+    assert result["candidates"][0]["source_region_indices"] == [0]
+
+
 def test_instruction_extraction_covers_objectives_mechanics_and_prerequisites():
     from agents._gcastarter.ppocr_worker import extract_capabilities
 

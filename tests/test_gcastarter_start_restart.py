@@ -79,22 +79,26 @@ def test_initial_start_uses_ocr_grounded_button_and_confirms_active_transition(m
 
 
 def test_changed_unknown_screen_after_completed_start_yields_when_no_control_is_grounded(monkeypatch):
+    root = Path(__file__).resolve().parents[1] / "tests/fixtures/lifecycle"
+    title = (root / "offline_title_after_death.jpg").read_bytes()
+    changed_screen = (root / "offline_active.jpg").read_bytes()
     _recognition(monkeypatch,
         feature.LifecycleRecognition("start", "PLAY", button=(0.5, 0.625)),
         feature.LifecycleRecognition("unknown", ""))
     controller = feature.StartRestart()
-    first = controller.observe(_frame(), elapsed_s=0, observation_id="yield-title",
+    first = controller.observe(title, elapsed_s=0, observation_id="yield-title",
         allowed_keys=("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "w", "a", "s", "d"),
         allow_mouse=True, instructions="Click Play; use WASD to move.")
     assert first.action["buttons"] == ["left"]
 
-    changed = controller.observe(_frame((40, 80, 120)), elapsed_s=0.2,
+    changed = controller.observe(changed_screen, elapsed_s=0.2,
         observation_id="yield-gameplay", previous_execution_status="completed",
         previous_execution_attempt_id=first.attempt_id,
         allowed_keys=("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "w", "a", "s", "d"),
         allow_mouse=True, instructions="Click Play; use WASD to move.")
 
-    assert changed.state == "start"  # pixel change alone does not confirm active play
+    assert changed.state == "unknown"  # pixel change alone does not confirm active play
+    assert changed.reason == "completed lifecycle input yielded gameplay"
     assert not changed.transition_confirmed
     assert not changed.owns_input
     assert changed.action is None
@@ -1126,7 +1130,7 @@ def test_evaluator_does_not_confirm_visual_change_without_active_evidence():
     assert monitor.pending is not None
 
 
-def test_unclassified_recovery_progress_refreshes_candidates_and_executes_strategy(monkeypatch):
+def test_unclassified_recovery_progress_yields_gameplay_without_repeating_lifecycle_input(monkeypatch):
     root = Path(__file__).resolve().parents[1] / "tests/fixtures/lifecycle"
     title = (root / "offline_title_after_death.jpg").read_bytes()
     changed = (root / "offline_active.jpg").read_bytes()
@@ -1146,12 +1150,48 @@ def test_unclassified_recovery_progress_refreshes_candidates_and_executes_strate
         strategic_recovery_action={"key": "Space",
             "source_observation_id": "changed-1"})
 
-    assert result.state == "start"
-    assert result.owns_input
-    assert result.action["keys"] == ["Space"]
-    assert result.status is feature.RecoveryStatus.STRATEGIC_ACTION_SELECTED
+    assert result.state == "unknown"
+    assert not result.owns_input
+    assert result.action is None
     assert not result.transition_confirmed
-    assert result.attempt_id != action.attempt_id
+    assert result.attempt_id is None
+    assert controller._recovery_attempt_history[-1]["status"] == "completed"
+    assert controller._candidate_index == 0
+
+    repeated = controller.observe(changed, elapsed_s=.4, observation_id="changed-2",
+        allowed_keys=("Space",), start_keys=("Space",), allow_mouse=False,
+        strategic_recovery_action={"key": "Space", "source_observation_id": "changed-2"})
+    assert repeated.state == "unknown" and not repeated.owns_input
+    assert repeated.action is None
+
+
+def test_off_line_524_completed_space_recovery_invocations_yield_on_changed_unknown_screen(monkeypatch):
+    root = Path(__file__).resolve().parents[1] / "tests/fixtures/lifecycle"
+    title = (root / "offline_title_after_death.jpg").read_bytes()
+    changed = (root / "offline_active.jpg").read_bytes()
+    _recognition(monkeypatch, feature.LifecycleRecognition("unknown", ""))
+    controller = feature.StartRestart()
+    controller.state = "start"
+    controller._recovery_context_initialized = True
+    controller._recovery_from = Image.open(BytesIO(title)).convert("RGB")
+    controller._recovery_screen_image = controller._recovery_from.copy()
+    controller._last_confirmed_action = {"keys": ["Space"], "buttons": [],
+        "wheel": 0, "duration_ms": 100}
+    controller._recovery_attempt_history = [{"attempt_id": f"offline-space-{index}",
+        "action": dict(controller._last_confirmed_action), "status": "completed"}
+        for index in range(524)]
+    controller._previous_attempt = {"attempt_id": "offline-space-524",
+        "action": dict(controller._last_confirmed_action), "elapsed_s": 100.0}
+
+    result = controller.observe(changed, elapsed_s=100.2, observation_id="offline-unknown",
+        previous_execution_status="completed", previous_script_id="start-space",
+        previous_execution_attempt_id="offline-space-524",
+        allowed_keys=("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"),
+        lifecycle_keys=("Space",), start_keys=("Space",), allow_mouse=False)
+
+    assert result.state == "unknown" and not result.owns_input
+    assert result.action is None
+    assert len(controller._recovery_attempt_history) == 525
     assert controller._recovery_attempt_history[-1]["status"] == "completed"
 
 
@@ -1536,7 +1576,7 @@ def test_strategic_mouse_recommendation_is_rejected_when_mouse_is_not_allowed(mo
     assert decision.action is None or decision.action.get("mouse_position") is None
 
 
-def test_strategic_recovery_reopens_exhausted_candidate_pool_after_failed_attempt(monkeypatch):
+def test_same_screen_strategic_action_cannot_reopen_exhausted_candidate_pool(monkeypatch):
     _recognition(monkeypatch, feature.LifecycleRecognition(
         "restart", "GAME OVER Press Space to restart", restart_key="Space"))
     controller = feature.StartRestart()
@@ -1552,8 +1592,9 @@ def test_strategic_recovery_reopens_exhausted_candidate_pool_after_failed_attemp
         allowed_keys=("Space",), allow_mouse=False,
         strategic_recovery_action={"key": "Space", "source_observation_id": "obs-3"})
 
-    assert recommended.action is not None
-    assert recommended.reason == "strategic recovery recommendation"
+    assert recommended.action is None
+    assert recommended.reason == "recovery candidates exhausted"
+    assert not recommended.owns_input
 
 
 def test_ocr_lifecycle_phrase_allows_one_inserted_short_noise_token():

@@ -373,7 +373,8 @@ def format_episode_memory_budget(memory: Any) -> str:
             "so qualifiers are not lost.")
 
 
-def legacy_findings_updates(memory: Any, findings: str) -> list[dict[str, str]]:
+def legacy_findings_updates(memory: Any, findings: str, *, max_words: int | None = None
+                            ) -> list[dict[str, str]]:
     """Translate pre-V5 labelled findings into stable structured entries."""
     entries = validate_episode_memory(memory)
     if not isinstance(findings, str) or not findings.strip():
@@ -383,6 +384,8 @@ def legacy_findings_updates(memory: Any, findings: str) -> list[dict[str, str]]:
               "INEFFECTIVE": "FAILURES", "SPATIAL": "SPATIAL"}
     buckets: dict[str, list[str]] = {}
     spatial_records: dict[str, str] = {}
+    structured_spatial_identity: str | None = None
+    consumed_words = 0
     current: str | None = None
     for line in findings.splitlines():
         match = re.match(r"^\s*([A-Za-z_]+):\s*(.*)$", line)
@@ -405,14 +408,34 @@ def legacy_findings_updates(memory: Any, findings: str) -> list[dict[str, str]]:
                             f"coordinates=({structured.group('x')},{structured.group('y')}); "
                             f"persistence={structured.group('persistence').lower()}; "
                             f"evidence={structured.group('evidence').strip()}")
-                        spatial_records[identity] = record
+                        record_words = len(record.split())
+                        if max_words is None or consumed_words + record_words <= max_words:
+                            spatial_records[identity] = record
+                            consumed_words += record_words
+                            structured_spatial_identity = identity
+                        else:
+                            structured_spatial_identity = None
                     else:
                         buckets.setdefault(current, []).append(content)
+                        structured_spatial_identity = None
                 else:
                     buckets.setdefault(current, []).append(content)
+                    structured_spatial_identity = None
         elif current and line.strip():
-            buckets[current].append(line.strip())
-    if not buckets and not spatial_records:
+            if current == "SPATIAL" and structured_spatial_identity is not None:
+                # Wrapped V6 evidence belongs to the preceding target record;
+                # never create a parallel legacy-SPATIAL note from a continuation.
+                prior = spatial_records[structured_spatial_identity]
+                continuation = " ".join(line.strip().split())
+                updated = prior + " " + continuation
+                if (len(updated.split()) <= CATEGORY_WORD_BUDGETS["SPATIAL"] and
+                        (max_words is None or consumed_words - len(prior.split()) + len(
+                            updated.split()) <= max_words)):
+                    consumed_words += len(updated.split()) - len(prior.split())
+                    spatial_records[structured_spatial_identity] = updated
+            else:
+                buckets[current].append(line.strip())
+    if not buckets and not spatial_records and current is None:
         buckets["MECHANICS"] = [findings.strip()]
     updates: list[dict[str, str]] = [
         {"op": "REMOVE", "entry_id": entry["id"]}
@@ -429,9 +452,12 @@ def legacy_findings_updates(memory: Any, findings: str) -> list[dict[str, str]]:
                 "category": "SPATIAL", "content": content})
     for category, lines in buckets.items():
         content = " ".join(" ".join(lines).split())
-        content = " ".join(content.split()[:CATEGORY_WORD_BUDGETS[category]])
+        budget = CATEGORY_WORD_BUDGETS[category]
+        remaining = budget if max_words is None else min(budget, max(0, max_words - consumed_words))
+        content = " ".join(content.split()[:remaining])
         if not content:
             continue
+        consumed_words += len(content.split())
         updates.append({"op": "ADD", "id": f"legacy-{category.lower()}",
                         "category": category, "content": content})
     return updates
