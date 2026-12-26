@@ -2439,11 +2439,16 @@ def test_recovery_request_budget_uses_recovery_only_contract_and_recent_attempts
     assert set(metrics["schema"]["properties"]) == {"recovery_action"}
 
 
-def test_recovery_response_is_cached_for_matching_recovery_and_not_added_to_gameplay_queue(monkeypatch):
+def test_recovery_response_is_cached_and_debug_dump_records_request_boundaries(monkeypatch,
+        tmp_path):
+    import json
     from types import SimpleNamespace
+    from agents._gcastarter.debug_dump import AsyncDebugDumpWriter
 
     policy = _activated_real_policy(monkeypatch, allowed_keys={"Space"},
         control_notes="Press Space to start.")
+    debug = AsyncDebugDumpWriter(tmp_path, episode_id="episode")
+    policy.debug_dump_writer = debug
     policy._lifecycle_state = "restart"
     policy._lifecycle_recovery = {"recovery_id": "recovery-live", "kind": "restart",
         "started_at": 1.0, "attempts": []}
@@ -2451,12 +2456,14 @@ def test_recovery_response_is_cached_for_matching_recovery_and_not_added_to_game
     policy._strategic_submission = {"request_id": "request-recovery",
         "request_type": "strategic_recovery",
         "recovery_id": "recovery-live", "context_generation": 0,
-        "source_observation_id": "obs-source"}
+        "source_observation_id": "obs-source",
+        "request_started_monotonic": 120.25,
+        "prompt": "recovery prompt", "system_prompt": "recovery system"}
     policy._strategic_submissions = {"request-recovery": policy._strategic_submission}
     policy._strategic_completed = ("request-recovery", {"parsed": {
         "recommended_script_ids": [], "new_scripts": [], "findings": "",
         "objective_indicators": [], "recovery_action": {"key": "Space"}}},
-        0.2, None, 4.0, 123.0)
+        0.2, None, 4.0, 123.75)
 
     policy._harvest_strategic_response(SimpleNamespace(t=4.2, episode_id="episode"))
 
@@ -2464,6 +2471,15 @@ def test_recovery_response_is_cached_for_matching_recovery_and_not_added_to_game
         "action": {"key": "Space"}, "request_id": "request-recovery",
         "source_observation_id": "obs-source"}
     assert list(policy._script_queue) == queue_before
+    debug.close()
+    events = [json.loads(line) for line in (tmp_path / "events.jsonl").read_text().splitlines()]
+    request, response = [row for row in events if row["event_type"].startswith("vlm.")]
+    assert request["event_type"] == "vlm.request"
+    assert response["event_type"] == "vlm.response"
+    assert request["timestamp_monotonic"] == 120.25
+    assert response["timestamp_monotonic"] == 123.75
+    assert request["payload"]["request_started_monotonic"] == 120.25
+    assert response["payload"]["response_arrived_monotonic"] == 123.75
 
 
 def test_recovery_request_uses_async_client_and_extended_response_schema(monkeypatch):

@@ -259,7 +259,8 @@ def apply_memory_updates(memory: Any, updates: Any) -> list[dict[str, str]]:
 
 
 def apply_memory_updates_compacted(
-        memory: Any, updates: Any) -> tuple[list[dict[str, str]], dict[str, Any]]:
+        memory: Any, updates: Any, *, max_words: int | None = None
+        ) -> tuple[list[dict[str, str]], dict[str, Any]]:
     """Atomically apply updates, compacting touched entries only on overflow.
 
     Existing untouched entries retain priority. New or replaced entries are kept
@@ -327,8 +328,45 @@ def apply_memory_updates_compacted(
         result = [replacements.get(entry["id"], entry) for entry in result
                   if entry["category"] != category or entry["id"] in kept_ids]
     final = validate_episode_memory(result)
+    if max_words is not None:
+        limit = max(0, int(max_words))
+        total = sum(_word_count(entry["content"]) for entry in final)
+        if total > limit:
+            # Preserve complete spatial records; newest touched entries retain
+            # priority, and ordinary notes may be shortened at word boundaries.
+            spatial = [entry for entry in final if entry["category"] == "SPATIAL"]
+            ordinary = [entry for entry in final if entry["category"] != "SPATIAL"]
+            rank = {entry_id: index for index, entry_id in enumerate(touch_order)}
+            spatial.sort(key=lambda entry: rank.get(entry["id"], -1), reverse=True)
+            ordinary.sort(key=lambda entry: rank.get(entry["id"], -1), reverse=True)
+            kept: list[dict[str, str]] = []
+            remaining = limit
+            for entry in spatial:
+                words = _word_count(entry["content"])
+                if words <= remaining:
+                    kept.append(entry)
+                    remaining -= words
+                else:
+                    dropped_ids.append(entry["id"])
+            for entry in ordinary:
+                words = _word_count(entry["content"])
+                if words <= remaining:
+                    kept.append(entry)
+                    remaining -= words
+                elif remaining > 0:
+                    content = _fit_memory_note(entry["content"], remaining)
+                    if content:
+                        kept.append({**entry, "content": content})
+                        compacted_ids.append(entry["id"])
+                        remaining -= _word_count(content)
+                    else:
+                        dropped_ids.append(entry["id"])
+                else:
+                    dropped_ids.append(entry["id"])
+            final = validate_episode_memory(kept)
     return final, {"compacted_entry_ids": compacted_ids,
         "omitted_entry_ids": dropped_ids,
+        "final_total_word_count": sum(_word_count(entry["content"]) for entry in final),
         "final_word_counts": {category: sum(_word_count(entry["content"])
             for entry in final if entry["category"] == category)
             for category in CATEGORY_WORD_BUDGETS}}

@@ -445,7 +445,7 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     for line in lines:
         line_confidence = line.get("confidence", min((_region_confidence(regions[index])
             for index in line["region_indices"]), default=1.0))
-        for match in re.finditer(r"\b([+-]?[0-9][0-9\s.,']*)\s*(?:pts?\.?|points?)\b",
+        for match in re.finditer(r"(?<![\w])([+-]?[0-9][0-9\s.,'+-]*)\s*(?:pts?\.?|points?)\b",
                 line["text"], re.I):
             if (re.search(r"\b(?:high|best)\s*score\b", line["text"], re.I) and
                     not re.search(r"\bcurrent\s*score\b", line["text"], re.I)):
@@ -556,6 +556,7 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
             indicator = {"kind": match.group(1), "value": parsed_value,
                 "max_value": parsed_max,
                 "numeric_unresolved": ((match.group(2) is not None and parsed_value is None) or
+                    (match.group(3) is not None and parsed_max is None) or
                     bool(set(line["region_indices"]) & targeted_resource_unresolved_indices)),
                 "text": raw_text, "source_region_indices": line["region_indices"],
                 "source_bbox": line["bbox"], "confidence": confidence,
@@ -608,7 +609,8 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
     indicators = list(deduplicated_indicators.values())
     for indicator in indicators:
         if (indicator["confidence"] < MEASUREMENT_CONFIDENCE_THRESHOLD or
-                indicator.get("numeric_unresolved")):
+                indicator.get("numeric_unresolved") or
+                indicator.get("value") is None):
             indicator["status"] = "uncertain"
             indicator["value"] = None
             indicator["max_value"] = None
@@ -637,15 +639,18 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
             for index in line["region_indices"]],
         "source_regions": [line["bbox"] for line in instruction_lines]}
     boxes = _button_boxes_from_visual_evidence(regions, visual_button_boxes, image_size)
-    lifecycle = _classify_lifecycle(text, boxes, image_size)
+    lifecycle_lines = [line for line in lines if not line.get("synthetic_label")]
+    lifecycle_text = " ".join(line["text"] for line in lifecycle_lines)
+    lifecycle = _classify_lifecycle(lifecycle_text, boxes, image_size)
     lifecycle_result = {"status": "missing" if lifecycle.state == "unknown" else "found",
         "state": lifecycle.state, "text": lifecycle.text,
         "start_key": lifecycle.start_key, "restart_key": lifecycle.restart_key,
         "controls": [{"key": key, "instruction": line["text"]}
             for line in lines for key in re.findall(
                 r"\bpress\s+(space(?:bar)?|enter|return|escape|[a-z])\s+to\s+"
-                r"(?:start|begin|play|restart|try again)\b", line["text"], re.I)],
-        "recovery_instructions": [line["text"] for line in lines if re.search(
+                r"(?:start|begin|play|restart|try again)\b", line["text"], re.I)
+                for line in lifecycle_lines],
+        "recovery_instructions": [line["text"] for line in lifecycle_lines if re.search(
             r"\b(?:press|start|begin|play|restart|again|continue|game over|died|victory|complete)\b",
             line["text"], re.I)],
         "button_coordinates_normalized": list(lifecycle.button)
@@ -656,7 +661,7 @@ def extract_capabilities(regions, image_size, *, visual_button_boxes=()):
         "button_regions_normalized": [
             {"label": label, "bbox": list(box)}
             for label, box in lifecycle.button_regions_normalized]}
-    if lifecycle.state == "unknown" and text.strip():
+    if lifecycle.state == "unknown" and lifecycle_text.strip():
         lifecycle_result["status"] = "uncertain"
     return {"GetTextRegions": {"status": "found" if regions else "missing",
             "count": len(regions)},

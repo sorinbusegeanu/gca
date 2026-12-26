@@ -1357,6 +1357,10 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
         if not execution_id or not script_id or not payload.get("selected_source"):
             continue
         arbitration[execution_id] = {"request_id": str(_request_id(event) or ""),
+            "script_origin_request_id": str(payload.get("script_origin_request_id") or ""),
+            "recommendation_request_id": str(payload.get("recommendation_request_id") or
+                _request_id(event) or ""),
+            "applicability_request_id": str(payload.get("applicability_request_id") or ""),
             "script_id": script_id, "script_provenance": payload.get("script_provenance"),
             "execution_kind": payload.get("execution_kind"),
             "selected_source": payload.get("selected_source"),
@@ -1448,7 +1452,8 @@ def _strategic_metrics(events: list[Mapping[str, Any]], evidence: Mapping[str, A
         for key in gameplay_completed_ids if key in arbitration}
     recommendation_influenced = {key for key in gameplay_completed_ids
         if key in arbitration and arbitration[key]["influenced"] and
-        (arbitration[key]["request_id"], arbitration[key]["script_id"]) in recommended}
+        (arbitration[key]["recommendation_request_id"],
+            arbitration[key]["script_id"]) in recommended}
     strategic_provenance_executions = {key for key in gameplay_completed_ids
         if key in arbitration and arbitration[key]["script_provenance"] == "strategic_llm"}
     cpu_provenance_executions = {key for key in gameplay_completed_ids

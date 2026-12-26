@@ -169,14 +169,17 @@ class GameScalingProposalClient:
             key_bindings=bindings or None,
             mouse_aim=bool(getattr(getattr(player, "controls", None), "allow_clicks", True)))
 
-    async def run_structured(self, *, prompt: str, image_paths, schema):
+    async def run_structured(self, *, prompt: str, image_paths, schema,
+                             system_prompt: str | None = None):
         """Issue a structured multimodal request for GCA Starter V2 strategy."""
-        return await asyncio.to_thread(self._run_structured, prompt, image_paths, schema)
+        return await asyncio.to_thread(self._run_structured, prompt, image_paths, schema,
+            system_prompt)
 
-    def _run_structured(self, prompt: str, image_paths, schema):
+    def _run_structured(self, prompt: str, image_paths, schema, system_prompt=None):
         messages = []
-        if self.system_prompt:
-            messages.append({"role": "system", "content": self.system_prompt})
+        active_system_prompt = system_prompt if system_prompt is not None else self.system_prompt
+        if active_system_prompt:
+            messages.append({"role": "system", "content": active_system_prompt})
         content = [{"type": "text", "text": str(prompt)}]
         for path in image_paths:
             content.append({"type": "image_url", "image_url": {

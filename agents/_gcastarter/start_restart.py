@@ -1379,16 +1379,7 @@ class StartRestart:
                     abs(float(item["mouse_position"][0]) - x) <= .02 and
                     abs(float(item["mouse_position"][1]) - y) <= .02
                     for item in unsuccessful_actions if isinstance(item, Mapping))
-                if failed and any(candidate.get("mouse_position") is not None and
-                        (abs(float(candidate["mouse_position"][0]) - x) > .02 or
-                         abs(float(candidate["mouse_position"][1]) - y) > .02) and
-                        not any(old.get("mouse_position") is not None and
-                            abs(float(old["mouse_position"][0]) -
-                                float(candidate["mouse_position"][0])) <= .02 and
-                            abs(float(old["mouse_position"][1]) -
-                                float(candidate["mouse_position"][1])) <= .02
-                            for old in unsuccessful_actions if isinstance(old, Mapping))
-                        for candidate in candidates):
+                if failed:
                     return None
                 return existing
             # A fresh recommendation may introduce coordinates when the same
@@ -1417,6 +1408,6 @@ class StartRestart:
                     abs(float(old["mouse_position"][1]) -
                         float(candidate["mouse_position"][1])) <= .02
                     for old in unsuccessful_actions if isinstance(old, Mapping))]
-            return None if failed and untried_targets else action_candidate
+            return None if failed else action_candidate
         return None
 

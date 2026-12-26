@@ -151,7 +151,8 @@ class CodexAppServerBackend:
             return self._run_locked(observation, prompt=prompt, contract=contract)
 
     def run_structured(self, *, prompt: str, image_paths: list[str | Path],
-                       schema: dict[str, Any]) -> tuple[dict[str, Any], float]:
+                       schema: dict[str, Any], system_prompt: str | None = None
+                       ) -> tuple[dict[str, Any], float]:
         """Run a structured multimodal turn without gameplay action normalization."""
         with self._rpc_lock:
             if not self._thread_id:
@@ -163,6 +164,8 @@ class CodexAppServerBackend:
                 "effort": self.effort,
                 "serviceTierForTurn": "default",
                 "input": [
+                    *([{"type": "text", "text": system_prompt}]
+                      if system_prompt else []),
                     {"type": "text", "text": prompt},
                     *[{
                         "type": "localImage", "path": str(Path(path).resolve()), "detail": "auto",
@@ -358,9 +361,9 @@ class CodexAppServerClient:
         await asyncio.to_thread(self.backend.start_episode, system_prompt=prompt)
 
     async def run_structured(self, *, prompt: str, image_paths: list[str | Path],
-                             schema: dict[str, Any]):
+                             schema: dict[str, Any], system_prompt: str | None = None):
         return await asyncio.to_thread(self.backend.run_structured, prompt=prompt,
-            image_paths=image_paths, schema=schema)
+            image_paths=image_paths, schema=schema, system_prompt=system_prompt)
 
     async def decide(self, observation, *, reasoning_memory: str | None = None):
         image_path = observation.screenshot_path

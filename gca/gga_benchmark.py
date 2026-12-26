@@ -8554,4 +8554,11 @@ _VERSION_EXECUTION_PROFILES["V3.4.16-GCA-Starter"] = {
         "admits verified post-handoff executions into learning attribution, isolates "
         "targeted OCR resources, validates complete numeric measurements and reports "
         "lifecycle and gameplay execution provenance separately")}
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.16"}
+_VERSION_EXECUTION_PROFILES["V3.4.17-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.4.16-GCA-Starter"],
+    "starter_version": "V3.4.17",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.4.16-GCA-Starter"]["profile_description"] +
+        "; V3.4.17 records exact request start and response arrival monotonic timestamps "
+        "for both strategic gameplay and lifecycle recovery inference calls")}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.4.17"}
