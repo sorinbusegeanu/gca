@@ -228,6 +228,7 @@ def test_official_result_uses_persisted_agent_metrics_when_model_trace_events_ar
     assert row["inference_latency_samples_s"] == [0.25, 0.35]
     assert row["tokens"] == {
         "prompt_tokens": None, "completion_tokens": None, "total_tokens": None,
+        "cached_prompt_tokens": None,
     }
     assert row["effective_actions"] == 1
 
@@ -289,7 +290,7 @@ def test_official_result_deduplicates_gamescaling_requests_and_responses(tmp_pat
     response = {"event_type": "model.response", "correlations": {"request_id": "g-1"},
         "payload": {"request_id": "g-1", "request_type": "gamescaling", "state": "completed",
                     "latency_s": .5, "usage": {"prompt_tokens": 4, "completion_tokens": 2,
-                    "total_tokens": 6}}}
+                    "total_tokens": 6, "prompt_tokens_details": {"cached_tokens": 3}}}}
     (metrics_dir / "trace.jsonl").write_text("\n".join(json.dumps(row) for row in
         (request, request, response, response)) + "\n")
     (metrics_dir / "trace_metrics.json").write_text(json.dumps({"agent_metrics": {
@@ -305,4 +306,5 @@ def test_official_result_deduplicates_gamescaling_requests_and_responses(tmp_pat
     row = result["games"][0]
     assert row["model_calls"] == 1
     assert row["inference_latency_samples_s"] == [.5]
-    assert row["tokens"] == {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6}
+    assert row["tokens"] == {"prompt_tokens": 4, "completion_tokens": 2,
+        "total_tokens": 6, "cached_prompt_tokens": 3}

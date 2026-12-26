@@ -2011,7 +2011,8 @@ def test_gcastarter_qwen38_runner_uses_configured_local_endpoint(
     assert observed == {"preflight": ("qwen3.8-27b-iq3-s", expected_endpoint),
         "model": "qwen3.8-27b-iq3-s", "backend": "gamescaling",
         "endpoint": expected_endpoint, "version": runner.BENCHMARK_VERSION,
-        "strategic_prompt": "v2", "reasoning_effort": None}
+        "strategic_prompt": "v2", "reasoning_effort": None,
+        "strata_prefix_cache": False}
     assert f"version={runner.VERSION}" in capsys.readouterr().out
 
 
@@ -2042,7 +2043,8 @@ def test_gcastarter_qwen4_runner_uses_strata_endpoint(
         observed.update(model=args.strategic_model.model_id, backend=args.strategic_model.backend,
             endpoint=args.strategic_model.endpoint, version=args.evaluation.benchmark_version,
             strategic_prompt=args.strategic_prompt.variant,
-            reasoning_effort=args.strategic_model.reasoning_effort)
+            reasoning_effort=args.strategic_model.reasoning_effort,
+            strata_prefix_cache=args.strategic_model.strata_prefix_cache)
         output = Path(args.evaluation.output)
         output.mkdir(parents=True, exist_ok=True)
         (output / "results.json").write_text(json.dumps({"aggregate_score": 0.0,
@@ -2077,7 +2079,8 @@ def test_gcastarter_glimmer_runner_uses_strata_endpoint(
     async def fake_benchmark(args, *, game_started=None):
         observed.update(model=args.strategic_model.model_id,
             backend=args.strategic_model.backend, endpoint=args.strategic_model.endpoint,
-            reasoning_effort=args.strategic_model.reasoning_effort)
+            reasoning_effort=args.strategic_model.reasoning_effort,
+            strata_prefix_cache=args.strategic_model.strata_prefix_cache)
         output = Path(args.evaluation.output)
         output.mkdir(parents=True, exist_ok=True)
         (output / "results.json").write_text(json.dumps({"aggregate_score": 0.0,
@@ -2092,7 +2095,8 @@ def test_gcastarter_glimmer_runner_uses_strata_endpoint(
     expected_endpoint = "http://127.0.0.1:8080/v1"
     assert observed == {"preflight_endpoint": expected_endpoint,
         "model": "strata-current-model", "backend": "gamescaling",
-        "endpoint": expected_endpoint, "reasoning_effort": None}
+        "endpoint": expected_endpoint, "reasoning_effort": None,
+        "strata_prefix_cache": True}
     assert f"version={runner.VERSION}" in capsys.readouterr().out
 
 
