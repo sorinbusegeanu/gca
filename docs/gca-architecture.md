@@ -348,10 +348,10 @@ The `gca-harness-code-review` skill uses Section 2 of this document as its archi
 
 For each component, define its expected responsibilities, assess the actual source code, investigate suspected defects using code, tests and available execution evidence, specify corrections for confirmed defects, and record them in a cumulative `harness_review_fix_log.md`.
 
-The skill executes three complete loops (an initial review and two repetitions). In each loop, review all six components before implementing the accumulated confirmed fixes. Run regression tests after implementation and update the fix log. Subsequent loops reassess the corrected implementation, unresolved defects and potential regressions.
+The skill executes one complete review pass. Review all six components before implementing the accumulated confirmed fixes. Run regression tests after implementation and update the fix log. A later invocation reassesses the current implementation, unresolved defects and potential regressions.
 
-Each fix-log entry records a unique fix ID, loop, component, priority, defect, supporting evidence, required correction, and implementation and verification status.
+Each fix-log entry records a unique fix ID, review pass, component, priority, defect, supporting evidence, required correction, and implementation and verification status.
 
-The final report presents implemented fix counts for each component and each loop, with component totals and an overall total. It also identifies unresolved defects and final regression test results.
+The final report presents verified fix counts for each component and an overall total. It also identifies unresolved defects and final regression test results.
 
 Invocation: `Use skill gca-harness-code-review`.

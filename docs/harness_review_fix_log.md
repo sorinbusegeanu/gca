@@ -1,6 +1,6 @@
 # GCA harness review fix log
 
-Review contract: `docs/gca-architecture.md`, Section 2. Three complete review loops are required. Findings are logged before implementation and use stable IDs. No gameplay benchmark is part of this review.
+Review contract: `docs/gca-architecture.md`, Section 2. The current skill requires one complete six-component pass per invocation. Historical multi-loop records below are preserved. Findings are logged before implementation and use stable IDs. No gameplay benchmark is part of this review.
 
 ## Loop 1 — initial implementation review
 

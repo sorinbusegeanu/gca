@@ -339,6 +339,8 @@ class GcaStarterGameplayMixin:
         self._gameplay_evidence_eligible_since = None
         self._episode_memory: list[dict[str, str]] = []
         self._gameplay_plan = ""
+        self._required_capabilities = ()
+        self._preferred_target_types = ()
         self._objective_indicators: list[dict[str, Any]] = []
         self._last_successful_restart_script_id = None
         self._lifecycle_recovery = None
@@ -2270,6 +2272,8 @@ class GcaStarterGameplayMixin:
         if lifecycle_transition or str(getattr(
                 self, "strategic_prompt_variant", "v1")) != "v7":
             self._gameplay_plan = ""
+            self._required_capabilities = ()
+            self._preferred_target_types = ()
         # A lifecycle screen can arrive after the episode's initial strategic
         # wait has started. Preserve that deadline until the first request is
         # submitted; resetting here would turn --wait-llm-call into
@@ -2630,6 +2634,8 @@ class GcaStarterGameplayMixin:
         getattr(self, "_strategic_history", deque()).clear()
         getattr(self, "_strategic_objective_changes", deque()).clear()
         self._gameplay_plan = ""
+        self._required_capabilities = ()
+        self._preferred_target_types = ()
         self._objective_indicators = []
         self._active_script = None
         self._active_script_step = 0
@@ -3272,7 +3278,10 @@ class GcaStarterGameplayMixin:
         scripts = getattr(getattr(self, "_script_library", None), "scripts", {}) or {}
         setter(objective, strategy, {
             str(script_id): str(script.get("description") or script_id)
-            for script_id, script in scripts.items() if isinstance(script, Mapping)})
+            for script_id, script in scripts.items() if isinstance(script, Mapping)},
+            required_capabilities=getattr(self, "_required_capabilities", ()),
+            preferred_target_types=getattr(self, "_preferred_target_types", ()),
+            script_metadata=scripts)
 
     def _submit_strategic_request(self, observation, *, recovery_id=None) -> bool:
         return self._submit_strategic_request_internal(observation, recovery_id=recovery_id)
@@ -4886,7 +4895,8 @@ class GcaStarterGameplayMixin:
                     "gameplay_plan", "findings", "objective_indicators", "score",
                     "indicator_values", "gameplay_failures"} if prompt_variant == "v6" else
                     {"recommended_script_ids", "new_scripts", "gameplay_plan", "findings",
-                    "objective_indicators", "score", "indicator_values", "gameplay_failures"})
+                    "objective_indicators", "score", "indicator_values", "gameplay_failures",
+                    "required_capabilities", "preferred_target_types"})
                 extras = sorted(str(key) for key in parsed if key not in allowed_fields)
                 for key in extras:
                     rejected_auxiliary_fields.append({"field": key[:128],
@@ -5208,6 +5218,8 @@ class GcaStarterGameplayMixin:
                 "indicator_baselines": getattr(self, "_indicator_baselines", {}),
                 "memory": getattr(self, "_episode_memory", []),
                 "plan": getattr(self, "_gameplay_plan", ""),
+                "required_capabilities": getattr(self, "_required_capabilities", ()),
+                "preferred_target_types": getattr(self, "_preferred_target_types", ()),
                 "recommended": getattr(self, "_previous_recommended_script_ids", []),
                 "registered": getattr(self, "_newly_registered_script_ids", []),
                 "pending_initial": set(getattr(self, "_pending_initial_script_ids", set())),
@@ -5234,6 +5246,8 @@ class GcaStarterGameplayMixin:
                 self._indicator_baselines = staged_baselines
                 self._episode_memory = staged_memory
                 self._gameplay_plan = staged_plan
+                self._required_capabilities = tuple(validation.required_capabilities)
+                self._preferred_target_types = tuple(validation.preferred_target_types)
                 self._queued_batch_request_id = request_key
                 self._strategic_batch_yield_request_id = request_key
                 self._previous_recommended_script_ids = list(queue_ids)
@@ -5262,6 +5276,8 @@ class GcaStarterGameplayMixin:
                 self._indicator_baselines = previous_state["indicator_baselines"]
                 self._episode_memory = previous_state["memory"]
                 self._gameplay_plan = previous_state["plan"]
+                self._required_capabilities = previous_state["required_capabilities"]
+                self._preferred_target_types = previous_state["preferred_target_types"]
                 self._previous_recommended_script_ids = previous_state["recommended"]
                 self._newly_registered_script_ids = previous_state["registered"]
                 self._pending_initial_script_ids = previous_state["pending_initial"]

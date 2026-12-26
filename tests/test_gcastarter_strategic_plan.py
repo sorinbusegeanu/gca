@@ -24,7 +24,8 @@ def test_v7_prompt_uses_compact_gameplay_plan_contract_without_execution_history
     assert "strategic_plan" not in profile["user_prompt"]
     schema = strategic_response_schema(prompt_variant="v7")
     assert set(schema["properties"]) == {
-        "recommended_script_ids", "new_scripts", "gameplay_plan", "findings",
+        "recommended_script_ids", "new_scripts", "gameplay_plan",
+        "required_capabilities", "preferred_target_types", "findings",
         "objective_indicators", "score", "indicator_values", "gameplay_failures"}
     assert "gameplay_plan" not in schema["required"]
 
@@ -72,7 +73,14 @@ def test_cpu_prefers_plan_relevant_recommendation_and_keeps_ucb_exploration():
         "Gather nutrients before following the north route.", {
             "collect-nutrients": "move toward nutrient objects",
             "reach-stairs": "navigate to stairs",
-            "fire-left": "fire left"})
+            "fire-left": "fire left"}, required_capabilities=("collection",),
+        preferred_target_types=("resource",), script_metadata={
+            "collect-nutrients": {"capabilities": ["collection", "movement"],
+                "target_types": ["resource"], "risk_level": "low"},
+            "reach-stairs": {"capabilities": ["movement", "exploration"],
+                "target_types": ["exit"], "risk_level": "medium"},
+            "fire-left": {"capabilities": ["combat"],
+                "target_types": ["enemy"], "risk_level": "high"}})
     explorer._selection_info = {"width": 100, "height": 100}
 
     chosen = explorer.select_action(recommended_arms=[collect, unrelated])
@@ -88,6 +96,67 @@ def test_cpu_prefers_plan_relevant_recommendation_and_keeps_ucb_exploration():
     chosen = explorer.select_action(recommended_arms=[])
     assert chosen["script_id"] == "fire-left"
     assert explorer.arms == [collect, stairs, unrelated]
+
+
+def test_structured_script_metadata_validation_and_registration():
+    import pytest
+    from agents._gcastarter.strategic_scripts import ScriptLibrary
+
+    library = ScriptLibrary(allowed_keys={"w"}, allow_mouse=False)
+    script = {"script_id": "collect", "steps": [{"keys": ["w"],
+        "mouse_buttons": [], "mouse_position": None, "wheel": 0,
+        "duration_ms": 100}], "capabilities": ["movement", "collection"],
+        "target_types": ["resource"], "risk_level": "low"}
+    registered = library.register_cpu_script(script)
+    assert registered["capabilities"] == ["movement", "collection"]
+    assert registered["target_types"] == ["resource"]
+    assert registered["risk_level"] == "low"
+    assert library.register_cpu_script(script) is registered
+    with pytest.raises(ValueError, match="capabilities"):
+        library.register_cpu_script({**script, "script_id": "bad", "capabilities": ["teleport"]})
+
+
+def test_capability_target_and_risk_matching_and_missing_metadata():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=5)
+    matched = ("script", "matched")
+    target_only = ("script", "target-only")
+    wrong_risk = ("script", "wrong-risk")
+    missing = ("script", "missing")
+    explorer.set_strategic_context("", "Preserve health and avoid danger.",
+        required_capabilities=("avoidance", "recovery"),
+        preferred_target_types=("obstacle",), script_metadata={
+            "matched": {"capabilities": ["avoidance", "recovery"],
+                "target_types": ["obstacle"], "risk_level": "low"},
+            "target-only": {"capabilities": ["avoidance"],
+                "target_types": ["obstacle"], "risk_level": "low"},
+            "wrong-risk": {"capabilities": ["avoidance", "recovery"],
+                "target_types": ["obstacle"], "risk_level": "high"}})
+    assert explorer._objective_relevance(matched) == 1.0
+    assert explorer._objective_relevance(target_only) < explorer._objective_relevance(matched)
+    assert explorer._objective_relevance(wrong_risk) < explorer._objective_relevance(matched)
+    assert explorer._objective_relevance(missing) == 0.0
+
+
+def test_structured_bonus_changes_ucb_selection_without_changing_reward_or_exploration():
+    from agents._gcastarter.cpu import NotebookExplorer
+
+    explorer = NotebookExplorer(seed=1)
+    desired, baseline = ("script", "desired"), ("script", "baseline")
+    explorer.arms = [baseline, desired]
+    explorer.execution_counts = {baseline: 3, desired: 3}
+    explorer.stats = {baseline: (3.0, 3.0), desired: (3.0, 3.0)}
+    explorer.set_strategic_context("", "", required_capabilities=("collection",),
+        preferred_target_types=("resource",), script_metadata={
+            "desired": {"capabilities": ["collection"], "target_types": ["resource"], "risk_level": "medium"},
+            "baseline": {"capabilities": ["combat"], "target_types": ["enemy"], "risk_level": "medium"}})
+    explorer._selection_info = {"width": 100, "height": 100}
+    assert explorer._choose() == desired
+    details = explorer._last_ucb_details
+    assert details["objective_relevance"] == 1.0
+    assert details["learned_mean_reward"] == 1.0
+    assert details["ucb_exploration_bonus"] > 0
 
 
 def test_progress_feedback_reports_changes_and_repeated_actions_without_progress():

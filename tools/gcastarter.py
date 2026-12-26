@@ -30,8 +30,8 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V3.7.3"
-BENCHMARK_VERSION = "V3.7.3-GCA-Starter"
+VERSION = "V3.7.4"
+BENCHMARK_VERSION = "V3.7.4-GCA-Starter"
 HTML_PORT = 8089
 HTML_BIND_HOST = "0.0.0.0"
 HTML_PUBLIC_HOST = "192.168.0.51"

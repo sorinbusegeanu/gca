@@ -18,6 +18,9 @@ DEFAULT_STRATEGIC_MAX_SCRIPTS = 30
 DEFAULT_STRATEGIC_MAX_WORDS = 300
 MAX_STRATEGIC_FINDINGS_WORDS = 300
 MAX_GAMEPLAY_PLAN_WORDS = 50
+SCRIPT_CAPABILITIES = ("movement", "collection", "combat", "exploration", "avoidance", "recovery")
+SCRIPT_TARGET_TYPES = ("resource", "enemy", "exit", "obstacle")
+SCRIPT_RISK_LEVELS = ("low", "medium", "high")
 _NON_SCORE_INDICATOR_NAME = re.compile(
     r"\b(?:hp|health|lives?|energy|mana|shield|armou?r|ammo|fuel)\b", re.I)
 
@@ -47,8 +50,11 @@ GAMEPLAY_SCRIPT_SCHEMA = {
                       "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
         "steps": {"type": "array", "minItems": 1, "maxItems": 200,
                    "items": _STEP_SCHEMA},
+        "capabilities": {"type": "array", "items": {"type": "string", "enum": list(SCRIPT_CAPABILITIES)}, "uniqueItems": True},
+        "target_types": {"type": "array", "items": {"type": "string", "enum": list(SCRIPT_TARGET_TYPES)}, "uniqueItems": True},
+        "risk_level": {"type": "string", "enum": list(SCRIPT_RISK_LEVELS)},
     },
-    "required": ["script_id", "steps"],
+    "required": ["script_id", "steps", "capabilities", "target_types", "risk_level"],
     "additionalProperties": False,
 }
 
@@ -95,6 +101,8 @@ STRATEGIC_RESPONSE_SCHEMA = {
         "findings": {"type": "string",
             "pattern": r"^\s*(?:\S+(?:\s+\S+){0,299})?\s*$"},
         "gameplay_plan": {"type": "string", "maxLength": 700},
+        "required_capabilities": {"type": "array", "items": {"type": "string", "enum": list(SCRIPT_CAPABILITIES)}, "uniqueItems": True, "maxItems": 6},
+        "preferred_target_types": {"type": "array", "items": {"type": "string", "enum": list(SCRIPT_TARGET_TYPES)}, "uniqueItems": True, "maxItems": 4},
         "memory_updates": {"type": "array", "maxItems": 32, "items": {"oneOf": [
             {"type": "object", "properties": {"op": {"type": "string", "enum": ["ADD"]},
                 "id": {"type": "string", "minLength": 1, "maxLength": 64},
@@ -181,6 +189,7 @@ def strategic_response_schema(*, max_scripts: int = DEFAULT_STRATEGIC_MAX_SCRIPT
             r"^\s*(?:\S+(?:\s+\S+){0,49})?\s*$")
     if str(prompt_variant or "").lower() == "v7":
         v7_fields = ("recommended_script_ids", "new_scripts", "gameplay_plan",
+                     "required_capabilities", "preferred_target_types",
                      "findings", "objective_indicators", "score",
                      "indicator_values", "gameplay_failures")
         schema["properties"] = {key: schema["properties"][key] for key in v7_fields}
@@ -620,9 +629,14 @@ def select_strategic_script_catalogue(
 
 
 def validate_script(script: Any, *, allowed_keys: set[str], allow_mouse: bool) -> dict[str, Any]:
-    if (not isinstance(script, Mapping) or
-            set(script) not in ({"script_id", "steps"}, {"script_id", "description", "steps"})):
-        raise ValueError("script must contain script_id and steps, with optional description")
+    if not isinstance(script, Mapping):
+        raise ValueError("script must be an object")
+    base = {"script_id", "steps"}
+    metadata = {"capabilities", "target_types", "risk_level"}
+    if not base <= set(script) or set(script) - base - metadata - {"description"}:
+        raise ValueError("script must contain script_id and steps, with optional description and capability metadata")
+    if (set(script) & metadata) and not metadata <= set(script):
+        raise ValueError("script capability metadata must include capabilities, target_types and risk_level")
     if "description" in script and (not isinstance(script["description"], str) or
             not script["description"].strip()):
         raise ValueError("description must be a non-empty string")
@@ -678,8 +692,19 @@ def validate_script(script: Any, *, allowed_keys: set[str], allow_mouse: bool) -
             "wheel": wheel, "duration_ms": duration})
     # Always derive catalogue text from the normalized executable steps. A supplied
     # description is metadata only and is replaced if it no longer matches them.
-    return {"script_id": script_id, "description": describe_script_steps(clean_steps),
+    result = {"script_id": script_id, "description": describe_script_steps(clean_steps),
             "steps": clean_steps}
+    if metadata <= set(script):
+        for key, allowed in (("capabilities", SCRIPT_CAPABILITIES), ("target_types", SCRIPT_TARGET_TYPES)):
+            value = script[key]
+            if (not isinstance(value, list) or len(value) != len(set(value)) or
+                    any(item not in allowed for item in value)):
+                raise ValueError(f"{key} must contain unique supported values")
+            result[key] = list(value)
+        if script["risk_level"] not in SCRIPT_RISK_LEVELS:
+            raise ValueError("risk_level must be low, medium or high")
+        result["risk_level"] = script["risk_level"]
+    return result
 
 
 @dataclass
@@ -698,6 +723,8 @@ class ResponseValidation:
     renamed_script_ids: dict[str, str] = field(default_factory=dict)
     deduplicated_script_ids: dict[str, str] = field(default_factory=dict)
     gameplay_plan: str = ""
+    required_capabilities: list[str] = field(default_factory=list)
+    preferred_target_types: list[str] = field(default_factory=list)
     memory_updates: Any = field(default_factory=list)
     rejected_memory_updates: list[dict[str, Any]] = field(default_factory=list)
     ignored_response_fields: list[str] = field(default_factory=list)
@@ -822,6 +849,7 @@ def validate_response(response: Any, library: ScriptLibrary, *,
                       ) -> ResponseValidation:
     base_fields = {"recommended_script_ids", "new_scripts", "findings"}
     optional_fields = {"objective_indicators", "recovery_action", "gameplay_plan",
+        "required_capabilities", "preferred_target_types",
         "memory_updates", "score", "indicator_values", "gameplay_failures"}
     if not isinstance(response, Mapping) or not frozenset(base_fields) <= frozenset(response):
         raise ValueError("strategic response must contain the script fields and optional objective_indicators")
@@ -909,6 +937,12 @@ def validate_response(response: Any, library: ScriptLibrary, *,
     if (not isinstance(gameplay_plan, str) or len(gameplay_plan) > 700 or
             len(gameplay_plan.split()) > MAX_GAMEPLAY_PLAN_WORDS):
         raise ValueError("gameplay_plan must be a string of at most 50 words")
+    required_capabilities = _validate_plan_categories(
+        response.get("required_capabilities", []), SCRIPT_CAPABILITIES,
+        "required_capabilities")
+    preferred_target_types = _validate_plan_categories(
+        response.get("preferred_target_types", []), SCRIPT_TARGET_TYPES,
+        "preferred_target_types")
     # Memory is committed by the response coordinator independently of action
     # validation. Keep the raw value there so a malformed memory batch cannot
     # reject otherwise valid script proposals here.
@@ -1021,9 +1055,18 @@ def validate_response(response: Any, library: ScriptLibrary, *,
         rejected_measurement_fields=rejected_measurement_fields,
         recovery_action=recovery_action, renamed_script_ids=renamed_script_ids,
         deduplicated_script_ids=deduplicated_script_ids, gameplay_plan=gameplay_plan,
+        required_capabilities=required_capabilities,
+        preferred_target_types=preferred_target_types,
         memory_updates=memory_updates, rejected_memory_updates=rejected_memory_updates,
         ignored_response_fields=ignored_response_fields,
         ignored_response_field_count=ignored_response_field_count)
+
+
+def _validate_plan_categories(value: Any, allowed: tuple[str, ...], name: str) -> list[str]:
+    if (not isinstance(value, list) or len(value) > len(allowed) or
+            len(value) != len(set(value)) or any(item not in allowed for item in value)):
+        raise ValueError(f"{name} must contain unique supported values")
+    return list(value)
 
 
 def _isolate_memory_updates(value: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:

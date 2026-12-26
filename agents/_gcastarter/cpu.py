@@ -107,6 +107,9 @@ class NotebookExplorer:
         self._strategic_objective_text = ""
         self._strategic_strategy_text = ""
         self._script_descriptions: dict[str, str] = {}
+        self._script_metadata: dict[str, Mapping[str, Any]] = {}
+        self._required_capabilities: tuple[str, ...] = ()
+        self._preferred_target_types: tuple[str, ...] = ()
         self.failure_evidence = deque(maxlen=128)
         self._strategic_recommendation_attempted: set[tuple[Any, ...]] = set()
         self.stats: dict[tuple[Any, ...], list[float]] = {}
@@ -779,13 +782,19 @@ class NotebookExplorer:
                 min(height - 1, max(0, int(fy * height))))
 
     def set_strategic_context(self, objective: str = "", strategy: str = "",
-                              script_descriptions: Mapping[str, str] | None = None) -> None:
+                              script_descriptions: Mapping[str, str] | None = None,
+                              *, required_capabilities=(), preferred_target_types=(),
+                              script_metadata: Mapping[str, Mapping[str, Any]] | None = None) -> None:
         """Publish the current compact plan and script labels for objective-aware UCB."""
         self._strategic_objective_text = str(objective or "")
         self._strategic_strategy_text = str(strategy or "")
         self._script_descriptions = {str(key): str(value)
             for key, value in (script_descriptions or {}).items()
             if str(key) and str(value)}
+        self._required_capabilities = tuple(required_capabilities or ())
+        self._preferred_target_types = tuple(preferred_target_types or ())
+        self._script_metadata = {str(key): value for key, value in
+            (script_metadata or {}).items() if isinstance(value, Mapping)}
 
     @staticmethod
     def _relevance_terms(value: str) -> set[str]:
@@ -796,16 +805,27 @@ class NotebookExplorer:
             if len(token) > 2 and token not in stop_words}
 
     def _objective_relevance(self, arm: tuple[Any, ...]) -> float:
-        plan_terms = (self._relevance_terms(self._strategic_objective_text) |
-            self._relevance_terms(self._strategic_strategy_text))
-        if not plan_terms or not isinstance(arm, tuple) or len(arm) < 2:
+        if not isinstance(arm, tuple) or len(arm) < 2 or arm[0] != "script":
             return 0.0
         script_id = str(arm[1])
-        script_terms = self._relevance_terms(script_id + " " +
-            self._script_descriptions.get(script_id, ""))
-        if not script_terms:
+        metadata = self._script_metadata.get(script_id)
+        if not metadata or not {"capabilities", "target_types", "risk_level"} <= set(metadata):
             return 0.0
-        return min(1.0, len(plan_terms & script_terms) / min(3, len(plan_terms)))
+        required = set(self._required_capabilities)
+        preferred = set(self._preferred_target_types)
+        capabilities = set(metadata.get("capabilities", ()))
+        targets = set(metadata.get("target_types", ()))
+        capability_match = len(required & capabilities) / len(required) if required else 0.0
+        target_match = len(preferred & targets) / len(preferred) if preferred else 0.0
+        strategy_terms = self._relevance_terms(self._strategic_strategy_text)
+        risk = metadata.get("risk_level")
+        cautious = bool(strategy_terms & {"avoid", "careful", "conserve", "preserve", "safe", "cautious"})
+        aggressive = bool(strategy_terms & {"aggressive", "attack", "rush", "commit"})
+        risk_match = (1.0 if (cautious and risk == "low") or
+                      (aggressive and risk == "high") or
+                      (not cautious and not aggressive and risk == "medium") else
+                      0.5 if risk == "medium" else 0.0)
+        return 0.5 * capability_match + 0.3 * target_match + 0.2 * risk_match
 
     def _choose(self, recommended_arms=(), *, candidates=None) -> tuple[Any, ...]:
         recommended = set(recommended_arms or ())

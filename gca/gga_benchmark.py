@@ -8728,3 +8728,12 @@ _VERSION_EXECUTION_PROFILES["V3.7.3-GCA-Starter"] = {
         "; V3.7.3 clears the accepted V7 gameplay plan when lifecycle recovery "
         "reacquires input ownership or a game-time epoch reset invalidates its context")}
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V3.7.3"}
+_VERSION_EXECUTION_PROFILES["V3.7.4-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.7.3-GCA-Starter"],
+    "starter_version": "V3.7.4",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.7.3-GCA-Starter"]["profile_description"] +
+        "; V3.7.4 replaces text-based script relevance with structured capability, "
+        "target-type and risk matching while retaining UCB reward and exploration"),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.7.4"}
