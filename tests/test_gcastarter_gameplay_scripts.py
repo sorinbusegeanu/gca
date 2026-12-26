@@ -7878,7 +7878,7 @@ def test_episode_memory_is_used_in_prompt_and_legacy_findings_migrate(tmp_path):
     from agents._gcastarter.strategic_scripts import ScriptLibrary, strategic_response_schema
 
     policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True,
-        "gcastarter_max_words": 80})
+        "gcastarter_max_words": 80, "gcastarter_strategic_prompt_variant": "v6"})
     policy._context = SimpleNamespace(game=SimpleNamespace(game_name="Test",
         game_id="test", game_rules="rules", description="", player=SimpleNamespace(
             controls=SimpleNamespace(), context=SimpleNamespace(control_notes="keys"))))
@@ -7904,7 +7904,7 @@ def test_episode_memory_is_used_in_prompt_and_legacy_findings_migrate(tmp_path):
     policy._strategic_submissions = {"request": policy._strategic_submission}
     policy._harvest_strategic_response(SimpleNamespace(t=9.1, episode_id="episode"))
 
-    assert "within 80 words" in policy._strategic_system_prompt()
+    assert "findings: updated episode knowledge within 80 words" in prompt
     assert '"Space starts a round."' in prompt
     assert "[verified]" not in prompt
     assert "Prefer actions with repeatable score gains." in prompt
