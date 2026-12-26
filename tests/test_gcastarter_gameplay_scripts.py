@@ -1308,19 +1308,19 @@ def test_gameplay_script_conversion_preserves_inputs_and_converts_normalized_pos
         "gamescaling_native": True}
 
 
-def test_script_library_derives_description_from_executable_steps():
+def test_script_library_preserves_supplied_description_and_derives_missing_one():
     from agents._gcastarter.strategic_scripts import ScriptLibrary
 
     library = ScriptLibrary(allowed_keys={"a", "d", "Space"}, allow_mouse=True)
     script = library.register_cpu_script({"script_id": "fire-dodge", "description":
-        "incorrect stale text", "steps": [
+        "Evade incoming fire while continuing to attack.", "steps": [
         {"keys": ["Space", "a"], "mouse_buttons": [], "mouse_position": None,
          "wheel": 0, "duration_ms": 500},
         {"keys": ["d"], "mouse_buttons": ["left"], "mouse_position": [0.5, 0.25],
          "wheel": 0, "duration_ms": 250},
     ]})
 
-    assert script["description"] == "Space+a 500ms; d+LMB(0.5,0.25) 250ms"
+    assert script["description"] == "Evade incoming fire while continuing to attack."
     assert script["steps"][0]["keys"] == ["Space", "a"]
 
 

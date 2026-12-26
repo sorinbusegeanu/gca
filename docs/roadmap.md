@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 7.241
+# GCA Development Roadmap — Revision 7.242
 
 **Revision date:** 2026-12-26
 **Status:** Authoritative development roadmap  
@@ -7,6 +7,7 @@
 ## Revision history
 
 | Revision | Date | Change |
+| 7.242 | 2026-12-26 | Completes GCA Starter V3.7.4 strategic recommendation corrections. Strategic scripts accept and preserve optional descriptions; the CPU uses script IDs and descriptions for script-only text relevance in addition to structured metadata matching. Accepted recommendation responses advance a generation, granting each recommendation one opportunity in that generation while preserving active execution, UCB exploration and learned effectiveness. Architecture documentation now states the V7 prompt and response contract, compact progress feedback, current timed-script execution and intended state-aware behaviour abstraction. Focused and full-suite results are recorded in `docs/experiments/GCA-Starter-V3.7.4-structured-script-matching.md`. No gameplay benchmark has run. |
 | 7.241 | 2026-12-26 | Registers GCA Starter V3.7.4 structured script capability matching. New scripts carry validated capabilities, target types and risk level through library registration; V7 plans can provide required capabilities and preferred target types. The CPU UCB selection bonus uses capability and target overlap plus compatibility with the current strategy's risk posture; metadata only ranks candidates, and existing applicability/execution checks remain authoritative. Learned reward, UCB exploration and adaptive exploration remain active. Focused structured matching and validation tests pass; full-suite status is recorded in `docs/experiments/GCA-Starter-V3.7.4-structured-script-matching.md`. No gameplay benchmark has run, so score impact is unvalidated. |
 |---|---|---|
 | 7.240 | 2026-12-26 | Registers GCA Starter V3.7.3 after a three-loop harness review. V7 gameplay plans are cleared when lifecycle recovery reacquires input ownership or a game-time epoch reset invalidates the plan's evidence; scene-only invalidation retains the plan. The architecture contract now describes V7's compact progress feedback and Strata's client-replayed text with server-side KV prefix caching accurately. Focused regressions verify lifecycle clearing, scene retention and epoch-reset clearing. Full regression results are recorded in `docs/experiments/GCA-Starter-V3.7.3-harness-review.md`; no gameplay benchmark has run, so score impact is unvalidated. |

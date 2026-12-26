@@ -8734,6 +8734,8 @@ _VERSION_EXECUTION_PROFILES["V3.7.4-GCA-Starter"] = {
     "profile_description": (
         _VERSION_EXECUTION_PROFILES["V3.7.3-GCA-Starter"]["profile_description"] +
         "; V3.7.4 replaces text-based script relevance with structured capability, "
-        "target-type and risk matching while retaining UCB reward and exploration"),
+        "target-type and risk matching while retaining UCB reward and exploration; "
+        "preserves optional script descriptions for script-only objective relevance "
+        "and scopes one recommendation opportunity to each accepted response generation"),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V3.7.4"}

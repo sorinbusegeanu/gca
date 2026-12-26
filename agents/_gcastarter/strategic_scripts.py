@@ -89,7 +89,7 @@ _OBJECTIVE_INDICATOR_SCHEMA = {
 SCRIPT_LIBRARY_SCHEMA = {
     **GAMEPLAY_SCRIPT_SCHEMA,
     "properties": {**GAMEPLAY_SCRIPT_SCHEMA["properties"],
-        "description": {"type": "string", "minLength": 1}},
+        "description": {"type": "string", "minLength": 1, "maxLength": 300}},
 }
 
 STRATEGIC_RESPONSE_SCHEMA = {

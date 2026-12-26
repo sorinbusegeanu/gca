@@ -81,6 +81,7 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     assert "V3.7.2 uses the compact V7 gameplay_plan contract" in profile["profile_description"]
     assert "V3.7.3 clears the accepted V7 gameplay plan" in profile["profile_description"]
     assert "V3.7.4 replaces text-based script relevance" in profile["profile_description"]
+    assert "scopes one recommendation opportunity to each accepted response generation" in profile["profile_description"]
     assert "selectable V5 strategic gameplay plans with objective, ordered steps and progress" in profile["profile_description"]
     assert "V3.3.72 lifecycle recovery recognizes fused mission-success and completion text from OCR" in profile["profile_description"]
     assert "V3.3.73 retries inconclusive punctuation-only lifecycle OCR with contrast normalization" in profile["profile_description"]
