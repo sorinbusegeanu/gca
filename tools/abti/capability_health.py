@@ -331,9 +331,14 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
                 payload.get("direction") in {"positive", "negative", "unchanged"} and
                 bool(payload.get("source_observation_id")))
     if capability_id == "gcastarter_objective_reward_learning":
+        if kind == "gcastarter.cpu_reward_update":
+            return (payload.get("learning_updated") is True and
+                _integer(payload.get("reward_update_count")) > 0 and
+                bool(payload.get("script_id")) and bool(payload.get("execution_id")))
         return (kind == "gcastarter.objective_reward_calculated" and
                 payload.get("learning_eligible") is True and
-                _finite_number(payload.get("applied_reward")) != 0 and
+                (_finite_number(payload.get("applied_reward")) != 0 or
+                    payload.get("state") == "measured_zero") and
                 bool(payload.get("credited_script_ids")))
     if capability_id == "gcastarter_gameplay_failure_feedback":
         allocations = payload.get("penalty_allocations")
@@ -575,7 +580,8 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
         return kind in {"gcastarter.objective_indicator_baseline",
             "gcastarter.objective_indicator_change"}
     if capability_id == "gcastarter_objective_reward_learning":
-        return kind == "gcastarter.objective_reward_calculated"
+        return kind in {"gcastarter.objective_reward_calculated",
+            "gcastarter.cpu_reward_update"}
     if capability_id == "gcastarter_gameplay_failure_feedback":
         return kind == "gcastarter.gameplay_text_observation" and bool(payload.get("regions"))
     if capability_id == "gcastarter_gameplay_outcome_assessment":
@@ -677,7 +683,8 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
         return kind in {"gcastarter.objective_indicator_baseline",
             "gcastarter.objective_indicator_change"}
     if capability_id == "gcastarter_objective_reward_learning":
-        return kind == "gcastarter.objective_reward_calculated"
+        return kind in {"gcastarter.objective_reward_calculated",
+            "gcastarter.cpu_reward_update"}
     if capability_id == "gcastarter_gameplay_failure_feedback":
         return kind == "gcastarter.gameplay_text_observation" and bool(payload.get("regions"))
     if capability_id == "gcastarter_gameplay_outcome_assessment":

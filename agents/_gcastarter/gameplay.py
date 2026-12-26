@@ -329,7 +329,9 @@ class GcaStarterGameplayMixin:
         self._indicator_source_definitions = {}
         self._gameplay_text_source_generations = {}
         self._score_source_lock = threading.Lock()
-        self._score_execution_history = deque(maxlen=512)
+        self._score_execution_history = deque(maxlen=2048)
+        self._score_source_execution_snapshots = {}
+        self._indicator_source_execution_snapshots = {}
         self._cpu_failure_execution_history = deque(maxlen=1024)
         self._pending_indicator_results = queue.SimpleQueue()
         self._pending_gameplay_text_results = queue.SimpleQueue()
@@ -446,6 +448,18 @@ class GcaStarterGameplayMixin:
                 # preceding action is not a reliable causal attribution.
                 self._score_source_generations[str(observation_id)] = \
                     self._score_context_generation
+                snapshots = getattr(self, "_score_source_execution_snapshots", None)
+                if not isinstance(snapshots, dict):
+                    snapshots = self._score_source_execution_snapshots = {}
+                snapshots[str(observation_id)] = tuple(dict(item) for item in
+                    getattr(self, "_score_execution_history", ())
+                    if item.get("context_generation") == self._score_context_generation and
+                    item.get("physical_execution_status") == "completed")
+                indicator_snapshots = getattr(self,
+                    "_indicator_source_execution_snapshots", None)
+                if not isinstance(indicator_snapshots, dict):
+                    indicator_snapshots = self._indicator_source_execution_snapshots = {}
+                indicator_snapshots[str(observation_id)] = snapshots[str(observation_id)]
                 self._indicator_source_generations[str(observation_id)] = \
                     self._score_context_generation
                 definitions = getattr(self, "_indicator_source_definitions", None)
@@ -648,6 +662,8 @@ class GcaStarterGameplayMixin:
             return
         with self._score_source_lock:
             source_context = self._score_source_generations.pop(str(source_id), None)
+            execution_snapshot = getattr(self,
+                "_score_source_execution_snapshots", {}).pop(str(source_id), ())
         if source_context is not None:
             provenance = (getattr(source, "recognition", None),
                 tuple(getattr(source, "regions", ()) or ()),
@@ -655,8 +671,7 @@ class GcaStarterGameplayMixin:
                 getattr(source, "image_size", None))
             row = (int(source_context), score, getattr(source, "timestamp_s", None),
                 str(source_id))
-            self._pending_score_results.put(row + provenance if provenance[0] is not None
-                else row)
+            self._pending_score_results.put(row + provenance + (execution_snapshot,))
 
     def _receive_indicator_result(self, health: Any, source: Any) -> None:
         source_id = getattr(source, "observation_id", None)
@@ -665,13 +680,15 @@ class GcaStarterGameplayMixin:
             return
         with self._score_source_lock:
             generation = self._indicator_source_generations.pop(str(source_id), None)
+            execution_snapshot = getattr(self,
+                "_indicator_source_execution_snapshots", {}).pop(str(source_id), ())
             definitions = getattr(self, "_indicator_source_definitions", {}).pop(
                 str(source_id), None)
         if generation is not None:
             self._pending_indicator_results.put((int(generation),
                 list(measurements.get("indicators", ()) or ()),
                 getattr(source, "timestamp_s", None), str(source_id),
-                list(definitions or ())))
+                list(definitions or ()), execution_snapshot))
 
     @staticmethod
     def _indicator_numeric_value(value: Any) -> float | None:
@@ -775,13 +792,16 @@ class GcaStarterGameplayMixin:
         rows = []
         for row in buffered:
             generation, indicators, source_time, source_id, *definition_rows = row
+            execution_snapshot = (definition_rows[1] if len(definition_rows) > 1 and
+                isinstance(definition_rows[1], (tuple, list)) else None)
             if generation == current_generation and (source_time is None or
                     float(source_time) <= float(now)):
                 rows.append((source_time, source_id, indicators,
-                    definition_rows[0] if definition_rows else []))
+                    definition_rows[0] if definition_rows else [], execution_snapshot))
         rows.sort(key=lambda row: (row[0] is None, row[0] or 0.0))
         reward_changes = []
-        for source_time, source_id, indicators, submitted_definitions in rows:
+        for (source_time, source_id, indicators, submitted_definitions,
+                execution_snapshot) in rows:
             current_definitions = {str(item.get("name") or "").casefold(): item
                 for item in getattr(self, "_objective_indicators", ())
                 if isinstance(item, Mapping)}
@@ -811,6 +831,8 @@ class GcaStarterGameplayMixin:
                     self._indicator_baselines[key] = {"name": name, "value": value,
                         "kind": indicator.get("kind"),
                         "max_value": maximum,
+                        "normalization_scale": max(1.0, abs(float(value)),
+                            abs(float(maximum)) if maximum is not None else 0.0),
                         "reward_semantics": reward_semantics,
                         "source_observation_id": source_id,
                         "source_timestamp_s": source_time}
@@ -824,8 +846,9 @@ class GcaStarterGameplayMixin:
                     maximum = previous.get("max_value")
                 start = previous.get("source_timestamp_s")
                 end = source_time
-                executions = [dict(item) for item in getattr(
-                    self, "_score_execution_history", ())
+                source_executions = (execution_snapshot if execution_snapshot is not None else
+                    getattr(self, "_score_execution_history", ()))
+                executions = [dict(item) for item in source_executions
                     if isinstance(start, (int, float)) and isinstance(end, (int, float))
                     and float(item.get("started_at_s", float("inf"))) <= float(end)
                     and float(item.get("completed_at_s", float("-inf"))) >= float(start)]
@@ -839,6 +862,8 @@ class GcaStarterGameplayMixin:
                             "indicator_kind": indicator.get("kind", previous.get("kind")),
                             "previous_value": value, "current_value": value, "delta": 0.0,
                             "reward_semantics": dict(reward_semantics),
+                            "normalization_scale": previous.get("normalization_scale"),
+                            "progress_attribution": _indicator_progress_attribution(executions),
                             "source_observation_id": source_id,
                             "previous_source_observation_id": prior_source_id,
                             "measurement_interval": (start, source_time),
@@ -894,6 +919,7 @@ class GcaStarterGameplayMixin:
                         "indicator_kind": indicator.get("kind", previous.get("kind")),
                         "previous_value": previous["value"], "current_value": value,
                         "delta": delta, "reward_semantics": dict(reward_semantics),
+                        "normalization_scale": previous.get("normalization_scale"),
                         "progress_attribution": progress_attribution,
                         "source_observation_id": source_id,
                         "previous_source_observation_id": previous.get(
@@ -1253,7 +1279,8 @@ class GcaStarterGameplayMixin:
                     message=str(feedback.get("message") or ""),
                     target_coordinates=target, penalty=penalty_share,
                     context_id=getattr(self, "_score_context_generation", None),
-                    action_signature=action_signature))
+                    action_signature=action_signature,
+                    execution_id=str(row.get("execution_id") or "") or None))
                 if applied:
                     allocations.append({"script_id": arm[1],
                         "execution_id": row.get("execution_id"), "penalty": penalty_share,
@@ -1468,12 +1495,28 @@ class GcaStarterGameplayMixin:
                         item.get("source_observation_id"), item.get("timestamp_s")):
                     self._record_score_execution(item["previous"], item["physical"],
                         item["timestamp_s"])
+                    self._mark_explorer_invocation_terminal(item["previous"],
+                        item["physical"], item["timestamp_s"])
             if self._recovery_execution_source_is_gameplay(observation_id, timestamp_s):
                 self._record_score_execution(previous, physical, timestamp_s)
+                self._mark_explorer_invocation_terminal(previous, physical, timestamp_s)
             return
         if physical != "pending":
             evidence.append({"previous": dict(previous), "physical": str(physical),
                 "source_observation_id": observation_id, "timestamp_s": float(timestamp_s)})
+
+    def _mark_explorer_invocation_terminal(self, previous, physical: str,
+                                           completed_at_s: float) -> None:
+        if (physical != "completed" or not isinstance(previous, Mapping) or
+                not previous.get("script_final_chunk")):
+            return
+        execution_id = str(previous.get("script_execution_id") or "")
+        script_id = str(previous.get("script_id") or "")
+        arm = ("script", script_id)
+        mark_terminal = getattr(getattr(self, "explorer", None),
+            "mark_execution_terminal", None)
+        if execution_id and script_id and callable(mark_terminal):
+            mark_terminal(execution_id, arm, completed_at_s=float(completed_at_s))
 
     def _invalidate_score_context(self, *, reason: str = "context_invalidated",
             source_observation_id: str | None = None,
@@ -1490,7 +1533,9 @@ class GcaStarterGameplayMixin:
             reset_state(reason=str(reason))
         with self._score_source_lock:
             self._score_source_generations.clear()
+            getattr(self, "_score_source_execution_snapshots", {}).clear()
             self._indicator_source_generations.clear()
+            getattr(self, "_indicator_source_execution_snapshots", {}).clear()
         while True:
             try:
                 self._pending_score_results.get_nowait()
@@ -1513,6 +1558,8 @@ class GcaStarterGameplayMixin:
         getattr(self, "_debug_indicator_changes", deque()).clear()
         with self._score_source_lock:
             getattr(self, "_gameplay_text_source_generations", {}).clear()
+            getattr(self, "_score_source_execution_snapshots", {}).clear()
+            getattr(self, "_indicator_source_execution_snapshots", {}).clear()
         while True:
             try:
                 pending_text = getattr(self, "_pending_gameplay_text_results", None)
@@ -1628,10 +1675,13 @@ class GcaStarterGameplayMixin:
             row[2] if len(row) >= 3 and isinstance(row[2], (int, float)) else 0.0))
         for result in buffered:
             metadata = ()
+            execution_snapshot = ()
             if len(result) == 4:
                 generation, score, source_time, source_id = result
             else:
                 generation, score, source_time, source_id, *metadata = result
+                if len(metadata) > 4 and isinstance(metadata[4], (tuple, list)):
+                    execution_snapshot = metadata[4]
             if generation != int(getattr(self, "_score_context_generation", 0)):
                 continue
             if source_time is not None and float(source_time) > float(now):
@@ -1646,8 +1696,9 @@ class GcaStarterGameplayMixin:
                         continue
             readings.append({"value": score, "source_observation_id": source_id,
                 "source_timestamp_s": source_time,
-                "verified_executions": tuple(dict(item) for item in
-                    getattr(self, "_score_execution_history", ()))})
+                "verified_executions": tuple(
+                    dict(item) for item in (execution_snapshot or
+                        getattr(self, "_score_execution_history", ())))})
         return tuple(readings)
 
     def _validated_score_measurement(self, recognition, regions,
@@ -1909,7 +1960,14 @@ class GcaStarterGameplayMixin:
         self._previous_recommended_script_ids = []
         self._newly_registered_script_ids = []
         getattr(self, "_pending_initial_script_ids", set()).clear()
-        self._strategic_screenshots.clear()
+        # Keep the shared screenshot history until the first strategic call has
+        # actually been submitted. Start/restart screens and their transition
+        # frames are useful context for that first request.
+        first_request_pending = (
+            hasattr(self, "_strategic_request_started_at") and
+            self._strategic_request_started_at is None)
+        if not score_context_already_invalidated or not first_request_pending:
+            self._strategic_screenshots.clear()
         self._strategic_history.clear()
         self._episode_memory = expire_spatial_memory(
             getattr(self, "_episode_memory", []))
@@ -1966,10 +2024,16 @@ class GcaStarterGameplayMixin:
         self._last_ocr_failure_messages = set()
         self._objective_indicators = []
         self._gameplay_plan = ""
-        interval = max(0.0, float(getattr(self, "_strategic_interval_s",
-            STRATEGIC_INTERVAL_S)))
-        self._next_strategic_at = float(getattr(self, "_lifecycle_last_elapsed_s", 0.0)) + interval
-        self._next_strategic_deadline_monotonic = time.monotonic() + interval
+        # A lifecycle screen can arrive after the episode's initial strategic
+        # wait has started. Preserve that deadline until the first request is
+        # submitted; resetting here would turn --wait-llm-call into
+        # lifecycle-start-time + --llm-freq.
+        if getattr(self, "_strategic_request_started_at", None) is not None:
+            interval = max(0.0, float(getattr(self, "_strategic_interval_s",
+                STRATEGIC_INTERVAL_S)))
+            self._next_strategic_at = float(getattr(
+                self, "_lifecycle_last_elapsed_s", 0.0)) + interval
+            self._next_strategic_deadline_monotonic = time.monotonic() + interval
         self._next_recovery_strategic_deadline_monotonic = None
 
     def _script_is_applicable(self, script_id: str, now: float,
@@ -2495,8 +2559,10 @@ class GcaStarterGameplayMixin:
                     elapsed_s=float(observation.t))
             if (isinstance(prior_recovery, dict) and prior_recovery.get(
                     "original_kind", prior_recovery.get("kind")) == "restart" and
-                    result.transition_confirmed and controller.last_successful_script_id):
-                self._last_successful_restart_script_id = controller.last_successful_script_id
+                    result.transition_confirmed and controller.latest_successful_script_id(
+                        "restart")):
+                self._last_successful_restart_script_id = \
+                    controller.latest_successful_script_id("restart")
             self._lifecycle_recovery = None
             self._next_recovery_strategic_at = None
             self._strategic_recovery_recommendation = None
@@ -3651,10 +3717,9 @@ class GcaStarterGameplayMixin:
         """Publish only references and scalar eligibility from the latest callback."""
         recovery = getattr(self, "_lifecycle_recovery", None)
         lifecycle_state = str(getattr(self, "_lifecycle_state", "unknown"))
-        if (not getattr(self, "cpu_only", False) and
-                (active_gameplay or lifecycle_state == "unknown")):
-            # Keep source screenshots for normal strategic requests even when
-            # lifecycle recognition has not yet confirmed active gameplay.
+        if not getattr(self, "cpu_only", False):
+            # Use the one shared screenshot buffer across lifecycle handoff so
+            # the first ordinary request can include the start transition.
             self._record_strategic_screenshot(observation)
         self._strategic_latest_snapshot = (observation, bool(active_gameplay),
             str(recovery.get("recovery_id") or "") if isinstance(recovery, Mapping) else None,
@@ -3851,6 +3916,16 @@ class GcaStarterGameplayMixin:
                 except asyncio.TimeoutError:
                     self._strategic_scheduler_wake.set()
                 continue
+            max_images = getattr(self, "_strategic_max_images", None)
+            if (getattr(self, "_strategic_request_started_at", None) is None and
+                    max_images is not None):
+                configured_images = max(1, int(max_images))
+                required_images = min(configured_images, 32)
+                if len(request_snapshot.get("screenshots", ())) < required_images:
+                    # The initial delay is a lower bound. Keep waiting for the
+                    # configured screenshot sample batch instead of sending a
+                    # thin first prompt and advancing the recurring cadence.
+                    continue
             if (getattr(self, "_strategic_completed", None) is not None or
                     bool(getattr(self, "_strategic_completed_queue", ()))):
                 processed = getattr(self, "_strategic_response_processed", None)
@@ -5138,6 +5213,10 @@ class GcaStarterGameplayMixin:
         select_action = getattr(explorer, "select_action", None)
         if callable(observe) and callable(select_action):
             reward_kwargs = {"action_had_input": action_had_input}
+            if isinstance(previous, Mapping) and previous.get("script_execution_id"):
+                reward_kwargs["execution_id"] = str(previous["script_execution_id"])
+                reward_kwargs["execution_arm"] = ("script", str(
+                    previous.get("script_id") or ""))
             if indicator_changes:
                 reward_kwargs["indicator_changes"] = indicator_changes
             if score_readings:
@@ -5641,6 +5720,16 @@ class GcaStarterGameplayMixin:
                         "strategic_recommendation_influence": bool(recommendation_influence),
                         "recommended_candidate_count": selected_details.get(
                             "recommended_candidate_count", len(recommended_ids)),
+                        "learned_mean_reward": selected_details.get("learned_mean_reward"),
+                        "execution_count": selected_details.get("execution_count"),
+                        "reward_update_count": selected_details.get("reward_update_count"),
+                        "ucb_exploration_bonus": selected_details.get(
+                            "ucb_exploration_bonus"),
+                        "visual_exploration_bonus": selected_details.get(
+                            "visual_exploration_bonus"),
+                        "strategic_recommendation_bonus": selected_details.get(
+                            "strategic_recommendation_bonus"),
+                        "selection_value": selected_details.get("selection_value"),
                         "script_origin_request_id": origin_request_id,
                         "recommendation_request_id": recommendation_request_id,
                         "applicability_request_id": applicability_request_id,
@@ -5752,6 +5841,23 @@ class GcaStarterGameplayMixin:
                 "strategic_recommendation_candidate_count": getattr(self,
                     "_active_script_selection_details", {}).get(
                         "recommended_candidate_count", 0),
+                "learned_mean_reward": getattr(self,
+                    "_active_script_selection_details", {}).get("learned_mean_reward"),
+                "execution_count": getattr(self,
+                    "_active_script_selection_details", {}).get("execution_count"),
+                "reward_update_count": getattr(self,
+                    "_active_script_selection_details", {}).get("reward_update_count"),
+                "ucb_exploration_bonus": getattr(self,
+                    "_active_script_selection_details", {}).get("ucb_exploration_bonus"),
+                "visual_exploration_bonus": getattr(self,
+                    "_active_script_selection_details", {}).get("visual_exploration_bonus"),
+                "strategic_recommendation_bonus": getattr(self,
+                    "_active_script_selection_details", {}).get(
+                        "strategic_recommendation_bonus"),
+                "selection_value": getattr(self,
+                    "_active_script_selection_details", {}).get("selection_value"),
+                "selected_script_id": (self._previous_script.get("script_id")
+                    if self._previous_script else None),
                 "script_origin_request_id": getattr(self,
                     "_active_script_selection_details", {}).get("script_origin_request_id"),
                 "recommendation_request_id": getattr(self,

@@ -683,13 +683,17 @@ class StartRestart:
         self._last_raw_recognition_observation_id: str | None = None
         self._last_raw_recognition_source_observation_id: str | None = None
         self._recovery_started_at: float | None = None
-        self.last_successful_script_id: str | None = None
-        self.last_successful_action: dict[str, Any] | None = None
         self._last_confirmed_script_id: str | None = None
         self._last_confirmed_action: dict[str, Any] | None = None
         self._yield_gameplay_after_attempt = False
-        self._learned_recovery_references: list[dict[str, Any]] = []
+        self.successful_lifecycle_scripts: list[dict[str, Any]] = []
         self._matched_recovery_reference: dict[str, Any] | None = None
+
+    def latest_successful_script_id(self, state: str | None = None) -> str | None:
+        """Return the newest verified lifecycle script, optionally by screen kind."""
+        return next((str(item["script_id"]) for item in reversed(
+            self.successful_lifecycle_scripts) if item.get("script_id") and
+            (state is None or item.get("state") == state)), None)
 
     def report_execution_feedback(self, attempt_id: str | None, status: str,
                                   script_id: str | None = None) -> bool:
@@ -752,11 +756,14 @@ class StartRestart:
         from agents._gcastarter.observation_tools import (
             MatchVisualReference, SourceEvidence, VisualReferenceInput)
         matches = [(reference, MatchVisualReference(VisualReferenceInput(
-            screenshot=image, reference=reference["image"], source=SourceEvidence(),
+            screenshot=image, reference=reference.get("screen_reference",
+                reference.get("image")), source=SourceEvidence(),
             localized_threshold=.94, global_threshold=RECOVERY_REFERENCE_THRESHOLD)))
-            for reference in self._learned_recovery_references]
-        best, assessment = max(matches, key=lambda item:
-            item[1].measurements["similarity"], default=(None, None))
+            for reference in self.successful_lifecycle_scripts]
+        best, assessment = max(matches, key=lambda item: (
+            item[1].measurements["similarity"],
+            int(recognition.state in {"start", "restart"} and
+                item[0].get("state") == recognition.state)), default=(None, None))
         self._matched_recovery_reference = (best if assessment is not None and
             assessment.measurements["matches"] else None)
         if (self._matched_recovery_reference is not None and
@@ -777,89 +784,144 @@ class StartRestart:
         named = recognition.restart_key if role == "restart" else recognition.start_key
         alternatives = (recognition.alternative_restart_keys if role == "restart"
             else recognition.alternative_start_keys)
-        keys = [named, *alternatives, *declared, *lifecycle_keys]
-        if role == "start" and re.search(r"\bany\s+(?:keyboard\s+)?key\b", instructions, re.I):
-            keys.extend(allowed_keys)
-        elif role == "restart":
-            keys.extend(["r", "Space", "Enter"])
-        else:
-            keys.extend(["Space", "Enter"])
-        unique_keys = []
-        seen_keys = set()
-        for key in keys:
-            normalized = str(key).casefold() if key else ""
-            if normalized and normalized not in seen_keys:
-                unique_keys.append(key)
-                seen_keys.add(normalized)
-        keys = unique_keys
-        candidates: list[dict[str, Any]] = []
-        # Lifecycle controls may intentionally be absent from ordinary gameplay
-        # controls (Off Line declares arrows for play and Space for start).
         permitted = [*allowed_keys, *lifecycle_keys, *start_keys, *restart_keys]
         allowed = {str(value).casefold() for value in permitted if value}
-        if lifecycle_keys:
-            # Try declared lifecycle keys and visible targets first, then keep
-            # permitted gameplay keys available as fallbacks if recovery fails.
-            declared = list(restart_keys if role == "restart" else start_keys)
-            keys = declared if declared else list(lifecycle_keys)
-            key_candidates = [{"keys": [str(key)], "buttons": [], "wheel": 0,
-                     "duration_ms": 100}
-                    for key in dict.fromkeys(keys)
-                    if key and str(key).casefold() in allowed]
-            button_candidates = ([{"keys": [], "buttons": ["left"],
-                    "mouse_position": list(position), "wheel": 0,
-                    "duration_ms": 50} for position in dict.fromkeys(
-                        (recognition.button, *recognition.alternative_buttons))
-                        if position is not None] if allow_mouse else [])
-            primary_keys = {str(key).casefold() for key in keys if key}
-            fallback_candidates = [{"keys": [str(key)], "buttons": [], "wheel": 0,
-                    "duration_ms": 100}
-                for key in allowed_keys if key and str(key).casefold() not in primary_keys]
-            return [*key_candidates, *button_candidates, *fallback_candidates]
-        if role == "restart" and preferred_action is not None:
+        ranked: list[tuple[int, dict[str, Any]]] = []
+        seen: set[tuple[Any, ...]] = set()
+
+        def add(action: Mapping[str, Any], priority: int) -> None:
+            keys = [str(value) for value in action.get("keys", ()) or ()]
+            buttons = [str(value) for value in action.get("buttons", ()) or ()]
+            if (any(value.casefold() not in allowed for value in keys) or
+                    buttons and not allow_mouse):
+                return
+            clean = {"keys": keys, "buttons": buttons,
+                "wheel": int(action.get("wheel", 0) or 0),
+                "duration_ms": max(1, int(action.get("duration_ms", 100) or 100))}
+            position = action.get("mouse_position")
+            if position is not None:
+                try:
+                    x, y = float(position[0]), float(position[1])
+                except (TypeError, ValueError, IndexError):
+                    return
+                if not (math.isfinite(x) and math.isfinite(y) and 0 <= x <= 1 and 0 <= y <= 1):
+                    return
+                clean["mouse_position"] = [x, y]
+            identity = (tuple(value.casefold() for value in clean["keys"]),
+                tuple(value.casefold() for value in clean["buttons"]), clean["wheel"],
+                tuple(clean["mouse_position"]) if "mouse_position" in clean else None,
+                clean["duration_ms"])
+            if identity in seen:
+                return
+            seen.add(identity)
+            ranked.append((priority, clean))
+
+        def key_action(key: str) -> dict[str, Any]:
+            return {"keys": [str(key)], "buttons": [], "wheel": 0, "duration_ms": 100}
+
+        def click_action(position: Sequence[float]) -> dict[str, Any]:
+            return {"keys": [], "buttons": ["left"],
+                "mouse_position": [float(position[0]), float(position[1])],
+                "wheel": 0, "duration_ms": 50}
+
+        def normalized_label(value: Any) -> str:
+            words = re.findall(r"[a-z]+", str(value).casefold())
+            if words and words[0] == "button":
+                words = words[1:]
+            if words and words[-1] == "button":
+                words = words[:-1]
+            return " ".join(words)
+
+        lifecycle_labels = ({"restart", "try again", "play again", "continue", "ok"}
+            if role == "restart" else {"start", "begin", "play", "continue", "ok"})
+        instruction_labels: list[str] = []
+        labels_pattern = "try again|play again|continue|restart|begin|start|play|ok"
+        click_patterns = (
+            rf"\b(?:click|tap|select|choose)\s+(?:(?:on|the)\s+)*(?P<label>{labels_pattern})"
+            r"(?:\s+button)?\b",
+            rf"\b(?:click|tap|select|choose)\s+(?:the\s+)?button\s+"
+            rf"(?:labelled|labeled|named)\s+(?P<label>{labels_pattern})\b")
+        for pattern in click_patterns:
+            instruction_labels.extend(match.group("label").casefold()
+                for match in re.finditer(pattern, instructions, re.I))
+
+        button_regions: list[tuple[str, tuple[float, float, float, float]]] = []
+        for label, bounds in recognition.button_regions_normalized:
+            normalized = normalized_label(label)
+            try:
+                box = tuple(float(value) for value in bounds)
+            except (TypeError, ValueError):
+                continue
+            if (len(box) == 4 and all(math.isfinite(value) and 0 <= value <= 1
+                    for value in box) and box[0] <= box[2] and box[1] <= box[3]):
+                button_regions.append((normalized, box))
+
+        # Priority 1: the public instruction names a button that OCR located
+        # inside a visible button rectangle. Dispatch the rectangle center.
+        if allow_mouse:
+            for label in instruction_labels:
+                if label not in lifecycle_labels:
+                    continue
+                for region_label, box in button_regions:
+                    if region_label == label:
+                        add(click_action(((box[0] + box[2]) / 2,
+                            (box[1] + box[3]) / 2)), 1)
+
+        # Priority 2: explicit keyboard instructions in public controls or OCR.
+        explicit_key = _instruction_key(instructions,
+            r"restart|play\s+again|start\s+over|try\s+again" if role == "restart"
+            else r"start|begin|play")
+        for key in (named, *alternatives, explicit_key):
+            if key and str(key).casefold() in allowed:
+                add(key_action(str(key)), 2)
+
+        # Priority 3: lifecycle buttons recognized and grounded by current OCR.
+        visible_positions = [position for position in
+            (recognition.button, *recognition.alternative_buttons) if position is not None]
+        visible_positions.extend(((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+            for label, box in button_regions if label in lifecycle_labels)
+        if allow_mouse:
+            for position in visible_positions:
+                add(click_action(position), 3)
+
+        # Priority 0: a script verified to start this matching screen gets the
+        # first execution opportunity, subject to current control and target checks.
+        if isinstance(preferred_action, Mapping):
             preferred_keys = [str(value) for value in preferred_action.get("keys", ()) or ()]
             preferred_buttons = [str(value) for value in preferred_action.get("buttons", ()) or ()]
             preferred_position = preferred_action.get("mouse_position")
-            # Successful actions may be reused as a preference only when the
-            # current screenshot independently grounds that same target. A
-            # coordinate from a previous screen must never outrank (or stand in
-            # for) the button visible on this recovery screen.
-            current_buttons = tuple(position for position in (
-                recognition.button, *recognition.alternative_buttons) if position is not None)
-            try:
-                preferred_position_pair = (tuple(float(value) for value in preferred_position)
-                    if isinstance(preferred_position, (list, tuple)) and
-                    len(preferred_position) == 2 else None)
-            except (TypeError, ValueError):
-                preferred_position_pair = None
-            preferred_is_currently_grounded = (preferred_position is None or
-                preferred_position_pair is not None and any(
-                    all(abs(preferred_position_pair[i] - float(position[i])) <= .02
-                        for i in (0, 1)) for position in current_buttons))
-            if (all(value.casefold() in allowed for value in preferred_keys) and
-                    (not preferred_buttons or allow_mouse) and
-                    preferred_is_currently_grounded):
-                preferred = {"keys": preferred_keys, "buttons": preferred_buttons,
-                    "wheel": int(preferred_action.get("wheel", 0)),
-                    "duration_ms": int(preferred_action.get("duration_ms", 100))}
-                if preferred_action.get("mouse_position") is not None:
-                    preferred["mouse_position"] = list(preferred_action["mouse_position"])
-                candidates.append(preferred)
-        for key in keys:
-            if not key or str(key).casefold() not in allowed:
-                continue
-            action = {"keys": [str(key)], "buttons": [], "wheel": 0,
-                      "duration_ms": 100}
-            if action not in candidates:
-                candidates.append(action)
-        if allow_mouse:
-            positions = tuple(dict.fromkeys(position for position in (
-                recognition.button, *recognition.alternative_buttons) if position is not None))
-            button_actions = [{"keys": [], "buttons": ["left"],
-                "mouse_position": list(position), "wheel": 0, "duration_ms": 50}
-                for position in positions]
-            candidates[0:0] = button_actions
-        return candidates
+            grounded = preferred_position is None
+            if preferred_position is not None:
+                try:
+                    px, py = (float(preferred_position[0]), float(preferred_position[1]))
+                    grounded = any(abs(px - float(position[0])) <= .02 and
+                        abs(py - float(position[1])) <= .02 for position in visible_positions)
+                    grounded = grounded or any(label in lifecycle_labels and
+                        box[0] <= px <= box[2] and box[1] <= py <= box[3]
+                        for label, box in button_regions)
+                except (TypeError, ValueError, IndexError):
+                    grounded = False
+            if (all(key.casefold() in allowed for key in preferred_keys) and
+                    (not preferred_buttons or allow_mouse) and grounded and
+                    (preferred_keys or preferred_buttons or preferred_action.get("wheel"))):
+                add(preferred_action, 0)
+
+        # Priority 5: controls specifically declared by the game engine.
+        for key in (*declared, *lifecycle_keys):
+            if key and str(key).casefold() in allowed:
+                add(key_action(str(key)), 5)
+
+        # Priority 6: generic lifecycle keys and remaining permitted controls.
+        generic_keys = (["r", "Space", "Enter"] if role == "restart"
+            else ["Space", "Enter"])
+        if role == "start" and re.search(r"\bany\s+(?:keyboard\s+)?key\b", instructions, re.I):
+            generic_keys.extend(allowed_keys)
+        generic_keys.extend(allowed_keys)
+        for key in generic_keys:
+            if key and str(key).casefold() in allowed:
+                add(key_action(str(key)), 6)
+
+        return [action for _priority, action in sorted(ranked, key=lambda item: item[0])]
 
     @staticmethod
     def _ppocr_recognition(lifecycle: Mapping[str, Any] | None,
@@ -1118,12 +1180,16 @@ class StartRestart:
                     self._active_confirmations += 1
                 if self._active_confirmations >= 2:
                     if (self._recovery_from is not None and self._last_confirmed_action is not None):
-                        self._learned_recovery_references.append({
-                            "image": self._recovery_from.copy(),
-                            "state": self.state,
-                            "action": dict(self._last_confirmed_action),
-                            "script_id": self._last_confirmed_script_id})
-                        self._learned_recovery_references = self._learned_recovery_references[-16:]
+                        if self._last_confirmed_script_id:
+                            self.successful_lifecycle_scripts.append({
+                                "screen_reference": self._recovery_from.copy(),
+                                "state": self.state,
+                                "action": dict(self._last_confirmed_action),
+                                "script_id": self._last_confirmed_script_id,
+                                "transition_confirmed": True,
+                                "completed_at_s": float(elapsed_s)})
+                            self.successful_lifecycle_scripts = \
+                                self.successful_lifecycle_scripts[-32:]
                     self.state = "active"
                     self._has_been_active = True
                     self._previous_attempt = None
@@ -1131,8 +1197,6 @@ class StartRestart:
                     self._candidates = []
                     self._candidate_index = 0
                     self._yield_gameplay_after_attempt = False
-                    self.last_successful_action = self._last_confirmed_action
-                    self.last_successful_script_id = self._last_confirmed_script_id
                     return StartRestartDecision("active", False, reason="active screen transition confirmed",
                                                 transition_confirmed=True)
                 if matched_attempt and previous_execution_status == "completed":
@@ -1165,14 +1229,14 @@ class StartRestart:
             recovery_context_changed = not was_recovering
             if recovery_context_changed:
                 self._deferred_execution_feedback = None
+            self._recovery_attempt_history = []
+            self._recovery_screen_generation = int(getattr(
+                self, "_recovery_screen_generation", 0)) + 1
             self._candidates = self._candidates_for_current(recognition, allowed_keys,
                 lifecycle_keys, start_keys, restart_keys, allow_mouse, instructions,
                 strategic_recovery_action)
             self._candidate_index = 0
             self._candidate_failures = 0
-            self._recovery_attempt_history = []
-            self._recovery_screen_generation = int(getattr(
-                self, "_recovery_screen_generation", 0)) + 1
             self._awaiting_transition = 0
             self._yield_gameplay_after_attempt = False
             self._previous_attempt = None
@@ -1193,6 +1257,7 @@ class StartRestart:
             not _ocr_cache_matches(self._recovery_screen_image, image,
                 self.similarity_threshold))
 
+        advance_to_untried = False
         if self._previous_attempt is not None:
             matched_attempt = (previous_execution_attempt_id ==
                 self._previous_attempt.get("attempt_id"))
@@ -1226,6 +1291,7 @@ class StartRestart:
             elif previous_execution_status in {
                     "failed", "partial", "mismatch", "interrupted", "unverified"}:
                 self._candidate_failures += 1
+                advance_to_untried = True
                 if self._yield_gameplay_after_attempt:
                     self._awaiting_transition = 2
             else:
@@ -1234,6 +1300,7 @@ class StartRestart:
                     self._candidate_failures >= 2):
                 self._candidate_index += 1
                 self._candidate_failures = 0
+                advance_to_untried = True
             self._previous_attempt = None
             if (self._deferred_execution_feedback is not None and
                     self._deferred_execution_feedback.get("attempt_id") == deferred_attempt_id):
@@ -1265,6 +1332,14 @@ class StartRestart:
                     self._candidate_index = resume_index
                     self._candidate_failures = 0
                     self._awaiting_transition = 0
+        if advance_to_untried:
+            attempted = {json.dumps(item.get("action"), sort_keys=True,
+                separators=(",", ":")) for item in self._recovery_attempt_history
+                if isinstance(item, Mapping) and item.get("screen_generation",
+                    self._recovery_screen_generation) == self._recovery_screen_generation}
+            self._candidate_index = next((index for index, candidate in
+                enumerate(self._candidates) if json.dumps(candidate, sort_keys=True,
+                    separators=(",", ":")) not in attempted), len(self._candidates))
 
         recommended = self._ground_strategic_recovery_action(
             strategic_recovery_action, self._candidates, allow_mouse=allow_mouse,
@@ -1320,7 +1395,7 @@ class StartRestart:
                                 start_keys, restart_keys, allow_mouse, instructions,
                                 strategic_recovery_action=None):
         preferred = (self._matched_recovery_reference.get("action")
-            if self._matched_recovery_reference is not None else self.last_successful_action)
+            if self._matched_recovery_reference is not None else None)
         candidate_recognition = recognition
         if recognition.state not in {"start", "restart"}:
             candidate_recognition = LifecycleRecognition(self.state, recognition.text,

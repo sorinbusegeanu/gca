@@ -235,7 +235,8 @@ def test_indicator_change_logging_preserves_missing_values_and_correlates_script
         _objective_indicators=[{"name": "Iron", "kind": "resource",
             "bbox_normalized": [0, 0, .1, .1],
             "reward_semantics": {"direction": "increase", "group": "upgrade"}}],
-        _indicator_source_generations={}, _score_source_lock=threading.Lock(),
+        _indicator_source_generations={}, _indicator_source_execution_snapshots={},
+        _score_source_lock=threading.Lock(),
         _lifecycle_state="active", _gameplay_confirmed=True,
         _score_execution_history=[{"execution_id": "exec-1", "context_generation": 0,
             "arm": ("script", "script-A"),
@@ -247,19 +248,32 @@ def test_indicator_change_logging_preserves_missing_values_and_correlates_script
     policy._emit_debug_event = lambda kind, payload: policy.events.append((kind, dict(payload)))
     policy._emit_score_debug_events = lambda *_args: None
     policy._indicator_source_generations["o1"] = 0
+    policy._indicator_source_execution_snapshots["o1"] = ()
     GcaStarterGameplayMixin._receive_indicator_result(policy,
         SimpleNamespace(measurements={"indicators": [{"name": "Iron", "value": "10"}]}),
         SimpleNamespace(observation_id="o1", timestamp_s=1.0))
     assert GcaStarterGameplayMixin._collect_indicator_changes(policy, 1.0) == []
     policy._indicator_source_generations["o2"] = 0
+    policy._indicator_source_execution_snapshots["o2"] = ()
     GcaStarterGameplayMixin._receive_indicator_result(policy,
         SimpleNamespace(measurements={"indicators": [{"name": "Iron", "value": None}]}),
         SimpleNamespace(observation_id="o2", timestamp_s=1.5))
     assert GcaStarterGameplayMixin._collect_indicator_changes(policy, 1.5) == []
     policy._indicator_source_generations["o3"] = 0
+    policy._indicator_source_execution_snapshots["o3"] = ({
+        "execution_id": "exec-1", "context_generation": 0,
+        "arm": ("script", "script-A"), "started_at_s": 1.1,
+        "completed_at_s": 1.8, "physical_execution_status": "completed"},)
     GcaStarterGameplayMixin._receive_indicator_result(policy,
         SimpleNamespace(measurements={"indicators": [{"name": "Iron", "value": "13"}]}),
         SimpleNamespace(observation_id="o3", timestamp_s=2.0))
+    # A later OCR result with a missing value must not replace or shadow the
+    # source-time execution snapshot for the valid increase at o3.
+    policy._indicator_source_generations["o4"] = 0
+    policy._indicator_source_execution_snapshots["o4"] = ()
+    GcaStarterGameplayMixin._receive_indicator_result(policy,
+        SimpleNamespace(measurements={"indicators": [{"name": "Iron", "value": None}]}),
+        SimpleNamespace(observation_id="o4", timestamp_s=2.0))
     reward_changes = GcaStarterGameplayMixin._collect_indicator_changes(policy, 2.0)
     assert reward_changes[0]["reward_semantics"] == {
         "direction": "increase", "group": "upgrade"}
@@ -275,7 +289,7 @@ def test_indicator_change_logging_preserves_missing_values_and_correlates_script
     assert changes[0]["source_observation_id"] == "o3"
     assert changes[0]["executions"] == [{"script_id": "script-A",
         "execution_id": "exec-1", "started_at_s": 1.1, "completed_at_s": 1.8,
-        "input_bearing": None, "physical_execution_status": None}]
+        "input_bearing": None, "physical_execution_status": "completed"}]
     policy._indicator_source_generations["o4"] = 0
     GcaStarterGameplayMixin._receive_indicator_result(policy,
         SimpleNamespace(measurements={"indicators": [{"name": "Iron", "value": "9"}]}),

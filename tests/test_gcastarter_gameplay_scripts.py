@@ -333,9 +333,9 @@ def test_explicit_ocr_failure_penalizes_one_verified_execution_at_full_weight():
         def __init__(self):
             self.penalties = []
         def penalize_action(self, arm, *, message, target_coordinates=None, penalty=-1.0,
-                            context_id=None, action_signature=None):
+                                context_id=None, action_signature=None, execution_id=None):
             self.penalties.append((arm, message, target_coordinates, penalty,
-                context_id, action_signature))
+                    context_id, action_signature, execution_id))
             return True
 
     policy = object.__new__(GcaStarterGameplayMixin)
@@ -371,7 +371,7 @@ def test_explicit_ocr_failure_penalizes_one_verified_execution_at_full_weight():
 
     assert policy.explorer.penalties == [(("script", "dig-right"),
         "Error: can't dig here", (0.75, 0.6), -1.0, 1,
-        ("action", ("w",), (), (.75, .6), 0))]
+        ("action", ("w",), (), (.75, .6), 0), "exec-1")]
     assert policy._gameplay_text_observations[-1]["failure_feedback"][0][
         "execution_id"] == "exec-1"
 
@@ -632,14 +632,18 @@ def test_weighted_objective_reward_keeps_explicit_failure_penalty_attributed():
     explorer.observe(observation(0.0), reward_eligible=False)
     explorer.arms.append(arm)
     explorer.arm = arm
+    explorer.record_execution_attempt("exec-mine", arm)
     explorer.observe(observation(1.0), reward_eligible=False,
+        execution_id="exec-mine", execution_arm=arm,
         indicator_changes=[{"indicator_name": "Ore", "indicator_kind": "resource",
             "previous_value": 2, "current_value": 4,
             "reward_semantics": {"direction": "increase"},
             "progress_attribution": "action-associated",
             "executions": [{"script_id": "mine", "execution_id": "exec-mine",
                 "physical_execution_status": "completed"}]}])
-    reward_before_failure = explorer.stats[arm][0]
+    explorer.mark_execution_terminal("exec-mine", arm, completed_at_s=1.0)
+    reward_before_failure = explorer._execution_reward_components[
+        "exec-mine"]["components"]["objective"] * 0.35
 
     policy = object.__new__(GcaStarterGameplayMixin)
     policy.explorer = explorer
@@ -655,6 +659,7 @@ def test_weighted_objective_reward_keeps_explicit_failure_penalty_attributed():
     policy._cpu_failure_action_signature = lambda _script_id, _requested_inputs=None: "mine-at-target"
 
     GcaStarterGameplayMixin._apply_cpu_failure_feedback(policy)
+    explorer.finalize_execution_rewards(now_s=3.0)
 
     assert reward_before_failure > 0
     assert explorer.stats[arm][0] < reward_before_failure
@@ -2705,7 +2710,7 @@ def test_lifecycle_tool_receives_matching_strategic_recovery_action(monkeypatch)
 
     class Controller:
         _candidate_index = 0
-        last_successful_script_id = None
+        latest_successful_script_id = lambda _self, _state=None: None
         def raw_recognition_for(self, _observation_id):
             return None
 
@@ -4400,7 +4405,7 @@ def test_gameplay_selection_preserves_strategic_recommendation_provenance(
     policy._lifecycle_state = "active"
     policy._gameplay_confirmed = True
     policy._start_restart = type("Lifecycle", (), {
-        "last_successful_script_id": None,
+        "latest_successful_script_id": lambda _self, _state=None: None,
         "observe": lambda *_args, **_kwargs: StartRestartDecision("active", False),
     })()
 
@@ -4469,7 +4474,7 @@ def test_failed_selected_candidate_is_excluded_and_retried(monkeypatch, first_ca
     policy._lifecycle_state = "active"
     policy._gameplay_confirmed = True
     policy._start_restart = type("Lifecycle", (), {
-        "last_successful_script_id": None,
+        "latest_successful_script_id": lambda _self, _state=None: None,
         "observe": lambda *_args, **_kwargs: StartRestartDecision("active", False),
     })()
 
@@ -4557,7 +4562,7 @@ def test_lifecycle_recovery_interrupts_gameplay_and_invalidates_recommendations(
     policy._active_step_remaining_frames = 2
     policy._lifecycle_recovery = None
     policy._start_restart = type("Lifecycle", (), {
-        "last_successful_script_id": None,
+        "latest_successful_script_id": lambda _self, _state=None: None,
         "_candidates": [{"keys": ["Space"]}], "_previous_attempt": None,
         "_candidate_index": 0,
         "observe": lambda *_args, **_kwargs: StartRestartDecision("start", True,
@@ -4643,7 +4648,7 @@ def test_recovery_opportunity_id_survives_temporary_ownership_yield_and_retry(mo
         StartRestartDecision("active", False, transition_confirmed=True),
     ))
     policy._start_restart = type("Lifecycle", (), {
-        "last_successful_script_id": None,
+        "latest_successful_script_id": lambda _self, _state=None: None,
         "_candidate_index": 0,
         "observe": lambda *_args, **_kwargs: next(results),
     })()
@@ -5286,7 +5291,7 @@ def test_failed_lifecycle_script_registration_is_reported_to_start_restart(monke
     policy = _activated_real_policy(monkeypatch, allowed_keys={"Space"}, control_notes="")
     reported = []
     controller = type("Lifecycle", (), {
-        "last_successful_script_id": None,
+        "latest_successful_script_id": lambda _self, _state=None: None,
         "report_execution_feedback": lambda _self, attempt_id, status, script_id=None:
             reported.append((attempt_id, status, script_id)),
         "observe": lambda *_args, **_kwargs: StartRestartDecision("start", True,
@@ -5350,7 +5355,7 @@ def test_recovery_events_and_memory_invalidation_follow_owned_transition(monkeyp
             action={"keys": ["Space"], "buttons": [], "duration_ms": 100}, attempt_id="a3"),
     ))
     policy._start_restart = type("Lifecycle", (), {
-        "last_successful_script_id": None,
+        "latest_successful_script_id": lambda _self, _state=None: None,
         "_candidate_index": 0,
         "observe": lambda *_args, **_kwargs: next(results),
     })()
@@ -5403,7 +5408,7 @@ def test_lifecycle_registration_uses_current_recovery_coordinates(monkeypatch):
                     "duration_ms": 100}, attempt_id="click-2"),
     ))
     policy._start_restart = type("Lifecycle", (), {
-        "last_successful_script_id": None,
+        "latest_successful_script_id": lambda _self, _state=None: None,
         "_candidate_index": 0,
         "observe": lambda *_args, **_kwargs: next(results),
     })()
@@ -6830,6 +6835,141 @@ def test_strategic_deadlines_reset_for_episode_and_lifecycle_context(monkeypatch
     assert policy._next_recovery_strategic_deadline_monotonic is None
 
 
+def test_lifecycle_context_preserves_initial_llm_wait_until_first_request(monkeypatch):
+    from collections import deque
+    from types import SimpleNamespace
+    import agents._gcastarter.gameplay as gameplay
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+    monkeypatch.setattr(gameplay.time, "monotonic", lambda: 100.0)
+    policy = SimpleNamespace(
+        _strategic_screenshots=deque([(1.0, "old", b"x")]),
+        _strategic_history=deque([{"t": 1.0}]),
+        _script_queue=None,
+        _previous_recommended_script_ids=["old"],
+        _newly_registered_script_ids=["old"],
+        _episode_memory=[],
+        _strategic_max_words=100,
+        _strategic_context_generation=0,
+        _strategic_interval_s=10.0,
+        _strategic_initial_wait_s=5.0,
+        _strategic_request_started_at=None,
+        _lifecycle_last_elapsed_s=5.0,
+        _next_strategic_at=5.0,
+        _next_strategic_deadline_monotonic=105.0,
+    )
+
+    GcaStarterGameplayMixin._invalidate_stale_gameplay_recommendations(
+        policy, score_context_already_invalidated=True)
+
+    assert policy._next_strategic_at == 5.0
+    assert policy._next_strategic_deadline_monotonic == 105.0
+
+
+def test_initial_lifecycle_screens_join_shared_strategic_buffer():
+    from collections import deque
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    policy = SimpleNamespace(cpu_only=False, _lifecycle_state="start",
+        _strategic_screenshots=deque([(4.0, "obs-before-start", b"old")]),
+        _strategic_screenshot_frequency_s=0.8,
+        _strategic_observation_capture_monotonic={},
+        _strategic_scheduler_wake=SimpleNamespace(set=lambda: None),
+        _strategic_history=deque(), _script_library=None,
+        _lifecycle_script_ids=set(), _previous_recommended_script_ids=[],
+        _newly_registered_script_ids=[], _episode_memory=[], _gameplay_plan="",
+        _objective_indicators=[], _gameplay_text_observations=deque(),
+        _failure_message_events=deque(), _strategic_objective_changes=deque(),
+        _strategic_context_generation=0, _strategic_request_sources={},
+        _strategic_request_started_at=None,
+        _current_strategic_objective_values=lambda: [],
+        _prune_strategic_request_metadata=lambda: None)
+    policy._record_strategic_screenshot = GcaStarterGameplayMixin._record_strategic_screenshot.__get__(
+        policy, GcaStarterGameplayMixin)
+    GcaStarterGameplayMixin._publish_strategic_scheduler_snapshot(policy,
+        SimpleNamespace(t=4.8, observation_id="obs-start-screen", image_bytes=b"new",
+            screenshot_path=None, episode_id="ep"), active_gameplay=False)
+
+    assert [row[1] for row in policy._strategic_screenshots] == [
+        "obs-before-start", "obs-start-screen"]
+
+    GcaStarterGameplayMixin._invalidate_stale_gameplay_recommendations(policy,
+        score_context_already_invalidated=True)
+
+    assert [row[1] for row in policy._strategic_screenshots] == [
+        "obs-before-start", "obs-start-screen"]
+
+
+def test_first_strategic_request_waits_for_configured_initial_image_batch():
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+
+    async def run():
+        submitted = asyncio.Event()
+        prepared = []
+        policy = SimpleNamespace(cpu_only=False, client=object(),
+            _script_library=object(), _gameplay_confirmed=True,
+            _lifecycle_state="active", _next_strategic_at=0.0,
+            _next_strategic_deadline_monotonic=time.monotonic() - 1,
+            _strategic_interval_s=10.0, _strategic_max_images=6,
+            _strategic_request_started_at=None, _strategic_task=None,
+            _strategic_submission=None, _strategic_completed=None,
+            _strategic_completed_queue=(), _strategic_context_generation=1,
+            _strategic_scheduler_wake=asyncio.Event(),
+            _strategic_response_processed=asyncio.Event(),
+            _strategic_worker_tasks=set(), _trace_writer=None,
+            debug_dump_writer=None)
+
+        def snapshot(count):
+            observation = SimpleNamespace(t=float(count),
+                observation_id=f"obs-{count}")
+            request_snapshot = {"screenshots": tuple(
+                (float(i), f"obs-{i}", b"image") for i in range(count)),
+                "context_generation": 1, "episode_id": "ep",
+                "lifecycle_state": "active", "recovery_id": None}
+            return observation, True, None, False, request_snapshot
+
+        policy._strategic_latest_snapshot = snapshot(1)
+        policy._strategic_scheduler_wake.set()
+
+        def prepare(_observation, _recovery_id, request_snapshot):
+            prepared.append(len(request_snapshot["screenshots"]))
+            return ("prompt", [], [], [], {"prompt_construction_s": 0.0,
+                "screenshot_preparation_s": 0.0})
+
+        policy._prepare_strategic_request = prepare
+
+        def submit(_observation, **_kwargs):
+            policy._strategic_submission = {"request_id": "first"}
+            policy._strategic_task = asyncio.create_task(asyncio.sleep(0))
+            submitted.set()
+            return True
+
+        policy._submit_strategic_request_internal = submit
+        scheduler = asyncio.create_task(GcaStarterGameplayMixin._run_strategic_scheduler(
+            policy))
+        try:
+            await asyncio.sleep(0.02)
+            assert prepared == []
+            assert not submitted.is_set()
+            policy._strategic_latest_snapshot = snapshot(5)
+            policy._strategic_scheduler_wake.set()
+            await asyncio.sleep(0.02)
+            assert prepared == []
+            assert not submitted.is_set()
+            policy._strategic_latest_snapshot = snapshot(6)
+            policy._strategic_scheduler_wake.set()
+            await asyncio.wait_for(submitted.wait(), timeout=1.0)
+            assert prepared == [6]
+        finally:
+            scheduler.cancel()
+            await asyncio.gather(scheduler, return_exceptions=True)
+
+    asyncio.run(run())
+
+
 def test_strategic_request_preparation_keeps_history_without_live_outcome_assessment(monkeypatch):
     from types import SimpleNamespace
     import agents._gcastarter.gameplay as gameplay
@@ -7366,7 +7506,8 @@ def test_lifecycle_context_invalidation_clears_short_term_evidence_only():
 
     assert policy._strategic_context_generation == 5
     assert policy._score_context_generation == 4
-    assert not policy._strategic_screenshots and not policy._strategic_history
+    assert not policy._strategic_screenshots
+    assert not policy._strategic_history
     assert not policy._script_queue and policy._script_library.scripts["move"]
     assert {item["id"] for item in policy._episode_memory} == {"rule", "technique"}
     assert not policy._gameplay_text_observations
@@ -7516,7 +7657,8 @@ def test_game_time_reset_clears_history_and_delays_strategic_schedule():
 
     policy._reset_short_term_strategic_context(0.0)
 
-    assert not policy._strategic_screenshots and not policy._strategic_history
+    assert not policy._strategic_screenshots
+    assert not policy._strategic_history
     assert policy._next_strategic_at == 7.0
     assert policy._strategic_submission is None
     assert policy._gameplay_evidence_eligible_since is None
@@ -7629,7 +7771,8 @@ def test_lifecycle_is_assessed_before_response_harvest_or_request_scheduling():
     assert calls == ["lifecycle", "score-reset", "collect", "explorer", "harvest"]
     assert applied_readings == []
     assert policy._score_execution_history == []
-    assert not policy._strategic_screenshots and not policy._strategic_history
+    assert [row[1] for row in policy._strategic_screenshots] == ["obs-2"]
+    assert not policy._strategic_history
 
 
 def test_strategic_prompt_uses_configured_catalogue_and_timestamp_window(tmp_path):
@@ -8296,10 +8439,12 @@ def test_buffered_score_trajectory_uses_cpu_baseline_then_resumes_reward():
     next_reading = {"value": 13, "source_timestamp_s": 4.0,
         "source_observation_id": "score-13", "verified_executions": (verified,)}
     policy.explorer._score_reward((next_reading,), reward_eligible=True)
+    policy.explorer.mark_execution_terminal("rewarded", arm, completed_at_s=3.8)
+    policy.explorer.finalize_execution_rewards(now_s=5.8)
     policy._emit_score_debug_events(4.0)
 
     assert policy.explorer.last_cumulative_score == 13
-    assert policy.explorer.stats[arm][0] == pytest.approx(1.0)
+    assert policy.explorer.stats[arm][0] == pytest.approx(0.005)
     assert policy._latest_valid_score_reading["value"] == 13
 
 

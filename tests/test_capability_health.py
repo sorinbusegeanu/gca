@@ -135,16 +135,20 @@ def test_gcastarter_objective_reward_learning_requires_attributed_reward():
             "objective_component": 0.4, "objective_weight": 0.35,
             "applied_reward": 0.14, "credited_script_ids": ["mine"]}, 1),
         _event("gcastarter.objective_reward_calculated", "cavebots", {
-            "state": "completed", "learning_eligible": True,
+            "state": "measured_zero", "learning_eligible": True,
             "objective_component": 0.0, "objective_weight": 0.35,
             "applied_reward": 0.0, "credited_script_ids": ["idle"]}, 2),
+        _event("gcastarter.cpu_reward_update", "cavebots", {
+            "script_id": "idle", "execution_id": "exec-3",
+            "learned_reward": 0.0, "learning_updated": True,
+            "reward_update_count": 2}, 3),
     ]}
     row = next(item for item in build_capability_health(trace, config)["aggregate"]
         if item["capability_id"] == "gcastarter_objective_reward_learning")
     assert row["enabled"] is True
-    assert row["activation_opportunities"] == 2
-    assert row["activations"] == 2
-    assert row["successful_outputs"] == 1
+    assert row["activation_opportunities"] == 3
+    assert row["activations"] == 3
+    assert row["successful_outputs"] == 3
 
 
 def test_gcastarter_failure_feedback_requires_ocr_input_and_applied_cpu_penalty():

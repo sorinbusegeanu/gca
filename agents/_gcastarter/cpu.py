@@ -77,8 +77,11 @@ def _parse_brief(text: str, *, viewport: tuple[int, int] | None = None) -> dict[
 class NotebookExplorer:
     """Visual responsiveness and novelty explorer ported from gga-starter.ipynb."""
 
-    def __init__(self, seed: int = 7):
+    def __init__(self, seed: int = 7, *, score_reward_scale: float = 100.0,
+                 reward_settle_s: float = 2.0):
         self.seed = seed
+        self.score_reward_scale = max(1.0, float(score_reward_scale))
+        self.reward_settle_s = max(0.0, float(reward_settle_s))
         self.reset_game(None)
 
     def reset_game(self, info: Mapping[str, Any] | None, *,
@@ -109,6 +112,12 @@ class NotebookExplorer:
         self._execution_attempt_ids: set[str] = set()
         self.execution_counts: dict[tuple[Any, ...], float] = {}
         self._execution_reward_components: dict[str, dict[str, Any]] = {}
+        self.reward_update_counts: dict[tuple[Any, ...], int] = {}
+        self.visual_stats: dict[tuple[Any, ...], list[float]] = {}
+        self.visual_update_counts: dict[tuple[Any, ...], int] = {}
+        self._reward_contributions: dict[tuple[Any, ...], dict[str, dict[str, Any]]] = {}
+        self._visual_contributions: dict[tuple[Any, ...], dict[str, dict[str, Any]]] = {}
+        self.indicator_reward_scales: dict[str, float] = {}
         self.recent_diffs = deque(maxlen=12)
         self.diff = 0.0
         self.change_fraction = 0.0
@@ -210,6 +219,12 @@ class NotebookExplorer:
             return False
         self._execution_attempt_ids.add(execution_id)
         self.execution_counts[arm] = self.execution_counts.get(arm, 0.0) + 1.0
+        self._execution_reward_components.setdefault(execution_id, {
+            "arm": arm, "components": {}, "component_evidence": {},
+            "available_components": set(), "applied": False, "terminal": False,
+            "created_at_s": self.last_elapsed if math.isfinite(self.last_elapsed) else 0.0,
+            "execution_count": self.execution_counts[arm],
+        })
         return True
 
     def add_observed_controls(self, text: str, *, viewport: tuple[int, int],
@@ -248,7 +263,7 @@ class NotebookExplorer:
 
     def _score_reward(self, readings, reward_eligible: bool, *,
                       reward_weight: float | None = None) -> None:
-        """Credit score deltas only when one verified invocation overlaps the interval."""
+        """Store source-correlated score evidence against one verified invocation."""
         for reading in readings:
             if isinstance(reading, Mapping):
                 cumulative_score = reading.get("value")
@@ -264,7 +279,7 @@ class NotebookExplorer:
                 cumulative_score = reading
                 source_timestamp = None
                 execution_history = ()
-                target_arm = self.arm if reward_eligible else None
+                target_arm = None
             if cumulative_score is None:
                 if isinstance(reading, dict):
                     reading["attribution_status"] = "missing_reading"
@@ -410,68 +425,59 @@ class NotebookExplorer:
             applied = 0.0
             self.last_cumulative_score = score
             self.last_score_source_timestamp = source_timestamp
-            if previous is not None and score > previous:
+            if previous is not None and isinstance(reading, Mapping):
+                if previous_timestamp is not None and source_timestamp is not None:
+                    for execution in execution_history:
+                        if not isinstance(execution, Mapping):
+                            continue
+                        execution_id = str(execution.get("execution_id") or "")
+                        arm = execution.get("arm")
+                        started = execution.get("started_at_s")
+                        completed = execution.get("completed_at_s")
+                        if (not execution_id or not isinstance(arm, tuple) or
+                                arm not in self.arms or not isinstance(started, (int, float)) or
+                                not isinstance(completed, (int, float)) or
+                                execution.get("physical_execution_status", "completed") !=
+                                    "completed" or float(started) > source_timestamp or
+                                float(completed) <= previous_timestamp or
+                                float(completed) > source_timestamp):
+                            continue
+                        candidates[execution_id] = execution
+                candidate_ids = tuple(sorted(candidates))
+                arms = {candidates[execution_id]["arm"] for execution_id in candidate_ids}
+                rejection = ("ambiguous_multiple_executions" if len(candidate_ids) > 1 else
+                    "no_execution_overlaps_measurement_interval" if not candidate_ids else None)
+                if len(candidate_ids) == 1 and len(arms) == 1:
+                    execution_id = candidate_ids[0]
+                    target_arm = next(iter(arms))
+                    delta = score - previous
+                    component = max(-1.0, min(1.0,
+                        delta / self.score_reward_scale))
+                    evidence_id = str(reading.get("source_observation_id") or
+                        f"score:{source_timestamp:.9f}")
+                    self._credit_execution_reward(execution_id, target_arm, component,
+                        component="score", available=True, evidence_id=evidence_id)
+                    self._execution_reward_components[execution_id][
+                        "attribution_candidates"] = list(candidate_ids)
+                    status = "credited" if delta > 0 else "measured_zero"
+                    applied = component
+                    allocations.append({"execution_id": execution_id,
+                        "script_id": str(target_arm[1]), "reward": component})
+                elif len(candidate_ids) > 1:
+                    status = "ambiguous_unattributed"
+                elif score > previous:
+                    status = "no_verified_execution"
+                else:
+                    status = "no_verified_execution" if source_timestamp is not None else "unmeasurable"
                 if isinstance(reading, dict):
-                    if previous_timestamp is not None and source_timestamp is not None:
-                        for execution in execution_history:
-                            if not isinstance(execution, Mapping):
-                                continue
-                            execution_id = str(execution.get("execution_id") or "")
-                            started = execution.get("started_at_s")
-                            completed = execution.get("completed_at_s")
-                            # Attribute against the score measurement interval.
-                            # A verified invocation may finish after its screenshot.
-                            if (not execution_id or not isinstance(started, (int, float)) or
-                                    not isinstance(completed, (int, float)) or
-                                    float(started) > source_timestamp or
-                                    float(completed) <= previous_timestamp):
-                                continue
-                            candidates[execution_id] = execution
-                    candidate_ids = tuple(sorted(candidates))
                     reading["candidate_execution_ids"] = candidate_ids
-                    candidate_arms = list(dict.fromkeys(
-                        item.get("arm") for item in candidates.values()
-                        if isinstance(item.get("arm"), tuple) and item.get("arm")))
-                    if len(candidate_arms) == 1:
-                        delta = score - previous
-                        component = (delta if reward_weight is None else
-                            self._normalize_progress(delta,
-                                max(abs(previous), abs(score), 1.0)) * float(reward_weight))
-                        share = component / len(candidate_arms)
-                        if abs(share) > 1e-12:
-                            for arm in candidate_arms:
-                                self._credit_arm(arm, share)
-                                allocations.append({"arm": list(arm), "reward": share})
-                        target_arm = candidate_arms[0]
-                        status = "credited"
-                    elif len(candidate_arms) > 1:
-                        # Temporal overlap does not establish which script
-                        # caused the score gain; leave the gain unattributed.
-                        status = "ambiguous_unattributed"
-                    else:
-                        status = "no_verified_execution"
                     reading["reward_allocations"] = allocations
                     reading["attribution_status"] = status
-                elif target_arm is None:
-                    status = "not_reward_eligible"
-                else:
-                    status = "credited" if target_arm in self.arms else "unknown_arm"
-                if (target_arm is not None and target_arm in self.arms and
-                        not allocations):
-                    delta = score - previous
-                    applied = (delta if reward_weight is None else
-                        self._normalize_progress(delta,
-                            max(abs(previous), abs(score), 1.0)) * float(reward_weight))
-                    if abs(applied) > 1e-12:
-                        self._credit_arm(target_arm, applied)
-                elif allocations:
-                    applied = sum(float(row["reward"]) for row in allocations)
-            elif previous is not None and isinstance(reading, dict):
-                reading["candidate_execution_ids"] = ()
-                reading["reward_allocations"] = []
-                reading["attribution_status"] = status
+                    reading["attribution_rejection_reason"] = rejection
+            elif previous is not None and not isinstance(reading, Mapping):
+                status = "unmeasurable"
             self._record_score_calculation(reading, previous=previous, current=score,
-                applied=applied, target_arm=target_arm if applied else None,
+                applied=applied, target_arm=target_arm if target_arm else None,
                 status=status, candidate_ids=candidate_ids, allocations=allocations)
 
     @staticmethod
@@ -516,11 +522,8 @@ class NotebookExplorer:
                     before_distance = max(low - float(previous), 0.0, float(previous) - high)
                     after_distance = max(low - float(current), 0.0, float(current) - high)
                     value = self._normalize_progress(before_distance - after_distance, scale)
-                    if before_distance == 0 and after_distance == 0:
-                        value = 1.0
                 else:
-                    value = (1.0 if delta == 0 else
-                        self._normalize_progress(delta, scale))
+                    value = 0.0 if delta == 0 else self._normalize_progress(delta, scale)
             elif direction == "target_range":
                 target = semantics.get("target_range")
                 if (not isinstance(target, (list, tuple)) or len(target) != 2 or
@@ -588,8 +591,8 @@ class NotebookExplorer:
             for row in contributing_rows))
         return normalized, all_arms, resolves_failure
 
-    def _indicator_rewards(self, changes) -> dict[tuple[Any, ...], tuple[float, bool]]:
-        """Calculate each script's objective outcome without cross-script dilution."""
+    def _indicator_execution_rewards(self, changes):
+        """Return normalized objective evidence keyed by verified invocation ID."""
         parsed = []
         for item in changes or ():
             if not isinstance(item, Mapping):
@@ -603,7 +606,10 @@ class NotebookExplorer:
             if item.get("progress_attribution") not in (None, "action-associated"):
                 continue
             direction = str(semantics.get("direction") or "")
-            scale = max(abs(float(previous)), abs(float(current)), 1.0)
+            scale = item.get("normalization_scale")
+            if not isinstance(scale, (int, float)) or not math.isfinite(float(scale)):
+                scale = max(abs(float(previous)), abs(float(current)), 1.0)
+            scale = max(1.0, abs(float(scale)))
             delta = float(current) - float(previous)
             if direction == "increase":
                 value = self._normalize_progress(delta, scale)
@@ -616,11 +622,9 @@ class NotebookExplorer:
                     low, high = sorted(map(float, target))
                     before = max(low - float(previous), 0.0, float(previous) - high)
                     after = max(low - float(current), 0.0, float(current) - high)
-                    value = (1.0 if before == 0 and after == 0 else
-                        self._normalize_progress(before - after, scale))
+                    value = self._normalize_progress(before - after, scale)
                 else:
-                    value = (1.0 if delta == 0 else
-                        self._normalize_progress(delta, scale))
+                    value = 0.0 if delta == 0 else self._normalize_progress(delta, scale)
             elif direction == "target_range":
                 target = semantics.get("target_range")
                 if not isinstance(target, (tuple, list)) or len(target) != 2 or not all(
@@ -642,32 +646,52 @@ class NotebookExplorer:
                 arm = ("script", script_id)
                 if execution_id and arm in self.arms:
                     execution_arms[execution_id] = arm
-            if len(set(execution_arms.values())) != 1:
+            if len(execution_arms) != 1:
                 continue
+            execution_id, arm = next(iter(execution_arms.items()))
             parsed.append({"value": value, "kind": str(item.get("indicator_kind") or "resource"),
                 "direction": direction, "group": str(semantics.get("group") or ""),
                 "interval": item.get("measurement_interval"),
-                "execution_arms": execution_arms})
+                "execution_id": execution_id, "arm": arm,
+                "evidence_id": str(item.get("source_observation_id") or
+                    f"{item.get('indicator_name', 'indicator')}:{item.get('measurement_interval')}"),
+                "indicator_name": str(item.get("indicator_name") or "indicator")})
         output = {}
         for row in parsed:
             if row["kind"] == "score":
                 continue
-            arm = next(iter(row["execution_arms"].values()))
             value = row["value"]
             if (row["kind"] == "resource" and row["direction"] == "decrease" and
                     row["group"] and value > 0):
                 productive = any(other is not row and other["group"] == row["group"] and
                     other["value"] > 0 and other["direction"] != "maintain" and
-                    bool(set(row["execution_arms"]) & set(other["execution_arms"])) and
+                    row["execution_id"] == other["execution_id"] and
                     self._intervals_overlap(row["interval"], other["interval"])
                     for other in parsed)
                 if not productive:
                     value = -value
-            prior_value, prior_resolves = output.get(arm, (0.0, False))
-            output[arm] = (prior_value + value,
-                prior_resolves or (value > 0 and row["direction"] != "maintain"))
-        return {arm: (max(-1.0, min(1.0, value)), resolves)
-            for arm, (value, resolves) in output.items()}
+            record = output.setdefault(row["execution_id"], {
+                "arm": row["arm"], "values": [], "evidence_ids": [],
+                "indicator_names": [], "resolves_failure": False})
+            record["values"].append(max(-1.0, min(1.0, value)))
+            record["evidence_ids"].append(row["evidence_id"])
+            record["indicator_names"].append(row["indicator_name"])
+            record["resolves_failure"] |= bool(value > 0 and row["direction"] != "maintain")
+        for execution_id, record in output.items():
+            record["reward"] = max(-1.0, min(1.0,
+                sum(record["values"]) / max(1, len(record["values"]))))
+            record["evidence_ids"] = tuple(sorted(set(record["evidence_ids"])))
+        return output
+
+    def _indicator_rewards(self, changes) -> dict[tuple[Any, ...], tuple[float, bool]]:
+        """Compatibility view that groups invocation evidence by script arm."""
+        grouped = {}
+        for record in self._indicator_execution_rewards(changes).values():
+            arm = record["arm"]
+            value, resolves = grouped.get(arm, (0.0, False))
+            grouped[arm] = (max(-1.0, min(1.0, value + record["reward"])),
+                resolves or record["resolves_failure"])
+        return grouped
 
     @staticmethod
     def _intervals_overlap(left, right) -> bool:
@@ -699,6 +723,13 @@ class NotebookExplorer:
                 if isinstance(reading, Mapping) else None),
             "attribution_status": status,
             "candidate_execution_ids": list(candidate_ids),
+            "rewarded_execution_id": (allocations[0].get("execution_id")
+                if len(allocations) == 1 else None),
+            "measurement_available": current is not None,
+            "attribution_rejection_reason": ("ambiguous_multiple_executions"
+                if status == "ambiguous_unattributed" else
+                "no_execution_overlaps_measurement_interval"
+                if status == "no_verified_execution" else None),
             "reward_allocations": [dict(row) for row in allocations]})
 
     @staticmethod
@@ -751,17 +782,29 @@ class NotebookExplorer:
         if not candidate_pool:
             raise ValueError("CPU exploration has no eligible action candidates")
         best, best_score = candidate_pool[0], float("-inf")
+        best_details = {}
         for arm in candidate_pool:
             reward, reward_updates = self.stats.get(arm, (0.0, 0.0))
             count = getattr(self, "execution_counts", {}).get(arm, 0.0)
-            score = (reward / reward_updates if reward_updates else 1.0) + 0.9 * math.sqrt(
-                math.log(total + 1) / (count + 0.5)) + self.rng.random() * 0.02
-            if arm in recommended:
-                # Strategic advice is a decaying exploration prior. It can
-                # improve an arm's chance without overriding learned outcomes.
-                score += 0.25 / (count + 1.0)
+            mean_reward = reward / reward_updates if reward_updates else 1.0
+            exploration_bonus = 0.9 * math.sqrt(math.log(total + 1) / (count + 0.5))
+            visual_total, visual_updates = self.visual_stats.get(arm, (0.0, 0.0))
+            visual_mean = visual_total / visual_updates if visual_updates else 0.0
+            visual_bonus = 0.15 * visual_mean / (self.visual_update_counts.get(arm, 0) + 1.0)
+            strategic_bonus = 0.25 / (count + 1.0) if arm in recommended else 0.0
+            tie_noise = self.rng.random() * 0.02
+            score = mean_reward + exploration_bonus + visual_bonus + strategic_bonus + tie_noise
             if score > best_score:
                 best, best_score = arm, score
+                best_details = {"learned_mean_reward": float(mean_reward),
+                    "execution_count": float(count),
+                    "reward_update_count": int(self.reward_update_counts.get(arm, 0)),
+                    "ucb_exploration_bonus": float(exploration_bonus),
+                    "visual_exploration_bonus": float(visual_bonus),
+                    "strategic_recommendation_bonus": float(strategic_bonus),
+                    "selection_value": float(score),
+                    "selected_script_id": str(arm[1]) if arm and arm[0] == "script" else None}
+        self._last_ucb_details = best_details
         return best
 
     def _is_idle_arm(self, arm: tuple[Any, ...]) -> bool:
@@ -798,7 +841,8 @@ class NotebookExplorer:
     def penalize_action(self, arm: tuple[Any, ...], *, message: str,
                         target_coordinates: tuple[float, float] | None = None,
                         penalty: float = -1.0, context_id: Any = None,
-                        action_signature: Any = None) -> bool:
+                        action_signature: Any = None,
+                        execution_id: str | None = None) -> bool:
         """Record direct OCR failure evidence against one confirmed executed arm."""
         if arm not in self.arms or not str(message).strip():
             return False
@@ -808,7 +852,12 @@ class NotebookExplorer:
             return False
         if not math.isfinite(penalty_value) or penalty_value == 0:
             return False
-        self._credit_arm(arm, penalty_value)
+        if execution_id:
+            self._credit_execution_reward(str(execution_id), arm, penalty_value,
+                component="failure", available=True,
+                evidence_id=f"failure:{message.strip()}", resolves_failure=False)
+        else:
+            self._credit_arm(arm, penalty_value, resolves_failure=False)
         self._failure_excluded_arms.add(arm)
         self._failure_context_by_arm[arm] = context_id
         if self.arm == arm:
@@ -843,7 +892,8 @@ class NotebookExplorer:
                 cumulative_score: float | int | None = None,
                 score_readings: tuple[float | int | None, ...] | None = None,
                 action_had_input: bool | None = None,
-                indicator_changes=()) -> None:
+                indicator_changes=(), execution_id: str | None = None,
+                execution_arm: tuple[Any, ...] | None = None) -> None:
         """Update visual feedback and learning without advancing action selection."""
         info = observation.info
         if observation.elapsed_s < self.last_elapsed or (
@@ -876,41 +926,57 @@ class NotebookExplorer:
         if len(self.seen) < 4000:
             self.seen.add(signature)
         readings = (cumulative_score,) if score_readings is None else tuple(score_readings)
-        self._reward_batch = {}
         if action_had_input is None:
             action_had_input = self.arm != ("idle",)
-        objective_rewards = self._indicator_rewards(indicator_changes)
-        score_available = self._has_attributable_score(readings, reward_eligible)
+        objective_rewards = self._indicator_execution_rewards(indicator_changes)
         visual_value = min(1.0, max(0.0, self.diff / 6.0) +
             (self.novelty_weight if novel else 0.0))
-        visual_available = bool(reward_eligible and action_had_input and
-            self.arm in self.arms and visual_value > 0.0)
-        objective_available = any(value != 0.0 for value, _resolves in
-            objective_rewards.values())
-        weights = self._redistributed_reward_weights({"score": score_available,
-            "objective": objective_available, "visual": visual_available})
-        self._score_reward(readings, reward_eligible,
-            reward_weight=weights.get("score", 0.0))
-        if objective_rewards:
-            objective_weight = weights.get("objective", 0.0)
-            for objective_arm, (objective_value, resolves_failure) in objective_rewards.items():
-                self._credit_weighted_component(objective_value, {objective_arm},
-                    objective_weight, resolves_failure=resolves_failure)
-                if objective_weight:
-                    self._score_debug_events.append({
-                        "event_type": "gcastarter.objective_reward_calculated",
-                        "state": "completed",
-                        "objective_component": float(objective_value),
-                        "objective_weight": float(objective_weight),
-                        "applied_reward": float(objective_value * objective_weight),
-                        "credited_script_ids": [str(objective_arm[1])],
-                        "learning_eligible": True})
-        if visual_available:
-            self._credit_weighted_component(visual_value, {self.arm},
-                weights.get("visual", 0.0), resolves_failure=False)
-        batch, self._reward_batch = self._reward_batch, None
-        for arm, (reward, resolves_failure) in batch.items():
-            self._apply_arm_credit(arm, reward, resolves_failure=resolves_failure)
+        if execution_id and execution_arm in self.arms:
+            record = self._execution_reward_components.setdefault(str(execution_id), {
+                "arm": execution_arm, "components": {}, "component_evidence": {},
+                "available_components": set(), "applied": False, "terminal": False,
+                "execution_count": self.execution_counts.get(execution_arm, 0.0)})
+            if reward_eligible and action_had_input and record.get("arm") == execution_arm:
+                self._credit_execution_reward(str(execution_id), execution_arm,
+                    visual_value, component="visual", available=True,
+                    evidence_id=str(getattr(observation, "observation_id", "") or
+                        f"visual:{observation.elapsed_s}"), resolves_failure=False)
+        for candidate_id, result in objective_rewards.items():
+            self._credit_execution_reward(candidate_id, result["arm"], result["reward"],
+                component="objective", available=True,
+                evidence_id="|".join(result["evidence_ids"]),
+                resolves_failure=result["resolves_failure"])
+            self._score_debug_events.append({"event_type":
+                "gcastarter.objective_reward_calculated",
+                "state": "measured_zero" if result["reward"] == 0.0 else "completed",
+                "script_id": str(result["arm"][1]), "execution_id": candidate_id,
+                "objective_component": float(result["reward"]),
+                "objective_weight": 0.35,
+                "applied_reward": float(result["reward"] * 0.35),
+                "source_observation_ids": list(result["evidence_ids"]),
+                "credited_script_ids": [str(result["arm"][1])],
+                "attribution_candidates": [candidate_id],
+                "learning_eligible": True})
+        rewarded_ids = set(objective_rewards)
+        for item in indicator_changes or ():
+            if not isinstance(item, Mapping):
+                continue
+            executions = [row for row in item.get("executions", ()) or ()
+                if isinstance(row, Mapping) and row.get("execution_id") and
+                    row.get("physical_execution_status") == "completed"]
+            candidates = sorted({str(row["execution_id"]) for row in executions})
+            if len(candidates) <= 1 or rewarded_ids.intersection(candidates):
+                continue
+            self._score_debug_events.append({"event_type":
+                "gcastarter.objective_reward_calculated",
+                "state": "ambiguous_unattributed", "script_id": None,
+                "execution_id": None, "objective_component": None,
+                "applied_reward": 0.0, "measurement_available": True,
+                "attribution_candidates": candidates,
+                "attribution_rejection_reasons": ["ambiguous_multiple_executions"],
+                "learning_eligible": False})
+        self._score_reward(readings, reward_eligible)
+        self.finalize_execution_rewards(now_s=float(observation.elapsed_s))
 
     def _has_attributable_score(self, readings, reward_eligible: bool) -> bool:
         if self.last_cumulative_score is None:
@@ -996,6 +1062,7 @@ class NotebookExplorer:
                 "strategic_recommendation_influence": False,
                 "recommended_candidate_count": len(recommendations),
                 "selected_arm": self.arm,
+                **getattr(self, "_last_ucb_details", {}),
             }
             self.last_kind = "arm"
             return self._action(self._selection_info, self.arm)
@@ -1021,11 +1088,13 @@ class NotebookExplorer:
             self.arm_age += 1
             selection_mechanism = "retain_current_cpu_arm"
             recommendation_influence = False
+            self._last_ucb_details = {}
         self._last_selection_details = {
             "mechanism": selection_mechanism,
             "strategic_recommendation_influence": bool(recommendation_influence),
             "recommended_candidate_count": len(recommendations),
             "selected_arm": self.arm,
+            **getattr(self, "_last_ucb_details", {}),
         }
         self.last_kind = "arm"
         return self._action(self._selection_info, self.arm)
@@ -1062,25 +1131,169 @@ class NotebookExplorer:
         row = self.stats.setdefault(arm, [0.0, 0.0])
         row[0] = row[0] * 0.92 + reward
         row[1] = row[1] * 0.92 + 1.0
+        self.reward_update_counts[arm] = self.reward_update_counts.get(arm, 0) + 1
 
     def _credit_execution_reward(self, execution_id: str, arm: tuple[Any, ...],
                                  reward: float, *, component: str,
+                                 available: bool = True, evidence_id: str | None = None,
                                  resolves_failure: bool = True) -> bool:
-        """Aggregate component evidence and update arm statistics once per invocation."""
+        """Aggregate measured evidence by invocation without observation-count bias."""
         execution_id = str(execution_id or "")
-        if not execution_id or arm not in self.arms:
+        component = str(component)
+        if (not execution_id or arm not in self.arms or component not in {
+                "score", "objective", "visual", "failure"}):
             return False
         record = self._execution_reward_components.setdefault(execution_id,
-            {"arm": arm, "components": {}, "applied": False})
-        if record["arm"] != arm or record["applied"]:
+            {"arm": arm, "components": {}, "component_evidence": {},
+             "available_components": set(), "applied": False, "terminal": False,
+             "execution_count": self.execution_counts.get(arm, 0.0)})
+        if record["arm"] != arm or not available:
             return False
-        record["components"][str(component)] = float(reward)
-        if not record.get("complete"):
-            return True
-        combined = (0.50 * record["components"].get("score", 0.0) +
-            0.35 * record["components"].get("objective", 0.0) +
-            0.15 * record["components"].get("visual", 0.0))
-        self._credit_arm(arm, combined, resolves_failure=resolves_failure)
-        record["applied"] = True
+        evidence_key = str(evidence_id or f"{component}:default")
+        evidence = record["component_evidence"].setdefault(component, {})
+        if component == "visual":
+            evidence[evidence_key] = max(float(reward), evidence.get(evidence_key, 0.0))
+        else:
+            evidence.setdefault(evidence_key, float(reward))
+        record["available_components"].add(component)
+        self._refresh_execution_components(record)
+        if record.get("finalized"):
+            self._reconcile_finalized_execution(execution_id, record)
+            self._append_execution_reward_event(execution_id, record,
+                update_reason="late_component")
         return True
+
+    @staticmethod
+    def _refresh_execution_components(record: dict[str, Any]) -> None:
+        evidence = record.get("component_evidence", {})
+        components = record.setdefault("components", {})
+        for name, samples in evidence.items():
+            values = list(samples.values())
+            if not values:
+                continue
+            if name == "visual":
+                components[name] = max(values)
+            elif name == "score":
+                components[name] = max(-1.0, min(1.0, sum(values)))
+            elif name == "failure":
+                components[name] = min(values)
+            else:
+                components[name] = max(-1.0, min(1.0,
+                    sum(values) / len(values)))
+
+    def mark_execution_terminal(self, execution_id: str, arm: tuple[Any, ...], *,
+                                completed_at_s: float, status: str = "completed") -> bool:
+        execution_id = str(execution_id or "")
+        if not execution_id or arm not in self.arms or status != "completed":
+            return False
+        record = self._execution_reward_components.setdefault(execution_id,
+            {"arm": arm, "components": {}, "component_evidence": {},
+             "available_components": set(), "applied": False,
+             "execution_count": self.execution_counts.get(arm, 0.0)})
+        if record["arm"] != arm:
+            return False
+        record["terminal"] = True
+        record["status"] = str(status)
+        record["completed_at_s"] = float(completed_at_s)
+        return True
+
+    def _rebuild_arm_stats(self, arm: tuple[Any, ...]) -> None:
+        ledger = self._reward_contributions.get(arm, {})
+        total = updates = 0.0
+        for row in sorted(ledger.values(), key=lambda item: (
+                float(item.get("completed_at_s", 0.0)), item["execution_id"])):
+            total = total * 0.92 + float(row["reward"])
+            updates = updates * 0.92 + 1.0
+        if ledger:
+            self.stats[arm] = [total, updates]
+            self.reward_update_counts[arm] = len(ledger)
+        else:
+            self.stats.pop(arm, None)
+            self.reward_update_counts.pop(arm, None)
+        visual = self._visual_contributions.get(arm, {})
+        visual_total = visual_updates = 0.0
+        for row in sorted(visual.values(), key=lambda item: (
+                float(item.get("completed_at_s", 0.0)), item["execution_id"])):
+            visual_total = visual_total * 0.92 + float(row["reward"])
+            visual_updates = visual_updates * 0.92 + 1.0
+        if visual:
+            self.visual_stats[arm] = [visual_total, visual_updates]
+            self.visual_update_counts[arm] = len(visual)
+
+    def _reconcile_finalized_execution(self, execution_id: str,
+                                       record: dict[str, Any]) -> None:
+        arm = record["arm"]
+        available = set(record.get("available_components", ()))
+        components = record.get("components", {})
+        score = float(components.get("score", 0.0))
+        objective = float(components.get("objective", 0.0))
+        failure = float(components.get("failure", 0.0))
+        visual = float(components.get("visual", 0.0))
+        effective_objective = min(objective, failure) if "failure" in available else objective
+        learned_available = bool(available & {"score", "objective", "failure"})
+        learned_reward = max(-1.0, min(1.0,
+            0.50 * score + 0.35 * effective_objective))
+        combined_reward = max(-1.0, min(1.0,
+            0.50 * score + 0.35 * effective_objective + 0.15 * visual))
+        record.update({"learned_reward": learned_reward,
+            "combined_reward": combined_reward, "learned_available": learned_available})
+        contributions = self._reward_contributions.setdefault(arm, {})
+        if learned_available:
+            contributions[execution_id] = {"execution_id": execution_id,
+                "completed_at_s": record.get("completed_at_s", 0.0),
+                "reward": learned_reward}
+            record["applied"] = True
+        else:
+            contributions.pop(execution_id, None)
+            record["applied"] = False
+        visuals = self._visual_contributions.setdefault(arm, {})
+        if "visual" in available:
+            visuals[execution_id] = {"execution_id": execution_id,
+                "completed_at_s": record.get("completed_at_s", 0.0), "reward": visual}
+        else:
+            visuals.pop(execution_id, None)
+        self._rebuild_arm_stats(arm)
+
+    def finalize_execution_rewards(self, *, now_s: float, force: bool = False) -> tuple[dict[str, Any], ...]:
+        finalized = []
+        for execution_id, record in self._execution_reward_components.items():
+            if (not record.get("terminal") or record.get("finalized") or
+                    not force and float(now_s) < float(record.get("completed_at_s", 0.0)) +
+                        self.reward_settle_s):
+                continue
+            record["finalized"] = True
+            self._refresh_execution_components(record)
+            self._reconcile_finalized_execution(execution_id, record)
+            finalized.append(self._append_execution_reward_event(execution_id, record,
+                update_reason="finalized"))
+        return tuple(row for row in finalized if row is not None)
+
+    def _append_execution_reward_event(self, execution_id: str,
+            record: Mapping[str, Any], *, update_reason: str) -> dict[str, Any]:
+        arm = record.get("arm")
+        event = {"event_type": "gcastarter.cpu_reward_update",
+            "script_id": str(arm[1]) if isinstance(arm, tuple) and len(arm) > 1 else None,
+            "execution_id": str(execution_id),
+            "components": {name: record.get("components", {}).get(name)
+                for name in ("score", "objective", "failure", "visual")},
+            "measurement_availability": {name: name in record.get(
+                "available_components", ()) for name in ("score", "objective",
+                    "failure", "visual")},
+            "combined_reward": record.get("combined_reward"),
+            "learned_reward": record.get("learned_reward"),
+            "learned_mean_reward": self._mean_reward(arm),
+            "execution_count": self.execution_counts.get(arm, 0.0),
+            "reward_update_count": self.reward_update_counts.get(arm, 0),
+            "visual_update_count": self.visual_update_counts.get(arm, 0),
+            "attribution_candidates": list(record.get("attribution_candidates", ())),
+            "attribution_rejection_reasons": list(record.get(
+                "attribution_rejection_reasons", ())),
+            "update_reason": update_reason,
+            "learning_updated": bool(record.get("learned_available"))}
+        self._score_debug_events.append(event)
+        return event
+
+    def _mean_reward(self, arm: tuple[Any, ...]) -> float:
+        total, count = self.stats.get(arm, (0.0, 0.0))
+        return float(total) / float(count) if count else 1.0
 

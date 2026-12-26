@@ -166,7 +166,7 @@ def test_unchanged_resource_reward_does_not_clear_explicit_failure_exclusion():
     explorer._credit_weighted_component(value, arms, 0.35,
         resolves_failure=resolves_failure)
 
-    assert value == 1.0
+    assert value == 0.0
     assert arms == {arm}
     assert resolves_failure is False
     assert arm in explorer._failure_excluded_arms
@@ -260,15 +260,19 @@ def test_score_reward_is_not_discarded_when_executed_arm_is_not_currently_eligib
 
     explorer = NotebookExplorer(seed=7)
     arm = ("script", "completed-before-pool-refresh")
+    explorer.arms.append(arm)
     explorer._score_reward(({"value": 10, "source_timestamp_s": 0.0,
         "verified_executions": ()},), False)
+    explorer.record_execution_attempt("verified", arm)
     reading = {"value": 20, "source_timestamp_s": 1.0,
         "verified_executions": ({"execution_id": "verified", "arm": arm,
             "started_at_s": .2, "completed_at_s": .8},)}
 
     explorer._score_reward((reading,), False)
+    explorer.mark_execution_terminal("verified", arm, completed_at_s=.8)
+    explorer.finalize_execution_rewards(now_s=2.8)
 
-    assert explorer.stats[arm][0] == pytest.approx(10)
+    assert explorer.stats[arm][0] == pytest.approx(.05)
     assert reading["attribution_status"] == "credited"
 
 
@@ -512,8 +516,12 @@ def test_notebook_reward_adds_cumulative_score_delta_to_existing_reward():
     observation = lambda t: SimpleNamespace(image=frame, elapsed_s=t,
         info={"width": 32, "height": 24}, last_action={})
 
-    explorer.observe(observation(0), reward_eligible=False, cumulative_score=10)
+    explorer.observe(observation(0), reward_eligible=False, score_readings=({
+        "value": 10, "source_timestamp_s": 0.0,
+        "source_observation_id": "score-10", "verified_executions": ()},))
     assert explorer.stats.get(arm) is None
+    explorer.arms.append(arm)
+    explorer.record_execution_attempt("score-run", arm)
     explorer.arm = arm
     from PIL import Image
     import io
@@ -521,12 +529,18 @@ def test_notebook_reward_adds_cumulative_score_delta_to_existing_reward():
     Image.new("RGB", (320, 200), "white").save(output, format="JPEG")
     explorer.observe(SimpleNamespace(image=output.getvalue(), elapsed_s=.2,
         info={"width": 32, "height": 24}, last_action={}),
-        reward_eligible=True, cumulative_score=15)
+        reward_eligible=True, score_readings=({"value": 15,
+            "source_timestamp_s": .2, "source_observation_id": "score-15",
+            "verified_executions": ({"execution_id": "score-run", "arm": arm,
+                "started_at_s": .05, "completed_at_s": .15,
+                "physical_execution_status": "completed"},)},))
+    explorer.mark_execution_terminal("score-run", arm, completed_at_s=.15)
+    explorer.finalize_execution_rewards(now_s=2.2)
     assert 0 < explorer.stats[arm][0] <= 1.0
     assert explorer.last_cumulative_score == 15
 
 
-def test_not_eligible_score_gain_is_not_buffered_for_a_different_action():
+def test_unverified_score_gain_is_not_credited_to_current_arm():
     from agents.gcastarter import NotebookExplorer
 
     explorer = NotebookExplorer(seed=7)
@@ -542,7 +556,7 @@ def test_not_eligible_score_gain_is_not_buffered_for_a_different_action():
     explorer.observe(observation(.4), reward_eligible=False, cumulative_score=None)
     explorer.observe(observation(.6), reward_eligible=True, cumulative_score=14)
 
-    assert 0 < explorer.stats[arm][0] <= 1.0
+    assert arm not in explorer.stats
     assert explorer.last_cumulative_score == 14
 
 
@@ -565,8 +579,11 @@ def test_delayed_score_gain_is_credited_when_one_verified_execution_matches_inte
         {"value": 15, "source_timestamp_s": .2,
          "verified_executions": ({"execution_id": "exec-a", "arm": arm_a,
              "started_at_s": .05, "completed_at_s": .15},)},))
+    explorer.record_execution_attempt("exec-a", arm_a)
+    explorer.mark_execution_terminal("exec-a", arm_a, completed_at_s=.15)
+    explorer.finalize_execution_rewards(now_s=2.2)
 
-    assert explorer.stats[arm_a][0] == pytest.approx(0.5 * (5 / 15))
+    assert explorer.stats[arm_a][0] == pytest.approx(0.5 * (5 / 100))
     assert explorer.stats.get(arm_b) is None
 
 
@@ -625,7 +642,7 @@ def test_untried_strategic_recommendation_gets_one_selection_opportunity():
     assert second == {"action": "script_ref", "script_id": "productive"}
 
 
-def test_score_delta_with_multiple_invocations_of_same_arm_credits_that_arm():
+def test_score_delta_with_multiple_invocations_of_same_arm_is_ambiguous():
     from agents._gcastarter.cpu import NotebookExplorer
 
     explorer = NotebookExplorer(seed=7)
@@ -642,8 +659,8 @@ def test_score_delta_with_multiple_invocations_of_same_arm_credits_that_arm():
 
     explorer._score_reward((reading,), False)
 
-    assert explorer.stats[arm][0] == pytest.approx(10.0)
-    assert reading["attribution_status"] == "credited"
+    assert arm not in explorer.stats
+    assert reading["attribution_status"] == "ambiguous_unattributed"
     assert reading["candidate_execution_ids"] == ("first", "second")
 
 
@@ -653,18 +670,22 @@ def test_score_calculation_debug_event_records_attribution_and_source_observatio
     explorer = NotebookExplorer(seed=7)
     arm = ("script", "collect-resource")
     explorer.arms.append(arm)
+    explorer.record_execution_attempt("exec-1", arm)
     explorer._score_reward(({"value": 10, "source_timestamp_s": 1.0,
         "source_observation_id": "ep:1", "verified_executions": ()},), False)
     explorer._score_reward(({"value": 17, "source_timestamp_s": 2.0,
         "source_observation_id": "ep:2", "verified_executions": ({
             "execution_id": "exec-1", "arm": arm,
-            "started_at_s": 1.2, "completed_at_s": 1.8},)},), False)
+            "started_at_s": 1.2, "completed_at_s": 1.8,
+            "physical_execution_status": "completed"},)},), False)
+    explorer.mark_execution_terminal("exec-1", arm, completed_at_s=1.8)
+    explorer.finalize_execution_rewards(now_s=3.8)
 
     events = explorer.take_score_debug_events()
     applied, = [event for event in events if event["event_type"] ==
         "gcastarter.score_reward_calculated" and event["current_score"] == 17]
     assert applied["previous_score"] == 10
-    assert applied["applied_reward"] == 7
+    assert applied["applied_reward"] == pytest.approx(.07)
     assert applied["rewarded_script_id"] == "collect-resource"
     assert applied["source_observation_id"] == "ep:2"
 
@@ -699,14 +720,14 @@ def test_temporary_score_drop_does_not_create_reward_when_ocr_recovers():
     events = explorer.take_score_debug_events()
     score_events = [event for event in events
         if event["event_type"] == "gcastarter.score_reward_calculated"]
-    assert sum(event["applied_reward"] for event in score_events) == pytest.approx(5)
+    assert sum(event["applied_reward"] for event in score_events) == pytest.approx(0)
     ignored, = [event for event in score_events if event["current_score"] == 0]
     assert ignored["previous_score"] == 25
     assert ignored["applied_reward"] == 0
     assert ignored["attribution_status"] == "score_decrease_ignored"
 
 
-def test_score_gain_attributes_invocation_that_finishes_after_screenshot():
+def test_score_gain_rejects_execution_completed_after_source_screenshot():
     from agents._gcastarter.cpu import NotebookExplorer
 
     explorer = NotebookExplorer(seed=7)
@@ -721,9 +742,9 @@ def test_score_gain_attributes_invocation_that_finishes_after_screenshot():
 
     explorer._score_reward((reading,), False)
 
-    assert explorer.stats[arm][0] == pytest.approx(10)
-    assert reading["candidate_execution_ids"] == ("long-exec",)
-    assert reading["attribution_status"] == "credited"
+    assert arm not in explorer.stats
+    assert reading["candidate_execution_ids"] == ()
+    assert reading["attribution_status"] == "no_verified_execution"
 
 
 def test_health_and_resource_reward_uses_semantics_and_verified_execution():
@@ -753,15 +774,20 @@ def test_score_progress_is_normalized_to_its_component_weight():
     explorer = NotebookExplorer(seed=1)
     arm = ("script", "score-action")
     explorer.arms.append(arm)
+    explorer.record_execution_attempt("e1", arm)
     explorer._score_reward(({"value": 100, "source_timestamp_s": 1.0,
         "verified_executions": ()},), False)
     explorer._score_reward(({"value": 150, "source_timestamp_s": 2.0,
         "verified_executions": ({"execution_id": "e1", "arm": arm,
-            "started_at_s": 1.1, "completed_at_s": 1.9},)},), False,
+            "started_at_s": 1.1, "completed_at_s": 1.9,
+            "physical_execution_status": "completed"},)},), False,
         reward_weight=0.5)
+    explorer.mark_execution_terminal("e1", arm, completed_at_s=1.9)
+    explorer.finalize_execution_rewards(now_s=3.9)
 
-    assert explorer.stats[arm][0] == pytest.approx(0.5 * (50 / 150))
-    event = explorer.take_score_debug_events()[-1]
+    assert explorer.stats[arm][0] == pytest.approx(0.5 * 0.5)
+    event = [row for row in explorer.take_score_debug_events()
+        if row["event_type"] == "gcastarter.score_reward_calculated"][-1]
     assert -0.5 <= event["applied_reward"] <= 0.5
 
 
@@ -776,10 +802,20 @@ def test_unchanged_valid_score_is_measured_zero_not_missing():
     from agents._gcastarter.cpu import NotebookExplorer
     explorer = NotebookExplorer(seed=2)
     explorer._score_reward(({"value": 12, "source_timestamp_s": 1.0},), False)
-    same = {"value": 12, "source_timestamp_s": 2.0}
+    arm = ("script", "score-zero")
+    explorer.arms.append(arm)
+    explorer.record_execution_attempt("zero-exec", arm)
+    same = {"value": 12, "source_timestamp_s": 2.0,
+        "source_observation_id": "score-zero-observation",
+        "verified_executions": ({"execution_id": "zero-exec", "arm": arm,
+            "started_at_s": 1.1, "completed_at_s": 1.9,
+            "physical_execution_status": "completed"},)}
     explorer._score_reward((same,), False)
-    event = explorer.take_score_debug_events()[-1]
-    assert event["attribution_status"] == "no_score_change"
+    explorer.mark_execution_terminal("zero-exec", arm, completed_at_s=1.9)
+    explorer.finalize_execution_rewards(now_s=3.9)
+    event = [row for row in explorer.take_score_debug_events()
+        if row["event_type"] == "gcastarter.score_reward_calculated"][-1]
+    assert event["attribution_status"] == "measured_zero"
     assert event["applied_reward"] == 0
     assert same["value"] == 12
 
@@ -836,7 +872,7 @@ def test_maintenance_reward_uses_desired_resource_range():
     assert explorer._indicator_reward([improved])[0] > 0
     assert explorer._indicator_reward([deteriorated])[0] < 0
     preserved = dict(base, previous_value=50, current_value=50)
-    assert explorer._indicator_reward([preserved])[0] > 0
+    assert explorer._indicator_reward([preserved])[0] == 0
 
 
 def test_maintenance_without_range_rewards_preservation_and_penalizes_deterioration():
@@ -848,7 +884,7 @@ def test_maintenance_without_range_rewards_preservation_and_penalizes_deteriorat
         "executions": [{"script_id": arm[1], "execution_id": "e1",
             "physical_execution_status": "completed"}]}
     assert explorer._indicator_reward([dict(change, previous_value=50,
-        current_value=50)])[0] > 0
+        current_value=50)])[0] == 0
     assert explorer._indicator_reward([dict(change, previous_value=50,
         current_value=40)])[0] < 0
 
@@ -1694,6 +1730,8 @@ def test_gcastarter_initial_llm_wait_cli_defaults_to_ten_seconds_and_accepts_zer
     assert parser.parse_args([]).wait_llm_call == 10.0
     assert parser.parse_args(["--wait-llm-call", "24.5"]).wait_llm_call == 24.5
     assert parser.parse_args(["--wait-llm-call", "0"]).wait_llm_call == 0.0
+    assert parser.parse_args(["--llm-delay", "24.5"]).wait_llm_call == 24.5
+    assert parser.parse_args(["--llm-delay", "0"]).wait_llm_call == 0.0
     with pytest.raises(SystemExit):
         parser.parse_args(["--wait-llm-call", "-1"])
 

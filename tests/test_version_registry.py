@@ -70,8 +70,8 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.5.2"
-    assert BENCHMARK_VERSION == "V3.5.2-GCA-Starter"
+    assert VERSION == "V3.5.9"
+    assert BENCHMARK_VERSION == "V3.5.9-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
@@ -147,6 +147,13 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     assert "V3.5.0 adds standalone per-game screen and inference history HTML" in profile["profile_description"]
     assert "V3.5.1 compacts strategic screenshot references and omits empty prompt sections" in profile["profile_description"]
     assert "V3.5.2 removes zero-delta objective noise and internal episode-memory IDs from V6 prompts" in profile["profile_description"]
+    assert "V3.5.3 adds --llm-delay as an alias for --wait-llm-call" in profile["profile_description"]
+    assert "V3.5.4 ranks lifecycle recovery actions by matched instructions" in profile["profile_description"]
+    assert "V3.5.5 learns bounded score and objective rewards once per verified invocation" in profile["profile_description"]
+    assert "V3.5.6 preserves the configured initial LLM wait across the first lifecycle screen" in profile["profile_description"]
+    assert "V3.5.7 retains lifecycle-transition screenshots in the shared buffer" in profile["profile_description"]
+    assert "V3.5.8 retains verified successful start and restart scripts with their lifecycle screen references" in profile["profile_description"]
+    assert "V3.5.9 keeps each indicator's source-time execution snapshot attached" in profile["profile_description"]
     assert "V3.4.8" in profile["profile_description"]
     assert "V3.3.108 grounds V5 object roles in game rules and temporal or outcome evidence" in profile["profile_description"]
     assert "prevents a positive active-game classification from being overridden by similarity to the initial screen" in profile["profile_description"]

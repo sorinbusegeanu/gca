@@ -601,9 +601,9 @@ def test_off_line_lifecycle_space_is_accepted_alongside_allowed_arrow_controls(m
     assert decision.action["keys"] == ["Space"]
 
 
-def test_declared_lifecycle_key_precedes_grounded_visible_button_candidate(monkeypatch):
+def test_explicit_keyboard_instruction_precedes_grounded_visible_button_candidate(monkeypatch):
     recognition = feature.LifecycleRecognition("start", "PRESS SPACE TO START",
-        button=(0.5, 0.5), start_key="ArrowUp")
+        button=(0.5, 0.5), start_key="Space")
     candidates = feature.StartRestart._build_candidates(recognition,
         allowed_keys=("ArrowUp", "ArrowDown"), lifecycle_keys=("Space",),
         start_keys=(), restart_keys=(), allow_mouse=True,
@@ -613,6 +613,21 @@ def test_declared_lifecycle_key_precedes_grounded_visible_button_candidate(monke
         "duration_ms": 100}
     assert candidates[1] == {"keys": [], "buttons": ["left"],
         "mouse_position": [.5, .5], "wheel": 0, "duration_ms": 50}
+
+
+def test_click_play_instruction_ranks_matching_visible_button_above_declared_keys():
+    recognition = feature.LifecycleRecognition("start", "PLAY", button=(0.5, 0.6),
+        button_regions_normalized=(("Play", (.4, .5, .6, .7)),))
+
+    candidates = feature.StartRestart._build_candidates(recognition,
+        allowed_keys=("ArrowUp", "ArrowDown"), lifecycle_keys=("Space",),
+        start_keys=("Space",), restart_keys=(), allow_mouse=True,
+        instructions="Click Play to start.")
+
+    assert candidates[0] == {"keys": [], "buttons": ["left"],
+        "mouse_position": [.5, .6], "wheel": 0, "duration_ms": 50}
+    assert {"keys": ["Space"], "buttons": [], "wheel": 0,
+        "duration_ms": 100} in candidates[1:]
 
 
 def test_off_line_runtime_executes_start_key_outside_gameplay_control_list(monkeypatch):
@@ -715,8 +730,8 @@ def test_successful_restart_transition_retains_confirmed_script_identity(monkeyp
     result = controller.observe(active_image, elapsed_s=.4, observation_id="x2",
         allowed_keys=("r",), restart_keys=("r",))
     assert result.transition_confirmed
-    assert controller.last_successful_script_id == "restart-r"
-    assert controller.last_successful_action["keys"] == ["r"]
+    assert controller.latest_successful_script_id("restart") == "restart-r"
+    assert controller.successful_lifecycle_scripts[-1]["action"]["keys"] == ["r"]
 
 
 def test_active_gameplay_recognizes_different_restart_screen_without_title_match(monkeypatch):
@@ -767,9 +782,11 @@ def test_active_state_does_not_use_stale_visual_reference_as_restart_evidence(mo
     controller._has_been_active = True
     controller._last_recognition = feature.LifecycleRecognition("active", "Energy: 20")
     controller._reference_start = Image.open(BytesIO(image))
-    controller._learned_recovery_references.append({"image": Image.open(BytesIO(image)),
-        "state": "start", "action": {"keys": ["Space"], "buttons": [],
-        "wheel": 0, "duration_ms": 100}, "script_id": "start-space"})
+    controller.successful_lifecycle_scripts.append({
+        "screen_reference": Image.open(BytesIO(image)), "state": "start",
+        "action": {"keys": ["Space"], "buttons": [], "wheel": 0,
+            "duration_ms": 100}, "script_id": "start-space",
+        "transition_confirmed": True})
 
     result = controller.observe(image, elapsed_s=1.0, observation_id="active-unknown",
         allowed_keys=("r", "Space"), restart_keys=("r",), allow_mouse=False)
@@ -826,7 +843,9 @@ def test_recovery_cycle_resets_confirmation_and_associates_current_attempt(monke
         previous_execution_status="completed",
         previous_execution_attempt_id=first.attempt_id)
     assert not stale.transition_confirmed
-    assert controller.last_successful_action is None
+    # This synthetic attempt omitted its script ID, so it cannot be learned as
+    # a reusable lifecycle script despite the confirmed transition.
+    assert controller.successful_lifecycle_scripts == []
 
 
 def test_unsupported_or_unverified_recovery_candidate_does_not_raise(monkeypatch):
@@ -1071,15 +1090,166 @@ def test_learned_recovery_reference_restores_its_successful_action(monkeypatch):
     changed.save(stream, format="PNG")
     _recognition(monkeypatch, feature.LifecycleRecognition("unknown", ""))
     controller = feature.StartRestart()
-    controller._learned_recovery_references.append({"image": reference,
+    controller.successful_lifecycle_scripts.append({"screen_reference": reference,
         "state": "restart", "action": {"keys": ["r"], "buttons": [],
-        "wheel": 0, "duration_ms": 100}, "script_id": "restart-r"})
+        "wheel": 0, "duration_ms": 100}, "script_id": "restart-r",
+        "transition_confirmed": True})
     decision = controller.observe(stream.getvalue(), elapsed_s=0,
         observation_id="matching-restart", allowed_keys=("r", "Space"),
         restart_keys=("Space",))
 
     assert decision.state == "restart"
     assert decision.action["keys"] == ["r"]
+
+
+@pytest.mark.parametrize("screen_state,role_key", [("start", "start"),
+    ("restart", "restart")])
+def test_successful_lifecycle_script_precedes_declared_key_for_matching_screen(
+        monkeypatch, screen_state, role_key):
+    reference = Image.new("RGB", (160, 90), (30, 30, 30))
+    stream = BytesIO()
+    reference.save(stream, format="PNG")
+    recognition = feature.LifecycleRecognition(screen_state,
+        "Press Space to start" if role_key == "start" else "Press Space to restart",
+        start_key="Space" if role_key == "start" else None,
+        restart_key="Space" if role_key == "restart" else None)
+    _recognition(monkeypatch, recognition)
+    controller = feature.StartRestart()
+    controller.successful_lifecycle_scripts.append({
+        "screen_reference": reference, "state": screen_state,
+        "action": {"keys": ["r"], "buttons": [], "wheel": 0,
+            "duration_ms": 100}, "script_id": f"successful-{role_key}",
+        "transition_confirmed": True})
+
+    decision = controller.observe(stream.getvalue(), elapsed_s=0.0,
+        observation_id="matching-lifecycle", allowed_keys=("r", "Space"),
+        start_keys=("Space",), restart_keys=("Space",), allow_mouse=False)
+
+    assert decision.action["keys"] == ["r"]
+    assert controller._candidates[0]["keys"] == ["r"]
+
+
+def test_successful_script_is_not_reused_on_a_different_lifecycle_screen(monkeypatch):
+    stored = Image.new("RGB", (160, 90), (30, 30, 30))
+    current = Image.new("RGB", (160, 90), (220, 220, 220))
+    stream = BytesIO()
+    current.save(stream, format="PNG")
+    _recognition(monkeypatch, feature.LifecycleRecognition("restart",
+        "Press Space to restart", restart_key="Space"))
+    controller = feature.StartRestart()
+    controller.successful_lifecycle_scripts.append({
+        "screen_reference": stored, "state": "restart",
+        "action": {"keys": ["r"], "buttons": [], "wheel": 0,
+            "duration_ms": 100}, "script_id": "other-screen-r",
+        "transition_confirmed": True})
+
+    decision = controller.observe(stream.getvalue(), elapsed_s=0.0,
+        observation_id="different-screen", allowed_keys=("r", "Space"),
+        restart_keys=("Space",), allow_mouse=False)
+
+    assert decision.action["keys"] == ["Space"]
+    assert controller._matched_recovery_reference is None
+
+
+def test_successful_lifecycle_script_falls_back_after_execution_failure(monkeypatch):
+    reference = Image.new("RGB", (160, 90), (30, 30, 30))
+    stream = BytesIO()
+    reference.save(stream, format="PNG")
+    _recognition(monkeypatch, feature.LifecycleRecognition("restart",
+        "Press Space to restart", restart_key="Space"))
+    controller = feature.StartRestart()
+    controller.successful_lifecycle_scripts.append({
+        "screen_reference": reference, "state": "restart",
+        "action": {"keys": ["r"], "buttons": [], "wheel": 0,
+            "duration_ms": 100}, "script_id": "restart-r-success",
+        "transition_confirmed": True})
+
+    first = controller.observe(stream.getvalue(), elapsed_s=0.0,
+        observation_id="restart-1", allowed_keys=("r", "Space"),
+        restart_keys=("Space",), allow_mouse=False)
+    fallback = controller.observe(stream.getvalue(), elapsed_s=.2,
+        observation_id="restart-2", allowed_keys=("r", "Space"),
+        restart_keys=("Space",), allow_mouse=False,
+        previous_execution_status="failed",
+        previous_execution_attempt_id=first.attempt_id)
+
+    assert first.action["keys"] == ["r"]
+    assert fallback.action["keys"] == ["Space"]
+
+
+@pytest.mark.parametrize("state,key_kw", [("start", "start_key"),
+    ("restart", "restart_key")])
+def test_verified_start_and_restart_transitions_register_successful_scripts(
+        monkeypatch, state, key_kw):
+    kwargs = {key_kw: "r"}
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition(state,
+            "Press R to start" if state == "start" else "Press R to restart",
+            **kwargs),
+        feature.LifecycleRecognition("active", "SCORE 1"),
+        feature.LifecycleRecognition("active", "SCORE 2"))
+    controller = feature.StartRestart()
+    attempt = controller.observe(_frame(), elapsed_s=0.0, observation_id="screen",
+        allowed_keys=("r",), start_keys=("r",), restart_keys=("r",),
+        allow_mouse=False)
+    controller.observe(_frame((100, 20, 20)), elapsed_s=.2,
+        observation_id="active-1", allowed_keys=("r",),
+        previous_execution_status="completed", previous_script_id=f"{state}-script",
+        previous_execution_attempt_id=attempt.attempt_id)
+    transition = controller.observe(_frame((100, 20, 20)), elapsed_s=.4,
+        observation_id="active-2", allowed_keys=("r",))
+
+    assert transition.transition_confirmed
+    assert controller.successful_lifecycle_scripts[-1]["script_id"] == f"{state}-script"
+    assert controller.successful_lifecycle_scripts[-1]["state"] == state
+
+
+def test_successful_mouse_script_requires_current_visual_target(monkeypatch):
+    reference = Image.new("RGB", (160, 90), (30, 30, 30))
+    stream = BytesIO()
+    reference.save(stream, format="PNG")
+    _recognition(monkeypatch, feature.LifecycleRecognition("restart", "PLAY",
+        button=(.7, .5)))
+    controller = feature.StartRestart()
+    controller.successful_lifecycle_scripts.append({
+        "screen_reference": reference, "state": "restart",
+        "action": {"keys": [], "buttons": ["left"],
+            "mouse_position": [.4, .5], "wheel": 0, "duration_ms": 50},
+        "script_id": "restart-click-success", "transition_confirmed": True})
+
+    decision = controller.observe(stream.getvalue(), elapsed_s=0.0,
+        observation_id="restart-relocated-target", allow_mouse=True)
+
+    assert decision.action["mouse_position"] == [.7, .5]
+    assert decision.action["mouse_position"] != [.4, .5]
+
+
+def test_successful_scripts_survive_new_lifecycle_context_until_episode_reset(
+        monkeypatch):
+    _recognition(monkeypatch,
+        feature.LifecycleRecognition("restart", "GAME OVER", restart_key="r"),
+        feature.LifecycleRecognition("active", "SCORE 7"),
+        feature.LifecycleRecognition("active", "SCORE 8"),
+        feature.LifecycleRecognition("restart", "GAME OVER", restart_key="Space"))
+    controller = feature.StartRestart()
+    first = controller.observe(_frame(), elapsed_s=0.0, observation_id="dead-1",
+        allowed_keys=("r", "Space"), restart_keys=("r", "Space"), allow_mouse=False)
+    controller.observe(_frame((100, 20, 20)), elapsed_s=.2, observation_id="active-1",
+        allowed_keys=("r", "Space"), previous_execution_status="completed",
+        previous_script_id="restart-r", previous_execution_attempt_id=first.attempt_id)
+    active = controller.observe(_frame((100, 20, 20)), elapsed_s=.4,
+        observation_id="active-2", allowed_keys=("r", "Space"))
+    assert active.transition_confirmed
+    learned = list(controller.successful_lifecycle_scripts)
+
+    later = controller.observe(_frame(), elapsed_s=.6, observation_id="dead-2",
+        allowed_keys=("r", "Space"), restart_keys=("r", "Space"), allow_mouse=False)
+
+    assert controller.successful_lifecycle_scripts == learned
+    assert controller.latest_successful_script_id("restart") == "restart-r"
+    assert later.action["keys"] == ["r"]
+    controller.reset()
+    assert controller.successful_lifecycle_scripts == []
 
 
 def test_confirmed_start_action_and_two_non_lifecycle_screens_confirm_active(monkeypatch):

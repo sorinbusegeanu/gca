@@ -30,8 +30,8 @@ from agents._gcastarter.config import (DebugSettings, EvaluationSettings,
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "V3.5.2"
-BENCHMARK_VERSION = "V3.5.2-GCA-Starter"
+VERSION = "V3.5.9"
+BENCHMARK_VERSION = "V3.5.9-GCA-Starter"
 HTML_PORT = 8089
 HTML_BIND_HOST = "0.0.0.0"
 HTML_PUBLIC_HOST = "192.168.0.51"
@@ -234,8 +234,9 @@ def _argument_parser() -> argparse.ArgumentParser:
         default=None, help="reasoning effort (Qwen4: off/low/high/xhigh; Qwen3.8 and Codex: low/medium/high)")
     parser.add_argument("--llm-freq", type=_positive_frequency_seconds, default=10.0,
         metavar="SECONDS", help="seconds between strategic LLM requests (default: 10)")
-    parser.add_argument("--wait-llm-call", type=_non_negative_seconds, default=10.0,
-        metavar="SECONDS", help="initial delay before the first strategic LLM request (default: 10)")
+    parser.add_argument("--wait-llm-call", "--llm-delay", dest="wait_llm_call",
+        type=_non_negative_seconds, default=10.0, metavar="SECONDS",
+        help="initial delay before the first strategic LLM request (default: 10)")
     parser.add_argument("--max-scripts", type=_non_negative_integer, default=30,
         metavar="COUNT", help="maximum new scripts per strategic response (default: 30)")
     parser.add_argument("--max-words", type=_non_negative_integer, default=300,

@@ -270,6 +270,7 @@ def test_stability_and_visual_reference_tools_return_scored_evidence():
 
 
 def test_score_debug_events_are_written_to_trace_and_debug_event_log():
+    import pytest
     from agents._gcastarter.gameplay import GcaStarterGameplayMixin
     from agents._gcastarter.cpu import NotebookExplorer
 
@@ -295,7 +296,7 @@ def test_score_debug_events_are_written_to_trace_and_debug_event_log():
         if item[0] == "gcastarter.score_reward_calculated" and
         item[1]["current_score"] == 15)
     assert calculated[1]["previous_score"] == 10
-    assert calculated[1]["applied_reward"] == 5
+    assert calculated[1]["applied_reward"] == pytest.approx(0.05)
     assert calculated[1]["rewarded_script_id"] == "script-a"
     assert calculated[1]["source_observation_id"] == "ep:2"
     assert any(item[0] == "gcastarter.score_reward_calculated"

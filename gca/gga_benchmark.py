@@ -8589,4 +8589,55 @@ _VERSION_EXECUTION_PROFILES["V3.5.2-GCA-Starter"] = {
         _VERSION_EXECUTION_PROFILES["V3.5.1-GCA-Starter"]["profile_description"] +
         "; V3.5.2 removes zero-delta objective noise and internal episode-memory IDs "
         "from V6 prompts, and omits indicator-budget placeholders")}
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.5.2"}
+_VERSION_EXECUTION_PROFILES["V3.5.3-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.5.2-GCA-Starter"],
+    "starter_version": "V3.5.3",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.5.2-GCA-Starter"]["profile_description"] +
+        "; V3.5.3 adds --llm-delay as an alias for --wait-llm-call to configure "
+        "initial strategic request delay independently from --llm-freq")}
+_VERSION_EXECUTION_PROFILES["V3.5.4-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.5.3-GCA-Starter"],
+    "starter_version": "V3.5.4",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.5.3-GCA-Starter"]["profile_description"] +
+        "; V3.5.4 ranks lifecycle recovery actions by matched instructions, OCR button "
+        "grounding, prior success and engine-declared controls")}
+_VERSION_EXECUTION_PROFILES["V3.5.5-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.5.4-GCA-Starter"],
+    "starter_version": "V3.5.5",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.5.4-GCA-Starter"]["profile_description"] +
+        "; V3.5.5 learns bounded score and objective rewards once per verified "
+        "invocation, separates visual exploration, and correlates delayed OCR "
+        "against source-time execution snapshots")}
+_VERSION_EXECUTION_PROFILES["V3.5.6-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.5.5-GCA-Starter"],
+    "starter_version": "V3.5.6",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.5.5-GCA-Starter"]["profile_description"] +
+        "; V3.5.6 preserves the configured initial LLM wait across the first "
+        "lifecycle screen instead of restarting the recurring interval")}
+_VERSION_EXECUTION_PROFILES["V3.5.7-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.5.6-GCA-Starter"],
+    "starter_version": "V3.5.7",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.5.6-GCA-Starter"]["profile_description"] +
+        "; V3.5.7 retains lifecycle-transition screenshots in the shared buffer "
+        "and waits for the configured initial image batch before its first LLM call")}
+_VERSION_EXECUTION_PROFILES["V3.5.8-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.5.7-GCA-Starter"],
+    "starter_version": "V3.5.8",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.5.7-GCA-Starter"]["profile_description"] +
+        "; V3.5.8 retains verified successful start and restart scripts with their "
+        "lifecycle screen references and reuses a matching script before fallback "
+        "candidates, after checking current controls and visible mouse targets")}
+_VERSION_EXECUTION_PROFILES["V3.5.9-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.5.8-GCA-Starter"],
+    "starter_version": "V3.5.9",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.5.8-GCA-Starter"]["profile_description"] +
+        "; V3.5.9 keeps each indicator's source-time execution snapshot attached "
+        "to its OCR row so later measurements cannot shadow attribution evidence")}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.5.9"}
