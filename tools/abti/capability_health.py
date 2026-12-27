@@ -64,6 +64,9 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("gcastarter_model_arbitration", "Fresh grounded GCA Starter model proposals selected over the CPU explorer", "gcastarter"),
     CapabilityDefinition("gcastarter_model_execution_history", "Confirmed screenshot and action history sent to the GCA Starter model backend", "gcastarter"),
     CapabilityDefinition("gcastarter_strategic_script_queue", "Strategic recommendations integrated into CPU explorer arbitration", "gcastarter_architecture"),
+    CapabilityDefinition("visual_behaviour_strategy", "Structured visual identity, controls and persistent behaviour guidance", "gcastarter_architecture"),
+    CapabilityDefinition("visual_behaviour_perception", "CPU localization of the player and matching behaviour targets", "gcastarter_architecture"),
+    CapabilityDefinition("visual_behaviour_execution", "UCB selection influenced by current visual guidance, with verified execution feedback", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_target_oriented_cpu_navigation", "LLM selected targets with CPU localized one-step movement", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_strategic_recovery_assistance", "Strategic recovery actions grounded and executed by StartRestart", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_training_memory_consolidation", "Training-only consolidation of transferable strategic advice", "gcastarter_training_memory"),
@@ -77,6 +80,35 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("gcastarter_gameplay_failure_feedback", "Visible gameplay failure messages correlated with completed executions and applied to CPU action learning", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_gameplay_outcome_assessment", "Debug-only strategic assessment of executed script outcomes against physical and visual evidence", "gcastarter_debug"),
 )
+
+_VISUAL_BEHAVIOUR_IDS = {
+    "visual_behaviour_strategy", "visual_behaviour_perception",
+    "visual_behaviour_execution",
+}
+
+
+def _visual_behaviour_evidence(kind, payload, capability_id, boundary):
+    state = payload.get("state")
+    request = kind == "model.request.created" and payload.get("request_type") == "strategic_v8"
+    accepted = kind == "gca_v4.strategy" and state == "completed"
+    decision = kind == "gca_v4.behaviour" and state in {"guided", "exploring"}
+    localized = decision and payload.get("player_located") and payload.get("target_located")
+    feedback = kind == "gca_v4.behaviour" and state == "outcome"
+    if boundary == "error":
+        if capability_id == "visual_behaviour_strategy":
+            return kind == "gca_v4.strategy" and state in {"failed", "invalid"}
+        return capability_id == "visual_behaviour_execution" and feedback and bool(payload.get("blocked"))
+    if capability_id == "visual_behaviour_strategy":
+        return bool(accepted and payload.get("guidance_count", 0) > 0) if boundary == "success" else request
+    if capability_id == "visual_behaviour_perception":
+        return bool(localized if boundary == "success" else decision and "player_located" in payload)
+    if boundary == "success":
+        return bool(feedback and payload.get("guided_behaviours") and any(
+            row.get("behaviour") in payload["guided_behaviours"] and
+            row.get("outcome") in {"distance_improved", "disappeared_near_player"}
+            for row in payload.get("outcomes", ())))
+    return bool(localized if boundary == "opportunity" else decision and state == "guided")
+
 
 _CAPABILITY_BY_ID = {item.capability_id: item for item in CAPABILITY_CATALOGUE}
 
@@ -161,6 +193,21 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
             "verified_route_step_feedback",
             "lumine_cpu_verified_recovery", "productive_persistence"}
     if agent == "gcastarter":
+        visual_behaviours = config.get("gcastarter_architecture") == "target_v4"
+        strategic_enabled = config.get("gcastarter_backend") != "cpu"
+        if definition.capability_id in _VISUAL_BEHAVIOUR_IDS:
+            return visual_behaviours and strategic_enabled
+        if visual_behaviours:
+            if definition.capability_id == "gcastarter_model_inference":
+                return strategic_enabled
+            if definition.capability_id in {"gcastarter_model_arbitration", "gcastarter_model_execution_history"}:
+                return False
+            if definition.capability_id in {"gcastarter_strategic_llm_measurements",
+                    "gcastarter_objective_indicator_change_logging",
+                    "gcastarter_objective_reward_learning", "gcastarter_gameplay_failure_feedback"}:
+                return strategic_enabled
+            if definition.capability_id == "gcastarter_ppocr_service":
+                return bool(config.get("gcastarter_ppocr_enabled", True))
         strategic_scripts_enabled = config.get("gcastarter_architecture") in {
             "strategic_scripts", "script_v2"}
         if definition.capability_id == "gcastarter_strategic_script_queue":
@@ -263,6 +310,8 @@ def _request_type(event: Mapping[str, Any]) -> str:
 def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     kind = str(event.get("event_type") or "")
     payload = _payload(event)
+    if capability_id in _VISUAL_BEHAVIOUR_IDS:
+        return _visual_behaviour_evidence(kind, payload, capability_id, "success")
     state = _state(event)
     if (capability_id == "lifecycle_recognition_recovery" and
             kind == "gcastarter.start_restart"):
@@ -297,8 +346,8 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
         return ((kind == "gamescaling.inference_attempt" and state in {"completed", "completed_empty"}) or
                 (kind == "gcastarter.codex.inference" and state == "completed") or
                 (kind == "model.response" and
-                 str(payload.get("request_type") or "") == "strategic_scripts" and
-                 state == "valid"))
+                 str(payload.get("request_type") or "") in {"strategic_scripts", "strategic_v8"} and
+                 state in {"valid", "completed"}))
     if capability_id == "gcastarter_strategic_script_queue":
         return (kind == "gcastarter.script_arbitration" and
                 payload.get("selected_source") == "gcastarter_strategic_script" and
@@ -552,6 +601,8 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
 def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
     kind = str(event.get("event_type") or "")
     payload = _payload(event)
+    if capability_id in _VISUAL_BEHAVIOUR_IDS:
+        return _visual_behaviour_evidence(kind, payload, capability_id, "activation")
     state = str(payload.get("state") or payload.get("event") or "").casefold()
     if capability_id == "lifecycle_recognition_recovery":
         return ((kind == "gcastarter.start_restart" and
@@ -697,6 +748,8 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
 def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators: set[str]) -> bool:
     kind = str(event.get("event_type") or "")
     payload = _payload(event)
+    if capability_id in _VISUAL_BEHAVIOUR_IDS:
+        return _visual_behaviour_evidence(kind, payload, capability_id, "opportunity")
     if capability_id == "gcastarter_ppocr_service":
         return kind == "gcastarter.ppocrv5" and str(payload.get("state") or "").casefold() == "started"
     if capability_id == "gcastarter_strategic_llm_measurements":
@@ -843,6 +896,8 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
 def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
     kind = str(event.get("event_type") or "").casefold()
     payload = _payload(event)
+    if capability_id in _VISUAL_BEHAVIOUR_IDS:
+        return _visual_behaviour_evidence(kind, payload, capability_id, "error")
     if capability_id == "async_visual_semantic_observation":
         return kind == "visual.semantic_observation" and str(payload.get("state")) in {
             "invalid_response"}

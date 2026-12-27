@@ -2,8 +2,6 @@
 from copy import deepcopy
 from math import isfinite
 
-from jsonschema import Draft202012Validator
-
 from .perception import COLOURS, SHAPES, SIZES
 from .strategic_scripts import validate_objective_indicators
 
@@ -70,10 +68,35 @@ Previous guidance and observations: {feedback}
 The attached screenshots are chronological, with the newest last. Return the complete V8 strategy."""
 
 
+def _matches(value, schema):
+    if "anyOf" in schema:
+        return any(_matches(value, option) for option in schema["anyOf"])
+    if "enum" in schema:
+        return any(type(value) is type(option) and value == option for option in schema["enum"])
+    kind = schema["type"]
+    if kind == "object":
+        properties = schema["properties"]
+        return (isinstance(value, dict) and value.keys() == properties.keys() and
+                all(_matches(value[key], field) for key, field in properties.items()))
+    if kind == "array":
+        return (isinstance(value, list) and schema.get("minItems", 0) <= len(value) <=
+                schema["maxItems"] and all(_matches(item, schema["items"]) for item in value))
+    if kind == "null" or value is None:
+        return value is None and (kind == "null" or kind == ["number", "null"])
+    if kind == "string":
+        return isinstance(value, str) and len(value) <= schema["maxLength"]
+    if kind == "boolean":
+        return type(value) is bool
+    return (type(value) in {int, float} and isfinite(value) and
+            schema.get("minimum", float("-inf")) <= value <= schema.get("maximum", float("inf")))
+
+
 def validate(answer, keys, mouse_buttons):
-    error = next(Draft202012Validator(SCHEMA).iter_errors(answer), None)
-    if error:
-        raise ValueError(f"{error.json_path}: {error.message[:150]}")
+    if not isinstance(answer, dict) or answer.keys() != SCHEMA["properties"].keys():
+        raise ValueError("V8 response fields do not match the contract")
+    for key, field in SCHEMA["properties"].items():
+        if not _matches(answer[key], field):
+            raise ValueError(f"invalid V8 {key}")
     result = deepcopy(answer)
     player = result["player"]
     if player["mode"] == "visual" and not player["identity"]:
