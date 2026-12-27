@@ -3056,7 +3056,7 @@ def resolve_registered_version(agent: str, requested: str | None = None,
     if agent == "gcastarter" and requested in {
             "V4.0.0", "V4.0.1", "V4.0.2", "V4.0.3", "V4.0.4", "V4.0.5",
             "V4.0.6", "V4.0.7", "V4.0.8", "V4.0.9", "V4.0.10", "V4.0.11",
-            "V4.0.12", "V4.1.0"} and registry is None:
+            "V4.0.12", "V4.1.0", "V4.2.0"} and registry is None:
         return f"{requested}-GCA-Starter"
     return str(requested) if requested is not None else latest_registered_version(agent, registry)
 
@@ -9002,4 +9002,13 @@ _VERSION_EXECUTION_PROFILES["V4.1.0-GCA-Starter"] = {
         "NetworkX A* routes and frontier exploration, with route recommendations "
         "scored alongside existing UCB and reactive behaviour"),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.1.0"}
+_VERSION_EXECUTION_PROFILES["V4.2.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.1.0-GCA-Starter"],
+    "starter_version": "V4.2.0",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.1.0-GCA-Starter"]["profile_description"] +
+        "; V4.2.0 adds globally assigned visual tracks with elapsed-time Kalman "
+        "prediction, uncertainty-aware target scoring, revisit-weighted routes and "
+        "cycle-triggered navigation recovery"),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.2.0"}

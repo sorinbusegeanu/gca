@@ -13,6 +13,7 @@ DIRECTION = {"left": (-1, 0), "right": (1, 0), "up": (0, -1), "down": (0, 1)}
 CARDINAL = dict(zip(("ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"), DIRECTION))
 CARDINAL.update(zip(("a", "d", "w", "s"), DIRECTION))
 BLOCKED_EDGE_TTL_S = 4.0
+PREDICTION_DISPATCH_ALLOWANCE_S = .05
 
 
 def _normalize(scores):
@@ -249,7 +250,7 @@ class BehaviourController:
             return ranked[0]
         return None
 
-    def _motion_player(self, frame, keys, now=None):
+    def _motion_player(self, frame, keys):
         """Recover a visual identity from repeatedly input-correlated components."""
         height, width = frame.shape[:2]
         scale = max(1, max(width, height) / 640)
@@ -258,7 +259,7 @@ class BehaviourController:
         hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
         candidates = [item for colour in COLOURS
                       for item in self.motion_detector.detect(small, (colour, None, None),
-                          hsv=hsv, now=now)]
+                          hsv=hsv, now=self.now)]
         if keys:
             directions = self.strategy["controls"]["movement"]
             direction = tuple(sum(DIRECTION[row["direction"]][axis] for row in directions
@@ -355,7 +356,7 @@ class BehaviourController:
                         candidate = None
             if candidate is not None:
                 if self.reacquisition_pending:
-                    self.tracking_confidence = max(.65, self.tracking_confidence)
+                    self.tracking_confidence = max(.70, self.tracking_confidence)
                     self.inconsistent_actions = 0
                     self.reacquisition_pending = False
                 self.player = Object(candidate.id, candidate.point, candidate.size,
@@ -365,7 +366,7 @@ class BehaviourController:
             else:
                 # The unrestricted colour and motion pass is a fallback only when
                 # descriptor-based localization cannot provide a reliable player.
-                motion_player = self._motion_player(frame, keys, now)
+                motion_player = self._motion_player(frame, keys)
                 if motion_player is not None:
                     self.tracking_confidence = .8
                     self.inconsistent_actions = 0
@@ -903,6 +904,11 @@ class BehaviourController:
         for length in range(2, min(6, len(rows) // 2) + 1):
             repeated = rows[-2 * length:]
             first, second = repeated[:length], repeated[length:]
+            target_ids = first[0].get("target_ids", ())
+            if (not target_ids or not any(target_id in self.target_failures
+                    for target_id in target_ids) or any(
+                    row.get("target_ids", ()) != target_ids for row in repeated)):
+                continue
             if not all((a["from"], a["to"], tuple(a["keys"])) ==
                        (b["from"], b["to"], tuple(b["keys"]))
                        for a, b in zip(first, second)):
@@ -1034,18 +1040,22 @@ class BehaviourController:
         return {"mode": "frontier", "keys": selected, "route": tuple(route),
                 "frontier": frontier}
 
-    def navigation_decision(self, targets):
+    def navigation_decision(self, targets, prediction_horizon=None):
         """Select reactive, A*, or frontier control from observed navigation evidence."""
         if not targets or self.player is None or self.player.confidence < .65:
             plan = {"mode": "reactive", "keys": None, "route": ()}
             self.navigation_plan = plan
             return plan
+        if prediction_horizon is None:
+            prediction_horizon = self.expected_action_horizon()
+        targets = tuple((*row[:2], self._predict_target(row[2], prediction_horizon), *row[3:])
+                        for row in targets)
         kind, descriptor, target = targets[0][:3]
         identity = kind, descriptor, target.id
         moving = (target.displacement is not None and
             hypot(*target.displacement) > max(4.0, target.size * .35))
-        distance = dist(self.player.point, target.point)
-        close = distance <= max(16.0, (self.player.size + target.size) * .8)
+        close = dist(self.player.point, target.point) <= max(16.0,
+            (self.player.size + target.size) * .8)
         vector = tuple(target.point[index] - self.player.point[index] for index in (0, 1))
         directions = [(sum(a * b for a, b in zip(DIRECTION[row["direction"]], vector)) /
                        max(1e-6, hypot(*vector)), (row["key"],))
@@ -1060,7 +1070,10 @@ class BehaviourController:
             for (node, keys), expiry in self.oscillating_edges.items())
         stagnant = self.target_failures.get(identity, 0) >= 2
         should_plan = direct_blocked or stagnant or oscillating
-        if moving or close or not should_plan:
+        if (moving or close) and not (stagnant or oscillating):
+            plan = {"mode": "reactive", "keys": None, "route": (),
+                    "target": identity}
+        elif not should_plan:
             plan = {"mode": "reactive", "keys": None, "route": (),
                     "target": identity}
         else:
@@ -1075,6 +1088,24 @@ class BehaviourController:
                 plan = {**self._frontier_plan(target), "target": identity}
         self.navigation_plan = plan
         return plan
+
+    @staticmethod
+    def _predict_target(target, seconds):
+        point = target.predicted_point(seconds)
+        uncertainty = hypot(target.position_uncertainty,
+            max(0.0, seconds) * target.velocity_uncertainty)
+        confidence = max(.20, target.confidence * np.exp(
+            -uncertainty / max(48.0, target.size * 3.0)))
+        return replace(target, point=point, confidence=float(confidence))
+
+    def expected_action_horizon(self, step=None):
+        """Estimate observation-to-action time from duration, execution and dispatch."""
+        try:
+            requested = max(0.0, float((step or {}).get("duration_ms", 0)) / 1000.0)
+        except (TypeError, ValueError):
+            requested = 0.0
+        return max(requested, self.action_duration_estimate) + \
+            PREDICTION_DISPATCH_ALLOWANCE_S
 
     def _edge_key(self, point, keys):
         return self._position_cell(point), tuple(sorted(keys))
@@ -1112,11 +1143,12 @@ class BehaviourController:
             self.blocked_transition_history if not (tuple(sorted(row["keys"])) == keys and
             self._position_cell(row["origin"]) == source)), maxlen=128)
         cost = max(.05, self.now - move.started)
+        target_ids = tuple((row[0], row[1], row[2].id) for row in move.targets)
         self.movement_transitions.append({"from": source, "to": destination_cell,
             "from_position": tuple(move.origin), "to_position": tuple(destination),
             "keys": keys, "displacement": tuple(b - a for a, b in
                 zip(move.origin, destination)), "cost": cost,
-            "action_id": move.action_id, "at": self.now})
+            "action_id": move.action_id, "target_ids": target_ids, "at": self.now})
         self._add_graph_transition(move.origin, destination, keys, cost, self.now)
         self._mark_repeated_cycles()
 
@@ -1213,9 +1245,11 @@ class BehaviourController:
                 confirmed.append(row)
         return confirmed
 
-    def evaluate(self, step, targets, navigation=None):
+    def evaluate(self, step, targets, navigation=None, prediction_horizon=None):
         """Return an executable step and its potential benefit from current pixels."""
-        navigation = self.navigation_decision(targets) if navigation is None else navigation
+        if prediction_horizon is None:
+            prediction_horizon = self.expected_action_horizon(step)
+        navigation = self.navigation_decision(targets, prediction_horizon) if navigation is None else navigation
         keys = self.movement_keys(step)
         if self.player is None:
             if self.strategy and self.strategy["shoot"] and self.strategy["controls"]["shoot"]["key"]:
@@ -1245,12 +1279,6 @@ class BehaviourController:
         changed = dict(step)
         changed["keys"] = list(step.get("keys", ()))
         changed["mouse_buttons"] = list(step.get("mouse_buttons", ()))
-        try:
-            requested_duration = max(0.0, float(step.get("duration_ms", 0)) / 1000.0)
-        except (TypeError, ValueError):
-            requested_duration = 0.0
-        prediction_horizon = max(requested_duration, self.action_duration_estimate)
-
         def apply(binding, aim=None):
             if binding["key"] and binding["key"] not in changed["keys"]:
                 changed["keys"].append(binding["key"])
@@ -1270,13 +1298,7 @@ class BehaviourController:
             if target.confidence < .65:
                 continue
             priority = row[3] if len(row) > 3 else 1.0
-            predicted_point = target.predicted_point(prediction_horizon)
-            predicted_uncertainty = hypot(target.position_uncertainty,
-                prediction_horizon * target.velocity_uncertainty)
-            predicted_confidence = max(.20, target.confidence * np.exp(
-                -predicted_uncertainty / max(18.0, target.size * 1.5)))
-            target = replace(target, point=predicted_point,
-                confidence=float(predicted_confidence))
+            target = self._predict_target(target, prediction_horizon)
             if target.confidence < .35:
                 continue
             before = dist(origin, target.point)

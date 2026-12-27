@@ -72,6 +72,8 @@ class _TrackState:
         return tuple(float(value) for value in self.state[:2, 0])
 
     def update(self, point, size, confidence, timestamp):
+        previous_point = self.last_observed_point
+        elapsed = float(timestamp) - self.last_observed_at
         measurement = np.asarray(point, dtype=float).reshape(2, 1)
         observation = np.array(((1, 0, 0, 0), (0, 1, 0, 0)), dtype=float)
         noise = np.eye(2, dtype=float) * 9.0
@@ -79,6 +81,12 @@ class _TrackState:
         innovation_covariance = observation @ self.covariance @ observation.T + noise
         gain = self.covariance @ observation.T @ np.linalg.inv(innovation_covariance)
         self.state = self.state + gain @ innovation
+        if elapsed > 1e-3:
+            observed_velocity = (measurement[:, 0] - np.asarray(previous_point)) / elapsed
+            self.state[2:, 0] = .65 * observed_velocity + .35 * self.state[2:, 0]
+        # Keep the track's world position anchored to the actual observation;
+        # covariance and velocity still carry the temporal filter state.
+        self.state[:2, 0] = measurement[:, 0]
         self.covariance = (np.eye(4) - gain @ observation) @ self.covariance
         self.covariance = (self.covariance + self.covariance.T) * .5
         self.last_observed_point = tuple(map(float, point))
@@ -89,12 +97,13 @@ class _TrackState:
         self.age += 1
         self.missed = 0
 
-    def as_object(self, displacement=None):
+    def as_object(self, displacement=None, measured_point=None):
         position_sigma = sqrt(max(0.0, float(np.trace(self.covariance[:2, :2]) / 2)))
         velocity_sigma = sqrt(max(0.0, float(np.trace(self.covariance[2:, 2:]) / 2)))
         confidence = self.confidence * exp(-position_sigma / max(18.0, self.size * 1.5))
-        return Object(self.identifier,
-            tuple(float(value) for value in self.state[:2, 0]), self.size,
+        point = (tuple(float(value) for value in self.state[:2, 0])
+            if measured_point is None else tuple(map(float, measured_point)))
+        return Object(self.identifier, point, self.size,
             max(.05, min(.99, confidence)), displacement,
             tuple(float(value) for value in self.state[2:, 0]), self.age,
             self.last_observed_at, position_sigma, velocity_sigma)
@@ -106,6 +115,7 @@ class Detector:
         self.dormant = {}
         self.ids = count(1)
         self._states = {}
+        self._last_timestamp = None
         self.max_missed_observations = 2
         self.max_dormant_seconds = 2.5
 
@@ -116,7 +126,11 @@ class Detector:
                 descriptor[2] is not None and descriptor[2] not in SIZES):
             raise ValueError("invalid visual object descriptor")
         colour, shape, size = descriptor
-        now = monotonic() if now is None else float(now)
+        if now is None:
+            now = (self._last_timestamp + 1 / 30 if self._last_timestamp is not None
+                   else monotonic())
+        now = float(now)
+        self._last_timestamp = now
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV) if hsv is None else hsv
         height, width = hsv.shape[:2]
         if colour == "red":
@@ -234,7 +248,9 @@ class Detector:
                 state.predict(now)
         previous = tuple(states.values())
         limit = .09 * max(width, height)
-        unmatched_cost = max(28.0, limit + 15.0)
+        # Every pair surviving the spatial/size gate must be cheaper than a
+        # private unmatched dummy, even at high resolution and max prediction slack.
+        unmatched_cost = max(64.0, limit + 32.0)
         forbidden_cost = unmatched_cost * 1_000_000
         costs = np.full((len(candidates), len(previous) + len(candidates)),
             forbidden_cost, dtype=float)
@@ -271,7 +287,7 @@ class Detector:
                 identifier = next(self.ids)
                 state = _TrackState(identifier,
                     np.asarray((*point, 0.0, 0.0), dtype=float).reshape(4, 1),
-                    np.diag((25.0, 25.0, 400.0, 400.0)), now, now,
+                    np.diag((9.0, 9.0, 10_000.0, 10_000.0)), now, now,
                     tuple(map(float, point)), float(diameter), float(confidence))
                 states[identifier] = state
                 matched.add(identifier)
@@ -281,7 +297,7 @@ class Detector:
                     zip(point, state.last_observed_point))
                 state.update(point, diameter,
                     min(.99, confidence + (.04 if area >= 12 else 0.0)), now)
-            current.append(state.as_object(delta))
+            current.append(state.as_object(delta, measured_point=point))
         dormant = {}
         for identifier, state in tuple(states.items()):
             if identifier not in matched and state.missed < self.max_missed_observations:

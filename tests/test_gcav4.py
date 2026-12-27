@@ -99,6 +99,40 @@ def test_detector_tracks_elapsed_time_and_reacquires_through_bounded_occlusion()
     assert reacquired.position_uncertainty >= 0
 
 
+def test_detector_expires_dormant_track_after_real_time_bound():
+    detector = Detector()
+
+    def frame(x):
+        image = np.zeros((120, 180, 3), np.uint8)
+        if x is not None:
+            cv2.circle(image, (x, 60), 6, (0, 255, 0), -1)
+        return image
+
+    original = detector.detect(frame(60), ("green", None, None), now=20.0)[0]
+    detector.detect(frame(None), ("green", None, None), now=20.4)
+
+    replacement = detector.detect(frame(60), ("green", None, None), now=23.0)[0]
+
+    assert replacement.id != original.id
+
+
+def test_detector_matches_every_geometrically_eligible_reacquisition_before_dummy():
+    detector = Detector()
+
+    def frame(x, radius):
+        image = np.zeros((200, 200, 3), np.uint8)
+        if x is not None:
+            cv2.circle(image, (x, 100), radius, (0, 255, 0), -1)
+        return image
+
+    original = detector.detect(frame(60, 4), ("green", None, None), now=30.0)[0]
+    detector.detect(frame(None, 4), ("green", None, None), now=30.4)
+
+    reacquired = detector.detect(frame(80, 12), ("green", None, None), now=30.8)[0]
+
+    assert reacquired.id == original.id
+
+
 def test_target_reassociation_does_not_duplicate_selected_identity():
     from agents._gcav4.behaviour import BehaviourController
     from agents._gcav4.perception import Object
@@ -141,7 +175,7 @@ def test_evaluate_aims_at_kalman_predicted_target_position():
     action, _score, _confidence, _active = cpu.evaluate(step,
         (("attack", ("orange", None, "small"), target, 1.0),))
 
-    assert action["mouse_position"] == pytest.approx([130 / 300, .5])
+    assert action["mouse_position"] == pytest.approx([131 / 300, .5])
 
 
 def test_astar_penalizes_revisited_nodes_when_equal_routes_exist():
@@ -174,22 +208,130 @@ def test_astar_penalizes_revisited_nodes_when_equal_routes_exist():
 
 def test_repeated_three_edge_transition_cycle_marks_recovery_edges():
     from agents._gcav4.behaviour import BehaviourController, Movement
+    from agents._gcav4.perception import Object
 
     cpu = BehaviourController()
     cpu.install(_strategy())
     cpu.viewport = (300, 200)
-    cpu.target_failures[("collect", ("orange", None, "small"), 7)] = 1
+    target = Object(7, (120, 100), 12, .95, None)
+    identity = ("collect", ("orange", None, "small"), target.id)
+    cpu.target_failures[identity] = 1
     points = ((80, 80), (100, 80), (100, 100), (80, 80),
               (100, 80), (100, 100), (80, 80))
     controls = ("ArrowRight", "ArrowUp", "ArrowLeft") * 2
     for index, keys in enumerate(controls):
         origin, destination = points[index:index + 2]
         cpu._record_transition(Movement(keys=(keys,), origin=origin, started=0,
-            targets=(), confidence=.95, last_point=origin,
+            targets=((identity[0], identity[1], target, .7),), confidence=.95, last_point=origin,
             validated_displacement=tuple(b - a for a, b in zip(origin, destination)),
             action_id=f"cycle-{index}"), destination)
 
     assert cpu.oscillating_edges
+
+
+def test_unrelated_target_failure_does_not_suppress_transition_cycle():
+    from agents._gcav4.behaviour import BehaviourController, Movement
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.viewport = (300, 200)
+    affected = Object(8, (120, 100), 12, .95, None)
+    affected_id = ("collect", ("orange", None, "small"), affected.id)
+    cpu.target_failures[("collect", ("orange", None, "small"), 7)] = 1
+    points = ((80, 80), (100, 80), (100, 100), (80, 80),
+              (100, 80), (100, 100), (80, 80))
+    for index, key in enumerate(("ArrowRight", "ArrowUp", "ArrowLeft") * 2):
+        origin, destination = points[index:index + 2]
+        cpu._record_transition(Movement(keys=(key,), origin=origin, started=0,
+            targets=((affected_id[0], affected_id[1], affected, .7),),
+            confidence=.95, last_point=origin,
+            validated_displacement=tuple(b - a for a, b in zip(origin, destination)),
+            action_id=f"unrelated-cycle-{index}"), destination)
+
+    assert not cpu.oscillating_edges
+
+
+def test_navigation_plans_from_predicted_target_position():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.viewport = (300, 200)
+    cpu.now = 1.0
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    target = Object(2, (140, 100), 12, .95, None, velocity=(0, 100))
+    identity = ("collect", ("orange", None, "small"), target.id)
+    cpu.blocked[cpu._edge_key(cpu.player.point, ("ArrowRight",))] = 5.0
+    seen = []
+    cpu._astar_to_target = lambda predicted: seen.append(predicted.point) or None
+    cpu._frontier_plan = lambda _predicted: {"mode": "frontier", "keys": None,
+        "route": (), "frontier": cpu._position_cell(cpu.player.point)}
+
+    plan = cpu.navigation_decision(((identity[0], identity[1], target, .7),), .5)
+
+    assert seen == [(140.0, 150.0)]
+    assert plan["mode"] == "frontier"
+
+
+def test_close_stagnant_target_triggers_navigation_recovery():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.viewport = (300, 200)
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    target = Object(2, (108, 100), 12, .95, None)
+    identity = ("collect", ("orange", None, "small"), target.id)
+    cpu.target_failures[identity] = 2
+    cpu._astar_to_target = lambda _target: None
+    cpu._frontier_plan = lambda _target: {"mode": "frontier", "keys": ("ArrowUp",),
+        "route": (), "frontier": cpu._position_cell(cpu.player.point)}
+
+    plan = cpu.navigation_decision(((identity[0], identity[1], target, .7),))
+
+    assert plan["mode"] == "frontier"
+
+
+def test_cpu_uses_each_candidate_action_duration_for_prediction(monkeypatch):
+    from agents._gcav4.agent import GcaV4Policy
+    from agents._gcav4 import gameplay
+    from agents._gcav4.perception import Object
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    policy._game_info = {"width": 300, "height": 200}
+    policy._viewport = (300, 200)
+    cpu = policy.behaviour
+    cpu.install(_strategy())
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    cpu.visible = [("collect", ("orange", None, "small"),
+        [Object(2, (160, 100), 12, .95, None, velocity=(20, 0))], .7)]
+    recorded = []
+
+    def step_for(arm, *_args):
+        step = _step(arm[1][0])
+        step["duration_ms"] = 100 if arm[1][0] == "ArrowRight" else 500
+        return step
+
+    def navigation(_targets, horizon):
+        return {"mode": "reactive", "keys": None, "route": (), "horizon": horizon}
+
+    def evaluate(step, _targets, navigation=None, prediction_horizon=None):
+        recorded.append((step["duration_ms"], prediction_horizon, navigation["horizon"]))
+        return step, 0.0, .8, ()
+
+    monkeypatch.setattr(gameplay, "_arm_step", step_for)
+    cpu.navigation_decision = navigation
+    cpu.evaluate = evaluate
+    arms = {("keys", ("ArrowRight",)): 1.0, ("keys", ("ArrowUp",)): 1.0}
+
+    policy.behaviour_choice(arms)
+
+    assert len(recorded) == 2
+    assert recorded[0][1] != recorded[1][1]
+    assert all(horizon == nav_horizon for _, horizon, nav_horizon in recorded)
 
 
 def test_validated_movement_graph_records_cost_and_reset_clears_spatial_knowledge():
@@ -212,6 +354,7 @@ def test_validated_movement_graph_records_cost_and_reset_clears_spatial_knowledg
     assert edge["cost"] == pytest.approx(.4)
     assert cpu.direction_status((60, 100), ("ArrowRight",)) == "traversable"
     assert cpu.navigation_graph.nodes[source]["position"] == (60, 100)
+    assert cpu.navigation_graph.nodes[destination]["visits"] == 1
 
     cpu.reset_episode_context()
     assert cpu.navigation_graph.number_of_nodes() == 0
@@ -2167,7 +2310,7 @@ def test_behaviour_choice_returns_the_evaluated_action_for_execution():
         [Object(2, (175, 100), 10, .95, None)], .7)]
     calls = []
 
-    def evaluate(step, targets, navigation=None):
+    def evaluate(step, targets, navigation=None, prediction_horizon=None):
         calls.append((step, targets))
         changed = {**step, "keys": ["ArrowLeft"], "mouse_buttons": ["left"]}
         return changed, 1.0, .9, ("collect",)
@@ -2204,7 +2347,7 @@ def test_decide_native_dispatches_the_same_behaviour_candidate_it_scored():
         policy.behaviour.install(_strategy())
         evaluated = []
 
-        def evaluate(step, targets, navigation=None):
+        def evaluate(step, targets, navigation=None, prediction_horizon=None):
             evaluated.append((step, targets))
             return {**step, "keys": ["ArrowLeft"], "mouse_buttons": ["left"],
                 "mouse_position": [.4, .5]}, 1.0, .9, ("collect",)
@@ -2400,7 +2543,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.1.0-GCA-Starter"
+    assert label == "V4.2.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -2415,6 +2558,7 @@ def test_v4_registry_constructs_independent_policy():
     assert resolve_registered_version("gcastarter", "V4.0.11") == "V4.0.11-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.12") == "V4.0.12-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.1.0") == "V4.1.0-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.2.0") == "V4.2.0-GCA-Starter"
     profile = _version_execution_profile(label)
     policy = _default_harness_factory({"agent_kind": "gcastarter",
                                       "gcastarter_architecture": profile["starter_architecture"],

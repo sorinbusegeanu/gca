@@ -403,15 +403,18 @@ class GcaV4GameplayMixin:
                     "kinds": (), "targets": (),
                     "navigation": {"mode": "reactive", "keys": None, "route": ()}}
         targets = controller.targets()
-        navigation = controller.navigation_decision(targets)
+        steps = {arm: _arm_step(arm, self.explorer, self._game_info, self._viewport)
+                 for arm in scores}
         behaviour_scores, proposals, confidence = {}, {}, 0.0
         blocked_arms = set()
         for arm in scores:
-            step = _arm_step(arm, self.explorer, self._game_info, self._viewport)
+            step = steps[arm]
+            prediction_horizon = controller.expected_action_horizon(step)
+            navigation = controller.navigation_decision(targets, prediction_horizon)
             proposed, score, quality, kinds = controller.evaluate(step, targets,
-                navigation=navigation)
+                navigation=navigation, prediction_horizon=prediction_horizon)
             behaviour_scores[arm] = score
-            proposals[arm] = proposed, kinds, targets
+            proposals[arm] = proposed, kinds, targets, navigation
             confidence = max(confidence, quality)
             movement_keys = controller.movement_keys(proposed)
             if movement_keys and controller._edge_blocked(controller.player.point,
@@ -423,9 +426,10 @@ class GcaV4GameplayMixin:
         available = {arm: value for arm, value in scores.items() if arm not in blocked_arms}
         selected = combine_scores(available or scores, behaviour_scores, weight)
         self._last_guidance_weight = weight
+        controller.navigation_plan = proposals[selected][3]
         return {"arm": selected, "step": proposals[selected][0],
                 "kinds": proposals[selected][1], "targets": proposals[selected][2],
-                "navigation": navigation}
+                "navigation": proposals[selected][3]}
 
     def _decision(self, action, note):
         from harnesses.actions import ActionPlan
@@ -443,7 +447,7 @@ class GcaV4GameplayMixin:
                        if action.get("x") is not None and action.get("y") is not None else {})}
         return type("V4Decision", (), {"controller_id": self.backend,
             "decision": Decision(plan=ActionPlan(actions=[canonical] if canonical else []), note=note,
-                provider_metadata={"agent_version": "V4.1.0", "source": note})})()
+                provider_metadata={"agent_version": "V4.2.0", "source": note})})()
 
     def _apply_strategic_measurements(self, parsed, source, observation):
         request_id = source.get("request_id")
