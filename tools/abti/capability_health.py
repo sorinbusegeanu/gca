@@ -68,7 +68,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("visual_behaviour_perception", "CPU localization of the player and matching behaviour targets", "gcastarter_architecture"),
     CapabilityDefinition("visual_behaviour_execution", "UCB selection influenced by current visual guidance, with verified execution feedback", "gcastarter_architecture"),
     CapabilityDefinition("gcav4_tesseract_lifecycle", "Asynchronous Tesseract recognition of current start and restart screens", "gcav4_lifecycle_ocr"),
-    CapabilityDefinition("gcastarter_target_oriented_cpu_navigation", "LLM selected targets with CPU localized one-step movement", "gcastarter_architecture"),
+    CapabilityDefinition("gcastarter_target_oriented_cpu_navigation", "V4 reactive, graph-routed, and frontier target navigation", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_strategic_recovery_assistance", "Strategic recovery actions grounded and executed by StartRestart", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_training_memory_consolidation", "Training-only consolidation of transferable strategic advice", "gcastarter_training_memory"),
     CapabilityDefinition("gcastarter_agent57_strategy_selection", "Opt-in score-driven GCA Starter strategy selection", "use_agent57"),
@@ -220,7 +220,7 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
         if definition.capability_id == "gcastarter_strategic_script_queue":
             return strategic_scripts_enabled
         if definition.capability_id == "gcastarter_target_oriented_cpu_navigation":
-            return strategic_scripts_enabled
+            return visual_behaviours or strategic_scripts_enabled
         if definition.capability_id == "gcastarter_strategic_recovery_assistance":
             return (strategic_scripts_enabled and
                 config.get("gcastarter_backend", "gamescaling") not in {None, "none"} and
@@ -364,7 +364,8 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
                 bool(payload.get("script_id")))
     if capability_id == "gcastarter_target_oriented_cpu_navigation":
         return (kind == "gcastarter.target_navigation" and
-            payload.get("state") == "move" and payload.get("movement_selected") is True)
+            payload.get("state") == "transition_confirmed" and
+            payload.get("movement_confirmed") is True)
     if capability_id == "gcastarter_training_memory_consolidation":
         return (kind == "gcastarter.strategic_memory" and
                 str(payload.get("status") or "").casefold() in {
@@ -811,7 +812,8 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
                  str(payload.get("request_type") or "") == "strategic_scripts") or
                 kind == "gcastarter.strategic_scripts")
     if capability_id == "gcastarter_target_oriented_cpu_navigation":
-        return kind == "gcastarter.target_navigation"
+        return (kind == "gcastarter.target_navigation" and
+                payload.get("state") == "target_available")
     if capability_id == "gcastarter_training_memory_consolidation":
         return (kind == "gcastarter.strategic_memory" and
                 str(payload.get("status") or "").casefold() == "review_started")
@@ -965,7 +967,8 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
             state in {"failed", "timeout", "timed_out", "invalid"})
     if capability_id == "gcastarter_target_oriented_cpu_navigation":
         return (kind == "gcastarter.target_navigation" and payload.get("state") in {
-            "player_unlocated", "target_unlocated", "movement_timeout"})
+            "player_unlocated", "target_unlocated", "movement_timeout",
+            "movement_unreliable"})
     if capability_id == "gcastarter_model_execution_history":
         return (kind == "gamescaling.inference_attempt" and state in {
             "failed", "timeout", "timed_out", "connection_failed", "parsing_failed", "translation_failed"})

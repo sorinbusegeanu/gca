@@ -229,6 +229,16 @@ class GcaV4GameplayMixin:
         if outcome is not None:
             self._emit_debug_event("gca_v4.behaviour", {"state": "outcome", **outcome,
                 "source_observation_id": source_id})
+            if outcome.get("input_execution_completed"):
+                movement_confirmed = bool(outcome.get("movement_confirmed"))
+                self._emit_debug_event("gcastarter.target_navigation", {
+                    "state": ("transition_confirmed" if movement_confirmed else
+                        "movement_blocked" if outcome.get("blocked") else
+                        "movement_unreliable"),
+                    "movement_confirmed": movement_confirmed,
+                    "movement_status": outcome.get("movement_status"),
+                    "action_id": outcome.get("action_id"),
+                    "source_observation_id": source_id})
         self.explorer.observe(cpu_observation, reward_eligible=True,
             action_had_input=bool(previous and previous.get("action")))
         if isinstance(previous, Mapping) and self._action_records.get(
@@ -250,6 +260,13 @@ class GcaV4GameplayMixin:
         self._last_arm = chosen_arm
         self.explorer.arm = chosen_arm
         self._last_observation_id = source_id
+        if selection.get("targets"):
+            navigation = selection.get("navigation", {})
+            self._emit_debug_event("gcastarter.target_navigation", {
+                "state": "target_available",
+                "navigation_mode": navigation.get("mode", "reactive"),
+                "target_id": selection["targets"][0][2].id,
+                "source_observation_id": source_id})
         if native:
             action_id = uuid4().hex
             self._register_action(action_id, native, chosen_arm, step, float(observation.t))
@@ -258,11 +275,24 @@ class GcaV4GameplayMixin:
             self.behaviour.dispatched(step, kinds, action_id=action_id,
                 targets=selection["targets"])
             self.explorer.record_execution_attempt(action_id, chosen_arm)
+            movement_selected = bool(self.behaviour.movement_keys(step))
+            if selection.get("targets") and movement_selected:
+                navigation = selection.get("navigation", {})
+                self._emit_debug_event("gcastarter.target_navigation", {
+                    "state": "move", "movement_selected": True,
+                    "navigation_mode": navigation.get("mode", "reactive"),
+                    "navigation_route_cells": len(navigation.get("route", ())),
+                    "planned_control_keys": list(navigation.get("keys") or ()),
+                    "selected_control_keys": list(self.behaviour.movement_keys(step)),
+                    "target_id": selection["targets"][0][2].id,
+                    "action_id": action_id, "source_observation_id": source_id})
         else:
             self._last_native_action = None
         self._emit_debug_event("gcav4.action_selection", {
             "mechanism": "ucb_plus_behaviour" if self.behaviour.strategy else "ucb",
             "arm": list(chosen_arm), "player_located": self.behaviour.player is not None,
+            "navigation": {key: value for key, value in
+                selection.get("navigation", {}).items() if key != "target"},
             "localization_source": self.behaviour.localization_source,
             "target_count": sum(len(row[2]) for row in self.behaviour.visible),
             "active_control_keys": sorted(self.explorer.brief.get("keys", ())),
@@ -370,13 +400,16 @@ class GcaV4GameplayMixin:
         if controller.strategy is None or controller.player is None:
             native = _arm_action(baseline, self.explorer, self._game_info, self._viewport)
             return {"arm": baseline, "step": _action_step(native, self._viewport),
-                    "kinds": (), "targets": ()}
+                    "kinds": (), "targets": (),
+                    "navigation": {"mode": "reactive", "keys": None, "route": ()}}
         targets = controller.targets()
+        navigation = controller.navigation_decision(targets)
         behaviour_scores, proposals, confidence = {}, {}, 0.0
         blocked_arms = set()
         for arm in scores:
             step = _arm_step(arm, self.explorer, self._game_info, self._viewport)
-            proposed, score, quality, kinds = controller.evaluate(step, targets)
+            proposed, score, quality, kinds = controller.evaluate(step, targets,
+                navigation=navigation)
             behaviour_scores[arm] = score
             proposals[arm] = proposed, kinds, targets
             confidence = max(confidence, quality)
@@ -391,7 +424,8 @@ class GcaV4GameplayMixin:
         selected = combine_scores(available or scores, behaviour_scores, weight)
         self._last_guidance_weight = weight
         return {"arm": selected, "step": proposals[selected][0],
-                "kinds": proposals[selected][1], "targets": proposals[selected][2]}
+                "kinds": proposals[selected][1], "targets": proposals[selected][2],
+                "navigation": navigation}
 
     def _decision(self, action, note):
         from harnesses.actions import ActionPlan
@@ -409,7 +443,7 @@ class GcaV4GameplayMixin:
                        if action.get("x") is not None and action.get("y") is not None else {})}
         return type("V4Decision", (), {"controller_id": self.backend,
             "decision": Decision(plan=ActionPlan(actions=[canonical] if canonical else []), note=note,
-                provider_metadata={"agent_version": "V4.0.1", "source": note})})()
+                provider_metadata={"agent_version": "V4.1.0", "source": note})})()
 
     def _apply_strategic_measurements(self, parsed, source, observation):
         request_id = source.get("request_id")

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from math import dist, hypot, isfinite
 
 import cv2
+import networkx as nx
 import numpy as np
 
 from .perception import COLOURS, Detector, Object
@@ -33,6 +34,17 @@ def _descriptor(row):
     return row["colour"], row["shape"], row["size"]
 
 
+def _target_resource_increased(descriptor, resource_changes):
+    """Require the resource associated with this collectible's appearance."""
+    colour = descriptor[0] if descriptor else None
+    terms = {"orange": ("battery",), "pink": ("nutrient",)}.get(colour, ())
+    for name, value in resource_changes.items():
+        if (isinstance(value, (int, float)) and not isinstance(value, bool) and
+                value > 0 and any(term in str(name).casefold() for term in terms)):
+            return True
+    return False
+
+
 def _movement_alignment(displacement, expected, confidence):
     """Accept movement only with reliable localization and directional evidence."""
     magnitude = hypot(*displacement) if displacement is not None else 0.0
@@ -58,6 +70,7 @@ class Movement:
     confirmed_at: float | None = None
     strategies: tuple = ()
     action_id: str | None = None
+    frontier_probe: tuple | None = None
 
 
 class BehaviourController:
@@ -73,6 +86,14 @@ class BehaviourController:
         self.blocked = {}
         self.movement_transitions = deque(maxlen=128)
         self.oscillating_edges = {}
+        self.navigation_graph = nx.DiGraph()
+        self.direction_states = {}
+        self.navigation_cell_size = None
+        self.navigation_positions = deque(maxlen=256)
+        self.blocked_transition_history = deque(maxlen=128)
+        self.frontier_visits = {}
+        self.navigation_plan = {"mode": "reactive", "keys": None, "route": ()}
+        self.movement_lengths = deque(maxlen=21)
         self.target_failures = {}
         self.target_failure_positions = {}
         self.action_targets = {}
@@ -124,6 +145,7 @@ class BehaviourController:
                 if all(old_directions.get(key) == new_directions.get(key) for key in keys)}
             self.blocked.clear()
             self.oscillating_edges.clear()
+            self._reset_navigation()
         self.strategy = strategy
         priorities = {(row["behaviour"], _descriptor(row["target"])): row["priority"]
                       for row in strategy["guidance"]}
@@ -142,6 +164,7 @@ class BehaviourController:
         self.blocked.clear()
         self.movement_transitions.clear()
         self.oscillating_edges.clear()
+        self._reset_navigation()
         self.target_failures.clear()
         self.target_failure_positions.clear()
         self.action_targets.clear()
@@ -166,6 +189,14 @@ class BehaviourController:
         self.resolved_target_points.clear()
         self.target_progress.clear()
         # Keep self.strategy, validated movement effects, and learned reliability.
+
+    def _reassociate_target_identity(self, previous, current):
+        """Move target-local state without restarting its navigation baseline."""
+        progress = self.target_progress.pop(previous, None)
+        if progress is not None:
+            self.target_progress[current] = progress
+        if self.selected_target == previous:
+            self.selected_target = current
 
     def movement_keys(self, step):
         bindings = self.strategy["controls"]["movement"] if self.strategy else ()
@@ -348,6 +379,8 @@ class BehaviourController:
                 self.localization_source = player["mode"]
         if self.player is not None:
             self.last_player_point = self.player.point
+            if self.player.confidence >= .8:
+                self._remember_position(self.player.point)
         for row in self.strategy["guidance"]:
             targets = []
             for obj in detect(row["target"]):
@@ -456,8 +489,11 @@ class BehaviourController:
             localization_reliable = False
         blocked = needs_settle and movement_attempted and not move.moved and localization_reliable
         if blocked:
-            self.blocked[self._edge_key(move.origin, move.keys)] = (
-                self.now + BLOCKED_EDGE_TTL_S)
+            self._record_blocked_transition(move)
+        if move.frontier_probe is not None and move.confirmed_at is not None and localization_reliable:
+            node, probe_keys = move.frontier_probe
+            visit_key = node, probe_keys
+            self.frontier_visits[visit_key] = self.frontier_visits.get(visit_key, 0) + 1
         if move.validated_displacement is not None and move.keys:
             old = self.effects.get(move.keys)
             validated = move.validated_displacement
@@ -523,6 +559,12 @@ class BehaviourController:
                 outcome = "attack_effect_observed"
             else:
                 outcome = "target_lost"
+            if outcome == "reached":
+                # Reaching the object is proximity feedback. It can restore
+                # actionability, but never resolves a collection objective.
+                identity = kind, descriptor, target.id
+                self.target_failures.pop(identity, None)
+                self.target_failure_positions.pop(identity, None)
             key = kind, descriptor
             target_identity = kind, descriptor, target.id
             if outcome in {"distance_improved", "temporary_detour", "collected",
@@ -619,8 +661,7 @@ class BehaviourController:
                     self.target_failure_positions[current_identity] = replacement.point
                     self.target_failures.pop(prior_identity, None)
                     self.target_failure_positions.pop(prior_identity, None)
-                    if self.selected_target == prior_identity:
-                        self.selected_target = current_identity
+                    self._reassociate_target_identity(prior_identity, current_identity)
             actionable = []
             for obj in detected:
                 target_identity = kind, identity, obj.id
@@ -679,13 +720,8 @@ class BehaviourController:
         best = max(candidates, key=lambda row: (row[3],
             -dist(self.player.point, row[2].point) if self.player is not None else 0))
         if selected is None:
-            if self.selected_target is not None:
-                old_kind, old_identity, _old_id = self.selected_target
-                old_priority = next((row["priority"] for row in self.strategy["guidance"]
-                    if row["behaviour"] == old_kind and
-                    _descriptor(row["target"]) == old_identity), -1.0)
-                if best[3] <= old_priority:
-                    return ()
+            # The old selection is not in the actionable candidate set. Always
+            # fall back to the best available target, including equal priority.
             selected = best
             self.selected_target = (selected[0], selected[1], selected[2].id)
             self.selected_target_point = selected[2].point
@@ -710,8 +746,273 @@ class BehaviourController:
         return tuple(direction)
 
     def _position_cell(self, point):
-        cell_size = max(12.0, min(self.viewport) * .08)
+        cell_size = self.navigation_cell_size or max(12.0, min(self.viewport) * .08)
         return tuple(round(value / cell_size) for value in point)
+
+    def _reset_navigation(self):
+        """Clear episode-specific spatial knowledge, retaining validated step sizes."""
+        self.movement_transitions.clear()
+        self.movement_lengths = deque((hypot(*effect) for effect in self.effects.values()
+            if hypot(*effect) >= 2), maxlen=21)
+        if self.movement_lengths:
+            self.navigation_cell_size = max(6.0, min(28.0,
+                float(np.median(self.movement_lengths)) * .8))
+        else:
+            self.navigation_cell_size = None
+        self.navigation_graph = nx.DiGraph()
+        self.direction_states = {}
+        self.navigation_positions.clear()
+        self.blocked_transition_history.clear()
+        self.frontier_visits.clear()
+        self.navigation_plan = {"mode": "reactive", "keys": None, "route": ()}
+
+    def _remember_position(self, point):
+        point = tuple(map(float, point))
+        if not self.navigation_positions or dist(self.navigation_positions[-1], point) >= 2:
+            self.navigation_positions.append(point)
+        cell = self._position_cell(point)
+        self.navigation_graph.add_node(cell, position=point, observed=True)
+        return cell
+
+    def _adapt_navigation_resolution(self, displacement):
+        distance = hypot(*displacement)
+        if distance < 2:
+            return
+        self.movement_lengths.append(distance)
+        cell_size = max(6.0, min(28.0, float(np.median(self.movement_lengths)) * .8))
+        previous = self.navigation_cell_size
+        self.navigation_cell_size = cell_size
+        if previous is None or abs(previous - cell_size) >= max(2.0, previous * .15):
+            self._rebuild_navigation_graph()
+
+    def _add_graph_transition(self, origin, destination, keys, cost, at):
+        source = self._remember_position(origin)
+        target = self._remember_position(destination)
+        keys = tuple(sorted(keys))
+        self.direction_states[(source, keys)] = "traversable"
+        if source == target:
+            return
+        edge = self.navigation_graph.get_edge_data(source, target)
+        control_costs = (dict(edge.get("control_costs", {}))
+            if edge and edge.get("traversable") else {})
+        blocked_controls = set(edge.get("blocked_controls", ())) if edge else set()
+        blocked_controls.discard(keys)
+        old_cost = control_costs.get(keys)
+        control_costs[keys] = (float(cost) if old_cost is None else
+            .65 * float(old_cost) + .35 * float(cost))
+        self.navigation_graph.add_edge(source, target, traversable=True,
+            controls=set(control_costs), control_costs=control_costs,
+            blocked_controls=blocked_controls,
+            cost=min(control_costs.values()), observations=(
+                int(edge.get("observations", 0)) + 1 if edge else 1), last_seen=at)
+
+    def _add_graph_blocked_transition(self, origin, attempted_destination, keys,
+                                      cost, at, expires):
+        source = self._remember_position(origin)
+        attempted_destination = tuple(map(float, attempted_destination))
+        destination = self._position_cell(attempted_destination)
+        if destination not in self.navigation_graph:
+            self.navigation_graph.add_node(destination,
+                position=attempted_destination, observed=False)
+        keys = tuple(sorted(keys))
+        self.direction_states[(source, keys)] = "blocked"
+        self.blocked[(source, keys)] = expires
+        if source != destination:
+            edge = self.navigation_graph.get_edge_data(source, destination)
+            control_costs = (dict(edge.get("control_costs", {}))
+                if edge and edge.get("traversable") else {})
+            control_costs.pop(keys, None)
+            blocked_controls = set(edge.get("blocked_controls", ())) if edge else set()
+            blocked_controls.add(keys)
+            self.navigation_graph.add_edge(source, destination,
+                traversable=bool(control_costs), controls=set(control_costs),
+                control_costs=control_costs, blocked_controls=blocked_controls,
+                cost=min(control_costs.values()) if control_costs else float(cost),
+                observations=int(edge.get("observations", 0)) if edge else 1,
+                last_seen=at)
+
+    def _rebuild_navigation_graph(self):
+        self.navigation_graph = nx.DiGraph()
+        self.direction_states = {}
+        self.blocked = {}
+        for point in self.navigation_positions:
+            self.navigation_graph.add_node(self._position_cell(point),
+                                           position=tuple(point), observed=True)
+        for row in self.movement_transitions:
+            row["from"] = self._position_cell(row["from_position"])
+            row["to"] = self._position_cell(row["to_position"])
+            self._add_graph_transition(row["from_position"], row["to_position"],
+                row["keys"], row.get("cost", .25), row["at"])
+        for row in self.blocked_transition_history:
+            if row["expires"] > self.now:
+                self._add_graph_blocked_transition(row["origin"],
+                    row["attempted_destination"], row["keys"], row["cost"],
+                    row["at"], row["expires"])
+        self.oscillating_edges.clear()
+        rows = list(self.movement_transitions)[-4:]
+        if (len(rows) == 4 and rows[0]["from"] == rows[2]["from"] and
+                rows[0]["to"] == rows[2]["to"] and rows[1]["from"] == rows[3]["from"] and
+                rows[1]["to"] == rows[3]["to"] and rows[0]["from"] == rows[1]["to"] and
+                rows[0]["to"] == rows[1]["from"]):
+            for row in rows:
+                self.oscillating_edges[(row["from"], row["keys"])] = self.now + 4.0
+
+    def direction_status(self, point, keys):
+        """Return traversable, blocked, or unexplored for a local control edge."""
+        edge = self._edge_key(point, keys)
+        if self.blocked.get(edge, 0.0) > self.now:
+            return "blocked"
+        state = self.direction_states.get(edge, "unexplored")
+        return "unexplored" if state == "blocked" else state
+
+    def _movement_controls(self):
+        rows = self.strategy["controls"]["movement"] if self.strategy else ()
+        return tuple(dict.fromkeys((row["key"],) for row in rows if row.get("key")))
+
+    def _edge_keys(self, source, destination):
+        edge = self.navigation_graph.get_edge_data(source, destination, {})
+        costs = edge.get("control_costs", {})
+        return min(costs, key=costs.get) if costs else None
+
+    def _astar_to_target(self, target):
+        if not self.navigation_graph:
+            return None
+        source = self._remember_position(self.player.point)
+        if source not in self.navigation_graph:
+            return None
+        cell_size = self.navigation_cell_size or max(12.0, min(self.viewport) * .08)
+        close_radius = max(12.0, cell_size * .75,
+            (self.player.size + target.size) * .7)
+        goals = [(node, data.get("position")) for node, data in
+            self.navigation_graph.nodes(data=True) if data.get("observed") and
+            data.get("position") is not None and
+            dist(data["position"], target.point) <= close_radius]
+        if not goals:
+            return None
+        costs = [float(data.get("cost", .25)) for _, _, data in
+            self.navigation_graph.edges(data=True) if data.get("traversable")]
+        if not costs:
+            return None
+        max_cells_per_edge = max(1.0, max(
+            hypot(a[0] - b[0], a[1] - b[1])
+            for a, b, data in self.navigation_graph.edges(data=True)
+            if data.get("traversable")))
+        minimum_step_cost = min(costs) / max_cells_per_edge
+
+        def heuristic(node, goal):
+            return hypot(node[0] - goal[0], node[1] - goal[1]) * minimum_step_cost
+
+        ranked = []
+        for goal, point in goals:
+            try:
+                route = nx.astar_path(self.navigation_graph, source, goal,
+                    heuristic=heuristic, weight=lambda _u, _v, edge:
+                        float(edge["cost"]) if edge.get("traversable") else None)
+            except (nx.NetworkXNoPath, nx.NodeNotFound):
+                continue
+            route_cost = sum(float(self.navigation_graph[a][b]["cost"])
+                             for a, b in zip(route, route[1:]))
+            remaining = dist(point, target.point)
+            ranked.append((route_cost + remaining / self._movement_speed(), route))
+        return min(ranked, key=lambda row: row[0])[1] if ranked else None
+
+    def _movement_speed(self):
+        samples = [hypot(*row.get("displacement", (0, 0))) /
+            max(.05, float(row.get("cost", .25))) for row in self.movement_transitions]
+        return max(1.0, float(np.median(samples)) if samples else
+            max(6.0, min(self.viewport) * .033) / .25)
+
+    def _frontier_plan(self, target):
+        source = self._remember_position(self.player.point)
+        if source not in self.navigation_graph:
+            return {"mode": "frontier", "keys": None, "route": (), "frontier": source}
+        controls = self._movement_controls()
+        candidates = []
+        min_cost = min((float(edge.get("cost", .25)) for _, _, edge in
+            self.navigation_graph.edges(data=True) if edge.get("traversable")), default=.25)
+        for node, data in self.navigation_graph.nodes(data=True):
+            if not data.get("observed"):
+                continue
+            unexplored = tuple(keys for keys in controls
+                if self.direction_status(data.get("position", self.player.point), keys) ==
+                "unexplored")
+            if not unexplored:
+                continue
+            try:
+                route = nx.astar_path(self.navigation_graph, source, node,
+                    weight=lambda _u, _v, edge: float(edge.get("cost", .25))
+                        if edge.get("traversable") else None)
+            except (nx.NetworkXNoPath, nx.NodeNotFound):
+                continue
+            travel_cost = sum(float(self.navigation_graph[a][b]["cost"])
+                for a, b in zip(route, route[1:]))
+            point = data.get("position", self.player.point)
+            proximity_cost = dist(point, target.point) / self._movement_speed()
+            visits = sum(count for (visited_node, _keys), count in self.frontier_visits.items()
+                         if visited_node == node)
+            history_cost = visits * max(.1, min_cost)
+            candidates.append((travel_cost + .55 * proximity_cost + history_cost,
+                               route, node, unexplored))
+        if not candidates:
+            return {"mode": "frontier", "keys": None, "route": (source,),
+                    "frontier": source}
+        _, route, frontier, unexplored = min(candidates, key=lambda row: row[0])
+        if len(route) > 1:
+            keys = self._edge_keys(route[0], route[1])
+            return {"mode": "frontier", "keys": keys, "route": tuple(route),
+                    "frontier": frontier}
+        vector = tuple(target.point[index] - self.player.point[index] for index in (0, 1))
+        ranked = []
+        for keys in unexplored:
+            direction = self._expected_direction(keys)
+            alignment = (sum(a * b for a, b in zip(direction, vector)) /
+                max(1e-6, hypot(*direction) * hypot(*vector))) if hypot(*vector) else 0.0
+            ranked.append((alignment - .2 * self.frontier_visits.get((frontier, keys), 0), keys))
+        selected = max(ranked, key=lambda row: row[0])[1] if ranked else None
+        return {"mode": "frontier", "keys": selected, "route": tuple(route),
+                "frontier": frontier}
+
+    def navigation_decision(self, targets):
+        """Select reactive, A*, or frontier control from observed navigation evidence."""
+        if not targets or self.player is None or self.player.confidence < .65:
+            plan = {"mode": "reactive", "keys": None, "route": ()}
+            self.navigation_plan = plan
+            return plan
+        kind, descriptor, target = targets[0][:3]
+        identity = kind, descriptor, target.id
+        moving = (target.displacement is not None and
+            hypot(*target.displacement) > max(4.0, target.size * .35))
+        distance = dist(self.player.point, target.point)
+        close = distance <= max(16.0, (self.player.size + target.size) * .8)
+        vector = tuple(target.point[index] - self.player.point[index] for index in (0, 1))
+        directions = [(sum(a * b for a, b in zip(DIRECTION[row["direction"]], vector)) /
+                       max(1e-6, hypot(*vector)), (row["key"],))
+                      for row in self.strategy["controls"]["movement"]]
+        direct_alignment, direct_keys = max(directions, default=(-1.0, ()),
+                                            key=lambda row: row[0])
+        direct_blocked = (direct_alignment >= .5 and self._edge_blocked(
+            self.player.point, direct_keys))
+        source = self._position_cell(self.player.point)
+        oscillating = any(node == source and keys in {
+            direct_keys, *self._movement_controls()} and expiry > self.now
+            for (node, keys), expiry in self.oscillating_edges.items())
+        stagnant = self.target_failures.get(identity, 0) >= 2
+        should_plan = direct_blocked or stagnant or oscillating
+        if moving or close or not should_plan:
+            plan = {"mode": "reactive", "keys": None, "route": (),
+                    "target": identity}
+        else:
+            route = self._astar_to_target(target)
+            if route and len(route) > 1:
+                plan = {"mode": "astar", "keys": self._edge_keys(route[0], route[1]),
+                        "route": tuple(route), "target": identity}
+            elif route:
+                plan = {"mode": "reactive", "keys": None, "route": tuple(route),
+                        "target": identity}
+            else:
+                plan = {**self._frontier_plan(target), "target": identity}
+        self.navigation_plan = plan
+        return plan
 
     def _edge_key(self, point, keys):
         return self._position_cell(point), tuple(sorted(keys))
@@ -736,13 +1037,25 @@ class BehaviourController:
         return alignment >= .7 and bool(keys) and self._edge_blocked(origin, keys)
 
     def _record_transition(self, move, destination):
+        if move.validated_displacement is not None:
+            self._adapt_navigation_resolution(move.validated_displacement)
         source = self._position_cell(move.origin)
         destination_cell = self._position_cell(destination)
         if source == destination_cell:
             return
+        keys = tuple(sorted(move.keys))
+        self.direction_states[(source, keys)] = "traversable"
+        self.blocked.pop((source, keys), None)
+        self.blocked_transition_history = deque((row for row in
+            self.blocked_transition_history if not (tuple(sorted(row["keys"])) == keys and
+            self._position_cell(row["origin"]) == source)), maxlen=128)
+        cost = max(.05, self.now - move.started)
         self.movement_transitions.append({"from": source, "to": destination_cell,
             "from_position": tuple(move.origin), "to_position": tuple(destination),
-            "keys": move.keys, "action_id": move.action_id, "at": self.now})
+            "keys": keys, "displacement": tuple(b - a for a, b in
+                zip(move.origin, destination)), "cost": cost,
+            "action_id": move.action_id, "at": self.now})
+        self._add_graph_transition(move.origin, destination, keys, cost, self.now)
         rows = list(self.movement_transitions)[-4:]
         if (len(rows) == 4 and rows[0]["from"] == rows[2]["from"] and
                 rows[0]["to"] == rows[2]["to"] and rows[1]["from"] == rows[3]["from"] and
@@ -751,6 +1064,24 @@ class BehaviourController:
             for row in rows:
                 edge = (row["from"], row["keys"])
                 self.oscillating_edges[edge] = self.now + 4.0
+
+    def _record_blocked_transition(self, move):
+        direction = self._expected_direction(move.keys)
+        magnitude = hypot(*direction)
+        if magnitude <= 1e-9:
+            return
+        effect = self.effects.get(move.keys)
+        step_length = (hypot(*effect) if effect is not None else
+            max(8.0, min(self.viewport) * .033))
+        attempted = tuple(move.origin[index] + direction[index] / magnitude * step_length
+                          for index in (0, 1))
+        cost = max(.05, self.now - move.started)
+        row = {"origin": tuple(move.origin), "attempted_destination": attempted,
+            "keys": tuple(sorted(move.keys)), "cost": cost, "at": self.now,
+            "expires": self.now + BLOCKED_EDGE_TTL_S}
+        self.blocked_transition_history.append(row)
+        self._add_graph_blocked_transition(row["origin"], attempted, row["keys"],
+            cost, self.now, row["expires"])
 
     def apply_measurement_feedback(self, measurements):
         """Attach positive, execution-attributed objective evidence to action targets."""
@@ -763,13 +1094,16 @@ class BehaviourController:
         request_id = str(measurements.get("request_id") or "unknown")
         indicator_changes = dict(measurements.get("indicator_changes") or {})
         resource_changes = dict(measurements.get("resource_indicator_changes") or {})
-        resource_increased = any(isinstance(value, (int, float)) and
-            not isinstance(value, bool) and value > 0 for value in resource_changes.values())
-        if not isfinite(reward) or (reward <= 0 and not resource_increased):
+        attributed_action_ids = tuple(str(action_id) for action_id in
+            measurements.get("attributed_action_ids", ()) or ())
+        matching_resource_increased = any(
+            kind == "collect" and _target_resource_increased(descriptor, resource_changes)
+            for action_id in attributed_action_ids
+            for kind, descriptor, _target_id in self.action_targets.get(action_id, ()))
+        if not isfinite(reward) or (reward <= 0 and not matching_resource_increased):
             return []
         confirmed = []
-        for action_id in measurements.get("attributed_action_ids", ()) or ():
-            action_id = str(action_id)
+        for action_id in attributed_action_ids:
             dedupe_key = (request_id, action_id)
             if dedupe_key in self.measurement_confirmed_actions:
                 continue
@@ -783,7 +1117,9 @@ class BehaviourController:
                 self.target_failure_positions.pop(identity, None)
                 evidence = self.pending_achievement_confirmations.get(identity, {}).get(
                     action_id, {})
-                if kind == "collect" and resource_increased:
+                resource_increased = (kind == "collect" and
+                    _target_resource_increased(descriptor, resource_changes))
+                if resource_increased:
                     if evidence.get("target_disappeared_near"):
                         outcome = "collection_confirmed"
                         pending = self.pending_achievement_confirmations[identity]
@@ -822,8 +1158,9 @@ class BehaviourController:
                 confirmed.append(row)
         return confirmed
 
-    def evaluate(self, step, targets):
+    def evaluate(self, step, targets, navigation=None):
         """Return an executable step and its potential benefit from current pixels."""
+        navigation = self.navigation_decision(targets) if navigation is None else navigation
         keys = self.movement_keys(step)
         if self.player is None:
             if self.strategy and self.strategy["shoot"] and self.strategy["controls"]["shoot"]["key"]:
@@ -889,6 +1226,13 @@ class BehaviourController:
             if kind == "avoid":
                 danger = 1 / (1 + before / (min(width, height) * .16))
                 gain *= -1.7 * danger
+            navigation_match = (kind in {"collect", "approach"} and
+                navigation.get("mode") in {"astar", "frontier"} and
+                navigation.get("keys") is not None and keys == navigation["keys"])
+            if navigation_match:
+                # Keep the route as a bonus inside the existing UCB/behaviour
+                # comparison; the selected arm still supplies the executed step.
+                gain = max(gain, .55)
             if (priority > 0 and kind == "interact" and
                     before <= max(14, (target.size + self.player.size) * .7)):
                 binding = controls["interact"]
@@ -901,8 +1245,9 @@ class BehaviourController:
             confidence = min(self.player.confidence, target.confidence)
             effectiveness = self.reliability.get((kind, identity), .7)
             scores.append(priority * gain * confidence * effectiveness)
-            weights.append(priority * confidence * effectiveness)
-            if priority > 0 and gain > .045:
+            base_quality = priority * confidence * effectiveness
+            weights.append(max(base_quality, .95) if navigation_match else base_quality)
+            if priority > 0 and (gain > .045 or navigation_match):
                 active.append(kind)
         if self.strategy["shoot"] and apply(controls["shoot"]):
             scores.append(.25)
@@ -917,10 +1262,18 @@ class BehaviourController:
             return False
         if self.pending is not None:
             return False
+        navigation = self.navigation_plan
+        keys = self.movement_keys(step)
+        route = navigation.get("route", ())
+        current_cell = self._position_cell(self.player.point)
+        frontier_probe = None
+        if (navigation.get("mode") == "frontier" and navigation.get("keys") == keys and
+                navigation.get("frontier") == current_cell and len(route) <= 1):
+            frontier_probe = current_cell, keys
         self.pending = Movement(self.movement_keys(step), self.player.point, self.now,
             self.targets() if targets is None else tuple(targets),
             self.player.confidence, self.player.point, strategies=strategies,
-            action_id=action_id)
+            action_id=action_id, frontier_probe=frontier_probe)
         if action_id:
             self.action_targets[str(action_id)] = tuple(
                 (row[0], row[1], row[2].id) for row in self.pending.targets)

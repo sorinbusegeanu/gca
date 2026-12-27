@@ -26,6 +26,7 @@ dependencies = [
     "tiktoken==0.14.0",
     "tokenizers==0.22.2",
     "uvicorn==0.55.0",
+    "networkx==3.7",
 ]
 
 [project.optional-dependencies]

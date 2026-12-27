@@ -48,6 +48,9 @@ python -m playwright install chromium
 codex login status
 ```
 
+The locked dependency set includes NetworkX for GCA V4's learned transition graph
+and A* navigation.
+
 If script execution is restricted, use `\.venv\Scripts\python.exe` in place of
 activating the environment. The project uses Python 3.15 because that is the runtime
 available in the current Windows development environment; dependency upgrades in

@@ -167,12 +167,40 @@ class Detector:
                 local_limit = max(14.0, min(limit,
                     1.5 * (diameter + obj.size) + 12.0))
                 if distance <= local_limit and .30 <= size_ratio <= 3.0:
-                    pairs.append((distance, index, obj.id, obj, missed))
-        pairs.sort(key=lambda row: row[:3])
+                    size_error = abs(np.log(max(1e-6, size_ratio)))
+                    motion_error = 0.0
+                    if obj.displacement is not None and not missed:
+                        observed = tuple(a - b for a, b in zip(point, obj.point))
+                        motion_error = dist(observed, obj.displacement)
+                    # Rank with predicted motion and sprite size as well as
+                    # distance. This avoids assigning an identity to whichever
+                    # similar component happens to be nearest in this frame.
+                    association_cost = distance + 10.0 * size_error + .15 * motion_error
+                    pairs.append((association_cost, distance, index, obj.id,
+                                  obj, missed))
+        pairs.sort(key=lambda row: row[:4])
+        ambiguous_candidates = set()
+        ambiguous_tracks = set()
+        by_candidate = {}
+        by_track = {}
+        for pair in pairs:
+            by_candidate.setdefault(pair[2], []).append(pair)
+            by_track.setdefault(pair[3], []).append(pair)
+
+        def close_costs(rows):
+            return (len(rows) > 1 and
+                rows[1][0] - rows[0][0] <= max(2.0, .08 * rows[0][4].size))
+
+        ambiguous_candidates.update(index for index, rows in by_candidate.items()
+                                    if close_costs(rows))
+        ambiguous_tracks.update(identifier for identifier, rows in by_track.items()
+                                 if close_costs(rows))
         associated = {}
         used = set()
         matched = set()
-        for _, index, identifier, obj, _missed in pairs:
+        for _, _distance, index, identifier, obj, _missed in pairs:
+            if index in ambiguous_candidates or identifier in ambiguous_tracks:
+                continue
             if index not in associated and identifier not in used:
                 associated[index] = obj
                 used.add(identifier)

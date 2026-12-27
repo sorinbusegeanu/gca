@@ -43,6 +43,36 @@ def test_effective_capability_flags_override_agent_family_defaults():
     assert inference["status"] == "DISABLED"
 
 
+def test_gcastarter_v4_navigation_health_requires_confirmed_movement():
+    events = [
+        _event("gcastarter.target_navigation", "blarglike", {
+            "state": "target_available", "navigation_mode": "astar"}, 0),
+        _event("gcastarter.target_navigation", "blarglike", {
+            "state": "move", "movement_selected": True,
+            "navigation_mode": "astar", "planned_control_keys": ["ArrowUp"]}, 1),
+        _event("gcastarter.target_navigation", "blarglike", {
+            "state": "transition_confirmed", "movement_confirmed": True,
+            "movement_status": "moved"}, 2),
+    ]
+    config = {"agent": "gcastarter", "games": ["blarglike"],
+        "gcastarter_architecture": "target_v4", "gcastarter_backend": "cpu"}
+
+    report = build_capability_health({"episode": events}, config, {})
+
+    navigation = next(row for row in report["aggregate"]
+        if row["capability_id"] == "gcastarter_target_oriented_cpu_navigation")
+    assert navigation["enabled"] is True
+    assert navigation["activation_opportunities"] == 1
+    assert navigation["activations"] == 1
+    assert navigation["successful_outputs"] == 1
+    assert navigation["status"] == "PASS"
+
+    unconfirmed = build_capability_health({"episode": events[:2]}, config, {})
+    unconfirmed_navigation = next(row for row in unconfirmed["aggregate"]
+        if row["capability_id"] == "gcastarter_target_oriented_cpu_navigation")
+    assert unconfirmed_navigation["status"] != "PASS"
+
+
 def test_health_distinguishes_disabled_not_exercised_pass_and_failed_capabilities_per_game():
     config = {
         "games": ["asteroid_capitalist", "cavebots"],

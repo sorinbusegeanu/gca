@@ -37,11 +37,11 @@ def test_registered_version_resolution_preserves_explicit_version():
 
 
 
-def test_gcastarter_v4012_is_the_active_default_benchmark_profile():
+def test_gcastarter_v410_is_the_active_default_benchmark_profile():
     from gca.gga_benchmark import (_version_execution_profile,
         latest_registered_version, resolve_registered_version)
 
-    assert latest_registered_version("gcastarter") == "V4.0.12-GCA-Starter"
+    assert latest_registered_version("gcastarter") == "V4.1.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.3") == "V4.0.3-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.4") == "V4.0.4-GCA-Starter"
@@ -53,6 +53,13 @@ def test_gcastarter_v4012_is_the_active_default_benchmark_profile():
     assert resolve_registered_version("gcastarter", "V4.0.10") == "V4.0.10-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.11") == "V4.0.11-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.12") == "V4.0.12-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.1.0") == "V4.1.0-GCA-Starter"
+    profile = _version_execution_profile("V4.1.0-GCA-Starter")
+    assert profile["starter_version"] == "V4.1.0"
+    assert "NetworkX A* routes" in profile["profile_description"]
+    assert "frontier exploration" in profile["profile_description"]
+
+    profile = _version_execution_profile("V4.0.12-GCA-Starter")
     profile = _version_execution_profile("V4.0.12-GCA-Starter")
     assert profile["starter_version"] == "V4.0.12"
     assert profile["starter_architecture"] == "target_v4"

@@ -3056,7 +3056,7 @@ def resolve_registered_version(agent: str, requested: str | None = None,
     if agent == "gcastarter" and requested in {
             "V4.0.0", "V4.0.1", "V4.0.2", "V4.0.3", "V4.0.4", "V4.0.5",
             "V4.0.6", "V4.0.7", "V4.0.8", "V4.0.9", "V4.0.10", "V4.0.11",
-            "V4.0.12"} and registry is None:
+            "V4.0.12", "V4.1.0"} and registry is None:
         return f"{requested}-GCA-Starter"
     return str(requested) if requested is not None else latest_registered_version(agent, registry)
 
@@ -8993,4 +8993,13 @@ _VERSION_EXECUTION_PROFILES["V4.0.12-GCA-Starter"] = {
         "requires paired visual and measurement evidence for collection, and resets "
         "episode-local navigation state on lifecycle recovery"),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.0.12"}
+_VERSION_EXECUTION_PROFILES["V4.1.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.0.12-GCA-Starter"],
+    "starter_version": "V4.1.0",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.0.12-GCA-Starter"]["profile_description"] +
+        "; V4.1.0 adds adaptive navigation over validated directed transitions, "
+        "NetworkX A* routes and frontier exploration, with route recommendations "
+        "scored alongside existing UCB and reactive behaviour"),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.1.0"}
