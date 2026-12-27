@@ -1,6 +1,6 @@
 # GCA V4 architecture
 
-**Scope:** The independent V4 agent in `agents/_gcav4/`, registered as V4.2.0. This document records its current implementation and validation status.
+**Scope:** The independent V4 agent in `agents/_gcav4/`, registered as V4.2.1. This document records its current implementation and validation status.
 
 ## 1. Purpose and principles
 
@@ -23,7 +23,7 @@ GCA V4 is a **generalist browser-game agent** designed to maximize score from pu
 
 ### 2.2 Tools
 
-| Tool / mechanism | Responsibility | Current V4.2.0 status |
+| Tool / mechanism | Responsibility | Current V4.2.1 status |
 |---|---|---|
 | Screenshot observation | Obtain the current rendered frame and source observation ID | Shared runtime, active |
 | OpenCV perception | Named-colour HSV segmentation, optional shape/size filtering, connected components and short-range tracking | `perception.py`, active |
@@ -99,6 +99,7 @@ The contract in `prompt_v8.py` currently contains:
 | `player` | `mode` = `visual`, `fixed`, or `cursor`; `identity` = named colour and optional shape/size; `anchor` for fixed position |
 | `controls` | Movement keys and directions, discrete/continuous motion, aiming mode and attack/interact/shoot bindings |
 | `guidance` | Array of `collect`, `avoid`, `approach`, `attack`, `interact` instructions with visual target descriptors |
+| `resource_associations` | Required list pairing visual target descriptors with the exact objective indicator expected to change on collection; empty when unknown |
 | `shoot` | Independent repeated-fire instruction |
 | `gameplay_plan` | Short strategy, maximum 50 words |
 | `strategic_findings` | Short observations and conclusions |
@@ -115,13 +116,13 @@ The LLM returns the **complete updated guidance**, not isolated movement command
 
 For each action candidate, `BehaviourController.evaluate` estimates displacement and target-distance improvement against constant-velocity Kalman predictions at the expected execution time. Prediction uncertainty attenuates guidance confidence. `collect` and `approach` attract the player; `avoid` repels from predicted threat positions; `attack` and `interact` use predicted aim positions and declared bindings. Independent shooting can augment movement. `combine_scores` normalizes UCB and behavioural scores before combining them, with guidance influence controlled by confidence and observed effectiveness.
 
-`Detector.detect` predicts each descriptor-local track with a constant-velocity Kalman state and actual observation deltas. SciPy's global linear assignment minimizes the whole frame's position and size association cost, with explicit unmatched candidates. Track metadata includes position, velocity, confidence, age, last observation time and uncertainty; missed detections remain dormant only within both a two-observation and 2.5-second bound. Action-correlated player identification remains in the behaviour controller.
+`Detector.detect` predicts each descriptor-local track with a constant-velocity Kalman state and actual observation deltas. SciPy's global linear assignment first maximizes the number of geometrically eligible associations, then minimizes prediction, distance and size costs. Kalman position, velocity and covariance use a consistent posterior update with Joseph covariance stabilization. Track metadata includes position, velocity, confidence, age, last observation time and uncertainty; missed detections remain dormant only within both a two-observation and 2.5-second bound. Action-correlated player identification remains in the behaviour controller.
 
-`BehaviourController.observe` tracks completed movement, blocked controls, target movement and outcomes. Reliable player positions become nodes in an episode-local directed transition graph. Confirmed transitions retain their control inputs and observed execution costs; failed transitions mark a local direction blocked. Traversal costs incorporate action duration, node revisit counts and active obstacle pressure. The graph's spatial resolution adapts to validated movement lengths and is cleared during gameplay-context reset.
+`BehaviourController.observe` tracks completed movement, blocked controls, target movement and outcomes. Reliable player positions become nodes in an episode-local directed transition graph. Confirmed transitions retain their control inputs and observed execution costs; failed transitions mark a local direction blocked. Traversal costs incorporate action duration, node revisit counts and active obstacle pressure. When adaptive spatial resolution crosses its rebuild threshold, movement edges, blocked directions, frontier visits and oscillation history are all rebuilt against the same cell size. Immediate target-distance change drives per-action progress; cumulative progress is tracked separately, and reversals following an improvement count as no sustained progress.
 
-Navigation remains reactive while direct movement makes progress, the target moves, or precise positioning is needed. After a blocked direction, confirmed stagnation or a repeated closed transition cycle, NetworkX A* searches known traversable transitions toward the selected target. A* excludes active blocked and oscillating controls and penalizes revisited or obstacle-constrained nodes; target attraction ranks reachable target-adjacent goals. If no complete route is known, frontier exploration ranks reachable graph nodes with unexplored controls by route cost, target distance and prior exploration. The recommended next control adds to the existing behavioural score before UCB arbitration; the existing action is still dispatched and validated against the next observation. Updated movement evidence can invalidate a route and trigger replanning.
+Navigation remains reactive while direct movement makes progress, the target moves, or precise positioning is needed. Moving-target classification uses confidence-weighted velocity in screen units per second. After a blocked direction, confirmed stagnation or a repeated closed transition cycle, NetworkX A* searches known traversable transitions toward the selected target. If A* can reach only the current node during recovery, frontier exploration selects a reachable alternative probe even when the player is close to the target; proximity feedback does not clear recovery eligibility or confirm collection. A* excludes active blocked and oscillating controls and penalizes revisited or obstacle-constrained nodes; target attraction ranks reachable target-adjacent goals. Frontier travel costs share one shortest-path traversal per planning cycle and reuse obstacle pressure computed for the graph. Equivalent prediction horizons reuse one navigation plan across CPU candidate actions. The recommended next control adds to the existing behavioural score before UCB arbitration; the existing action is still dispatched and validated against the next observation. Updated movement evidence can invalidate a route and trigger replanning.
 
-V4.2.0 has focused unit and CPU-selection coverage for global association, dormant reacquisition, Kalman timing, uncertainty-aware aiming, visited-node route costs and repeated-cycle recovery. Its gameplay score effect remains unvalidated until a matched benchmark run is recorded.
+V4.2.1 has focused regression coverage for graph-resolution rebuilds, immediate and cumulative progress, recovery from a zero-length A* route, assignment cardinality, LLM-defined resource indicators, persistent detector identities, viewport bounds, Kalman posterior consistency, shared navigation work and time-normalized moving-target classification. Its gameplay score effect remains unvalidated until a matched benchmark run is recorded.
 
 ## 5. Reward and feedback
 

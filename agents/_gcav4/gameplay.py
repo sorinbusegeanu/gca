@@ -452,7 +452,7 @@ class GcaV4GameplayMixin:
                        if action.get("x") is not None and action.get("y") is not None else {})}
         return type("V4Decision", (), {"controller_id": self.backend,
             "decision": Decision(plan=ActionPlan(actions=[canonical] if canonical else []), note=note,
-                provider_metadata={"agent_version": "V4.2.0", "source": note})})()
+                provider_metadata={"agent_version": "V4.2.1", "source": note})})()
 
     def _apply_strategic_measurements(self, parsed, source, observation):
         request_id = source.get("request_id")

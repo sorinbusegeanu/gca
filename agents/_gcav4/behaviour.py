@@ -597,10 +597,6 @@ class BehaviourController:
                 outcome = "attack_effect_observed"
             else:
                 outcome = "target_lost"
-            if outcome == "reached":
-                # Reaching the object is proximity feedback. It can restore
-                # actionability, but never resolves a collection objective.
-                pass
             key = kind, descriptor
             target_identity = kind, descriptor, target.id
             if outcome in {"distance_improved", "temporary_detour", "collected",

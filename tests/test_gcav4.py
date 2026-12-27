@@ -620,6 +620,28 @@ def test_moving_target_classification_uses_time_normalized_velocity():
     assert plans == ["reactive", "reactive"]
 
 
+def test_frontier_ranking_shares_one_shortest_path_traversal(monkeypatch):
+    import networkx as nx
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.viewport = (300, 200)
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    cpu._add_graph_transition((100, 100), (120, 100), ("ArrowRight",), .2, 1.0)
+    calls = []
+    original = nx.single_source_dijkstra
+    def counted(*args, **kwargs):
+        calls.append(args[1])
+        return original(*args, **kwargs)
+    monkeypatch.setattr(nx, "single_source_dijkstra", counted)
+
+    cpu._frontier_plan(Object(2, (200, 100), 12, .95, None))
+
+    assert calls == [cpu._position_cell(cpu.player.point)]
+
+
 def test_blocked_movement_is_recorded_as_a_blocked_direction():
     from agents._gcav4.behaviour import BehaviourController
     from agents._gcav4.perception import Object
@@ -1531,6 +1553,7 @@ def test_v8_validates_contract_and_explicit_controls():
     guidance_schema = __import__("agents._gcav4.prompt_v8",
         fromlist=["response_schema"]).response_schema()["properties"]["guidance"]
     assert guidance_schema["items"]["required"] == ["behaviour", "target", "priority"]
+    assert "resource_associations" in strategy
     assert "priority" in SYSTEM.lower()
     strategy = _strategy()
     strategy["controls"]["attack"]["key"] = "Unsupported"
@@ -2806,7 +2829,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.2.0-GCA-Starter"
+    assert label == "V4.2.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
