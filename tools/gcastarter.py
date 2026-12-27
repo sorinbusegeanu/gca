@@ -443,8 +443,10 @@ def _publish_screen_history(output: Path) -> tuple[str | None, str | None, str]:
     """Create one portable report per game and publish the latest page at the HTTP root."""
     from tools.gcastarter_html import render_screen_prompt_history, write_history_zip
 
-    debug_dirs = [path.parent for root_name in ("gcastarter_debug", "gcav4_debug")
-        for path in (Path(output) / root_name).glob("*/events.jsonl")]
+    debug_roots = [Path(output) / root_name
+        for root_name in ("gcastarter_debug", "gcav4_debug")]
+    debug_dirs = [path.parent for root in debug_roots
+        for path in root.glob("*/events.jsonl")]
     latest_by_game: dict[str, Path] = {}
     for debug_dir in debug_dirs:
         game_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", _history_game_id(debug_dir)).strip(".")
@@ -454,7 +456,8 @@ def _publish_screen_history(output: Path) -> tuple[str | None, str | None, str]:
                 previous / "events.jsonl").stat().st_mtime_ns:
             latest_by_game[game_id] = debug_dir
     if not latest_by_game:
-        raise FileNotFoundError(f"no GCA Starter debug event files found under {debug_root}")
+        roots = ", ".join(str(root) for root in debug_roots)
+        raise FileNotFoundError(f"no GCA Starter debug event files found under {roots}")
 
     generated: list[tuple[int, str, Path]] = []
     for game_id, debug_dir in latest_by_game.items():

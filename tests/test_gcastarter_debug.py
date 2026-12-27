@@ -150,6 +150,38 @@ def test_screen_history_zip_contains_only_the_standalone_html_page(tmp_path):
         assert archive.read("screen_prompt_history.html").decode() == page.read_text()
 
 
+def test_screen_history_renders_v4_model_events_without_legacy_vlm_records(tmp_path):
+    from tools.gcastarter_html import render_screen_prompt_history
+
+    debug_dir = tmp_path / "v4"
+    (debug_dir / "screenshots").mkdir(parents=True)
+    (debug_dir / "screenshots" / "one.jpg").write_bytes(b"screen")
+    events = [
+        {"event_type": "observation.captured", "episode_id": "ep:game",
+         "observation_id": "ep:game:1", "elapsed_s": 1.0,
+         "timestamp_monotonic": 100.0, "screenshot_ref": "screenshots/one.jpg"},
+        {"event_type": "model.request.created", "episode_id": "ep:game",
+         "elapsed_s": 2.0, "timestamp_monotonic": 101.0, "request_id": None,
+         "payload": {"request_id": "v4-request-1", "request_type": "strategic_v8",
+             "model": "qwen-v4", "started_at": 101.0,
+             "image_index": [{"observation_id": "ep:game:1"}]}},
+        {"event_type": "model.response", "episode_id": "ep:game",
+         "elapsed_s": 3.0, "timestamp_monotonic": 102.0, "request_id": None,
+         "payload": {"request_id": "v4-request-1", "state": "failed",
+             "error": "HTTPError: 502 Server Error"}},
+    ]
+    (debug_dir / "events.jsonl").write_text("\n".join(json.dumps(row) for row in events),
+        encoding="utf-8")
+
+    page = render_screen_prompt_history(debug_dir)
+
+    assert "1 LLM calls" in page
+    assert "strategic_v8" in page and "qwen-v4" in page
+    assert "HTTPError: 502 Server Error" in page
+    assert "Prompt body was not captured in this run." in page
+    assert "Attached screens (1)" in page
+
+
 def test_html_server_restarts_on_the_stable_report_directory(tmp_path, monkeypatch):
     from pathlib import Path
     from types import SimpleNamespace
@@ -408,6 +440,13 @@ def test_debug_cli_enables_policy_capture_and_writes_sysout(tmp_path, monkeypatc
             game_started(game)
         output = __import__("pathlib").Path(args.evaluation.output)
         output.mkdir(parents=True, exist_ok=True)
+        debug = output / "gcastarter_debug" / "episode"
+        debug.mkdir(parents=True)
+        (debug / "events.jsonl").write_text(json.dumps({
+            "event_type": "observation.captured", "episode_id": "episode:game",
+            "observation_id": "episode:game:1", "elapsed_s": .1,
+            "timestamp_monotonic": 10.0, "screenshot_ref": None}) + "\n",
+            encoding="utf-8")
         (output / "results.json").write_text(json.dumps({"aggregate_score": 0.0,
             "runs": [{"games": [{"game_id": game, "raw_score": 0,
                 "normalized_score": 0.0, "status": "complete",

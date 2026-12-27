@@ -1,6 +1,7 @@
 """Single-flight V8 requests and observation-bound response application."""
 import asyncio
 from collections import deque
+import copy
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,6 +9,9 @@ import time
 from uuid import uuid4
 
 from . import prompt_v8
+
+
+TEXT_INPUT_TOKEN_BUDGET = 3000
 
 
 class Strategy:
@@ -20,91 +24,272 @@ class Strategy:
         self.last_frame_at = float("-inf")
         self.last_applied_request_id = None
 
-    async def _request(self, client, prompt, frames, *, max_words):
+    @staticmethod
+    def _gameplay_feedback(policy):
+        matches = []
+        for behaviour, descriptor, objects in policy.behaviour.visible:
+            values = tuple(descriptor or ())
+            target = {"colour": values[0] if len(values) > 0 else None,
+                      "shape": values[1] if len(values) > 1 else None,
+                      "size": values[2] if len(values) > 2 else None}
+            matches.append({"behaviour": behaviour, "target": target,
+                "detected_count": len(objects)})
+        player = policy.behaviour.player
+        return {
+            "behaviour_outcomes": list(policy.behaviour.evidence)[-6:],
+            "current_matches": matches,
+            "player_located": player is not None,
+            "player_location_source": policy.behaviour.localization_source,
+            "player_position_normalized": [round(value / size, 3) for value, size in
+                zip(player.point, policy.behaviour.viewport)] if player else None,
+            "measurements": policy._last_measurements,
+        }
+
+    @staticmethod
+    def _prepare_frames(entries, *, max_images):
+        """Prepare selected screenshots off-thread, preserving chronological order."""
+        from .strategic_images import prepare_strategic_screenshot
+
+        ordered = sorted(entries, key=lambda row: float(row[0]))[-max(1, int(max_images)):]
+        prepared = []
+        with TemporaryDirectory(prefix="gca-v8-images-") as directory:
+            root = Path(directory)
+            for index, (_timestamp, identifier, source) in enumerate(ordered):
+                if isinstance(source, (bytes, bytearray)):
+                    path = root / f"source-{index}.img"
+                    path.write_bytes(bytes(source))
+                else:
+                    path = Path(source)
+                image_path = prepare_strategic_screenshot(path, root)
+                prepared.append((identifier, image_path.read_bytes()))
+        return prepared
+
+    @staticmethod
+    def _fit_text_budget(system_prompt, prompt, *, tokenizer=None, model="gca-v8"):
+        """Fit V8 text to the V3.x 3,000-token budget; images are excluded."""
+        from agents.context_management import ContextManager
+
+        manager = ContextManager(model=str(model), context_capacity=TEXT_INPUT_TOKEN_BUDGET,
+            fallback_capacity=TEXT_INPUT_TOKEN_BUDGET, tokenizer=tokenizer)
+
+        def count(value):
+            return manager.estimate({"messages": [
+                {"role": "system", "content": str(system_prompt)},
+                {"role": "user", "content": str(value)}]}).total_input_tokens
+
+        def section_bounds(value, heading):
+            start = value.find(heading)
+            if start < 0:
+                return None
+            body_start = value.find("\n", start)
+            if body_start < 0:
+                return None
+            body_start += 1
+            ends = [position for position in (value.find("\n\n", body_start),)
+                    if position >= 0]
+            end = ends[0] if ends else len(value)
+            return body_start, end
+
+        def replace_section(value, heading, replacement):
+            bounds = section_bounds(value, heading)
+            if bounds is None:
+                return value
+            start, end = bounds
+            return value[:start] + replacement + value[end:]
+
+        fitted = str(prompt)
+        total = count(fitted)
+        if total <= TEXT_INPUT_TOKEN_BUDGET:
+            return fitted, total
+
+        # V8's memory and older measurement detail are optional. Retain the
+        # current plan, behavioural guidance, game rules, controls and feedback.
+        for heading, replacement in (
+                ("Memory:", "{}"),
+                ("Objective indicators:", "[]"),
+                ("Current measurements:", "null\n[]")):
+            fitted = replace_section(fitted, heading, replacement)
+            total = count(fitted)
+            if total <= TEXT_INPUT_TOKEN_BUDGET:
+                return fitted, total
+
+        feedback_bounds = section_bounds(fitted, "Gameplay feedback:")
+        if feedback_bounds is not None:
+            start, end = feedback_bounds
+            body = fitted[start:end].strip()
+            try:
+                feedback = json.loads(body)
+            except (TypeError, ValueError):
+                feedback = None
+            if isinstance(feedback, dict):
+                outcomes = feedback.get("behaviour_outcomes")
+                if isinstance(outcomes, list):
+                    feedback["behaviour_outcomes"] = outcomes[-2:]
+                fitted = fitted[:start] + json.dumps(feedback, ensure_ascii=False,
+                    separators=(",", ":")) + fitted[end:]
+                total = count(fitted)
+                if total <= TEXT_INPUT_TOKEN_BUDGET:
+                    return fitted, total
+
+        # Retain game rules while reducing their least useful middle detail.
+        bounds = section_bounds(fitted, "Rules:")
+        if bounds is not None:
+            start, end = bounds
+            rules = fitted[start:end].strip()
+            allowance = max(120, min(len(rules),
+                int(len(rules) * TEXT_INPUT_TOKEN_BUDGET / max(total, 1) * .8)))
+            if len(rules) > allowance:
+                head = int(allowance * .7)
+                rules = rules[:head] + "\n[rule details compacted]\n" + rules[-(allowance-head):]
+                fitted = fitted[:start] + rules + fitted[end:]
+                total = count(fitted)
+
+        if total > TEXT_INPUT_TOKEN_BUDGET:
+            # Keep all V8 operating sections intact, trimming only the longest
+            # optional findings payload that is embedded in Memory.
+            raise ValueError("essential V8 request text exceeds the 3000-token budget")
+        return fitted, total
+
+    @staticmethod
+    def _snapshot(policy, observation):
+        game = policy._context.game
+        notes = getattr(getattr(getattr(game, "player", None), "context", None),
+            "control_notes", "")
+        keys, buttons = policy.strategy_controls()
+        guidance = copy.deepcopy(policy.behaviour.strategy or {})
+        player = policy.behaviour.player
+        feedback = Strategy._gameplay_feedback(policy)
+        measurements = copy.deepcopy(policy._last_measurements or {})
+        controls = {"bindings": guidance.get("controls"),
+            "allowed_keys": sorted(keys), "mouse_buttons": sorted(buttons)}
+        memory = {"retained_findings": guidance.get("strategic_findings", ""),
+            "persistent_guidance": guidance.get("guidance", [])}
+        return {
+            "game_name": (getattr(game, "game_name", None) or getattr(game, "name", None) or
+                getattr(game, "game_id", None) or "unknown"),
+            "game_rules": str(getattr(game, "game_rules", "") or
+                getattr(game, "description", "") or ""),
+            "notes": str(notes or ""), "guidance": guidance, "feedback": feedback,
+            "measurements": measurements, "controls": controls, "memory": memory,
+            "gameplay_plan": str(policy._gameplay_plan or "(no plan yet)"),
+            "objective_indicators": copy.deepcopy(policy._objective_indicators),
+            "max_words": int(policy._strategic_max_words),
+            "model": getattr(policy.client, "model", "gca-v8"),
+        }
+
+    @staticmethod
+    def _build_prompt(snapshot):
+        compact = lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        guidance, measurements = snapshot["guidance"], snapshot["measurements"]
+        controls = snapshot["controls"]
+        return prompt_v8.USER.format(
+            game_name=snapshot["game_name"], game_rules=snapshot["game_rules"],
+            controls=f"{compact(controls)}\nPublic control notes: {snapshot['notes']}",
+            player=compact(guidance.get("player")), gameplay_plan=snapshot["gameplay_plan"],
+            guidance=compact(guidance.get("guidance", [])),
+            shoot=compact({"enabled": bool(guidance.get("shoot", False)),
+                "binding": (guidance.get("controls") or {}).get("shoot")
+                    if isinstance(guidance.get("controls"), dict) else None}),
+            objective_indicators=compact(snapshot["objective_indicators"]),
+            score=compact(measurements.get("score")),
+            indicator_values=compact(measurements.get("indicator_values", [])),
+            gameplay_feedback=compact(snapshot["feedback"]), memory=compact(snapshot["memory"]))
+
+    @staticmethod
+    def _prepare_request(snapshot, entries, max_images):
+        system_prompt = prompt_v8.SYSTEM.format(max_words=snapshot["max_words"])
+        prompt = Strategy._build_prompt(snapshot)
+        prompt, input_tokens = Strategy._fit_text_budget(system_prompt, prompt,
+            model=snapshot["model"])
+        images = Strategy._prepare_frames(entries, max_images=max_images)
+        return system_prompt, prompt, images, input_tokens
+
+    async def _prepare_and_request(self, client, snapshot, entries, *, max_images,
+                                   request_id, elapsed_s):
+        system_prompt, prompt, prepared_images, input_tokens = await asyncio.to_thread(
+            self._prepare_request, snapshot, entries, max_images)
+        reply, latency = await self._request(client, system_prompt, prompt,
+            tuple(data for _, data in prepared_images), max_words=snapshot["max_words"],
+            request_id=request_id,
+            observation_ids=tuple(identifier for identifier, _ in prepared_images),
+            elapsed_s=elapsed_s)
+        return (reply, latency), input_tokens
+
+    async def _request(self, client, system_prompt, prompt, frames, *, max_words,
+                       request_id=None, observation_ids=(), elapsed_s=None):
         with TemporaryDirectory(prefix="gca-v8-") as directory:
             paths = []
             for index, frame in enumerate(frames):
                 path = Path(directory) / f"{index}.jpg"
                 path.write_bytes(frame)
                 paths.append(path)
-            return await client.run_structured(prompt=prompt, image_paths=paths,
-                schema=prompt_v8.response_schema(max_words),
-                system_prompt=prompt_v8.SYSTEM.format(max_words=max_words))
+            writer = getattr(client, "debug_writer", None)
+            started = time.monotonic()
+            prompt_record = {"system_prompt": system_prompt, "prompt": prompt,
+                "images": [{"type": "localImage", "path": str(path)} for path in paths]}
+            metadata = {"request_id": request_id,
+                "episode_id": getattr(getattr(client, "context", None), "episode_id", None),
+                "elapsed_s": elapsed_s, "request_started_monotonic": started,
+                "request_type": "strategic_v8", "model": getattr(client, "model", None),
+                "screenshot_observation_ids": list(observation_ids)}
+            try:
+                reply, latency = await client.run_structured(prompt=prompt, image_paths=paths,
+                    schema=prompt_v8.response_schema(max_words), system_prompt=system_prompt)
+            except Exception as error:
+                if writer is not None:
+                    incomplete = getattr(error, "finish_reason", None) is not None
+                    writer.submit(prompt_record, {"raw_text": getattr(error, "raw_text", None),
+                        "finish_reason": getattr(error, "finish_reason", None)}, metadata={
+                        **metadata, "response_arrived_monotonic": time.monotonic(),
+                        "status": "incomplete" if incomplete else "failed",
+                        "raw_text": getattr(error, "raw_text", None),
+                        "finish_reason": getattr(error, "finish_reason", None),
+                        "error": f"{type(error).__name__}: {error}"[:500]})
+                raise
+            if writer is not None:
+                writer.submit(prompt_record, {"raw_text": reply.get("text"),
+                    "parsed": reply.get("parsed"), "finish_reason": reply.get("finish_reason"),
+                    "usage": reply.get("usage", {}), "latency_s": latency}, metadata={
+                    **metadata, "response_arrived_monotonic": time.monotonic(),
+                    "response_elapsed_s": (float(elapsed_s) + float(latency)
+                        if isinstance(elapsed_s, (int, float)) else None),
+                    "status": "received", "raw_text": reply.get("text"),
+                    "finish_reason": reply.get("finish_reason"), "parsed": reply.get("parsed")})
+            return reply, latency
 
     def submit(self, policy, observation, *, active):
         if not active or policy.client is None:
             return
+        now = float(observation.t)
         frame = observation.image_bytes
         if frame is None and observation.screenshot_path:
-            frame = observation.screenshot_path.read_bytes()
-        if not frame:
+            frame = observation.screenshot_path
+        if frame is None:
             return
-        now = float(observation.t)
+        observation_id = str(observation.observation_id or "")
         if now - self.last_frame_at >= policy._strategic_screenshot_frequency_s:
-            self.frames.append((observation.observation_id, frame))
+            self.frames.append((now, observation_id, frame))
             self.last_frame_at = now
-        if self.inflight is not None or now < self.next_at:
+        if self.inflight is not None or now < self.next_at or now < policy._strategic_initial_wait_s:
             return
-        if now < policy._strategic_initial_wait_s:
-            return
-        game = policy._context.game
-        notes = getattr(getattr(getattr(game, "player", None), "context", None), "control_notes", "")
-        keys, buttons = policy.strategy_controls()
-        guidance = policy.behaviour.strategy or {}
-        gameplay_feedback = {
-            "behaviour_outcomes": list(policy.behaviour.evidence)[-6:],
-            "current_matches": {kind: len(objects) for kind, _, objects in policy.behaviour.visible},
-            "player_located": policy.behaviour.player is not None,
-            "player_location_source": policy.behaviour.localization_source,
-            "player_position_normalized": [round(value / size, 3) for value, size in
-                zip(policy.behaviour.player.point, policy.behaviour.viewport)] if policy.behaviour.player else None,
-            "measurements": policy._last_measurements,
-        }
-        current_measurements = policy._last_measurements or {}
-        compact = lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-        current_controls = {
-            "bindings": guidance.get("controls"),
-            "allowed_keys": sorted(keys),
-            "mouse_buttons": sorted(buttons),
-        }
-        memory = {
-            "retained_findings": guidance.get("strategic_findings", ""),
-            "persistent_guidance": guidance.get("guidance", []),
-        }
-        game_name = (getattr(game, "game_name", None) or getattr(game, "name", None) or
-                     getattr(game, "game_id", None) or "unknown")
-        prompt = prompt_v8.USER.format(
-            game_name=game_name,
-            game_rules=f"{getattr(game, 'game_rules', '') or getattr(game, 'description', '')}",
-            controls=f"{compact(current_controls)}\nPublic control notes: {notes or ''}",
-            player=compact(guidance.get("player")),
-            gameplay_plan=policy._gameplay_plan or "(no plan yet)",
-            guidance=compact(guidance.get("guidance", [])),
-            shoot=compact({"enabled": bool(guidance.get("shoot", False)),
-                "binding": (guidance.get("controls") or {}).get("shoot")
-                    if isinstance(guidance.get("controls"), dict) else None}),
-            objective_indicators=compact(policy._objective_indicators),
-            score=compact(current_measurements.get("score")),
-            indicator_values=compact(current_measurements.get("indicator_values", [])),
-            gameplay_feedback=compact(gameplay_feedback),
-            memory=compact(memory))
-        recent = [(identifier, data) for identifier, data in self.frames
-                  if identifier != observation.observation_id]
-        recent.append((observation.observation_id, frame))
-        recent = recent[-self.max_images:]
+        entries = [row for row in self.frames if row[1] != observation_id]
+        entries.append((now, observation_id, frame))
+        entries = sorted(entries, key=lambda row: float(row[0]))[-self.max_images:]
+        snapshot = self._snapshot(policy, observation)
+        feedback_count = len(snapshot["feedback"]["behaviour_outcomes"])
         source = {"request_id": uuid4().hex, "request_type": "strategic_v8",
-                  "prompt_variant": "v8", "source_observation_id": observation.observation_id,
-                  "source_timestamp_s": now, "started_at": time.monotonic(),
-              "feedback_count": len(gameplay_feedback["behaviour_outcomes"]),
-                  "image_index": [{"observation_id": identifier} for identifier, _ in recent],
-                  "score_generation": policy._score_context_generation}
+            "prompt_variant": "v8", "source_observation_id": observation_id,
+            "model": getattr(policy, "strategic_model_id", None), "source_timestamp_s": now,
+            "started_at": time.monotonic(), "feedback_count": feedback_count,
+            "image_index": [{"observation_id": identifier} for _, identifier, _ in entries],
+            "score_generation": policy._score_context_generation}
         self.source = source
         self.next_at = now + policy._strategic_interval_s
         policy._emit_debug_event("model.request.created", {
             **source, "state": "started", "request_sent": True})
-        self.inflight = asyncio.create_task(self._request(policy.client, prompt,
-            tuple(data for _, data in recent), max_words=policy._strategic_max_words),
-            name="gca-v8-strategy")
+        self.inflight = asyncio.create_task(self._prepare_and_request(policy.client, snapshot,
+            tuple(entries), max_images=self.max_images, request_id=source["request_id"],
+            elapsed_s=now), name="gca-v8-strategy")
 
     def harvest(self, policy, observation):
         task = self.inflight
@@ -114,8 +299,9 @@ class Strategy:
         self.inflight = self.source = None
         result = {"state": "failed", "model_response_received": False}
         try:
-            reply, latency = task.result()
-            result.update(model_response_received=True, latency_s=latency, usage=reply.get("usage"))
+            (reply, latency), input_tokens = task.result()
+            result.update(model_response_received=True, latency_s=latency,
+                usage=reply.get("usage"), prompt_text_tokens=input_tokens)
             if source["request_id"] == self.last_applied_request_id:
                 raise ValueError("duplicate V8 measurement response")
             if source["score_generation"] != policy._score_context_generation:
@@ -136,8 +322,6 @@ class Strategy:
             source["measurement_interval_s"] = ([float(previous_measurement_time), source_timestamp_s]
                 if previous_measurement_time is not None else None)
             measurements = policy._apply_strategic_measurements(accepted, source, observation)
-            # Measurement application consumes the staged indicator semantics;
-            # retain the full merged catalogue after it records the values.
             policy._objective_indicators = next_indicators
             policy._last_measurement_source_timestamp_s = source_timestamp_s
             self.last_applied_request_id = source["request_id"]
@@ -145,8 +329,12 @@ class Strategy:
                 **measurements, "source_observation_id": source["source_observation_id"],
                 "source_timestamp_s": source["source_timestamp_s"]})
         except (Exception, asyncio.CancelledError) as error:
-            result.update(state="invalid" if result["model_response_received"] else "failed",
-                          error=f"{type(error).__name__}: {error}"[:350])
+            incomplete = getattr(error, "finish_reason", None) is not None
+            result.update(state="incomplete" if incomplete else (
+                "invalid" if result["model_response_received"] else "failed"),
+                raw_text=getattr(error, "raw_text", None),
+                finish_reason=getattr(error, "finish_reason", None),
+                error=f"{type(error).__name__}: {error}"[:350])
         policy._emit_debug_event("model.response", {
             **source, **result, "source_timestamp_s": float(observation.t)})
         policy._emit_debug_event("gca_v4.strategy", {
@@ -161,6 +349,7 @@ class Strategy:
             await asyncio.gather(task, return_exceptions=True)
             policy._emit_debug_event("model.response", {
                 **source, "state": "cancelled", "model_response_received": False})
+
 
 # V8 response normalization lives here; no script catalogue or executor is involved.
 import math

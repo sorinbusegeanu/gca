@@ -98,12 +98,14 @@ def render_screen_prompt_history(debug_dir: Path, *, title: str | None = None) -
     executions_by_observation: dict[str, list[dict[str, Any]]] = {}
     requests: dict[str, dict[str, Any]] = {}
     responses: dict[str, dict[str, Any]] = {}
+    model_responses: dict[str, dict[str, Any]] = {}
 
     for event in events:
         kind = event.get("event_type")
         observation_id = str(event.get("observation_id") or "")
         request_id = str(event.get("request_id") or "")
         payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+        request_id = request_id or str(payload.get("request_id") or "")
         if kind == "observation.captured" and observation_id:
             observations[observation_id] = event
         elif kind == "gcastarter.ppocrv5" and observation_id:
@@ -112,10 +114,28 @@ def render_screen_prompt_history(debug_dir: Path, *, title: str | None = None) -
             game_state_by_observation[observation_id] = event
         elif kind == "gcastarter.gameplay_execution_evidence" and observation_id:
             executions_by_observation.setdefault(observation_id, []).append(payload)
+        elif kind == "model.request.created" and request_id:
+            requests.setdefault(request_id, {**event, "request_id": request_id,
+                "payload": {**payload,
+                    "request_type": payload.get("request_type", "strategic V8"),
+                    "model": payload.get("model") or payload.get("model_id"),
+                    "request_started_monotonic": payload.get("request_started_monotonic") or
+                        payload.get("request_started_monotonic_s") or payload.get("started_at"),
+                    "image_index": payload.get("image_index", [])}})
         elif kind == "vlm.request" and request_id:
             requests[request_id] = event
+        elif kind == "model.response" and request_id:
+            model_responses[request_id] = event
         elif kind == "vlm.response" and request_id:
             responses[request_id] = event
+
+    for request_id, event in model_responses.items():
+        previous = responses.get(request_id, {})
+        previous_payload = previous.get("payload") if isinstance(
+            previous.get("payload"), dict) else {}
+        model_payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+        responses[request_id] = {**previous, **event,
+            "payload": {**previous_payload, **model_payload}}
 
     request_cards: list[str] = []
     for index, (request_id, event) in enumerate(requests.items(), start=1):
@@ -140,7 +160,10 @@ def render_screen_prompt_history(debug_dir: Path, *, title: str | None = None) -
             not isinstance(start, bool) and isinstance(end, (int, float)) and
             not isinstance(end, bool) and float(end) >= float(start) else None)
         attached: list[str] = []
-        for image in prompt.get("images", ()) if isinstance(prompt.get("images"), list) else ():
+        image_rows = prompt.get("images")
+        if not isinstance(image_rows, list):
+            image_rows = payload.get("image_index", [])
+        for image in (image_rows if isinstance(image_rows, list) else ()):
             if not isinstance(image, Mapping):
                 continue
             image_id = str(image.get("observation_id") or "")
@@ -154,7 +177,12 @@ def render_screen_prompt_history(debug_dir: Path, *, title: str | None = None) -
                 f'<figcaption>{_safe(label)}</figcaption></figure>')
         response_type = str(payload.get("request_type") or "LLM request")
         model = payload.get("model") or "model unavailable"
-        status = payload.get("status") or response_payload.get("status") or "unknown"
+        status = (response_payload.get("state") or response_payload.get("status") or
+                  payload.get("status") or "unknown")
+        prompt_text = prompt.get("prompt")
+        if prompt_text is None and payload.get("image_index") is not None:
+            prompt_text = "Prompt body was not captured in this run."
+        raw_response = answer.get("raw_text") or response_payload.get("error")
         request_cards.append(f'''<article class="card request-card searchable" data-kind="request">
 <h3 id="request-{index}">Request {index:02d} · {_safe(response_type)}</h3>
 <p class="meta">ID <code>{_safe(request_id)}</code> · {_safe(model)} · status {_safe(status)}</p>
@@ -162,9 +190,9 @@ def render_screen_prompt_history(debug_dir: Path, *, title: str | None = None) -
 <span><b>Ended:</b> {_safe(_timecode(end, origin))}</span>
 <span><b>End-to-end:</b> {_safe(_timecode(duration, 0.0))}</span></div>
 <div class="request-columns"><div><h4>System prompt</h4><pre>{_safe(prompt.get('system_prompt'))}</pre>
-<h4>User prompt</h4><pre>{_safe(prompt.get('prompt'))}</pre>
+<h4>User prompt</h4><pre>{_safe(prompt_text)}</pre>
 <h4>Attached screens ({len(attached)})</h4><div class="request-screens">{''.join(attached) or '<p class="missing">No attached screens recorded.</p>'}</div></div>
-<div><h4>Raw response</h4><pre>{_safe(answer.get('raw_text'))}</pre>
+<div><h4>Raw response or error</h4><pre>{_safe(raw_response)}</pre>
 <h4>Parsed response</h4><pre>{_safe(answer.get('parsed'))}</pre>
 <h4>Validation record</h4><pre>{_safe(validation)}</pre></div></div></article>''')
 

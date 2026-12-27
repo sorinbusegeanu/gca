@@ -516,7 +516,8 @@ def parser() -> argparse.ArgumentParser:
                         help="OpenAI-compatible vLLM base URL for GameScaling")
     result.add_argument("--gamescaling-api-key", default=None,
                         help="optional vLLM API key; defaults to GAMESCALING_API_KEY")
-    result.add_argument("--gamescaling-max-tokens", type=int, default=512)
+    result.add_argument("--gamescaling-max-tokens", type=int, default=None,
+                        help="maximum Gamescaling output tokens (profile default: 4096 for V4 GCA Starter)")
     result.add_argument("--gamescaling-timeout-s", type=float, default=30.0)
     result.add_argument("--gamescaling-history-len", type=int, default=5)
     result.add_argument("--gamescaling-reasoning", action=argparse.BooleanOptionalAction, default=True)

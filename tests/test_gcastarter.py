@@ -2363,6 +2363,28 @@ def test_gamescaling_structured_request_sets_strata_reasoning_effort():
     assert captured["body"]["reasoning_effort"] == "low"
 
 
+def test_gamescaling_structured_request_rejects_truncation_before_json_parse(tmp_path):
+    import json
+    import pytest
+    from agents.gamescaling import GameScalingProposalClient, IncompleteStructuredResponse
+
+    class Response:
+        def raise_for_status(self):
+            return None
+        def json(self):
+            return {"choices": [{"finish_reason": "length",
+                "message": {"content": '{"partial":'}}]}
+
+    client = GameScalingProposalClient()
+    client.session.post = lambda *_args, **_kwargs: Response()
+
+    with pytest.raises(IncompleteStructuredResponse) as error:
+        client._run_structured("Return JSON.", [], {"type": "object"})
+
+    assert error.value.finish_reason == "length"
+    assert error.value.raw_text == '{"partial":'
+
+
 def test_strategic_scripts_accept_gamescaling_client_for_qwen_inference():
     from agents._gcastarter.agent import GcaStarterGameplayPolicy
     policy = GcaStarterGameplayPolicy({

@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 7.249
+# GCA Development Roadmap — Revision 7.250
 
 **Revision date:** 2026-12-27
 **Status:** Authoritative development roadmap  
@@ -7,6 +7,7 @@
 ## Revision history
 
 | Revision | Date | Change |
+| 7.250 | 2026-12-27 | Registers V4.0.3 active. V4 debug HTML now includes strategic calls recorded as nested-ID `model.request.created`/`model.response` events, including request status, errors and attached screens. New V4 traces persist the system/user prompt, screenshot references and parsed response for each strategic request. Regenerated the retained latest Blarglike page and restarted the managed HTML server; the page now shows both recorded strategic calls, each with its HTTP 502 failure. Focused debug/V4 tests pass; see the [V4.0.3 experiment record](experiments/GCA-Starter-V4.0.3-v4-llm-debug-html.md). No gameplay benchmark was run. |
 | 7.249 | 2026-12-27 | Completes the V4.0.2 fixes for B13–B16. V8 responses now apply supported CPU bindings, behavioural guidance/findings, merged indicators, plans and measurements after full validation. Episode activation preserves `gcav4_max_images`; native actions remain pending until a terminal result or deadline; lifecycle recovery advances the gameplay generation, resets score/measurement baselines and clears pending movement, rejecting stale strategic replies. The V4 tests pass (32); adjacent GGA test failures are unrelated default-agent/version-routing expectations. No gameplay benchmark was run. See the [V4.0.2 experiment record](experiments/GCA-Starter-V4.0.2-cli-defaults-and-output.md). |
 | 7.248 | 2026-12-27 | Registers V4.0.2 as active. The benchmark CLI now defaults to `--suite gga-practice` and `--agent gcastarter`. Benchmark stdout uses one start line per game followed by per-game scores, the average normalized score, and debug HTML ZIP locations; worker progress, duplicate result tables and JSON summaries are suppressed. Debug runs create the portable per-game HTML ZIPs. No gameplay benchmark was run; see the [V4.0.2 experiment record](experiments/GCA-Starter-V4.0.2-cli-defaults-and-output.md). |
 | 7.247 | 2026-12-27 | Registers V4.0.1 as the active generalist Starter profile. V4 dispatches native CPU actions, reads lifecycle screens asynchronously with Tesseract, and takes score/resource/failure measurements from V8 responses. Removed V4 PaddleOCR services and the strategic script module. Two 30-second Blarglike smoke runs exercised V8 behaviour guidance and corrected Tesseract lifecycle recognition separately; scores varied (raw 4 and 1), so gameplay performance remains unvalidated. See the [V4.0.1 experiment record](experiments/GCA-Starter-V4.0.1-native-v8-tesseract.md). |

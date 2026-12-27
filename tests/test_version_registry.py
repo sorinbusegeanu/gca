@@ -248,17 +248,32 @@ def test_gcastarter_v38_cli_profile_remains_registered():
         "V3.2.23-GCA-Starter")["profile_description"]
 
 
-def test_gcastarter_v402_is_the_active_default_benchmark_profile():
+def test_gcastarter_v403_is_the_active_default_benchmark_profile():
     from gca.gga_benchmark import (_version_execution_profile,
         latest_registered_version, resolve_registered_version)
 
-    assert latest_registered_version("gcastarter") == "V4.0.2-GCA-Starter"
+    assert latest_registered_version("gcastarter") == "V4.0.3-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
-    profile = _version_execution_profile("V4.0.2-GCA-Starter")
-    assert profile["starter_version"] == "V4.0.2"
+    assert resolve_registered_version("gcastarter", "V4.0.3") == "V4.0.3-GCA-Starter"
+    profile = _version_execution_profile("V4.0.3-GCA-Starter")
+    assert profile["starter_version"] == "V4.0.3"
     assert profile["starter_architecture"] == "target_v4"
     assert "defaults the benchmark CLI to the GGA practice suite" in profile[
         "profile_description"]
+
+
+def test_v403_resolves_profile_output_tokens_and_preserves_explicit_override():
+    from gca.benchmark import parser
+    from gca.gga_benchmark import (_resolve_starter_gamescaling_max_tokens,
+        _version_execution_profile)
+
+    args = parser().parse_args([])
+    profile = _version_execution_profile("V4.0.3-GCA-Starter")
+    assert args.gamescaling_max_tokens is None
+    assert _resolve_starter_gamescaling_max_tokens(args, profile) == 4096
+
+    override = parser().parse_args(["--gamescaling-max-tokens", "8192"])
+    assert _resolve_starter_gamescaling_max_tokens(override, profile) == 8192
 
 
 def test_explicit_version_still_enforces_registered_agent_compatibility():

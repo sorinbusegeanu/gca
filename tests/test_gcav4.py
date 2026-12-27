@@ -329,6 +329,54 @@ def test_v4_runtime_receives_configured_llm_and_sampling_values(monkeypatch):
     assert policy._strategic_max_words == 100
 
 
+def test_v4_strategy_budget_keeps_core_v8_sections_and_counts_text_only():
+    from agents._gcav4.strategy import Strategy
+
+    strategy = Strategy()
+    system = "planner " * 20
+    prompt = ("Rules:\n" + "rules " * 1200 + "\n\nControls:\nArrow keys\n\n"
+              "Current strategy:\nCollect the orange target.\n\n"
+              "Behavioural guidance:\ncollect orange\n\nGameplay feedback:\n"
+              + "recent success " * 500 + "\n\nMemory:\n" + "old finding " * 1500)
+    fit, token_count = strategy._fit_text_budget(system, prompt, tokenizer=lambda text: len(text))
+
+    assert token_count <= 3000
+    assert "Rules:" in fit and "Controls:" in fit
+    assert "Collect the orange target." in fit
+    assert "collect orange" in fit and "recent success" in fit
+    assert "old finding" not in fit
+
+
+def test_strategy_screenshot_preparation_keeps_current_frame_in_chronological_order():
+    from agents._gcav4.strategy import Strategy
+
+    prepared = Strategy._prepare_frames([
+        (1.0, "older", _frame()), (2.0, "middle", _frame()),
+        (3.0, "current", _frame())], max_images=2)
+
+    assert [row[0] for row in prepared] == ["middle", "current"]
+    assert all(isinstance(row[1], bytes) for row in prepared)
+
+
+def test_gameplay_feedback_keeps_multiple_targets_with_the_same_behaviour():
+    from types import SimpleNamespace
+
+    from agents._gcav4.strategy import Strategy
+
+    policy = SimpleNamespace(behaviour=SimpleNamespace(
+        visible=[("collect", ("orange", None, "small"), [1, 2]),
+                 ("collect", ("green", "circle", "small"), [3])],
+        evidence=[], player=None, localization_source=None, viewport=(300, 200), strategy={}),
+        _last_measurements=None, _gameplay_plan="", _objective_indicators=[])
+    feedback = Strategy._gameplay_feedback(policy)
+
+    assert feedback["current_matches"] == [
+        {"behaviour": "collect", "target": {"colour": "orange", "shape": None,
+         "size": "small"}, "detected_count": 2},
+        {"behaviour": "collect", "target": {"colour": "green", "shape": "circle",
+         "size": "small"}, "detected_count": 1}]
+
+
 def test_episode_activation_preserves_llm_image_limit_in_strategy():
     import asyncio
     from types import SimpleNamespace
@@ -432,6 +480,44 @@ def test_strategy_caps_actual_screenshots_submitted_after_episode_activation():
     submitted, policy = asyncio.run(exercise())
     assert policy.strategy.frames.maxlen == 2
     assert submitted == [1, 2]
+
+
+def test_v8_request_persists_prompt_screens_and_response_for_html_history():
+    import asyncio
+
+    from agents._gcav4.strategy import Strategy
+
+    class DebugWriter:
+        def __init__(self):
+            self.submissions = []
+
+        def submit(self, prompt, answer, *, metadata):
+            self.submissions.append((prompt, answer, metadata))
+
+    class Client:
+        model = "test-v8"
+
+        def __init__(self):
+            self.debug_writer = DebugWriter()
+
+        async def run_structured(self, **_kwargs):
+            return {"text": "V8 answer", "parsed": {"score": 4}, "usage": {}}, .25
+
+    async def exercise():
+        client = Client()
+        result = await Strategy()._request(client, "User prompt text", (_frame(),),
+            max_words=100, request_id="request-1", observation_ids=("episode:game:7",),
+            elapsed_s=2.0)
+        return client, result
+
+    client, result = asyncio.run(exercise())
+    prompt, answer, metadata = client.debug_writer.submissions[0]
+    assert prompt["system_prompt"] and prompt["prompt"] == "User prompt text"
+    assert prompt["images"][0]["type"] == "localImage"
+    assert answer["parsed"] == {"score": 4}
+    assert result[0]["text"] == answer["raw_text"] == "V8 answer"
+    assert metadata["request_id"] == "request-1"
+    assert metadata["screenshot_observation_ids"] == ["episode:game:7"]
 
 
 def test_action_feedback_stays_pending_until_terminal_state_or_deadline():
@@ -628,10 +714,11 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.0.2-GCA-Starter"
+    assert label == "V4.0.3-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
-    assert resolve_registered_version("gcastarter", "V4.0.2") == label
+    assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.0.3") == label
     profile = _version_execution_profile(label)
     policy = _default_harness_factory({"agent_kind": "gcastarter",
                                       "gcastarter_architecture": profile["starter_architecture"],

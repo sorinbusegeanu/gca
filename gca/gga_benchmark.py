@@ -3052,7 +3052,8 @@ def latest_registered_version(agent: str,
 def resolve_registered_version(agent: str, requested: str | None = None,
                                registry: Mapping[str, Mapping[str, Any]] | None = None) -> str:
     """Keep explicit labels; otherwise select the latest compatible registry entry."""
-    if agent == "gcastarter" and requested in {"V4.0.0", "V4.0.1", "V4.0.2"} and registry is None:
+    if agent == "gcastarter" and requested in {
+            "V4.0.0", "V4.0.1", "V4.0.2", "V4.0.3"} and registry is None:
         return f"{requested}-GCA-Starter"
     return str(requested) if requested is not None else latest_registered_version(agent, registry)
 
@@ -8864,4 +8865,12 @@ _VERSION_EXECUTION_PROFILES["V4.0.2-GCA-Starter"] = {
         "V8 response application, strategic screenshot limits, action synchronization and "
         "lifecycle context invalidation"),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.0.2"}
+_VERSION_EXECUTION_PROFILES["V4.0.3-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.0.2-GCA-Starter"],
+    "starter_version": "V4.0.3",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.0.2-GCA-Starter"]["profile_description"] +
+        "; V4.0.3 displays V4 strategic model calls in debug HTML and records V8 prompts, "
+        "attached screenshots and responses"),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.0.3"}

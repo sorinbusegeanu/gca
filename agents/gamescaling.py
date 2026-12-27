@@ -72,6 +72,15 @@ def _finalize_reply(text: str, finish_reason: str | None, reasoning: bool) -> st
     return text
 
 
+class IncompleteStructuredResponse(ValueError):
+    """An API response ended before a complete structured value was generated."""
+
+    def __init__(self, raw_text: str, finish_reason: str):
+        self.raw_text = raw_text
+        self.finish_reason = finish_reason
+        super().__init__(f"structured response incomplete (finish_reason={finish_reason})")
+
+
 class GameScalingProposalClient:
     """OpenAI-compatible vLLM client that only learns from GCA execution history."""
 
@@ -217,6 +226,7 @@ class GameScalingProposalClient:
             response.raise_for_status()
             payload = response.json()
             choice = (payload.get("choices") or [{}])[0]
+            finish_reason = choice.get("finish_reason")
             message = choice.get("message") or {}
             text = message.get("content") or ""
             if isinstance(text, list):
@@ -224,6 +234,8 @@ class GameScalingProposalClient:
                                if isinstance(part, Mapping))
             if not isinstance(text, str):
                 raise ValueError("structured model response content was not text")
+            if finish_reason == "length":
+                raise IncompleteStructuredResponse(text, str(finish_reason))
             parsed = json.loads(text)
             latency = max(0.0, time.perf_counter() - started)
             self.metrics.setdefault("model_response_latency_s", []).append(round(latency, 6))
@@ -238,7 +250,8 @@ class GameScalingProposalClient:
                 if isinstance(cached_tokens, (int, float)) and not isinstance(cached_tokens, bool):
                     self.metrics["cached_prompt_tokens"] = int(
                         self.metrics.get("cached_prompt_tokens", 0)) + max(0, int(cached_tokens))
-            return {"text": text, "parsed": parsed, "usage": usage or {}}, latency
+            return {"text": text, "parsed": parsed, "usage": usage or {},
+                    "finish_reason": finish_reason}, latency
         except Exception:
             self.metrics["inference_failures"] = int(
                 self.metrics.get("inference_failures", 0)) + 1
