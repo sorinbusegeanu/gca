@@ -407,10 +407,15 @@ class GcaV4GameplayMixin:
                  for arm in scores}
         behaviour_scores, proposals, confidence = {}, {}, 0.0
         blocked_arms = set()
+        navigation_by_horizon = {}
         for arm in scores:
             step = steps[arm]
             prediction_horizon = controller.expected_action_horizon(step)
-            navigation = controller.navigation_decision(targets, prediction_horizon)
+            horizon_key = round(prediction_horizon, 3)
+            if horizon_key not in navigation_by_horizon:
+                navigation_by_horizon[horizon_key] = controller.navigation_decision(
+                    targets, prediction_horizon)
+            navigation = navigation_by_horizon[horizon_key]
             proposed, score, quality, kinds = controller.evaluate(step, targets,
                 navigation=navigation, prediction_horizon=prediction_horizon)
             behaviour_scores[arm] = score
@@ -627,7 +632,11 @@ def _merge_behaviour(action, step, viewport):
         merged["buttons"] = buttons
     point = step.get("mouse_position")
     if point is not None:
-        merged["x"], merged["y"] = int(point[0] * viewport[0]), int(point[1] * viewport[1])
+        width, height = max(1, int(viewport[0])), max(1, int(viewport[1]))
+        x = max(0.0, min(1.0, float(point[0])))
+        y = max(0.0, min(1.0, float(point[1])))
+        merged["x"] = max(0, min(width - 1, int(x * width)))
+        merged["y"] = max(0, min(height - 1, int(y * height)))
     return merged if merged.get("keys") or merged.get("buttons") else None
 
 

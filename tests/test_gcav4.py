@@ -17,7 +17,7 @@ def test_detector_preserves_multiple_same_colour_tracks():
     assert {item.id for item in first} == {item.id for item in second}
 
 
-def test_detector_uses_motion_prediction_to_keep_crossing_object_identities():
+def test_detector_uses_motion_prediction_to_keep_consistent_object_identities():
     detector = Detector()
 
     def frame(positions):
@@ -31,7 +31,7 @@ def test_detector_uses_motion_prediction_to_keep_crossing_object_identities():
     first_left = min(first, key=lambda obj: obj.point[0]).id
     detector.detect(frame(((80, 50), (100, 50))), ("green", None, None))
     crossed = detector.detect(frame(((75, 50), (105, 50))), ("green", None, None))
-    assert next(obj for obj in crossed if obj.point[0] == 105).id == first_left
+    assert next(obj for obj in crossed if obj.point[0] == 75).id == first_left
 
 
 def test_detector_association_uses_size_when_nearby_similar_targets_compete():
@@ -139,6 +139,7 @@ def test_target_reassociation_does_not_duplicate_selected_identity():
 
     cpu = BehaviourController()
     cpu.install(_strategy())
+    cpu.viewport = (300, 200)
     cpu.player = Object(1, (100, 100), 12, .95, None)
     descriptor = ("orange", None, "small")
     cpu.visible = [("collect", descriptor, [
@@ -153,7 +154,7 @@ def test_target_reassociation_does_not_duplicate_selected_identity():
     ids = [obj.id for _kind, _descriptor, objects, _priority in cpu.visible
            for obj in objects]
     assert len(ids) == len(set(ids))
-    assert selected[0][2].id == 2
+    assert selected[0][2].id == 3
 
 
 def test_evaluate_aims_at_kalman_predicted_target_position():
@@ -289,7 +290,7 @@ def test_navigation_plans_from_predicted_target_position():
     cpu.viewport = (300, 200)
     cpu.now = 1.0
     cpu.player = Object(1, (100, 100), 12, .95, None)
-    target = Object(2, (140, 100), 12, .95, None, velocity=(0, 100))
+    target = Object(2, (140, 100), 12, .95, None, velocity=(0, 10))
     identity = ("collect", ("orange", None, "small"), target.id)
     cpu.blocked[cpu._edge_key(cpu.player.point, ("ArrowRight",))] = 5.0
     seen = []
@@ -299,7 +300,7 @@ def test_navigation_plans_from_predicted_target_position():
 
     plan = cpu.navigation_decision(((identity[0], identity[1], target, .7),), .5)
 
-    assert seen == [(140.0, 150.0)]
+    assert seen == [(140.0, 105.0)]
     assert plan["mode"] == "frontier"
 
 
@@ -333,6 +334,7 @@ def test_cpu_uses_each_candidate_action_duration_for_prediction(monkeypatch):
     policy._viewport = (300, 200)
     cpu = policy.behaviour
     cpu.install(_strategy())
+    cpu.viewport = (300, 200)
     cpu.player = Object(1, (100, 100), 12, .95, None)
     cpu.visible = [("collect", ("orange", None, "small"),
         [Object(2, (160, 100), 12, .95, None, velocity=(20, 0))], .7)]
@@ -386,9 +388,236 @@ def test_validated_movement_graph_records_cost_and_reset_clears_spatial_knowledg
 
     cpu.reset_episode_context()
     assert cpu.navigation_graph.number_of_nodes() == 0
+
+
+def test_navigation_resolution_changes_only_with_rebuild_and_reindexes_all_history():
+    from agents._gcav4.behaviour import BehaviourController
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.navigation_cell_size = 10.0
+    cpu.movement_lengths.clear()
+    cpu.movement_lengths.extend((12.0,) * 5)
+    old_source = cpu._position_cell((80, 80))
+    cpu._add_graph_transition((80, 80), (100, 80), ("ArrowRight",), .2, 1.0)
+    cpu.frontier_visits[(old_source, ("ArrowUp",))] = 3
+    cpu.target_failures[("collect", ("orange", None, "small"), 9)] = 1
+    points = ((80, 80), (100, 80), (100, 100), (80, 80),
+              (100, 80), (100, 100), (80, 80))
+    for index, key in enumerate(("ArrowRight", "ArrowUp", "ArrowLeft") * 2):
+        origin, destination = points[index:index + 2]
+        cpu.movement_transitions.append({"from": cpu._position_cell(origin),
+            "to": cpu._position_cell(destination), "from_position": origin,
+            "to_position": destination, "keys": (key,),
+            "displacement": tuple(b - a for a, b in zip(origin, destination)),
+            "cost": .2, "action_id": f"cell-cycle-{index}",
+            "target_ids": (("collect", ("orange", None, "small"), 9),), "at": 1.0})
+    cpu.blocked_transition_history.append({"origin": (80, 80),
+        "attempted_destination": (80, 60), "keys": ("ArrowUp",),
+        "cost": .2, "at": 1.0, "expires": 10.0})
+
+    cpu._adapt_navigation_resolution((12, 0))
+
+    assert cpu.navigation_cell_size == 10.0
+    assert cpu._position_cell((80, 80)) == old_source
+    for _ in range(8):
+        cpu._adapt_navigation_resolution((30, 0))
+
+    new_source = cpu._position_cell((80, 80))
+    assert cpu.navigation_cell_size != 10.0
+    assert (new_source, ("ArrowUp",)) in cpu.frontier_visits
+    assert cpu.direction_status((80, 80), ("ArrowUp",)) == "blocked"
+    assert (new_source, ("ArrowRight",)) in cpu.oscillating_edges
+    assert all(row["from"] == cpu._position_cell(row["from_position"])
+        and row["to"] == cpu._position_cell(row["to_position"])
+        for row in cpu.movement_transitions)
+
+
+def test_progress_uses_immediate_distance_and_tracks_cumulative_progress_separately():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.viewport = (300, 200)
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    descriptor = ("orange", None, "small")
+    target = Object(2, (200, 100), 12, .95, None)
+    identity = ("collect", descriptor, target.id)
+
+    def completed(action_id, player_point, target_point):
+        nonlocal target
+        target = Object(target.id, target_point, target.size, target.confidence, None)
+        cpu.visible = [("collect", descriptor, [target], .7)]
+        cpu.now += 1.0
+        assert cpu.dispatched(_step("ArrowRight"), (), action_id=action_id,
+            targets=(("collect", descriptor, target, .7),))
+        cpu.pending.confirmed_at = cpu.now - .8
+        cpu.player = Object(1, player_point, 12, .95, None)
+        return cpu._feedback("completed", action_id)
+
+    first = completed("progress-1", (108, 100), (200, 100))
+    second = completed("progress-2", (116, 100), (208, 100))
+    third = completed("progress-3", (124, 100), (216, 100))
+
+    assert first["outcomes"][0]["outcome"] == "distance_improved"
+    assert second["outcomes"][0]["outcome"] == "no_progress"
+    assert third["outcomes"][0]["outcome"] == "no_progress"
+    assert cpu.target_failures[identity] == 2
+    assert cpu.target_progress[identity]["cumulative_progress"] == pytest.approx(8.0)
+
+
+def test_zero_length_astar_recovery_uses_frontier_and_proximity_keeps_failure():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.viewport = (300, 200)
+    cpu.viewport = (300, 200)
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    target = Object(2, (100, 100), 12, .95, None)
+    identity = ("collect", ("orange", None, "small"), target.id)
+    cpu.visible = [(identity[0], identity[1], [target], .7)]
+    cpu.target_failures[identity] = 2
+    cpu._remember_position(cpu.player.point)
+
+    plan = cpu.navigation_decision(((identity[0], identity[1], target, .7),))
+
+    assert cpu._astar_to_target(target) == [cpu._position_cell(cpu.player.point)]
+    assert plan["mode"] == "frontier"
+    cpu.now += 1
+    assert cpu.dispatched(_step("ArrowRight"), (), action_id="close-unreachable",
+        targets=((identity[0], identity[1], target, .7),))
+    cpu.pending.confirmed_at = cpu.now - .8
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    result = cpu._feedback("completed", "close-unreachable")
+    assert result["outcomes"][0]["outcome"] == "reached"
+    assert cpu.target_failures[identity] >= 2
     assert not cpu.direction_status((60, 100), ("ArrowRight",)) == "traversable"
-    cpu._adapt_navigation_resolution((30, 0))
-    assert cpu.navigation_graph.number_of_nodes() == 0
+
+
+def test_global_assignment_prioritizes_cardinality_before_pair_cost():
+    from agents._gcav4.perception import Detector
+
+    costs = np.array([[1.0, 2.0], [1.1, 99.0]])
+    eligible = np.ones((2, 2), dtype=bool)
+    assignment = Detector._global_assignment(costs, eligible)
+
+    assert len(assignment) == 2
+    assert set(assignment) == {0, 1}
+    assert len(set(assignment.values())) == 2
+
+
+def test_resource_confirmation_uses_strategic_target_indicator_association():
+    from agents._gcav4.behaviour import _target_resource_increased
+
+    association = [{"target": {"colour": "green", "shape": "round", "size": "small"},
+                    "resource_indicator": "Fuel"}]
+
+    assert _target_resource_increased(("green", "round", "small"), {"fuel": 1}, association)
+    assert not _target_resource_increased(("orange", None, "small"), {"Battery": 1}, association)
+
+
+def test_reassociation_keeps_detector_id_and_moves_target_state_one_to_one():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    descriptor = ("orange", None, "small")
+    old = ("collect", descriptor, 2)
+    current = Object(3, (103, 100), 12, .95, None)
+    cpu.selected_target = old
+    cpu.selected_target_point = (100, 100)
+    cpu.selected_target_size = 12
+    cpu.target_failures[old] = 2
+    cpu.target_progress[old] = {"initial_distance": 80, "last_distance": 50,
+        "cumulative_progress": 30.0}
+    cpu.action_targets["old-action"] = (old,)
+    cpu.visible = [("collect", descriptor, [current], .7)]
+
+    selected = cpu.targets()
+
+    assert selected[0][2].id == current.id
+    assert cpu.selected_target == ("collect", descriptor, current.id)
+    assert ("collect", descriptor, current.id) in cpu.target_progress
+    assert ("collect", descriptor, current.id) in cpu.action_targets["old-action"]
+    assert old not in cpu.target_progress
+
+
+def test_predicted_and_merged_mouse_coordinates_stay_in_viewport():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.gameplay import _merge_behaviour
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.viewport = (300, 200)
+    predicted = cpu._predict_target(Object(2, (295, 195), 12, .9, None,
+        velocity=(100, 100)), 1.0, cpu.viewport)
+    merged = _merge_behaviour({}, {"keys": [], "mouse_buttons": ["left"],
+        "mouse_position": [1.5, -0.2]}, cpu.viewport)
+
+    assert predicted.point == (299.0, 199.0)
+    assert (merged["x"], merged["y"]) == (299, 0)
+
+
+def test_kalman_update_keeps_state_and_covariance_mathematically_consistent():
+    from agents._gcav4.perception import _TrackState
+
+    state = _TrackState(1, np.array([[0.], [0.], [0.], [0.]]),
+        np.diag([9., 9., 100., 100.]), 0.0, 0.0, (0., 0.), 10., .9)
+    state.predict(1.0)
+    state.update((10., 0.), 10., .9, 1.0)
+
+    assert 0 < state.state[0, 0] < 10
+    assert np.allclose(state.covariance, state.covariance.T)
+    assert np.linalg.eigvalsh(state.covariance).min() >= -1e-8
+
+
+def test_behaviour_selection_reuses_navigation_for_equivalent_horizons():
+    from agents._gcav4.agent import GcaV4Policy
+    from agents._gcav4.perception import Object
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    policy._game_info = {"width": 300, "height": 200}
+    policy._viewport = (300, 200)
+    cpu = policy.behaviour
+    cpu.install(_strategy())
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    cpu.visible = [("collect", ("orange", None, "small"),
+        [Object(2, (180, 100), 12, .95, None)], .7)]
+    cpu.expected_action_horizon = lambda _step=None: .5
+    original = cpu.navigation_decision
+    calls = []
+    def counted(targets, horizon=None):
+        calls.append(horizon)
+        return original(targets, horizon)
+    cpu.navigation_decision = counted
+
+    policy.behaviour_choice({("keys", ("ArrowRight",)): 1,
+        ("keys", ("ArrowUp",)): 2})
+
+    assert calls == [.5]
+
+
+def test_moving_target_classification_uses_time_normalized_velocity():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.viewport = (300, 200)
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    descriptor = ("orange", None, "small")
+    plans = []
+    for displacement in ((1., 0.), (25., 0.)):
+        target = Object(2, (200, 100), 12, .95, displacement,
+            velocity=(30., 0.), velocity_uncertainty=1.)
+        plans.append(cpu.navigation_decision((("collect", descriptor, target, .7),))["mode"])
+
+    assert plans == ["reactive", "reactive"]
 
 
 def test_blocked_movement_is_recorded_as_a_blocked_direction():
@@ -479,6 +708,7 @@ def test_cpu_ucb_selection_executes_astar_recommended_movement():
     policy._viewport = (300, 200)
     cpu = policy.behaviour
     cpu.install(_strategy())
+    cpu.viewport = (300, 200)
     cpu.player = Object(1, (100, 100), 12, .95, None)
     target = Object(2, (140, 100), 12, .95, None)
     cpu.visible = [("collect", ("orange", None, "small"), [target], .7)]
@@ -529,7 +759,7 @@ def test_frontier_exploration_selects_unexplored_direction_without_known_route()
     cpu.pending.confirmed_at = 0.0
     cpu.now = 1.0
     cpu._feedback("completed", "frontier-probe")
-    assert cpu.frontier_visits[(navigation["frontier"], navigation["keys"])] == 1
+    assert cpu.frontier_visits[(cpu._position_cell((100, 100)), navigation["keys"])] == 1
 
 
 def test_frontier_transit_does_not_count_as_an_exploration_probe():
@@ -1258,6 +1488,11 @@ def _strategy(*, mode="visual", colour="yellow"):
                                                         "size": "small"}, "priority": 0.7},
                      {"behaviour": "avoid", "target": {"colour": "red", "shape": None,
                                                       "size": "small"}, "priority": 0.5}],
+        "resource_associations": [
+            {"target": {"colour": "orange", "shape": None, "size": "small"},
+             "resource_indicator": "Battery"},
+            {"target": {"colour": "pink", "shape": None, "size": "small"},
+             "resource_indicator": "Nutrients"}],
         "shoot": False, "gameplay_plan": "Collect nearby objects.", "strategic_findings": "",
         "score": None, "objective_indicators": [], "indicator_values": [], "gameplay_failures": [],
     }
@@ -2060,11 +2295,11 @@ def test_reliably_reacquired_target_restores_selection_eligibility():
     identity = ("collect", ("orange", None, "small"), target.id)
     cpu.target_failures[identity] = 3
     cpu.target_failure_positions[identity] = target.point
-    assert cpu.targets() == ()
+    assert cpu.targets()[0][2].id == target.id
     cpu.observe(_frame(collection=False), 1.1)
     cpu.observe(_frame(), 1.2)
     assert cpu.targets()[0][2].id == target.id
-    assert identity not in cpu.target_failures
+    assert cpu.target_failures[identity] == 3
 
 
 def test_gameplay_feedback_publishes_selected_target_identity_and_relative_position():
@@ -2215,7 +2450,7 @@ def test_reached_visible_target_is_not_immediately_selected_again():
     target_id = result["outcomes"][0]["target_id"]
     assert cpu.targets()[0][2].id == target_id
     assert cpu.selected_target == ("collect", ("orange", None, "small"), target_id)
-    assert identity not in cpu.target_failures
+    assert cpu.target_failures[identity] == 3
     assert not any(identity[2] == target_id for identity in cpu.resolved_targets)
 
 

@@ -90,8 +90,6 @@ class _TrackState:
         return tuple(float(value) for value in self.state[:2, 0])
 
     def update(self, point, size, confidence, timestamp):
-        previous_point = self.last_observed_point
-        elapsed = float(timestamp) - self.last_observed_at
         measurement = np.asarray(point, dtype=float).reshape(2, 1)
         observation = np.array(((1, 0, 0, 0), (0, 1, 0, 0)), dtype=float)
         noise = np.eye(2, dtype=float) * 9.0
@@ -99,13 +97,9 @@ class _TrackState:
         innovation_covariance = observation @ self.covariance @ observation.T + noise
         gain = self.covariance @ observation.T @ np.linalg.inv(innovation_covariance)
         self.state = self.state + gain @ innovation
-        if elapsed > 1e-3:
-            observed_velocity = (measurement[:, 0] - np.asarray(previous_point)) / elapsed
-            self.state[2:, 0] = .65 * observed_velocity + .35 * self.state[2:, 0]
-        # Keep the track's world position anchored to the actual observation;
-        # covariance and velocity still carry the temporal filter state.
-        self.state[:2, 0] = measurement[:, 0]
-        self.covariance = (np.eye(4) - gain @ observation) @ self.covariance
+        residual = np.eye(4) - gain @ observation
+        self.covariance = (residual @ self.covariance @ residual.T +
+                           gain @ noise @ gain.T)
         self.covariance = (self.covariance + self.covariance.T) * .5
         self.last_observed_point = tuple(map(float, point))
         self.last_observed_at = float(timestamp)
@@ -139,6 +133,27 @@ class Detector:
         self._last_timestamp = None
         self.max_missed_observations = 2
         self.max_dormant_seconds = 2.5
+
+    @staticmethod
+    def _global_assignment(pair_costs, eligible):
+        """Assign candidates by maximum eligible cardinality, then minimum cost."""
+        pair_costs = np.asarray(pair_costs, dtype=float)
+        eligible = np.asarray(eligible, dtype=bool)
+        if pair_costs.shape != eligible.shape:
+            raise ValueError("association costs and eligibility must have matching shapes")
+        rows, columns = pair_costs.shape
+        if rows == 0:
+            return {}
+        largest = float(np.max(pair_costs[eligible])) if np.any(eligible) else 1.0
+        unmatched_cost = (rows + 1) * max(1.0, largest) + 1.0
+        forbidden_cost = unmatched_cost * (rows + columns + 2)
+        matrix = np.full((rows, columns + rows), forbidden_cost, dtype=float)
+        matrix[:, :columns] = np.where(eligible, pair_costs, forbidden_cost)
+        for index in range(rows):
+            matrix[index, columns + index] = unmatched_cost + index * 1e-9
+        assigned_rows, assigned_columns = linear_sum_assignment(matrix)
+        return {int(row): int(column) for row, column in zip(assigned_rows, assigned_columns)
+                if column < columns and eligible[row, column]}
 
     def detect(self, bgr, descriptor, *, hsv=None, now=None):
         if (not isinstance(descriptor, (tuple, list)) or len(descriptor) != 3 or
@@ -269,14 +284,9 @@ class Detector:
                 state.predict(now)
         previous = tuple(states.values())
         limit = .09 * max(width, height)
-        # Every pair surviving the spatial/size gate must be cheaper than a
-        # private unmatched dummy, even at high resolution and max prediction slack.
-        unmatched_cost = max(64.0, limit + 32.0)
-        forbidden_cost = unmatched_cost * 1_000_000
-        costs = np.full((len(candidates), len(previous) + len(candidates)),
-            forbidden_cost, dtype=float)
+        pair_costs = np.zeros((len(candidates), len(previous)), dtype=float)
+        eligible = np.zeros(pair_costs.shape, dtype=bool)
         for index, (point, diameter, _area, _confidence) in enumerate(candidates):
-            costs[index, len(previous) + index] = unmatched_cost + index * 1e-8
             for track_index, state in enumerate(previous):
                 predicted = tuple(float(value) for value in state.state[:2, 0])
                 distance = dist(point, predicted)
@@ -290,17 +300,15 @@ class Detector:
                 size_error = abs(np.log(max(1e-6, size_ratio)))
                 # The predicted-position residual already incorporates the
                 # Kalman velocity estimate; size remains an independent cue.
-                costs[index, track_index] = (distance + 10.0 * size_error +
+                pair_costs[index, track_index] = (distance + 100.0 * size_error +
                     state.identifier * 1e-9 + index * 1e-10)
-        assigned_candidates, assigned_tracks = linear_sum_assignment(costs)
+                eligible[index, track_index] = True
         associated = {}
         matched = set()
-        for index, track_index in zip(assigned_candidates, assigned_tracks):
-            if (track_index < len(previous) and
-                    costs[index, track_index] < unmatched_cost):
-                state = previous[track_index]
-                associated[int(index)] = state
-                matched.add(state.identifier)
+        for index, track_index in self._global_assignment(pair_costs, eligible).items():
+            state = previous[track_index]
+            associated[index] = state
+            matched.add(state.identifier)
         current = []
         for index, (point, diameter, area, confidence) in enumerate(candidates):
             state = associated.get(index)

@@ -35,13 +35,15 @@ def _descriptor(row):
     return row["colour"], row["shape"], row["size"]
 
 
-def _target_resource_increased(descriptor, resource_changes):
-    """Require the resource associated with this collectible's appearance."""
-    colour = descriptor[0] if descriptor else None
-    terms = {"orange": ("battery",), "pink": ("nutrient",)}.get(colour, ())
+def _target_resource_increased(descriptor, resource_changes, associations=()):
+    """Match positive measurement deltas to an LLM-associated target descriptor."""
+    target = {key: value for key, value in zip(("colour", "shape", "size"), descriptor or ())}
+    names = {str(row.get("resource_indicator", "")).strip().casefold()
+             for row in associations if isinstance(row, dict) and
+             all(row.get("target", {}).get(key) == value for key, value in target.items())}
     for name, value in resource_changes.items():
-        if (isinstance(value, (int, float)) and not isinstance(value, bool) and
-                value > 0 and any(term in str(name).casefold() for term in terms)):
+        if (str(name).strip().casefold() in names and isinstance(value, (int, float))
+                and not isinstance(value, bool) and value > 0):
             return True
     return False
 
@@ -193,10 +195,36 @@ class BehaviourController:
         # Keep self.strategy, validated movement effects, and learned reliability.
 
     def _reassociate_target_identity(self, previous, current):
-        """Move target-local state without restarting its navigation baseline."""
-        progress = self.target_progress.pop(previous, None)
-        if progress is not None:
-            self.target_progress[current] = progress
+        """Move target-local state to the authoritative detector identity."""
+        if previous == current:
+            return
+        for mapping in (self.target_progress, self.target_failures,
+                        self.target_failure_positions, self.target_misses):
+            old = mapping.pop(previous, None)
+            if old is None:
+                continue
+            if mapping is self.target_progress and current in mapping:
+                mapping[current].update({key: value for key, value in old.items()
+                                         if key not in mapping[current]})
+            elif mapping is self.target_failures and current in mapping:
+                mapping[current] = max(mapping[current], old)
+            else:
+                mapping[current] = old
+        old_point = self.resolved_target_points.pop(previous, None)
+        if old_point is not None:
+            self.resolved_target_points.setdefault(current, old_point)
+        if previous in self.resolved_targets:
+            self.resolved_targets.discard(previous)
+            self.resolved_targets.add(current)
+        old_pending = self.pending_achievement_confirmations.pop(previous, None)
+        if old_pending:
+            self.pending_achievement_confirmations.setdefault(current, {}).update(old_pending)
+        for action_id, identities in tuple(self.action_targets.items()):
+            self.action_targets[action_id] = tuple(dict.fromkeys(
+                current if identity == previous else identity for identity in identities))
+        for transition in self.movement_transitions:
+            transition["target_ids"] = tuple(current if identity == previous else identity
+                for identity in transition.get("target_ids", ()))
         if self.selected_target == previous:
             self.selected_target = current
 
@@ -409,10 +437,7 @@ class BehaviourController:
             tracked_target_ids.add(self.selected_target)
         for identity in tracked_target_ids:
             if identity in visible_target_ids:
-                had_gap = self.target_misses.pop(identity, None) is not None
-                if had_gap:
-                    self.target_failures.pop(identity, None)
-                    self.target_failure_positions.pop(identity, None)
+                self.target_misses.pop(identity, None)
                 if identity in reliable_visible_target_ids:
                     pending = self.pending_achievement_confirmations.get(identity)
                     if pending is not None:
@@ -497,7 +522,8 @@ class BehaviourController:
         if blocked:
             self._record_blocked_transition(move)
         if move.frontier_probe is not None and move.confirmed_at is not None and localization_reliable:
-            node, probe_keys = move.frontier_probe
+            _node, probe_keys = move.frontier_probe
+            node = self._position_cell(move.origin)
             visit_key = node, probe_keys
             self.frontier_visits[visit_key] = self.frontier_visits.get(visit_key, 0) + 1
         if move.validated_displacement is not None and move.keys:
@@ -530,28 +556,34 @@ class BehaviourController:
                     progress_key = (kind, descriptor, target.id)
                     progress = self.target_progress.get(progress_key)
                     if progress is None:
+                        initial_distance = dist(move.origin, current.point)
                         progress = {"origin": move.origin,
-                            "initial_distance": dist(move.origin, current.point),
-                            "last_distance": dist(move.origin, current.point),
+                            "initial_distance": initial_distance,
+                            "last_distance": initial_distance,
+                            "cumulative_progress": 0.0,
+                            "best_distance": initial_distance,
                             "last_action_id": None}
                     current_distance = dist(point, current.point)
-                    if kind == "avoid":
-                        net_change = current_distance - progress["initial_distance"]
-                    else:
-                        net_change = progress["initial_distance"] - current_distance
+                    previous_distance = progress["last_distance"]
+                    immediate_progress = (current_distance - previous_distance if kind == "avoid"
+                                          else previous_distance - current_distance)
+                    progress["cumulative_progress"] = progress.get("cumulative_progress", 0.0) + immediate_progress
+                    progress["best_distance"] = min(progress.get("best_distance", current_distance), current_distance)
+                    oscillating = progress.get("last_progress_delta", 0.0) * immediate_progress < -4.0
                     if not movement_confirmed:
                         outcome = "movement_unconfirmed"
                     elif detour and current_distance > progress["last_distance"] + 2:
                         outcome = "temporary_detour"
-                    elif net_change > 2:
-                        outcome = "distance_improved"
-                    elif net_change < -2:
-                        outcome = "movement_away"
-                    elif abs(current_distance - progress["last_distance"]) <= 2:
+                    elif oscillating:
                         outcome = "no_progress"
+                    elif immediate_progress > 2:
+                        outcome = "distance_improved"
+                    elif immediate_progress < -2:
+                        outcome = "movement_away"
                     else:
                         outcome = "no_progress"
                     progress["last_distance"] = current_distance
+                    progress["last_progress_delta"] = immediate_progress
                     progress["last_action_id"] = move.action_id
                     self.target_progress[progress_key] = progress
             elif (self.player.confidence >= .65 and
@@ -568,9 +600,7 @@ class BehaviourController:
             if outcome == "reached":
                 # Reaching the object is proximity feedback. It can restore
                 # actionability, but never resolves a collection objective.
-                identity = kind, descriptor, target.id
-                self.target_failures.pop(identity, None)
-                self.target_failure_positions.pop(identity, None)
+                pass
             key = kind, descriptor
             target_identity = kind, descriptor, target.id
             if outcome in {"distance_improved", "temporary_detour", "collected",
@@ -646,6 +676,7 @@ class BehaviourController:
             return ()
         candidates = []
         selected = None
+        claimed_replacements = set()
         for visible_index, (kind, identity, detected, priority) in enumerate(self.visible):
             detected = [obj for obj in detected if obj.confidence >= .65]
             if not detected:
@@ -656,45 +687,24 @@ class BehaviourController:
                         prior_identity[2] in detected_ids):
                     continue
                 prior_point = self.target_failure_positions.get(prior_identity)
-                nearby = [obj for obj in detected if prior_point is not None and
+                nearby = [obj for obj in detected if obj.id not in claimed_replacements and
+                    prior_point is not None and
                     dist(prior_point, obj.point) <= max(20.0, obj.size * 2.5)]
                 if nearby:
                     replacement = min(nearby,
                         key=lambda obj: dist(prior_point, obj.point))
                     current_identity = (kind, identity, replacement.id)
+                    self._reassociate_target_identity(prior_identity, current_identity)
                     self.target_failures[current_identity] = max(failure_count,
                         self.target_failures.get(current_identity, 0))
                     self.target_failure_positions[current_identity] = replacement.point
-                    self.target_failures.pop(prior_identity, None)
-                    self.target_failure_positions.pop(prior_identity, None)
-                    self._reassociate_target_identity(prior_identity, current_identity)
-            actionable = []
-            for obj in detected:
-                target_identity = kind, identity, obj.id
-                if self.target_failures.get(target_identity, 0) >= 3:
-                    prior_point = self.target_failure_positions.get(target_identity)
-                    if prior_point is None or dist(prior_point, obj.point) <= max(20, obj.size * 2.5):
-                        if self.selected_target == target_identity:
-                            self.selected_target = None
-                            self.selected_target_point = None
-                        continue
-                    self.target_failures.pop(target_identity, None)
-                    self.target_failure_positions.pop(target_identity, None)
-                actionable.append(obj)
+                    claimed_replacements.add(replacement.id)
+            # Failure history selects recovery behaviour. A visible target stays
+            # actionable so the CPU can continue recovery while close to it.
+            actionable = list(detected)
             detected = actionable
             if not detected:
                 continue
-            for resolved_identity in tuple(self.resolved_targets):
-                if resolved_identity[:2] != (kind, identity):
-                    continue
-                point = self.resolved_target_points.get(resolved_identity)
-                nearby = [obj for obj in detected if point is not None and
-                    dist(point, obj.point) <= max(20.0, obj.size * 2.5)]
-                if nearby:
-                    current = min(nearby, key=lambda obj: dist(point, obj.point))
-                    replacement = replace(current, id=resolved_identity[2])
-                    detected = [replacement if obj is current else obj for obj in detected]
-                    self.resolved_target_points[resolved_identity] = current.point
             objects = [obj for obj in detected
                        if (kind, identity, obj.id) not in self.resolved_targets]
             if not objects:
@@ -703,27 +713,17 @@ class BehaviourController:
                 (kind, identity, obj.id)), None)
             if existing is None and self.selected_target is not None and self.selected_target[:2] == (kind, identity):
                 radius = max(20.0, self.selected_target_size * 2.5)
-                nearby = [obj for obj in objects if self.selected_target_point is not None and
+                nearby = [obj for obj in objects if obj.id not in claimed_replacements and
+                    self.selected_target_point is not None and
                     dist(self.selected_target_point, obj.point) <= radius]
                 if nearby:
                     existing = min(nearby, key=lambda obj:
                         dist(self.selected_target_point, obj.point))
                     old_id = self.selected_target[2]
-                    detected_id = existing.id
-                    existing = replace(existing, id=old_id)
-                    objects = [existing if obj.id == detected_id else obj for obj in objects]
-                    detected_identity = (kind, identity, detected_id)
-                    selected_identity = (kind, identity, old_id)
-                    self._reassociate_target_identity(detected_identity, selected_identity)
-                    if detected_identity in self.target_failures:
-                        self.target_failures[selected_identity] = max(
-                            self.target_failures.get(selected_identity, 0),
-                            self.target_failures.pop(detected_identity))
-                    if detected_identity in self.target_failure_positions:
-                        self.target_failure_positions[selected_identity] = \
-                            self.target_failure_positions.pop(detected_identity)
-                    self.visible[visible_index] = (kind, identity, objects, priority)
-                    self.selected_target = (kind, identity, old_id)
+                    detected_identity = (kind, identity, existing.id)
+                    self._reassociate_target_identity((kind, identity, old_id), detected_identity)
+                    self.selected_target = detected_identity
+                    claimed_replacements.add(existing.id)
             target = existing or min(objects, key=lambda obj:
                 dist(self.player.point, obj.point) if self.player is not None else 0)
             row = (kind, identity, target, priority)
@@ -809,15 +809,20 @@ class BehaviourController:
         base = max(.001, min(float(cost) for _, cost in available))
         destination_data = self.navigation_graph.nodes[destination]
         visits = max(0, int(destination_data.get("visits", 0)))
-        active_blocked = sum(1 for (node, _keys), state in self.direction_states.items()
-            if node == destination and state == "blocked" and
-            self.blocked.get((node, _keys), 0.0) > self.now)
+        active_blocked = getattr(self, "_obstacle_pressure", {}).get(destination, 0)
         # The edge remains a confirmed traversable control; penalize repeatedly
         # visited or obstacle-constrained cells while leaving blocked controls
         # unavailable to A* through the traversable predicate above.
         revisit_cost = base * .35 * np.log1p(visits)
         obstacle_pressure = base * min(.6, .15 * active_blocked)
         return base + float(revisit_cost) + obstacle_pressure
+
+    def _prepare_obstacle_pressure(self):
+        pressure = {}
+        for (node, keys), state in self.direction_states.items():
+            if state == "blocked" and self.blocked.get((node, keys), 0.0) > self.now:
+                pressure[node] = pressure.get(node, 0) + 1
+        self._obstacle_pressure = pressure
 
     def _adapt_navigation_resolution(self, displacement):
         distance = hypot(*displacement)
@@ -826,8 +831,8 @@ class BehaviourController:
         self.movement_lengths.append(distance)
         cell_size = max(6.0, min(28.0, float(np.median(self.movement_lengths)) * .8))
         previous = self.navigation_cell_size
-        self.navigation_cell_size = cell_size
         if previous is None or abs(previous - cell_size) >= max(2.0, previous * .15):
+            self.navigation_cell_size = cell_size
             self._rebuild_navigation_graph()
 
     def _add_graph_transition(self, origin, destination, keys, cost, at):
@@ -877,6 +882,15 @@ class BehaviourController:
                 last_seen=at)
 
     def _rebuild_navigation_graph(self):
+        old_positions = {node: data.get("position") for node, data in
+                         self.navigation_graph.nodes(data=True)}
+        remapped_visits = {}
+        for (node, keys), visits in self.frontier_visits.items():
+            point = old_positions.get(node)
+            if point is not None:
+                mapped = (self._position_cell(point), keys)
+                remapped_visits[mapped] = remapped_visits.get(mapped, 0) + visits
+        self.frontier_visits = remapped_visits
         self.navigation_graph = nx.DiGraph()
         self.direction_states = {}
         self.blocked = {}
@@ -953,6 +967,8 @@ class BehaviourController:
             self.navigation_graph.nodes(data=True) if data.get("observed") and
             data.get("position") is not None and
             dist(data["position"], target.point) <= close_radius]
+        if source in {node for node, _point in goals}:
+            return [source]
         if not goals:
             return None
         costs = [float(data.get("cost", .25)) for _, _, data in
@@ -969,6 +985,7 @@ class BehaviourController:
             return hypot(node[0] - goal[0], node[1] - goal[1]) * minimum_step_cost
 
         ranked = []
+        self._prepare_obstacle_pressure()
         for goal, point in goals:
             try:
                 route = nx.astar_path(self.navigation_graph, source, goal,
@@ -994,6 +1011,9 @@ class BehaviourController:
         if source not in self.navigation_graph:
             return {"mode": "frontier", "keys": None, "route": (), "frontier": source}
         controls = self._movement_controls()
+        self._prepare_obstacle_pressure()
+        distances, paths = nx.single_source_dijkstra(self.navigation_graph, source,
+            weight=lambda _u, _v, edge: self._graph_edge_cost(_u, _v, edge))
         candidates = []
         min_cost = min((float(edge.get("cost", .25)) for _, _, edge in
             self.navigation_graph.edges(data=True) if edge.get("traversable")), default=.25)
@@ -1005,15 +1025,10 @@ class BehaviourController:
                 "unexplored")
             if not unexplored:
                 continue
-            try:
-                route = nx.astar_path(self.navigation_graph, source, node,
-                    weight=lambda _u, _v, edge:
-                        self._graph_edge_cost(_u, _v, edge))
-            except (nx.NetworkXNoPath, nx.NodeNotFound):
+            if node not in distances:
                 continue
-            travel_cost = sum(float(self._graph_edge_cost(a, b,
-                self.navigation_graph[a][b]))
-                for a, b in zip(route, route[1:]))
+            route = paths[node]
+            travel_cost = distances[node]
             point = data.get("position", self.player.point)
             proximity_cost = dist(point, target.point) / self._movement_speed()
             visits = sum(count for (visited_node, _keys), count in self.frontier_visits.items()
@@ -1048,12 +1063,13 @@ class BehaviourController:
             return plan
         if prediction_horizon is None:
             prediction_horizon = self.expected_action_horizon()
-        targets = tuple((*row[:2], self._predict_target(row[2], prediction_horizon), *row[3:])
+        targets = tuple((*row[:2], self._predict_target(row[2], prediction_horizon,
+            self.viewport), *row[3:])
                         for row in targets)
         kind, descriptor, target = targets[0][:3]
         identity = kind, descriptor, target.id
-        moving = (target.displacement is not None and
-            hypot(*target.displacement) > max(4.0, target.size * .35))
+        moving = (target.confidence >= .65 and hypot(*target.velocity) >
+            max(12.0, target.size * 1.5, target.velocity_uncertainty * .5))
         close = dist(self.player.point, target.point) <= max(16.0,
             (self.player.size + target.size) * .8)
         vector = tuple(target.point[index] - self.player.point[index] for index in (0, 1))
@@ -1082,16 +1098,19 @@ class BehaviourController:
                 plan = {"mode": "astar", "keys": self._edge_keys(route[0], route[1]),
                         "route": tuple(route), "target": identity}
             elif route:
-                plan = {"mode": "reactive", "keys": None, "route": tuple(route),
-                        "target": identity}
+                plan = {**self._frontier_plan(target), "target": identity}
             else:
                 plan = {**self._frontier_plan(target), "target": identity}
         self.navigation_plan = plan
         return plan
 
     @staticmethod
-    def _predict_target(target, seconds):
+    def _predict_target(target, seconds, viewport=None):
         point = target.predicted_point(seconds)
+        if viewport is not None:
+            width, height = viewport
+            point = (max(0.0, min(float(max(1, width) - 1), point[0])),
+                     max(0.0, min(float(max(1, height) - 1), point[1])))
         # Detector confidence already includes current position covariance.
         # Apply only the additional uncertainty accumulated while predicting.
         forecast_uncertainty = target.forecast_uncertainty(seconds)
@@ -1185,7 +1204,8 @@ class BehaviourController:
         attributed_action_ids = tuple(str(action_id) for action_id in
             measurements.get("attributed_action_ids", ()) or ())
         matching_resource_increased = any(
-            kind == "collect" and _target_resource_increased(descriptor, resource_changes)
+            kind == "collect" and _target_resource_increased(descriptor, resource_changes,
+                self.strategy.get("resource_associations", ()) if self.strategy else ())
             for action_id in attributed_action_ids
             for kind, descriptor, _target_id in self.action_targets.get(action_id, ()))
         if not isfinite(reward) or (reward <= 0 and not matching_resource_increased):
@@ -1206,7 +1226,8 @@ class BehaviourController:
                 evidence = self.pending_achievement_confirmations.get(identity, {}).get(
                     action_id, {})
                 resource_increased = (kind == "collect" and
-                    _target_resource_increased(descriptor, resource_changes))
+                    _target_resource_increased(descriptor, resource_changes,
+                        self.strategy.get("resource_associations", ()) if self.strategy else ()))
                 if resource_increased:
                     if evidence.get("target_disappeared_near"):
                         outcome = "collection_confirmed"
@@ -1299,7 +1320,7 @@ class BehaviourController:
             if target.confidence < .65:
                 continue
             priority = row[3] if len(row) > 3 else 1.0
-            target = self._predict_target(target, prediction_horizon)
+            target = self._predict_target(target, prediction_horizon, self.viewport)
             if target.confidence < .35:
                 continue
             before = dist(origin, target.point)

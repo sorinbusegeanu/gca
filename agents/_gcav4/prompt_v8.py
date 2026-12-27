@@ -39,6 +39,7 @@ SCHEMA = _object(
         motion=_enum("discrete", "continuous"), aim=_enum("cursor", "movement", "none"),
         attack=BINDING, interact=BINDING, shoot=BINDING),
     guidance=_array(_object(behaviour=_enum(*BEHAVIOURS), target=TARGET, priority=UNIT), 12),
+    resource_associations=_array(_object(target=TARGET, resource_indicator=_text(80)), 12),
     shoot={"type": "boolean"},
     gameplay_plan=_text(400), strategic_findings=_text(600),
     score=NUMBER,
@@ -63,7 +64,10 @@ gameplay progress; higher values mean that target should guide CPU actions soone
 and behavioural guidance focused on the same immediate objective. When battery or another survival
 resource is critically low, prioritize guidance that can restore that resource; when resources permit,
 prioritize collection objectives that advance the score or plan. Do not assign high priority to targets
-that do not support the current immediate objective. Reassess every retained finding against the newest
+that do not support the current immediate objective. For each target whose collection is known to change
+a resource, add a resource_associations entry pairing the complete visual target descriptor with the exact
+objective indicator name; use an empty list when no association is supported by rules, screenshots, or
+measurements. Reassess every retained finding against the newest
 screenshots, measurements, and gameplay feedback. Keep findings that remain supported, update findings
 when evidence changes, and omit findings that are contradicted or resolved. Prefer current measurements
 over older carried-forward values, and state uncertainty when evidence is insufficient. Explicitly return
