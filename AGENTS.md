@@ -246,9 +246,11 @@ dataset or training workflows.
 
 Historical roadmaps, experiment notes, design proposals and review logs are
 preserved under `docs/archive/` for reference. They are not active scope or
-maintenance requirements. Use Git commits for implementation history and ABTI
-reports for experimental evidence. Choose current work from gameplay results,
-confirmed implementation defects and explicit project-owner requests.
+maintenance requirements. Do not create or update per-version experiment documents
+under `docs/experiments/`, including `docs/experiments/V4.2.1.md`. Use Git commits
+for implementation history and ABTI reports for experimental evidence. Choose
+current work from gameplay results, confirmed implementation defects and explicit
+project-owner requests.
 
 ## 12. Working instructions
 

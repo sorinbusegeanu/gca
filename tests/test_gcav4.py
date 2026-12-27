@@ -492,7 +492,7 @@ def test_zero_length_astar_recovery_uses_frontier_and_proximity_keeps_failure():
     cpu.pending.confirmed_at = cpu.now - .8
     cpu.player = Object(1, (100, 100), 12, .95, None)
     result = cpu._feedback("completed", "close-unreachable")
-    assert result["outcomes"][0]["outcome"] == "reached"
+    assert result["outcomes"][0]["outcome"] == "blocked_movement"
     assert cpu.target_failures[identity] >= 2
     assert not cpu.direction_status((60, 100), ("ArrowRight",)) == "traversable"
 
@@ -542,9 +542,9 @@ def test_reassociation_keeps_detector_id_and_moves_target_state_one_to_one():
 
     assert selected[0][2].id == current.id
     assert cpu.selected_target == ("collect", descriptor, current.id)
-    assert ("collect", descriptor, current.id) in cpu.target_progress
-    assert ("collect", descriptor, current.id) in cpu.action_targets["old-action"]
-    assert old not in cpu.target_progress
+    assert old in cpu.target_progress
+    assert ("collect", descriptor, current.id) not in cpu.target_progress
+    assert cpu.action_targets["old-action"] == (old,)
 
 
 def test_predicted_and_merged_mouse_coordinates_stay_in_viewport():
@@ -640,6 +640,143 @@ def test_frontier_ranking_shares_one_shortest_path_traversal(monkeypatch):
     cpu._frontier_plan(Object(2, (200, 100), 12, .95, None))
 
     assert calls == [cpu._position_cell(cpu.player.point)]
+
+
+def test_blocked_confirmed_movement_counts_as_target_failure_from_empty_history():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.viewport = (300, 200)
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    descriptor = ("orange", None, "small")
+    target = Object(2, (150, 100), 12, .95, None)
+    cpu.visible = [("collect", descriptor, [target], .7)]
+    identity = ("collect", descriptor, target.id)
+    cpu.now = 1.0
+    assert cpu.dispatched(_step("ArrowRight"), ("collect",),
+        action_id="blocked-fresh", targets=(('collect', descriptor, target, .7),))
+    cpu.pending.confirmed_at = .1
+    result = cpu._feedback("completed", "blocked-fresh")
+
+    assert result["movement_status"] == "blocked"
+    assert result["outcomes"][0]["outcome"] == "blocked_movement"
+    assert cpu.target_failures[identity] == 1
+
+
+def test_repeated_close_target_no_progress_activates_recovery_from_empty_history():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.viewport = (300, 200)
+    descriptor = ("orange", None, "small")
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    cpu._remember_position(cpu.player.point)
+    target = Object(2, (112, 100), 12, .95, None)
+    identity = ("collect", descriptor, target.id)
+    for index in range(2):
+        action_id = f"close-no-progress-{index}"
+        cpu.now = float(index + 1)
+        action_target = Object(target.id, (112 + index * 8, 100), 12, .95, None)
+        current_target = Object(target.id, (120 + index * 8, 100), 12, .95, None)
+        cpu.visible = [("collect", descriptor, [current_target], .7)]
+        assert cpu.dispatched(_step("ArrowRight"), ("collect",), action_id=action_id,
+            targets=(("collect", descriptor, action_target, .7),))
+        cpu.pending.confirmed_at = cpu.now - .8
+        cpu.player = Object(1, (108 + index * 8, 100), 12, .95, (8, 0))
+        feedback = cpu._feedback("completed", action_id)
+        assert feedback["outcomes"][0]["outcome"] == "reached"
+
+    assert cpu.target_failures[identity] == 2
+    plan = cpu.navigation_decision(((cpu.visible[0][0], cpu.visible[0][1],
+        cpu.visible[0][2][0], .7),))
+    assert plan["mode"] in {"astar", "frontier"}
+
+
+def test_unrelated_measurement_does_not_clear_target_recovery_state():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    target = Object(2, (150, 100), 12, .95, None)
+    identity = ("collect", ("orange", None, "small"), target.id)
+    cpu.action_targets["unrelated"] = (identity,)
+    cpu.target_failures[identity] = 2
+    cpu.target_failure_positions[identity] = target.point
+
+    feedback = cpu.apply_measurement_feedback({"request_id": "wrong-resource",
+        "reward": .5, "attributed_action_ids": ["unrelated"],
+        "resource_indicator_changes": {"Nutrients": 1}})
+
+    assert feedback[0]["outcome"] == "objective_measurement_unconfirmed"
+    assert cpu.target_failures[identity] == 2
+    assert cpu.target_failure_positions[identity] == target.point
+
+
+def test_nearby_new_detector_id_does_not_inherit_target_identity_state():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.viewport = (300, 200)
+    descriptor = ("orange", None, "small")
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    previous = ("collect", descriptor, 2)
+    cpu.selected_target = previous
+    cpu.selected_target_point = (150, 100)
+    cpu.selected_target_size = 12
+    cpu.target_progress[previous] = {"initial_distance": 50, "last_distance": 20}
+    cpu.target_failures[previous] = 2
+    cpu.pending_achievement_confirmations[previous] = {"old": {"target_disappeared_near": True}}
+    cpu.action_targets["old-action"] = (previous,)
+    new_object = Object(3, (151, 100), 12, .95, None)
+    cpu.visible = [("collect", descriptor, [new_object], .7)]
+
+    selected = cpu.targets()
+
+    current = ("collect", descriptor, new_object.id)
+    assert selected[0][2].id == new_object.id
+    assert current not in cpu.target_progress
+    assert current not in cpu.target_failures
+    assert current not in cpu.pending_achievement_confirmations
+    assert cpu.action_targets["old-action"] == (previous,)
+
+
+def test_future_prediction_uses_filtered_position_while_object_keeps_measured_position():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import _TrackState
+
+    track = _TrackState(7, np.array([[100.], [80.], [10.], [-4.]]),
+        np.diag([4., 9., 16., 25.]), 2.0, 2.0, (103., 82.), 12., .9)
+    observed = track.as_object((3., 2.), measured_point=(103., 82.))
+    predicted = BehaviourController._predict_target(observed, .5, (300, 200))
+
+    assert observed.point == (103., 82.)
+    assert observed.predicted_point(.5) == (105., 78.)
+    assert predicted.point == (105., 78.)
+    assert predicted.forecast_uncertainty(.5) >= 0
+
+
+def test_graph_rebuild_aggregates_accumulated_node_visit_counts():
+    from agents._gcav4.behaviour import BehaviourController
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.navigation_cell_size = 10.0
+    cpu.navigation_graph.add_node((1, 1), position=(14., 14.), observed=True, visits=3)
+    cpu.navigation_graph.add_node((2, 2), position=(15., 15.), observed=True, visits=4)
+    cpu.movement_lengths.extend((30.0,) * 5)
+
+    cpu._adapt_navigation_resolution((30., 0.))
+
+    cell = cpu._position_cell((14., 14.))
+    assert cell == cpu._position_cell((15., 15.))
+    assert cpu.navigation_graph.nodes[cell]["visits"] == 7
 
 
 def test_blocked_movement_is_recorded_as_a_blocked_direction():
@@ -1147,7 +1284,7 @@ def test_repeated_blocked_route_retains_target_and_promotes_lateral_detour():
         assert result["movement_status"] == "blocked"
     selected = cpu.targets()
     assert selected[0][2].id == blocked_id
-    assert cpu.target_failures.get(("collect", ("orange", None, "small"), blocked_id), 0) == 0
+    assert cpu.target_failures.get(("collect", ("orange", None, "small"), blocked_id), 0) == 3
     _, detour_score, _, detour_behaviours = cpu.evaluate(_step("ArrowUp"), selected)
     assert detour_score > 0 and "collect" in detour_behaviours
 
@@ -2526,8 +2663,10 @@ def test_target_reassociation_preserves_navigation_baseline():
 
     new_identity = ("collect", descriptor, new_object.id)
     assert selected[0][2].id == new_object.id
-    assert cpu.target_progress[new_identity] == baseline
-    assert old_identity not in cpu.target_progress
+    assert cpu.target_progress[old_identity] == baseline
+    assert new_identity not in cpu.target_progress
+    assert cpu.target_failures[old_identity] == 1
+    assert new_identity not in cpu.target_failures
 
 
 def test_collection_measurements_require_resource_matching_target_behaviour():
@@ -2566,10 +2705,14 @@ def test_collection_measurements_require_resource_matching_target_behaviour():
     assert ("collect", ("orange", None, "small"), disappeared_battery.id) not in disappearance_cpu.resolved_targets
 
     battery_cpu, battery = controller_for("orange", "battery-action-matched")
+    battery_identity = ("collect", ("orange", None, "small"), battery.id)
+    battery_cpu.target_failures[battery_identity] = 2
+    battery_cpu.target_failure_positions[battery_identity] = battery.point
     battery_evidence = battery_cpu.apply_measurement_feedback({"request_id": "battery",
         "attributed_action_ids": ["battery-action-matched"], "reward": .4,
         "resource_indicator_changes": {"Battery": 2}})
     assert battery_evidence[0]["outcome"] == "resource_change_unconfirmed"
+    assert battery_identity not in battery_cpu.target_failures
 
     flower_cpu, flower = controller_for("pink", "flower-action")
     unrelated = flower_cpu.apply_measurement_feedback({"request_id": "battery",
@@ -2829,7 +2972,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.2.1-GCA-Starter"
+    assert label == "V4.2.2-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

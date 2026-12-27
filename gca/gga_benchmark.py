@@ -3056,7 +3056,7 @@ def resolve_registered_version(agent: str, requested: str | None = None,
     if agent == "gcastarter" and requested in {
             "V4.0.0", "V4.0.1", "V4.0.2", "V4.0.3", "V4.0.4", "V4.0.5",
             "V4.0.6", "V4.0.7", "V4.0.8", "V4.0.9", "V4.0.10", "V4.0.11",
-            "V4.0.12", "V4.1.0", "V4.2.0", "V4.2.1"} and registry is None:
+            "V4.0.12", "V4.1.0", "V4.2.0", "V4.2.1", "V4.2.2"} and registry is None:
         return f"{requested}-GCA-Starter"
     return str(requested) if requested is not None else latest_registered_version(agent, registry)
 
@@ -9024,4 +9024,16 @@ _VERSION_EXECUTION_PROFILES["V4.2.1-GCA-Starter"] = {
         "navigation work, and classifies target motion by velocity"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.2.1"}
+_VERSION_EXECUTION_PROFILES["V4.2.2-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.2.1-GCA-Starter"],
+    "starter_version": "V4.2.2",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.2.1-GCA-Starter"]["profile_description"] +
+        "; V4.2.2 counts confirmed blocked movement and repeated close-target "
+        "stagnation toward recovery, retains failure state for unrelated measurements, "
+        "requires tracker identity continuity for state reassociation, predicts from "
+        "filtered Kalman positions while preserving measured localization, and "
+        "preserves aggregated graph visit history across resolution rebuilds"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.2.2"}
