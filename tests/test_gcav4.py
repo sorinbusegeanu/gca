@@ -128,12 +128,28 @@ def test_lifecycle_attempt_id_correlates_physical_feedback_and_active_transition
         previous_execution_status="completed", previous_execution_attempt_id=start.attempt_id,
         lifecycle_ocr={"state": "active", "text": "Score: 0"},
         lifecycle_ocr_observation_id="active-1", lifecycle_ocr_source_timestamp_s=.2)
-    assert transition.state == "start"
-    active = controller.observe(_frame(), elapsed_s=.4, observation_id="active-2",
-        allowed_keys=("Space",), lifecycle_keys=("Space",), start_keys=("Space",),
+    assert transition.state == "active" and transition.transition_confirmed
+
+
+def test_completed_restart_input_hands_off_on_first_fresh_active_observation():
+    from io import BytesIO
+    from PIL import Image
+
+    from agents._gcav4.start_restart import StartRestart
+
+    controller = StartRestart(asynchronous_ocr=True)
+    controller.state = "restart"
+    controller._has_been_active = True
+    controller._previous_attempt = {"attempt_id": "restart-attempt",
+        "action": {"keys": ["Space"]}}
+    controller._recovery_from = Image.open(BytesIO(_frame())).convert("RGB")
+    transition = controller.observe(_frame(), elapsed_s=.4, observation_id="restarted",
+        allowed_keys=("Space",), lifecycle_keys=("Space",), restart_keys=("Space",),
+        previous_execution_status="completed",
+        previous_execution_attempt_id="restart-attempt",
         lifecycle_ocr={"state": "active", "text": "Score: 1"},
-        lifecycle_ocr_observation_id="active-2", lifecycle_ocr_source_timestamp_s=.4)
-    assert active.state == "active" and active.transition_confirmed
+        lifecycle_ocr_observation_id="restarted", lifecycle_ocr_source_timestamp_s=.4)
+    assert transition.state == "active" and transition.transition_confirmed
 
 
 def test_completed_score_and_indicator_feedback_credits_only_actions_in_source_interval():
@@ -618,6 +634,57 @@ def test_v8_response_application_updates_cpu_guidance_memory_and_measurements():
     assert {item["name"] for item in policy._objective_indicators} == {"Score", "Goal"}
 
 
+def test_strategy_response_processing_failure_preserves_prior_accepted_state(monkeypatch):
+    from types import SimpleNamespace
+
+    from agents._gcav4.agent import GcaV4Policy
+    from agents._gcav4.gameplay import GcaV4GameplayMixin
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    controls = SimpleNamespace(allowed_keys={"x"}, allow_clicks=False,
+        start_keys=(), restart_keys=(), lifecycle_keys=())
+    player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
+    import asyncio
+    asyncio.run(policy.activate(SimpleNamespace(game=SimpleNamespace(player=player))))
+    prior = _strategy()
+    prior["guidance"] = [prior["guidance"][0]]
+    prior["strategic_findings"] = "Previous accepted guidance."
+    policy.behaviour.install(prior)
+    policy._gameplay_plan = "Prior plan."
+    policy._objective_indicators = [{"name": "Prior", "kind": "score"}]
+    policy._last_score = 4.0
+    policy._last_measurements = {"score": 4.0, "indicator_values": []}
+    old_arms = set(policy.explorer.arms)
+
+    accepted = _strategy()
+    accepted["controls"]["movement"] = [{"key": "x", "direction": "right"}]
+    accepted["score"] = 99
+    accepted["gameplay_plan"] = "Replacement plan."
+
+    class CompletedTask:
+        def done(self):
+            return True
+
+        def result(self):
+            return (({"parsed": accepted, "usage": {}}, .2), 100)
+
+    def fail_processing(*_args, **_kwargs):
+        raise RuntimeError("measurement processing failed")
+
+    monkeypatch.setattr(GcaV4GameplayMixin, "_apply_strategic_measurements",
+        fail_processing)
+    policy.strategy.inflight = CompletedTask()
+    policy.strategy.source = {"request_id": "bad-commit", "score_generation": 0,
+        "source_observation_id": "obs", "source_timestamp_s": 1.0}
+    policy.strategy.harvest(policy, SimpleNamespace(t=1.2))
+    assert policy.behaviour.strategy["strategic_findings"] == "Previous accepted guidance."
+    assert policy._gameplay_plan == "Prior plan."
+    assert policy._objective_indicators == [{"name": "Prior", "kind": "score"}]
+    assert policy._last_score == 4.0 and policy._last_measurements["score"] == 4.0
+    assert set(policy.explorer.arms) == old_arms
+    assert policy.strategy.last_applied_request_id is None
+
+
 def test_strategy_caps_actual_screenshots_submitted_after_episode_activation():
     import asyncio
     from types import SimpleNamespace
@@ -712,6 +779,32 @@ def test_action_feedback_stays_pending_until_terminal_state_or_deadline():
     assert policy._resolve_action_feedback(previous, "pending", 2.6) == "unavailable"
     assert record["status"] == "unavailable"
     assert policy._resolve_action_feedback(previous, "completed", 2.7) == "completed"
+
+
+def test_action_terminal_status_and_completion_timestamp_are_latched_once():
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    previous = {"attempt_id": "latched-action"}
+    record = policy._register_action("latched-action", {"keys": ["ArrowRight"]},
+        None, None, 1.0)
+    assert policy._resolve_action_feedback(previous, "completed", 1.25) == "completed"
+    assert record["completed_at_s"] == 1.25
+    assert policy._resolve_action_feedback(previous, "failed", 1.5) == "completed"
+    assert policy._resolve_action_feedback(previous, "completed", 1.75) == "completed"
+    assert record["status"] == "completed" and record["completed_at_s"] == 1.25
+
+
+def test_lifecycle_recovery_clears_strategic_screenshot_history():
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    policy.strategy.frames.extend([(1.0, "old-1", _frame()),
+        (2.0, "old-2", _frame())])
+    policy.strategy.last_frame_at = 2.0
+    policy._invalidate_gameplay_context("recovery", 3.0)
+    assert not policy.strategy.frames
+    assert policy.strategy.last_frame_at == float("-inf")
 
 
 def test_decide_native_waits_for_unresolved_action_then_resumes_after_terminal_or_timeout():
@@ -851,7 +944,11 @@ def test_visual_guidance_increases_clearance_and_persists_after_target_disappear
     assert cpu.settling
     cpu.observe(_frame((165, 100), collection=False), 2.4)
     result = cpu.observe(_frame((165, 100), collection=False), 2.5)
-    assert {row["outcome"] for row in result["outcomes"]} == {"disappeared_near_player"}
+    assert {row["outcome"] for row in result["outcomes"]} == {"collected"}
+    resolved_id = result["outcomes"][0]["target_id"]
+    assert all(row[2].id != resolved_id for row in cpu.targets())
+    cpu.observe(_frame((165, 100), collection=True), 2.6)
+    assert cpu.targets()[0][2].id == resolved_id
     assert not cpu.settling
     assert len(cpu.strategy["guidance"]) == 2
 
@@ -900,6 +997,22 @@ def test_selected_target_identity_persists_when_another_target_becomes_nearer():
     assert cpu.targets()[0][2].id == selected_id
 
 
+def test_selected_target_identity_survives_temporary_detection_loss():
+    from agents._gcav4.behaviour import BehaviourController
+
+    cpu = BehaviourController()
+    strategy = _strategy()
+    strategy["guidance"] = [strategy["guidance"][0]]
+    cpu.install(strategy)
+    cpu.observe(_frame(), 1.0)
+    target_id = cpu.targets()[0][2].id
+    cpu.observe(_frame(collection=False), 1.1)
+    assert cpu.targets() == ()
+    assert cpu.selected_target is not None and cpu.selected_target[2] == target_id
+    cpu.observe(_frame(), 1.2)
+    assert cpu.targets()[0][2].id == target_id
+
+
 def test_reached_visible_target_is_not_immediately_selected_again():
     from agents._gcav4.behaviour import BehaviourController
 
@@ -915,7 +1028,82 @@ def test_reached_visible_target_is_not_immediately_selected_again():
     cpu.observe(_frame((160, 100)), 1.3, previous_action_id="reach-1")
     result = cpu.observe(_frame((160, 100)), 1.4, previous_action_id="reach-1")
     assert result["outcomes"][0]["outcome"] == "reached"
-    assert cpu.targets() == ()
+    target_id = result["outcomes"][0]["target_id"]
+    assert all(row[2].id != target_id for row in cpu.targets()) is False
+    assert not any(identity[2] == target_id for identity in cpu.resolved_targets)
+
+
+def test_behaviour_choice_returns_the_evaluated_action_for_execution():
+    from agents._gcav4.agent import GcaV4Policy
+    from agents._gcav4.perception import Object
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    policy._game_info = {"width": 300, "height": 200}
+    policy._viewport = (300, 200)
+    policy.behaviour.install(_strategy())
+    policy.behaviour.player = Object(1, (150, 100), 10, .95, None)
+    policy.behaviour.visible = [("collect", ("orange", None, "small"),
+        [Object(2, (175, 100), 10, .95, None)], .7)]
+    calls = []
+
+    def evaluate(step, targets):
+        calls.append((step, targets))
+        changed = {**step, "keys": ["ArrowLeft"], "mouse_buttons": ["left"]}
+        return changed, 1.0, .9, ("collect",)
+
+    policy.behaviour.evaluate = evaluate
+    selection = policy.behaviour_choice({("keys", ("ArrowLeft",)): 1.0})
+    assert len(calls) == 1
+    assert selection["step"]["keys"] == ["ArrowLeft"]
+    assert selection["step"]["mouse_buttons"] == ["left"]
+    assert selection["targets"] == calls[0][1]
+
+
+def test_decide_native_dispatches_the_same_behaviour_candidate_it_scored():
+    import asyncio
+    from types import SimpleNamespace
+
+    from agents._gcav4.agent import GcaV4Policy
+    from harnesses.base import HarnessObservation
+
+    class ActiveLifecycle:
+        def observe(self, *args, **kwargs):
+            return SimpleNamespace(state="active", owns_input=False,
+                action=None, attempt_id=None)
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        controls = SimpleNamespace(allowed_keys={"ArrowRight", "ArrowUp", "ArrowLeft"},
+            allow_clicks=True, start_keys=(), restart_keys=(), lifecycle_keys=())
+        player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
+        await policy.activate(SimpleNamespace(game=SimpleNamespace(player=player,
+            game_rules="Move." , width=300, height=200)))
+        policy._start_restart = ActiveLifecycle()
+        policy._tesseract_executable = None
+        policy.behaviour.install(_strategy())
+        evaluated = []
+
+        def evaluate(step, targets):
+            evaluated.append((step, targets))
+            return {**step, "keys": ["ArrowLeft"], "mouse_buttons": ["left"],
+                "mouse_position": [.4, .5]}, 1.0, .9, ("collect",)
+
+        policy.behaviour.evaluate = evaluate
+        try:
+            result = await policy.decide(HarnessObservation(1, 1.0,
+                image_bytes=_frame(), observation_id="behaviour-candidate",
+                public_info={"width": 300, "height": 200}))
+            return policy, result, evaluated
+        finally:
+            await policy.finish_episode()
+
+    policy, result, evaluated = asyncio.run(exercise())
+    action = result.decision.plan.actions[0]
+    assert len(evaluated) == sum(arm != ("idle",) for arm in policy.explorer.arms)
+    assert action["keys"] == ["ArrowLeft"]
+    assert action["buttons"] == ["left"]
+    assert (action["x"], action["y"]) == (120, 100)
+    assert policy._last_native_action["step"]["keys"] == ["ArrowLeft"]
 
 
 def test_movement_learning_rejects_displacement_opposite_confirmed_action():
@@ -933,6 +1121,25 @@ def test_movement_learning_rejects_displacement_opposite_confirmed_action():
     cpu.observe(_frame((140, 100)), 1.3, previous_action_id="right-1")
     cpu.observe(_frame((140, 100)), 1.4, previous_action_id="right-1")
     assert cpu.effects[("ArrowRight",)] == (8.0, 0.0)
+
+
+def test_completed_input_without_validated_displacement_is_not_movement():
+    from agents._gcav4.behaviour import BehaviourController
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.effects[("ArrowRight",)] = (8.0, 0.0)
+    cpu.observe(_frame(), 1.0)
+    step = _step("ArrowRight")
+    assert cpu.dispatched(step, ("collect",), action_id="no-motion")
+    cpu.observe(_frame(), 1.2, previous_step=step,
+        previous_action_id="no-motion", physical="completed")
+    cpu.observe(_frame(), 1.5, previous_action_id="no-motion")
+    outcome = cpu.observe(_frame(), 2.0, previous_action_id="no-motion")
+    assert outcome["input_execution_completed"] is True
+    assert outcome["movement_confirmed"] is False
+    assert cpu.effects[("ArrowRight",)] == (8.0, 0.0)
+    assert outcome["outcomes"][0]["outcome"] != "distance_improved"
 
 
 def test_visual_descriptor_is_primary_and_motion_is_fallback(monkeypatch):

@@ -913,6 +913,30 @@ def test_changed_evidence_merges_contradictory_findings_with_provenance(tmp_path
     assert 'V81-05' in item['registered_issue_evidence']
 
 
+def test_registered_issue_excerpt_reads_markdown_table_rows_and_exact_ids():
+    register = """| Issue | Category | Current evidence | Next action |
+|---|---|---|---|
+| V81-05 · Lifecycle issue | Defect | Table evidence. | Verify lifecycle. |
+| V81-050 · Different issue | Defect | Other evidence. | Other action. |
+"""
+    excerpt = staged._registered_issue_excerpt(register, 'V81-05')
+    assert 'Table evidence.' in excerpt
+    assert 'V81-050' not in excerpt
+    assert staged._registered_issue_excerpt(register, 'V81-050') != excerpt
+
+
+def test_registered_issue_excerpt_keeps_legacy_heading_sections():
+    register = """## V81-05 · Lifecycle issue
+Evidence: legacy format.
+
+## V81-06 · Next issue
+Other evidence.
+"""
+    excerpt = staged._registered_issue_excerpt(register, 'V81-05')
+    assert 'Evidence: legacy format.' in excerpt
+    assert 'V81-06' not in excerpt
+
+
 def test_structured_classification_updates_and_roadmap_labels_are_validated(tmp_path, monkeypatch):
     valid = result()
     valid['updated_classification']['target_version'] = 'V999'

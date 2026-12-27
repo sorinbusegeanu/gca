@@ -357,19 +357,47 @@ class Strategy:
             next_plan = retain_gameplay_plan(policy._gameplay_plan, accepted["gameplay_plan"])
             next_indicators = merge_objective_indicators(
                 policy._objective_indicators, accepted["objective_indicators"])
-            policy.explorer.install_control_bindings(
+            # Prepare the entire accepted response against isolated state. Measurement
+            # processing can credit UCB arms and update baselines, so it must finish
+            # before any live strategy component is replaced.
+            staged = copy.copy(policy)
+            staged.explorer = copy.deepcopy(policy.explorer)
+            staged.behaviour = copy.copy(policy.behaviour)
+            for name, value in vars(policy.behaviour).items():
+                if name in {"detector", "motion_detector"}:
+                    setattr(staged.behaviour, name, value)
+                else:
+                    setattr(staged.behaviour, name, copy.deepcopy(value))
+            staged._processed_measurement_ids = deque(
+                policy._processed_measurement_ids,
+                maxlen=policy._processed_measurement_ids.maxlen)
+            staged._processed_measurement_id_set = set(
+                policy._processed_measurement_id_set)
+            staged._objective_indicators = next_indicators
+            staged._gameplay_plan = next_plan
+            staged.explorer.install_control_bindings(
                 accepted["controls"], *policy.strategy_controls())
-            policy.behaviour.install(accepted)
-            policy._gameplay_plan = next_plan
-            policy._objective_indicators = next_indicators
+            staged.behaviour.install(accepted)
             result.update(state="completed", guidance_count=len(accepted["guidance"]), **accepted)
             previous_measurement_time = policy._last_measurement_source_timestamp_s
             source_timestamp_s = float(source["source_timestamp_s"])
             source["measurement_interval_s"] = ([float(previous_measurement_time), source_timestamp_s]
                 if previous_measurement_time is not None else None)
-            measurements = policy._apply_strategic_measurements(accepted, source, observation)
+            from .gameplay import GcaV4GameplayMixin
+            measurements = GcaV4GameplayMixin._apply_strategic_measurements(
+                staged, accepted, source, observation)
+            staged._last_measurement_source_timestamp_s = source_timestamp_s
+
+            # Commit is intentionally a short set of non-failing attribute swaps.
+            policy.explorer = staged.explorer
+            policy.behaviour = staged.behaviour
+            policy._gameplay_plan = staged._gameplay_plan
             policy._objective_indicators = next_indicators
-            policy._last_measurement_source_timestamp_s = source_timestamp_s
+            policy._last_score = staged._last_score
+            policy._last_measurements = staged._last_measurements
+            policy._processed_measurement_ids = staged._processed_measurement_ids
+            policy._processed_measurement_id_set = staged._processed_measurement_id_set
+            policy._last_measurement_source_timestamp_s = staged._last_measurement_source_timestamp_s
             self.last_applied_request_id = source["request_id"]
             policy._emit_debug_event("gca_v4.measurement", {
                 **measurements, "source_observation_id": source["source_observation_id"],

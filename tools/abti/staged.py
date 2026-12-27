@@ -505,11 +505,25 @@ def _merge_decision_assessments(primary, fallback):
 
 def _registered_issue_excerpt(register, issue_id):
     heading = re.search(rf'^##\s+{re.escape(issue_id)}\b', register, flags=re.MULTILINE)
-    if not heading:
-        return ''
-    end = re.search(r'^##\s+', register[heading.end():], flags=re.MULTILINE)
-    stop = heading.end() + end.start() if end else len(register)
-    return register[heading.start():stop].strip()
+    if heading:
+        end = re.search(r'^##\s+', register[heading.end():], flags=re.MULTILINE)
+        stop = heading.end() + end.start() if end else len(register)
+        return register[heading.start():stop].strip()
+
+    # The active issue register is a Markdown table. Match the complete ID in
+    # the first cell so an ID such as V81-05 cannot also match V81-050.
+    lines = register.splitlines()
+    for index, line in enumerate(lines):
+        cells = line.strip().split('|')
+        if len(cells) < 3:
+            continue
+        first_cell = cells[1].strip()
+        if re.fullmatch(rf'{re.escape(issue_id)}(?:\s*·.*)?', first_cell):
+            start = index
+            if index >= 2 and '| Issue |' in lines[index - 2]:
+                start = index - 2
+            return '\n'.join(lines[start:index + 1]).strip()
+    return ''
 
 
 def _compact_prior_investigation(value):

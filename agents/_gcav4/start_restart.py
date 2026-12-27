@@ -1022,7 +1022,7 @@ class StartRestart:
             self._deferred_execution_feedback = {
                 "attempt_id": previous_execution_attempt_id,
                 "status": previous_execution_status}
-            if self.state == "start" and previous_execution_status == "completed":
+            if self.state in {"start", "restart"} and previous_execution_status == "completed":
                 self._yield_gameplay_after_attempt = True
         if (not stable and not recovery_fresh and
                 not (lifecycle_recognition is not None and
@@ -1131,7 +1131,7 @@ class StartRestart:
                     self._previous_attempt = None
                     self._yield_gameplay_after_attempt = True
                     self._deferred_execution_feedback = None
-                if self._yield_gameplay_after_attempt and prior_state == "start":
+                if self._yield_gameplay_after_attempt and prior_state in {"start", "restart"}:
                     # A changed, unclassified screen after the start input
                     # is a gameplay handoff. Declared lifecycle keys alone
                     # do not establish that another recovery screen exists.
@@ -1146,7 +1146,9 @@ class StartRestart:
                 if recognized_observation_id != self._active_observation_id:
                     self._active_observation_id = recognized_observation_id
                     self._active_confirmations += 1
-                if self._active_confirmations >= 2:
+                confirmed_handoff = (matched_attempt and
+                    previous_execution_status == "completed")
+                if self._active_confirmations >= (1 if confirmed_handoff else 2):
                     if (self._recovery_from is not None and self._last_confirmed_action is not None):
                         self.successful_lifecycle_actions.append({
                             "screen_reference": self._recovery_from.copy(),

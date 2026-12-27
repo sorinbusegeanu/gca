@@ -238,10 +238,11 @@ class GcaV4GameplayMixin:
             return self._decision(None, "movement_settling")
         else:
             arm_scores = self._ucb_scores()
-            chosen_arm = self.behaviour_choice(arm_scores)
+            selection = self.behaviour_choice(arm_scores)
+            chosen_arm = selection["arm"]
         native = _arm_action(chosen_arm, self.explorer, self._game_info, self._viewport)
-        step, _, _, kinds = self.behaviour.evaluate(
-            _action_step(native, self._viewport), self.behaviour.targets())
+        step = selection["step"]
+        kinds = selection["kinds"]
         native = _merge_behaviour(native, step, self._viewport)
         self._last_arm = chosen_arm
         self.explorer.arm = chosen_arm
@@ -251,7 +252,8 @@ class GcaV4GameplayMixin:
             self._register_action(action_id, native, chosen_arm, step, float(observation.t))
             self._last_native_action = {"attempt_id": action_id, "step": step,
                 "action": native, "arm": chosen_arm, "lifecycle": False}
-            self.behaviour.dispatched(step, kinds, action_id=action_id)
+            self.behaviour.dispatched(step, kinds, action_id=action_id,
+                targets=selection["targets"])
             self.explorer.record_execution_attempt(action_id, chosen_arm)
         else:
             self._last_native_action = None
@@ -296,6 +298,8 @@ class GcaV4GameplayMixin:
         record = self._action_records.get(action_id)
         if record is None:
             return physical
+        if record["status"] in {"completed", "failed"}:
+            return record["status"]
         if physical in {"completed", "failed"}:
             record["status"] = physical
             if physical == "completed":
@@ -317,6 +321,9 @@ class GcaV4GameplayMixin:
         self._last_score = None
         self._last_measurements = None
         self._last_measurement_source_timestamp_s = None
+        if self.strategy is not None:
+            self.strategy.frames.clear()
+            self.strategy.last_frame_at = float("-inf")
         if self.behaviour is not None:
             self.behaviour.pending = None
         self.explorer.reset_score_baseline(reason="lifecycle_recovery",
@@ -352,21 +359,24 @@ class GcaV4GameplayMixin:
         controller = self.behaviour
         baseline = max(scores, key=scores.get)
         if controller.strategy is None or controller.player is None:
-            return baseline
+            native = _arm_action(baseline, self.explorer, self._game_info, self._viewport)
+            return {"arm": baseline, "step": _action_step(native, self._viewport),
+                    "kinds": (), "targets": ()}
         targets = controller.targets()
         behaviour_scores, proposals, confidence = {}, {}, 0.0
         for arm in scores:
             step = _arm_step(arm, self.explorer, self._game_info, self._viewport)
             proposed, score, quality, kinds = controller.evaluate(step, targets)
             behaviour_scores[arm] = score
-            proposals[arm] = proposed, kinds
+            proposals[arm] = proposed, kinds, targets
             confidence = max(confidence, quality)
         reliability = (sum(controller.reliability.values()) / len(controller.reliability)
                        if controller.reliability else 0.7)
         weight = self._guidance_weight * confidence * max(0.2, min(1.0, reliability))
         selected = combine_scores(scores, behaviour_scores, weight)
         self._last_guidance_weight = weight
-        return selected
+        return {"arm": selected, "step": proposals[selected][0],
+                "kinds": proposals[selected][1], "targets": proposals[selected][2]}
 
     def _decision(self, action, note):
         from harnesses.actions import ActionPlan
