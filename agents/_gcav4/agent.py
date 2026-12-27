@@ -43,8 +43,12 @@ class GcaV4Policy(GcaV4GameplayMixin):
         else:
             from agents.gamescaling import GameScalingProposalClient
             endpoint = (config.get("gcav4_api_url") or config.get("gamescaling_api_url") or
-                        os.environ.get("MODEL_API_URL") or os.environ.get("MODEL_BASE_URL") or
-                        "http://127.0.0.1:8000/v1")
+                        os.environ.get("GAMESCALING_API_URL") or
+                        os.environ.get("MODEL_API_URL") or os.environ.get("MODEL_BASE_URL"))
+            if not endpoint:
+                raise ValueError("V4 Gamescaling inference needs gcav4_api_url, "
+                    "gamescaling_api_url, or GAMESCALING_API_URL; refusing the implicit "
+                    "127.0.0.1:8000 endpoint")
             self.strategic_model_id = str(config.get("gcav4_model") or config.get("gamescaling_model") or "gamescaling")
             self.client = GameScalingProposalClient(base_url=str(endpoint),
                 model=self.strategic_model_id,
@@ -53,11 +57,11 @@ class GcaV4Policy(GcaV4GameplayMixin):
                 max_tokens=int(config.get("gcav4_max_tokens", config.get("gamescaling_max_tokens", 512))),
                 timeout_s=float(config.get("gcav4_timeout_s", config.get("gamescaling_timeout_s", 120))),
                 history_len=int(config.get("gcav4_history_len", config.get("gamescaling_history_len", 5))),
-                reasoning=bool(config.get("gcav4_reasoning", True)),
+                reasoning=bool(config.get("gcav4_reasoning", False)),
                 reasoning_effort=config.get("gcav4_reasoning_effort"),
                 strata_prefix_cache=bool(config.get("gcav4_prefix_cache", False)))
         self.strategic_prompt_variant = "v8"
-        self.strategy = Strategy()
+        self.strategy = Strategy(max_images=int(config.get("gcav4_max_images", 10)))
         self.explorer = V4UCBExplorer(seed=self._explorer_seed)
         self.behaviour = BehaviourController()
         self._initialize_configuration(config)

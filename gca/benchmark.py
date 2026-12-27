@@ -488,7 +488,8 @@ def parser() -> argparse.ArgumentParser:
                         help="GGA execution runtime; official Kaggle runtime is the default")
     result.add_argument("--hybrid-config", choices=("V3-A", "V3-B", "V3-C", "V5.1", "V6", "V6.3-4B", "V6.3-4B-Native", "V6.4-4B-Native", "V6.4-4B-Structured", "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K", "V7", "V7.1", "V8.0", "V8.1"),
                         help="named hybrid experiment profile; V6.3-4B-Native uses the native Qwen action format")
-    result.add_argument("--games", help="comma-separated game ids; defaults to the selected suite")
+    result.add_argument("--games", "--game", dest="games",
+                        help="comma-separated game ids; --game selects one game")
     result.add_argument("--tasks", help="comma-separated exact task ids or numeric suffixes; defaults to all")
     result.add_argument("--model", default=baseline.get("model", DEFAULT_MODEL), help="model id/profile used by the selected agent")
     result.add_argument("--reasoning-effort", choices=("low", "medium", "high", "xhigh"), default=baseline.get("reasoning_effort", DEFAULT_EFFORT))
@@ -519,6 +520,24 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--gamescaling-timeout-s", type=float, default=30.0)
     result.add_argument("--gamescaling-history-len", type=int, default=5)
     result.add_argument("--gamescaling-reasoning", action=argparse.BooleanOptionalAction, default=True)
+    result.add_argument("--strategic-prompt", choices=("v8",), default="v8",
+                        help="V4 strategic prompt contract (default: v8)")
+    result.add_argument("--qwen4", action="store_true", default=False,
+                        help="select qwen4-35b-a3b-compact for V4 strategic inference")
+    result.add_argument("--reasoning", choices=("off", "low", "medium", "high", "xhigh"),
+                        default="off", help="V4 strategic inference reasoning (default: off)")
+    result.add_argument("--max-words", type=int, default=300,
+                        help="maximum strategic findings words; gameplay plan remains 50 words")
+    result.add_argument("--llm-freq", type=float, default=10.0,
+                        help="seconds between V4 strategic requests (default: 10)")
+    result.add_argument("--sample-freq", type=float, default=0.6,
+                        help="seconds between V4 screenshot samples (default: 0.6)")
+    result.add_argument("--llm-img", type=int, default=10,
+                        help="V4 screenshot buffer capacity and images per request (default: 10)")
+    result.add_argument("--wait-llm-call", type=float, default=10.0,
+                        help="delay before the first V4 strategic request (default: 10)")
+    result.add_argument("--html", action="store_true",
+                        help="retain diagnostic HTML timelines for the benchmark")
     result.add_argument("--hybrid-guidance-max-age-s", type=float, default=30.0,
                         help="maximum source-observation age for strategic guidance")
     result.add_argument("--hybrid-immediate-max-age-s", type=float, default=1.0,
@@ -575,10 +594,11 @@ def parser() -> argparse.ArgumentParser:
                         help="key-down to next key-down cadence for repeated discrete presses")
     result.add_argument("--seed", type=int, default=(baseline.get("seeds") or [DEFAULT_SEED])[0])
     result.add_argument("--runs", type=int, default=1, help="number of sequential benchmark runs (GGA practice suite)")
-    result.add_argument("--duration-s", type=float, help="per-game real-time duration; GGA default is ten minutes")
+    result.add_argument("--duration-s", "--duration", dest="duration_s", type=float,
+                        help="per-game real-time duration; GGA default is ten minutes")
     result.add_argument("--artifact-profile", choices=("lean", "diagnostic"), default="lean",
                         help="benchmark evidence volume (default: lean)")
-    result.add_argument("--abti-debug", action="store_true",
+    result.add_argument("--abti-debug", "--debug", dest="abti_debug", action="store_true",
                         help="retain ABTI functional transitions and targeted screenshots for official GGA episodes")
     result.add_argument("--action-interval-s", type=float,
                         help="delay between agent action plans; browser-dataset defaults to 0.2 seconds")

@@ -139,6 +139,29 @@ class V4UCBExplorer:
         self.arms = self._build_arms()
         self.last_kind = "skip"
 
+    def install_control_bindings(self, controls, allowed_keys, mouse_buttons):
+        """Add UCB arms from validated V8 bindings supported by the game."""
+        allowed = {str(key) for key in allowed_keys}
+        keys = {row["key"] for row in controls.get("movement", ())
+                if row.get("key") in allowed}
+        for name in ("attack", "interact", "shoot"):
+            key = controls.get(name, {}).get("key")
+            if key in allowed:
+                keys.add(key)
+        available_buttons = {str(button) for button in mouse_buttons}
+        buttons = {controls.get(name, {}).get("mouse_button")
+                   for name in ("attack", "interact", "shoot")}
+        buttons.discard(None)
+        buttons &= available_buttons
+        if controls.get("aim") == "cursor" and "left" in available_buttons:
+            buttons.add("left")
+        self.brief["keys"] = sorted(keys)
+        self.brief["mouse_buttons"] = sorted(buttons)
+        self.brief["mouse"] = bool(buttons)
+        self.brief["fire"] = bool(controls.get("shoot", {}).get("key") in allowed or
+                                   controls.get("shoot", {}).get("mouse_button") in buttons)
+        self.arms = list(dict.fromkeys([*self.arms, *self._build_arms()]))
+
     def reset_score_baseline(self, *, reason: str = "unspecified",
                              source_observation_id: str | None = None,
                              source_timestamp_s: float | None = None,

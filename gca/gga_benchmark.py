@@ -6868,13 +6868,22 @@ async def run_gga_benchmark(args) -> int:
         resolve_registered_version(agent_kind, requested_version))
     args.benchmark_version = benchmark_version
     execution_profile = _version_execution_profile(benchmark_version)
-    if execution_profile.get("starter_architecture") == "target_v4":
-        args.gcastarter_strategic_prompt_variant = "v8"
-        args.gcastarter_initial_wait_s = 0.0
-        args.gamescaling_reasoning_effort = execution_profile["starter_reasoning_effort"]
-    artifact_profile = getattr(args, "artifact_profile", None) or execution_profile.get(
-        "artifact_profile", "lean")
-    abti_debug = bool(getattr(args, "abti_debug", False))
+    target_v4 = agent_kind == "gcastarter" and execution_profile.get(
+        "starter_architecture") == "target_v4"
+    if target_v4:
+        # V4 has its own options and deliberately does not inherit V3 script limits.
+        args.gcastarter_strategic_prompt_variant = getattr(args, "strategic_prompt", "v8")
+        args.gamescaling_model = ("qwen4-35b-a3b-compact"
+            if getattr(args, "qwen4", False) or
+               getattr(args, "gamescaling_model", "gamescaling") in {None, "gamescaling"}
+            else args.gamescaling_model)
+        args.gamescaling_reasoning_effort = (None if getattr(args, "reasoning", "off") == "off"
+            else getattr(args, "reasoning", None))
+        if not getattr(args, "gamescaling_api_url", None):
+            args.gamescaling_api_url = "http://127.0.0.1:8080/v1"
+    artifact_profile = ("diagnostic" if getattr(args, "html", False) else
+        getattr(args, "artifact_profile", None) or execution_profile.get("artifact_profile", "lean"))
+    abti_debug = bool(getattr(args, "abti_debug", False) or getattr(args, "html", False))
     if artifact_profile not in {"lean", "diagnostic"}:
         raise SystemExit("artifact profile must be lean or diagnostic")
     duration_s = float(args.duration_s or execution_profile.get("duration_s_per_game") or GGA_DEFAULT_DURATION_S)
@@ -7001,6 +7010,24 @@ async def run_gga_benchmark(args) -> int:
                       if agent_kind in {"lumine2", "lumine2-cpu"} else
                       getattr(args, "gamescaling_model", "gamescaling")
                       if agent_kind == "gamescaling" else args.model),
+            "agent": agent_kind,
+            "benchmark_version": benchmark_version,
+            "gcastarter_architecture": (execution_profile.get("starter_architecture")
+                if agent_kind == "gcastarter" else None),
+            "gcav4_strategic_prompt": getattr(args, "strategic_prompt", "v8")
+                if target_v4 else None,
+            "gcav4_reasoning": bool(getattr(args, "reasoning", "off") != "off")
+                if target_v4 else None,
+            "gcav4_reasoning_effort": getattr(args, "reasoning", "off") if target_v4 else None,
+            "gcav4_strategy_interval_s": getattr(args, "llm_freq", 10.0) if target_v4 else None,
+            "gcav4_initial_wait_s": getattr(args, "wait_llm_call", 10.0) if target_v4 else None,
+            "gcav4_screenshot_frequency_s": getattr(args, "sample_freq", 0.6) if target_v4 else None,
+            "gcav4_max_words": getattr(args, "max_words", 300) if target_v4 else None,
+            "gcav4_max_images": getattr(args, "llm_img", 10) if target_v4 else None,
+            "artifact_profile": artifact_profile,
+            "abti_debug": abti_debug,
+            **({"gcastarter_max_scripts": getattr(args, "gcastarter_max_scripts", 30)}
+                if agent_kind == "gcastarter" and not target_v4 else {}),
             "reasoning_effort": args.reasoning_effort,
             "model_thinking": (getattr(args, "model_thinking", None) or
                                ("medium" if agent_kind == "hybrid" and args.model.startswith("gpt-")
@@ -7160,8 +7187,8 @@ async def run_gga_benchmark(args) -> int:
             if agent_kind == "gcastarter" else None,
         "gcastarter_initial_wait_s": getattr(args, "gcastarter_initial_wait_s", 10.0)
             if agent_kind == "gcastarter" else None,
-        "gcastarter_max_scripts": getattr(args, "gcastarter_max_scripts", 30)
-            if agent_kind == "gcastarter" else None,
+        **({"gcastarter_max_scripts": getattr(args, "gcastarter_max_scripts", 30)}
+            if agent_kind == "gcastarter" and not target_v4 else {}),
         "gcastarter_max_words": getattr(args, "gcastarter_max_words", 50)
             if agent_kind == "gcastarter" else None,
         "gcastarter_screenshot_frequency_s": getattr(
@@ -7173,6 +7200,20 @@ async def run_gga_benchmark(args) -> int:
         "gcastarter_strategic_prompt_variant": getattr(
             args, "gcastarter_strategic_prompt_variant", "v1")
             if agent_kind == "gcastarter" else None,
+        "gcav4_strategic_prompt": getattr(args, "strategic_prompt", "v8")
+            if target_v4 else None,
+        "gcav4_reasoning": bool(getattr(args, "reasoning", "off") != "off")
+            if target_v4 else None,
+        "gcav4_reasoning_effort": getattr(args, "reasoning", "off")
+            if target_v4 else None,
+        "gcav4_strategy_interval_s": getattr(args, "llm_freq", 10.0)
+            if target_v4 else None,
+        "gcav4_initial_wait_s": getattr(args, "wait_llm_call", 10.0)
+            if target_v4 else None,
+        "gcav4_screenshot_frequency_s": getattr(args, "sample_freq", 0.6)
+            if target_v4 else None,
+        "gcav4_max_words": getattr(args, "max_words", 300) if target_v4 else None,
+        "gcav4_max_images": getattr(args, "llm_img", 10) if target_v4 else None,
         "use_agent57": bool(getattr(args, "use_agent57", False)) if agent_kind == "gcastarter" else False,
         "gcastarter_json_action_prompt_variant": getattr(
             args, "gcastarter_json_action_prompt_variant", None) if agent_kind == "gcastarter" else None,
@@ -7426,7 +7467,8 @@ async def run_gga_benchmark(args) -> int:
             "gcastarter_backend": getattr(args, "gcastarter_backend", "gamescaling"),
             "gcastarter_llm_frequency_s": getattr(args, "gcastarter_llm_frequency_s", 10.0),
             "gcastarter_initial_wait_s": getattr(args, "gcastarter_initial_wait_s", 10.0),
-            "gcastarter_max_scripts": getattr(args, "gcastarter_max_scripts", 30),
+            **({"gcastarter_max_scripts": getattr(args, "gcastarter_max_scripts", 30)}
+                if not target_v4 else {}),
             "gcastarter_max_words": getattr(args, "gcastarter_max_words", 50),
             "gcastarter_screenshot_frequency_s": getattr(
                 args, "gcastarter_screenshot_frequency_s", 0.6),
@@ -7449,12 +7491,22 @@ async def run_gga_benchmark(args) -> int:
             "gcav4_backend": getattr(args, "gcastarter_backend", "gamescaling"),
             "gcav4_model": getattr(args, "gamescaling_model", "gamescaling"),
             "gcav4_api_url": getattr(args, "gamescaling_api_url", None) or
-                getattr(args, "model_endpoint", None),
+                getattr(args, "model_endpoint", None) or
+                ("http://127.0.0.1:8080/v1" if target_v4 and
+                    getattr(args, "qwen4", False) else None),
             "gcav4_api_key": getattr(args, "gamescaling_api_key", None),
             "gcav4_max_tokens": getattr(args, "gamescaling_max_tokens", 512),
             "gcav4_timeout_s": getattr(args, "gamescaling_timeout_s", 120.0),
             "gcav4_history_len": getattr(args, "gamescaling_history_len", 5),
-            "gcav4_debug": bool(getattr(args, "gcastarter_debug", False)),
+            "gcav4_debug": bool(getattr(args, "gcastarter_debug", False) or abti_debug),
+            "gcav4_strategic_prompt": getattr(args, "strategic_prompt", "v8"),
+            "gcav4_reasoning": bool(getattr(args, "reasoning", "off") != "off"),
+            "gcav4_reasoning_effort": getattr(args, "reasoning", "off"),
+            "gcav4_strategy_interval_s": getattr(args, "llm_freq", 10.0),
+            "gcav4_initial_wait_s": getattr(args, "wait_llm_call", 10.0),
+            "gcav4_screenshot_frequency_s": getattr(args, "sample_freq", 0.6),
+            "gcav4_max_words": getattr(args, "max_words", 300),
+            "gcav4_max_images": getattr(args, "llm_img", 10),
             "gcav4_lifecycle_ocr": "tesseract",
             "gamescaling_api_url": getattr(args, "gamescaling_api_url", None) or
                 getattr(args, "model_endpoint", None),

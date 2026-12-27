@@ -1910,6 +1910,37 @@ def test_abti_gcastarter_defaults_to_codex_backend_and_forwards_explicit_backend
     assert command[command.index("--duration-s") + 1] == "60"
 
 
+def test_abti_forwards_v4_strategic_cli_settings_to_benchmark(tmp_path, monkeypatch):
+    monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
+    commands = []
+
+    class FakeProcess:
+        def __init__(self, command, **kwargs):
+            commands.append(command)
+            self.stdout = iter(())
+        def wait(self):
+            return 1
+
+    monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
+    assert abti_cli.main(["benchmark", "--agent", "gcastarter",
+        "--version", "V4.0.1-GCA-Starter", "--game", "blarglike",
+        "--duration", "30", "--debug", "--html", "--qwen4",
+        "--strategic-prompt", "v8", "--reasoning", "off", "--max-words", "100",
+        "--llm-freq", "6", "--sample-freq", "0.3", "--llm-img", "10",
+        "--wait-llm-call", "10", "--run-id", "gcav4-cli-propagation"]) == 1
+    command = commands[0]
+    assert command[command.index("--gcastarter-backend") + 1] == "gamescaling"
+    for option, expected in (("--strategic-prompt", "v8"), ("--reasoning", "off"),
+            ("--max-words", "100"), ("--llm-freq", "6.0"),
+            ("--sample-freq", "0.3"), ("--llm-img", "10"),
+            ("--wait-llm-call", "10.0"), ("--game", "blarglike"),
+            ("--duration-s", "30")):
+        if option == "--game":
+            option = "--games"
+        assert command[command.index(option) + 1] == expected
+    assert "--qwen4" in command and "--html" in command and "--abti-debug" in command
+
+
 @pytest.mark.parametrize("artifact_profile", ["lean", "diagnostic"])
 def test_abti_artifact_access_accepts_profile_specific_files(tmp_path, monkeypatch, artifact_profile):
     source = tmp_path / "repo"

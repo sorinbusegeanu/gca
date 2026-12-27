@@ -44,6 +44,7 @@ class Movement:
     moved: bool = False
     confirmed_at: float | None = None
     strategies: tuple = ()
+    action_id: str | None = None
 
 
 class BehaviourController:
@@ -160,7 +161,7 @@ class BehaviourController:
         return Object(candidate.id, tuple(point * scale for point in candidate.point),
                       candidate.size * scale, .86, None)
 
-    def observe(self, image, now, *, previous_step=None, physical=None):
+    def observe(self, image, now, *, previous_step=None, previous_action_id=None, physical=None):
         self.now = now
         self.player, self.visible = None, []
         self.localization_source = None
@@ -203,20 +204,25 @@ class BehaviourController:
                        min(6, (obj.size + self.player.size) / 4)]
             if targets:
                 self.visible.append((row["behaviour"], _descriptor(row["target"]), targets))
-        return self._feedback(physical)
+        return self._feedback(physical, previous_action_id)
 
-    def _feedback(self, physical):
+    def _feedback(self, physical, action_id=None):
         move = self.pending
         if not move:
             return None
+        if move.action_id is not None and action_id != move.action_id:
+            return None
         if physical in {"failed", "mismatch", "interrupted", "error", "timeout"}:
             self.pending = None
-            return None
+            return {"outcome": "execution_failed", "action_id": move.action_id,
+                    "guided_behaviours": move.strategies, "outcomes": []}
         if physical == "completed" and move.confirmed_at is None:
             move.confirmed_at = self.now
         if move.confirmed_at is None:
-            if physical != "pending" and self.now - move.started >= 4:
+            if physical == "unavailable" and self.now - move.started >= 1.5:
                 self.pending = None
+                return {"outcome": "execution_unavailable", "action_id": move.action_id,
+                        "guided_behaviours": move.strategies, "outcomes": []}
             return None
         expired = self.now - move.confirmed_at >= .75
         if self.player is None:
@@ -355,8 +361,12 @@ class BehaviourController:
             scores.append(-.9)
         return changed, sum(scores), max(weights, default=0), tuple(dict.fromkeys(active))
 
-    def dispatched(self, step, strategies):
+    def dispatched(self, step, strategies, action_id=None):
         if not self.player:
-            return
+            return False
+        if self.pending is not None:
+            return False
         self.pending = Movement(self.movement_keys(step), self.player.point, self.now,
-            self.targets(), self.player.confidence, self.player.point, strategies=strategies)
+            self.targets(), self.player.confidence, self.player.point, strategies=strategies,
+            action_id=action_id)
+        return True

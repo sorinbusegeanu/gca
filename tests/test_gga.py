@@ -905,6 +905,38 @@ def test_v63_native_profile_selects_qwen_actions_and_original_budget(tmp_path, c
     assert config["model_max_tokens"] == 512
 
 
+def test_gcav4_cli_settings_reach_benchmark_configuration(tmp_path, capsys):
+    import asyncio
+    import json
+
+    from gca.gga_benchmark import run_gga_benchmark
+
+    args = parser().parse_args([
+        "--suite", "gga-practice", "--agent", "gcastarter",
+        "--benchmark-version", "V4.0.1-GCA-Starter", "--game", "blarglike",
+        "--duration", "30", "--debug", "--html", "--qwen4",
+        "--strategic-prompt", "v8", "--reasoning", "off", "--max-words", "100",
+        "--llm-freq", "6", "--sample-freq", "0.3", "--llm-img", "10",
+        "--wait-llm-call", "10", "--dry-run", "--run-id", "gcav4-cli-dry",
+        "--output", str(tmp_path / "gcav4-cli-dry"),
+    ])
+    assert asyncio.run(run_gga_benchmark(args)) == 0
+    config = json.loads(capsys.readouterr().out)
+    assert config["agent"] == "gcastarter"
+    assert config["gcastarter_architecture"] == "target_v4"
+    assert config["model"] == "qwen4-35b-a3b-compact"
+    assert "gcastarter_max_scripts" not in config
+    assert config["gcav4_strategic_prompt"] == "v8"
+    assert config["gcav4_reasoning"] is False
+    assert config["gcav4_reasoning_effort"] == "off"
+    assert config["gcav4_strategy_interval_s"] == 6.0
+    assert config["gcav4_initial_wait_s"] == 10.0
+    assert config["gcav4_screenshot_frequency_s"] == 0.3
+    assert config["gcav4_max_words"] == 100
+    assert config["gcav4_max_images"] == 10
+    assert config["artifact_profile"] == "diagnostic"
+
+
 def test_strata_profile_endpoint_and_capacity_survive_hybrid_resolution(tmp_path, capsys):
     import json
     import asyncio

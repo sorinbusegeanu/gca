@@ -90,7 +90,8 @@ def _parser() -> argparse.ArgumentParser:
                            help="number of benchmark repetitions (default: 1)")
     benchmark.add_argument("--duration", type=_positive_int, default=300,
                            help="episode duration in seconds (positive integer; default: 300)")
-    benchmark.add_argument("--games", help="comma-separated official GGA game IDs; defaults to all four")
+    benchmark.add_argument("--games", "--game", dest="games",
+                           help="comma-separated official GGA game IDs; --game selects one")
     benchmark.add_argument("--extended", action="store_true",
                            help="include the four official games and ten validated DS-01 games")
     benchmark.add_argument("--threads", type=_thread_count, default=1,
@@ -101,6 +102,8 @@ def _parser() -> argparse.ArgumentParser:
                            help="artifact volume and screenshot retention policy (default: lean)")
     benchmark.add_argument("--debug", action="store_true",
                            help="add chronological G1-G6 diagnostics and retain targeted transition screenshots")
+    benchmark.add_argument("--html", action="store_true",
+                           help="retain diagnostic HTML timelines for the benchmark")
     benchmark.add_argument("--runtime", choices=("official", "legacy"), default="official",
                            help="game execution runtime (official Kaggle runtime is the default)")
     benchmark.add_argument("--agent", choices=("hybrid", "lumine2", "lumine2-cpu", "gamescaling", "gcastarter"), default="hybrid",
@@ -116,9 +119,18 @@ def _parser() -> argparse.ArgumentParser:
     benchmark.add_argument("--lumine2-instruction", default=None,
                            help="override the per-game public objective in the Lumine 2 prompt")
     benchmark.add_argument("--gamescaling-model", default=None)
+    benchmark.add_argument("--strategic-prompt", choices=("v8",), default="v8")
+    benchmark.add_argument("--qwen4", action="store_true", default=False)
+    benchmark.add_argument("--reasoning", choices=("off", "low", "medium", "high", "xhigh"),
+                           default="off")
+    benchmark.add_argument("--max-words", type=int, default=300)
+    benchmark.add_argument("--llm-freq", type=float, default=10.0)
+    benchmark.add_argument("--sample-freq", type=float, default=0.6)
+    benchmark.add_argument("--llm-img", type=int, default=10)
+    benchmark.add_argument("--wait-llm-call", type=float, default=10.0)
     benchmark.add_argument("--gcastarter-backend",
                            choices=("codex_app_server", "gamescaling"),
-                           default="codex_app_server",
+                           default=None,
                            help="GCA Starter strategic inference backend")
     benchmark.add_argument("--gamescaling-api-url", help="OpenAI-compatible vLLM base URL")
     benchmark.add_argument("--gamescaling-max-tokens", type=int)
@@ -340,6 +352,10 @@ def main(argv: list[str] | None = None) -> int:
         output = (args.output or ROOT / "data" / "experiments" / args.version / run_id).resolve()
         official_output = output
         reasoning_effort = "low" if args.version == "V8.1e" else "medium"
+        starter_architecture = _version_execution_profile(args.version).get(
+            "starter_architecture") if args.agent == "gcastarter" else None
+        gcastarter_backend = args.gcastarter_backend or (
+            "gamescaling" if starter_architecture == "target_v4" else "codex_app_server")
         command = [sys.executable, "-m", "gca.benchmark", "--suite", "gga-practice", "--agent", args.agent,
             "--model", "gpt-6-luna", "--reasoning-effort", reasoning_effort, "--seed", "67", "--runs", str(args.runs),
             "--duration-s", str(args.duration), "--benchmark-version", args.version, "--output", str(official_output),
@@ -356,13 +372,20 @@ def main(argv: list[str] | None = None) -> int:
         if args.agent in {"gamescaling", "gcastarter"}:
             gamescaling_model = args.gamescaling_model or (
                 "gpt-6-luna" if args.agent == "gcastarter" and
-                args.gcastarter_backend == "codex_app_server" else "gamescaling")
+                gcastarter_backend == "codex_app_server" else "gamescaling")
             command.extend(["--gamescaling-model", gamescaling_model,
                 "--gamescaling-max-tokens", str(args.gamescaling_max_tokens),
                 "--gamescaling-timeout-s", str(args.gamescaling_timeout_s),
                 "--gamescaling-history-len", str(args.gamescaling_history_len)])
             if args.agent == "gcastarter":
-                command.extend(["--gcastarter-backend", args.gcastarter_backend])
+                command.extend(["--gcastarter-backend", gcastarter_backend])
+                command.extend(["--strategic-prompt", args.strategic_prompt,
+                    "--reasoning", args.reasoning, "--max-words", str(args.max_words),
+                    "--llm-freq", str(args.llm_freq), "--sample-freq", str(args.sample_freq),
+                    "--llm-img", str(args.llm_img), "--wait-llm-call",
+                    str(args.wait_llm_call)])
+                if args.qwen4:
+                    command.append("--qwen4")
             if args.gamescaling_api_url:
                 command.extend(["--gamescaling-api-url", args.gamescaling_api_url])
         if args.extended:
@@ -383,6 +406,8 @@ def main(argv: list[str] | None = None) -> int:
         command.extend(["--workers", str(args.threads)])
         if args.debug:
             command.append("--abti-debug")
+        if args.html:
+            command.append("--html")
         if args.hybrid_config:
             command.extend(["--hybrid-config", args.hybrid_config])
         if args.objective_reward_mode is not None:

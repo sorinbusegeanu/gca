@@ -58,9 +58,9 @@ interact, and shoot. The CPU independently locates objects, navigates, selects a
 controls using current visual observations.
 
 Evaluate progress and revise guidance when the current strategy is ineffective. Retain useful findings
-and guidance across requests. Explicitly return concise strategic_findings. Report visible score,
-objective indicators, resource values, and gameplay failures; use null for unreadable measurements.
-Keep gameplay_plan within 50 words. Return valid JSON according to the V8 response schema."""
+and guidance across requests. Explicitly return strategic_findings within {max_words} words. Report
+visible score, objective indicators, resource values, and gameplay failures; use null for unreadable
+measurements. Keep gameplay_plan within 50 words. Return valid JSON according to the V8 response schema."""
 
 USER = """Game: {game_name}
 
@@ -125,11 +125,19 @@ def _matches(value, schema):
             schema.get("minimum", float("-inf")) <= value <= schema.get("maximum", float("inf")))
 
 
-def validate(answer, keys, mouse_buttons):
+def response_schema(max_words=300):
+    """Return V8's schema with a word-limit-derived findings text bound."""
+    schema = deepcopy(SCHEMA)
+    schema["properties"]["strategic_findings"]["maxLength"] = max(0, int(max_words)) * 16
+    return schema
+
+
+def validate(answer, keys, mouse_buttons, *, max_words=300):
     from .strategy import validate_objective_indicators
     if not isinstance(answer, dict) or answer.keys() != SCHEMA["properties"].keys():
         raise ValueError("V8 response fields do not match the contract")
-    for key, field in SCHEMA["properties"].items():
+    schema = response_schema(max_words)
+    for key, field in schema["properties"].items():
         if not _matches(answer[key], field):
             raise ValueError(f"invalid V8 {key}")
     result = deepcopy(answer)
@@ -150,6 +158,8 @@ def validate(answer, keys, mouse_buttons):
         raise ValueError("cursor control is unavailable")
     if len(result["gameplay_plan"].split()) > 50:
         raise ValueError("gameplay plan exceeds 50 words")
+    if len(result["strategic_findings"].split()) > max_words:
+        raise ValueError(f"strategic findings exceed {max_words} words")
     for name in ("attack", "interact", "shoot"):
         binding = controls[name]
         if binding["key"] is not None and binding["key"] not in keys:

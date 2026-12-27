@@ -11,15 +11,16 @@ from . import prompt_v8
 
 
 class Strategy:
-    def __init__(self):
+    def __init__(self, *, max_images=10):
         self.inflight = None
         self.source = None
         self.next_at = 0.0
-        self.frames = deque(maxlen=3)
+        self.max_images = max(1, int(max_images))
+        self.frames = deque(maxlen=self.max_images)
         self.last_frame_at = float("-inf")
-        self.last_measurements = None
+        self.last_applied_request_id = None
 
-    async def _request(self, client, prompt, frames):
+    async def _request(self, client, prompt, frames, *, max_words):
         with TemporaryDirectory(prefix="gca-v8-") as directory:
             paths = []
             for index, frame in enumerate(frames):
@@ -27,7 +28,8 @@ class Strategy:
                 path.write_bytes(frame)
                 paths.append(path)
             return await client.run_structured(prompt=prompt, image_paths=paths,
-                                               schema=prompt_v8.SCHEMA, system_prompt=prompt_v8.SYSTEM)
+                schema=prompt_v8.response_schema(max_words),
+                system_prompt=prompt_v8.SYSTEM.format(max_words=max_words))
 
     def submit(self, policy, observation, *, active):
         if not active or policy.client is None:
@@ -38,10 +40,12 @@ class Strategy:
         if not frame:
             return
         now = float(observation.t)
-        if now - self.last_frame_at >= .4:
+        if now - self.last_frame_at >= policy._strategic_screenshot_frequency_s:
             self.frames.append((observation.observation_id, frame))
             self.last_frame_at = now
         if self.inflight is not None or now < self.next_at:
+            return
+        if now < policy._strategic_initial_wait_s:
             return
         game = policy._context.game
         notes = getattr(getattr(getattr(game, "player", None), "context", None), "control_notes", "")
@@ -54,9 +58,9 @@ class Strategy:
             "player_location_source": policy.behaviour.localization_source,
             "player_position_normalized": [round(value / size, 3) for value, size in
                 zip(policy.behaviour.player.point, policy.behaviour.viewport)] if policy.behaviour.player else None,
-            "measurements": self.last_measurements,
+            "measurements": policy._last_measurements,
         }
-        current_measurements = self.last_measurements or {}
+        current_measurements = policy._last_measurements or {}
         compact = lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         current_controls = {
             "bindings": guidance.get("controls"),
@@ -85,8 +89,9 @@ class Strategy:
             gameplay_feedback=compact(gameplay_feedback),
             memory=compact(memory))
         recent = [(identifier, data) for identifier, data in self.frames
-                  if identifier != observation.observation_id][-2:]
+                  if identifier != observation.observation_id]
         recent.append((observation.observation_id, frame))
+        recent = recent[-self.max_images:]
         source = {"request_id": uuid4().hex, "request_type": "strategic_v8",
                   "prompt_variant": "v8", "source_observation_id": observation.observation_id,
                   "source_timestamp_s": now, "started_at": time.monotonic(),
@@ -98,7 +103,8 @@ class Strategy:
         policy._emit_debug_event("model.request.created", {
             **source, "state": "started", "request_sent": True})
         self.inflight = asyncio.create_task(self._request(policy.client, prompt,
-            tuple(data for _, data in recent)), name="gca-v8-strategy")
+            tuple(data for _, data in recent), max_words=policy._strategic_max_words),
+            name="gca-v8-strategy")
 
     def harvest(self, policy, observation):
         task = self.inflight
@@ -110,32 +116,28 @@ class Strategy:
         try:
             reply, latency = task.result()
             result.update(model_response_received=True, latency_s=latency, usage=reply.get("usage"))
+            if source["request_id"] == self.last_applied_request_id:
+                raise ValueError("duplicate V8 measurement response")
             if source["score_generation"] != policy._score_context_generation:
                 raise ValueError("obsolete gameplay context")
-            accepted = prompt_v8.validate(reply["parsed"], *policy.strategy_controls())
-            measurements = {key: accepted[key] for key in
-                            ("score", "indicator_values", "gameplay_failures")}
+            accepted = prompt_v8.validate(reply["parsed"], *policy.strategy_controls(),
+                max_words=policy._strategic_max_words)
             next_plan = retain_gameplay_plan(policy._gameplay_plan, accepted["gameplay_plan"])
             next_indicators = merge_objective_indicators(
                 policy._objective_indicators, accepted["objective_indicators"])
             policy.behaviour.install(accepted)
+            policy.behaviour.install_control_bindings(
+                accepted["controls"], *policy.strategy_controls())
             policy._gameplay_plan = next_plan
             policy._objective_indicators = next_indicators
             result.update(state="completed", guidance_count=len(accepted["guidance"]), **accepted)
-            if self.last_measurements is not None:
-                previous_score, score = self.last_measurements["score"], measurements["score"]
-                if previous_score is not None and score is not None:
-                    measurements["score_delta"] = score - previous_score
-                previous_indicators = {row["name"]: row["value"]
-                                       for row in self.last_measurements["indicator_values"]}
-                measurements["indicator_changes"] = {
-                    row["name"]: row["value"] - previous_indicators[row["name"]]
-                    for row in measurements["indicator_values"]
-                    if row["value"] is not None and previous_indicators.get(row["name"]) is not None}
-            self.last_measurements = measurements
-            policy._apply_strategic_measurements(accepted, {**source, "image_index": [{
-                "observation_id": source["source_observation_id"],
-                "timestamp_s": source["source_timestamp_s"]}]}, observation)
+            previous_measurement_time = policy._last_measurement_source_timestamp_s
+            source_timestamp_s = float(source["source_timestamp_s"])
+            source["measurement_interval_s"] = ([float(previous_measurement_time), source_timestamp_s]
+                if previous_measurement_time is not None else None)
+            measurements = policy._apply_strategic_measurements(accepted, source, observation)
+            policy._last_measurement_source_timestamp_s = source_timestamp_s
+            self.last_applied_request_id = source["request_id"]
             policy._emit_debug_event("gca_v4.measurement", {
                 **measurements, "source_observation_id": source["source_observation_id"],
                 "source_timestamp_s": source["source_timestamp_s"]})

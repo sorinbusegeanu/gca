@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import csv
+from collections import deque
 import io
 import json
 import math
 import shutil
 import subprocess
 import time
+from uuid import uuid4
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -25,8 +27,11 @@ class GcaV4GameplayMixin:
 
     def _initialize_configuration(self, config: Mapping[str, Any]) -> None:
         self._strategic_interval_s = max(1.0, float(config.get("gcav4_strategy_interval_s", 10)))
-        self._strategic_initial_wait_s = 0.0
-        self._strategic_screenshot_frequency_s = 0.6
+        self._strategic_initial_wait_s = max(0.0, float(config.get("gcav4_initial_wait_s", 10)))
+        self._strategic_screenshot_frequency_s = max(0.01,
+            float(config.get("gcav4_screenshot_frequency_s", 0.6)))
+        self._strategic_max_words = max(0, int(config.get("gcav4_max_words", 300)))
+        self._strategic_max_images = max(1, int(config.get("gcav4_max_images", 10)))
         self._guidance_weight = max(0.0, float(config.get("gcav4_guidance_weight", 2.4)))
         self._tesseract_executable = shutil.which("tesseract")
         self._objective_indicators: list[dict[str, Any]] = []
@@ -34,8 +39,13 @@ class GcaV4GameplayMixin:
         self._score_context_generation = 0
         self._last_score = None
         self._last_measurements = None
+        self._last_measurement_source_timestamp_s = None
         self._last_arm = None
         self._last_observation_id = None
+        self._action_history = deque(maxlen=512)
+        self._action_records = {}
+        self._processed_measurement_ids = deque(maxlen=128)
+        self._processed_measurement_id_set = set()
         self._lifecycle_state = "unknown"
         self._ocr_task = None
         self._ocr_source = None
@@ -85,10 +95,13 @@ class GcaV4GameplayMixin:
             buffer = io.BytesIO()
             prepared.save(buffer, format="PNG")
             ocr_bytes = buffer.getvalue()
-        completed = subprocess.run([executable, "stdin", "stdout", "--psm", "6",
+        # Sparse-text mode is much faster on game art and still finds HUD and
+        # lifecycle overlays. OCR runs off the gameplay thread; allow slower
+        # CPU-only machines to finish rather than repeatedly discarding work.
+        completed = subprocess.run([executable, "stdin", "stdout", "--psm", "11",
             "-c", "tessedit_create_tsv=1"],
             input=ocr_bytes, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            timeout=3.0, check=False)
+            timeout=8.0, check=False)
         if completed.returncode:
             raise RuntimeError(completed.stderr.decode("utf-8", "replace")[:250])
         rows = csv.DictReader(io.StringIO(completed.stdout.decode("utf-8", "replace")),
@@ -123,6 +136,7 @@ class GcaV4GameplayMixin:
         source_id = str(getattr(observation, "observation_id", "") or f"t:{observation.t}")
         self._ocr_source = source_id
         self._ocr_image = bytes(image)
+        self._ocr_timestamp_s = float(observation.t)
         self._emit_debug_event("gcav4.lifecycle_ocr", {"state": "started",
             "source_observation_id": source_id, "backend": "tesseract"})
         self._ocr_task = asyncio.create_task(asyncio.to_thread(
@@ -135,11 +149,13 @@ class GcaV4GameplayMixin:
             return
         source, self._ocr_source = self._ocr_source, None
         source_image, self._ocr_image = self._ocr_image, None
+        source_timestamp_s = getattr(self, "_ocr_timestamp_s", None)
         self._ocr_task = None
         try:
             result = task.result()
             self._ocr_results[str(source)] = {"lifecycle": result,
-                "source_image_bytes": source_image, "source_observation_id": str(source)}
+                "source_image_bytes": source_image, "source_observation_id": str(source),
+                "source_timestamp_s": source_timestamp_s}
             while len(self._ocr_results) > 8:
                 self._ocr_results.pop(next(iter(self._ocr_results)))
             self._emit_debug_event("gcav4.lifecycle_ocr", {"state": "completed",
@@ -156,14 +172,16 @@ class GcaV4GameplayMixin:
         image = bytes(image or b"")
         if not image:
             return self._decision(None, "empty_observation")
-        self._viewport = (int((observation.public_info or {}).get("width", 1280)),
-                          int((observation.public_info or {}).get("height", 720)))
+        with Image.open(io.BytesIO(image)) as current_frame:
+            self._viewport = tuple(map(int, current_frame.size))
+        self._game_info["width"], self._game_info["height"] = self._viewport
         self._harvest_lifecycle_ocr()
         self._submit_lifecycle_ocr(observation, image)
         source_id = str(getattr(observation, "observation_id", "") or "")
         ocr = next(reversed(self._ocr_results.values()), None)
         previous = self._last_native_action
         physical = _physical_status(observation)
+        physical = self._resolve_action_feedback(previous, physical, float(observation.t))
         lifecycle = self._start_restart.observe(image,
             elapsed_s=float(observation.t), observation_id=source_id or None,
             instructions=str(self._game_info.get("controls", "") or "") + " " +
@@ -173,18 +191,24 @@ class GcaV4GameplayMixin:
             start_keys=tuple(self._start_keys), restart_keys=tuple(self._restart_keys),
             allow_mouse=self._allow_mouse,
             previous_execution_status=physical,
-            previous_execution_attempt_id=getattr(previous, "attempt_id", None),
-            previous_execution_pending=physical in {"pending", "running"},
+            previous_execution_attempt_id=(previous.get("attempt_id")
+                if isinstance(previous, Mapping) else None),
+            previous_execution_pending=(isinstance(previous, Mapping) and
+                self._action_records.get(previous.get("attempt_id"), {}).get("status") == "pending"),
             lifecycle_ocr=ocr.get("lifecycle") if ocr else None,
             lifecycle_ocr_observation_id=ocr.get("source_observation_id") if ocr else None,
-            lifecycle_ocr_image_bytes=ocr.get("source_image_bytes") if ocr else None)
+            lifecycle_ocr_image_bytes=ocr.get("source_image_bytes") if ocr else None,
+            lifecycle_ocr_source_timestamp_s=ocr.get("source_timestamp_s") if ocr else None)
         self._lifecycle_state = lifecycle.state
         active = lifecycle.state not in {"start", "restart"} and not lifecycle.owns_input
         self._harvest_strategic_response(observation)
         self._publish_strategic_scheduler_snapshot(observation, active_gameplay=active)
         if lifecycle.action is not None:
             chosen = _lifecycle_action(lifecycle.action, self._viewport)
-            self._last_native_action = lifecycle
+            self._register_action(lifecycle.attempt_id, chosen, None, None,
+                float(observation.t), lifecycle=True)
+            self._last_native_action = {"attempt_id": lifecycle.attempt_id,
+                "action": chosen, "arm": None, "step": None, "lifecycle": True}
             return self._decision(chosen, "lifecycle_recovery")
         if not active:
             self._last_native_action = None
@@ -197,29 +221,37 @@ class GcaV4GameplayMixin:
             "observation_id": source_id})()
         outcome = self.behaviour.observe(image, float(observation.t),
             previous_step=previous.get("step") if isinstance(previous, Mapping) else None,
+            previous_action_id=previous.get("attempt_id") if isinstance(previous, Mapping) else None,
             physical=physical)
         if outcome is not None:
             self._emit_debug_event("gca_v4.behaviour", {"state": "outcome", **outcome,
                 "source_observation_id": source_id})
         self.explorer.observe(cpu_observation, reward_eligible=True,
-            cumulative_score=self._last_score,
             action_had_input=bool(previous and previous.get("action")))
+        if isinstance(previous, Mapping) and self._action_records.get(
+                previous.get("attempt_id"), {}).get("status") == "pending":
+            return self._decision(None, "execution_pending")
         if self.behaviour.settling:
-            chosen_arm = self.explorer.arm or ("idle",)
-            arm_scores = {chosen_arm: 1.0}
+            return self._decision(None, "movement_settling")
         else:
             arm_scores = self._ucb_scores()
             chosen_arm = self.behaviour_choice(arm_scores)
         native = _arm_action(chosen_arm, self.explorer, self._game_info, self._viewport)
-        step, _, _, kinds = self.behaviour.evaluate(_action_step(native), self.behaviour.targets())
-        native = _merge_behaviour(native, step)
+        step, _, _, kinds = self.behaviour.evaluate(
+            _action_step(native, self._viewport), self.behaviour.targets())
+        native = _merge_behaviour(native, step, self._viewport)
         self._last_arm = chosen_arm
         self.explorer.arm = chosen_arm
         self._last_observation_id = source_id
-        self._last_native_action = {"step": step, "action": native}
         if native:
-            self.behaviour.dispatched(step, kinds)
-            self.explorer.record_execution_attempt(source_id or str(observation.t), chosen_arm)
+            action_id = uuid4().hex
+            self._register_action(action_id, native, chosen_arm, step, float(observation.t))
+            self._last_native_action = {"attempt_id": action_id, "step": step,
+                "action": native, "arm": chosen_arm, "lifecycle": False}
+            self.behaviour.dispatched(step, kinds, action_id=action_id)
+            self.explorer.record_execution_attempt(action_id, chosen_arm)
+        else:
+            self._last_native_action = None
         self._emit_debug_event("gcav4.action_selection", {
             "mechanism": "ucb_plus_behaviour" if self.behaviour.strategy else "ucb",
             "arm": list(chosen_arm), "player_located": self.behaviour.player is not None,
@@ -237,6 +269,55 @@ class GcaV4GameplayMixin:
             "guidance_weight": getattr(self, "_last_guidance_weight", 0.0),
             "source_observation_id": source_id})
         return self._decision(native, "behaviour_guidance" if kinds else "ucb_exploration")
+
+    def _register_action(self, action_id, action, arm, step, started_at_s, *, lifecycle=False):
+        if not action_id:
+            return None
+        record = {"action_id": str(action_id), "action": dict(action or {}),
+            "arm": arm, "step": step, "started_at_s": float(started_at_s),
+            "duration_ms": float((action or {}).get("duration_ms", 200)),
+            "status": "pending", "completed_at_s": None, "lifecycle": lifecycle}
+        self._action_history.append(record)
+        self._action_records[str(action_id)] = record
+        while len(self._action_records) > 512:
+            oldest = next(iter(self._action_records))
+            self._action_records.pop(oldest, None)
+        return record
+
+    def _resolve_action_feedback(self, previous, physical, now_s):
+        if not isinstance(previous, Mapping):
+            return "unavailable"
+        action_id = previous.get("attempt_id")
+        record = self._action_records.get(action_id)
+        if record is None:
+            return physical
+        if physical in {"completed", "failed"}:
+            record["status"] = physical
+            if physical == "completed":
+                record["completed_at_s"] = float(now_s)
+            return physical
+        if record["status"] in {"completed", "failed", "unavailable"}:
+            return record["status"]
+        if physical == "pending":
+            record["status"] = "pending"
+            return "pending"
+        deadline = record["started_at_s"] + max(.5, record["duration_ms"] / 1000) + 1.0
+        if physical == "unavailable" and float(now_s) < deadline:
+            return "unavailable"
+        if float(now_s) >= deadline:
+            record["status"] = "unavailable"
+            record["resolved_at_s"] = float(now_s)
+            return "unavailable"
+        return "pending"
+
+    def _confirmed_actions_between(self, start_s, end_s):
+        if not isinstance(start_s, (int, float)) or not isinstance(end_s, (int, float)):
+            return []
+        return [record for record in self._action_history
+            if record.get("status") == "completed" and record.get("arm") in self.explorer.arms
+            and float(start_s) < float(record.get("started_at_s", float("-inf"))) <= float(end_s)
+            and isinstance(record.get("completed_at_s"), (int, float))
+            and float(start_s) < float(record["completed_at_s"]) <= float(end_s)]
 
     def _ucb_scores(self):
         total = sum(self.explorer.execution_counts.values()) + 1.0
@@ -288,43 +369,89 @@ class GcaV4GameplayMixin:
                 provider_metadata={"agent_version": "V4.0.1", "source": note})})()
 
     def _apply_strategic_measurements(self, parsed, source, observation):
-        old = self._last_score
+        request_id = source.get("request_id")
+        if request_id and request_id in self._processed_measurement_id_set:
+            return dict(self._last_measurements or {})
+        if request_id:
+            if len(self._processed_measurement_ids) == self._processed_measurement_ids.maxlen:
+                expired = self._processed_measurement_ids.popleft()
+                self._processed_measurement_id_set.discard(expired)
+            self._processed_measurement_ids.append(str(request_id))
+            self._processed_measurement_id_set.add(str(request_id))
+        old_score = self._last_score
         old_measurements = self._last_measurements or {}
-        score = parsed.get("score")
+        reported_score = parsed.get("score")
         reward = 0.0
-        if isinstance(score, (int, float)) and math.isfinite(float(score)):
+        score = reported_score
+        if isinstance(score, (int, float)) and not isinstance(score, bool) and math.isfinite(float(score)):
             score = float(score)
+            if old_score is not None:
+                reward += max(-1.0, min(1.0,
+                    (score - old_score) / max(1.0, abs(old_score), abs(score))))
             self._last_score = score
-            if old is not None and score != old and self._last_arm in self.explorer.arms:
-                reward += max(-1.0, min(1.0, (score - old) / max(1.0, abs(old), abs(score))))
+        else:
+            score = old_score
         prior_values = {row.get("name"): row.get("value") for row in
             old_measurements.get("indicator_values", ()) if isinstance(row, Mapping)}
         semantics = {row["name"]: row.get("reward_semantics", {}) for row in
             self._objective_indicators if isinstance(row, Mapping) and row.get("name")}
-        for row in parsed.get("indicator_values", ()):
-            if not isinstance(row, Mapping) or not isinstance(row.get("value"), (int, float)):
+        indicator_values = {row.get("name"): dict(row) for row in
+            old_measurements.get("indicator_values", ()) if isinstance(row, Mapping) and row.get("name")}
+        changes = {}
+        for row in parsed.get("indicator_values", ()) or ():
+            if not isinstance(row, Mapping) or not isinstance(row.get("name"), str):
                 continue
-            prior = prior_values.get(row.get("name"))
+            name = row["name"]
+            prior = prior_values.get(name)
+            value = row.get("value")
+            if value is None:
+                value = prior
+            elif isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value)):
+                value = float(value)
+            else:
+                value = prior
+            max_value = row.get("max_value")
+            old_row = indicator_values.get(name, {})
+            if max_value is None:
+                max_value = old_row.get("max_value")
+            indicator_values[name] = {**old_row, **dict(row), "value": value,
+                "max_value": max_value}
             if not isinstance(prior, (int, float)):
                 continue
-            direction = str(semantics.get(row.get("name"), {}).get("direction", "increase"))
-            delta = float(row["value"]) - float(prior)
+            if not isinstance(row.get("value"), (int, float)) or isinstance(row.get("value"), bool):
+                continue
+            direction = str(semantics.get(name, {}).get("direction", "increase"))
+            delta = float(value) - float(prior)
             if direction == "decrease":
                 delta = -delta
             elif direction == "maintain":
                 delta = 0.0 if delta == 0 else -abs(delta)
-            reward += max(-0.35, min(0.35, delta / max(1.0, abs(float(prior)), abs(float(row["value"])))))
+            reward += max(-0.35, min(0.35, delta / max(1.0, abs(float(prior)), abs(float(value)))))
+            changes[name] = float(value) - float(prior)
         old_failures = set(old_measurements.get("gameplay_failures", ()) or ())
         new_failures = set(parsed.get("gameplay_failures", ()) or ()) - old_failures
         if new_failures:
             reward -= min(0.5, 0.15 * len(new_failures))
-        if reward and self._last_arm in self.explorer.arms:
-            self.explorer._credit_arm(self._last_arm, max(-1.0, min(1.0, reward)))
+        interval = source.get("measurement_interval_s")
+        confirmed = self._confirmed_actions_between(*(interval or (None, None)))
+        if reward and confirmed:
+            share = max(-1.0, min(1.0, reward)) / len(confirmed)
+            for action in confirmed:
+                self.explorer._credit_arm(action["arm"], share)
         self._objective_indicators = parsed.get("objective_indicators", self._objective_indicators)
-        self._last_measurements = {key: parsed.get(key) for key in
-            ("score", "indicator_values", "gameplay_failures")}
+        self._last_measurements = {"score": score,
+            "indicator_values": list(indicator_values.values()),
+            "gameplay_failures": list(parsed.get("gameplay_failures", ()) or ())}
+        result = {**self._last_measurements, "reported_score": reported_score,
+            "score_delta": (float(score) - float(old_score)
+                if isinstance(score, (int, float)) and isinstance(old_score, (int, float)) else None),
+            "indicator_changes": changes,
+            "measurement_interval_s": interval,
+            "attributed_action_ids": [item["action_id"] for item in confirmed],
+            "reward": float(reward)}
         if parsed.get("gameplay_plan"):
             self._gameplay_plan = parsed["gameplay_plan"]
+        return result
 
     def _emit_debug_event(self, event_type, payload):
         writer = getattr(self, "debug_dump_writer", None)
@@ -339,13 +466,17 @@ class GcaV4GameplayMixin:
 def _physical_status(observation):
     outcome = getattr(observation, "action_outcome", None)
     if outcome is None:
-        return None
+        return "unavailable"
     status = getattr(outcome, "program_status", None)
     if status:
         return {"success": "completed", "complete": "completed", "completed": "completed",
-                "failed": "failed", "error": "error", "running": "pending"}.get(
-                    str(status).casefold(), str(status).casefold())
-    return "completed" if bool(getattr(outcome, "completed", False)) else "failed"
+                "failed": "failed", "error": "failed", "cancelled": "failed",
+                "interrupted": "failed", "running": "pending", "pending": "pending"}.get(
+                    str(status).casefold(), "unavailable")
+    if getattr(outcome, "errors", ()):
+        return "failed"
+    completed = getattr(outcome, "completed", None)
+    return "completed" if completed is True else "failed" if completed is False else "unavailable"
 
 
 def _arm_step(arm, explorer, info, viewport):
@@ -367,13 +498,13 @@ def _arm_step(arm, explorer, info, viewport):
             "wheel": 0, "duration_ms": 200}
 
 
-def _action_step(action):
+def _action_step(action, viewport):
     if not action:
         return {"keys": [], "mouse_buttons": [], "mouse_position": None,
                 "wheel": 0, "duration_ms": 200}
     return {"keys": list(action.get("keys", ())),
         "mouse_buttons": list(action.get("buttons", ())),
-        "mouse_position": ([action["x"] / 1280, action["y"] / 720]
+        "mouse_position": ([action["x"] / viewport[0], action["y"] / viewport[1]]
             if action.get("x") is not None and action.get("y") is not None else None),
         "wheel": 0, "duration_ms": action.get("duration_ms", 200)}
 
@@ -389,7 +520,7 @@ def _arm_action(arm, explorer, info, viewport):
     return action if action["keys"] or action.get("buttons") else None
 
 
-def _merge_behaviour(action, step):
+def _merge_behaviour(action, step, viewport):
     if not action:
         action = {}
     merged = dict(action)
@@ -399,7 +530,7 @@ def _merge_behaviour(action, step):
         merged["buttons"] = buttons
     point = step.get("mouse_position")
     if point is not None:
-        merged["x"], merged["y"] = int(point[0] * 1280), int(point[1] * 720)
+        merged["x"], merged["y"] = int(point[0] * viewport[0]), int(point[1] * viewport[1])
     return merged if merged.get("keys") or merged.get("buttons") else None
 
 

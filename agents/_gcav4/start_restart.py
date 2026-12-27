@@ -910,7 +910,8 @@ class StartRestart:
                            source_image_bytes: bytes | None,
                            current_image: Image.Image,
                            observation_id: str | None,
-                           threshold: float) -> LifecycleRecognition | None:
+                           threshold: float, source_timestamp_s: float | None = None,
+                           current_timestamp_s: float | None = None) -> LifecycleRecognition | None:
         """Accept asynchronous lifecycle OCR only for this or a matching frame."""
         if not isinstance(lifecycle, Mapping):
             return None
@@ -964,6 +965,13 @@ class StartRestart:
             str(lifecycle["start_key"]) if lifecycle.get("start_key") else None,
             alternative_buttons=tuple(position for position in positions if position != button),
             button_regions_normalized=tuple(button_regions))
+        source_is_fresh = (state == "active" and
+            isinstance(source_timestamp_s, (int, float)) and
+            isinstance(current_timestamp_s, (int, float)) and
+            0 <= float(current_timestamp_s) - float(source_timestamp_s) <= 1.5 and
+            bool(_ACTIVE_HUD.search(str(lifecycle.get("text") or ""))))
+        if not frame_matches and source_is_fresh:
+            frame_matches = True
         if not frame_matches:
             # OCR can finish after a menu frame has changed elsewhere, for
             # example while animated art moves. Keep delayed lifecycle evidence
@@ -984,7 +992,8 @@ class StartRestart:
                 previous_execution_pending: bool = False,
                 lifecycle_ocr: Mapping[str, Any] | None = None,
                 lifecycle_ocr_observation_id: str | None = None,
-                lifecycle_ocr_image_bytes: bytes | None = None
+                lifecycle_ocr_image_bytes: bytes | None = None,
+                lifecycle_ocr_source_timestamp_s: float | None = None
                 ) -> StartRestartDecision:
         """Assess lifecycle and return at most one grounded recovery input."""
         try:
@@ -1000,12 +1009,13 @@ class StartRestart:
         observation_key = observation_id or f"t:{elapsed_s:.6f}"
         lifecycle_recognition = self._external_recognition(lifecycle_ocr,
             lifecycle_ocr_observation_id, lifecycle_ocr_image_bytes, image,
-            observation_id, self.similarity_threshold)
+            observation_id, self.similarity_threshold,
+            lifecycle_ocr_source_timestamp_s, float(elapsed_s))
         recovery_fresh = was_recovering and observation_key != self._last_recovery_observation_id
         if recovery_fresh:
             self._last_recovery_observation_id = observation_key
         terminal_statuses = {"completed", "failed", "partial", "mismatch",
-            "interrupted", "unverified"}
+            "interrupted", "unverified", "unavailable"}
         if (self._previous_attempt is not None and
                 previous_execution_attempt_id == self._previous_attempt.get("attempt_id") and
                 previous_execution_status in terminal_statuses):
@@ -1130,8 +1140,11 @@ class StartRestart:
                     return StartRestartDecision("unknown", False,
                         reason="completed lifecycle input yielded gameplay")
             if active_evidence:
-                if observation_id != self._active_observation_id:
-                    self._active_observation_id = observation_id
+                recognized_observation_id = (lifecycle_ocr_observation_id
+                    if lifecycle_recognition is not None and lifecycle_ocr_observation_id
+                    else observation_id)
+                if recognized_observation_id != self._active_observation_id:
+                    self._active_observation_id = recognized_observation_id
                     self._active_confirmations += 1
                 if self._active_confirmations >= 2:
                     if (self._recovery_from is not None and self._last_confirmed_action is not None):
@@ -1240,7 +1253,8 @@ class StartRestart:
                     return StartRestartDecision(self.state, self._owns_recovery_input(),
                         reason="waiting for recovery transition")
             elif previous_execution_status in {
-                    "failed", "partial", "mismatch", "interrupted", "unverified"}:
+                    "failed", "partial", "mismatch", "interrupted", "unverified",
+                    "unavailable"}:
                 self._candidate_failures += 1
                 advance_to_untried = True
                 if self._yield_gameplay_after_attempt:
