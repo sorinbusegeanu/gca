@@ -1,4 +1,4 @@
-"""Small game-independent image utilities shared by GCA Starter versions."""
+"""Small image utilities owned by the independent GCA V4 package."""
 from __future__ import annotations
 
 import io

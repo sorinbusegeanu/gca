@@ -23,7 +23,7 @@ GCA V4 is a **generalist browser-game agent** designed to maximize score from pu
 
 ### 2.2 Tools
 
-| Tool / mechanism | Responsibility | Current V4.0.0 status |
+| Tool / mechanism | Responsibility | Current V4.0.1 status |
 |---|---|---|
 | Screenshot observation | Obtain the current rendered frame and source observation ID | Shared runtime, active |
 | OpenCV perception | Named-colour HSV segmentation, optional shape/size filtering, connected components and short-range tracking | `perception.py`, active |
@@ -159,4 +159,4 @@ V4.0.1 removes `strategic_scripts.py`, `ppocr_service.py`, and `ppocr_worker.py`
 
 ## 8. MVP validation scope
 
-The V4.0.1 acceptance run is one **300-second Blarglike** episode using V8 strategic LLM inference. It must exercise lifecycle recognition, immediate UCB exploration, asynchronous V8 responses, visual grounding, behavioural influence, native input dispatch, movement synchronization and LLM score feedback. See `docs/experiments/GCA-Starter-V4.0.1-native-v8-tesseract.md` for results and limits.
+Two 30-second Blarglike smoke runs used V8 strategic LLM inference. One exercised visual grounding and behavioural influence; another verified asynchronous Tesseract start and active-screen recognition through the integrated lifecycle controller. Their scores varied, and the second run did not localize player or target objects. Gameplay performance and full-duration acceptance remain unvalidated under the user's 30-second run limit. See `docs/experiments/GCA-Starter-V4.0.1-native-v8-tesseract.md` for results and limits.

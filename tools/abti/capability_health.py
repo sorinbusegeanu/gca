@@ -210,7 +210,9 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
                     "gcastarter_objective_reward_learning", "gcastarter_gameplay_failure_feedback"}:
                 return strategic_enabled
             if definition.capability_id == "gcastarter_ppocr_service":
-                return bool(config.get("gcastarter_ppocr_enabled", True))
+                # V4 uses only asynchronous Tesseract for lifecycle OCR. Keep
+                # the historical catalogue entry available to V3 profiles.
+                return False
         strategic_scripts_enabled = config.get("gcastarter_architecture") in {
             "strategic_scripts", "script_v2"}
         if definition.capability_id == "gcastarter_strategic_script_queue":

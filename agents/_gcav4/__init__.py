@@ -1,1 +1,1 @@
-"""Private components for the generic GCA Starter policy."""
+"""Independent implementation components for GCA Starter V4."""

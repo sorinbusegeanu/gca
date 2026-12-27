@@ -1,4 +1,4 @@
-"""CPU exploration primitives for GCA Starter."""
+"""Native CPU UCB exploration for GCA V4."""
 from __future__ import annotations
 
 import math
@@ -74,8 +74,8 @@ def _parse_brief(text: str, *, viewport: tuple[int, int] | None = None) -> dict[
             r"continuously|fire", low))}
 
 
-class NotebookExplorer:
-    """Visual responsiveness and novelty explorer ported from gga-starter.ipynb."""
+class V4UCBExplorer:
+    """Learn native action rewards while exploring novel visual states."""
 
     def __init__(self, seed: int = 7, *, score_reward_scale: float = 100.0,
                  reward_settle_s: float = 2.0):
@@ -104,15 +104,7 @@ class NotebookExplorer:
         self._failure_context_by_arm: dict[tuple[Any, ...], Any] = {}
         self._action_signatures: dict[tuple[Any, ...], Any] = {}
         self._selection_context_id: Any = None
-        self._strategic_objective_text = ""
-        self._strategic_strategy_text = ""
-        self._script_descriptions: dict[str, str] = {}
-        self._strategic_recommendation_generation: Any = None
-        self._script_metadata: dict[str, Mapping[str, Any]] = {}
-        self._required_capabilities: tuple[str, ...] = ()
-        self._preferred_target_types: tuple[str, ...] = ()
         self.failure_evidence = deque(maxlen=128)
-        self._strategic_recommendation_attempted: set[tuple[Any, ...]] = set()
         self.stats: dict[tuple[Any, ...], list[float]] = {}
         # stats[arm] is [decayed reward total, execution attempt count]. Reward
         # observations do not change the exploration count.
@@ -158,7 +150,7 @@ class NotebookExplorer:
         self._suspect_score_value = None
         self._suspect_score_count = 0
         self._suspect_score_values = []
-        self._score_debug_events.append({"event_type": "gcastarter.score_baseline_reset",
+        self._score_debug_events.append({"event_type": "gcav4.score_baseline_reset",
             "reason": str(reason), "previous_score": previous,
             "source_observation_id": source_observation_id,
             "source_timestamp_s": source_timestamp_s})
@@ -168,7 +160,7 @@ class NotebookExplorer:
         self._selection_context_id = context_id
 
     def set_action_signatures(self, signatures: Mapping[tuple[Any, ...], Any]) -> None:
-        """Provide current executable semantics for script candidates."""
+        """Provide executable semantics for native action candidates."""
         self._action_signatures = {arm: signature for arm, signature in signatures.items()
             if isinstance(arm, tuple) and signature is not None}
 
@@ -214,15 +206,9 @@ class NotebookExplorer:
             return set()
         return {signature} if signature is not None else set()
 
-    def reset_recommendation_attempts(self, generation: Any = None) -> None:
-        """Give recommendations from a new response batch a fresh opportunity."""
-        self._strategic_recommendation_attempted.clear()
-        if generation is not None:
-            self._strategic_recommendation_generation = generation
-
     def record_execution_attempt(self, execution_id: str,
                                  arm: tuple[Any, ...]) -> bool:
-        """Count a high-level script invocation once for UCB exploration."""
+        """Count one native action execution once for UCB exploration."""
         execution_id = str(execution_id or "")
         if not execution_id or arm not in self.arms or execution_id in self._execution_attempt_ids:
             return False
@@ -721,7 +707,7 @@ class NotebookExplorer:
 
     def _record_score_calculation(self, reading, *, previous, current, applied,
                                   target_arm, status, candidate_ids, allocations=()) -> None:
-        self._score_debug_events.append({"event_type": "gcastarter.score_reward_calculated",
+        self._score_debug_events.append({"event_type": "gcav4.score_reward_calculated",
             "previous_score": previous, "current_score": current,
             "applied_reward": float(applied),
             "rewarded_script_id": (str(target_arm[1]) if target_arm and
@@ -784,70 +770,7 @@ class NotebookExplorer:
         return (min(width - 1, max(0, int(fx * width))),
                 min(height - 1, max(0, int(fy * height))))
 
-    def set_strategic_context(self, objective: str = "", strategy: str = "",
-                              script_descriptions: Mapping[str, str] | None = None,
-                              *, required_capabilities=(), preferred_target_types=(),
-                              script_metadata: Mapping[str, Mapping[str, Any]] | None = None) -> None:
-        """Publish the current compact plan and script labels for objective-aware UCB."""
-        self._strategic_objective_text = str(objective or "")
-        self._strategic_strategy_text = str(strategy or "")
-        self._script_descriptions = {str(key): str(value)
-            for key, value in (script_descriptions or {}).items()
-            if str(key) and str(value)}
-        self._required_capabilities = tuple(required_capabilities or ())
-        self._preferred_target_types = tuple(preferred_target_types or ())
-        self._script_metadata = {str(key): value for key, value in
-            (script_metadata or {}).items() if isinstance(value, Mapping)}
-
-    @staticmethod
-    def _relevance_terms(value: str) -> set[str]:
-        stop_words = {"about", "after", "before", "from", "into", "then", "their",
-            "there", "these", "this", "those", "with", "while", "when", "where",
-            "will", "without", "your", "and", "for", "the", "use", "using"}
-        return {token for token in re.findall(r"[a-z0-9]+", str(value or "").casefold())
-            if len(token) > 2 and token not in stop_words}
-
-    def _objective_relevance(self, arm: tuple[Any, ...]) -> float:
-        if not isinstance(arm, tuple) or len(arm) < 2 or arm[0] != "script":
-            return 0.0
-        script_id = str(arm[1])
-        plan_terms = (self._relevance_terms(self._strategic_objective_text) |
-            self._relevance_terms(self._strategic_strategy_text))
-        script_terms = self._relevance_terms(script_id + " " +
-            self._script_descriptions.get(script_id, ""))
-        lexical_relevance = (min(1.0, len(plan_terms & script_terms) /
-            min(3, len(plan_terms))) if plan_terms else 0.0)
-        metadata = self._script_metadata.get(script_id)
-        if not metadata or not {"capabilities", "target_types", "risk_level"} <= set(metadata):
-            return 0.25 * lexical_relevance
-        required = set(self._required_capabilities)
-        preferred = set(self._preferred_target_types)
-        capabilities = set(metadata.get("capabilities", ()))
-        targets = set(metadata.get("target_types", ()))
-        capability_match = len(required & capabilities) / len(required) if required else 0.0
-        target_match = len(preferred & targets) / len(preferred) if preferred else 0.0
-        strategy_terms = self._relevance_terms(self._strategic_strategy_text)
-        risk = metadata.get("risk_level")
-        has_risk_label = "risk" in strategy_terms
-        cautious = bool(strategy_terms & {"avoid", "careful", "conserve", "preserve", "safe", "cautious"}) or (
-            has_risk_label and "low" in strategy_terms)
-        aggressive = bool(strategy_terms & {"aggressive", "attack", "rush", "commit"}) or (
-            has_risk_label and "high" in strategy_terms)
-        moderate = bool(strategy_terms & {"balanced", "moderate", "measured"}) or (
-            has_risk_label and "medium" in strategy_terms)
-        risk_preference = ("low" if cautious and not aggressive else
-            "high" if aggressive and not cautious else
-            "medium" if moderate and not cautious and not aggressive else None)
-        risk_distance = {"low": 0, "medium": 1, "high": 2}
-        risk_match = (max(0.0, 1.0 - 0.5 * abs(
-            risk_distance[risk] - risk_distance[risk_preference]))
-            if risk_preference is not None and risk in risk_distance else 0.0)
-        structured_relevance = (0.5 * capability_match + 0.3 * target_match +
-            0.2 * risk_match)
-        return min(1.0, structured_relevance + 0.25 * lexical_relevance)
-
-    def _choose(self, recommended_arms=(), *, candidates=None) -> tuple[Any, ...]:
-        recommended = set(recommended_arms or ())
+    def _choose(self, *, candidates=None) -> tuple[Any, ...]:
         candidate_pool = self.arms if candidates is None else list(candidates)
         total = sum(getattr(self, "execution_counts", {}).values()) + 1.0
         if not candidate_pool:
@@ -861,16 +784,14 @@ class NotebookExplorer:
             visual_total, visual_updates = self.visual_stats.get(arm, (0.0, 0.0))
             visual_mean = visual_total / visual_updates if visual_updates else 0.0
             visual_bonus = 0.15 * visual_mean / (self.visual_update_counts.get(arm, 0) + 1.0)
-            strategic_bonus = 0.25 / (count + 1.0) if arm in recommended else 0.0
             tie_noise = self.rng.random() * 0.02
-            score = mean_reward + exploration_bonus + visual_bonus + strategic_bonus + tie_noise
+            score = mean_reward + exploration_bonus + visual_bonus + tie_noise
             scores[arm] = score
             details[arm] = {"learned_mean_reward": float(mean_reward),
                     "execution_count": float(count),
                     "reward_update_count": int(self.reward_update_counts.get(arm, 0)),
                     "ucb_exploration_bonus": float(exploration_bonus),
                     "visual_exploration_bonus": float(visual_bonus),
-                    "strategic_recommendation_bonus": float(strategic_bonus),
                     "selection_value": float(score),
                     "selected_action": list(arm) if isinstance(arm, tuple) else arm}
         choose_behaviour = getattr(self, "behaviour_choice", None)
@@ -1017,7 +938,7 @@ class NotebookExplorer:
                 evidence_id="|".join(result["evidence_ids"]),
                 resolves_failure=result["resolves_failure"])
             self._score_debug_events.append({"event_type":
-                "gcastarter.objective_reward_calculated",
+                "gcav4.objective_reward_calculated",
                 "state": "measured_zero" if result["reward"] == 0.0 else "completed",
                 "script_id": str(result["arm"][1]), "execution_id": candidate_id,
                 "objective_component": float(result["reward"]),
@@ -1038,7 +959,7 @@ class NotebookExplorer:
             if len(candidates) <= 1 or rewarded_ids.intersection(candidates):
                 continue
             self._score_debug_events.append({"event_type":
-                "gcastarter.objective_reward_calculated",
+                "gcav4.objective_reward_calculated",
                 "state": "ambiguous_unattributed", "script_id": None,
                 "execution_id": None, "objective_component": None,
                 "applied_reward": 0.0, "measurement_available": True,
@@ -1083,8 +1004,7 @@ class NotebookExplorer:
                     continue
         return False
 
-    def select_action(self, *, recommended_arms=(), excluded_arms=(),
-                      priority_arms=(), recommendation_generation=None) -> dict[str, Any]:
+    def select_action(self, *, excluded_arms=()) -> dict[str, Any]:
         """Select and return one native action from the UCB policy."""
         excluded = set(excluded_arms or ())
         candidates = [arm for arm in self.arms if arm not in excluded]
@@ -1269,7 +1189,7 @@ class NotebookExplorer:
     def _append_execution_reward_event(self, execution_id: str,
             record: Mapping[str, Any], *, update_reason: str) -> dict[str, Any]:
         arm = record.get("arm")
-        event = {"event_type": "gcastarter.cpu_reward_update",
+        event = {"event_type": "gcav4.cpu_reward_update",
             "script_id": str(arm[1]) if isinstance(arm, tuple) and len(arm) > 1 else None,
             "execution_id": str(execution_id),
             "components": {name: record.get("components", {}).get(name)

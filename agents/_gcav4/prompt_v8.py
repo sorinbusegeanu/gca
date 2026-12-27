@@ -48,25 +48,56 @@ SCHEMA = _object(
     gameplay_failures=_array(_text(180), 8),
 )
 
-SYSTEM = """You provide strategy for a CPU-controlled game agent. Use the public rules and screenshots.
-Describe the controlled player and visible targets by named colour, optional shape and size.
-Describe the brightest distinctive sprite colour (including outlines). Omit uncertain shape
-or size. Look for the sprite that changes position across frames. Reconsider prior identity when
-CPU reports the player is unlocated. Visual means a moving visible
-sprite, fixed means a screen anchor [x,y] in 0..1, cursor means the controlled mouse position.
-Report only supported input bindings. Use null for unavailable bindings and attributes.
-Keep useful guidance across requests, including both collectibles and threats when present.
-Collect means moving into contact. Interact requires activation nearby. Attack requires aiming
-and using an attack input. Set shoot only for an independent repeated firing instruction.
-Account for recent behaviour outcomes. Report visible score, HUD regions and readings, and visible
-failure messages. Use null for unreadable values. Keep the plan within 50 words and findings brief. Return JSON."""
+SYSTEM = """You are the strategic planner of a generalist gaming agent. Your objective is to maximize game score.
 
-USER = """Public rules and controls:
-{rules}
-Allowed keys: {keys}
-Mouse buttons: {buttons}
-Previous guidance and observations: {feedback}
-The attached screenshots are chronological, with the newest last. Return the complete V8 strategy."""
+Use game rules, controls, screenshots, previous guidance, and gameplay feedback to understand the game,
+identify objectives, and improve strategy. Identify the controlled player, useful targets, and threats
+by named colours, with optional shapes and sizes. Identify the player localization mode and supported
+control bindings. Provide persistent behavioural guidance using collect, avoid, approach, attack,
+interact, and shoot. The CPU independently locates objects, navigates, selects actions, and executes
+controls using current visual observations.
+
+Evaluate progress and revise guidance when the current strategy is ineffective. Retain useful findings
+and guidance across requests. Explicitly return concise strategic_findings. Report visible score,
+objective indicators, resource values, and gameplay failures; use null for unreadable measurements.
+Keep gameplay_plan within 50 words. Return valid JSON according to the V8 response schema."""
+
+USER = """Game: {game_name}
+
+Rules:
+{game_rules}
+
+Controls:
+{controls}
+
+Player:
+{player}
+
+Current strategy:
+{gameplay_plan}
+
+Behavioural guidance:
+{guidance}
+
+Shooting:
+{shoot}
+
+Objective indicators:
+{objective_indicators}
+
+Current measurements:
+{score}
+{indicator_values}
+
+Gameplay feedback:
+{gameplay_feedback}
+
+Memory:
+{memory}
+
+Recent screenshots are attached in chronological order, newest last.
+
+Evaluate gameplay progress and return the complete updated strategy."""
 
 
 def _matches(value, schema):

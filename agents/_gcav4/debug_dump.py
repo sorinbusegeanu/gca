@@ -1,4 +1,4 @@
-"""Asynchronous, correlated evidence writer for GCA Starter debug runs."""
+"""Asynchronous, correlated evidence writer for GCA V4 debug runs."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ class AsyncDebugDumpWriter:
         self._screenshot_by_observation: dict[str, str] = {}
         self._screenshot_by_index: dict[tuple[str, int], str] = {}
         self._last_processing_duration_s = 0.0
-        self._thread = threading.Thread(target=self._run, name="gcastarter-debug-dump",
+        self._thread = threading.Thread(target=self._run, name="gcav4-debug-dump",
                                         daemon=True)
         self._thread.start()
 
@@ -259,7 +259,7 @@ class AsyncDebugDumpWriter:
         self._queue.join()
         self._thread.join()
         if self._errors:
-            raise RuntimeError(f"GCA Starter debug dump failed: {self._errors[0]}") from self._errors[0]
+            raise RuntimeError(f"GCA V4 debug dump failed: {self._errors[0]}") from self._errors[0]
 
     @property
     def summary(self) -> dict[str, int]:

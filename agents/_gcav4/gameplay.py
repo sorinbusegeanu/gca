@@ -47,8 +47,8 @@ class GcaV4GameplayMixin:
     def _reset_episode_state(self) -> None:
         self.strategy = getattr(self, "strategy", None)
         self._initialize_configuration(getattr(self, "_config", {}))
-        from .cpu import NotebookExplorer
-        self.explorer = NotebookExplorer(seed=int(getattr(self, "_explorer_seed", 7)))
+        from .cpu import V4UCBExplorer
+        self.explorer = V4UCBExplorer(seed=int(getattr(self, "_explorer_seed", 7)))
         self.behaviour = getattr(self, "behaviour", None)
         from .behaviour import BehaviourController
         self.behaviour = BehaviourController()
@@ -173,7 +173,6 @@ class GcaV4GameplayMixin:
             start_keys=tuple(self._start_keys), restart_keys=tuple(self._restart_keys),
             allow_mouse=self._allow_mouse,
             previous_execution_status=physical,
-            previous_script_id=None,
             previous_execution_attempt_id=getattr(previous, "attempt_id", None),
             previous_execution_pending=physical in {"pending", "running"},
             lifecycle_ocr=ocr.get("lifecycle") if ocr else None,

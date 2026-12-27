@@ -47,29 +47,50 @@ class Strategy:
         notes = getattr(getattr(getattr(game, "player", None), "context", None), "control_notes", "")
         keys, buttons = policy.strategy_controls()
         guidance = policy.behaviour.strategy or {}
-        feedback = {
-            "player": guidance.get("player"), "controls": guidance.get("controls"),
-            "guidance": guidance.get("guidance"), "shoot": guidance.get("shoot"),
-            "plan": policy._gameplay_plan, "findings": guidance.get("strategic_findings"),
-            "visible_measurements": self.last_measurements,
+        gameplay_feedback = {
             "behaviour_outcomes": list(policy.behaviour.evidence)[-6:],
             "current_matches": {kind: len(objects) for kind, _, objects in policy.behaviour.visible},
             "player_located": policy.behaviour.player is not None,
             "player_location_source": policy.behaviour.localization_source,
             "player_position_normalized": [round(value / size, 3) for value, size in
                 zip(policy.behaviour.player.point, policy.behaviour.viewport)] if policy.behaviour.player else None,
+            "measurements": self.last_measurements,
         }
+        current_measurements = self.last_measurements or {}
+        compact = lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        current_controls = {
+            "bindings": guidance.get("controls"),
+            "allowed_keys": sorted(keys),
+            "mouse_buttons": sorted(buttons),
+        }
+        memory = {
+            "retained_findings": guidance.get("strategic_findings", ""),
+            "persistent_guidance": guidance.get("guidance", []),
+        }
+        game_name = (getattr(game, "game_name", None) or getattr(game, "name", None) or
+                     getattr(game, "game_id", None) or "unknown")
         prompt = prompt_v8.USER.format(
-            rules=f"{getattr(game, 'game_rules', '') or getattr(game, 'description', '')}\n{notes or ''}",
-            keys=", ".join(sorted(keys)), buttons=", ".join(sorted(buttons)),
-            feedback=json.dumps(feedback, ensure_ascii=False, separators=(",", ":")))
+            game_name=game_name,
+            game_rules=f"{getattr(game, 'game_rules', '') or getattr(game, 'description', '')}",
+            controls=f"{compact(current_controls)}\nPublic control notes: {notes or ''}",
+            player=compact(guidance.get("player")),
+            gameplay_plan=policy._gameplay_plan or "(no plan yet)",
+            guidance=compact(guidance.get("guidance", [])),
+            shoot=compact({"enabled": bool(guidance.get("shoot", False)),
+                "binding": (guidance.get("controls") or {}).get("shoot")
+                    if isinstance(guidance.get("controls"), dict) else None}),
+            objective_indicators=compact(policy._objective_indicators),
+            score=compact(current_measurements.get("score")),
+            indicator_values=compact(current_measurements.get("indicator_values", [])),
+            gameplay_feedback=compact(gameplay_feedback),
+            memory=compact(memory))
         recent = [(identifier, data) for identifier, data in self.frames
                   if identifier != observation.observation_id][-2:]
         recent.append((observation.observation_id, frame))
         source = {"request_id": uuid4().hex, "request_type": "strategic_v8",
                   "prompt_variant": "v8", "source_observation_id": observation.observation_id,
                   "source_timestamp_s": now, "started_at": time.monotonic(),
-                  "feedback_count": len(feedback["behaviour_outcomes"]),
+              "feedback_count": len(gameplay_feedback["behaviour_outcomes"]),
                   "image_index": [{"observation_id": identifier} for identifier, _ in recent],
                   "score_generation": policy._score_context_generation}
         self.source = source

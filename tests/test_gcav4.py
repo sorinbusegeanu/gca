@@ -166,6 +166,9 @@ def test_capability_health_requires_observed_v4_success():
     verified = statuses([request, response, guided, outcome])
     assert all(verified[name] == "PASS" for name in
                ("visual_behaviour_strategy", "visual_behaviour_perception", "visual_behaviour_execution"))
+    legacy_ppocr = next(row for row in build_capability_health({}, config)["aggregate"]
+        if row["capability_id"] == "gcastarter_ppocr_service")
+    assert legacy_ppocr["enabled"] is False
 
 
 def test_active_policy_keeps_deciding_during_delayed_v8_reply():
@@ -194,7 +197,9 @@ def test_active_policy_keeps_deciding_during_delayed_v8_reply():
                                    allow_clicks=False)
         player = SimpleNamespace(controls=controls,
             context=SimpleNamespace(control_notes="Use the arrow keys to move."))
-        await policy.activate(SimpleNamespace(game=SimpleNamespace(player=player, game_rules="Collect objects.")))
+        await policy.activate(SimpleNamespace(game=SimpleNamespace(player=player,
+            game_name="Prompt Test", game_rules="Collect objects.")))
+        policy._strategic_interval_s = 0.1
 
         def observation(step):
             return HarnessObservation(step, 1 + step / 4, image_bytes=_frame(),
@@ -205,11 +210,21 @@ def test_active_policy_keeps_deciding_during_delayed_v8_reply():
             assert first.decision.plan.actions
             await asyncio.sleep(0)
             assert calls and policy.strategy.inflight is not None
+            assert "Game: Prompt Test" in calls[0]
+            assert "Controls:" in calls[0] and "allowed_keys" in calls[0]
+            assert "Behavioural guidance:" in calls[0]
+            assert "Shooting:" in calls[0]
+            assert "Objective indicators:" in calls[0]
+            assert "Gameplay feedback:" in calls[0] and "Memory:" in calls[0]
             second = await policy.decide(observation(1))
             assert second.decision.plan.actions and not policy.strategy.inflight.done()
             ready.set()
             await policy.strategy.inflight
             await policy.decide(observation(2))
+            await asyncio.sleep(0)
+            assert len(calls) == 2
+            assert '"enabled":false' in calls[1]
+            assert "Current measurements:\nnull\n[]" in calls[1]
             assert policy.behaviour.strategy["guidance"] == _strategy()["guidance"]
             assert policy.behaviour.player is not None
         finally:
@@ -305,18 +320,20 @@ def test_v401_tesseract_recognizes_lifecycle_text_without_script_or_ppocr_module
     from io import BytesIO
 
     import pytest
-    from PIL import Image, ImageDraw
+    from PIL import Image, ImageDraw, ImageFont
 
     from agents._gcav4.gameplay import GcaV4GameplayMixin
 
     assert importlib.util.find_spec("agents._gcav4.strategic_scripts") is None
+    assert importlib.util.find_spec("agents._gcav4.execution_verification") is None
     assert importlib.util.find_spec("agents._gcav4.ppocr_service") is None
     assert importlib.util.find_spec("agents._gcav4.ppocr_worker") is None
     executable = shutil.which("tesseract")
     if executable is None:
         pytest.skip("Tesseract is not installed")
     image = Image.new("RGB", (1000, 600), "black")
-    ImageDraw.Draw(image).text((280, 270), "Press Any Key to Begin!", fill="white")
+    font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 48)
+    ImageDraw.Draw(image).text((150, 260), "Press Any Key to Begin!", fill="white", font=font)
     buffer = BytesIO()
     image.save(buffer, format="PNG")
     result = GcaV4GameplayMixin._tesseract(buffer.getvalue(), executable)

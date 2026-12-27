@@ -1,0 +1,151 @@
+{
+  "benchmark": "v401-blarglike-30s-tesseract",
+  "issues": [
+    {
+      "issue_id": "blarglike:action_accounting_mismatch",
+      "title": "Effective action total disagrees with traced completions",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "ABTI R-12 reports 14 completed actions in execution feedback but 2 effective actions, a delta of -12. It also reports 128 selected action decisions, 127 dispatched actions, and 2 terminal executions. The supplied evidence does not establish which counter or event interpretation is wrong, or whether the mismatch affects gameplay behavior.",
+      "source": "Source functions: `tools/abti/runtime_evidence.py::episode_runtime` (completed feedback and program counts, execution-ID reconciliation); `gca/gga_benchmark.py::execute_actions` (increments `execution_metrics['effective_actions']` after `executor.execute(action)` returns successfully); `tools/abti/checks.py` R-12 accounting comparison. Trace references: lines 10–13 and 19–22, plus line 1323–1324. Result reference: `results.json` effective-action value 2. No screenshot was necessary for this accounting question; supplied screenshot references include `episodes/v401-blarglike-30s-tesseract_r01_01_blarglike_blarglike/screenshots/frame-000000004.jpg`, `frame-000000008.jpg`, `frame-000000012.jpg`, and `frame-000000596.jpg`.",
+      "root_cause": "The mismatch is an accounting-unit mismatch, not evidence that 12 benchmark actions were lost. ABTI `episode_runtime` counts every feedback record whose state is `completed` or `complete` as a completed action (`completed_feedback`), while the benchmark effective-action counter is incremented once per successful high-level action passed through `execute_actions`. The benchmark result's 2 matches the supplied 2 completed programs/terminal executions. The supplied evidence does not establish whether the 14 feedback records are lower-level completions, repeated status updates, or another feedback granularity, so their precise relationship to the two high-level commands remains unresolved.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "High: reconcile action totals against exact trace events and metric implementation before treating the discrepancy as gameplay impact.",
+      "investigation_question": "Which exact execution feedback events are counted as completed actions, and why does the effective-action metric report 2?",
+      "functions": [
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI R-12 reports 14 completed actions in execution feedback but 2 effective actions, a delta of -12. It also reports 128 selected action decisions, 127 dispatched actions, and 2 terminal executions. The supplied evidence does not establish which counter or event interpretation is wrong, or whether the mismatch affects gameplay behavior.",
+      "classification_source": "Supplied ABTI R-12 evidence; no repository source location or function reference supplied.",
+      "classification_root_cause": "Unresolved mismatch between benchmark effective-action accounting and traced execution feedback.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In trace `episodes/v401-blarglike-30s-tesseract_r01_01_blarglike_blarglike/trace.jsonl`, execution IDs `02e73e7540a3499f86192c6f7a002808` and `8c2534cf23754aea8f6761d4f9fe5d15` have `action.execution` start events at lines 10 and 19, decisions at lines 11 and 20, and dispatch/feedback at lines 12–13 and 21–22. The first feedback event is `bcb0fad9fd4145a9ac74ed4bf12b955b` and says `state: running`, not completed. At the end, observation `gga-1:blarglike:596` is tied to the final decision at line 1323; teardown follows at line 1324. `results.json` records `effective_actions: 2`. The supplied deterministic summary reports 14 completed feedback events and 2 completed programs/terminal executions. Those totals count different event levels.",
+      "confidence": "High that the metrics use different counting rules; medium on the interpretation of the 14 feedback events because their exact terminal records and parent/child execution relationships were not included in the compact evidence.",
+      "correction": "Update R-12 so it does not require equality between benchmark effective high-level action commands and raw completed feedback records. Report both counts with explicit units, and compare only after deduplicating/aggregating feedback by the corresponding high-level execution or parent execution ID. Preserve a fault when a completed high-level execution lacks a matching selected command or when the benchmark counter disagrees with high-level terminal executions. Keep child feedback totals as a separate diagnostic. First confirm the 14 feedback records' execution-ID hierarchy from the referenced trace lines before applying this correction.",
+      "test": "Add a regression fixture with two successful high-level executions, each producing multiple completed feedback records, plus selected decisions and physical dispatches. Assert that effective high-level actions remain 2, raw completed feedback remains 14, R-12 does not report a mismatch solely from the unit difference, and a missing or unmatched high-level terminal execution still fails. Also run the fixture against this retained artifact through ABTI analysis without gameplay.",
+      "acceptance": "For the retained Blarglike artifact, the report labels 2 effective actions as completed high-level action commands and 14 as completed feedback records, and R-12 no longer flags their raw numerical difference as an accounting fault. Execution-ID reconciliation identifies the two terminal high-level executions and reports any unmatched selected or dispatched command separately. The synthetic regression passes for both the valid multi-feedback case and a genuinely unmatched high-level execution. No gameplay score or causal gameplay effect is claimed.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F7",
+          "F8"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "Evidence identifies distinct counting rules and a likely R-12 false mismatch, but the exact execution hierarchy for all 14 feedback records has not been verified. The issue remains an investigation proposal; no persistent register change is made."
+      },
+      "uncertainties": "The compact index does not include the 14 feedback event IDs/states or all parent and child execution IDs. No screenshot-based semantic decision assessment is supported or needed for this metric question. The mismatch alone does not establish gameplay impact or causality.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "blarglike:lifecycle_uncertainty",
+      "title": "Lifecycle state remains unknown throughout the episode",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "E-01 reports 29.6/29.6 seconds (100%) in uncertain or unknown lifecycle state. Functional diagnostics report 142 decisions without lifecycle-state counts or runtime gate diagnostics. The supplied evidence does not show whether this reflects missing telemetry, a failed enabled lifecycle capability, or the game actually remaining unclassified.",
+      "source": "Supplied ABTI E-01 and functional diagnostics; no repository source location or function reference supplied.",
+      "root_cause": "Unresolved: lifecycle evidence or its diagnostic representation is insufficient to establish the cause.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "High: determine whether lifecycle inspection and gating operated correctly from the retained raw trace and screenshots.",
+      "investigation_question": "Did enabled lifecycle inspection receive and classify current visual evidence, and are lifecycle state events absent or merely omitted from these diagnostics?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "E-01 reports 29.6/29.6 seconds (100%) in uncertain or unknown lifecycle state. Functional diagnostics report 142 decisions without lifecycle-state counts or runtime gate diagnostics. The supplied evidence does not show whether this reflects missing telemetry, a failed enabled lifecycle capability, or the game actually remaining unclassified.",
+      "classification_source": "Supplied ABTI E-01 and functional diagnostics; no repository source location or function reference supplied.",
+      "classification_root_cause": "Unresolved: lifecycle evidence or its diagnostic representation is insufficient to establish the cause.",
+      "registered_issue_evidence": "",
+      "investigation_status": "failed"
+    },
+    {
+      "issue_id": "blarglike:reusable_behavior_visual_quality_unassessed",
+      "title": "Reusable behavior outcomes lack visual assessment",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The supplied finding blarglike:visual_quality_not_assessed reports 130 behavior transitions but zero reusable-behavior candidate observations, zero CPU-selected observations, and no sampled assessment windows with paired screenshots. The supplied component window has no linked confirmed execution and neither pre-action nor post-action screenshot. Behavior effectiveness cannot be judged from selection or transition counts.",
+      "source": "Inspected source functions: tools.abti.analysis._visual_decision_assessment_report, which assembles observation-to-screenshot pairs and links confirmed execution feedback; harnesses.lifecycle.causal_dispatched_actions, which reconstructs actions from physical dispatch events. The artifact index supplies no source references for the candidate behavior path.",
+      "root_cause": "Unresolved from the indexed evidence. It demonstrates a candidate identity/linkage gap for the sampled events, not that screenshots for actual CPU-selected or arbitration-rejected behavior candidates were dropped. The supplied diagnostics report zero CPU-selected candidate observations and zero paired sampled windows; they do not provide a representative candidate event to trace.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "Medium: acquire exact execution-linked visual windows before classifying behavior quality.",
+      "investigation_question": "For representative CPU-selected and arbitration-rejected behavior candidates, are confirmed dispatches and both linked screenshots retained?",
+      "functions": [
+        "F3",
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The supplied finding blarglike:visual_quality_not_assessed reports 130 behavior transitions but zero reusable-behavior candidate observations, zero CPU-selected observations, and no sampled assessment windows with paired screenshots. The supplied component window has no linked confirmed execution and neither pre-action nor post-action screenshot. Behavior effectiveness cannot be judged from selection or transition counts.",
+      "classification_source": "Supplied functional diagnostics G3 and component_decision_windows; no repository source location or function reference supplied.",
+      "classification_root_cause": "The supplied evidence lacks paired screenshots linked to confirmed behavior execution and outcome observations.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The cited trace events do not establish either requested candidate case. Event a0e96f16439f4470b2dc2c71ac7f4d95 records observation gga-1:blarglike:4 selecting an ArrowLeft sequence with execution 02e73e7540a3499f86192c6f7a002808 and candidate_id null. Event 74ec4663a2e548a1add5bb422b1be059 confirms its physical dispatch. Event 3c324407156042478842d806090d8133 records observation gga-1:blarglike:8 selecting ArrowRight with execution 8c2534cf23754aea8f6761d4f9fe5d15 and candidate_id null; event 49b3b2bb118b449daac7f541aac01ad0 confirms dispatch. Event 75106f3d977c4a52bca64cf9fc360e08 is a skip at observation gga-1:blarglike:12 with no execution. The three cited screenshot paths are frame-000000004.jpg, frame-000000008.jpg, and frame-000000012.jpg under episodes/v401-blarglike-30s-tesseract_r01_01_blarglike_blarglike/screenshots/. These records do not identify CPU-selected or arbitration-rejected behavior candidates, nor establish candidate-linked pre/post pairs. The supplied component window is strategic_llm and has no linked execution or screenshots, so it does not answer the question.",
+      "confidence": "High that the cited events are not candidate-linked behavior evidence; low on whether the requested candidate records exist elsewhere in the trace because the index supplies no event IDs for them.",
+      "correction": "Record a bounded candidate-decision event for CPU-selected and arbitration-rejected behavior candidates with candidate_id, source observation/screenshot reference, arbitration result, and final owner. For a selected candidate, link confirmed execution and dispatch IDs plus the exact post-action observation/screenshot. For a rejected candidate, explicitly record that the candidate was not dispatched and link the winning candidate’s execution evidence separately; retain the rejected candidate’s pre-arbitration screenshot and decision result. Make the ABTI assessment report missing links as insufficient evidence rather than treating unrelated lifecycle actions as behavior samples.",
+      "test": "Add synthetic trace regression cases for (1) selected candidate with confirmed dispatch and exact retained pre/post screenshots, (2) rejected candidate with no candidate dispatch but retained pre screenshot, rejection result, and separate winning-action execution pair, and (3) absent screenshot or execution link yielding insufficient evidence. Verify candidate IDs and observation IDs remain correctly associated and no nearest-frame substitution occurs.",
+      "acceptance": "On synthetic cases, selected candidate windows resolve the exact candidate, confirmed execution/dispatch, and both exact screenshots; rejected windows resolve the candidate, rejection event, and pre screenshot, report no candidate dispatch, and keep any winning-action pair distinct. Missing links produce insufficient evidence. On a retained artifact, at least one representative selected and one rejected candidate window must be inspectable before behavior visual quality is classified; do not claim gameplay score impact from these checks.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F3",
+          "F7",
+          "F8"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The referenced trace slice contains lifecycle exploration actions with null candidate IDs, not representative CPU-selected or arbitration-rejected reusable behavior candidates. The issue remains an evidence sufficiency investigation; the requested behavior cannot be classified from these records."
+      },
+      "uncertainties": "Previously established: The investigation question remains unresolved because the compact index provides no trace IDs for representative CPU-selected or arbitration-rejected candidates. The listed screenshot paths establish screenshots for the cited observations, but not candidate-specific paired screenshots. No semantic decision assessment is made without exact candidate-linked pre/post evidence.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "blarglike:strategic_response_validation_failure",
+      "title": "Strategic response validation failure reported without request evidence",
+      "category": "INVESTIGATION",
+      "severity": "low",
+      "affected_games": "blarglike",
+      "evidence": "One supplied component decision window is classified erroneous because a strategic response failed parsing or validation, but the window has no request ID, no linked execution, no observation ID at window level, and no associated screenshots. The aggregate inference checks report no parse failures, so the evidence does not resolve the apparent discrepancy or establish gameplay impact.",
+      "source": "Supplied component_decision_windows and ABTI R-06; no repository source location or function reference supplied.",
+      "root_cause": "Unresolved discrepancy between the component-window classification and aggregate inference lifecycle evidence.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "Low: correlate the cited decision with its request, response, validation event, and aggregate failure counters.",
+      "investigation_question": "Which request and response produced the reported validation failure, and why is it not represented in the aggregate parsing-failure counts?",
+      "functions": [
+        "F5",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "One supplied component decision window is classified erroneous because a strategic response failed parsing or validation, but the window has no request ID, no linked execution, no observation ID at window level, and no associated screenshots. The aggregate inference checks report no parse failures, so the evidence does not resolve the apparent discrepancy or establish gameplay impact.",
+      "classification_source": "Supplied component_decision_windows and ABTI R-06; no repository source location or function reference supplied.",
+      "classification_root_cause": "Unresolved discrepancy between the component-window classification and aggregate inference lifecycle evidence.",
+      "registered_issue_evidence": "",
+      "investigation_status": "failed"
+    }
+  ]
+}

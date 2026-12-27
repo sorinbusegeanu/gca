@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .behaviour import BehaviourController
-from .cpu import NotebookExplorer
+from .cpu import V4UCBExplorer
 from .gameplay import GcaV4GameplayMixin
 from .prompt_v8 import SYSTEM
 from .strategy import Strategy
@@ -58,7 +58,7 @@ class GcaV4Policy(GcaV4GameplayMixin):
                 strata_prefix_cache=bool(config.get("gcav4_prefix_cache", False)))
         self.strategic_prompt_variant = "v8"
         self.strategy = Strategy()
-        self.explorer = NotebookExplorer(seed=self._explorer_seed)
+        self.explorer = V4UCBExplorer(seed=self._explorer_seed)
         self.behaviour = BehaviourController()
         self._initialize_configuration(config)
         self._start_restart = None

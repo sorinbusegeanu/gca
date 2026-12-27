@@ -1,4 +1,4 @@
-"""Image preparation for GCA Starter strategic model requests."""
+"""Image preparation for V4 asynchronous strategic model requests."""
 
 from __future__ import annotations
 
