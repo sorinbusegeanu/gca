@@ -16,7 +16,7 @@ COLOURS = (*HUES, "white", "gray", "black")
 SHAPES = ("round", "rectangular", "elongated")
 SIZES = ("tiny", "small", "medium", "large")
 SIZE_DIMENSION_RANGES = {
-    "tiny": (0.0, .04), "small": (.015, .13),
+    "tiny": (0.0, .04), "small": (.025, .13),
     "medium": (.07, .30), "large": (.20, .80),
 }
 
@@ -45,7 +45,35 @@ class Detector:
         colour, shape, size = descriptor
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV) if hsv is None else hsv
         height, width = hsv.shape[:2]
-        if colour in HUES:
+        if colour == "red":
+            mask = np.zeros((height, width), np.uint8)
+            for low, high in HUES["red"]:
+                mask |= cv2.inRange(hsv, (low, 150, 100), (high, 255, 255))
+        elif colour == "pink":
+            # Blarglike's pale magenta sprites sit near hue 174 and can wrap
+            # through hue zero after JPEG conversion. Saturation separates them
+            # from saturated red targets.
+            mask = cv2.inRange(hsv, (152, 55, 80), (179, 149, 255))
+            mask |= cv2.inRange(hsv, (0, 55, 80), (5, 149, 255))
+        elif colour in {"orange", "yellow"}:
+            hue_ranges = HUES[colour]
+            if colour == "orange":
+                hue_ranges = ((8, 23),)
+            else:
+                hue_ranges = ((24, 42),)
+            mask = np.zeros((height, width), np.uint8)
+            saturation_min = 65 if colour == "orange" else 55
+            for low, high in hue_ranges:
+                mask |= cv2.inRange(hsv, (low, saturation_min, 45),
+                    (high, 255, 255))
+        elif colour == "white":
+            mask = cv2.inRange(hsv, (0, 0, 179), (179, 55, 255))
+            mask |= cv2.inRange(hsv, (90, 56, 185), (120, 85, 255))
+        elif colour == "gray":
+            neutral_gray = cv2.inRange(hsv, (0, 0, 48), (179, 55, 178))
+            cool_gray = cv2.inRange(hsv, (90, 56, 185), (120, 85, 255))
+            mask = neutral_gray | cool_gray
+        elif colour in HUES:
             mask = np.zeros((height, width), np.uint8)
             for low, high in HUES[colour]:
                 v_min, v_max = (32, 155) if colour == "brown" else (55, 255)
@@ -100,6 +128,8 @@ class Detector:
                 else:
                     size_fit = 1.0
             confidence = .65 + .30 * (.65 * shape_fit + .35 * size_fit)
+            if confidence < .85:
+                continue
             candidates.append((tuple(map(float, centers[index])), max(w, h), area,
                                confidence))
         candidates.sort(key=lambda row: -row[2])

@@ -44,6 +44,89 @@ def test_detector_uses_shape_and_size_as_confidence_modifiers():
     assert rectangle_match.confidence > tiny_match.confidence
 
 
+def test_blarglike_hsv_buckets_separate_target_colours_from_nearby_environment():
+    hsv = np.zeros((220, 520, 3), np.uint8)
+    hsv[:] = (105, 105, 165)
+
+    def circle(center, radius, colour):
+        cv2.circle(hsv, center, radius, colour, -1)
+
+    def rectangle(start, end, colour):
+        cv2.rectangle(hsv, start, end, colour, -1)
+
+    circle((55, 65), 12, (174, 110, 220))  # flower pink under Blarglike lighting
+    circle((115, 65), 12, (0, 220, 220))  # saturated red
+    rectangle((165, 50), (183, 80), (12, 180, 220))  # battery orange
+    rectangle((225, 50), (245, 80), (28, 120, 240))  # player yellow
+    rectangle((285, 50), (315, 80), (105, 70, 225))  # cool gray stair tile
+    cv2.rectangle(hsv, (290, 66), (309, 75), (105, 70, 225), 2)
+    rectangle((365, 50), (395, 80), (0, 0, 230))  # neutral white object
+    rectangle((445, 50), (470, 85), (105, 100, 170))  # blue-gray wall
+    frame = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+
+    pink = Detector().detect(frame, ("pink", "round", "small"))
+    red = Detector().detect(frame, ("red", "round", "small"))
+    orange = Detector().detect(frame, ("orange", "rectangular", "small"))
+    yellow = Detector().detect(frame, ("yellow", "rectangular", "small"))
+    gray = Detector().detect(frame, ("gray", "rectangular", "small"))
+    white = Detector().detect(frame, ("white", "rectangular", "small"))
+
+    assert len(pink) == 1 and abs(pink[0].point[0] - 55) < 5
+    assert len(red) == 1 and abs(red[0].point[0] - 115) < 5
+    assert len(orange) == 1 and abs(orange[0].point[0] - 174) < 5
+    assert len(yellow) == 1 and abs(yellow[0].point[0] - 235) < 5
+    assert len(gray) == 1 and abs(gray[0].point[0] - 300) < 8
+    assert sorted(round(item.point[0]) for item in white) == [300, 380]
+
+
+def test_detector_suppresses_white_hud_fragments_and_finds_light_stairs():
+    hsv = np.zeros((500, 900, 3), np.uint8)
+    hsv[:] = (105, 105, 165)  # blue-gray environment
+    # Small neutral-white HUD glyphs create many colour components in gameplay.
+    for x in (70, 100, 135, 175, 220, 275):
+        cv2.putText(hsv, "1", (x, 36), cv2.FONT_HERSHEY_SIMPLEX,
+            .55, (0, 0, 235), 1, cv2.LINE_8)
+    # The stairs are light cool-gray pixel art with a broad, irregular silhouette.
+    cv2.rectangle(hsv, (410, 320), (448, 357), (105, 70, 225), 3)
+    cv2.line(hsv, (416, 350), (442, 350), (105, 70, 225), 3)
+    cv2.line(hsv, (416, 342), (436, 342), (105, 70, 225), 3)
+    cv2.line(hsv, (416, 334), (430, 334), (105, 70, 225), 3)
+    frame = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+
+    stairs = Detector().detect(frame, ("white", "rectangular", "small"))
+    assert len(stairs) == 1
+    assert abs(stairs[0].point[0] - 429) < 8
+    assert abs(stairs[0].point[1] - 338) < 8
+
+
+def test_detector_reuses_target_identity_after_brief_detection_loss():
+    detector = Detector()
+
+    def frame(point=None):
+        image = np.zeros((200, 300, 3), np.uint8)
+        if point is not None:
+            cv2.circle(image, point, 9, (180, 90, 210), -1)
+        return image
+
+    initial = detector.detect(frame((80, 70)), ("pink", "round", "small"))[0]
+    assert detector.detect(frame(), ("pink", "round", "small")) == []
+    reacquired = detector.detect(frame((85, 72)), ("pink", "round", "small"))[0]
+    assert reacquired.id == initial.id
+    assert reacquired.displacement is not None
+    assert abs(reacquired.displacement[0] - 5) < 2
+
+
+def test_detector_keeps_neighbouring_same_colour_sprites_as_distinct_objects():
+    hsv = np.zeros((180, 260, 3), np.uint8)
+    for x in (90, 124):
+        cv2.circle(hsv, (x, 90), 11, (174, 110, 220), -1)
+    frame = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+
+    detected = Detector().detect(frame, ("pink", "round", "small"))
+    assert len(detected) == 2
+    assert sorted(round(obj.point[0]) for obj in detected) == [90, 124]
+
+
 def test_detector_merges_fragmented_pixel_art_and_keeps_irregular_flower_targets():
     frame = np.zeros((200, 300, 3), np.uint8)
     pink = (120, 90, 210)
