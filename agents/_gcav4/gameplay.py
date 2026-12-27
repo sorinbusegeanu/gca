@@ -456,6 +456,11 @@ class GcaV4GameplayMixin:
                 max_value = old_row.get("max_value")
             indicator_values[name] = {**old_row, **dict(row), "value": value,
                 "max_value": max_value}
+            if (isinstance(row.get("value"), (int, float)) and
+                    not isinstance(row.get("value"), bool)):
+                source_time = source.get("source_timestamp_s")
+                if isinstance(source_time, (int, float)) and math.isfinite(float(source_time)):
+                    indicator_values[name]["observed_at_s"] = float(source_time)
             if not isinstance(prior, (int, float)):
                 continue
             if not isinstance(row.get("value"), (int, float)) or isinstance(row.get("value"), bool):
@@ -479,13 +484,24 @@ class GcaV4GameplayMixin:
             for action in confirmed:
                 self.explorer._credit_arm(action["arm"], share)
         self._objective_indicators = parsed.get("objective_indicators", self._objective_indicators)
+        score_observed_at = (source.get("source_timestamp_s")
+            if isinstance(reported_score, (int, float)) and not isinstance(reported_score, bool)
+            else old_measurements.get("score_observed_at_s"))
         self._last_measurements = {"score": score,
+            "score_observed_at_s": score_observed_at,
+            "measurement_source_timestamp_s": source.get("source_timestamp_s"),
             "indicator_values": list(indicator_values.values()),
             "gameplay_failures": list(parsed.get("gameplay_failures", ()) or ())}
+        resource_names = {row.get("name") for row in self._objective_indicators
+            if isinstance(row, Mapping) and row.get("kind") == "resource"}
+        resource_changes = {name: delta for name, delta in changes.items()
+            if name in resource_names}
         result = {**self._last_measurements, "reported_score": reported_score,
+            "measurement_source_timestamp_s": source.get("source_timestamp_s"),
             "score_delta": (float(score) - float(old_score)
                 if isinstance(score, (int, float)) and isinstance(old_score, (int, float)) else None),
             "indicator_changes": changes,
+            "resource_indicator_changes": resource_changes,
             "measurement_interval_s": interval,
             "attributed_action_ids": [item["action_id"] for item in confirmed],
             "reward": float(reward)}

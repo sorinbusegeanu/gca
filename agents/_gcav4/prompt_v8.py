@@ -58,11 +58,18 @@ interact, and shoot. The CPU independently locates objects, navigates, selects a
 controls using current visual observations.
 
 Evaluate progress and revise guidance when the current strategy is ineffective. Assign each behavioural
-target a numeric priority from 0 to 1 using current objectives, resource levels, and gameplay progress;
-higher values mean that target should guide CPU actions sooner. Retain useful findings
-and guidance across requests. Explicitly return strategic_findings within {max_words} words. Report
-visible score, objective indicators, resource values, and gameplay failures; use null for unreadable
-measurements. Keep gameplay_plan within 50 words. Return valid JSON according to the V8 response schema."""
+target a numeric priority from 0 to 1 using the gameplay plan, objective urgency, resource levels, and
+gameplay progress; higher values mean that target should guide CPU actions sooner. Keep gameplay_plan
+and behavioural guidance focused on the same immediate objective. When battery or another survival
+resource is critically low, prioritize guidance that can restore that resource; when resources permit,
+prioritize collection objectives that advance the score or plan. Do not assign high priority to targets
+that do not support the current immediate objective. Reassess every retained finding against the newest
+screenshots, measurements, and gameplay feedback. Keep findings that remain supported, update findings
+when evidence changes, and omit findings that are contradicted or resolved. Prefer current measurements
+over older carried-forward values, and state uncertainty when evidence is insufficient. Explicitly return
+strategic_findings within {max_words} words. Report visible score, objective indicators, resource values,
+and gameplay failures; use null for unreadable measurements. Keep gameplay_plan within 50 words. Return
+valid JSON according to the V8 response schema."""
 
 USER = """Game: {game_name}
 

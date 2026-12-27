@@ -235,8 +235,9 @@ def test_positive_objective_measurement_confirms_correlated_target_progress():
     cpu.visible = [("collect", ("orange", None, "small"), [target], .7)]
     assert cpu.dispatched(_step("ArrowRight"), ("collect",), action_id="objective-action")
     confirmed = cpu.apply_measurement_feedback({"reward": .5,
-        "attributed_action_ids": ["objective-action"], "indicator_changes": {"Coins": 1}})
-    assert confirmed[0]["outcome"] == "objective_progress_confirmed"
+        "attributed_action_ids": ["objective-action"], "indicator_changes": {"Coins": 1},
+        "resource_indicator_changes": {"Coins": 1}})
+    assert confirmed[0]["outcome"] == "resource_increase_confirmed"
     assert confirmed[0]["target_id"] == target.id
 
 
@@ -1226,7 +1227,7 @@ def test_lifecycle_recovery_resets_measurements_and_rejects_old_v8_generation():
     assert policy.strategy.last_applied_request_id is None
 
 
-def test_visual_guidance_increases_clearance_and_persists_after_target_disappears():
+def test_visual_guidance_reports_target_disappearance_without_claiming_collection():
     from agents._gcav4.behaviour import BehaviourController
 
     cpu = BehaviourController()
@@ -1248,11 +1249,10 @@ def test_visual_guidance_increases_clearance_and_persists_after_target_disappear
     assert cpu.settling
     cpu.observe(_frame((165, 100), collection=False), 2.4)
     result = cpu.observe(_frame((165, 100), collection=False), 2.5)
-    assert {row["outcome"] for row in result["outcomes"]} == {"collected"}
-    resolved_id = result["outcomes"][0]["target_id"]
-    assert all(row[2].id != resolved_id for row in cpu.targets())
+    assert {row["outcome"] for row in result["outcomes"]} == {"target_disappeared_near"}
+    assert not cpu.resolved_targets
     cpu.observe(_frame((165, 100), collection=True), 2.6)
-    assert cpu.targets()[0][2].id == resolved_id
+    assert cpu.targets()
     assert not cpu.settling
     assert len(cpu.strategy["guidance"]) == 2
 
@@ -1301,7 +1301,7 @@ def test_selected_target_identity_persists_when_another_target_becomes_nearer():
     assert cpu.targets()[0][2].id == selected_id
 
 
-def test_selected_target_identity_survives_temporary_detection_loss():
+def test_selected_target_is_released_and_reacquired_after_detection_loss():
     from agents._gcav4.behaviour import BehaviourController
 
     cpu = BehaviourController()
@@ -1312,7 +1312,7 @@ def test_selected_target_identity_survives_temporary_detection_loss():
     target_id = cpu.targets()[0][2].id
     cpu.observe(_frame(collection=False), 1.1)
     assert cpu.targets() == ()
-    assert cpu.selected_target is not None and cpu.selected_target[2] == target_id
+    assert cpu.selected_target is None
     cpu.observe(_frame(), 1.2)
     assert cpu.targets()[0][2].id == target_id
 
@@ -1365,12 +1365,41 @@ def test_target_disappearance_is_not_reported_as_successful_collection():
     assert cpu.dispatched(_step("ArrowRight"), ("collect",), action_id="vanish")
     cpu.pending.confirmed_at = 1.0
     cpu.now = 1.8
-    cpu.player = Object(1, (136, 100), 12, .95, (36, 0))
+    cpu.player = Object(1, (128, 100), 12, .95, (28, 0))
     cpu.visible = []
 
     result = cpu._feedback("completed", "vanish")
     assert result["outcomes"][0]["outcome"] == "target_disappeared_near"
     assert ("collect", ("orange", None, "small"), 2) not in cpu.resolved_targets
+    feedback = cpu.apply_measurement_feedback({"request_id": "collect-check",
+        "reward": .2, "attributed_action_ids": ["vanish"],
+        "indicator_changes": {"Coins": 1},
+        "resource_indicator_changes": {"Coins": 1}})
+    assert feedback[0]["outcome"] == "collection_confirmed"
+
+
+def test_measurement_feedback_separates_resource_indicators_from_score_changes():
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    policy._objective_indicators = [
+        {"name": "Battery", "kind": "resource", "reward_semantics": {"direction": "increase"}},
+        {"name": "Points", "kind": "score", "reward_semantics": {"direction": "increase"}}]
+    policy._last_measurements = {"score": 2, "indicator_values": [
+        {"name": "Battery", "value": 2}, {"name": "Points", "value": 5}],
+        "gameplay_failures": []}
+    policy._last_score = 2
+    parsed = {"score": 3, "indicator_values": [
+        {"name": "Battery", "value": 4}, {"name": "Points", "value": 8}],
+        "gameplay_failures": [], "objective_indicators": policy._objective_indicators,
+        "gameplay_plan": "Collect resources."}
+    result = policy._apply_strategic_measurements(parsed,
+        {"request_id": "resource-delta", "source_timestamp_s": 4.0,
+         "measurement_interval_s": None}, None)
+    assert result["resource_indicator_changes"] == {"Battery": 2.0}
+    assert result["indicator_changes"] == {"Battery": 2.0, "Points": 3.0}
+    assert next(row for row in result["indicator_values"]
+        if row["name"] == "Battery")["observed_at_s"] == 4.0
 
 
 def test_objective_feedback_is_deduplicated_by_action_and_measurement_request():
@@ -1384,12 +1413,41 @@ def test_objective_feedback_is_deduplicated_by_action_and_measurement_request():
     cpu.visible = [("collect", ("orange", None, "small"), [target], .8)]
     cpu.dispatched(_step("ArrowRight"), ("collect",), action_id="credit-me")
     measurement = {"request_id": "request-1", "reward": .5,
-        "attributed_action_ids": ["credit-me"], "indicator_changes": {"Coins": 1}}
+        "attributed_action_ids": ["credit-me"], "indicator_changes": {"Coins": 1},
+        "resource_indicator_changes": {"Coins": 1}}
     first = cpu.apply_measurement_feedback(measurement)
     assert len(first) == 1
     assert cpu.apply_measurement_feedback(measurement) == []
     second = cpu.apply_measurement_feedback({**measurement, "request_id": "request-2"})
     assert len(second) == 1
+
+
+def test_alternating_opposite_movements_use_net_progress_for_same_target():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    strategy = _strategy()
+    strategy["guidance"] = [strategy["guidance"][0]]
+    cpu.install(strategy)
+    target = Object(2, (200, 100), 12, .95, None)
+    cpu.visible = [("collect", ("orange", None, "small"), [target], .8)]
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    cpu.now = 1.0
+    assert cpu.dispatched(_step("ArrowRight"), ("collect",), action_id="right")
+    cpu.pending.confirmed_at = 1.0
+    cpu.player = Object(1, (108, 100), 12, .95, (8, 0))
+    cpu.now = 1.8
+    first = cpu._feedback("completed", "right")
+    assert first["outcomes"][0]["outcome"] == "distance_improved"
+
+    cpu.now = 2.0
+    assert cpu.dispatched(_step("ArrowLeft"), ("collect",), action_id="left")
+    cpu.pending.confirmed_at = 2.0
+    cpu.player = Object(1, (100, 100), 12, .95, (-8, 0))
+    cpu.now = 2.8
+    second = cpu._feedback("completed", "left")
+    assert second["outcomes"][0]["outcome"] == "no_progress"
 
 
 def test_v8_prompt_aligns_priority_with_resource_urgency_and_refreshes_findings():
@@ -1667,7 +1725,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.0.9-GCA-Starter"
+    assert label == "V4.0.11-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -1679,6 +1737,7 @@ def test_v4_registry_constructs_independent_policy():
     assert resolve_registered_version("gcastarter", "V4.0.8") == "V4.0.8-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.9") == "V4.0.9-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.10") == "V4.0.10-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.0.11") == "V4.0.11-GCA-Starter"
     profile = _version_execution_profile(label)
     policy = _default_harness_factory({"agent_kind": "gcastarter",
                                       "gcastarter_architecture": profile["starter_architecture"],

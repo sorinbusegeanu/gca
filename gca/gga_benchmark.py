@@ -3055,7 +3055,7 @@ def resolve_registered_version(agent: str, requested: str | None = None,
     """Keep explicit labels; otherwise select the latest compatible registry entry."""
     if agent == "gcastarter" and requested in {
             "V4.0.0", "V4.0.1", "V4.0.2", "V4.0.3", "V4.0.4", "V4.0.5",
-            "V4.0.6", "V4.0.7", "V4.0.8", "V4.0.9", "V4.0.10"} and registry is None:
+            "V4.0.6", "V4.0.7", "V4.0.8", "V4.0.9", "V4.0.10", "V4.0.11"} and registry is None:
         return f"{requested}-GCA-Starter"
     return str(requested) if requested is not None else latest_registered_version(agent, registry)
 
@@ -8973,4 +8973,13 @@ _VERSION_EXECUTION_PROFILES["V4.0.10-GCA-Starter"] = {
         "; V4.0.10 retains confirmed blocked movement edges for twenty seconds "
         "and traces the attempted direction and approximate origin"),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.0.9"}
+_VERSION_EXECUTION_PROFILES["V4.0.11-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.0.10-GCA-Starter"],
+    "starter_version": "V4.0.11",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.0.10-GCA-Starter"]["profile_description"] +
+        "; V4.0.11 uses target-relative net movement progress, stable actionable target "
+        "identity, guidance-linked target feedback, interval-bound objective evidence, "
+        "and refreshed resource-aware V8 priorities and findings"),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.0.11"}

@@ -35,6 +35,27 @@ class Strategy:
             matches.append({"behaviour": behaviour, "target_descriptor": target,
                 "detected_object_count": len(objects), "priority": priority})
         player = policy.behaviour.player
+        selected = getattr(policy.behaviour, "selected_target", None)
+        selected_target = None
+        if selected is not None:
+            kind, descriptor, target_id = selected
+            current = next((obj for group, identity, objects, _priority in
+                policy.behaviour.visible if group == kind and identity == descriptor
+                for obj in objects if obj.id == target_id), None)
+            if current is not None:
+                relative = ([round((current.point[0] - player.point[0]) /
+                    max(1, policy.behaviour.viewport[0]), 3),
+                    round((current.point[1] - player.point[1]) /
+                    max(1, policy.behaviour.viewport[1]), 3)] if player else None)
+                selected_target = {"behaviour": kind, "target_id": target_id,
+                    "target_descriptor": {"colour": descriptor[0],
+                        "shape": descriptor[1], "size": descriptor[2]},
+                    "position_normalized": [round(current.point[0] /
+                        max(1, policy.behaviour.viewport[0]), 3),
+                        round(current.point[1] / max(1, policy.behaviour.viewport[1]), 3)],
+                    "relative_position_normalized": relative,
+                    "priority": next((priority for group, identity, _objects, priority
+                        in policy.behaviour.visible if group == kind and identity == descriptor), 0)}
         return {
             "behaviour_outcomes": list(policy.behaviour.evidence)[-6:],
             "current_matches": matches,
@@ -42,6 +63,7 @@ class Strategy:
             "player_location_source": policy.behaviour.localization_source,
             "player_position_normalized": [round(value / size, 3) for value, size in
                 zip(player.point, policy.behaviour.viewport)] if player else None,
+            "selected_target": selected_target,
             "measurements": policy._last_measurements,
         }
 
@@ -386,6 +408,7 @@ class Strategy:
             from .gameplay import GcaV4GameplayMixin
             measurements = GcaV4GameplayMixin._apply_strategic_measurements(
                 staged, accepted, source, observation)
+            measurements["request_id"] = source["request_id"]
             staged.behaviour.apply_measurement_feedback(measurements)
             staged._last_measurement_source_timestamp_s = source_timestamp_s
 

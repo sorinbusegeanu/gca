@@ -76,6 +76,7 @@ class BehaviourController:
         self.target_failures = {}
         self.target_failure_positions = {}
         self.action_targets = {}
+        self.disappeared_targets_by_action = {}
         self.measurement_confirmed_actions = set()
         self.evidence = deque(maxlen=12)
         self.track_id = None
@@ -322,6 +323,14 @@ class BehaviourController:
                 self.selected_target = None
                 self.selected_target_point = None
                 self.selected_target_size = 0.0
+        visible_target_ids = {(kind, descriptor, obj.id)
+            for kind, descriptor, objects, _priority in self.visible for obj in objects}
+        for identity in tuple(self.resolved_targets):
+            if identity not in visible_target_ids:
+                self.resolved_targets.discard(identity)
+                self.resolved_target_points.pop(identity, None)
+        self.target_progress = {identity: state for identity, state in
+            self.target_progress.items() if identity in visible_target_ids}
         self.targets()
         return self._feedback(physical, previous_action_id)
 
@@ -419,12 +428,12 @@ class BehaviourController:
                         net_change = progress["initial_distance"] - current_distance
                     if not movement_confirmed:
                         outcome = "movement_unconfirmed"
+                    elif detour and current_distance > progress["last_distance"] + 2:
+                        outcome = "temporary_detour"
                     elif net_change > 2:
                         outcome = "distance_improved"
                     elif net_change < -2:
                         outcome = "movement_away"
-                    elif detour and current_distance > progress["last_distance"] + 2:
-                        outcome = "temporary_detour"
                     elif abs(current_distance - progress["last_distance"]) <= 2:
                         outcome = "no_progress"
                     else:
@@ -450,7 +459,7 @@ class BehaviourController:
                            "attack_effect_observed"}:
                 self.target_failures.pop(target_identity, None)
                 self.target_failure_positions.pop(target_identity, None)
-            elif outcome in {"movement_away", "no_progress", "movement_unconfirmed",                              "target_lost", "reached"}:
+            elif outcome in {"movement_away", "no_progress", "movement_unconfirmed",
                              "target_lost", "reached"}:
                 self.target_failures[target_identity] = self.target_failures.get(
                     target_identity, 0) + 1
@@ -464,6 +473,9 @@ class BehaviourController:
             outcomes.append({"behaviour": kind, "target_id": target.id,
                              "descriptor": descriptor, "priority": priority,
                              "outcome": outcome})
+            if outcome == "target_disappeared_near" and move.action_id:
+                self.disappeared_targets_by_action.setdefault(
+                    str(move.action_id), set()).add(target_identity)
             if outcome in {"collected", "interaction_completed"}:
                 resolved_identity = (kind, descriptor, target.id)
                 self.resolved_targets.add(resolved_identity)
@@ -494,11 +506,6 @@ class BehaviourController:
             return ()
         visible_ids = {(kind, identity, obj.id) for kind, identity, objects, _priority
                        in self.visible for obj in objects if obj.confidence >= .65}
-        # A fresh visual detection is evidence that a previously resolved target
-        # remains actionable. Keep resolved identities across brief detector gaps.
-        for identity in visible_ids:
-            self.resolved_targets.discard(identity)
-            self.resolved_target_points.pop(identity, None)
         if not self.visible:
             return ()
         candidates = []
@@ -666,13 +673,14 @@ class BehaviourController:
             reward = float(measurements.get("reward") or 0)
         except (TypeError, ValueError):
             return []
-        if not isfinite(reward) or reward <= 0:
-            return []
-        confirmed = []
         request_id = str(measurements.get("request_id") or "unknown")
         indicator_changes = dict(measurements.get("indicator_changes") or {})
+        resource_changes = dict(measurements.get("resource_indicator_changes") or {})
         resource_increased = any(isinstance(value, (int, float)) and
-            not isinstance(value, bool) and value > 0 for value in indicator_changes.values())
+            not isinstance(value, bool) and value > 0 for value in resource_changes.values())
+        if not isfinite(reward) or (reward <= 0 and not resource_increased):
+            return []
+        confirmed = []
         for action_id in measurements.get("attributed_action_ids", ()) or ():
             action_id = str(action_id)
             dedupe_key = (request_id, action_id)
@@ -686,14 +694,18 @@ class BehaviourController:
                 identity = kind, descriptor, target_id
                 self.target_failures.pop(identity, None)
                 self.target_failure_positions.pop(identity, None)
-                outcome = ("resource_increase_confirmed" if resource_increased and
+                outcome = ("collection_confirmed" if resource_increased and
+                    kind == "collect" and identity in
+                    self.disappeared_targets_by_action.get(action_id, set()) else
+                    "resource_increase_confirmed" if resource_increased and
                     kind == "collect" else "objective_progress_confirmed")
                 row = {"behaviour": kind, "target_id": target_id,
                     "descriptor": descriptor, "outcome": outcome,
                     "action_id": action_id,
                     "measurement_request_id": request_id,
-                    "indicator_changes": indicator_changes}
-                if outcome == "resource_increase_confirmed":
+                    "indicator_changes": indicator_changes,
+                    "resource_indicator_changes": resource_changes}
+                if outcome in {"collection_confirmed", "resource_increase_confirmed"}:
                     self.resolved_targets.add(identity)
                     if self.selected_target == identity:
                         self.selected_target = None
@@ -808,5 +820,7 @@ class BehaviourController:
             while len(self.action_targets) > 128:
                 expired = next(iter(self.action_targets))
                 self.action_targets.pop(expired)
-                self.measurement_confirmed_actions.discard(expired)
+                self.disappeared_targets_by_action.pop(expired, None)
+                self.measurement_confirmed_actions = {key for key in
+                    self.measurement_confirmed_actions if key[1] != expired}
         return True
