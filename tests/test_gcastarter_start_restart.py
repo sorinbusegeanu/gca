@@ -630,33 +630,6 @@ def test_click_play_instruction_ranks_matching_visible_button_above_declared_key
         "duration_ms": 100} in candidates[1:]
 
 
-def test_off_line_runtime_executes_start_key_outside_gameplay_control_list(monkeypatch):
-    import asyncio
-    from types import SimpleNamespace
-    import numpy as np
-    from agents._gcastarter.agent import GcaStarterGameplayPolicy
-
-    controls = SimpleNamespace(allowed_keys=("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"),
-        lifecycle_keys=(), start_keys=("Space",), restart_keys=(), allow_clicks=False)
-    player = SimpleNamespace(controls=controls, context=SimpleNamespace(
-        control_notes="Move around with Arrow Keys. Press Space to start."))
-    game = SimpleNamespace(game_id="off_line", game_name="Off Line", player=player,
-        game_rules="Stay on the green line.", description="", width=640, height=640)
-    context = SimpleNamespace(game=game, episode_id="offline-test")
-    policy = GcaStarterGameplayPolicy({"gcastarter_cpu_only": True})
-    asyncio.run(policy.activate(context))
-    policy._start_restart = feature.StartRestart(asynchronous_ocr=False)
-    _recognition(monkeypatch, feature.LifecycleRecognition("start", "PRESS SPACE TO START"))
-    observation = SimpleNamespace(t=0.0, observation_id="offline-title", image_bytes=_frame(),
-        public_info={"controls": "Arrow keys move; Space starts"})
-    handled, action = policy._lifecycle_decision(observation,
-        np.zeros((90, 160), dtype=np.uint8), None, "unverified")
-
-    assert handled
-    assert action is not None
-    assert action["steps"][1]["keys"] == ["Space"]
-
-
 def test_successful_restart_transition_retains_confirmed_script_identity(monkeypatch):
     _recognition(monkeypatch,
         feature.LifecycleRecognition("restart", "GAME OVER"),

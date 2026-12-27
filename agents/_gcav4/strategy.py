@@ -32,8 +32,8 @@ class Strategy:
             target = {"colour": values[0] if len(values) > 0 else None,
                       "shape": values[1] if len(values) > 1 else None,
                       "size": values[2] if len(values) > 2 else None}
-            matches.append({"behaviour": behaviour, "target": target,
-                "detected_count": len(objects)})
+            matches.append({"behaviour": behaviour, "target_descriptor": target,
+                "detected_object_count": len(objects)})
         player = policy.behaviour.player
         return {
             "behaviour_outcomes": list(policy.behaviour.evidence)[-6:],
@@ -69,7 +69,21 @@ class Strategy:
         """Fit V8 text to the V3.x 3,000-token budget; images are excluded."""
         from agents.context_management import ContextManager
 
-        manager = ContextManager(model=str(model), context_capacity=TEXT_INPUT_TOKEN_BUDGET,
+        model = str(model)
+        if tokenizer is None and model.casefold().startswith("gpt-"):
+            try:
+                import tiktoken
+                try:
+                    tokenizer = tiktoken.encoding_for_model(model)
+                except KeyError:
+                    tokenizer = tiktoken.get_encoding("o200k_base")
+            except (ImportError, ValueError):
+                tokenizer = None
+        elif tokenizer is None:
+            # Match V3: load the model tokenizer from the local cache when present;
+            # ContextManager keeps its conservative estimator as the fallback.
+            tokenizer = model
+        manager = ContextManager(model=model, context_capacity=TEXT_INPUT_TOKEN_BUDGET,
             fallback_capacity=TEXT_INPUT_TOKEN_BUDGET, tokenizer=tokenizer)
 
         def count(value):
@@ -130,6 +144,17 @@ class Strategy:
                 total = count(fitted)
                 if total <= TEXT_INPUT_TOKEN_BUDGET:
                     return fitted, total
+            if len(body) > 300:
+                allowance = max(300, int(len(body) * TEXT_INPUT_TOKEN_BUDGET /
+                    max(total, 1) * .65))
+                if len(body) > allowance:
+                    head = int(allowance * .35)
+                    body = (body[:head] + "\n[older feedback compacted; latest feedback retained]\n" +
+                            body[-(allowance - head):])
+                    fitted = fitted[:start] + body + fitted[end:]
+                    total = count(fitted)
+                    if total <= TEXT_INPUT_TOKEN_BUDGET:
+                        return fitted, total
 
         # Retain game rules while reducing their least useful middle detail.
         bounds = section_bounds(fitted, "Rules:")
@@ -142,6 +167,25 @@ class Strategy:
                 head = int(allowance * .7)
                 rules = rules[:head] + "\n[rule details compacted]\n" + rules[-(allowance-head):]
                 fitted = fitted[:start] + rules + fitted[end:]
+                total = count(fitted)
+
+        # Use the estimator again after each section-aware reduction. This
+        # keeps at least the beginning and latest end of rules and feedback.
+        for heading in ("Gameplay feedback:", "Rules:"):
+            if total <= TEXT_INPUT_TOKEN_BUDGET:
+                break
+            bounds = section_bounds(fitted, heading)
+            if bounds is None:
+                continue
+            start, end = bounds
+            body = fitted[start:end].strip()
+            allowance = max(200, int(len(body) * TEXT_INPUT_TOKEN_BUDGET /
+                max(total, 1) * .8))
+            if len(body) > allowance:
+                head = max(80, int(allowance * .35))
+                tail = max(100, allowance - head)
+                body = body[:head] + "\n[older context compacted]\n" + body[-tail:]
+                fitted = fitted[:start] + body + fitted[end:]
                 total = count(fitted)
 
         if total > TEXT_INPUT_TOKEN_BUDGET:
@@ -208,15 +252,17 @@ class Strategy:
                                    request_id, elapsed_s):
         system_prompt, prompt, prepared_images, input_tokens = await asyncio.to_thread(
             self._prepare_request, snapshot, entries, max_images)
-        reply, latency = await self._request(client, system_prompt, prompt,
-            tuple(data for _, data in prepared_images), max_words=snapshot["max_words"],
+        reply, latency = await self._request(client, prompt,
+            tuple(data for _, data in prepared_images), system_prompt=system_prompt,
+            max_words=snapshot["max_words"],
             request_id=request_id,
             observation_ids=tuple(identifier for identifier, _ in prepared_images),
             elapsed_s=elapsed_s)
         return (reply, latency), input_tokens
 
-    async def _request(self, client, system_prompt, prompt, frames, *, max_words,
+    async def _request(self, client, prompt, frames, *, system_prompt=None, max_words,
                        request_id=None, observation_ids=(), elapsed_s=None):
+        system_prompt = system_prompt or prompt_v8.SYSTEM.format(max_words=max_words)
         with TemporaryDirectory(prefix="gca-v8-") as directory:
             paths = []
             for index, frame in enumerate(frames):

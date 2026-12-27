@@ -54,7 +54,8 @@ class GcaV4Policy(GcaV4GameplayMixin):
                 model=self.strategic_model_id,
                 api_key=config.get("gcav4_api_key") or config.get("gamescaling_api_key") or
                     os.environ.get("MODEL_API_KEY"),
-                max_tokens=int(config.get("gcav4_max_tokens", config.get("gamescaling_max_tokens", 512))),
+                max_tokens=int(config.get("gcav4_max_tokens",
+                    config.get("gamescaling_max_tokens", 4096))),
                 timeout_s=float(config.get("gcav4_timeout_s", config.get("gamescaling_timeout_s", 120))),
                 history_len=int(config.get("gcav4_history_len", config.get("gamescaling_history_len", 5))),
                 reasoning=bool(config.get("gcav4_reasoning", False)),

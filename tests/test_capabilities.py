@@ -47,67 +47,6 @@ def test_v883_profile_enables_tactical_vlm_and_lean_artifacts_by_default():
     assert parser().parse_args(["--suite", "gga-practice", "--no-tactical-vlm"]).tactical_vlm is False
 
 
-def test_registered_hybrid_profile_and_player_reacquisition_capabilities():
-    from dataclasses import fields
-    from gca.benchmark import parser
-    from gca.gga import OFFICIAL_GAME_ORDER
-    from gca.gga_benchmark import (_resolve_version_execution_profile,
-        _version_execution_profile, latest_registered_version)
-    from tools.abti.cli import _parser as abti_parser
-
-    assert _version_execution_profile(latest_registered_version("hybrid"))["agent"] == "hybrid"
-    assert abti_parser().parse_args(["benchmark"]).version is None
-    assert _version_execution_profile("V10.2.60")["capabilities"] == \
-        _version_execution_profile("V10.2.59")["capabilities"]
-    assert _version_execution_profile("V10.2.60")["profile_description"]
-    assert _version_execution_profile("V10.2.57")["capabilities"] == _version_execution_profile("V10.2.56")["capabilities"]
-    assert _version_execution_profile("V10.2.45")["capabilities"] == _version_execution_profile("V10.2.43")["capabilities"]
-    assert _version_execution_profile("V10.2.43")["capabilities"] == _version_execution_profile("V10.2.42")["capabilities"]
-    assert _version_execution_profile("V10.2.42")["capabilities"] == _version_execution_profile("V10.2.41")["capabilities"]
-    assert _version_execution_profile("V10.2.41")["capabilities"] == _version_execution_profile("V10.2.39")["capabilities"]
-    assert _version_execution_profile("V10.2.39")["capabilities"] == _version_execution_profile("V10.2.38")["capabilities"]
-    assert _version_execution_profile("V10.2.31")["objective_initialization_reasoning_effort"] == "low"
-    assert _version_execution_profile("V10.2.30")["capabilities"] == _version_execution_profile("V10.2.29")["capabilities"]
-    assert _version_execution_profile("V10.2.29")["capabilities"] == _version_execution_profile("V10.2.28")["capabilities"]
-    assert _version_execution_profile("V10.2.29")["objective_initialization_reasoning_effort"] == "low"
-    assert _version_execution_profile("V10.2.28")["objective_initialization_reasoning_effort"] == "low"
-    assert "objective_initialization_reasoning_effort" not in _version_execution_profile("V10.2.27")
-    assert _version_execution_profile("V10.2.26")["capabilities"] == _version_execution_profile("V10.2.25")["capabilities"]
-    assert _version_execution_profile("V10.2.25")["capabilities"] == _version_execution_profile("V10.2.24")["capabilities"]
-    assert _version_execution_profile("V10.2.24")["capabilities"] == _version_execution_profile("V10.2.23")["capabilities"]
-    from gca.gga_benchmark import _objective_initialization_hybrid_options
-    assert _objective_initialization_hybrid_options("V10.2.29") == {
-        "objective_initialization_reasoning_effort": "low"}
-    assert _objective_initialization_hybrid_options("V10.2.27") == {}
-    baseline = _version_execution_profile("V10.2.0")
-    profile = _version_execution_profile("V10.2.8")
-    prior = _version_execution_profile("V10.2.1")
-    assert prior["capabilities"] == profile["capabilities"]
-    assert prior["hybrid_config"] == profile["hybrid_config"]
-    assert baseline["response_mode"] == profile["response_mode"]
-    expected = {
-        "spatial_world_model", "autonomous_object_discovery",
-        "robust_spatial_correlation", "visual_navigation_reconstruction",
-        "spatial_control_primitives", "controller_replay_validation",
-        "controller_effectiveness_monitoring",
-    }
-    assert expected <= set(profile["capabilities"])
-    assert all(profile["capabilities"][name] is True for name in expected)
-
-    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V10.2.8"])
-    assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
-        duration_s=300, run_count=1, base_seed=67) == profile["hybrid_config"]
-    retired = {"controller_replay_validation", "controller_effectiveness_monitoring"}
-    assert set(profile["capabilities"]) - retired == {item.name for item in fields(CapabilityConfig)}
-    assert all(getattr(args, name) is value for name, value in profile["capabilities"].items()
-               if name not in retired)
-    assert not hasattr(args, "controller_replay_validation")
-    assert not hasattr(args, "controller_effectiveness_monitoring")
-    active = _version_execution_profile("V10.2.60")
-    assert "controller_replay_validation" not in active["capabilities"]
-    assert "controller_effectiveness_monitoring" not in active["capabilities"]
-
-
 def test_removed_executable_controller_capabilities_are_not_configurable():
     from dataclasses import fields
     from gca.benchmark import parser

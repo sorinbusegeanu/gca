@@ -15,6 +15,7 @@ import csv
 import hashlib
 import heapq
 import itertools
+import statistics
 import logging
 import sys
 import time
@@ -3077,6 +3078,18 @@ def _objective_initialization_hybrid_options(version: Any) -> dict[str, str]:
         "objective_initialization_reasoning_effort")
     return ({"objective_initialization_reasoning_effort": str(effort)}
             if effort else {})
+
+
+def _resolve_starter_gamescaling_max_tokens(args, profile: Mapping[str, Any]) -> int:
+    """Keep explicit CLI values while applying the selected Starter profile default."""
+    override = getattr(args, "gamescaling_max_tokens", None)
+    if override is not None:
+        value = int(override)
+    else:
+        value = int(profile.get("starter_gamescaling_max_tokens", 512))
+    if value <= 0:
+        raise SystemExit("--gamescaling-max-tokens must be positive")
+    return value
 
 
 def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
@@ -6682,6 +6695,26 @@ def _latency_distribution(values: list[float]) -> dict[str, float | int | None]:
     }
 
 
+def _model_response_latency_summary(runs: list[Mapping[str, Any]]) -> dict[str, float | int | None]:
+    """Summarize completed strategic model response times across benchmark runs."""
+    values = [float(value) for run in runs for row in run.get("games", ())
+        if isinstance(row, Mapping) for value in row.get("model_response_latency_s", ())
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and
+        math.isfinite(float(value)) and float(value) >= 0]
+    return {"count": len(values),
+        "p50": round(statistics.median(values), 6) if values else None,
+        "p95": _percentile(values, .95)}
+
+
+def _format_model_response_latency(summary: Mapping[str, Any]) -> str:
+    def fmt(value):
+        return "N/A" if not isinstance(value, (int, float)) else f"{float(value):.6f}"
+
+    return ("Model response latency P50/P95: "
+        f"{fmt(summary.get('p50'))} / {fmt(summary.get('p95'))} s "
+        f"(n={int(summary.get('count', 0))})")
+
+
 def _aggregate_tactical_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
     per_game = {}
     for row in rows:
@@ -6874,6 +6907,8 @@ async def run_gga_benchmark(args) -> int:
     if target_v4:
         # V4 has its own options and deliberately does not inherit V3 script limits.
         args.gcastarter_strategic_prompt_variant = getattr(args, "strategic_prompt", "v8")
+        args.gamescaling_max_tokens = _resolve_starter_gamescaling_max_tokens(
+            args, execution_profile)
         args.gamescaling_model = ("qwen4-35b-a3b-compact"
             if getattr(args, "qwen4", False) or
                getattr(args, "gamescaling_model", "gamescaling") in {None, "gamescaling"}
@@ -7280,7 +7315,7 @@ async def run_gga_benchmark(args) -> int:
             "endpoint": getattr(args, "gamescaling_api_url", None) or
                         getattr(args, "model_endpoint", None) or
                         "GAMESCALING_API_URL/MODEL_API_URL (default http://127.0.0.1:8000/v1)",
-            "max_tokens": getattr(args, "gamescaling_max_tokens", 512),
+            "max_tokens": getattr(args, "gamescaling_max_tokens", None) or 512,
             "timeout_s": getattr(args, "gamescaling_timeout_s", 30.0),
             "history_len": getattr(args, "gamescaling_history_len", 5),
             "reasoning_effort": getattr(args, "gamescaling_reasoning_effort", None),
@@ -7496,7 +7531,8 @@ async def run_gga_benchmark(args) -> int:
                 ("http://127.0.0.1:8080/v1" if target_v4 and
                     getattr(args, "qwen4", False) else None),
             "gcav4_api_key": getattr(args, "gamescaling_api_key", None),
-            "gcav4_max_tokens": getattr(args, "gamescaling_max_tokens", 512),
+            "gcav4_max_tokens": getattr(args, "gamescaling_max_tokens", None) or
+                execution_profile.get("starter_gamescaling_max_tokens", 4096),
             "gcav4_timeout_s": getattr(args, "gamescaling_timeout_s", 120.0),
             "gcav4_history_len": getattr(args, "gamescaling_history_len", 5),
             "gcav4_debug": bool(getattr(args, "gcastarter_debug", False) or abti_debug),
@@ -7512,7 +7548,7 @@ async def run_gga_benchmark(args) -> int:
             "gamescaling_api_url": getattr(args, "gamescaling_api_url", None) or
                 getattr(args, "model_endpoint", None),
             "gamescaling_api_key": getattr(args, "gamescaling_api_key", None),
-            "gamescaling_max_tokens": getattr(args, "gamescaling_max_tokens", 512),
+            "gamescaling_max_tokens": getattr(args, "gamescaling_max_tokens", None) or 512,
             "gamescaling_timeout_s": getattr(args, "gamescaling_timeout_s", 30.0),
             "gamescaling_history_len": getattr(args, "gamescaling_history_len", 5),
             "gamescaling_reasoning": getattr(args, "gamescaling_reasoning", True),
@@ -7755,6 +7791,9 @@ async def run_gga_benchmark(args) -> int:
                             if any(run["aggregate_score"] is not None for run in all_runs) else None),
         "metrics": aggregate_gga_metrics(all_runs),
     }
+    if target_v4:
+        results["metrics"]["model_response_latency_s"] = \
+            _model_response_latency_summary(all_runs)
     results["scoring_coverage"] = results["metrics"].get("scoring_coverage")
     storage_rows = [row for run in all_runs for row in run["games"]]
     storage_categories: dict[str, int] = {}
@@ -8170,6 +8209,9 @@ async def run_gga_benchmark(args) -> int:
         else:
             print("Skipping cumulative benchmark table update because this duration is outside the 300s and 600s protocols.",
                   file=sys.stderr)
+    if target_v4:
+        print(_format_model_response_latency(
+            results["metrics"]["model_response_latency_s"]), flush=True)
     print(json.dumps({"status": results["status"], "aggregate_score": results["aggregate_score"], "output": str(output)}, indent=2))
     return 0 if results["status"] == "complete" else 2
 
@@ -8871,6 +8913,8 @@ _VERSION_EXECUTION_PROFILES["V4.0.3-GCA-Starter"] = {
     "profile_description": (
         _VERSION_EXECUTION_PROFILES["V4.0.2-GCA-Starter"]["profile_description"] +
         "; V4.0.3 displays V4 strategic model calls in debug HTML and records V8 prompts, "
-        "attached screenshots and responses"),
+        "attached screenshots and responses; resolves the 4,096-token output default and "
+        "keeps V8 prompt/screenshot preparation asynchronous within V3.x input-budget and "
+        "screenshot-sampling behavior"),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.0.3"}

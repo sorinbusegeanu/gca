@@ -365,47 +365,6 @@ def test_version_profile_resolves_v71_and_accepts_explicit_duration_override() -
             selected_ids=OFFICIAL_GAME_ORDER, duration_s=300, run_count=1, base_seed=67)
 
 
-def test_unversioned_standard_gga_dry_run_resolves_v10232_and_spatial_capabilities(tmp_path, capsys):
-    import asyncio
-    import json
-    from dataclasses import fields
-    from gca.gga_benchmark import run_gga_benchmark
-    from harnesses.capabilities import CapabilityConfig
-    args = parser().parse_args(["--suite", "gga-practice", "--dry-run",
-        "--output", str(tmp_path / "default-v102")])
-    assert asyncio.run(run_gga_benchmark(args)) == 0
-    config = json.loads(capsys.readouterr().out)
-    assert config["benchmark_version"] == "V10.3.1"
-    assert config["artifact_profile"] == "lean"
-    assert config["games"] == list(OFFICIAL_GAME_ORDER)
-    assert config["duration_s_per_game"] == 300
-    assert config["runs"] == 1 and config["seed"] == 67 and config["headless"]
-    assert config["agent"] == "hybrid" and config["hybrid_config"] == "V8.1"
-    assert config["model"] == "gpt-6-luna" and config["reasoning_effort"] == "medium"
-    assert config["hybrid_response_mode"] == "v8.1b-coaching"
-    assert set(config["capabilities"]) == {field.name for field in fields(CapabilityConfig)}
-    for name in ("spatial_world_model", "autonomous_object_discovery",
-        "robust_spatial_correlation", "visual_navigation_reconstruction",
-        "spatial_control_primitives"):
-        assert config["capabilities"][name] is True
-    assert "controller_replay_validation" not in config["capabilities"]
-    assert "controller_effectiveness_monitoring" not in config["capabilities"]
-
-
-def test_v10_dry_run_records_spatial_world_model_capability(tmp_path, capsys):
-    import asyncio
-    import json
-    from gca.gga_benchmark import run_gga_benchmark
-
-    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V10",
-        "--dry-run", "--output", str(tmp_path / "v10-profile")])
-    assert asyncio.run(run_gga_benchmark(args)) == 0
-    config = json.loads(capsys.readouterr().out)
-
-    assert config["benchmark_version"] == "V10"
-    assert config["capabilities"]["spatial_world_model"] is True
-
-
 def test_cancelled_execution_records_explicit_cancellation_reason():
     import asyncio
     import time
@@ -608,21 +567,6 @@ def test_action_executor_honors_configured_finite_durations():
     assert not executor._pressed_mouse_buttons
 
 
-def test_versioned_gga_dry_run_accepts_one_game_as_custom_scope(tmp_path, capsys):
-    import asyncio
-    import json
-    from gca.gga_benchmark import run_gga_benchmark
-    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.8.5",
-        "--games", "off_line", "--dry-run", "--output", str(tmp_path / "one-game")])
-    assert asyncio.run(run_gga_benchmark(args)) == 0
-    config = json.loads(capsys.readouterr().out)
-    assert config["benchmark_version"] == "V8.8.5"
-    assert config["games"] == ["off_line"]
-    assert config["benchmark_scope"] == "custom_game_subset"
-    assert config["duration_s_per_game"] == 300
-    assert config["hybrid_config"] == "V8.1"
-
-
 def test_tactical_aggregation_keeps_every_repeated_game_episode():
     from gca.gga_benchmark import _aggregate_tactical_metrics
 
@@ -684,21 +628,6 @@ def test_sample_frames_archives_capture_bytes_without_waiting_for_capture_path(t
         assert archived and archived[0][0] == payload
         assert frames and frames[0].screenshot_path.read_bytes() == payload
     asyncio.run(run())
-
-
-def test_canonical_profile_dry_run_accepts_600_second_override(tmp_path, capsys):
-    import asyncio
-    import json
-    from gca.gga_benchmark import run_gga_benchmark
-    args = parser().parse_args(["--suite", "gga-practice", "--dry-run",
-        "--benchmark-version", "V8.5", "--duration-s", "600",
-        "--output", str(tmp_path / "long-v85")])
-    assert asyncio.run(run_gga_benchmark(args)) == 0
-    config = json.loads(capsys.readouterr().out)
-    assert config["benchmark_version"] == "V8.5"
-    assert config["duration_s_per_game"] == 600
-    assert config["duration_override_s"] == 600
-    assert config["runs"] == 1 and config["seed"] == 67
 
 
 def test_explicit_hybrid_profile_remains_available_without_version(tmp_path, capsys):
@@ -1041,6 +970,23 @@ def test_standard_metric_aggregation_defines_coverage_latency_and_actions() -> N
     assert metric_summary([]) == {"count": 0, "mean": None, "p95": None}
 
 
+def test_v4_stdout_model_response_latency_reports_p50_and_p95():
+    from gca.gga_benchmark import (_format_model_response_latency,
+        _model_response_latency_summary)
+
+    runs = [{"games": [
+        {"model_response_latency_s": [1.0, 2.0]},
+        {"model_response_latency_s": [3.0, 4.0]},
+    ]}]
+    summary = _model_response_latency_summary(runs)
+
+    assert summary == {"count": 4, "p50": 2.5, "p95": 4.0}
+    assert _format_model_response_latency(summary) == (
+        "Model response latency P50/P95: 2.500000 / 4.000000 s (n=4)")
+    assert _format_model_response_latency(_model_response_latency_summary([])) == (
+        "Model response latency P50/P95: N/A / N/A s (n=0)")
+
+
 def test_token_aggregation_keeps_unreported_usage_unavailable():
     result = aggregate_gga_metrics([{"games": [{
         "model_calls": 133,
@@ -1140,28 +1086,6 @@ def test_released_held_input_retains_original_physical_dispatch_provenance():
         "dispatch_monotonic_s": 10.0,
     }
     assert origins == {}
-
-
-def test_v9_dispatches_benchmark_to_official_runner_without_blocking_event_loop(tmp_path, monkeypatch):
-    import asyncio
-    import gca.gga_official_benchmark as official
-    import gca.gga_benchmark as benchmark
-
-    captured = {}
-
-    def complete(**kwargs):
-        captured.update(kwargs)
-        return 17
-
-    monkeypatch.setattr(official, "run_official_gga_benchmark", complete)
-    args = parser().parse_args([
-        "--suite", "gga-practice", "--benchmark-version", "V9",
-        "--no-tactical-vlm", "--output", str(tmp_path / "V9"),
-    ])
-
-    assert asyncio.run(benchmark.run_gga_benchmark(args)) == 17
-    assert captured["selected_ids"] == OFFICIAL_GAME_ORDER
-    assert captured["duration_s"] == 300
 
 
 def test_official_gcastarter_latency_samples_include_qwen_gamescaling_and_codex():

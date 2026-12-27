@@ -321,6 +321,7 @@ def test_v4_runtime_receives_configured_llm_and_sampling_values(monkeypatch):
         "gcav4_initial_wait_s": 10, "gcav4_screenshot_frequency_s": .3,
         "gcav4_max_words": 100, "gcav4_max_images": 10})
     assert captured["model"] == "qwen4-35b-a3b-compact"
+    assert captured["max_tokens"] == 4096
     assert captured["reasoning"] is False and captured["reasoning_effort"] == "off"
     assert policy._strategic_interval_s == 6
     assert policy._strategic_initial_wait_s == 10
@@ -358,6 +359,165 @@ def test_strategy_screenshot_preparation_keeps_current_frame_in_chronological_or
     assert all(isinstance(row[1], bytes) for row in prepared)
 
 
+def test_strategy_submit_defers_prompt_and_image_preparation_off_gameplay_callback(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from agents._gcav4.strategy import Strategy
+
+    async def exercise():
+        prepared = []
+
+        def prepare(snapshot, entries, max_images):
+            prepared.append((snapshot["game_name"], [row[1] for row in entries], max_images))
+            return "system", "prompt", [(row[1], row[2]) for row in entries], 42
+
+        monkeypatch.setattr(Strategy, "_prepare_request", staticmethod(prepare))
+
+        class Client:
+            debug_writer = None
+            model = "test-model"
+            async def run_structured(self, **_kwargs):
+                return {"text": "{}", "parsed": {}, "usage": {}, "finish_reason": "stop"}, .01
+
+        behaviour = SimpleNamespace(strategy={}, visible=[], evidence=[], player=None,
+            localization_source=None, viewport=(300, 200))
+        policy = SimpleNamespace(client=Client(), _context=SimpleNamespace(game=
+            SimpleNamespace(name="test-game", description="rules", player=None)),
+            behaviour=behaviour, _last_measurements=None, _gameplay_plan="",
+            _objective_indicators=[], _strategic_max_words=100,
+            _strategic_screenshot_frequency_s=.5, _strategic_initial_wait_s=0,
+            _strategic_interval_s=10, _score_context_generation=0,
+            strategic_model_id="test-model", strategy_controls=lambda: ({"ArrowRight"}, set()),
+            _emit_debug_event=lambda *_args: None)
+        strategy = Strategy(max_images=2)
+        observation = SimpleNamespace(t=1, observation_id="current", image_bytes=_frame(),
+            screenshot_path=None)
+        strategy.submit(policy, observation, active=True)
+        assert prepared == []
+        await strategy.inflight
+        assert prepared == [("test-game", ["current"], 2)]
+
+    asyncio.run(exercise())
+
+
+def test_strategy_sampling_frequency_caps_history_and_always_appends_current_frame(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from agents._gcav4.strategy import Strategy
+
+    async def exercise():
+        captured = []
+        monkeypatch.setattr(Strategy, "_prepare_request", staticmethod(
+            lambda snapshot, entries, max_images: (captured.append(
+                ([(row[1], row[2]) for row in entries], max_images)) or
+                ("system", "prompt", [(row[1], row[2]) for row in entries], 12))))
+
+        class Client:
+            debug_writer = None
+            model = "test-model"
+            async def run_structured(self, **_kwargs):
+                return {"text": "{}", "parsed": {}, "usage": {}, "finish_reason": "stop"}, .01
+
+        behaviour = SimpleNamespace(strategy={}, visible=[], evidence=[], player=None,
+            localization_source=None, viewport=(300, 200))
+        policy = SimpleNamespace(client=Client(), _context=SimpleNamespace(game=
+            SimpleNamespace(name="test-game", description="rules", player=None)),
+            behaviour=behaviour, _last_measurements=None, _gameplay_plan="",
+            _objective_indicators=[], _strategic_max_words=100,
+            _strategic_screenshot_frequency_s=.5, _strategic_initial_wait_s=100,
+            _strategic_interval_s=10, _score_context_generation=0,
+            strategic_model_id="test-model", strategy_controls=lambda: ({"ArrowRight"}, set()),
+            _emit_debug_event=lambda *_args: None)
+        strategy = Strategy(max_images=2)
+        for timestamp, identifier in ((1.0, "first"), (1.2, "too-soon"), (1.6, "sampled")):
+            strategy.submit(policy, SimpleNamespace(t=timestamp, observation_id=identifier,
+                image_bytes=_frame(), screenshot_path=None), active=True)
+        assert [row[1] for row in strategy.frames] == ["first", "sampled"]
+
+        policy._strategic_initial_wait_s = 0
+        strategy.submit(policy, SimpleNamespace(t=1.7, observation_id="current",
+            image_bytes=_frame(), screenshot_path=None), active=True)
+        await strategy.inflight
+        assert [identifier for identifier, _ in captured[0][0]] == ["sampled", "current"]
+        assert captured[0][1] == 2
+
+    asyncio.run(exercise())
+
+
+def test_truncated_v8_response_keeps_last_strategy_and_debug_termination_details():
+    import asyncio
+    from types import SimpleNamespace
+
+    from agents._gcav4.strategy import Strategy
+    from agents.gamescaling import IncompleteStructuredResponse
+
+    events = []
+    old_strategy = _strategy()
+    policy = SimpleNamespace(_score_context_generation=4,
+        _emit_debug_event=lambda name, payload: events.append((name, payload)),
+        strategy_controls=lambda: ({"ArrowRight", "ArrowUp", "ArrowLeft"}, set()),
+        _strategic_max_words=300)
+    strategy = Strategy()
+    strategy.source = {"request_id": "request-1", "source_timestamp_s": 5.0,
+        "source_observation_id": "frame-5", "score_generation": 4}
+    policy.behaviour = SimpleNamespace(strategy=old_strategy)
+
+    async def truncated():
+        raise IncompleteStructuredResponse('{"player":', "length")
+
+    # Store the failed task without propagating it, as the production harvester does.
+    async def failed_task():
+        task = asyncio.create_task(truncated())
+        await asyncio.gather(task, return_exceptions=True)
+        return task
+
+    strategy.inflight = asyncio.run(failed_task())
+    strategy.harvest(policy, SimpleNamespace(t=5.2))
+
+    assert policy.behaviour.strategy == old_strategy
+    response = next(payload for name, payload in events if name == "model.response")
+    assert response["state"] == "incomplete"
+    assert response["raw_text"] == '{"player":'
+    assert response["finish_reason"] == "length"
+
+
+def test_incomplete_v8_request_persists_raw_response_and_finish_reason_to_debug_writer():
+    import asyncio
+    from agents._gcav4.strategy import Strategy
+    from agents.gamescaling import IncompleteStructuredResponse
+
+    class Writer:
+        def __init__(self):
+            self.rows = []
+        def submit(self, prompt, answer, *, metadata):
+            self.rows.append((prompt, answer, metadata))
+
+    class Client:
+        model = "qwen4"
+        def __init__(self):
+            self.debug_writer = Writer()
+        async def run_structured(self, **_kwargs):
+            raise IncompleteStructuredResponse('{"controls":', "length")
+
+    async def exercise():
+        client = Client()
+        try:
+            await Strategy()._request(client, "V8 user prompt", (_frame(),),
+                system_prompt="V8 system prompt", max_words=100)
+        except IncompleteStructuredResponse:
+            pass
+        return client
+
+    client = asyncio.run(exercise())
+    _prompt, answer, metadata = client.debug_writer.rows[0]
+    assert answer == {"raw_text": '{"controls":', "finish_reason": "length"}
+    assert metadata["status"] == "incomplete"
+    assert metadata["raw_text"] == '{"controls":'
+    assert metadata["finish_reason"] == "length"
+
+
 def test_gameplay_feedback_keeps_multiple_targets_with_the_same_behaviour():
     from types import SimpleNamespace
 
@@ -371,10 +531,10 @@ def test_gameplay_feedback_keeps_multiple_targets_with_the_same_behaviour():
     feedback = Strategy._gameplay_feedback(policy)
 
     assert feedback["current_matches"] == [
-        {"behaviour": "collect", "target": {"colour": "orange", "shape": None,
-         "size": "small"}, "detected_count": 2},
-        {"behaviour": "collect", "target": {"colour": "green", "shape": "circle",
-         "size": "small"}, "detected_count": 1}]
+        {"behaviour": "collect", "target_descriptor": {"colour": "orange", "shape": None,
+         "size": "small"}, "detected_object_count": 2},
+        {"behaviour": "collect", "target_descriptor": {"colour": "green", "shape": "circle",
+         "size": "small"}, "detected_object_count": 1}]
 
 
 def test_episode_activation_preserves_llm_image_limit_in_strategy():
@@ -421,7 +581,7 @@ def test_v8_response_application_updates_cpu_guidance_memory_and_measurements():
             return True
 
         def result(self):
-            return ({"parsed": accepted, "usage": {}}, .2)
+            return (({"parsed": accepted, "usage": {}}, .2), 120)
 
     policy.strategy.inflight = CompletedTask()
     policy.strategy.source = {"request_id": "response-1", "score_generation": 0,
@@ -612,7 +772,7 @@ def test_lifecycle_recovery_resets_measurements_and_rejects_old_v8_generation():
             stale = _strategy()
             stale["score"] = 99
             stale["strategic_findings"] = "Stale prior-game finding."
-            return ({"parsed": stale, "usage": {}}, .1)
+            return (({"parsed": stale, "usage": {}}, .1), 120)
 
     async def exercise():
         policy = GcaV4Policy({"gcav4_backend": "cpu"})
@@ -764,10 +924,15 @@ def test_active_policy_keeps_deciding_during_delayed_v8_reply():
 
     async def exercise():
         ready = asyncio.Event()
+        request_started = asyncio.Event()
+        second_request_started = asyncio.Event()
         calls = []
 
         async def infer(**request):
             calls.append(request["prompt"])
+            request_started.set()
+            if len(calls) == 2:
+                second_request_started.set()
             await ready.wait()
             return {"parsed": _strategy(), "usage": {}}, 0.2
 
@@ -795,7 +960,7 @@ def test_active_policy_keeps_deciding_during_delayed_v8_reply():
         try:
             first = await policy.decide(observation(0))
             assert first.decision.plan.actions
-            await asyncio.sleep(0)
+            await asyncio.wait_for(request_started.wait(), timeout=1)
             assert calls and policy.strategy.inflight is not None
             assert "Game: Prompt Test" in calls[0]
             assert "Controls:" in calls[0] and "allowed_keys" in calls[0]
@@ -808,7 +973,7 @@ def test_active_policy_keeps_deciding_during_delayed_v8_reply():
             ready.set()
             await policy.strategy.inflight
             await policy.decide(observation(2))
-            await asyncio.sleep(0)
+            await asyncio.wait_for(second_request_started.wait(), timeout=1)
             assert len(calls) == 2
             assert '"enabled":false' in calls[1]
             assert "Current measurements:\nnull\n[]" in calls[1]

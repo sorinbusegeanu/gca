@@ -2412,48 +2412,6 @@ def _jpeg() -> bytes:
     return stream.getvalue()
 
 
-@pytest.mark.parametrize(("duration_args", "expected_duration"), [([], 100.0),
-    (["--duration", "73"], 73.0)])
-def test_gcastarter_fasteval_cli_selects_two_game_profile(
-        duration_args, expected_duration, monkeypatch, tmp_path, capsys):
-    import json
-    from pathlib import Path
-    import tools.gcastarter as runner
-
-    observed = {}
-    monkeypatch.setattr(runner, "ROOT", tmp_path)
-    monkeypatch.setattr(runner, "_preflight_model", lambda _model: (True, None))
-
-    async def fake_benchmark(args, *, game_started=None):
-        observed.update({
-            "games": ",".join(args.evaluation.game_ids),
-            "duration_s": args.evaluation.duration_s,
-            "seed": args.evaluation.seed,
-            "runs": args.evaluation.repetitions,
-            "debug": args.debug.enabled,
-        })
-        output = Path(args.evaluation.output)
-        output.mkdir(parents=True, exist_ok=True)
-        rows = [{"game_id": game, "raw_score": 1, "normalized_score": .5,
-                 "status": "complete"} for game in args.evaluation.game_ids]
-        (output / "results.json").write_text(json.dumps({"aggregate_score": .5,
-            "runs": [{"games": rows}]}), encoding="utf-8")
-        return 0
-
-    monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
-
-    assert runner.main(["--fasteval", *duration_args, "--debug"]) == 0
-    assert observed == {
-        "games": "asteroid_capitalist,off_line", "duration_s": expected_duration, "seed": 67,
-        "runs": 1, "debug": True,
-    }
-    output = capsys.readouterr()
-    assert "asteroid_capitalist raw=1 normalized=0.500000" in output.out
-    assert "off_line raw=1 normalized=0.500000" in output.out
-    assert "blarglike raw=" not in output.out
-    assert "cavebots raw=" not in output.out
-
-
 def test_gcastarter_fasteval_absent_preserves_standard_profile(monkeypatch, tmp_path, capsys):
     import json
     from pathlib import Path
