@@ -33,13 +33,58 @@ def test_detector_uses_motion_prediction_to_keep_crossing_object_identities():
     assert next(obj for obj in crossed if obj.point[0] == 105).id == first_left
 
 
-def test_detector_enforces_visual_shape_and_size_descriptors():
+def test_detector_uses_shape_and_size_as_confidence_modifiers():
     frame = np.zeros((200, 300, 3), np.uint8)
     cv2.rectangle(frame, (40, 40), (58, 58), (0, 133, 255), -1)
     detector = Detector()
-    assert detector.detect(frame, ("orange", "round", "small")) == []
-    assert detector.detect(frame, ("orange", "rectangular", "tiny")) == []
-    assert len(detector.detect(frame, ("orange", "rectangular", "small"))) == 1
+    round_match = detector.detect(frame, ("orange", "round", "small"))[0]
+    tiny_match = detector.detect(frame, ("orange", "rectangular", "tiny"))[0]
+    rectangle_match = detector.detect(frame, ("orange", "rectangular", "small"))[0]
+    assert rectangle_match.confidence > round_match.confidence
+    assert rectangle_match.confidence > tiny_match.confidence
+
+
+def test_detector_merges_fragmented_pixel_art_and_keeps_irregular_flower_targets():
+    frame = np.zeros((200, 300, 3), np.uint8)
+    pink = (120, 90, 210)
+    orange = (0, 133, 255)
+    white = (230, 230, 230)
+    # Four separated petals form one irregular flower silhouette.
+    for point in ((75, 70), (86, 70), (80, 64), (80, 76)):
+        cv2.rectangle(frame, (point[0] - 3, point[1] - 3),
+            (point[0] + 3, point[1] + 3), pink, -1)
+    # A broken battery outline should close into a single component.
+    cv2.rectangle(frame, (145, 55), (160, 88), orange, 3)
+    frame[69:72, 144:148] = 0
+    # Pixel stair outline and steps are irregular but remain one target.
+    cv2.rectangle(frame, (220, 120), (247, 147), white, 2)
+    cv2.line(frame, (225, 140), (240, 140), white, 2)
+    cv2.line(frame, (225, 135), (236, 135), white, 2)
+    cv2.line(frame, (225, 130), (232, 130), white, 2)
+
+    assert len(Detector().detect(frame, ("pink", "round", "small"))) == 1
+    assert len(Detector().detect(frame, ("orange", "rectangular", "small"))) == 1
+    assert len(Detector().detect(frame, ("white", "rectangular", "small"))) == 1
+
+
+def test_target_selection_ignores_small_matching_colour_details_inside_player():
+    from agents._gcav4.behaviour import BehaviourController
+
+    frame = np.zeros((200, 300, 3), np.uint8)
+    cv2.circle(frame, (100, 100), 12, (0, 255, 255), -1)
+    cv2.circle(frame, (100, 100), 2, (230, 230, 230), -1)
+    cv2.rectangle(frame, (200, 140), (226, 166), (230, 230, 230), 2)
+    strategy = _strategy()
+    strategy["guidance"] = [{"behaviour": "approach",
+        "target": {"colour": "white", "shape": "rectangular", "size": "small"},
+        "priority": .8}]
+    cpu = BehaviourController()
+    cpu.install(strategy)
+    screenshot = cv2.imencode(".png", frame)[1].tobytes()
+
+    cpu.observe(screenshot, 1.0)
+    target = cpu.targets()[0][2]
+    assert target.point[0] > 180
 
 
 def test_detector_reacquires_same_target_identity_after_short_detection_gap():
@@ -194,7 +239,7 @@ def test_validated_movement_records_location_transition_and_detects_oscillation(
     assert cpu.oscillating_edges
 
 
-def test_repeatedly_unreachable_target_yields_to_an_actionable_alternative():
+def test_repeated_blocked_route_retains_target_and_promotes_lateral_detour():
     from agents._gcav4.behaviour import BehaviourController
 
     cpu = BehaviourController()
@@ -220,8 +265,10 @@ def test_repeatedly_unreachable_target_yields_to_an_actionable_alternative():
             previous_action_id=action_id)
         assert result["movement_status"] == "blocked"
     selected = cpu.targets()
-    assert selected[0][2].id != blocked_id
-    assert selected[0][2].point == (235.0, 100.0)
+    assert selected[0][2].id == blocked_id
+    assert cpu.target_failures.get(("collect", ("orange", None, "small"), blocked_id), 0) == 0
+    _, detour_score, _, detour_behaviours = cpu.evaluate(_step("ArrowUp"), selected)
+    assert detour_score > 0 and "collect" in detour_behaviours
 
 
 def test_positive_objective_measurement_confirms_correlated_target_progress():
@@ -237,8 +284,16 @@ def test_positive_objective_measurement_confirms_correlated_target_progress():
     confirmed = cpu.apply_measurement_feedback({"reward": .5,
         "attributed_action_ids": ["objective-action"], "indicator_changes": {"Coins": 1},
         "resource_indicator_changes": {"Coins": 1}})
-    assert confirmed[0]["outcome"] == "resource_increase_confirmed"
+    assert confirmed[0]["outcome"] == "resource_change_unconfirmed"
     assert confirmed[0]["target_id"] == target.id
+    assert ("collect", ("orange", None, "small"), target.id) not in cpu.resolved_targets
+    cpu.pending.confirmed_at = 0.0
+    cpu.player = Object(1, target.point, 12, .95, (40, 0))
+    cpu.visible = []
+    cpu.now = 1.0
+    visual = cpu._feedback("completed", "objective-action")
+    assert visual["outcomes"][0]["outcome"] == "collection_confirmed"
+    assert ("collect", ("orange", None, "small"), target.id) in cpu.resolved_targets
 
 
 def test_attack_target_disappearance_is_reported_as_visual_attack_effect():
@@ -1107,9 +1162,38 @@ def test_lifecycle_recovery_clears_strategic_screenshot_history():
     policy.strategy.frames.extend([(1.0, "old-1", _frame()),
         (2.0, "old-2", _frame())])
     policy.strategy.last_frame_at = 2.0
+    policy.strategy.last_applied_request_id = "old-request"
+    policy._processed_measurement_ids.append("old-measurement")
+    policy._processed_measurement_id_set.add("old-measurement")
+    behavior = policy.behaviour
+    behavior.install(_strategy())
+    behavior.detector.tracks[("orange", None, "small")] = [object()]
+    behavior.motion_detector.tracks[("yellow", None, "small")] = [object()]
+    behavior.blocked[((4, 5), ("ArrowRight",))] = 50.0
+    behavior.oscillating_edges[((4, 5), ("ArrowLeft",))] = 50.0
+    behavior.movement_transitions.append({"from": (4, 5), "to": (5, 5)})
+    behavior.target_progress[("collect", ("orange", None, "small"), 9)] = {"initial_distance": 12}
+    behavior.selected_target = ("collect", ("orange", None, "small"), 9)
+    behavior.resolved_targets.add(behavior.selected_target)
+    behavior.pending_achievement_confirmations[behavior.selected_target] = {
+        "action-9": {"target_disappeared_near": True}}
+    behavior.evidence.append({"outcome": "old evidence"})
+    behavior.effects[("ArrowRight",)] = (9.0, 0.0)
+    behavior.reliability[("collect", ("orange", None, "small"))] = .9
     policy._invalidate_gameplay_context("recovery", 3.0)
     assert not policy.strategy.frames
     assert policy.strategy.last_frame_at == float("-inf")
+    assert policy.strategy.last_applied_request_id is None
+    assert not policy._processed_measurement_ids and not policy._processed_measurement_id_set
+    assert behavior.player is None and not behavior.visible and behavior.pending is None
+    assert not behavior.detector.tracks and not behavior.motion_detector.tracks
+    assert not behavior.blocked and not behavior.oscillating_edges
+    assert not behavior.movement_transitions and not behavior.target_progress
+    assert not behavior.selected_target and not behavior.resolved_targets
+    assert not behavior.pending_achievement_confirmations and not behavior.evidence
+    assert behavior.effects[("ArrowRight",)] == (9.0, 0.0)
+    assert behavior.reliability[("collect", ("orange", None, "small"))] == .9
+    assert behavior.strategy["controls"] == _strategy()["controls"]
 
 
 def test_decide_native_waits_for_unresolved_action_then_resumes_after_terminal_or_timeout():
@@ -1301,7 +1385,7 @@ def test_selected_target_identity_persists_when_another_target_becomes_nearer():
     assert cpu.targets()[0][2].id == selected_id
 
 
-def test_selected_target_is_released_and_reacquired_after_detection_loss():
+def test_selected_target_identity_survives_temporary_detection_loss():
     from agents._gcav4.behaviour import BehaviourController
 
     cpu = BehaviourController()
@@ -1312,7 +1396,7 @@ def test_selected_target_is_released_and_reacquired_after_detection_loss():
     target_id = cpu.targets()[0][2].id
     cpu.observe(_frame(collection=False), 1.1)
     assert cpu.targets() == ()
-    assert cpu.selected_target is None
+    assert cpu.selected_target == ("collect", ("orange", None, "small"), target_id)
     cpu.observe(_frame(), 1.2)
     assert cpu.targets()[0][2].id == target_id
 
@@ -1327,10 +1411,31 @@ def test_selected_target_is_released_when_detection_disappears():
     cpu.observe(_frame(), 1.0)
     target_id = cpu.targets()[0][2].id
     cpu.observe(_frame(collection=False), 1.1)
+    cpu.observe(_frame(collection=False), 1.2)
+    cpu.observe(_frame(collection=False), 1.3)
     assert cpu.targets() == ()
     assert cpu.selected_target is None
+    cpu.observe(_frame(), 1.4)
+    assert cpu.targets()[0][2].id != target_id
+
+
+def test_reliably_reacquired_target_restores_selection_eligibility():
+    from agents._gcav4.behaviour import BehaviourController
+
+    cpu = BehaviourController()
+    strategy = _strategy()
+    strategy["guidance"] = [strategy["guidance"][0]]
+    cpu.install(strategy)
+    cpu.observe(_frame(), 1.0)
+    target = cpu.targets()[0][2]
+    identity = ("collect", ("orange", None, "small"), target.id)
+    cpu.target_failures[identity] = 3
+    cpu.target_failure_positions[identity] = target.point
+    assert cpu.targets() == ()
+    cpu.observe(_frame(collection=False), 1.1)
     cpu.observe(_frame(), 1.2)
-    assert cpu.targets()[0][2].id == target_id
+    assert cpu.targets()[0][2].id == target.id
+    assert identity not in cpu.target_failures
 
 
 def test_gameplay_feedback_publishes_selected_target_identity_and_relative_position():
@@ -1725,7 +1830,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.0.11-GCA-Starter"
+    assert label == "V4.0.12-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -1738,6 +1843,7 @@ def test_v4_registry_constructs_independent_policy():
     assert resolve_registered_version("gcastarter", "V4.0.9") == "V4.0.9-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.10") == "V4.0.10-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.11") == "V4.0.11-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.0.12") == "V4.0.12-GCA-Starter"
     profile = _version_execution_profile(label)
     policy = _default_harness_factory({"agent_kind": "gcastarter",
                                       "gcastarter_architecture": profile["starter_architecture"],

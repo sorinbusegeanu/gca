@@ -3055,7 +3055,8 @@ def resolve_registered_version(agent: str, requested: str | None = None,
     """Keep explicit labels; otherwise select the latest compatible registry entry."""
     if agent == "gcastarter" and requested in {
             "V4.0.0", "V4.0.1", "V4.0.2", "V4.0.3", "V4.0.4", "V4.0.5",
-            "V4.0.6", "V4.0.7", "V4.0.8", "V4.0.9", "V4.0.10", "V4.0.11"} and registry is None:
+            "V4.0.6", "V4.0.7", "V4.0.8", "V4.0.9", "V4.0.10", "V4.0.11",
+            "V4.0.12"} and registry is None:
         return f"{requested}-GCA-Starter"
     return str(requested) if requested is not None else latest_registered_version(agent, registry)
 
@@ -8982,4 +8983,14 @@ _VERSION_EXECUTION_PROFILES["V4.0.11-GCA-Starter"] = {
         "identity, guidance-linked target feedback, interval-bound objective evidence, "
         "and refreshed resource-aware V8 priorities and findings"),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.0.11"}
+_VERSION_EXECUTION_PROFILES["V4.0.12-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.0.11-GCA-Starter"],
+    "starter_version": "V4.0.12",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.0.11-GCA-Starter"]["profile_description"] +
+        "; V4.0.12 detects fragmented pixel-art targets by colour with shape/size "
+        "confidence modifiers, preserves target eligibility through brief misses, "
+        "requires paired visual and measurement evidence for collection, and resets "
+        "episode-local navigation state on lifecycle recovery"),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.0.12"}

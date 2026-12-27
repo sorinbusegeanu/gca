@@ -330,8 +330,11 @@ class GcaV4GameplayMixin:
         if self.strategy is not None:
             self.strategy.frames.clear()
             self.strategy.last_frame_at = float("-inf")
+            self.strategy.last_applied_request_id = None
         if self.behaviour is not None:
-            self.behaviour.pending = None
+            self.behaviour.reset_episode_context()
+        self._processed_measurement_ids.clear()
+        self._processed_measurement_id_set.clear()
         self.explorer.reset_score_baseline(reason="lifecycle_recovery",
             source_observation_id=observation_id,
             source_timestamp_s=float(timestamp_s), previous_score=previous_score)

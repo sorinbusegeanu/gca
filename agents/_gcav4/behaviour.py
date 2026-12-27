@@ -76,7 +76,7 @@ class BehaviourController:
         self.target_failures = {}
         self.target_failure_positions = {}
         self.action_targets = {}
-        self.disappeared_targets_by_action = {}
+        self.pending_achievement_confirmations = {}
         self.measurement_confirmed_actions = set()
         self.evidence = deque(maxlen=12)
         self.track_id = None
@@ -95,6 +95,7 @@ class BehaviourController:
         self.selected_target = None
         self.selected_target_point = None
         self.selected_target_size = 0.0
+        self.target_misses = {}
         self.resolved_targets = set()
         self.resolved_target_points = {}
         self.target_progress = {}
@@ -129,6 +130,42 @@ class BehaviourController:
         self.visible = [(kind, identity, objects, priorities[(kind, identity)])
                         for kind, identity, objects, *_ in self.visible
                         if (kind, identity) in priorities]
+
+    def reset_episode_context(self):
+        """Clear observations and route state while retaining learned controls."""
+        self.detector = Detector()
+        self.motion_detector = Detector()
+        self.player = None
+        self.visible = []
+        self.cursor = None
+        self.pending = None
+        self.blocked.clear()
+        self.movement_transitions.clear()
+        self.oscillating_edges.clear()
+        self.target_failures.clear()
+        self.target_failure_positions.clear()
+        self.action_targets.clear()
+        self.pending_achievement_confirmations.clear()
+        self.measurement_confirmed_actions.clear()
+        self.evidence.clear()
+        self.track_id = None
+        self.track_votes.clear()
+        self.motion_votes.clear()
+        self.motion_id = None
+        self.localization_source = None
+        self.last_step = None
+        self.last_player_point = None
+        self.tracking_confidence = 1.0
+        self.inconsistent_actions = 0
+        self.reacquisition_pending = False
+        self.selected_target = None
+        self.selected_target_point = None
+        self.selected_target_size = 0.0
+        self.target_misses.clear()
+        self.resolved_targets.clear()
+        self.resolved_target_points.clear()
+        self.target_progress.clear()
+        # Keep self.strategy, validated movement effects, and learned reliability.
 
     def movement_keys(self, step):
         bindings = self.strategy["controls"]["movement"] if self.strategy else ()
@@ -226,6 +263,9 @@ class BehaviourController:
 
     def observe(self, image, now, *, previous_step=None, previous_action_id=None, physical=None):
         self.now = now
+        previous_target_ids = {(kind, descriptor, obj.id)
+            for kind, descriptor, objects, _priority in self.visible for obj in objects
+            if obj.confidence >= .65}
         last_player = self.player.point if self.player is not None else self.last_player_point
         self.player, self.visible = None, []
         self.localization_source = None
@@ -309,28 +349,59 @@ class BehaviourController:
         if self.player is not None:
             self.last_player_point = self.player.point
         for row in self.strategy["guidance"]:
-            targets = [obj for obj in detect(row["target"])
-                       if self.player is None or dist(self.player.point, obj.point) >
-                       min(6, (obj.size + self.player.size) / 4)]
+            targets = []
+            for obj in detect(row["target"]):
+                if self.player is not None:
+                    separation = dist(self.player.point, obj.point)
+                    player_detail = (obj.size <= self.player.size * .5 and
+                        separation <= max(8.0, self.player.size * .60))
+                    if player_detail:
+                        continue
+                targets.append(obj)
             if targets:
                 self.visible.append((row["behaviour"], _descriptor(row["target"]), targets,
                                      row["priority"]))
-        if self.selected_target is not None:
-            selected_kind, selected_descriptor, selected_id = self.selected_target
-            if not any(kind == selected_kind and descriptor == selected_descriptor and
-                       any(obj.id == selected_id for obj in objects)
-                       for kind, descriptor, objects, _priority in self.visible):
-                self.selected_target = None
-                self.selected_target_point = None
-                self.selected_target_size = 0.0
         visible_target_ids = {(kind, descriptor, obj.id)
-            for kind, descriptor, objects, _priority in self.visible for obj in objects}
-        for identity in tuple(self.resolved_targets):
-            if identity not in visible_target_ids:
+            for kind, descriptor, objects, _priority in self.visible for obj in objects
+            if obj.confidence >= .65}
+        reliable_visible_target_ids = {(kind, descriptor, obj.id)
+            for kind, descriptor, objects, _priority in self.visible for obj in objects
+            if obj.confidence >= .8}
+        tracked_target_ids = (previous_target_ids | set(self.target_misses) | set(self.resolved_targets) |
+            set(self.target_failures) | set(self.target_progress))
+        if self.selected_target is not None:
+            tracked_target_ids.add(self.selected_target)
+        for identity in tracked_target_ids:
+            if identity in visible_target_ids:
+                had_gap = self.target_misses.pop(identity, None) is not None
+                if had_gap:
+                    self.target_failures.pop(identity, None)
+                    self.target_failure_positions.pop(identity, None)
+                if identity in reliable_visible_target_ids:
+                    pending = self.pending_achievement_confirmations.get(identity)
+                    if pending is not None:
+                        # A reliable reappearance disproves an unconfirmed
+                        # disappearance or resource-only attribution.
+                        pending.clear()
+                        self.pending_achievement_confirmations.pop(identity, None)
+                continue
+            misses = self.target_misses.get(identity, 0) + 1
+            if misses > 2:
+                self.target_misses.pop(identity, None)
                 self.resolved_targets.discard(identity)
                 self.resolved_target_points.pop(identity, None)
-        self.target_progress = {identity: state for identity, state in
-            self.target_progress.items() if identity in visible_target_ids}
+                self.target_failures.pop(identity, None)
+                self.target_failure_positions.pop(identity, None)
+                self.target_progress.pop(identity, None)
+                if self.selected_target == identity:
+                    self.selected_target = None
+                    self.selected_target_point = None
+                    self.selected_target_size = 0.0
+            else:
+                self.target_misses[identity] = misses
+        for identity in tuple(self.resolved_targets):
+            if identity in visible_target_ids:
+                self.target_misses.pop(identity, None)
         self.targets()
         return self._feedback(physical, previous_action_id)
 
@@ -459,8 +530,7 @@ class BehaviourController:
                            "attack_effect_observed"}:
                 self.target_failures.pop(target_identity, None)
                 self.target_failure_positions.pop(target_identity, None)
-            elif outcome in {"movement_away", "no_progress", "movement_unconfirmed",
-                             "target_lost", "reached"}:
+            elif outcome in {"movement_away", "no_progress"}:
                 self.target_failures[target_identity] = self.target_failures.get(
                     target_identity, 0) + 1
                 self.target_failure_positions[target_identity] = (
@@ -474,8 +544,26 @@ class BehaviourController:
                              "descriptor": descriptor, "priority": priority,
                              "outcome": outcome})
             if outcome == "target_disappeared_near" and move.action_id:
-                self.disappeared_targets_by_action.setdefault(
-                    str(move.action_id), set()).add(target_identity)
+                pending = self.pending_achievement_confirmations.setdefault(
+                    target_identity, {})
+                evidence = pending.get(str(move.action_id), {})
+                if evidence.get("resource_increase"):
+                    outcomes[-1]["outcome"] = "collection_confirmed"
+                    pending.pop(str(move.action_id), None)
+                    if not pending:
+                        self.pending_achievement_confirmations.pop(target_identity, None)
+                    self.resolved_targets.add(target_identity)
+                    self.resolved_target_points[target_identity] = target.point
+                    self.target_failures.pop(target_identity, None)
+                    self.target_failure_positions.pop(target_identity, None)
+                    if self.selected_target == target_identity:
+                        self.selected_target = None
+                        self.selected_target_point = None
+                        self.selected_target_size = 0.0
+                else:
+                    pending[str(move.action_id)] = {**evidence,
+                        "target_disappeared_near": True, "observed_at": self.now,
+                        "target_point": target.point}
             if outcome in {"collected", "interaction_completed"}:
                 resolved_identity = (kind, descriptor, target.id)
                 self.resolved_targets.add(resolved_identity)
@@ -560,8 +648,7 @@ class BehaviourController:
                     replacement = Object(resolved_identity[2], current.point,
                         current.size, current.confidence, current.displacement)
                     detected = [replacement if obj is current else obj for obj in detected]
-                    self.resolved_targets.discard(resolved_identity)
-                    self.resolved_target_points.pop(resolved_identity, None)
+                    self.resolved_target_points[resolved_identity] = current.point
             objects = [obj for obj in detected
                        if (kind, identity, obj.id) not in self.resolved_targets]
             if not objects:
@@ -694,19 +781,39 @@ class BehaviourController:
                 identity = kind, descriptor, target_id
                 self.target_failures.pop(identity, None)
                 self.target_failure_positions.pop(identity, None)
-                outcome = ("collection_confirmed" if resource_increased and
-                    kind == "collect" and identity in
-                    self.disappeared_targets_by_action.get(action_id, set()) else
-                    "resource_increase_confirmed" if resource_increased and
-                    kind == "collect" else "objective_progress_confirmed")
+                evidence = self.pending_achievement_confirmations.get(identity, {}).get(
+                    action_id, {})
+                if kind == "collect" and resource_increased:
+                    if evidence.get("target_disappeared_near"):
+                        outcome = "collection_confirmed"
+                        pending = self.pending_achievement_confirmations[identity]
+                        pending.pop(action_id, None)
+                        if not pending:
+                            self.pending_achievement_confirmations.pop(identity, None)
+                    else:
+                        outcome = "resource_change_unconfirmed"
+                        pending = self.pending_achievement_confirmations.setdefault(identity, {})
+                        pending[action_id] = {**evidence, "resource_increase": True,
+                            "measurement_request_id": request_id,
+                            "resource_indicator_changes": resource_changes}
+                elif kind == "collect":
+                    outcome = "objective_measurement_unconfirmed"
+                else:
+                    outcome = "objective_progress_confirmed"
                 row = {"behaviour": kind, "target_id": target_id,
                     "descriptor": descriptor, "outcome": outcome,
                     "action_id": action_id,
                     "measurement_request_id": request_id,
                     "indicator_changes": indicator_changes,
                     "resource_indicator_changes": resource_changes}
-                if outcome in {"collection_confirmed", "resource_increase_confirmed"}:
+                if outcome == "collection_confirmed":
                     self.resolved_targets.add(identity)
+                    target_point = next((obj.point for group, descriptor_row, objects, _priority
+                        in self.visible if group == kind and descriptor_row == descriptor
+                        for obj in objects if obj.id == target_id), None)
+                    target_point = target_point or evidence.get("target_point")
+                    if target_point is not None:
+                        self.resolved_target_points[identity] = target_point
                     if self.selected_target == identity:
                         self.selected_target = None
                         self.selected_target_point = None
@@ -820,7 +927,10 @@ class BehaviourController:
             while len(self.action_targets) > 128:
                 expired = next(iter(self.action_targets))
                 self.action_targets.pop(expired)
-                self.disappeared_targets_by_action.pop(expired, None)
+                for identity, pending in tuple(self.pending_achievement_confirmations.items()):
+                    pending.pop(expired, None)
+                    if not pending:
+                        self.pending_achievement_confirmations.pop(identity, None)
                 self.measurement_confirmed_actions = {key for key in
                     self.measurement_confirmed_actions if key[1] != expired}
         return True
