@@ -3,7 +3,6 @@ from copy import deepcopy
 from math import isfinite
 
 from .perception import COLOURS, SHAPES, SIZES
-from .strategic_scripts import validate_objective_indicators
 
 
 def _object(**properties):
@@ -51,7 +50,9 @@ SCHEMA = _object(
 
 SYSTEM = """You provide strategy for a CPU-controlled game agent. Use the public rules and screenshots.
 Describe the controlled player and visible targets by named colour, optional shape and size.
-Choose the main filled colour and omit uncertain shape or size. Visual means a moving visible
+Describe the brightest distinctive sprite colour (including outlines). Omit uncertain shape
+or size. Look for the sprite that changes position across frames. Reconsider prior identity when
+CPU reports the player is unlocated. Visual means a moving visible
 sprite, fixed means a screen anchor [x,y] in 0..1, cursor means the controlled mouse position.
 Report only supported input bindings. Use null for unavailable bindings and attributes.
 Keep useful guidance across requests, including both collectibles and threats when present.
@@ -81,10 +82,12 @@ def _matches(value, schema):
     if kind == "array":
         return (isinstance(value, list) and schema.get("minItems", 0) <= len(value) <=
                 schema["maxItems"] and all(_matches(item, schema["items"]) for item in value))
+    if isinstance(kind, list):
+        return any(_matches(value, {**schema, "type": option}) for option in kind)
     if kind == "null" or value is None:
-        return value is None and (kind == "null" or kind == ["number", "null"])
+        return value is None and kind == "null"
     if kind == "string":
-        return isinstance(value, str) and len(value) <= schema["maxLength"]
+        return isinstance(value, str) and len(value) <= schema.get("maxLength", 256)
     if kind == "boolean":
         return type(value) is bool
     return (type(value) in {int, float} and isfinite(value) and
@@ -92,6 +95,7 @@ def _matches(value, schema):
 
 
 def validate(answer, keys, mouse_buttons):
+    from .strategy import validate_objective_indicators
     if not isinstance(answer, dict) or answer.keys() != SCHEMA["properties"].keys():
         raise ValueError("V8 response fields do not match the contract")
     for key, field in SCHEMA["properties"].items():

@@ -1,0 +1,183 @@
+{
+  "benchmark": "v400-blarglike-verified",
+  "issues": [
+    {
+      "issue_id": "blarglike:long_inter_dispatch_gap",
+      "title": "Long gaps between physical input dispatches",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The supplied finding reports frequency 75 and high_potential score impact, but explicitly says the gaps need interpretation. The run records 76 effective actions across 249.45 seconds, 129 decision timeouts, and no execution errors. These totals do not establish that the gaps were avoidable or caused by a specific component. Finding evidence references: cf905fbde62d420d8e637e7851e65099, ad5237abd0c44f38a71bc1e4c63c5b1f, 28f00f4f826246dabf3d3e3445ffd8c1, 3593eca7a0494fb28a8e460d4c27d594, 5a284744beca4e6da7ce6dad9cfac6d0, 4319b52286b0437c9d195def096f7693, 87b0ae1995434ee9966adf53afd0f180, 2a13a105c8fb4d5d9432ac94234839fa.",
+      "source": "Relevant trace: data/experiments/V4.0.0-GCA-Starter/v400-blarglike-verified/episodes/v400-blarglike-verified_r01_01_blarglike_blarglike/trace.jsonl, cited rows 3037–3330 and correlated decision/feedback rows inspected selectively. Relevant source candidates: agents/gga_adapter.py::_emit_agent_decision_event and GcaStarterGameplayMixin::_trace_strategic_scheduler_state; the precise delay/suppression-producing function is not established. Screenshot supplied for observation gga-1:blarglike:4516: episodes/v400-blarglike-verified_r01_01_blarglike_blarglike/screenshots/frame-000004516.jpg. No exact pre/post screenshot pair supports a semantic decision assessment.",
+      "root_cause": "Partially resolved: the cited multi-second intervals include time with no confirmed held input after execution completion. The trace rows inspected show a later sequence action being selected, but do not establish why that next decision took several seconds to arrive or whether an executable CPU action was suppressed during the interval. Thus they support an idle decision interval, not a confirmed wait response or suppression defect.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "For the cited gaps, did a confirmed held input remain active, or did the decision path return wait or suppress dispatch despite an executable action?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The supplied finding reports frequency 75 and high_potential score impact, but explicitly says the gaps need interpretation. The run records 76 effective actions across 249.45 seconds, 129 decision timeouts, and no execution errors. These totals do not establish that the gaps were avoidable or caused by a specific component. Finding evidence references: cf905fbde62d420d8e637e7851e65099, ad5237abd0c44f38a71bc1e4c63c5b1f, 28f00f4f826246dabf3d3e3445ffd8c1, 3593eca7a0494fb28a8e460d4c27d594, 5a284744beca4e6da7ce6dad9cfac6d0, 4319b52286b0437c9d195def096f7693, 87b0ae1995434ee9966adf53afd0f180, 2a13a105c8fb4d5d9432ac94234839fa.",
+      "classification_source": "Supplied ABTI finding; exact repository source location is not included in the evidence.",
+      "classification_root_cause": "Unresolved whether a confirmed held action spans the gaps or whether the decision path waits or suppresses otherwise executable input.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The cited events show that confirmed input did not remain active across several gaps. For observation gga-1:blarglike:4348, execution d9892867564e48c89ff11ea9f0b6523a completed at gameplay time 220.4 with held_keys=[]; event cf905fbde62d420d8e637e7851e65099 is its keyup. The next cited action begins at 225.8/226.0 under observation gga-1:blarglike:4516, a 5.4–5.6 s interval later. For observations 4516, 4640, and 4764, cited keyups are followed by completed feedback with held_keys=[]; each next cited decision starts about 5.4 s later. Events: cf905fbde62d420d8e637e7851e65099, ad5237abd0c44f38a71bc1e4c63c5b1f, 28f00f4f826246dabf3d3e3445ffd8c1, 3593eca7a0494fb28a8e460d4c27d594, 5a284744beca4e6da7ce6dad9cfac6d0, 4319b52286b0437c9d195def096f7693, 87b0ae1995434ee9966adf53afd0f180, 2a13a105c8fb4d5d9432ac94234839fa. Correlated observations: gga-1:blarglike:4348, :4516, :4640, :4764, :4936. At the cited next decisions, the agent selected sequence actions, not wait. The evidence does not show an intervening decision returning wait or a dispatch being suppressed while an executable action was available.",
+      "confidence": "High that held input did not span the cited completion-to-next-action intervals; low on why the next action was delayed or whether it was avoidable.",
+      "correction": "Instrument each interval from confirmed program completion to the next selected/dispatched action with a bounded reason and timestamps: pending inference, lifecycle ownership/suppression, explicit wait, or no eligible action. Then correct the specific measured branch if it shows an executable action was suppressed or delayed; do not change sequence duration based on these rows alone.",
+      "test": "Add a deterministic regression test around the existing dispatch/decision path: complete a program with held_keys empty, make an executable action available, and verify the next action is dispatched without an unexplained scheduler gap. Add companion cases for a deliberate wait and lifecycle suppression, asserting each emits its distinct reason and that no input is reported held after completion.",
+      "acceptance": "For the regression cases, every completion-to-next-decision interval is attributed to exactly one reason; available executable actions dispatch within one normal decision cycle, with zero unexplained gaps over 1.0 s. Deliberate waits and lifecycle suppression are separately identified, and completed feedback reports no held keys when the program terminates. Gameplay score impact remains unvalidated absent a benchmark.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F7"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The trace rules out continued confirmed input for the cited completed intervals, but does not identify whether inference delay, lifecycle suppression, or another scheduler condition caused the idle time. The evidence does not justify reclassifying this as a defect or assigning a roadmap milestone."
+      },
+      "uncertainties": "Previously established: The evidence does not include a per-interval scheduler reason or proof that an alternative action was eligible during each gap. The screenshot path is available, but no exact pre/post pair was supplied or inspected, so no semantic action-quality conclusion is supported.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "blarglike:visual_quality_not_assessed",
+      "title": "Reusable behavior outcomes lack visual assessment",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The supplied finding reports 152 behavior transitions but zero sampled visual judgments and recommends exact pre/post assessment before a policy change. The sample window for observation gga-1:blarglike:52 includes event 4d9477a6f53e4d7985784c7f1a7cf7ac and retained pre/post frames 52 and 56. Those frames appear unchanged. However, the supplied record does not establish a CPU-selected reusable behavior candidate or unambiguously connect the listed input dispatch event to that decision, so it cannot establish a reusable-behavior defect or optimization.",
+      "source": "Artifact trace: episodes/v400-blarglike-verified_r01_01_blarglike_blarglike/trace.jsonl, exact events listed above. Screenshots: episodes/v400-blarglike-verified_r01_01_blarglike_blarglike/screenshots/frame-000000052.jpg, frame-000000060.jpg, and frame-000000072.jpg. No source functions can be identified from the supplied artifact references; source_references is empty.",
+      "root_cause": "The reported zero visual judgments reflects missing assessment coverage: this trace contains at least two assessable, physically linked transitions that the supplied finding did not judge. These samples show visual progress, so they do not establish an ineffective reusable behavior or a policy defect. Source-level cause is unresolved because source_references is empty.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which behavior transitions have candidate availability, CPU selection, final arbitration, and physically linked pre/post evidence sufficient to judge progress?",
+      "functions": [
+        "F3",
+        "F4",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The supplied finding reports 152 behavior transitions but zero sampled visual judgments and recommends exact pre/post assessment before a policy change. The sample window for observation gga-1:blarglike:52 includes event 4d9477a6f53e4d7985784c7f1a7cf7ac and retained pre/post frames 52 and 56. Those frames appear unchanged. However, the supplied record does not establish a CPU-selected reusable behavior candidate or unambiguously connect the listed input dispatch event to that decision, so it cannot establish a reusable-behavior defect or optimization.",
+      "classification_source": "Supplied ABTI finding and decision window; exact repository source location is not included in the evidence.",
+      "classification_root_cause": "Visual outcome coverage is absent for the reported behavior transitions; cause of any ineffective behavior remains undetermined.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "Two transitions meet the evidence gates in episode v400-blarglike-verified_r01_01_blarglike_blarglike. For observation gga-1:blarglike:52, arbitration event d4892beec44c476eacc0081ffd883d1f selected CPU script cpu-keys-63779fc5954c; decision event 4d9477a6f53e4d7985784c7f1a7cf7ac records the CPU sequence and matching arbitration observation; execution evidence 83befa7bd48c4b4981fcaf8f9d55dfd8 verifies physical completion and pairs frames 52 and 60. The screenshots show substantial maze destruction from frame-000000052.jpg to frame-000000060.jpg. For observation gga-1:blarglike:60, arbitration event 5e76b7887cfa4610a24a8665a58203e6 selected CPU script cpu-keys-5dd4a69d33b5; decision event 0c74f95696b54f6e9f33aa4e5f456a2f records the selected sequence and matching arbitration observation; execution evidence e0533490adad48c8b3f092118a09e66e verifies physical completion and pairs frames 60 and 72. Those screenshots show further maze destruction. The frame-56 skip is an intermediate decision during the first execution, not a separately evidenced behavior transition; evidence event 93c55aef7bd4499d83907a9e960b4a8e marks that intermediate state pending and unverified. No independent game-objective result is established by these visual changes.",
+      "confidence": "High for the two evidence-qualified transitions and their visual progress; low for any claim about overall behavior quality across the 152 reported transitions.",
+      "correction": "Update the ABTI visual assessment path to count and judge transitions only when candidate selection, final arbitration, verified physical execution, and an exact retained pre/post screenshot pair are linked by observation and execution IDs. Report stage-by-stage coverage and leave transitions missing any required link unjudged; do not recommend a behavior policy change from this finding alone.",
+      "test": "Add a focused regression using trace fixtures for: (1) a fully linked selected CPU behavior with verified physical execution and retained pre/post frames, which must be emitted for visual judgment; (2) an intermediate pending execution such as observation 56, which must not be counted as a completed transition; and (3) missing candidate, arbitration, execution verification, or screenshot linkage, each of which must remain unjudged. Check that the report preserves the relevant trace and screenshot references.",
+      "acceptance": "On the retained V4.0.0 artifact, the assessment identifies the 52→60 and 60→72 transitions as eligible, links each to its CPU selection, final arbitration, verified execution, and exact screenshots, and records visual progress judgments. The frame-56 pending state is not counted as a completed transition. In fixtures, 100% of fully linked transitions are surfaced for judgment and 0% of incomplete transitions receive a visual judgment.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F3",
+          "F4",
+          "F7"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The evidence resolves two sample transitions as visually progressing, but does not establish a reusable-behavior defect or an authoritative roadmap association. The broader visual assessment coverage gap remains an investigation finding."
+      },
+      "uncertainties": "Previously established: The trace does not establish whether the visual destruction advances the game's scored objective, nor does this two-transition sample support a conclusion about the other reported transitions. Source functions remain unidentified because no source references were supplied.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "benchmark:V4.0.0-GCA-Starter:profile_model_mismatch",
+      "title": "Run model does not match the declared benchmark profile",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "Check B-01 fails because the run used qwen4-35b-a3b-compact while the declared profile expected gpt-6-luna. The run is a custom_game_subset, so the supplied evidence does not establish whether this was an intentional configuration override or a benchmark launch error. The run's score is therefore not a clean profile-matched comparison.",
+      "source": "data/experiments/V4.0.0-GCA-Starter/v400-blarglike-verified/config.json (model, benchmark_scope, model_profile_path, model_profile_sha256); v400-blarglike-verified_r01_01_blarglike.official-runner.log (run completion). No launcher source file or source reference was included in the compact evidence index.",
+      "root_cause": "Unresolved. The artifacts confirm a custom subset run with an explicitly recorded Qwen model and no resolved profile path, but do not establish whether the operator intentionally supplied that configuration or the launcher failed to apply V4.0.0’s registered profile.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Was the Gamescaling Qwen model an intentional custom-run override, or did the benchmark launcher fail to apply the registered V4.0.0 model profile?",
+      "functions": [
+        "F5",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Check B-01 fails because the run used qwen4-35b-a3b-compact while the declared profile expected gpt-6-luna. The run is a custom_game_subset, so the supplied evidence does not establish whether this was an intentional configuration override or a benchmark launch error. The run's score is therefore not a clean profile-matched comparison.",
+      "classification_source": "Supplied ABTI check B-01; docs/roadmap.md:10 registers V4.0.0 as the active profile.",
+      "classification_root_cause": "The run configuration and declared V4.0.0 profile model differ; intent and configuration provenance are not provided.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The run config records benchmark_scope=custom_game_subset, model=qwen4-35b-a3b-compact, gcastarter_backend=gamescaling, and model_profile_path=null. It also records the profile model hash, but no profile path or override provenance. The official runner log confirms the single blarglike run completed; it does not record launch arguments or why this model was selected. The declared profile expectation is gpt-6-luna per B-01.",
+      "confidence": "High that the run configuration mismatched the declared profile; low on the reason for the mismatch.",
+      "correction": "For custom subset launches, preserve and report the resolved profile plus the source of any model override (CLI, config, environment, or default). Warn or fail when the resolved model differs from the registered profile unless an explicit override is recorded. Do not treat this run as a profile-matched comparison.",
+      "test": "Add launcher tests covering (1) custom subset with no model override resolves to the registered V4.0.0 model, and (2) an explicit Qwen override is preserved and recorded with its provenance. Assert that an unlabelled mismatch is rejected or clearly marked as an override-required configuration error.",
+      "acceptance": "A repeat custom-subset launch records the registered profile model when no override is given. With an explicit override, its value and provenance appear in the run config and the mismatch is clearly marked. An unlabelled mismatch cannot be reported as profile-matched.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F5",
+          "F7"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The artifacts establish the configuration mismatch but cannot distinguish an intentional override from launcher behavior; retain this as an investigation proposal pending launch provenance."
+      },
+      "uncertainties": "Previously established: No trace event, observation ID, screenshot, launch argument record, or source function is linked to this configuration issue. The supplied trace IDs and screenshots concern other runtime findings and do not establish model-selection intent. No semantic decision assessment is supported or included.\n\nValidation gap: Completion validation: completed investigation lacks an exact trace event or observation reference",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "benchmark:V4.0.0-GCA-Starter:action_accounting",
+      "title": "Completed action feedback exceeds selected action count",
+      "category": "INVESTIGATION",
+      "severity": "low",
+      "affected_games": "blarglike",
+      "evidence": "Check R-12 reports 76 selected action decisions and 76 completed execution IDs, but 77 completed actions in aggregate feedback; effective actions are 76. The supplied evidence does not identify the extra completion event or its producer, so it cannot distinguish a telemetry accounting defect from an unrelated completion record.",
+      "source": "`agents/gga_adapter.py::_action_outcome` emits the accepted no-input completion record when `execution_events` is empty (lines 817–838). `tools/abti/runtime_evidence.py::episode_runtime` counts all completed feedback records without filtering out `actual_input=false` or empty execution IDs (around lines 140–142). `tools/abti/checks.py` uses this aggregate in R-12.",
+      "root_cause": "ABTI aggregation counts every `action.execution_feedback` record whose state is completed, including the adapter’s accepted no-input completion sentinel for a skip. This is an aggregation mismatch: the event is not a duplicate selected action or evidence of an extra physical completion.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Which trace event contributes the extra completed-action count, and does it represent a duplicate, a non-selected completion, or an aggregation mismatch?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "low_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Check R-12 reports 76 selected action decisions and 76 completed execution IDs, but 77 completed actions in aggregate feedback; effective actions are 76. The supplied evidence does not identify the extra completion event or its producer, so it cannot distinguish a telemetry accounting defect from an unrelated completion record.",
+      "classification_source": "Supplied ABTI check R-12; exact repository source location is not included in the evidence.",
+      "classification_root_cause": "One aggregate completed-action record is unmatched to the selected execution IDs; origin is unresolved.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In trace `episodes/v400-blarglike-verified_r01_01_blarglike_blarglike/trace.jsonl`, event `e7887c0e745649e0b8db647c2116dd52` at line 2195 is the extra completion. It has `state=\"completed\"`, `actual_input=false`, and an empty `execution_id`. The immediately preceding `agent.decision` event `a1b29f7b524545de91d53cc26dcdd1c4` at line 2194 selected `{\"tool\":\"skip\"}` for observation `gga-1:blarglike:2704`. The next available observation is `gga-1:blarglike:2708`, retained at `episodes/v400-blarglike-verified_r01_01_blarglike_blarglike/screenshots/frame-000002708.jpg`. The trace contains 77 completed feedback records, but this is the sole record without a usable execution ID; the other 76 correspond to selected execution IDs.",
+      "confidence": "high",
+      "correction": "Adjust action accounting to count completed actionable executions separately from accepted no-input completions. Exclude feedback with `actual_input=false` and no execution ID from the completed-action total used for selected-action reconciliation; retain it in a separately named no-input completion count so the trace remains represented.",
+      "test": "Add a synthetic `episode_runtime`/R-12 regression case with one selected skip and one completed feedback record having `actual_input=false` and an empty execution ID, alongside 76 matched selected/actionable completions. Assert the no-input completion is reported separately, actionable completed count remains 76, and R-12 does not report an excess completion.",
+      "acceptance": "On the supplied artifact, R-12 reports 76 actionable completed executions against 76 selected action decisions, with 1 separately reported no-input completion and no completion-count excess fault. On synthetic regression data, the same accounting distinction holds; existing feedback with actionable IDs remains counted and matched normally.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "low",
+        "functions": [
+          "F7"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "V4.0.0-GCA-Starter",
+        "blocks_progression": false,
+        "justification": "The trace resolves the discrepancy to R-12 counting a skip-associated no-input completion as an action. This supports a low-severity accounting defect correction; no authoritative roadmap milestone is established by the supplied evidence."
+      },
+      "uncertainties": "The supplied trace and source establish the event type and the counting mismatch. No runtime or gameplay defect is indicated. No screenshot is needed to establish this accounting cause; no semantic gameplay decision assessment is made.",
+      "investigation_status": "complete"
+    }
+  ]
+}

@@ -6,7 +6,7 @@ from math import dist, hypot
 import cv2
 import numpy as np
 
-from .perception import Detector, Object
+from .perception import COLOURS, Detector, Object
 
 DIRECTION = {"left": (-1, 0), "right": (1, 0), "up": (0, -1), "down": (0, 1)}
 CARDINAL = dict(zip(("ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"), DIRECTION))
@@ -42,7 +42,7 @@ class Movement:
     last_point: tuple
     stable: int = 0
     moved: bool = False
-    confirmed: bool = False
+    confirmed_at: float | None = None
     strategies: tuple = ()
 
 
@@ -60,6 +60,10 @@ class BehaviourController:
         self.evidence = deque(maxlen=12)
         self.track_id = None
         self.track_votes = {}
+        self.motion_detector = Detector()
+        self.motion_votes = {}
+        self.motion_id = None
+        self.localization_source = None
         self.last_step = None
         self.viewport = (1, 1)
         self.now = 0.0
@@ -72,6 +76,9 @@ class BehaviourController:
         if old_player != strategy["player"]:
             self.track_id = None
             self.track_votes.clear()
+            self.motion_detector = Detector()
+            self.motion_votes.clear()
+            self.motion_id = None
         if old_controls != strategy["controls"]:
             self.effects.clear()
             self.blocked.clear()
@@ -109,9 +116,54 @@ class BehaviourController:
             return ranked[0]
         return None
 
+    def _motion_player(self, frame, keys):
+        """Recover a visual identity from repeatedly input-correlated components."""
+        height, width = frame.shape[:2]
+        scale = max(1, max(width, height) / 640)
+        small = cv2.resize(frame, (int(width / scale), int(height / scale)),
+                           interpolation=cv2.INTER_AREA)
+        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+        candidates = [item for colour in COLOURS if colour != "black"
+                      for item in self.motion_detector.detect(small, (colour, None, "small"), hsv=hsv)]
+        if keys:
+            directions = self.strategy["controls"]["movement"]
+            direction = tuple(sum(DIRECTION[row["direction"]][axis] for row in directions
+                                  if row["key"] in keys) for axis in (0, 1))
+            if hypot(*direction):
+                votes = {}
+                for item in candidates:
+                    delta = item.displacement
+                    score, history = self.motion_votes.get(item.id, (0.0, frozenset()))
+                    score *= .87
+                    if delta is not None and 1.7 <= hypot(*delta) <= 45:
+                        alignment = sum(a * b for a, b in zip(delta, direction)) / (
+                            hypot(*delta) * hypot(*direction))
+                        if alignment >= .78:
+                            score += 1.0
+                            history = history | {direction}
+                        elif alignment <= -.50:
+                            score -= .85
+                    votes[item.id] = score, history
+                self.motion_votes = votes
+                ranked = sorted(candidates, key=lambda item: votes[item.id][0], reverse=True)
+                if ranked:
+                    first = ranked[0]
+                    score, history = votes[first.id]
+                    # Multiple overlapping hue masks can represent the same sprite.
+                    runner = next((item for item in ranked[1:] if dist(first.point, item.point) > 13), None)
+                    if (score >= 1.8 and len(history) >= 2 and
+                            (runner is None or score - votes[runner.id][0] >= .55)):
+                        self.motion_id = first.id
+        candidate = next((item for item in candidates if item.id == self.motion_id), None)
+        if candidate is None:
+            return None
+        return Object(candidate.id, tuple(point * scale for point in candidate.point),
+                      candidate.size * scale, .86, None)
+
     def observe(self, image, now, *, previous_step=None, physical=None):
         self.now = now
         self.player, self.visible = None, []
+        self.localization_source = None
         if physical == "completed" and previous_step and previous_step.get("mouse_position"):
             self.cursor = tuple(previous_step["mouse_position"])
         if not self.strategy or not image:
@@ -134,10 +186,17 @@ class BehaviourController:
         if player["mode"] == "visual":
             keys = self.movement_keys(previous_step or {}) if physical == "completed" else ()
             self.player = self._player(detect(player["identity"]), keys)
+            motion_player = self._motion_player(frame, keys)
+            if motion_player is not None:
+                self.player = motion_player
+                self.localization_source = "action_correlated"
+            elif self.player is not None:
+                self.localization_source = "visual_descriptor"
         else:
             anchor = self.cursor if player["mode"] == "cursor" else player["anchor"]
             if anchor is not None:
                 self.player = Object(0, (anchor[0] * width, anchor[1] * height), 0, .95, None)
+                self.localization_source = player["mode"]
         for row in self.strategy["guidance"]:
             targets = [obj for obj in detect(row["target"])
                        if self.player is None or dist(self.player.point, obj.point) >
@@ -150,13 +209,17 @@ class BehaviourController:
         move = self.pending
         if not move:
             return None
-        if physical == "completed":
-            move.confirmed = True
-        expired = self.now - move.started >= .75
-        if physical in {"failed", "mismatch", "interrupted"} or (expired and not self.player):
+        if physical in {"failed", "mismatch", "interrupted", "error", "timeout"}:
             self.pending = None
             return None
-        if self.player is None or not move.confirmed:
+        if physical == "completed" and move.confirmed_at is None:
+            move.confirmed_at = self.now
+        if move.confirmed_at is None:
+            if physical != "pending" and self.now - move.started >= 4:
+                self.pending = None
+            return None
+        expired = self.now - move.confirmed_at >= .75
+        if self.player is None:
             if expired:
                 self.pending = None
             return None
@@ -205,7 +268,8 @@ class BehaviourController:
 
     @property
     def settling(self):
-        return bool(self.pending and self.pending.keys and self.pending.confirmed and
+        return bool(self.pending and self.pending.keys and
+                    self.pending.confirmed_at is not None and
                     self.strategy["controls"]["motion"] == "discrete")
 
     def targets(self):

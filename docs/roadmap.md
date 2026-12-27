@@ -1,12 +1,14 @@
-# GCA Development Roadmap — Revision 7.245
+# GCA Development Roadmap — Revision 7.247
 
-**Revision date:** 2026-12-26
+**Revision date:** 2026-12-27
 **Status:** Authoritative development roadmap  
 **Supersedes:** Revision 2.0 and revision 1.0; prior revisions are preserved in `roadmap-revision-1.0.md` and Git history.
 
 ## Revision history
 
 | Revision | Date | Change |
+| 7.247 | 2026-12-27 | Registers V4.0.1 as the active generalist Starter profile. V4 now dispatches native CPU actions, reads lifecycle screens asynchronously with Tesseract, and takes score/resource/failure measurements from V8 responses. Removed V4 PaddleOCR services and the strategic script module. The requested 300-second Blarglike validation is pending. |
+| 7.246 | 2026-12-27 | Registers V4.0.0 as the active generalist Starter benchmark profile. The independent V4 package uses Strategic Prompt V8, OpenCV object localization, and CPU behaviour blended with UCB. V3.8.0 remains selectable. See the [V4.0.0 experiment record](experiments/GCA-Starter-V4.0.0-independent-target-oriented.md) for the selected-game validation. |
 | 7.245 | 2026-12-26 | Registers GCA Starter V3.8.0 as active with prompt V7 target-oriented planning. Strategic responses now provide a nullable visual target contract; CPU navigation uses current visual entity tracks to localize the player and target, dispatch one short movement, wait for stable displacement, then re-localize. Movement continues during asynchronous strategic inference. Existing V7 script recommendations and generated scripts are removed from the response path. Regression tests cover target validation, tracking, replacement/disappearance, movement settling, pending inference, and objective feedback. No gameplay benchmark was run, so score impact remains unvalidated. See `docs/experiments/GCA-Starter-V3.8.0-target-oriented-navigation.md`. |
 | 7.244 | 2026-12-26 | Registers GCA Starter V3.7.6 as active. Strengthens the strategic response integration regression to invoke the production response harvest/application method, then verify committed scripts and queue, published plan/capability/target context and CPU metadata, and selection of the capability-matched script. No V3.7.5 implementation logic changed. Focused test results are recorded in `docs/experiments/GCA-Starter-V3.7.6-strategic-response-application-test.md`; no gameplay benchmark was run. |
 | 7.243 | 2026-12-26 | Registers GCA Starter V3.7.5 as active. Risk contributes to structured relevance only when the V7 strategy explicitly signals cautious, moderate or aggressive risk. `register_cpu_script()` enriches an existing entry with missing descriptions and capability metadata while retaining its original executable steps and established fields. An integration regression covers strategic response validation, registration, CPU metadata publication and capability-based selection. Focused and full-suite results are recorded in `docs/experiments/GCA-Starter-V3.7.5-structured-capability-matching-corrections.md`; no gameplay benchmark was run. |

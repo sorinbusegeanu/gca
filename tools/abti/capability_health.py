@@ -67,6 +67,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("visual_behaviour_strategy", "Structured visual identity, controls and persistent behaviour guidance", "gcastarter_architecture"),
     CapabilityDefinition("visual_behaviour_perception", "CPU localization of the player and matching behaviour targets", "gcastarter_architecture"),
     CapabilityDefinition("visual_behaviour_execution", "UCB selection influenced by current visual guidance, with verified execution feedback", "gcastarter_architecture"),
+    CapabilityDefinition("gcav4_tesseract_lifecycle", "Asynchronous Tesseract recognition of current start and restart screens", "gcav4_lifecycle_ocr"),
     CapabilityDefinition("gcastarter_target_oriented_cpu_navigation", "LLM selected targets with CPU localized one-step movement", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_strategic_recovery_assistance", "Strategic recovery actions grounded and executed by StartRestart", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_training_memory_consolidation", "Training-only consolidation of transferable strategic advice", "gcastarter_training_memory"),
@@ -195,6 +196,8 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
     if agent == "gcastarter":
         visual_behaviours = config.get("gcastarter_architecture") == "target_v4"
         strategic_enabled = config.get("gcastarter_backend") != "cpu"
+        if definition.capability_id == "gcav4_tesseract_lifecycle":
+            return visual_behaviours and config.get("gcav4_lifecycle_ocr") == "tesseract"
         if definition.capability_id in _VISUAL_BEHAVIOUR_IDS:
             return visual_behaviours and strategic_enabled
         if visual_behaviours:
@@ -312,6 +315,9 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     payload = _payload(event)
     if capability_id in _VISUAL_BEHAVIOUR_IDS:
         return _visual_behaviour_evidence(kind, payload, capability_id, "success")
+    if capability_id == "gcav4_tesseract_lifecycle":
+        return kind == "gcav4.lifecycle_ocr" and payload.get("state") == "completed" and payload.get(
+            "recognized_state") in {"start", "restart", "active"}
     state = _state(event)
     if (capability_id == "lifecycle_recognition_recovery" and
             kind == "gcastarter.start_restart"):
@@ -603,6 +609,8 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
     payload = _payload(event)
     if capability_id in _VISUAL_BEHAVIOUR_IDS:
         return _visual_behaviour_evidence(kind, payload, capability_id, "activation")
+    if capability_id == "gcav4_tesseract_lifecycle":
+        return kind == "gcav4.lifecycle_ocr" and payload.get("state") in {"started", "completed"}
     state = str(payload.get("state") or payload.get("event") or "").casefold()
     if capability_id == "lifecycle_recognition_recovery":
         return ((kind == "gcastarter.start_restart" and
@@ -750,6 +758,8 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
     payload = _payload(event)
     if capability_id in _VISUAL_BEHAVIOUR_IDS:
         return _visual_behaviour_evidence(kind, payload, capability_id, "opportunity")
+    if capability_id == "gcav4_tesseract_lifecycle":
+        return kind == "gcav4.lifecycle_ocr" and payload.get("state") in {"started", "completed"}
     if capability_id == "gcastarter_ppocr_service":
         return kind == "gcastarter.ppocrv5" and str(payload.get("state") or "").casefold() == "started"
     if capability_id == "gcastarter_strategic_llm_measurements":
@@ -898,6 +908,8 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
     payload = _payload(event)
     if capability_id in _VISUAL_BEHAVIOUR_IDS:
         return _visual_behaviour_evidence(kind, payload, capability_id, "error")
+    if capability_id == "gcav4_tesseract_lifecycle":
+        return kind == "gcav4.lifecycle_ocr" and payload.get("state") == "failed"
     if capability_id == "async_visual_semantic_observation":
         return kind == "visual.semantic_observation" and str(payload.get("state")) in {
             "invalid_response"}

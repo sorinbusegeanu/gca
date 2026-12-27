@@ -862,11 +862,8 @@ class NotebookExplorer:
             visual_mean = visual_total / visual_updates if visual_updates else 0.0
             visual_bonus = 0.15 * visual_mean / (self.visual_update_counts.get(arm, 0) + 1.0)
             strategic_bonus = 0.25 / (count + 1.0) if arm in recommended else 0.0
-            objective_relevance = self._objective_relevance(arm)
-            objective_bonus = 0.45 * objective_relevance / (count + 1.0)
             tie_noise = self.rng.random() * 0.02
-            score = (mean_reward + exploration_bonus + visual_bonus + strategic_bonus +
-                objective_bonus + tie_noise)
+            score = mean_reward + exploration_bonus + visual_bonus + strategic_bonus + tie_noise
             scores[arm] = score
             details[arm] = {"learned_mean_reward": float(mean_reward),
                     "execution_count": float(count),
@@ -874,10 +871,8 @@ class NotebookExplorer:
                     "ucb_exploration_bonus": float(exploration_bonus),
                     "visual_exploration_bonus": float(visual_bonus),
                     "strategic_recommendation_bonus": float(strategic_bonus),
-                    "objective_relevance": float(objective_relevance),
-                    "strategic_objective_bonus": float(objective_bonus),
                     "selection_value": float(score),
-                    "selected_script_id": str(arm[1]) if arm and arm[0] == "script" else None}
+                    "selected_action": list(arm) if isinstance(arm, tuple) else arm}
         choose_behaviour = getattr(self, "behaviour_choice", None)
         best = choose_behaviour(scores) if choose_behaviour else max(scores, key=scores.get)
         self._last_ucb_details = details[best]
@@ -901,18 +896,17 @@ class NotebookExplorer:
         return True
 
     def _action(self, info: Mapping[str, Any], arm: tuple[Any, ...]) -> dict[str, Any]:
-        if arm[0] == "script":
-            return {"action": "script_ref", "script_id": str(arm[1])}
         if arm[0] == "idle":
             return {"action": "wait", "duration": 0.2, "release_inputs": True}
         if arm[0] == "keys":
-            return self._held_chunk(list(arm[1]))
+            return {"action": "press_keys", "keys": list(arm[1]), "duration": 0.2}
         x, y = self._point(info, *arm[1][:2])
         button = str(arm[2]) if len(arm) > 2 else "left"
         if arm[0] == "click":
-            return {"action": "click", "x": x, "y": y, "button": button}
+            return {"action": "click", "x": x, "y": y, "button": button, "duration": 0.08}
         keys = [arm[1][2]] if arm[0] == "firekey" else []
-        return self._held_chunk(keys, [button], x, y)
+        return {"action": "press_keys", "keys": keys, "buttons": [button],
+                "x": x, "y": y, "duration": 0.2}
 
     def penalize_action(self, arm: tuple[Any, ...], *, message: str,
                         target_coordinates: tuple[float, float] | None = None,
@@ -1091,93 +1085,16 @@ class NotebookExplorer:
 
     def select_action(self, *, recommended_arms=(), excluded_arms=(),
                       priority_arms=(), recommendation_generation=None) -> dict[str, Any]:
-        """Advance exploration and return one new CPU proposal."""
-        if (recommendation_generation is not None and
-                recommendation_generation != self._strategic_recommendation_generation):
-            self.reset_recommendation_attempts(recommendation_generation)
-        externally_excluded = set(excluded_arms or ())
-        context_exclusions = {arm for arm in self._failure_excluded_arms
-            if self._failure_context_by_arm.get(arm) == self._selection_context_id}
-        failed_signatures = {semantic for row in self.failure_evidence
-            if row.get("context_id") == self._selection_context_id and
-            row.get("action_signature") is not None and
-            not row.get("resolved_by_objective_progress")
-            for semantic in self._semantic_action_signatures(row.get("action_signature"))}
-        excluded = externally_excluded | context_exclusions
-        priority = set(priority_arms or ()) - excluded
-        candidates = [arm for arm in self.arms if arm not in excluded and
-            not (arm[0] == "script" and str(arm[1]).startswith("v4-action-")) and
-            not (self._semantic_action_signatures(self._action_signatures.get(arm)) &
-                failed_signatures)]
-        applicable_priority = [arm for arm in candidates if arm in priority and
-            not self._is_idle_arm(arm)]
-        recommendations = set(recommended_arms or ()) - excluded
-        explicitly_waiting = (not applicable_priority and bool(recommendations) and
-            all(self._is_idle_arm(arm) for arm in recommendations))
-        if not explicitly_waiting:
-            non_idle = [arm for arm in candidates if not self._is_idle_arm(arm)]
-            if non_idle:
-                candidates = non_idle
+        """Select and return one native action from the UCB policy."""
+        excluded = set(excluded_arms or ())
+        candidates = [arm for arm in self.arms if arm not in excluded]
         if not candidates:
-            # Do not immediately repeat a directly failed action. If every
-            # supported arm is excluded, use a neutral wait until context or
-            # objective evidence makes an action eligible again.
-            idle = ("idle",)
-            if idle in self.arms:
-                candidates = [idle]
-            else:
-                self.arm = ("idle",)
-                self.arm_age = 0
-                self.last_kind = "arm"
-                return self._action(self._selection_info, self.arm)
-        if not candidates:
-            raise ValueError("CPU exploration has no eligible action candidates")
-        applicable_priority = [arm for arm in candidates if arm in priority and
-            not self._is_idle_arm(arm)]
-        if applicable_priority:
-            self.arm = self._choose(candidates=applicable_priority)
-            self.arm_age = 0
-            self._last_selection_details = {
-                "mechanism": "ucb_new_script_first_attempt",
-                "strategic_recommendation_influence": False,
-                "recommended_candidate_count": len(recommendations),
-                "selected_arm": self.arm,
-                **getattr(self, "_last_ucb_details", {}),
-            }
-            self.last_kind = "arm"
-            return self._action(self._selection_info, self.arm)
-        untried_recommendations = [arm for arm in candidates
-            if arm in recommendations and arm not in self._strategic_recommendation_attempted]
-        if untried_recommendations:
-            # Each fresh strategic recommendation gets one CPU execution
-            # opportunity. Later decisions return to the normal UCB policy.
-            self.arm = self._choose(untried_recommendations,
-                candidates=untried_recommendations)
-            self._strategic_recommendation_attempted.add(self.arm)
-            self.arm_age = 0
-            selection_mechanism = "ucb_untried_recommendation"
-            recommendation_influence = True
-        elif (getattr(self, "behaviour_choice", None) is not None or
-                self.arm is None or self.arm not in candidates or self.arm_age >= 4 or
-                self.rng.random() < self.reselection_probability):
-            recommendation_candidates = [arm for arm in candidates if arm in recommendations]
-            self.arm = self._choose(recommendations, candidates=candidates)
-            self.arm_age = 0
-            selection_mechanism = "ucb_with_recommendation_bonus" if recommendation_candidates else "ucb"
-            recommendation_influence = self.arm in recommendations
-        else:
-            self.arm_age += 1
-            selection_mechanism = "retain_current_cpu_arm"
-            recommendation_influence = False
-            self._last_ucb_details = {}
-        self._last_selection_details = {
-            "mechanism": selection_mechanism,
-            "strategic_recommendation_influence": bool(recommendation_influence),
-            "recommended_candidate_count": len(recommendations),
-            "selected_arm": self.arm,
-            **getattr(self, "_last_ucb_details", {}),
-        }
+            candidates = [("idle",)]
+        self.arm = self._choose(candidates=candidates)
+        self.arm_age = 0
         self.last_kind = "arm"
+        self._last_selection_details = {"mechanism": "ucb_native_action",
+            "selected_arm": self.arm, **getattr(self, "_last_ucb_details", {})}
         return self._action(self._selection_info, self.arm)
 
     def step(self, observation, *, reward_eligible: bool = True) -> dict[str, Any]:

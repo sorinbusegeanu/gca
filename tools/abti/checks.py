@@ -128,11 +128,11 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
     if extended_scope:
         expected["benchmark_scope"] = "extended_14_game"
     version = str(config.get("benchmark_version") or "")
+    from gca.gga_benchmark import _version_execution_profile
+    registered = _version_execution_profile(version)
     lumine_execution_profile = {}
     gamescaling_execution_profile = {}
     if version.startswith("V10.2."):
-        from gca.gga_benchmark import _version_execution_profile
-        registered = _version_execution_profile(version)
         if registered.get("agent") in {"lumine2", "lumine2-cpu"}:
             lumine_execution_profile = registered
         elif registered.get("agent") in {"gamescaling", "gcastarter"}:
@@ -147,7 +147,18 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
     if tactical_enabled_expected:
         capability_names.append("tactical_vlm")
     experiment_profile = None
-    if lumine_execution_profile:
+    if registered.get("starter_architecture") == "target_v4":
+        backend = config.get("gcastarter_backend", "gamescaling")
+        configured_model = (config.get("codex_app_server") if backend == "codex_app_server"
+                            else config.get("gamescaling"))
+        model = configured_model.get("model") if isinstance(configured_model, dict) else None
+        expected.update({
+            "agent": "gcastarter", "gcastarter_architecture": "target_v4",
+            "gcastarter_strategic_prompt_variant": "v8", "runtime": "official-kaggle-gga",
+            "duration_s_per_game": registered.get("duration_s_per_game", 300.0),
+            "model": model or config.get("model"),
+        })
+    elif lumine_execution_profile:
         profile = lumine_execution_profile
         lumine_config = config.get("lumine2") if isinstance(config.get("lumine2"), dict) else {}
         expected.update({"agent": profile.get("agent", "lumine2"),

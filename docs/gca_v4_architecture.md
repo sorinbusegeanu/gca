@@ -1,6 +1,6 @@
 # GCA V4 architecture
 
-**Scope:** The V4 agent in `agents/_gcav4/`. This document describes the independently evolving, target-oriented design and distinguishes the current V4.0.0 implementation from the V4.0.1 cleanup that has been specified but is not yet implemented.
+**Scope:** The independent V4 agent in `agents/_gcav4/`, registered as V4.0.1. This document records its current implementation and validation status.
 
 ## 1. Purpose and principles
 
@@ -27,19 +27,19 @@ GCA V4 is a **generalist browser-game agent** designed to maximize score from pu
 |---|---|---|
 | Screenshot observation | Obtain the current rendered frame and source observation ID | Shared runtime, active |
 | OpenCV perception | Named-colour HSV segmentation, optional shape/size filtering, connected components and short-range tracking | `perception.py`, active |
-| Start/restart recognition | Identify title, restart and recovery controls from visible text and screen evidence | `start_restart.py`, active; currently supplied by **PaddleOCR** |
-| Tesseract OCR | Recognize start/restart text as the V4-specific lifecycle OCR backend | **Planned V4.0.1 replacement**, not present in active V4.0.0 lifecycle path |
+| Start/restart recognition | Identify title, restart and recovery controls from visible text and screen evidence | `start_restart.py`, active |
+| Tesseract OCR | Recognize start/restart text asynchronously and bind results to source frames | `gameplay.py`, active; requires local Tesseract |
 | Strategic LLM | Interpret screenshots, game rules, player/target identities, control semantics, HUD readings and failures | `strategy.py` and `prompt_v8.py`, active |
-| Native input dispatch | Execute keyboard and mouse actions through the shared GGA runtime | Active, currently wrapped in a legacy one-step script mechanism |
-| Execution verification | Correlate dispatched actions with execution status, before/after evidence | `execution_verification.py`; inherited script-oriented interface |
+| Native input dispatch | Execute keyboard and mouse actions through the shared GGA runtime | Active; CPU arms map directly to canonical actions |
+| Execution verification | Correlate dispatched actions with execution status and before/after observations | Shared GGA action outcome plus V4 movement feedback |
 
-**OCR division of responsibility after V4.0.1 cleanup:** Tesseract handles start/restart; the LLM reads score, health, resources, and gameplay failure messages. OpenCV handles gameplay objects and movement. PaddleOCR and its worker are not part of the intended V4 architecture.
+**OCR division of responsibility:** Tesseract handles start/restart; the LLM reads score, resources, and gameplay failure messages. OpenCV handles gameplay objects and movement. PaddleOCR and gameplay-measurement OCR tools are absent from V4.
 
 ### 2.3 Execution environment
 
 The official GGA runtime owns game execution, screenshots, allowed controls, action dispatch, and the game clock. The V4 policy is registered separately from the V3 agent. `agents/_gcav4/agent.py` owns the CPU explorer, strategy scheduler, behaviour controller, and episode lifecycle. `agents/_gcav4/gameplay.py` currently contains the decision coordination and score-reward plumbing.
 
-Strategic calls use the configured LLM backend asynchronously; the CPU can continue selecting actions during an in-flight request. ABTI invokes the game and evaluates raw game score. V4 should be tested initially with one 300-second Blarglike episode and V8 inference enabled.
+Strategic calls use the configured LLM backend asynchronously; the CPU continues selecting actions during an in-flight request. ABTI invokes the game and evaluates raw game score. The V4.0.1 end-to-end Blarglike run is tracked in the V4.0.1 experiment record.
 
 ### 2.4 Control flow
 
@@ -152,11 +152,11 @@ Behaviour feedback includes improved/worsened distances, target disappearance ne
 | `observation_tools.py` | Screenshot, lifecycle and visual evidence interfaces |
 | `execution_verification.py` | Execution-status verification |
 | `episode_memory.py`, `strategic_memory.py` | Copied memory utilities |
-| `strategic_scripts.py` | **Legacy V3 script implementation; slated for extraction/removal in V4.0.1** |
-| `ppocr_service.py`, `ppocr_worker.py` | **Legacy OCR service, currently active for lifecycle; slated for replacement with Tesseract in V4.0.1** |
+| `strategic.py` | Objective-indicator validation, plan retention and asynchronous V8 requests |
+| `gameplay.py` | Per-frame observation, lifecycle OCR, native action selection and feedback |
 
-**Current implementation limitation:** The V4.0.0 code still runs PP-OCR by default for lifecycle recognition, registers CPU movements as script objects, and retains a large V3 script-queue and scheduler implementation in `gameplay.py`. These are documented as current facts, not intended V4 design. V4.0.1 is the planned correction: Tesseract for lifecycle, direct native CPU action representations, and removal of unused strategic script machinery while preserving V8, UCB, OpenCV, reward, memory, and asynchronous scheduling.
+V4.0.1 removes `strategic_scripts.py`, `ppocr_service.py`, and `ppocr_worker.py`. It also removes V4 score/resource/failure OCR paths. V8 measurements update native-action UCB reward; image-based movement and target outcomes continue to adjust behaviour reliability and navigation.
 
 ## 8. MVP validation scope
 
-The first benchmark is one **300-second Blarglike** run using V4 and strategic LLM inference with prompt V8. The end-to-end path should exercise lifecycle recovery, immediate CPU exploration, asynchronous V8 responses, visual grounding, behavioural influence, native input dispatch, movement synchronization and score/indicator feedback. The same generalist implementation is intended for the other supported games.
+The V4.0.1 acceptance run is one **300-second Blarglike** episode using V8 strategic LLM inference. It must exercise lifecycle recognition, immediate UCB exploration, asynchronous V8 responses, visual grounding, behavioural influence, native input dispatch, movement synchronization and LLM score feedback. See `docs/experiments/GCA-Starter-V4.0.1-native-v8-tesseract.md` for results and limits.

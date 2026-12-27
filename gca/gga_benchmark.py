@@ -3052,8 +3052,8 @@ def latest_registered_version(agent: str,
 def resolve_registered_version(agent: str, requested: str | None = None,
                                registry: Mapping[str, Mapping[str, Any]] | None = None) -> str:
     """Keep explicit labels; otherwise select the latest compatible registry entry."""
-    if agent == "gcastarter" and requested == "V4.0.0" and registry is None:
-        return "V4.0.0-GCA-Starter"
+    if agent == "gcastarter" and requested in {"V4.0.0", "V4.0.1"} and registry is None:
+        return f"{requested}-GCA-Starter"
     return str(requested) if requested is not None else latest_registered_version(agent, registry)
 
 
@@ -6871,7 +6871,7 @@ async def run_gga_benchmark(args) -> int:
     if execution_profile.get("starter_architecture") == "target_v4":
         args.gcastarter_strategic_prompt_variant = "v8"
         args.gcastarter_initial_wait_s = 0.0
-        args.gamescaling_reasoning_effort = "off"
+        args.gamescaling_reasoning_effort = execution_profile["starter_reasoning_effort"]
     artifact_profile = getattr(args, "artifact_profile", None) or execution_profile.get(
         "artifact_profile", "lean")
     abti_debug = bool(getattr(args, "abti_debug", False))
@@ -7306,8 +7306,12 @@ async def run_gga_benchmark(args) -> int:
                                            else hybrid_config == "V8.1"),
             "ocr_backend": "optional local tesseract"},
         "discrete_key_interval_ms": getattr(args, "discrete_key_interval_ms", 200),
-        "reasoning_effort": (args.reasoning_effort if agent_kind == "vlm" or
-                              (resolved_profile and resolved_profile.backend == "codex_cli") else None),
+        "reasoning_effort": (
+            getattr(args, "gamescaling_reasoning_effort", None)
+            if execution_profile.get("starter_architecture") == "target_v4" and
+            getattr(args, "gcastarter_backend", "gamescaling") == "gamescaling"
+            else args.reasoning_effort if agent_kind == "vlm" or
+            (resolved_profile and resolved_profile.backend == "codex_cli") else None),
         "model_thinking": selected_thinking,
         "objective_initialization_reasoning_effort": _version_execution_profile(
             benchmark_version).get("objective_initialization_reasoning_effort"),
@@ -7442,6 +7446,16 @@ async def run_gga_benchmark(args) -> int:
                 args, "gcastarter_agent57_reward_history_s", 60.0),
             "gcastarter_agent57_score_interval_s": getattr(
                 args, "gcastarter_agent57_score_interval_s", 1.5),
+            "gcav4_backend": getattr(args, "gcastarter_backend", "gamescaling"),
+            "gcav4_model": getattr(args, "gamescaling_model", "gamescaling"),
+            "gcav4_api_url": getattr(args, "gamescaling_api_url", None) or
+                getattr(args, "model_endpoint", None),
+            "gcav4_api_key": getattr(args, "gamescaling_api_key", None),
+            "gcav4_max_tokens": getattr(args, "gamescaling_max_tokens", 512),
+            "gcav4_timeout_s": getattr(args, "gamescaling_timeout_s", 120.0),
+            "gcav4_history_len": getattr(args, "gamescaling_history_len", 5),
+            "gcav4_debug": bool(getattr(args, "gcastarter_debug", False)),
+            "gcav4_lifecycle_ocr": "tesseract",
             "gamescaling_api_url": getattr(args, "gamescaling_api_url", None) or
                 getattr(args, "model_endpoint", None),
             "gamescaling_api_key": getattr(args, "gamescaling_api_key", None),
@@ -8778,6 +8792,14 @@ _VERSION_EXECUTION_PROFILES["V4.0.0-GCA-Starter"] = {
     **_VERSION_EXECUTION_PROFILES["V3.8.0-GCA-Starter"],
     "starter_version": "V4.0.0",
     "starter_architecture": "target_v4",
+    "starter_reasoning_effort": "off",
+    "starter_gamescaling_max_tokens": 4096,
+    "starter_gamescaling_timeout_s": 120,
     "profile_description": "Independent CPU target-oriented gameplay with Strategic Prompt V8",
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.0.0"}
+_VERSION_EXECUTION_PROFILES["V4.0.1-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.0.0-GCA-Starter"],
+    "starter_version": "V4.0.1",
+    "profile_description": "V4 native CPU actions, Tesseract lifecycle recognition, and asynchronous Strategic Prompt V8",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.0.1"}

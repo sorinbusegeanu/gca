@@ -17,7 +17,7 @@ from .analysis import (DEFAULT_ANALYSIS_MODEL, DEFAULT_ANALYSIS_REASONING,
                        _artifact_exists, _read_json, analyse_artifacts)
 from . import staged
 from harnesses.capabilities import CAPABILITY_FIELDS
-from gca.gga_benchmark import resolve_registered_version
+from gca.gga_benchmark import _version_execution_profile, resolve_registered_version
 from gca.gga import OFFICIAL_GAME_ORDER, load_practice_games, load_ds01_games
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -121,8 +121,8 @@ def _parser() -> argparse.ArgumentParser:
                            default="codex_app_server",
                            help="GCA Starter strategic inference backend")
     benchmark.add_argument("--gamescaling-api-url", help="OpenAI-compatible vLLM base URL")
-    benchmark.add_argument("--gamescaling-max-tokens", type=int, default=512)
-    benchmark.add_argument("--gamescaling-timeout-s", type=float, default=30.0)
+    benchmark.add_argument("--gamescaling-max-tokens", type=int)
+    benchmark.add_argument("--gamescaling-timeout-s", type=float)
     benchmark.add_argument("--gamescaling-history-len", type=int, default=5)
     benchmark.add_argument("--run-id", help="artifact directory name; defaults to UTC YYYYMMDD_HHMM")
     benchmark.add_argument("--output", type=Path, help="explicit artifact directory")
@@ -318,6 +318,11 @@ def main(argv: list[str] | None = None) -> int:
                    report_label=args.report_label)
     if args.command == "benchmark":
         args.version = resolve_registered_version(args.agent, args.version)
+        profile = _version_execution_profile(args.version)
+        if args.gamescaling_max_tokens is None:
+            args.gamescaling_max_tokens = profile.get("starter_gamescaling_max_tokens", 512)
+        if args.gamescaling_timeout_s is None:
+            args.gamescaling_timeout_s = profile.get("starter_gamescaling_timeout_s", 30.0)
         if args.extended and args.games:
             raise SystemExit("--games cannot be combined with --extended")
         if args.runs <= 0:

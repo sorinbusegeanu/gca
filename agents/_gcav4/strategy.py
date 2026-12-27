@@ -8,7 +8,6 @@ import time
 from uuid import uuid4
 
 from . import prompt_v8
-from .strategic_scripts import merge_objective_indicators, retain_gameplay_plan
 
 
 class Strategy:
@@ -56,6 +55,9 @@ class Strategy:
             "behaviour_outcomes": list(policy.behaviour.evidence)[-6:],
             "current_matches": {kind: len(objects) for kind, _, objects in policy.behaviour.visible},
             "player_located": policy.behaviour.player is not None,
+            "player_location_source": policy.behaviour.localization_source,
+            "player_position_normalized": [round(value / size, 3) for value, size in
+                zip(policy.behaviour.player.point, policy.behaviour.viewport)] if policy.behaviour.player else None,
         }
         prompt = prompt_v8.USER.format(
             rules=f"{getattr(game, 'game_rules', '') or getattr(game, 'description', '')}\n{notes or ''}",
@@ -133,3 +135,78 @@ class Strategy:
             await asyncio.gather(task, return_exceptions=True)
             policy._emit_debug_event("model.response", {
                 **source, "state": "cancelled", "model_response_received": False})
+
+# V8 response normalization lives here; no script catalogue or executor is involved.
+import math
+import re
+from typing import Any, Mapping
+
+MAX_GAMEPLAY_PLAN_WORDS = 50
+_NON_SCORE_INDICATOR_NAME = re.compile(
+    r"\b(?:hp|health|lives?|energy|mana|shield|armou?r|ammo|fuel)\b", re.I)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
+def retain_gameplay_plan(current: str, proposed: str) -> str:
+    current = current if isinstance(current, str) else ""
+    if not isinstance(proposed, str) or not proposed.strip():
+        return current
+    if len(proposed) > 700 or len(proposed.split()) > MAX_GAMEPLAY_PLAN_WORDS:
+        raise ValueError("gameplay_plan must be a string of at most 50 words")
+    return proposed.strip()
+
+
+def validate_objective_indicators(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or len(value) > 24:
+        raise ValueError("objective indicators must be an array of at most 24 regions")
+    normalized = {}
+    for index, region in enumerate(value):
+        if (not isinstance(region, Mapping) or
+                not {"name", "kind", "bbox_normalized"}.issubset(region) or
+                set(region) - {"name", "kind", "bbox_normalized", "reward_semantics"}):
+            raise ValueError(f"objective indicator {index} has an invalid shape")
+        name = region["name"].strip() if isinstance(region["name"], str) else ""
+        kind, box = region["kind"], region["bbox_normalized"]
+        if (not name or len(name) > 80 or kind not in {"score", "resource"} or
+                not isinstance(box, (list, tuple)) or len(box) != 4 or
+                any(not _is_number(item) or not 0 <= float(item) <= 1 for item in box)):
+            raise ValueError(f"objective indicator {index} has an invalid name, kind, or bbox")
+        x0, y0, x1, y1 = map(float, box)
+        if x1 <= x0 or y1 <= y0:
+            raise ValueError(f"objective indicator {index} has a zero-area bbox")
+        if kind == "score" and _NON_SCORE_INDICATOR_NAME.search(name):
+            kind = "resource"
+        semantics = region.get("reward_semantics") or {"direction": "increase"}
+        if (not isinstance(semantics, Mapping) or set(semantics) - {"direction", "target_range", "group"} or
+                semantics.get("direction") not in {"increase", "decrease", "maintain", "target_range"}):
+            raise ValueError(f"objective indicator {index} has invalid reward semantics")
+        direction, target, group = semantics["direction"], semantics.get("target_range"), semantics.get("group")
+        if direction == "target_range":
+            if (not isinstance(target, (list, tuple)) or len(target) != 2 or
+                    not all(_is_number(item) for item in target) or float(target[0]) > float(target[1])):
+                raise ValueError(f"objective indicator {index} needs an ordered target_range")
+        elif target is not None:
+            raise ValueError(f"objective indicator {index} target_range requires that direction")
+        if group is not None and (not isinstance(group, str) or not group.strip() or len(group) > 40):
+            raise ValueError(f"objective indicator {index} has an invalid group")
+        normalized_semantics = {"direction": direction}
+        if target is not None:
+            normalized_semantics["target_range"] = [float(target[0]), float(target[1])]
+        if group is not None:
+            normalized_semantics["group"] = group.strip()
+        normalized[name.casefold()] = {"name": name, "kind": kind,
+            "bbox_normalized": [x0, y0, x1, y1], "reward_semantics": normalized_semantics}
+    return list(normalized.values())
+
+
+def merge_objective_indicators(existing: Any, discovered: Any) -> list[dict[str, Any]]:
+    prior, fresh = validate_objective_indicators(existing), validate_objective_indicators(discovered)
+    merged = {row["name"].casefold(): row for row in (*prior, *fresh)}
+    fresh_names = {row["name"].casefold() for row in fresh}
+    rows = sorted(merged.values(), key=lambda row: (
+        {"score": 0, "resource": 1}.get(row["kind"], 2),
+        row["name"].casefold() not in fresh_names))
+    return rows[:24]

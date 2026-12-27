@@ -924,7 +924,7 @@ class StartRestart:
         return [action for _priority, action in sorted(ranked, key=lambda item: item[0])]
 
     @staticmethod
-    def _ppocr_recognition(lifecycle: Mapping[str, Any] | None,
+    def _external_recognition(lifecycle: Mapping[str, Any] | None,
                            source_observation_id: str | None,
                            source_image_bytes: bytes | None,
                            current_image: Image.Image,
@@ -1002,9 +1002,9 @@ class StartRestart:
                 previous_script_id: str | None = None,
                 previous_execution_attempt_id: str | None = None,
                 previous_execution_pending: bool = False,
-                ppocr_lifecycle: Mapping[str, Any] | None = None,
-                ppocr_source_observation_id: str | None = None,
-                ppocr_source_image_bytes: bytes | None = None,
+                lifecycle_ocr: Mapping[str, Any] | None = None,
+                lifecycle_ocr_observation_id: str | None = None,
+                lifecycle_ocr_image_bytes: bytes | None = None,
                 strategic_recovery_action: Mapping[str, Any] | None = None
                 ) -> StartRestartDecision:
         """Assess lifecycle and return at most one grounded recovery input."""
@@ -1038,8 +1038,8 @@ class StartRestart:
         was_recovering = self.state in {"start", "restart"}
         stable = initial or self._stable(image, float(elapsed_s))
         observation_key = observation_id or f"t:{elapsed_s:.6f}"
-        ppocr_recognition = self._ppocr_recognition(ppocr_lifecycle,
-            ppocr_source_observation_id, ppocr_source_image_bytes, image,
+        lifecycle_recognition = self._external_recognition(lifecycle_ocr,
+            lifecycle_ocr_observation_id, lifecycle_ocr_image_bytes, image,
             observation_id, self.similarity_threshold)
         recovery_fresh = was_recovering and observation_key != self._last_recovery_observation_id
         if recovery_fresh:
@@ -1056,16 +1056,16 @@ class StartRestart:
             if self.state == "start" and previous_execution_status == "completed":
                 self._yield_gameplay_after_attempt = True
         if (not stable and not recovery_fresh and
-                not (ppocr_recognition is not None and
-                    ppocr_recognition.state in {"start", "restart"}) and
+                not (lifecycle_recognition is not None and
+                    lifecycle_recognition.state in {"start", "restart"}) and
                 not (self.asynchronous_ocr and self.state == "active")):
             return StartRestartDecision(self.state,
                 self._owns_recovery_input(), reason="awaiting stable screenshots")
-        recognition = ppocr_recognition or LifecycleRecognition("unknown", "")
-        raw_observation_id = observation_key if ppocr_recognition is not None else None
-        raw_source_observation_id = (str(ppocr_source_observation_id)
-            if ppocr_recognition is not None and ppocr_source_observation_id else None)
-        self._last_raw_recognition = ppocr_recognition
+        recognition = lifecycle_recognition or LifecycleRecognition("unknown", "")
+        raw_observation_id = observation_key if lifecycle_recognition is not None else None
+        raw_source_observation_id = (str(lifecycle_ocr_observation_id)
+            if lifecycle_recognition is not None and lifecycle_ocr_observation_id else None)
+        self._last_raw_recognition = lifecycle_recognition
         self._last_raw_recognition_observation_id = raw_observation_id
         self._last_raw_recognition_source_observation_id = raw_source_observation_id
         recognition = self._apply_visual_reference(recognition, image)
