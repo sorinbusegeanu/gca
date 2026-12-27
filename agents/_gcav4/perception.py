@@ -35,11 +35,29 @@ class Object:
     last_observed_at: float | None = None
     position_uncertainty: float = 0.0
     velocity_uncertainty: float = 0.0
+    state_covariance: tuple[float, ...] = ()
+    process_noise: float = 25.0
 
     def predicted_point(self, seconds):
         seconds = max(0.0, float(seconds))
         return tuple(value + speed * seconds for value, speed in
                      zip(self.point, self.velocity))
+
+    def forecast_uncertainty(self, seconds):
+        """Return position sigma growth from covariance propagation to `seconds`."""
+        dt = max(0.0, float(seconds))
+        if len(self.state_covariance) == 6:
+            px, py, vx, vy, cross_x, cross_y = self.state_covariance
+        else:
+            px = py = self.position_uncertainty ** 2
+            vx = vy = self.velocity_uncertainty ** 2
+            cross_x = cross_y = 0.0
+        process = max(0.0, self.process_noise) * dt ** 4 / 4.0
+        future_x = max(0.0, px + 2 * dt * cross_x + dt ** 2 * vx + process)
+        future_y = max(0.0, py + 2 * dt * cross_y + dt ** 2 * vy + process)
+        future_sigma = sqrt((future_x + future_y) / 2.0)
+        current_sigma = self.position_uncertainty or sqrt(max(0.0, (px + py) / 2.0))
+        return max(0.0, future_sigma - current_sigma)
 
 
 @dataclass
@@ -106,7 +124,10 @@ class _TrackState:
         return Object(self.identifier, point, self.size,
             max(.05, min(.99, confidence)), displacement,
             tuple(float(value) for value in self.state[2:, 0]), self.age,
-            self.last_observed_at, position_sigma, velocity_sigma)
+            self.last_observed_at, position_sigma, velocity_sigma,
+            (float(self.covariance[0, 0]), float(self.covariance[1, 1]),
+             float(self.covariance[2, 2]), float(self.covariance[3, 3]),
+             float(self.covariance[0, 2]), float(self.covariance[1, 3])))
 
 
 class Detector:

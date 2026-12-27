@@ -1092,10 +1092,11 @@ class BehaviourController:
     @staticmethod
     def _predict_target(target, seconds):
         point = target.predicted_point(seconds)
-        uncertainty = hypot(target.position_uncertainty,
-            max(0.0, seconds) * target.velocity_uncertainty)
+        # Detector confidence already includes current position covariance.
+        # Apply only the additional uncertainty accumulated while predicting.
+        forecast_uncertainty = target.forecast_uncertainty(seconds)
         confidence = max(.20, target.confidence * np.exp(
-            -uncertainty / max(48.0, target.size * 3.0)))
+            -forecast_uncertainty / max(48.0, target.size * 3.0)))
         return replace(target, point=point, confidence=float(confidence))
 
     def expected_action_horizon(self, step=None):

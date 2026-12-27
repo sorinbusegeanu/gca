@@ -178,6 +178,34 @@ def test_evaluate_aims_at_kalman_predicted_target_position():
     assert action["mouse_position"] == pytest.approx([131 / 300, .5])
 
 
+def test_target_prediction_applies_only_future_velocity_uncertainty():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    target = Object(2, (100, 80), 12, .8, None, velocity=(5, 0),
+        position_uncertainty=10, velocity_uncertainty=40)
+
+    predicted = BehaviourController._predict_target(target, .5)
+
+    assert predicted.point == (102.5, 80.0)
+    assert predicted.confidence == pytest.approx(
+        .8 * np.exp(-(np.sqrt(500.0 + 25.0 / 64.0) - 10.0) / 48.0))
+
+
+def test_prediction_uncertainty_propagates_position_velocity_covariance_and_noise():
+    from agents._gcav4.perception import Object
+
+    target = Object(2, (100, 80), 12, .8, None, position_uncertainty=2,
+        velocity_uncertainty=10,
+        state_covariance=(4, 4, 100, 100, 5, 5), process_noise=25)
+
+    short_horizon = target.forecast_uncertainty(.5)
+    long_horizon = target.forecast_uncertainty(1.0)
+
+    assert short_horizon > 0
+    assert long_horizon > short_horizon
+
+
 def test_astar_penalizes_revisited_nodes_when_equal_routes_exist():
     from agents._gcav4.behaviour import BehaviourController, Movement
     from agents._gcav4.perception import Object
