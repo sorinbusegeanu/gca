@@ -18,16 +18,118 @@ def test_v7_prompt_uses_compact_gameplay_plan_contract_without_execution_history
     assert args.strategic_prompt == "v7"
     profile = json.loads(Path(
         "agents/_gcastarter/prompt_profiles/strategic_scripts_v2_v7.json").read_text())
-    assert "autonomous" in profile["system_prompt"]
+    assert "CPU independently locates" in profile["system_prompt"]
     assert "{gameplay_plan}" in profile["user_prompt"]
     assert "execution history" not in profile["user_prompt"].casefold()
     assert "strategic_plan" not in profile["user_prompt"]
     schema = strategic_response_schema(prompt_variant="v7")
     assert set(schema["properties"]) == {
-        "recommended_script_ids", "new_scripts", "gameplay_plan",
-        "required_capabilities", "preferred_target_types", "findings",
+        "target", "gameplay_plan", "findings",
         "objective_indicators", "score", "indicator_values", "gameplay_failures"}
     assert "gameplay_plan" not in schema["required"]
+    assert "recommended_script_ids" not in profile["user_prompt"]
+    assert "new_scripts" not in profile["user_prompt"]
+    assert "directional sequences" in profile["system_prompt"]
+
+
+def test_v7_target_contract_validation_and_null_target():
+    import pytest
+    from agents._gcastarter.strategic_scripts import validate_target_contract
+
+    target = {"target_id": "nutrient-1", "target_description": "small blue orb",
+        "target_type": "resource", "visual_attributes": {"colour": "blue", "shape": "round"},
+        "objective": "collect the nutrient", "priority": .9, "rationale": "it increases score"}
+    assert validate_target_contract(target) == target
+    assert validate_target_contract(None) is None
+    with pytest.raises(ValueError, match="visual_attributes"):
+        validate_target_contract({**target, "visual_attributes": {}})
+    with pytest.raises(ValueError, match="priority"):
+        validate_target_contract({**target, "priority": 2})
+
+    from agents._gcastarter.strategic_scripts import ScriptLibrary
+    library = ScriptLibrary(allowed_keys={"ArrowRight"}, allow_mouse=False)
+    validation = library.validate_response({"target": target, "findings": "",
+        "objective_indicators": [], "score": None, "indicator_values": [],
+        "gameplay_failures": []})
+    assert validation.target == target
+    assert validation.registered_scripts == []
+
+
+def test_target_navigation_localizes_and_moves_one_step_then_waits_for_motion():
+    from agents._gcastarter.target_navigation import TargetNavigator, locate_target
+
+    target = {"target_id": "nutrient-1", "target_description": "blue nutrient orb",
+        "target_type": "resource", "visual_attributes": {"colour": "blue"},
+        "objective": "collect", "priority": .8, "rationale": "score"}
+    entities = [
+        {"track_id": "p", "semantic_role": "player", "entity_type": "player",
+            "centroid": (10, 10), "confidence": .95},
+        {"track_id": "n", "semantic_role": "resource", "entity_type": "blue nutrient orb",
+            "centroid": (40, 10), "confidence": .9, "colour": "blue"},
+    ]
+    player, found = locate_target(target, entities)
+    assert player["track_id"] == "p" and found["track_id"] == "n"
+    navigator = TargetNavigator()
+    navigator.set_target(target)
+    first = navigator.observe(entities, now_s=1)
+    assert first["action"]["keys"] == ["ArrowRight"]
+    waiting = navigator.observe(entities, now_s=1.2)
+    assert waiting["state"] == "waiting_for_movement" and waiting["action"] is None
+    moved = [{**entities[0], "centroid": (20, 10)}, entities[1]]
+    assert navigator.observe(moved, now_s=1.3)["state"] == "waiting_for_movement"
+    assert navigator.observe(moved, now_s=1.4)["state"] == "waiting_for_movement"
+    second = navigator.observe(moved, now_s=1.5)
+    assert second["state"] == "move"
+    assert second["action"]["keys"] == ["ArrowRight"]
+
+
+def test_target_navigator_handles_disappearance_collection_and_replacement():
+    from agents._gcastarter.target_navigation import TargetNavigator
+
+    player = {"track_id": "p", "semantic_role": "player", "centroid": (10, 10)}
+    resource = {"track_id": "r", "semantic_role": "resource", "entity_type": "red diamond",
+        "centroid": (40, 10), "confidence": .9, "colour": "red", "shape": "diamond"}
+    target = {"target_id": "r1", "target_description": "red diamond", "target_type": "resource",
+        "visual_attributes": {"colour": "red"}, "objective": "collect", "priority": .8,
+        "rationale": "score"}
+    navigator = TargetNavigator()
+    navigator.set_target(target)
+    assert navigator.observe([player], now_s=1)["state"] == "target_unlocated"
+    far = {**resource, "centroid": (100, 10)}
+    assert navigator.observe([player, far], now_s=1.1, collected=True)["state"] == "move"
+    assert navigator.observe([player], now_s=1.2, collected=True)["state"] == "target_unlocated"
+    replacement = {**target, "target_id": "r2", "target_description": "another red diamond"}
+    navigator.set_target(replacement)
+    assert navigator.target["target_id"] == "r2"
+
+
+def test_target_collection_requires_visual_proximity_and_indicator_feedback():
+    from agents._gcastarter.target_navigation import TargetNavigator
+    target = {"target_id": "r", "target_description": "red diamond", "target_type": "resource",
+        "visual_attributes": {"colour": "red"}, "objective": "collect", "priority": .9,
+        "rationale": "score"}
+    player = {"track_id": "p", "semantic_role": "player", "centroid": (10, 10)}
+    resource = {"track_id": "r", "semantic_role": "resource", "entity_type": "red diamond",
+        "centroid": (200, 200), "confidence": .9}
+    navigator = TargetNavigator()
+    navigator.set_target(target)
+    assert navigator.observe([player, resource], now_s=0, collected=True)["state"] == "move"
+
+
+def test_target_navigator_marks_repeated_ignored_movement_unreachable():
+    from agents._gcastarter.target_navigation import TargetNavigator
+    navigator = TargetNavigator(movement_timeout_s=.2)
+    navigator.set_target({"target_id": "r", "target_description": "blue orb",
+        "target_type": "resource", "visual_attributes": {"colour": "blue"},
+        "objective": "collect", "priority": .9, "rationale": "score"})
+    entities = [{"track_id": "p", "semantic_role": "player", "centroid": (10, 10)},
+        {"track_id": "r", "semantic_role": "resource", "entity_type": "blue orb",
+            "centroid": (40, 10), "confidence": .9}]
+    for attempt in range(3):
+        start = attempt * .3
+        assert navigator.observe(entities, now_s=start)["state"] == "move"
+        assert navigator.observe(entities, now_s=start + .21)["state"] == "movement_timeout"
+    assert navigator.observe(entities, now_s=1.0)["state"] == "target_unreachable"
 
 
 def test_gameplay_plan_extracts_objective_and_strategy_for_cpu():
@@ -252,20 +354,13 @@ def test_response_validation_registration_publication_and_cpu_selection_flow(mon
     policy.debug_dump_writer = None
     policy._strategic_completed_queue.clear()
 
-    response = {"recommended_script_ids": ["alpha", "beta"], "new_scripts": [
-        {"script_id": "alpha", "description": "first input sequence",
-         "steps": [{"keys": ["w"], "mouse_buttons": [],
-             "mouse_position": None, "wheel": 0, "duration_ms": 100}],
-         "capabilities": ["collection", "movement"],
-         "target_types": ["resource"], "risk_level": "low"},
-        {"script_id": "beta", "description": "second input sequence",
-         "steps": [{"keys": ["f"], "mouse_buttons": [],
-             "mouse_position": None, "wheel": 0, "duration_ms": 100}],
-         "capabilities": ["combat"], "target_types": ["enemy"],
-         "risk_level": "high"}],
-        "gameplay_plan": "OBJECTIVE: Complete the task. STRATEGY: Proceed steadily.",
-        "required_capabilities": ["collection"],
-        "preferred_target_types": ["resource"], "findings": "",
+    response = {"target": {"target_id": "blue-orb-1",
+        "target_description": "small blue round resource", "target_type": "resource",
+        "visual_attributes": {"colour": "blue", "shape": "round"},
+        "objective": "collect the resource", "priority": .9,
+        "rationale": "collection increases score"},
+        "gameplay_plan": "OBJECTIVE: Collect the resource. STRATEGY: Approach the blue orb.",
+        "findings": "",
         "objective_indicators": [], "score": None, "indicator_values": [],
         "gameplay_failures": []}
     request_id = "integration-response"
@@ -279,22 +374,13 @@ def test_response_validation_registration_publication_and_cpu_selection_flow(mon
 
     policy._harvest_strategic_response(SimpleNamespace(t=2.0, episode_id="integration-episode"))
 
-    assert set(policy._script_library.scripts) == {"alpha", "beta"}
-    assert list(policy._script_queue) == ["alpha", "beta"]
+    assert policy._script_library.scripts == {}
+    assert list(policy._script_queue) == []
+    assert policy._active_target == response["target"]
+    assert policy.target_navigator.target == response["target"]
     assert policy._gameplay_plan == response["gameplay_plan"]
-    assert policy._required_capabilities == ("collection",)
-    assert policy._preferred_target_types == ("resource",)
     policy._update_cpu_strategic_context()
-    assert policy.explorer._script_metadata == policy._script_library.scripts
-    assert policy.explorer._objective_relevance(("script", "alpha")) > \
-        policy.explorer._objective_relevance(("script", "beta"))
-
-    selected = policy.explorer.select_action(
-        recommended_arms=[("script", script_id) for script_id in policy._script_queue],
-        priority_arms=[("script", "alpha"), ("script", "beta")],
-        recommendation_generation=policy._strategic_recommendation_generation)
-    assert selected["script_id"] == "alpha"
-    assert policy.explorer._last_selection_details["objective_relevance"] > 0
+    assert policy.explorer._script_metadata == {}
 
 def test_progress_feedback_reports_changes_and_repeated_actions_without_progress():
     history = [
@@ -328,6 +414,7 @@ def test_v7_next_request_receives_progress_summary_not_execution_history():
         "score_changes": [], "objective_indicators": [], "objective_values": [],
         "episode_memory": [], "script_library": {}})
     assert "Current gameplay plan:" in prompt
+    assert "Current target:" in prompt
     assert "2 gameplay invocation(s)" in prompt
     assert "Nutrients +2" in prompt
     assert "## Execution history" not in prompt
@@ -401,7 +488,7 @@ def test_v7_plan_persists_replaces_and_invalid_or_missing_plan_preserves_previou
         policy._strategic_submissions = {request_id: submission}
         policy._harvest_strategic_response(observation)
 
-    base = {"recommended_script_ids": [], "new_scripts": [], "findings": "",
+    base = {"target": None, "findings": "",
         "objective_indicators": [], "score": None, "indicator_values": [],
         "gameplay_failures": []}
     harvest("v7-1", {**base, "gameplay_plan":
@@ -420,6 +507,27 @@ def test_v7_plan_persists_replaces_and_invalid_or_missing_plan_preserves_previou
     assert policy._gameplay_plan == "OBJECTIVE: Defeat the guardian. STRATEGY: Preserve health."
     harvest("v7-4", base, 4.0)
     assert policy._gameplay_plan == "OBJECTIVE: Defeat the guardian. STRATEGY: Preserve health."
+
+
+def test_cpu_target_navigation_runs_while_llm_request_is_pending():
+    import asyncio
+    from agents._gcastarter.target_navigation import TargetNavigator
+
+    async def run():
+        pending_llm = asyncio.get_running_loop().create_future()
+        navigator = TargetNavigator()
+        navigator.set_target({"target_id": "r", "target_description": "blue orb",
+            "target_type": "resource", "visual_attributes": {"colour": "blue"},
+            "objective": "collect", "priority": .9, "rationale": "score"})
+        entities = [{"track_id": "p", "semantic_role": "player", "centroid": (10, 10)},
+            {"track_id": "r", "semantic_role": "resource", "entity_type": "blue orb",
+                "centroid": (40, 10), "confidence": .9}]
+        result = navigator.observe(entities, now_s=1)
+        assert result["action"]["keys"] == ["ArrowRight"]
+        assert not pending_llm.done()
+        pending_llm.cancel()
+
+    asyncio.run(run())
 
 
 def test_v7_plan_is_cleared_on_lifecycle_or_game_time_context_reset():

@@ -70,8 +70,8 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     from gca.gga_benchmark import latest_registered_version, _version_execution_profile
     from tools.gcastarter import BENCHMARK_VERSION, VERSION
 
-    assert VERSION == "V3.7.6"
-    assert BENCHMARK_VERSION == "V3.7.6-GCA-Starter"
+    assert VERSION == "V3.8.0"
+    assert BENCHMARK_VERSION == "V3.8.0-GCA-Starter"
     assert latest_registered_version("gcastarter") == BENCHMARK_VERSION
     profile = _version_execution_profile(BENCHMARK_VERSION)
     assert profile["starter_version"] == VERSION
@@ -84,6 +84,7 @@ def test_gcastarter_latest_is_registered_as_active_cli_profile():
     assert "scopes one recommendation opportunity to each accepted response generation" in profile["profile_description"]
     assert "V3.7.5 applies risk compatibility only for explicit strategic risk preferences" in profile["profile_description"]
     assert "V3.7.6 validates the strategic response application integration path" in profile["profile_description"]
+    assert "V3.8.0 replaces V7 script recommendations with visual target contracts" in profile["profile_description"]
     assert "selectable V5 strategic gameplay plans with objective, ordered steps and progress" in profile["profile_description"]
     assert "V3.3.72 lifecycle recovery recognizes fused mission-success and completion text from OCR" in profile["profile_description"]
     assert "V3.3.73 retries inconclusive punctuation-only lifecycle OCR with contrast normalization" in profile["profile_description"]

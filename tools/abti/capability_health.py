@@ -64,6 +64,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("gcastarter_model_arbitration", "Fresh grounded GCA Starter model proposals selected over the CPU explorer", "gcastarter"),
     CapabilityDefinition("gcastarter_model_execution_history", "Confirmed screenshot and action history sent to the GCA Starter model backend", "gcastarter"),
     CapabilityDefinition("gcastarter_strategic_script_queue", "Strategic recommendations integrated into CPU explorer arbitration", "gcastarter_architecture"),
+    CapabilityDefinition("gcastarter_target_oriented_cpu_navigation", "LLM selected targets with CPU localized one-step movement", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_strategic_recovery_assistance", "Strategic recovery actions grounded and executed by StartRestart", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_training_memory_consolidation", "Training-only consolidation of transferable strategic advice", "gcastarter_training_memory"),
     CapabilityDefinition("gcastarter_agent57_strategy_selection", "Opt-in score-driven GCA Starter strategy selection", "use_agent57"),
@@ -163,6 +164,8 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
         strategic_scripts_enabled = config.get("gcastarter_architecture") in {
             "strategic_scripts", "script_v2"}
         if definition.capability_id == "gcastarter_strategic_script_queue":
+            return strategic_scripts_enabled
+        if definition.capability_id == "gcastarter_target_oriented_cpu_navigation":
             return strategic_scripts_enabled
         if definition.capability_id == "gcastarter_strategic_recovery_assistance":
             return (strategic_scripts_enabled and
@@ -300,6 +303,9 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
         return (kind == "gcastarter.script_arbitration" and
                 payload.get("selected_source") == "gcastarter_strategic_script" and
                 bool(payload.get("script_id")))
+    if capability_id == "gcastarter_target_oriented_cpu_navigation":
+        return (kind == "gcastarter.target_navigation" and
+            payload.get("state") == "move" and payload.get("movement_selected") is True)
     if capability_id == "gcastarter_training_memory_consolidation":
         return (kind == "gcastarter.strategic_memory" and
                 str(payload.get("status") or "").casefold() in {
@@ -737,6 +743,8 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
         return ((kind == "model.request.created" and
                  str(payload.get("request_type") or "") == "strategic_scripts") or
                 kind == "gcastarter.strategic_scripts")
+    if capability_id == "gcastarter_target_oriented_cpu_navigation":
+        return kind == "gcastarter.target_navigation"
     if capability_id == "gcastarter_training_memory_consolidation":
         return (kind == "gcastarter.strategic_memory" and
                 str(payload.get("status") or "").casefold() == "review_started")
@@ -884,6 +892,9 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
         return (kind == "model.response" and
             str(payload.get("request_type") or "") == "strategic_scripts" and
             state in {"failed", "timeout", "timed_out", "invalid"})
+    if capability_id == "gcastarter_target_oriented_cpu_navigation":
+        return (kind == "gcastarter.target_navigation" and payload.get("state") in {
+            "player_unlocated", "target_unlocated", "movement_timeout"})
     if capability_id == "gcastarter_model_execution_history":
         return (kind == "gamescaling.inference_attempt" and state in {
             "failed", "timeout", "timed_out", "connection_failed", "parsing_failed", "translation_failed"})

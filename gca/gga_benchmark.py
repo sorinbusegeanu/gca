@@ -3052,6 +3052,8 @@ def latest_registered_version(agent: str,
 def resolve_registered_version(agent: str, requested: str | None = None,
                                registry: Mapping[str, Mapping[str, Any]] | None = None) -> str:
     """Keep explicit labels; otherwise select the latest compatible registry entry."""
+    if agent == "gcastarter" and requested == "V4.0.0" and registry is None:
+        return "V4.0.0-GCA-Starter"
     return str(requested) if requested is not None else latest_registered_version(agent, registry)
 
 
@@ -6866,6 +6868,10 @@ async def run_gga_benchmark(args) -> int:
         resolve_registered_version(agent_kind, requested_version))
     args.benchmark_version = benchmark_version
     execution_profile = _version_execution_profile(benchmark_version)
+    if execution_profile.get("starter_architecture") == "target_v4":
+        args.gcastarter_strategic_prompt_variant = "v8"
+        args.gcastarter_initial_wait_s = 0.0
+        args.gamescaling_reasoning_effort = "off"
     artifact_profile = getattr(args, "artifact_profile", None) or execution_profile.get(
         "artifact_profile", "lean")
     abti_debug = bool(getattr(args, "abti_debug", False))
@@ -8758,3 +8764,20 @@ _VERSION_EXECUTION_PROFILES["V3.7.6-GCA-Starter"] = {
         "through atomic script registration, CPU context publication and selection"),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V3.7.6"}
+_VERSION_EXECUTION_PROFILES["V3.8.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.7.6-GCA-Starter"],
+    "starter_version": "V3.8.0",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V3.7.6-GCA-Starter"]["profile_description"] +
+        "; V3.8.0 replaces V7 script recommendations with visual target contracts and "
+        "CPU-owned one-step target navigation with movement-settle synchronization"),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V3.8.0"}
+
+_VERSION_EXECUTION_PROFILES["V4.0.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V3.8.0-GCA-Starter"],
+    "starter_version": "V4.0.0",
+    "starter_architecture": "target_v4",
+    "profile_description": "Independent CPU target-oriented gameplay with Strategic Prompt V8",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.0.0"}

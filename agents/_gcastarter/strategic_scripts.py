@@ -154,6 +154,22 @@ STRATEGIC_RESPONSE_SCHEMA = {
     "additionalProperties": False,
 }
 
+_V7_TARGET_SCHEMA = {"type": "object", "properties": {
+    "target_id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "target_description": {"type": "string", "minLength": 1, "maxLength": 300},
+    "target_type": {"type": "string", "minLength": 1, "maxLength": 64},
+    "visual_attributes": {"type": "object", "properties": {
+        "colour": {"type": "string", "maxLength": 80},
+        "shape": {"type": "string", "maxLength": 80},
+        "appearance": {"type": "string", "maxLength": 160}},
+        "required": [], "minProperties": 1, "additionalProperties": False},
+    "objective": {"type": "string", "minLength": 1, "maxLength": 200},
+    "priority": {"type": "number", "minimum": 0, "maximum": 1},
+    "rationale": {"type": "string", "minLength": 1, "maxLength": 300}},
+    "required": ["target_id", "target_description", "target_type",
+        "visual_attributes", "objective", "priority", "rationale"],
+    "additionalProperties": False}
+
 
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
@@ -189,14 +205,15 @@ def strategic_response_schema(*, max_scripts: int = DEFAULT_STRATEGIC_MAX_SCRIPT
         schema["properties"]["gameplay_plan"]["pattern"] = (
             r"^\s*(?:\S+(?:\s+\S+){0,49})?\s*$")
     if str(prompt_variant or "").lower() == "v7":
-        v7_fields = ("recommended_script_ids", "new_scripts", "gameplay_plan",
-                     "required_capabilities", "preferred_target_types",
+        v7_fields = ("target", "gameplay_plan",
                      "findings", "objective_indicators", "score",
                      "indicator_values", "gameplay_failures")
-        schema["properties"] = {key: schema["properties"][key] for key in v7_fields}
+        v7_properties = {key: schema["properties"][key] for key in v7_fields
+            if key != "target"}
+        v7_properties["target"] = {"oneOf": [{"type": "null"}, _V7_TARGET_SCHEMA]}
+        schema["properties"] = v7_properties
         schema["properties"]["gameplay_plan"]["pattern"] = (
             r"^\s*(?:\S+(?:\s+\S+){0,49})?\s*$")
-        # An omitted or invalid plan must not erase the last accepted plan.
         schema["required"] = [key for key in v7_fields if key != "gameplay_plan"]
     return schema
 
@@ -740,6 +757,7 @@ class ResponseValidation:
     rejected_memory_updates: list[dict[str, Any]] = field(default_factory=list)
     ignored_response_fields: list[str] = field(default_factory=list)
     ignored_response_field_count: int = 0
+    target: dict[str, Any] | None = None
 
 
 class ScriptLibrary:
@@ -868,10 +886,12 @@ def validate_response(response: Any, library: ScriptLibrary, *,
                       require_gameplay_plan: bool = False,
                       forbidden_keys: set[str] | frozenset[str] = frozenset()
                       ) -> ResponseValidation:
-    base_fields = {"recommended_script_ids", "new_scripts", "findings"}
+    target_mode = isinstance(response, Mapping) and "target" in response
+    base_fields = {"findings"} if target_mode else {
+        "recommended_script_ids", "new_scripts", "findings"}
     optional_fields = {"objective_indicators", "recovery_action", "gameplay_plan",
         "required_capabilities", "preferred_target_types",
-        "memory_updates", "score", "indicator_values", "gameplay_failures"}
+        "memory_updates", "score", "indicator_values", "gameplay_failures", "target"}
     if not isinstance(response, Mapping) or not frozenset(base_fields) <= frozenset(response):
         raise ValueError("strategic response must contain the script fields and optional objective_indicators")
     allowed_fields = base_fields | optional_fields
@@ -894,8 +914,9 @@ def validate_response(response: Any, library: ScriptLibrary, *,
         raise ValueError("strategic response must contain memory_updates")
     if require_gameplay_plan and "gameplay_plan" not in response:
         raise ValueError("strategic response must contain gameplay_plan")
-    recommendations, new_scripts, findings = (response["recommended_script_ids"],
-        response["new_scripts"], response["findings"])
+    recommendations = response.get("recommended_script_ids", [])
+    new_scripts = response.get("new_scripts", [])
+    findings = response["findings"]
     objective_indicators = validate_objective_indicators(
         response.get("objective_indicators", []))
     rejected_measurement_fields: list[dict[str, Any]] = []
@@ -970,6 +991,7 @@ def validate_response(response: Any, library: ScriptLibrary, *,
     raw_memory_updates = response.get("memory_updates", [])
     memory_updates, rejected_memory_updates = _isolate_memory_updates(raw_memory_updates)
     recovery_action = validate_recovery_action(response.get("recovery_action"))
+    target = validate_target_contract(response.get("target")) if target_mode else None
     if (not isinstance(recommendations, list) or any(not isinstance(item, str) or not item
             for item in recommendations) or len(set(recommendations)) != len(recommendations)):
         raise ValueError("recommended_script_ids must be unique non-empty strings")
@@ -1080,7 +1102,42 @@ def validate_response(response: Any, library: ScriptLibrary, *,
         preferred_target_types=preferred_target_types,
         memory_updates=memory_updates, rejected_memory_updates=rejected_memory_updates,
         ignored_response_fields=ignored_response_fields,
-        ignored_response_field_count=ignored_response_field_count)
+        ignored_response_field_count=ignored_response_field_count, target=target)
+
+
+def validate_target_contract(value: Any) -> dict[str, Any] | None:
+    """Validate and normalize one V7 visual objective; null clears the target."""
+    if value is None:
+        return None
+    if not isinstance(value, Mapping) or set(value) != {
+            "target_id", "target_description", "target_type", "visual_attributes",
+            "objective", "priority", "rationale"}:
+        raise ValueError("target must be null or contain the complete target contract")
+    result = dict(value)
+    for key, maximum in (("target_id", 128), ("target_description", 300),
+                         ("target_type", 64), ("objective", 200), ("rationale", 300)):
+        item = result[key]
+        if not isinstance(item, str) or not item.strip() or len(item) > maximum:
+            raise ValueError(f"target.{key} must be a non-empty string of at most {maximum} characters")
+        result[key] = item.strip()
+    priority = result["priority"]
+    if not _is_number(priority) or not 0 <= float(priority) <= 1:
+        raise ValueError("target.priority must be between 0 and 1")
+    attributes = result["visual_attributes"]
+    allowed = {"colour", "shape", "appearance"}
+    if not isinstance(attributes, Mapping) or set(attributes) - allowed:
+        raise ValueError("target.visual_attributes contains unsupported fields")
+    normalized = {}
+    for key, item in attributes.items():
+        maximum = {"colour": 80, "shape": 80, "appearance": 160}[key]
+        if not isinstance(item, str) or not item.strip() or len(item) > maximum:
+            raise ValueError(f"target.visual_attributes.{key} is invalid")
+        normalized[key] = item.strip()
+    if not normalized:
+        raise ValueError("target.visual_attributes must identify a visible characteristic")
+    result["visual_attributes"] = normalized
+    result["priority"] = float(priority)
+    return result
 
 
 def _validate_plan_categories(value: Any, allowed: tuple[str, ...], name: str) -> list[str]:

@@ -10,7 +10,8 @@ def test_async_semantic_labels_follow_current_track_but_resource_values_expire()
     captured = time.monotonic()
     source = [{"track_id":"track-1", "centroid":(50, 50), "confidence":.9}]
     response = json.dumps({"entities":[{"bbox":[.4,.4,.6,.6],
-        "role":"objective", "name":"visible goal", "confidence":.95}],
+        "role":"objective", "name":"visible goal", "confidence":.95,
+        "visual_attributes":{"colour":"blue","shape":"round","appearance":"glowing"}}],
         "resources":[{"name":"energy", "value":5, "capacity":10,
             "confidence":.95}]})
 
@@ -32,6 +33,8 @@ def test_async_semantic_labels_follow_current_track_but_resource_values_expire()
     assert result["semantic_entities"][0]["centroid"] == (55.0, 52.0)
     assert result["semantic_entities"][0]["source_observation_id"] == "obs-2"
     assert result["semantic_entities"][0]["semantic_source_observation_id"] == "obs-1"
+    assert result["semantic_entities"][0]["visual_attributes"] == {
+        "colour": "blue", "shape": "round", "appearance": "glowing"}
     assert result["resource_indicators"] == []
 
 

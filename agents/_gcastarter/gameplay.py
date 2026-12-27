@@ -339,6 +339,19 @@ class GcaStarterGameplayMixin:
         self._gameplay_evidence_eligible_since = None
         self._episode_memory: list[dict[str, str]] = []
         self._gameplay_plan = ""
+        self._active_target = None
+        navigator = getattr(self, "target_navigator", None)
+        if navigator is not None:
+            navigator.set_target(None)
+        tracker = getattr(self, "_target_visual_tracker", None)
+        if tracker is not None:
+            tracker.reset()
+        observer = getattr(self, "_target_semantic_observer", None)
+        if observer is not None:
+            observer.reset()
+        labels = getattr(self, "_target_semantic_labels", None)
+        if isinstance(labels, dict):
+            labels.clear()
         self._strategic_recommendation_generation = 0
         self._required_capabilities = ()
         self._preferred_target_types = ()
@@ -3191,6 +3204,8 @@ class GcaStarterGameplayMixin:
             gameplay_feedback="__GAMEPLAY_FEEDBACK__",
             gameplay_plan=str(snapshot.get("gameplay_plan",
                 getattr(self, "_gameplay_plan", "")) or "None yet"),
+            active_target=json.dumps(getattr(self, "_active_target", None),
+                ensure_ascii=False) if getattr(self, "_active_target", None) else "None",
             max_scripts=int(getattr(self, "_strategic_max_scripts", 30)),
             max_words=int(getattr(self, "_strategic_max_words", 300)),
             max_plan_words=50)
@@ -3269,7 +3284,7 @@ class GcaStarterGameplayMixin:
         return result
 
     def _update_cpu_strategic_context(self) -> None:
-        """Publish the latest V7 objective and script labels to the CPU selector."""
+        """Publish the current objective context to the CPU selector."""
         setter = getattr(getattr(self, "explorer", None),
             "set_strategic_context", None)
         if not callable(setter):
@@ -3284,9 +3299,67 @@ class GcaStarterGameplayMixin:
         setter(objective, strategy, {
             str(script_id): str(script.get("description") or script_id)
             for script_id, script in scripts.items() if isinstance(script, Mapping)},
-            required_capabilities=getattr(self, "_required_capabilities", ()),
-            preferred_target_types=getattr(self, "_preferred_target_types", ()),
+            required_capabilities=(() if str(getattr(self, "strategic_prompt_variant", "v1")) == "v7"
+                else getattr(self, "_required_capabilities", ())),
+            preferred_target_types=(() if str(getattr(self, "strategic_prompt_variant", "v1")) == "v7"
+                else getattr(self, "_preferred_target_types", ())),
             script_metadata=scripts)
+
+    def _update_target_visual_entities(self, observation, image: bytes) -> list[dict[str, Any]]:
+        """Refresh current screenshot tracks and merge fresh semantic labels."""
+        visual_results = getattr(observation, "visual_results", None)
+        if not isinstance(visual_results, Mapping):
+            visual_results = {}
+        entities = [dict(row) for row in visual_results.get("semantic_entities", ()) or ()
+            if isinstance(row, Mapping)]
+        tracker = getattr(self, "_target_visual_tracker", None)
+        observer = getattr(self, "_target_semantic_observer", None)
+        try:
+            frame = Image.open(BytesIO(bytes(image))).convert("RGB")
+        except (TypeError, ValueError, OSError):
+            return entities
+        context = getattr(self, "_context", None)
+        episode_id = str(getattr(context, "episode_id", None) or
+            getattr(observation, "episode_id", None) or "episode")
+        observation_id = str(getattr(observation, "observation_id", None) or "")
+        scene_id = getattr(observation, "scene_id", None)
+        timestamp = time.monotonic()
+        tracks = tracker.update(frame, observation_id=observation_id,
+            episode_id=episode_id, scene_id=str(scene_id) if scene_id is not None else None,
+            timestamp_s=timestamp) if tracker is not None and observation_id else []
+        raw_tracks = [{"track_id": row.track_id, "centroid": row.centroid,
+            "bbox": row.bbox, "confidence": row.confidence} for row in tracks]
+        if observer is not None and observation_id:
+            result = observer.poll(observation_id=observation_id, episode_id=episode_id,
+                scene_id=str(scene_id) if scene_id is not None else None,
+                timestamp_s=timestamp, entities=raw_tracks,
+                width=frame.width, height=frame.height)
+            if result.get("state") == "completed":
+                for row in result.get("semantic_entities", ()):
+                    if isinstance(row, Mapping) and row.get("track_id"):
+                        getattr(self, "_target_semantic_labels", {})[
+                            str(row["track_id"])] = dict(row)
+            labels = getattr(self, "_target_semantic_labels", {})
+            current_ids = {str(row["track_id"]) for row in raw_tracks}
+            for track_id in list(labels):
+                if track_id not in current_ids:
+                    labels.pop(track_id, None)
+            by_id = {str(row["track_id"]): row for row in raw_tracks}
+            entities.extend({**labels[track_id], **by_id[track_id]}
+                for track_id in labels if track_id in by_id)
+            infer = getattr(getattr(self, "client", None), "analyze_visual_scene", None)
+            if callable(infer):
+                target = getattr(self, "_active_target", None)
+                guidance = str(getattr(getattr(context, "game", None),
+                    "game_rules", "") or "")
+                if isinstance(target, Mapping):
+                    guidance += " Current target: " + json.dumps(target, ensure_ascii=False)
+                observer.submit(infer, image_bytes=bytes(image), instructions=guidance,
+                    observation_id=observation_id, episode_id=episode_id,
+                    scene_id=str(scene_id) if scene_id is not None else None,
+                    timestamp_s=timestamp, game_time_s=float(getattr(observation, "t", 0.0)),
+                    entities=raw_tracks, width=frame.width, height=frame.height)
+        return entities
 
     def _submit_strategic_request(self, observation, *, recovery_id=None) -> bool:
         return self._submit_strategic_request_internal(observation, recovery_id=recovery_id)
@@ -4899,9 +4972,8 @@ class GcaStarterGameplayMixin:
                 allowed_fields = ({"recommended_script_ids", "new_scripts",
                     "gameplay_plan", "findings", "objective_indicators", "score",
                     "indicator_values", "gameplay_failures"} if prompt_variant == "v6" else
-                    {"recommended_script_ids", "new_scripts", "gameplay_plan", "findings",
-                    "objective_indicators", "score", "indicator_values", "gameplay_failures",
-                    "required_capabilities", "preferred_target_types"})
+                    {"target", "gameplay_plan", "findings",
+                    "objective_indicators", "score", "indicator_values", "gameplay_failures"})
                 extras = sorted(str(key) for key in parsed if key not in allowed_fields)
                 for key in extras:
                     rejected_auxiliary_fields.append({"field": key[:128],
@@ -5223,6 +5295,7 @@ class GcaStarterGameplayMixin:
                 "indicator_baselines": getattr(self, "_indicator_baselines", {}),
                 "memory": getattr(self, "_episode_memory", []),
                 "plan": getattr(self, "_gameplay_plan", ""),
+                "active_target": getattr(self, "_active_target", None),
                 "required_capabilities": getattr(self, "_required_capabilities", ()),
                 "preferred_target_types": getattr(self, "_preferred_target_types", ()),
                 "recommended": getattr(self, "_previous_recommended_script_ids", []),
@@ -5253,8 +5326,14 @@ class GcaStarterGameplayMixin:
                 self._indicator_baselines = staged_baselines
                 self._episode_memory = staged_memory
                 self._gameplay_plan = staged_plan
-                self._required_capabilities = tuple(validation.required_capabilities)
-                self._preferred_target_types = tuple(validation.preferred_target_types)
+                if prompt_variant == "v7":
+                    self._active_target = validation.target
+                    navigator = getattr(self, "target_navigator", None)
+                    if navigator is not None:
+                        navigator.set_target(validation.target)
+                else:
+                    self._required_capabilities = tuple(validation.required_capabilities)
+                    self._preferred_target_types = tuple(validation.preferred_target_types)
                 self._strategic_recommendation_generation = (
                     previous_state["recommendation_generation"] + 1)
                 self._queued_batch_request_id = request_key
@@ -5288,6 +5367,10 @@ class GcaStarterGameplayMixin:
                 self._indicator_baselines = previous_state["indicator_baselines"]
                 self._episode_memory = previous_state["memory"]
                 self._gameplay_plan = previous_state["plan"]
+                self._active_target = previous_state["active_target"]
+                navigator = getattr(self, "target_navigator", None)
+                if navigator is not None:
+                    navigator.set_target(previous_state["active_target"])
                 self._required_capabilities = previous_state["required_capabilities"]
                 self._preferred_target_types = previous_state["preferred_target_types"]
                 self._strategic_recommendation_generation = previous_state[
@@ -5715,6 +5798,8 @@ class GcaStarterGameplayMixin:
         cpu_observation = SimpleNamespace(image=bytes(image), elapsed_s=float(observation.t),
             info=info, last_action=observation.previous_result or {},
             observation_id=getattr(observation, "observation_id", None))
+        target_entities = (self._update_target_visual_entities(observation, bytes(image))
+            if str(getattr(self, "strategic_prompt_variant", "v1")) == "v7" else [])
         episode_restarted = (float(observation.t) < float(self.explorer.last_elapsed) or
                 float(observation.t) == float(self.explorer.last_elapsed) and
                 not observation.previous_result)
@@ -6037,6 +6122,47 @@ class GcaStarterGameplayMixin:
                     selected_id = ""
                     failed_selection_arms = set(stale_spatial_arms)
                     cpu_action = None
+                    target_navigation = None
+                    if str(getattr(self, "strategic_prompt_variant", "v1")) == "v7":
+                        navigator = getattr(self, "target_navigator", None)
+                        if navigator is not None:
+                            resource_progress = any(isinstance(row, Mapping) and
+                                isinstance(row.get("delta"), (int, float)) and
+                                float(row["delta"]) > 0 for row in indicator_changes)
+                            target_navigation = navigator.observe(target_entities,
+                                now_s=float(observation.t),
+                                collected=resource_progress and isinstance(
+                                    getattr(self, "_active_target", None), Mapping) and
+                                    str(self._active_target.get("target_type", "")).casefold() == "resource")
+                            if target_navigation.get("state") != "idle":
+                                self._emit_debug_event("gcastarter.target_navigation", {
+                                    "state": target_navigation.get("state"),
+                                    "target_id": (self._active_target or {}).get("target_id")
+                                        if isinstance(self._active_target, Mapping) else None,
+                                    "player_located": target_navigation.get("player") is not None,
+                                    "target_located": target_navigation.get("target") is not None,
+                                    "movement_selected": bool(target_navigation.get("action")),
+                                    "source_observation_id": getattr(observation,
+                                        "observation_id", None),
+                                    "source_timestamp_s": float(observation.t)})
+                    target_navigation_active = bool(target_navigation and
+                        target_navigation.get("state") not in {"idle", "player_unlocated",
+                            "target_unlocated", "movement_timeout"})
+                    if target_navigation and target_navigation.get("action"):
+                        direction_key = str(target_navigation["action"].get("keys", [""])[0])
+                        generated_id = "target-nav-" + re.sub(
+                            r"[^a-z0-9_.:-]+", "-", direction_key.casefold())
+                        try:
+                            candidate = action_to_script(target_navigation["action"],
+                                script_id=generated_id, viewport=self._viewport)
+                            selected_script = self._script_library.register_cpu_script(candidate)
+                            selected_id = selected_script["script_id"]
+                            selected_details = {"mechanism": "target_navigation",
+                                "target_id": (getattr(self, "_active_target", {}) or {}).get("target_id"),
+                                "target_state": target_navigation.get("state")}
+                        except (TypeError, ValueError, AttributeError):
+                            selected_script = None
+                            selected_id = ""
                     pending_initial_ids = set(getattr(self,
                         "_pending_initial_script_ids", set()))
                     applicable_initial_arms = []
@@ -6048,7 +6174,7 @@ class GcaStarterGameplayMixin:
                                     now_monotonic=time.monotonic())):
                             applicable_initial_arms.append(arm)
                     max_selection_attempts = max(1, len(getattr(self.explorer, "arms", ())) + 1)
-                    for _attempt in range(max_selection_attempts):
+                    for _attempt in range(0 if target_navigation_active else max_selection_attempts):
                         selection_kwargs = {
                             "recommended_arms": [("script", script_id)
                                 for script_id in recommended_ids

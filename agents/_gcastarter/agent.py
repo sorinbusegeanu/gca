@@ -8,6 +8,9 @@ from typing import Any, Mapping
 
 from agents._gcastarter.cpu import NotebookExplorer
 from agents._gcastarter.gameplay import GcaStarterGameplayMixin
+from agents._gcastarter.target_navigation import TargetNavigator
+from harnesses.cpu.semantic_observer import AsyncVisualSemanticObserver
+from harnesses.cpu.tracking import AutonomousObjectTracker
 
 
 class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
@@ -57,6 +60,12 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
                 strata_prefix_cache=bool(config.get("gcastarter_strata_prefix_cache", False)))
         self.controller_id = self.backend
         self.explorer = NotebookExplorer(seed=int(config.get("gcastarter_explorer_seed", 7)))
+        self.target_navigator = TargetNavigator(movement_timeout_s=float(
+            config.get("gcastarter_target_movement_timeout_s", 1.5)))
+        self._target_visual_tracker = AutonomousObjectTracker(max_objects=24)
+        self._target_semantic_observer = AsyncVisualSemanticObserver(interval_s=1.0,
+            max_label_age_s=4.0)
+        self._target_semantic_labels: dict[str, dict[str, Any]] = {}
         self._context = None
         self._allowed_keys: set[str] = set()
         self._allow_mouse = True
@@ -136,6 +145,7 @@ class GcaStarterGameplayPolicy(GcaStarterGameplayMixin):
             *(getattr(controls, "lifecycle_keys", ()) or ()),
             *(getattr(controls, "start_keys", ()) or ()),
             *(getattr(controls, "restart_keys", ()) or ()),)}
+        self.target_navigator.set_allowed_keys(self._allowed_keys)
         self._allow_mouse = bool(getattr(controls, "allow_clicks", True))
         explorer_info = {"controls": str(getattr(player_context, "control_notes", "") or ""),
             "description": str(getattr(game, "game_rules", None) or

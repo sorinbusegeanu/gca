@@ -264,11 +264,14 @@ class GameScalingProposalClient:
         prompt = ("Inspect this game screenshot using only visible evidence. "
             "Return JSON only with schema {\"entities\":[{\"bbox\":[left,top,right,bottom],"
             "\"role\":\"player|target|resource|objective|interactable|threat|enemy|hazard|"
-            "environment|obstacle|wall\",\"name\":string,\"confidence\":number}],"
+            "environment|obstacle|wall\",\"name\":string,\"confidence\":number,"
+            "visual_attributes\":{\"colour\":string,\"shape\":string,\"appearance\":string}}],"
             "\"resources\":[{\"name\":string,\"value\":number,\"capacity\":number|null,"
             "\"confidence\":number,\"replenishment_visible\":boolean}]}. Bounding boxes are "
             "normalized to 0..1. Include only clearly visible entities/resources. Do not infer "
-            "hidden state or game score. Game instructions: " + str(instructions or "")[:1200])
+            "hidden state or game score. For each entity, report visible colour, shape and "
+            "appearance in visual_attributes, using empty strings when unclear. Game instructions: " +
+            str(instructions or "")[:1200])
         self._emit_model_event("model.request.created", {"request_id":request_id,
             "observation_id":observation_id, "request_type":"visual_semantic_observation",
             "model_id":self.model, "state":"submitted",

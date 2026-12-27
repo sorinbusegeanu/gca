@@ -365,6 +365,49 @@ class CodexAppServerClient:
         return await asyncio.to_thread(self.backend.run_structured, prompt=prompt,
             image_paths=image_paths, schema=schema, system_prompt=system_prompt)
 
+    def analyze_visual_scene(self, image_bytes: bytes, instructions: str,
+                             observation_id: str | None = None) -> str:
+        """Return screenshot grounded entities for the asynchronous CPU tracker."""
+        schema = {"type": "object", "properties": {
+            "entities": {"type": "array", "maxItems": 32, "items": {
+                "type": "object", "properties": {
+                    "bbox": {"type": "array", "items": {"type": "number",
+                        "minimum": 0, "maximum": 1}, "minItems": 4, "maxItems": 4},
+                    "role": {"type": "string", "enum": ["player", "target", "resource",
+                        "objective", "interactable", "threat", "enemy", "hazard",
+                        "environment", "obstacle", "wall"]},
+                    "name": {"type": "string", "maxLength": 96},
+                    "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                    "visual_attributes": {"type": "object", "properties": {
+                        "colour": {"type": "string", "maxLength": 80},
+                        "shape": {"type": "string", "maxLength": 80},
+                        "appearance": {"type": "string", "maxLength": 160}},
+                        "required": ["colour", "shape", "appearance"],
+                        "additionalProperties": False}},
+                "required": ["bbox", "role", "name", "confidence", "visual_attributes"],
+                "additionalProperties": False}},
+            "resources": {"type": "array", "items": {"type": "object",
+                "properties": {"name": {"type": "string"},
+                    "value": {"type": "number", "minimum": 0},
+                    "capacity": {"type": ["number", "null"]},
+                    "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                    "replenishment_visible": {"type": "boolean"}},
+                "required": ["name", "value", "capacity", "confidence",
+                    "replenishment_visible"], "additionalProperties": False}}},
+            "required": ["entities", "resources"], "additionalProperties": False}
+        prompt = ("Inspect only this current game screenshot. Identify the controllable player "
+            "and clearly visible objects matching the target. Give normalized bounding boxes "
+            "and visible colour, shape, and appearance. Do not give actions or infer hidden state. "
+            "Game and target context: " + str(instructions or "")[:1600] +
+            " Observation: " + str(observation_id or ""))
+        with tempfile.TemporaryDirectory(prefix="gca-target-visual-") as directory:
+            path = Path(directory) / "observation.png"
+            path.write_bytes(bytes(image_bytes))
+            response, _latency = self.backend.run_structured(prompt=prompt,
+                image_paths=[path], schema=schema,
+                system_prompt="You annotate visible game entities. Return only schema-valid JSON.")
+        return json.dumps(response.get("parsed", {}), ensure_ascii=False)
+
     async def decide(self, observation, *, reasoning_memory: str | None = None):
         image_path = observation.screenshot_path
         if image_path is None:

@@ -1258,7 +1258,7 @@ def _model_response_latency_samples(trace_events: list[Mapping[str, Any]]) -> li
         payload = event.get("payload") or {}
         if event.get("event_type") == "model.response":
             if payload.get("request_type") not in {
-                    "gamescaling", "gcastarter_qwen", "strategic_scripts"}:
+                    "gamescaling", "gcastarter_qwen", "strategic_scripts", "strategic_v8"}:
                 continue
             if payload.get("model_response_received") is False:
                 continue

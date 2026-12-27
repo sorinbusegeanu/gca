@@ -1988,8 +1988,8 @@ def test_v7_strategic_prompt_and_schema_are_configured():
     assert args.strategic_prompt == "v7"
     profile = json.loads(Path(
         "agents/_gcastarter/prompt_profiles/strategic_scripts_v2_v7.json").read_text())
-    assert "autonomous" in profile["system_prompt"]
-    assert "immediate keys" in profile["system_prompt"]
+    assert "CPU independently locates" in profile["system_prompt"]
+    assert "keyboard instructions" in profile["system_prompt"]
     assert "{screenshot_index}" in profile["user_prompt"]
     assert "{gameplay_plan}" in profile["user_prompt"]
     assert "## Execution history" not in profile["user_prompt"]
@@ -1997,8 +1997,7 @@ def test_v7_strategic_prompt_and_schema_are_configured():
     assert "gameplay_plan" in schema["properties"]
     assert "strategic_plan" not in schema["properties"]
     assert set(schema["properties"]) == {
-        "recommended_script_ids", "new_scripts", "gameplay_plan",
-        "required_capabilities", "preferred_target_types", "findings",
+        "target", "gameplay_plan", "findings",
         "objective_indicators", "score", "indicator_values", "gameplay_failures"}
     policy = object.__new__(GcaStarterPolicy)
     policy.strategic_prompt_variant = "v7"

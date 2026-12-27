@@ -139,8 +139,15 @@ class AsyncVisualSemanticObserver:
                 except (TypeError, ValueError):
                     continue
                 used.add(match["track_id"])
+                attributes = item.get("visual_attributes", {})
+                if not isinstance(attributes, Mapping):
+                    attributes = {}
+                attributes = {key: str(attributes[key]).strip()[:160]
+                    for key in ("colour", "shape", "appearance")
+                    if isinstance(attributes.get(key), str) and attributes[key].strip()}
                 labels.append({"track_id":match["track_id"], "semantic_role":role,
                     "entity_type":str(item.get("name") or role)[:96],
+                    "visual_attributes":attributes,
                     "centroid":(x, y), "confidence":confidence,
                     "captured_at_monotonic_s":float(timestamp_s),
                     "source_observation_id":str(observation_id),

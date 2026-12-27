@@ -1213,6 +1213,9 @@ def _default_harness_factory(config: Mapping[str, Any]) -> Any:
         from agents.gamescaling import make_gamescaling_policy
         return make_gamescaling_policy(dict(config))
     if kind == "gcastarter":
+        if config.get("gcastarter_architecture") == "target_v4":
+            from agents._gcav4.agent import GcaV4Policy
+            return GcaV4Policy(dict(config))
         if str(config.get("gcastarter_architecture", "v1")) in {
                 "strategic_scripts", "script_v2"}:
             from agents._gcastarter.agent import GcaStarterGameplayPolicy

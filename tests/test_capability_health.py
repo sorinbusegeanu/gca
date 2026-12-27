@@ -32,6 +32,7 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
         "lumine_cpu_action_arbitration",
         "lumine_cpu_verified_recovery",
         "gamescaling_async_proposals",
+        "gcastarter_target_oriented_cpu_navigation",
         "gamescaling_execution_history",
         "gcastarter_qwen_inference", "gcastarter_qwen_arbitration",
         "gcastarter_qwen_execution_history",
@@ -1052,5 +1053,16 @@ def test_gcastarter_training_memory_treats_no_new_knowledge_as_successful_review
     row = next(item for item in build_capability_health(trace, config)["aggregate"]
         if item["capability_id"] == "gcastarter_training_memory_consolidation")
 
+    assert row["successful_outputs"] == 1
+    assert row["status"] == "PASS"
+def test_gcastarter_target_navigation_requires_runtime_movement_evidence():
+    events = [_event("gcastarter.target_navigation", "blarglike", {
+        "state": "move", "movement_selected": True,
+        "source_observation_id": "obs-1"}, 1)]
+    health = build_capability_health({"episode": events}, {
+        "agent": "gcastarter", "games": ["blarglike"],
+        "gcastarter_architecture": "strategic_scripts"}, {})
+    row = next(item for item in health["aggregate"]
+        if item["capability_id"] == "gcastarter_target_oriented_cpu_navigation")
     assert row["successful_outputs"] == 1
     assert row["status"] == "PASS"
