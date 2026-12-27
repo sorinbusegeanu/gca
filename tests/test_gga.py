@@ -844,8 +844,13 @@ def test_agent_context_has_public_brief_but_no_evaluator_metadata() -> None:
     assert not hasattr(context.task, "raw_score")
 
 
-def test_benchmark_keeps_v0_default_and_exposes_gga_suite() -> None:
-    assert parser().parse_args([]).suite == "v0"
+def test_benchmark_defaults_to_gga_starter_and_exposes_other_suites() -> None:
+    defaults = parser().parse_args([])
+    assert defaults.suite == "gga-practice"
+    assert defaults.agent == "gcastarter"
+    from gca.gga_benchmark import resolve_registered_version
+    assert resolve_registered_version(defaults.agent, defaults.benchmark_version) == \
+        "V4.0.2-GCA-Starter"
     args = parser().parse_args(["--suite", "gga-practice", "--duration-s", "5", "--runs", "2"])
     assert args.duration_s == 5
     assert args.runs == 2

@@ -93,6 +93,8 @@ def test_gcastarter_v38_cli_profile_remains_registered():
     assert "V3.3.77 exposes one asynchronous PP-OCRv5 service" in profile["profile_description"]
     assert "V3.3.78 keeps score, objective and visual reward weights fixed at 0.50, 0.35 and 0.15" in profile["profile_description"]
     assert "V3.3.79 validates PP-OCR score and resource confidence" in profile["profile_description"]
+
+
     assert "V3.3.80 applies strategic script, recommendation, objective, memory and plan changes as one staged transaction" in profile["profile_description"]
     assert "V3.3.81 checks spatial applicability per script target" in profile["profile_description"]
     assert "V3.3.82 omits the redundant Evidence references chapter" in profile["profile_description"]
@@ -244,6 +246,19 @@ def test_gcastarter_v38_cli_profile_remains_registered():
     assert _version_execution_profile("V3.2.30-GCA-Starter")["starter_version"] == "V3.2.30"
     assert "fixes B38-B45" in _version_execution_profile(
         "V3.2.23-GCA-Starter")["profile_description"]
+
+
+def test_gcastarter_v402_is_the_active_default_benchmark_profile():
+    from gca.gga_benchmark import (_version_execution_profile,
+        latest_registered_version, resolve_registered_version)
+
+    assert latest_registered_version("gcastarter") == "V4.0.2-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
+    profile = _version_execution_profile("V4.0.2-GCA-Starter")
+    assert profile["starter_version"] == "V4.0.2"
+    assert profile["starter_architecture"] == "target_v4"
+    assert "defaults the benchmark CLI to the GGA practice suite" in profile[
+        "profile_description"]
 
 
 def test_explicit_version_still_enforces_registered_agent_compatibility():

@@ -1330,10 +1330,9 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert observed["legacy_fields_absent"] is True
     assert observed["duration_s"] == expected_duration
     output = capsys.readouterr()
-    assert output.out.splitlines()[-1] == "model_response_time_p95=5.000000s"
-    assert output.out.splitlines()[-2] == "model_response_time_p50=3.000000s"
-    assert output.out.splitlines()[-3] == "overall normalized score=0.150000"
-    assert len(output.out.splitlines()) == 12
+    assert output.out.splitlines()[-1] == "overall normalized score=0.150000"
+    assert len(output.out.splitlines()) == 10
+    assert "model_response_time_" not in output.out
     assert all("postmortem_analysis=" not in line and "script_consolidation=" not in line
                for line in output.out.splitlines())
     from datetime import datetime
@@ -1349,7 +1348,7 @@ def test_runner_model_option_selects_served_model_without_changing_score_output(
     assert output.err == ""
 
 
-def test_runner_reports_unavailable_model_response_p95_when_no_calls(monkeypatch, tmp_path, capsys):
+def test_runner_omits_model_response_latency_lines_when_no_calls(monkeypatch, tmp_path, capsys):
     import json
     from pathlib import Path
     import tools.gcastarter as runner
@@ -1372,9 +1371,8 @@ def test_runner_reports_unavailable_model_response_p95_when_no_calls(monkeypatch
     monkeypatch.setattr(runner, "run_gcastarter_benchmark", fake_benchmark)
     assert runner.main([]) == 0
     output = capsys.readouterr()
-    assert output.out.splitlines()[-1] == "model_response_time_p95=N/A"
-    assert output.out.splitlines()[-2] == "model_response_time_p50=N/A"
-    assert output.out.splitlines()[-3] == "overall normalized score=0.000000"
+    assert output.out.splitlines()[-1] == "overall normalized score=0.000000"
+    assert "model_response_time_" not in output.out
     assert all("postmortem_analysis=" not in line and "script_consolidation=" not in line
                for line in output.out.splitlines())
 
@@ -1627,8 +1625,7 @@ def test_no_postmortem_cli_skips_analysis_and_keeps_score_response_summary(
     output = capsys.readouterr().out
     assert captured["no_postmortem"] is True
     assert "overall normalized score=0.250000" in output
-    assert "model_response_time_p50=2.000000s" in output
-    assert "model_response_time_p95=3.000000s" in output
+    assert "model_response_time_" not in output
     assert "postmortem" not in output.casefold()
 
 
@@ -2500,8 +2497,7 @@ def test_gcastarter_fasteval5_runs_five_times_and_reports_per_game_averages(
     assert "asteroid_capitalist average raw=20.000000 normalized=0.300000 (5/5 runs)" in output
     assert "off_line average raw=40.000000 normalized=0.400000 (5/5 runs)" in output
     assert "average normalized score across games=0.350000" in output
-    assert "model_response_time_p50=N/A" in output
-    assert "model_response_time_p95=N/A" in output
+    assert "model_response_time_" not in output
     assert "raw=0 normalized=0.100000" not in output
 
 

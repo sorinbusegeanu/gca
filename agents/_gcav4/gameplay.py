@@ -199,6 +199,9 @@ class GcaV4GameplayMixin:
             lifecycle_ocr_observation_id=ocr.get("source_observation_id") if ocr else None,
             lifecycle_ocr_image_bytes=ocr.get("source_image_bytes") if ocr else None,
             lifecycle_ocr_source_timestamp_s=ocr.get("source_timestamp_s") if ocr else None)
+        if (lifecycle.state in {"start", "restart"} and
+                self._lifecycle_state not in {"start", "restart"}):
+            self._invalidate_gameplay_context(source_id, float(observation.t))
         self._lifecycle_state = lifecycle.state
         active = lifecycle.state not in {"start", "restart"} and not lifecycle.owns_input
         self._harvest_strategic_response(observation)
@@ -298,17 +301,30 @@ class GcaV4GameplayMixin:
             return physical
         if record["status"] in {"completed", "failed", "unavailable"}:
             return record["status"]
-        if physical == "pending":
-            record["status"] = "pending"
-            return "pending"
         deadline = record["started_at_s"] + max(.5, record["duration_ms"] / 1000) + 1.0
-        if physical == "unavailable" and float(now_s) < deadline:
-            return "unavailable"
         if float(now_s) >= deadline:
             record["status"] = "unavailable"
             record["resolved_at_s"] = float(now_s)
             return "unavailable"
+        record["status"] = "pending"
         return "pending"
+
+    def _invalidate_gameplay_context(self, observation_id, timestamp_s):
+        previous_score = self._last_score
+        self._score_context_generation += 1
+        self._last_score = None
+        self._last_measurements = None
+        self._last_measurement_source_timestamp_s = None
+        if self.behaviour is not None:
+            self.behaviour.pending = None
+        self.explorer.reset_score_baseline(reason="lifecycle_recovery",
+            source_observation_id=observation_id,
+            source_timestamp_s=float(timestamp_s), previous_score=previous_score)
+        self._emit_debug_event("gca_v4.context_invalidated", {
+            "reason": "lifecycle_recovery",
+            "score_context_generation": self._score_context_generation,
+            "source_observation_id": observation_id,
+            "source_timestamp_s": float(timestamp_s)})
 
     def _confirmed_actions_between(self, start_s, end_s):
         if not isinstance(start_s, (int, float)) or not isinstance(end_s, (int, float)):

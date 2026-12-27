@@ -3052,7 +3052,7 @@ def latest_registered_version(agent: str,
 def resolve_registered_version(agent: str, requested: str | None = None,
                                registry: Mapping[str, Mapping[str, Any]] | None = None) -> str:
     """Keep explicit labels; otherwise select the latest compatible registry entry."""
-    if agent == "gcastarter" and requested in {"V4.0.0", "V4.0.1"} and registry is None:
+    if agent == "gcastarter" and requested in {"V4.0.0", "V4.0.1", "V4.0.2"} and registry is None:
         return f"{requested}-GCA-Starter"
     return str(requested) if requested is not None else latest_registered_version(agent, registry)
 
@@ -8854,4 +8854,14 @@ _VERSION_EXECUTION_PROFILES["V4.0.1-GCA-Starter"] = {
     "starter_version": "V4.0.1",
     "profile_description": "V4 native CPU actions, Tesseract lifecycle recognition, and asynchronous Strategic Prompt V8",
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.0.1"}
+_VERSION_EXECUTION_PROFILES["V4.0.2-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.0.1-GCA-Starter"],
+    "starter_version": "V4.0.2",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.0.1-GCA-Starter"]["profile_description"] +
+        "; V4.0.2 defaults the benchmark CLI to the GGA practice suite and GCA Starter agent, "
+        "prints concise per-game starts, scores, average and debug HTML ZIP locations, and fixes "
+        "V8 response application, strategic screenshot limits, action synchronization and "
+        "lifecycle context invalidation"),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.0.2"}

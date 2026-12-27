@@ -151,7 +151,7 @@ def test_ds01_overlay_registers_all_validated_games_and_pinned_score_readers(tmp
     assert "safe='/?:=&'" in (overlay / "gga" / "browser.py").read_text()
 
 
-def test_progress_reporter_emits_worker_lifecycle(capsys):
+def test_progress_reporter_emits_game_starts_only(capsys):
     from gca.gga_official_benchmark import _Progress
 
     reporter = _Progress(14, {"one": "Asteroid Capitalist", "two": "Blarglike"})
@@ -159,9 +159,10 @@ def test_progress_reporter_emits_worker_lifecycle(capsys):
     reporter.started(2, 2, "two")
     reporter.finished(1, 1, "one", {"steps": 149, "raw_score": 0, "normalized_score": 0.0})
     output = capsys.readouterr().out
-    assert "01/14 | W1 | START | Asteroid Capitalist" in output
-    assert "02/14 | W2 | START | Blarglike" in output
-    assert "01/14 | W1 | DONE  | Asteroid Capitalist | steps=149 | raw=0 | norm=0.0000" in output
+    assert "starting Asteroid Capitalist" in output
+    assert "starting Blarglike" in output
+    assert "Progress:" not in output
+    assert "DONE" not in output
 
 
 def test_standard_result_publication_requires_complete_full_public_protocol():

@@ -125,9 +125,9 @@ class Strategy:
             next_plan = retain_gameplay_plan(policy._gameplay_plan, accepted["gameplay_plan"])
             next_indicators = merge_objective_indicators(
                 policy._objective_indicators, accepted["objective_indicators"])
-            policy.behaviour.install(accepted)
-            policy.behaviour.install_control_bindings(
+            policy.explorer.install_control_bindings(
                 accepted["controls"], *policy.strategy_controls())
+            policy.behaviour.install(accepted)
             policy._gameplay_plan = next_plan
             policy._objective_indicators = next_indicators
             result.update(state="completed", guidance_count=len(accepted["guidance"]), **accepted)
@@ -136,6 +136,9 @@ class Strategy:
             source["measurement_interval_s"] = ([float(previous_measurement_time), source_timestamp_s]
                 if previous_measurement_time is not None else None)
             measurements = policy._apply_strategic_measurements(accepted, source, observation)
+            # Measurement application consumes the staged indicator semantics;
+            # retain the full merged catalogue after it records the values.
+            policy._objective_indicators = next_indicators
             policy._last_measurement_source_timestamp_s = source_timestamp_s
             self.last_applied_request_id = source["request_id"]
             policy._emit_debug_event("gca_v4.measurement", {

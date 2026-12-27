@@ -135,11 +135,8 @@ def render_start_restart_evaluation_report(games: list[Mapping[str, Any]], *,
 class _Progress:
     def __init__(self, total: int, titles: Mapping[str, str]):
         self.start = time.monotonic()
-        self.total, self.titles = total, titles
+        self.titles = titles
         self.lock = threading.RLock()
-        self.done = 0
-        self.running: dict[int, str] = {}
-        self.queued = total
 
     def line(self, text: str) -> None:
         elapsed = int(time.monotonic() - self.start)
@@ -148,31 +145,11 @@ class _Progress:
             print(f"{stamp} | {text}", flush=True)
 
     def started(self, index: int, worker: int, game: str) -> None:
-        with self.lock:
-            self.running[worker] = game
-            self.queued -= 1
-            self.line(f"{index:02d}/{self.total:02d} | W{worker} | START | {self.titles[game]}")
-            self.line(f"Progress: {self.done}/{self.total} completed | {len(self.running)} running | {self.queued} queued")
+        self.line(f"starting {self.titles[game]}")
 
     def finished(self, index: int, worker: int, game: str,
                  row: Mapping[str, Any] | None, error: str | None = None) -> None:
-        with self.lock:
-            self.running.pop(worker, None)
-            self.done += 1
-            if error:
-                self.line(f"{index:02d}/{self.total:02d} | W{worker} | FAIL  | {self.titles[game]} | {error}")
-            else:
-                normalized = row.get("normalized_score")
-                normalized_text = f"{normalized:.4f}" if isinstance(normalized, (int, float)) else "N/A"
-                self.line(f"{index:02d}/{self.total:02d} | W{worker} | DONE  | {self.titles[game]} | steps={row.get('steps', 0)} | raw={row.get('raw_score')} | norm={normalized_text}")
-            self.line(f"Progress: {self.done}/{self.total} completed | {len(self.running)} running | {self.queued} queued")
-
-    def heartbeat(self) -> None:
-        with self.lock:
-            running = ", ".join(f"W{worker}:{self.titles[game]}" for worker, game in sorted(self.running.items()))
-            self.line(f"Progress: {self.done}/{self.total} completed | {len(self.running)} running | {self.queued} queued" +
-                      (f" | {running}" if running else ""))
-
+        return
 
 def _patch_worker_cleanup(package: Path) -> None:
     """Add a graceful close command to the copied worker runtime."""
@@ -658,12 +635,6 @@ def run_official_gga_benchmark(
                 return game_id, failure, failure["error"]
 
         worker_ids: dict[int, int] = {}
-        heartbeat_stop = threading.Event()
-        def heartbeat_loop() -> None:
-            while not heartbeat_stop.wait(10):
-                progress.heartbeat()
-        heartbeat_thread = threading.Thread(target=heartbeat_loop, name="gga-progress", daemon=True)
-        heartbeat_thread.start()
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers,
                                                     thread_name_prefix="gga-game") as pool:
             futures = [pool.submit(execute, (game_index, game_id))
@@ -672,8 +643,6 @@ def run_official_gga_benchmark(
                 _game_id, row, _error = future.result()
                 if row is not None:
                     game_rows.append(row)
-        heartbeat_stop.set()
-        heartbeat_thread.join()
         game_rows.sort(key=lambda row: selected_ids.index(row["game_id"]))
         all_runs.append({"run_id": current_run_id, "seed": seed, "games": game_rows,
                          "aggregate_score": sum(float(row.get("normalized_score") or 0)
@@ -769,25 +738,33 @@ def run_official_gga_benchmark(
     if _should_publish_standard_result(config, results, selected_ids, duration_s):
         append_gga_run_result_row(results, str(config["benchmark_version"]),
                                   protocol="300s" if duration_s == 300 else "600s")
-    print(json.dumps({"status": results["status"], "aggregate_score": results["aggregate_score"],
-                      "output": str(output)}, indent=2), flush=True)
-    print("\nResults", flush=True)
-    print("| Game | Status | Duration | Raw score | Normalized score |", flush=True)
-    print("|---|---:|---:|---:|---:|", flush=True)
+    print("Scores", flush=True)
     for run in all_runs:
         for row in run["games"]:
-            print(f"| {row.get('title', row['game_id'])} | {row['status']} | {row.get('duration_s', 0):.1f}s | "
-                  f"{row.get('raw_score')} | {row.get('normalized_score')} |", flush=True)
-    print(f"Aggregate normalized score: {results['aggregate_score']}", flush=True)
-    if postmortem["status"] != "skipped":
-        print(f"Post-mortem analysis: {postmortem['status']} | report: {postmortem['report']}", flush=True)
-    if results.get("group_aggregates"):
-        groups = results["group_aggregates"]
-        print("Aggregate normalized scores: " + " | ".join(
-            f"{name}={values['mean_normalized_score']:.4f} "
-            f"({values['scored']}/{values['attempted']} scored)"
-            for name, values in groups.items()), flush=True)
+            raw = row.get("raw_score")
+            normalized = row.get("normalized_score")
+            normalized_text = ("N/A" if not isinstance(normalized, (int, float)) else
+                               f"{normalized:.6f}")
+            print(f"{row['game_id']} raw={'N/A' if raw is None else raw} "
+                  f"normalized={normalized_text}", flush=True)
+    average = results["aggregate_score"]
+    print("average normalized score across games=" +
+          ("N/A" if not isinstance(average, (int, float)) else f"{average:.6f}"), flush=True)
+    debug_config = config.get("debug")
+    debug_enabled = (isinstance(debug_config, Mapping) and debug_config.get("enabled"))
+    v4_debug_enabled = bool(agent_config.get("gcav4_debug"))
+    if v4_debug_enabled or (debug_enabled and not agent_config.get("gcastarter_debug")):
+        for archive in _write_html_history_archives(output):
+            print(f"html_download={archive}", flush=True)
     return 0 if results["status"] == "complete" else 2
+
+
+def _write_html_history_archives(output: Path) -> list[Path]:
+    """Publish the newest GCA or V4 debug traces and restart the HTML server."""
+    from tools.gcastarter import _publish_screen_history
+
+    _publish_screen_history(output)
+    return sorted((output / "html").glob("*/screen_prompt_history.zip"))
 
 
 def _run_postmortem_if_enabled(output: Path, skip: bool) -> dict[str, Any]:

@@ -443,8 +443,8 @@ def _publish_screen_history(output: Path) -> tuple[str | None, str | None, str]:
     """Create one portable report per game and publish the latest page at the HTTP root."""
     from tools.gcastarter_html import render_screen_prompt_history, write_history_zip
 
-    debug_root = Path(output) / "gcastarter_debug"
-    debug_dirs = [path.parent for path in debug_root.glob("*/events.jsonl")]
+    debug_dirs = [path.parent for root_name in ("gcastarter_debug", "gcav4_debug")
+        for path in (Path(output) / root_name).glob("*/events.jsonl")]
     latest_by_game: dict[str, Path] = {}
     for debug_dir in debug_dirs:
         game_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", _history_game_id(debug_dir)).strip(".")
@@ -764,7 +764,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             _publish_run_artifacts(output, run_id, stdout_lines,
                                    include_debug_evidence=cli.debug or cli.html,
-                                   include_html=cli.html)
+                                   include_html=cli.html or cli.debug)
         except Exception as exc:
             print(f"Could not publish GCA Starter run artifacts: {type(exc).__name__}: {exc}",
                   file=sys.stderr)
@@ -791,8 +791,6 @@ def main(argv: list[str] | None = None) -> int:
             not math.isfinite(float(overall_score))):
         overall_score = aggregate_gga_scores({game_id:
             by_id.get(game_id, {}).get("normalized_score") for game_id in game_order})
-    response_latencies = [value for run in result_runs for row in (run.get("games") or [])
-        for value in (row.get("model_response_latency_s") or ())]
     for game_id in game_order:
         row = by_id.get(game_id)
         if row is None:
@@ -819,16 +817,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         emit_stdout("overall normalized score=N/A" if overall_score is None else
             f"overall normalized score={float(overall_score):.6f}")
-    p50 = response_time_p50(response_latencies)
-    p95 = response_time_p95(response_latencies)
-    emit_stdout("model_response_time_p50=N/A" if p50 is None else
-        f"model_response_time_p50={p50:.6f}s")
-    emit_stdout("model_response_time_p95=N/A" if p95 is None else
-        f"model_response_time_p95={p95:.6f}s")
     try:
         _publish_run_artifacts(output, run_id, stdout_lines,
                                include_debug_evidence=cli.debug or cli.html,
-                               include_html=cli.html)
+                               include_html=cli.html or cli.debug)
     except Exception as exc:
         print(f"Could not publish GCA Starter run artifacts: {type(exc).__name__}: {exc}",
               file=sys.stderr)

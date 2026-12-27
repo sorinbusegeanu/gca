@@ -329,6 +329,241 @@ def test_v4_runtime_receives_configured_llm_and_sampling_values(monkeypatch):
     assert policy._strategic_max_words == 100
 
 
+def test_episode_activation_preserves_llm_image_limit_in_strategy():
+    import asyncio
+    from types import SimpleNamespace
+
+    from agents._gcav4.agent import GcaV4Policy
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu", "gcav4_max_images": 2})
+        controls = SimpleNamespace(allowed_keys={"ArrowRight"}, allow_clicks=False,
+            start_keys=(), restart_keys=(), lifecycle_keys=())
+        player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
+        await policy.activate(SimpleNamespace(game=SimpleNamespace(player=player)))
+        return policy
+
+    policy = asyncio.run(exercise())
+    assert policy._strategic_max_images == 2
+    assert policy.strategy.max_images == policy.strategy.frames.maxlen == 2
+
+
+def test_v8_response_application_updates_cpu_guidance_memory_and_measurements():
+    from types import SimpleNamespace
+
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    controls = SimpleNamespace(allowed_keys={"x"}, allow_clicks=False,
+        start_keys=(), restart_keys=(), lifecycle_keys=())
+    player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
+    import asyncio
+    asyncio.run(policy.activate(SimpleNamespace(game=SimpleNamespace(player=player))))
+    accepted = _strategy()
+    accepted["controls"]["movement"] = [{"key": "x", "direction": "right"}]
+    accepted["guidance"] = [{"behaviour": "collect", "target": {
+        "colour": "orange", "shape": None, "size": "small"}}]
+    accepted["objective_indicators"] = [{"name": "Goal", "kind": "score",
+        "bbox_normalized": [.1, .1, .3, .2]}]
+    accepted["strategic_findings"] = "Orange objects increase the score."
+    accepted["score"] = 12
+
+    class CompletedTask:
+        def done(self):
+            return True
+
+        def result(self):
+            return ({"parsed": accepted, "usage": {}}, .2)
+
+    policy.strategy.inflight = CompletedTask()
+    policy.strategy.source = {"request_id": "response-1", "score_generation": 0,
+        "source_observation_id": "obs-1", "source_timestamp_s": 1.0}
+    policy._objective_indicators = [{"name": "Score", "kind": "score",
+        "bbox_normalized": [.1, .2, .3, .3]}]
+    policy.strategy.harvest(policy, SimpleNamespace(t=1.2))
+
+    assert policy.strategy.inflight is None
+    assert ("keys", ("x",)) in policy.explorer.arms
+    assert policy.behaviour.strategy["guidance"] == accepted["guidance"]
+    assert policy.behaviour.strategy["strategic_findings"] == accepted["strategic_findings"]
+    assert policy._gameplay_plan == accepted["gameplay_plan"]
+    assert policy._last_score == policy._last_measurements["score"] == 12
+    assert {item["name"] for item in policy._objective_indicators} == {"Score", "Goal"}
+
+
+def test_strategy_caps_actual_screenshots_submitted_after_episode_activation():
+    import asyncio
+    from types import SimpleNamespace
+
+    from agents._gcav4.agent import GcaV4Policy
+
+    async def exercise():
+        submitted = []
+
+        class Client:
+            async def run_structured(self, *, image_paths, **_kwargs):
+                submitted.append(len(image_paths))
+                return {"parsed": _strategy(), "usage": {}}, .1
+
+        policy = GcaV4Policy({"gcav4_backend": "cpu", "gcav4_max_images": 2,
+            "gcav4_initial_wait_s": 0, "gcav4_screenshot_frequency_s": .01})
+        controls = SimpleNamespace(allowed_keys={"ArrowRight", "ArrowUp", "ArrowLeft"},
+            allow_clicks=False, start_keys=(), restart_keys=(), lifecycle_keys=())
+        player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
+        await policy.activate(SimpleNamespace(game=SimpleNamespace(player=player,
+            game_name="Image limit", game_rules="Move.")))
+        policy.client = Client()
+
+        def obs(t):
+            return SimpleNamespace(t=t, image_bytes=_frame(), screenshot_path=None,
+                observation_id=f"obs-{t}")
+
+        policy.strategy.submit(policy, obs(1), active=True)
+        await policy.strategy.inflight
+        policy.strategy.harvest(policy, obs(1.1))
+        policy.strategy.next_at = 100
+        policy.strategy.submit(policy, obs(2), active=True)
+        policy.strategy.submit(policy, obs(3), active=True)
+        policy.strategy.next_at = 0
+        policy.strategy.submit(policy, obs(4), active=True)
+        await policy.strategy.inflight
+        return submitted, policy
+
+    submitted, policy = asyncio.run(exercise())
+    assert policy.strategy.frames.maxlen == 2
+    assert submitted == [1, 2]
+
+
+def test_action_feedback_stays_pending_until_terminal_state_or_deadline():
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    previous = {"attempt_id": "slow-action"}
+    record = policy._register_action("slow-action", {"keys": ["ArrowRight"],
+        "duration_ms": 200}, None, None, 1.0)
+
+    assert policy._resolve_action_feedback(previous, "unavailable", 1.5) == "pending"
+    assert record["status"] == "pending"
+    assert policy._resolve_action_feedback(previous, "pending", 2.6) == "unavailable"
+    assert record["status"] == "unavailable"
+    assert policy._resolve_action_feedback(previous, "completed", 2.7) == "completed"
+
+
+def test_decide_native_waits_for_unresolved_action_then_resumes_after_terminal_or_timeout():
+    import asyncio
+    from types import SimpleNamespace
+
+    from agents._gcav4.agent import GcaV4Policy
+    from harnesses.base import ActionOutcome, HarnessObservation
+
+    class ActiveLifecycle:
+        def observe(self, *args, **kwargs):
+            return SimpleNamespace(state="active", owns_input=False, action=None,
+                attempt_id=None)
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        controls = SimpleNamespace(allowed_keys={"ArrowRight", "ArrowUp", "ArrowLeft"},
+            allow_clicks=False, start_keys=(), restart_keys=(), lifecycle_keys=())
+        player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
+        await policy.activate(SimpleNamespace(game=SimpleNamespace(player=player,
+            game_rules="Move.", width=300, height=200)))
+        policy._start_restart = ActiveLifecycle()
+        policy._tesseract_executable = None
+
+        def obs(t, status=None):
+            outcome = None if status is None else ActionOutcome(program_status=status,
+                completed=status == "completed")
+            return HarnessObservation(int(t * 10), t, image_bytes=_frame(),
+                observation_id=f"obs-{t}", action_outcome=outcome)
+
+        try:
+            first = await policy.decide(obs(1.0))
+            assert first.decision.plan.actions
+            first_id = policy._last_native_action["attempt_id"]
+            waiting = await policy.decide(obs(1.1, "running"))
+            assert waiting.decision.note == "execution_pending"
+            assert not waiting.decision.plan.actions
+            assert policy._action_records[first_id]["status"] == "pending"
+
+            completed = await policy.decide(obs(1.2, "completed"))
+            assert completed.decision.plan.actions
+            completed_id = policy._last_native_action["attempt_id"]
+            assert completed_id != first_id
+
+            failed = await policy.decide(obs(1.3, "failed"))
+            assert failed.decision.plan.actions
+            failed_id = policy._last_native_action["attempt_id"]
+            assert failed_id != completed_id
+
+            timed_out = await policy.decide(obs(3.0))
+            assert timed_out.decision.plan.actions
+            assert policy._action_records[failed_id]["status"] == "unavailable"
+            assert policy._last_native_action["attempt_id"] != failed_id
+        finally:
+            await policy.finish_episode()
+
+    asyncio.run(exercise())
+
+
+def test_lifecycle_recovery_resets_measurements_and_rejects_old_v8_generation():
+    import asyncio
+    from types import SimpleNamespace
+
+    from agents._gcav4.agent import GcaV4Policy
+    from harnesses.base import HarnessObservation
+
+    class ActiveThenRecovery:
+        def observe(self, *args, **kwargs):
+            return SimpleNamespace(state="restart", owns_input=False, action=None,
+                attempt_id=None)
+
+    class CompletedTask:
+        def done(self):
+            return True
+
+        def result(self):
+            stale = _strategy()
+            stale["score"] = 99
+            stale["strategic_findings"] = "Stale prior-game finding."
+            return ({"parsed": stale, "usage": {}}, .1)
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        controls = SimpleNamespace(allowed_keys={"ArrowRight", "ArrowUp", "ArrowLeft"},
+            allow_clicks=False, start_keys=(), restart_keys=(), lifecycle_keys=())
+        player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
+        await policy.activate(SimpleNamespace(game=SimpleNamespace(player=player,
+            game_rules="Move.", width=300, height=200)))
+        policy._lifecycle_state = "active"
+        policy._last_score = 20
+        policy._last_measurements = {"score": 20, "indicator_values": []}
+        policy._last_measurement_source_timestamp_s = 5.0
+        policy.explorer.last_cumulative_score = 20
+        policy.behaviour.install(_strategy())
+        policy.behaviour.dispatched(_step("ArrowRight"), ("collect",), action_id="old-move")
+        policy.strategy.inflight = CompletedTask()
+        policy.strategy.source = {"request_id": "old-response", "score_generation": 0,
+            "source_observation_id": "old-obs", "source_timestamp_s": 5.5}
+        policy._start_restart = ActiveThenRecovery()
+        policy._tesseract_executable = None
+        try:
+            await policy.decide(HarnessObservation(1, 6.0, image_bytes=_frame(),
+                observation_id="restart-screen"))
+            return policy
+        finally:
+            await policy.finish_episode()
+
+    policy = asyncio.run(exercise())
+    assert policy._score_context_generation == 1
+    assert policy._last_score is None and policy._last_measurements is None
+    assert policy._last_measurement_source_timestamp_s is None
+    assert policy.explorer.last_cumulative_score is None
+    assert policy.behaviour.pending is None
+    assert policy.behaviour.strategy["strategic_findings"] == ""
+    assert policy.strategy.last_applied_request_id is None
+
+
 def test_visual_guidance_increases_clearance_and_persists_after_target_disappears():
     from agents._gcav4.behaviour import BehaviourController
 
@@ -393,9 +628,10 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.0.1-GCA-Starter"
+    assert label == "V4.0.2-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
-    assert resolve_registered_version("gcastarter", "V4.0.1") == label
+    assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.0.2") == label
     profile = _version_execution_profile(label)
     policy = _default_harness_factory({"agent_kind": "gcastarter",
                                       "gcastarter_architecture": profile["starter_architecture"],

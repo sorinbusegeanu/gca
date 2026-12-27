@@ -111,7 +111,7 @@ class GcaV4Policy(GcaV4GameplayMixin):
         self._start_restart = __import__("agents._gcav4.start_restart", fromlist=["StartRestart"]).StartRestart(asynchronous_ocr=True)
         self._lifecycle_state = "unknown"
         self._last_native_action = None
-        self.strategy = Strategy()
+        self.strategy = Strategy(max_images=self._strategic_max_images)
         if self.debug_dump_enabled:
             from .debug_dump import AsyncDebugDumpWriter
             root = Path(os.environ.get("GCA_GGA_TRACE_ROOT", "."))
