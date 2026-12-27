@@ -58,6 +58,140 @@ def test_detector_association_uses_size_when_nearby_similar_targets_compete():
     assert large.id == large_id
 
 
+def test_detector_uses_global_assignment_to_preserve_both_tracks():
+    detector = Detector()
+
+    def frame(positions):
+        image = np.zeros((180, 300, 3), np.uint8)
+        for x in positions:
+            cv2.circle(image, (x, 90), 5, (0, 255, 0), -1)
+        return image
+
+    first = detector.detect(frame((150, 175)), ("green", None, None), now=1.0)
+    left_id = min(first, key=lambda obj: obj.point[0]).id
+    right_id = max(first, key=lambda obj: obj.point[0]).id
+
+    moved = detector.detect(frame((128, 159)), ("green", None, None), now=1.1)
+
+    assert next(obj for obj in moved if obj.point[0] < 140).id == left_id
+    assert next(obj for obj in moved if obj.point[0] > 140).id == right_id
+
+
+def test_detector_tracks_elapsed_time_and_reacquires_through_bounded_occlusion():
+    detector = Detector()
+
+    def frame(x):
+        image = np.zeros((160, 240, 3), np.uint8)
+        if x is not None:
+            cv2.circle(image, (x, 80), 6, (0, 255, 0), -1)
+        return image
+
+    first = detector.detect(frame(50), ("green", None, None), now=10.0)[0]
+    second = detector.detect(frame(60), ("green", None, None), now=11.0)[0]
+    detector.detect(frame(None), ("green", None, None), now=12.0)
+    reacquired = detector.detect(frame(80), ("green", None, None), now=13.0)[0]
+
+    assert second.id == first.id == reacquired.id
+    assert second.age == 2 and reacquired.age == 4
+    assert second.last_observed_at == 11.0
+    assert second.velocity[0] == pytest.approx(10.0, abs=3.0)
+    assert reacquired.last_observed_at == 13.0
+    assert reacquired.position_uncertainty >= 0
+
+
+def test_target_reassociation_does_not_duplicate_selected_identity():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    descriptor = ("orange", None, "small")
+    cpu.visible = [("collect", descriptor, [
+        Object(3, (103, 100), 12, .95, None),
+        Object(4, (108, 100), 12, .95, None)], .7)]
+    cpu.selected_target = ("collect", descriptor, 2)
+    cpu.selected_target_point = (100, 100)
+    cpu.selected_target_size = 12
+
+    selected = cpu.targets()
+
+    ids = [obj.id for _kind, _descriptor, objects, _priority in cpu.visible
+           for obj in objects]
+    assert len(ids) == len(set(ids))
+    assert selected[0][2].id == 2
+
+
+def test_evaluate_aims_at_kalman_predicted_target_position():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    strategy = _strategy()
+    strategy["controls"]["aim"] = "cursor"
+    strategy["controls"]["attack"] = {"key": None, "mouse_button": "left"}
+    cpu.install(strategy)
+    cpu.player = Object(1, (80, 100), 12, .95, None)
+    cpu.viewport = (300, 200)
+    target = Object(2, (120, 100), 12, .95, (10, 0),
+        velocity=(20, 0), last_observed_at=2.0)
+
+    step = _step("ArrowRight")
+    step["duration_ms"] = 500
+    action, _score, _confidence, _active = cpu.evaluate(step,
+        (("attack", ("orange", None, "small"), target, 1.0),))
+
+    assert action["mouse_position"] == pytest.approx([130 / 300, .5])
+
+
+def test_astar_penalizes_revisited_nodes_when_equal_routes_exist():
+    from agents._gcav4.behaviour import BehaviourController, Movement
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.viewport = (300, 200)
+    cpu.player = Object(1, (40, 40), 12, .95, None)
+    route = (
+        ((40, 40), (60, 40), ("ArrowRight",)),
+        ((40, 40), (40, 60), ("ArrowUp",)),
+        ((60, 40), (80, 40), ("ArrowRight",)),
+        ((40, 60), (80, 40), ("ArrowRight",)),
+    )
+    for index, (origin, destination, keys) in enumerate(route):
+        cpu._record_transition(Movement(keys=keys, origin=origin, started=0,
+            targets=(), confidence=.95, last_point=origin,
+            validated_displacement=tuple(b - a for a, b in zip(origin, destination)),
+            action_id=f"route-{index}"), destination)
+    cpu.navigation_graph.nodes[cpu._position_cell((60, 40))]["visits"] = 20
+    target = Object(2, (80, 40), 12, .95, None)
+
+    path = cpu._astar_to_target(target)
+
+    assert path == [cpu._position_cell((40, 40)),
+        cpu._position_cell((40, 60)), cpu._position_cell((80, 40))]
+
+
+def test_repeated_three_edge_transition_cycle_marks_recovery_edges():
+    from agents._gcav4.behaviour import BehaviourController, Movement
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.viewport = (300, 200)
+    cpu.target_failures[("collect", ("orange", None, "small"), 7)] = 1
+    points = ((80, 80), (100, 80), (100, 100), (80, 80),
+              (100, 80), (100, 100), (80, 80))
+    controls = ("ArrowRight", "ArrowUp", "ArrowLeft") * 2
+    for index, keys in enumerate(controls):
+        origin, destination = points[index:index + 2]
+        cpu._record_transition(Movement(keys=(keys,), origin=origin, started=0,
+            targets=(), confidence=.95, last_point=origin,
+            validated_displacement=tuple(b - a for a, b in zip(origin, destination)),
+            action_id=f"cycle-{index}"), destination)
+
+    assert cpu.oscillating_edges
+
+
 def test_validated_movement_graph_records_cost_and_reset_clears_spatial_knowledge():
     from agents._gcav4.behaviour import BehaviourController, Movement
 

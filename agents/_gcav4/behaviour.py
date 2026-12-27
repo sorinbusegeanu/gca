@@ -1,6 +1,6 @@
 """Visual feedback and action scoring for persistent V8 instructions."""
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import dist, hypot, isfinite
 
 import cv2
@@ -109,6 +109,7 @@ class BehaviourController:
         self.last_step = None
         self.viewport = (1, 1)
         self.now = 0.0
+        self.action_duration_estimate = .15
         self.last_player_point = None
         self.tracking_confidence = 1.0
         self.inconsistent_actions = 0
@@ -248,7 +249,7 @@ class BehaviourController:
             return ranked[0]
         return None
 
-    def _motion_player(self, frame, keys):
+    def _motion_player(self, frame, keys, now=None):
         """Recover a visual identity from repeatedly input-correlated components."""
         height, width = frame.shape[:2]
         scale = max(1, max(width, height) / 640)
@@ -256,7 +257,8 @@ class BehaviourController:
                            interpolation=cv2.INTER_AREA)
         hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
         candidates = [item for colour in COLOURS
-                      for item in self.motion_detector.detect(small, (colour, None, None), hsv=hsv)]
+                      for item in self.motion_detector.detect(small, (colour, None, None),
+                          hsv=hsv, now=now)]
         if keys:
             directions = self.strategy["controls"]["movement"]
             direction = tuple(sum(DIRECTION[row["direction"]][axis] for row in directions
@@ -316,7 +318,7 @@ class BehaviourController:
         def detect(descriptor):
             identity = _descriptor(descriptor)
             if identity not in detections:
-                detections[identity] = self.detector.detect(frame, identity, hsv=hsv)
+                detections[identity] = self.detector.detect(frame, identity, hsv=hsv, now=now)
             return detections[identity]
 
         if player["mode"] == "visual":
@@ -363,7 +365,7 @@ class BehaviourController:
             else:
                 # The unrestricted colour and motion pass is a fallback only when
                 # descriptor-based localization cannot provide a reliable player.
-                motion_player = self._motion_player(frame, keys)
+                motion_player = self._motion_player(frame, keys, now)
                 if motion_player is not None:
                     self.tracking_confidence = .8
                     self.inconsistent_actions = 0
@@ -450,6 +452,9 @@ class BehaviourController:
                     "guided_behaviours": move.strategies, "outcomes": []}
         if physical == "completed" and move.confirmed_at is None:
             move.confirmed_at = self.now
+            observed_duration = max(.03, self.now - move.started)
+            self.action_duration_estimate = .8 * self.action_duration_estimate + \
+                .2 * min(2.0, observed_duration)
         if move.confirmed_at is None:
             if physical == "unavailable" and self.now - move.started >= 1.5:
                 self.pending = None
@@ -686,8 +691,7 @@ class BehaviourController:
                     dist(point, obj.point) <= max(20.0, obj.size * 2.5)]
                 if nearby:
                     current = min(nearby, key=lambda obj: dist(point, obj.point))
-                    replacement = Object(resolved_identity[2], current.point,
-                        current.size, current.confidence, current.displacement)
+                    replacement = replace(current, id=resolved_identity[2])
                     detected = [replacement if obj is current else obj for obj in detected]
                     self.resolved_target_points[resolved_identity] = current.point
             objects = [obj for obj in detected
@@ -704,9 +708,19 @@ class BehaviourController:
                     existing = min(nearby, key=lambda obj:
                         dist(self.selected_target_point, obj.point))
                     old_id = self.selected_target[2]
-                    existing = Object(old_id, existing.point, existing.size,
-                        existing.confidence, existing.displacement)
-                    objects = [existing if obj in nearby else obj for obj in objects]
+                    detected_id = existing.id
+                    existing = replace(existing, id=old_id)
+                    objects = [existing if obj.id == detected_id else obj for obj in objects]
+                    detected_identity = (kind, identity, detected_id)
+                    selected_identity = (kind, identity, old_id)
+                    self._reassociate_target_identity(detected_identity, selected_identity)
+                    if detected_identity in self.target_failures:
+                        self.target_failures[selected_identity] = max(
+                            self.target_failures.get(selected_identity, 0),
+                            self.target_failures.pop(detected_identity))
+                    if detected_identity in self.target_failure_positions:
+                        self.target_failure_positions[selected_identity] = \
+                            self.target_failure_positions.pop(detected_identity)
                     self.visible[visible_index] = (kind, identity, objects, priority)
                     self.selected_target = (kind, identity, old_id)
             target = existing or min(objects, key=lambda obj:
@@ -766,13 +780,43 @@ class BehaviourController:
         self.frontier_visits.clear()
         self.navigation_plan = {"mode": "reactive", "keys": None, "route": ()}
 
-    def _remember_position(self, point):
+    def _remember_position(self, point, *, visit=False):
         point = tuple(map(float, point))
         if not self.navigation_positions or dist(self.navigation_positions[-1], point) >= 2:
             self.navigation_positions.append(point)
         cell = self._position_cell(point)
-        self.navigation_graph.add_node(cell, position=point, observed=True)
+        if cell not in self.navigation_graph:
+            self.navigation_graph.add_node(cell, position=point, observed=True, visits=0)
+        else:
+            self.navigation_graph.nodes[cell].update(position=point, observed=True)
+        if visit:
+            self.navigation_graph.nodes[cell]["visits"] = \
+                int(self.navigation_graph.nodes[cell].get("visits", 0)) + 1
         return cell
+
+    def _graph_edge_cost(self, source, destination, edge):
+        if not edge.get("traversable"):
+            return None
+        controls = edge.get("control_costs", {})
+        available = [(keys, cost) for keys, cost in controls.items()
+            if self.blocked.get((source, keys), 0.0) <= self.now and
+            self.oscillating_edges.get((source, keys), 0.0) <= self.now]
+        if not available:
+            if controls:
+                return None
+            available = [((), edge.get("cost", .25))]
+        base = max(.001, min(float(cost) for _, cost in available))
+        destination_data = self.navigation_graph.nodes[destination]
+        visits = max(0, int(destination_data.get("visits", 0)))
+        active_blocked = sum(1 for (node, _keys), state in self.direction_states.items()
+            if node == destination and state == "blocked" and
+            self.blocked.get((node, _keys), 0.0) > self.now)
+        # The edge remains a confirmed traversable control; penalize repeatedly
+        # visited or obstacle-constrained cells while leaving blocked controls
+        # unavailable to A* through the traversable predicate above.
+        revisit_cost = base * .35 * np.log1p(visits)
+        obstacle_pressure = base * min(.6, .15 * active_blocked)
+        return base + float(revisit_cost) + obstacle_pressure
 
     def _adapt_navigation_resolution(self, displacement):
         distance = hypot(*displacement)
@@ -787,7 +831,7 @@ class BehaviourController:
 
     def _add_graph_transition(self, origin, destination, keys, cost, at):
         source = self._remember_position(origin)
-        target = self._remember_position(destination)
+        target = self._remember_position(destination, visit=True)
         keys = tuple(sorted(keys))
         self.direction_states[(source, keys)] = "traversable"
         if source == target:
@@ -849,13 +893,26 @@ class BehaviourController:
                     row["attempted_destination"], row["keys"], row["cost"],
                     row["at"], row["expires"])
         self.oscillating_edges.clear()
-        rows = list(self.movement_transitions)[-4:]
-        if (len(rows) == 4 and rows[0]["from"] == rows[2]["from"] and
-                rows[0]["to"] == rows[2]["to"] and rows[1]["from"] == rows[3]["from"] and
-                rows[1]["to"] == rows[3]["to"] and rows[0]["from"] == rows[1]["to"] and
-                rows[0]["to"] == rows[1]["from"]):
-            for row in rows:
-                self.oscillating_edges[(row["from"], row["keys"])] = self.now + 4.0
+        self._mark_repeated_cycles()
+
+    def _mark_repeated_cycles(self):
+        """Mark repeated closed transitions after an observed lack of progress."""
+        if not any(failures > 0 for failures in self.target_failures.values()):
+            return
+        rows = list(self.movement_transitions)
+        for length in range(2, min(6, len(rows) // 2) + 1):
+            repeated = rows[-2 * length:]
+            first, second = repeated[:length], repeated[length:]
+            if not all((a["from"], a["to"], tuple(a["keys"])) ==
+                       (b["from"], b["to"], tuple(b["keys"]))
+                       for a, b in zip(first, second)):
+                continue
+            if (first[0]["from"] != first[-1]["to"] or any(
+                    a["to"] != b["from"] for a, b in zip(first, first[1:]))):
+                continue
+            for row in first:
+                self.oscillating_edges[(row["from"], tuple(row["keys"]))] = \
+                    self.now + 4.0
 
     def direction_status(self, point, keys):
         """Return traversable, blocked, or unexplored for a local control edge."""
@@ -872,7 +929,10 @@ class BehaviourController:
     def _edge_keys(self, source, destination):
         edge = self.navigation_graph.get_edge_data(source, destination, {})
         costs = edge.get("control_costs", {})
-        return min(costs, key=costs.get) if costs else None
+        available = {keys: cost for keys, cost in costs.items()
+            if self.blocked.get((source, keys), 0.0) <= self.now and
+            self.oscillating_edges.get((source, keys), 0.0) <= self.now}
+        return min(available, key=available.get) if available else None
 
     def _astar_to_target(self, target):
         if not self.navigation_graph:
@@ -907,10 +967,11 @@ class BehaviourController:
             try:
                 route = nx.astar_path(self.navigation_graph, source, goal,
                     heuristic=heuristic, weight=lambda _u, _v, edge:
-                        float(edge["cost"]) if edge.get("traversable") else None)
+                        self._graph_edge_cost(_u, _v, edge))
             except (nx.NetworkXNoPath, nx.NodeNotFound):
                 continue
-            route_cost = sum(float(self.navigation_graph[a][b]["cost"])
+            route_cost = sum(float(self._graph_edge_cost(a, b,
+                self.navigation_graph[a][b]))
                              for a, b in zip(route, route[1:]))
             remaining = dist(point, target.point)
             ranked.append((route_cost + remaining / self._movement_speed(), route))
@@ -940,11 +1001,12 @@ class BehaviourController:
                 continue
             try:
                 route = nx.astar_path(self.navigation_graph, source, node,
-                    weight=lambda _u, _v, edge: float(edge.get("cost", .25))
-                        if edge.get("traversable") else None)
+                    weight=lambda _u, _v, edge:
+                        self._graph_edge_cost(_u, _v, edge))
             except (nx.NetworkXNoPath, nx.NodeNotFound):
                 continue
-            travel_cost = sum(float(self.navigation_graph[a][b]["cost"])
+            travel_cost = sum(float(self._graph_edge_cost(a, b,
+                self.navigation_graph[a][b]))
                 for a, b in zip(route, route[1:]))
             point = data.get("position", self.player.point)
             proximity_cost = dist(point, target.point) / self._movement_speed()
@@ -1056,14 +1118,7 @@ class BehaviourController:
                 zip(move.origin, destination)), "cost": cost,
             "action_id": move.action_id, "at": self.now})
         self._add_graph_transition(move.origin, destination, keys, cost, self.now)
-        rows = list(self.movement_transitions)[-4:]
-        if (len(rows) == 4 and rows[0]["from"] == rows[2]["from"] and
-                rows[0]["to"] == rows[2]["to"] and rows[1]["from"] == rows[3]["from"] and
-                rows[1]["to"] == rows[3]["to"] and rows[0]["from"] == rows[1]["to"] and
-                rows[0]["to"] == rows[1]["from"]):
-            for row in rows:
-                edge = (row["from"], row["keys"])
-                self.oscillating_edges[edge] = self.now + 4.0
+        self._mark_repeated_cycles()
 
     def _record_blocked_transition(self, move):
         direction = self._expected_direction(move.keys)
@@ -1190,6 +1245,11 @@ class BehaviourController:
         changed = dict(step)
         changed["keys"] = list(step.get("keys", ()))
         changed["mouse_buttons"] = list(step.get("mouse_buttons", ()))
+        try:
+            requested_duration = max(0.0, float(step.get("duration_ms", 0)) / 1000.0)
+        except (TypeError, ValueError):
+            requested_duration = 0.0
+        prediction_horizon = max(requested_duration, self.action_duration_estimate)
 
         def apply(binding, aim=None):
             if binding["key"] and binding["key"] not in changed["keys"]:
@@ -1210,6 +1270,15 @@ class BehaviourController:
             if target.confidence < .65:
                 continue
             priority = row[3] if len(row) > 3 else 1.0
+            predicted_point = target.predicted_point(prediction_horizon)
+            predicted_uncertainty = hypot(target.position_uncertainty,
+                prediction_horizon * target.velocity_uncertainty)
+            predicted_confidence = max(.20, target.confidence * np.exp(
+                -predicted_uncertainty / max(18.0, target.size * 1.5)))
+            target = replace(target, point=predicted_point,
+                confidence=float(predicted_confidence))
+            if target.confidence < .35:
+                continue
             before = dist(origin, target.point)
             after = dist(end, target.point)
             gain = (before - after) / max(8, dist(origin, end))
