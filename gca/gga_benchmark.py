@@ -3054,7 +3054,8 @@ def resolve_registered_version(agent: str, requested: str | None = None,
                                registry: Mapping[str, Mapping[str, Any]] | None = None) -> str:
     """Keep explicit labels; otherwise select the latest compatible registry entry."""
     if agent == "gcastarter" and requested in {
-            "V4.0.0", "V4.0.1", "V4.0.2", "V4.0.3", "V4.0.4", "V4.0.5"} and registry is None:
+            "V4.0.0", "V4.0.1", "V4.0.2", "V4.0.3", "V4.0.4", "V4.0.5",
+            "V4.0.6", "V4.0.7", "V4.0.8", "V4.0.9", "V4.0.10"} and registry is None:
         return f"{requested}-GCA-Starter"
     return str(requested) if requested is not None else latest_registered_version(agent, registry)
 
@@ -8932,4 +8933,44 @@ _VERSION_EXECUTION_PROFILES["V4.0.5-GCA-Starter"] = {
         _VERSION_EXECUTION_PROFILES["V4.0.4-GCA-Starter"]["profile_description"] +
         "; V4.0.5 includes model response P50 and P95 in the saved benchmark sysout"),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.0.5"}
+_VERSION_EXECUTION_PROFILES["V4.0.6-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.0.5-GCA-Starter"],
+    "starter_version": "V4.0.6",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.0.5-GCA-Starter"]["profile_description"] +
+        "; V4.0.6 restricts active CPU selection to accepted V8 controls and removes "
+        "simultaneous cardinal movement candidates for discrete controls"),
+}
+_VERSION_EXECUTION_PROFILES["V4.0.7-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.0.6-GCA-Starter"],
+    "starter_version": "V4.0.7",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.0.6-GCA-Starter"]["profile_description"] +
+        "; V4.0.7 keeps lifecycle-only keys out of initial CPU exploration and applies "
+        "declared discrete movement semantics before strategic inference completes"),
+}
+_VERSION_EXECUTION_PROFILES["V4.0.8-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.0.6-GCA-Starter"],
+    "starter_version": "V4.0.8",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.0.6-GCA-Starter"]["profile_description"] +
+        "; V4.0.8 builds pre-strategy CPU actions only from explicitly described "
+        "non-lifecycle controls and applies discrete-step timing from public notes"),
+}
+_VERSION_EXECUTION_PROFILES["V4.0.9-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.0.6-GCA-Starter"],
+    "starter_version": "V4.0.9",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.0.6-GCA-Starter"]["profile_description"] +
+        "; V4.0.9 reapplies safe pre-strategy controls at every CPU selection and "
+        "traces the effective candidate set"),
+}
+_VERSION_EXECUTION_PROFILES["V4.0.10-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.0.9-GCA-Starter"],
+    "starter_version": "V4.0.10",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.0.9-GCA-Starter"]["profile_description"] +
+        "; V4.0.10 retains confirmed blocked movement edges for twenty seconds "
+        "and traces the attempted direction and approximate origin"),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.0.9"}

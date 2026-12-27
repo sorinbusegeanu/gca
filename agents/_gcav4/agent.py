@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from pathlib import Path
 from typing import Any, Mapping
 
 from .behaviour import BehaviourController
-from .cpu import V4UCBExplorer
+from .cpu import V4UCBExplorer, _parse_brief
 from .gameplay import GcaV4GameplayMixin
 from .prompt_v8 import SYSTEM
 from .strategy import Strategy
@@ -103,11 +104,31 @@ class GcaV4Policy(GcaV4GameplayMixin):
             "width": int(getattr(game, "width", 1280) or 1280),
             "height": int(getattr(game, "height", 720) or 720)}
         self._game_info = info
-        self._allowed_keys = {str(key) for key in (
-            *(getattr(controls, "allowed_keys", ()) or ()), *self._lifecycle_keys,
-            *self._start_keys, *self._restart_keys)}
+        declared_keys = {str(key) for key in
+            (getattr(controls, "allowed_keys", ()) or ())}
+        lifecycle_only = set(self._lifecycle_keys) | set(self._start_keys) | set(self._restart_keys)
+        gameplay_keys = declared_keys - lifecycle_only
+        control_notes = str(getattr(player_context, "control_notes", "") or "")
+        described_keys = set(_parse_brief(control_notes)["keys"])
+        described_keys.difference_update(str(value) for value in range(10))
+        described_keys.update(re.findall(
+            r"\b(?:press|hold|use|key|keys)\s+['\"]?([0-9])\b",
+            control_notes, re.I))
+        if described_keys:
+            gameplay_keys &= described_keys
+        self._allowed_keys = gameplay_keys | lifecycle_only
+        self._gameplay_keys = gameplay_keys
         self._allow_mouse = bool(getattr(controls, "allow_clicks", True))
-        self.explorer.reset_game(info, allowed_keys=self._allowed_keys, allow_mouse=self._allow_mouse)
+        semantics = getattr(controls, "input_semantics", {}) or {}
+        discrete_movement = any(value == "discrete" for value in
+            (semantics.values() if isinstance(semantics, Mapping) else semantics))
+        discrete_movement = discrete_movement or bool(re.search(
+            r"\b(?:one|a\s+single|single)\s+(?:grid\s+)?step\s+per\s+press\b|"
+            r"\bpresses?\s+(?:made\s+)?while\s+.{1,80}\b(?:ignored|dropped)\b",
+            control_notes, re.I))
+        self._initial_discrete_movement = discrete_movement
+        self.explorer.reset_game(info, allowed_keys=gameplay_keys,
+            allow_mouse=self._allow_mouse, discrete_movement=discrete_movement)
         self.behaviour = BehaviourController()
         self._start_restart = __import__("agents._gcav4.start_restart", fromlist=["StartRestart"]).StartRestart(asynchronous_ocr=True)
         self._lifecycle_state = "unknown"
@@ -149,7 +170,8 @@ class GcaV4Policy(GcaV4GameplayMixin):
         return await self._decide_native(observation)
 
     def strategy_controls(self):
-        return self._allowed_keys - set(self._lifecycle_keys), ({"left", "middle", "right"} if self._allow_mouse else set())
+        excluded = set(self._lifecycle_keys) | set(self._start_keys) | set(self._restart_keys)
+        return self._allowed_keys - excluded, ({"left", "middle", "right"} if self._allow_mouse else set())
 
     def _harvest_strategic_response(self, observation):
         self.strategy.harvest(self, observation)

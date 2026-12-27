@@ -33,9 +33,15 @@ class Object:
 class Detector:
     def __init__(self):
         self.tracks = {}
+        self.dormant = {}
         self.ids = count(1)
 
     def detect(self, bgr, descriptor, *, hsv=None):
+        if (not isinstance(descriptor, (tuple, list)) or len(descriptor) != 3 or
+                descriptor[0] not in COLOURS or
+                descriptor[1] is not None and descriptor[1] not in SHAPES or
+                descriptor[2] is not None and descriptor[2] not in SIZES):
+            raise ValueError("invalid visual object descriptor")
         colour, shape, size = descriptor
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV) if hsv is None else hsv
         height, width = hsv.shape[:2]
@@ -64,35 +70,58 @@ class Detector:
                 component = (labels[y:y+h, x:x+w] == index).astype(np.uint8)
                 contours, _ = cv2.findContours(component, cv2.RETR_EXTERNAL,
                                                 cv2.CHAIN_APPROX_SIMPLE)
-                perimeter = cv2.arcLength(contours[0], True)
-                circularity = 4 * pi * cv2.contourArea(contours[0]) / max(1, perimeter ** 2)
-                if shape == "round" and (ratio < .60 or circularity < .47):
+                contour = contours[0]
+                perimeter = cv2.arcLength(contour, True)
+                circularity = 4 * pi * cv2.contourArea(contour) / max(1, perimeter ** 2)
+                corners = len(cv2.approxPolyDP(contour, .04 * perimeter, True))
+                if shape == "round" and (ratio < .60 or circularity < .80 or corners < 6):
                     continue
-                if shape == "rectangular" and cv2.contourArea(contours[0]) / (w * h) < .54:
+                if shape == "rectangular" and (cv2.contourArea(contour) / (w * h) < .54 or
+                                                corners > 6):
                     continue
             if shape == "elongated" and ratio > .60:
                 continue
             candidates.append((tuple(map(float, centers[index])), max(w, h), area))
         candidates.sort(key=lambda row: -row[2])
         candidates = candidates[:96]
-        previous = self.tracks.get(descriptor, ())
+        descriptor = tuple(descriptor)
+        previous = [(obj, 0) for obj in self.tracks.get(descriptor, ())]
+        previous.extend((obj, missed) for obj, missed in
+            self.dormant.get(descriptor, {}).values() if missed <= 2)
         limit = .09 * max(width, height)
-        pairs = sorted((dist(point, obj.point), index, obj.id, obj)
-                       for index, (point, _, _) in enumerate(candidates)
-                       for obj in previous)
+        pairs = []
+        for index, (point, diameter, _) in enumerate(candidates):
+            for obj, missed in previous:
+                predicted = obj.point
+                if obj.displacement is not None:
+                    predicted = tuple(value + delta * (missed + 1)
+                        for value, delta in zip(obj.point, obj.displacement))
+                distance = dist(point, predicted)
+                size_ratio = diameter / max(1.0, obj.size)
+                if distance <= limit and .45 <= size_ratio <= 2.2:
+                    pairs.append((distance, index, obj.id, obj, missed))
+        pairs.sort(key=lambda row: row[:3])
         associated = {}
         used = set()
-        for distance, index, identifier, obj in pairs:
-            if distance > limit:
-                break
+        matched = set()
+        for _, index, identifier, obj, _missed in pairs:
             if index not in associated and identifier not in used:
                 associated[index] = obj
                 used.add(identifier)
+                matched.add(identifier)
         current = []
         for index, (point, diameter, area) in enumerate(candidates):
             old = associated.get(index)
             delta = tuple(a - b for a, b in zip(point, old.point)) if old else None
             current.append(Object(old.id if old else next(self.ids), point, diameter,
                                   .95 if old and area >= 12 else .65, delta))
+        dormant = {}
+        for obj in self.tracks.get(descriptor, ()):
+            if obj.id not in matched:
+                dormant[obj.id] = (obj, 1)
+        for obj, missed in self.dormant.get(descriptor, {}).values():
+            if obj.id not in matched and missed < 2:
+                dormant[obj.id] = (obj, missed + 1)
         self.tracks[descriptor] = current
+        self.dormant[descriptor] = dormant
         return current

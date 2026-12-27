@@ -386,6 +386,7 @@ class Strategy:
             from .gameplay import GcaV4GameplayMixin
             measurements = GcaV4GameplayMixin._apply_strategic_measurements(
                 staged, accepted, source, observation)
+            staged.behaviour.apply_measurement_feedback(measurements)
             staged._last_measurement_source_timestamp_s = source_timestamp_s
 
             # Commit is intentionally a short set of non-failing attribute swaps.

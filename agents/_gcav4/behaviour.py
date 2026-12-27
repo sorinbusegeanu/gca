@@ -1,7 +1,7 @@
 """Visual feedback and action scoring for persistent V8 instructions."""
 from collections import deque
 from dataclasses import dataclass
-from math import dist, hypot
+from math import dist, hypot, isfinite
 
 import cv2
 import numpy as np
@@ -11,6 +11,7 @@ from .perception import COLOURS, Detector, Object
 DIRECTION = {"left": (-1, 0), "right": (1, 0), "up": (0, -1), "down": (0, 1)}
 CARDINAL = dict(zip(("ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"), DIRECTION))
 CARDINAL.update(zip(("a", "d", "w", "s"), DIRECTION))
+BLOCKED_EDGE_TTL_S = 4.0
 
 
 def _normalize(scores):
@@ -70,6 +71,12 @@ class BehaviourController:
         self.effects = {}
         self.reliability = {}
         self.blocked = {}
+        self.movement_transitions = deque(maxlen=128)
+        self.oscillating_edges = {}
+        self.target_failures = {}
+        self.target_failure_positions = {}
+        self.action_targets = {}
+        self.measurement_confirmed_actions = set()
         self.evidence = deque(maxlen=12)
         self.track_id = None
         self.track_votes = {}
@@ -89,6 +96,7 @@ class BehaviourController:
         self.selected_target_size = 0.0
         self.resolved_targets = set()
         self.resolved_target_points = {}
+        self.target_progress = {}
 
     def install(self, strategy):
         old_player = self.strategy["player"] if self.strategy else None
@@ -113,6 +121,7 @@ class BehaviourController:
             self.effects = {keys: effect for keys, effect in self.effects.items()
                 if all(old_directions.get(key) == new_directions.get(key) for key in keys)}
             self.blocked.clear()
+            self.oscillating_edges.clear()
         self.strategy = strategy
         priorities = {(row["behaviour"], _descriptor(row["target"])): row["priority"]
                       for row in strategy["guidance"]}
@@ -239,7 +248,11 @@ class BehaviourController:
             return detections[identity]
 
         if player["mode"] == "visual":
-            keys = self.movement_keys(previous_step or {}) if physical == "completed" else ()
+            pending_matches = (self.pending is None or self.pending.action_id is None or
+                previous_action_id == self.pending.action_id)
+            action_confirmed = (physical == "completed" and bool(previous_action_id) and
+                pending_matches)
+            keys = self.movement_keys(previous_step or {}) if action_confirmed else ()
             candidate = self._player(detect(player["identity"]), keys)
             movement_validated = False
             if candidate is not None and physical == "completed" and keys:
@@ -248,7 +261,12 @@ class BehaviourController:
                 if measured is None and last_player is not None:
                     measured = tuple(now_value - old_value for now_value, old_value in
                                      zip(candidate.point, last_player))
-                if _movement_alignment(measured, expected,
+                measured_distance = hypot(*measured) if measured is not None else 0.0
+                if measured_distance < 2:
+                    # A stable player with no displacement indicates a blocked
+                    # move, not a bad identity match.
+                    pass
+                elif _movement_alignment(measured, expected,
                         candidate.confidence * self.tracking_confidence):
                     movement_validated = True
                     self.tracking_confidence = min(1.0, self.tracking_confidence + .1)
@@ -296,6 +314,14 @@ class BehaviourController:
             if targets:
                 self.visible.append((row["behaviour"], _descriptor(row["target"]), targets,
                                      row["priority"]))
+        if self.selected_target is not None:
+            selected_kind, selected_descriptor, selected_id = self.selected_target
+            if not any(kind == selected_kind and descriptor == selected_descriptor and
+                       any(obj.id == selected_id for obj in objects)
+                       for kind, descriptor, objects, _priority in self.visible):
+                self.selected_target = None
+                self.selected_target_point = None
+                self.selected_target_size = 0.0
         self.targets()
         return self._feedback(physical, previous_action_id)
 
@@ -321,6 +347,11 @@ class BehaviourController:
         if self.player is None:
             if expired:
                 self.pending = None
+                return {"action_id": move.action_id,
+                    "input_execution_completed": True,
+                    "movement_confirmed": False,
+                    "movement_status": "unreliable_localization",
+                    "outcomes": [], "guided_behaviours": move.strategies}
             return None
         point = self.player.point
         displacement = tuple(b - a for a, b in zip(move.origin, point))
@@ -338,39 +369,97 @@ class BehaviourController:
         if needs_settle and not continuous and not expired and not (move.moved and move.stable >= 2):
             return None
         self.pending = None
-        blocked = needs_settle and not move.moved and self.player.confidence >= .65
+        movement_attempted = bool(move.keys) and hypot(*expected) > 0
+        localization_reliable = self.player.confidence >= .65
+        if (movement_attempted and hypot(*displacement) >= 2 and
+                not _movement_alignment(displacement, expected, self.player.confidence)):
+            localization_reliable = False
+        blocked = needs_settle and movement_attempted and not move.moved and localization_reliable
         if blocked:
-            self.blocked[move.keys] = self.now + .45
+            self.blocked[self._edge_key(move.origin, move.keys)] = (
+                self.now + BLOCKED_EDGE_TTL_S)
         if move.validated_displacement is not None and move.keys:
             old = self.effects.get(move.keys)
             validated = move.validated_displacement
             self.effects[move.keys] = (validated if old is None else
                 tuple(.65 * a + .35 * b for a, b in zip(old, validated)))
+            self._record_transition(move, point)
         outcomes = []
         for kind, descriptor, target, priority in move.targets:
             current = next((obj for group, identity, objects, _priority in self.visible
                             if group == kind and identity == descriptor
                             for obj in objects if obj.id == target.id), None)
-            before = dist(move.origin, target.point)
-            if current:
-                near = dist(point, current.point) <= max(12, self.player.size + current.size)
+            if not localization_reliable:
+                outcome = "unreliable_localization"
+            elif current:
+                near = dist(point, current.point) <= max(12,
+                    (self.player.size + current.size) * .7)
                 if near and self.player.confidence >= .65 and kind in {"collect", "approach", "interact"}:
                     outcome = "reached"
                 else:
-                    gain = ((before - dist(point, current.point)) *
-                        (-1 if kind == "avoid" else 1)) if movement_confirmed else 0.0
-                    outcome = ("distance_improved" if gain > 2 else
-                        "distance_worsened" if gain < -2 else
-                        "unchanged" if movement_confirmed else "movement_unconfirmed")
+                    target_vector = tuple(current.point[index] - move.origin[index]
+                        for index in (0, 1))
+                    move_vector = self._expected_direction(move.keys)
+                    alignment = (sum(a * b for a, b in zip(target_vector, move_vector)) /
+                        max(1e-6, hypot(*target_vector) * hypot(*move_vector)))
+                    detour = (movement_confirmed and self._target_direct_blocked(
+                        (kind, descriptor, current, priority), move.origin) and
+                        abs(alignment) < .75)
+                    progress_key = (kind, descriptor, target.id)
+                    progress = self.target_progress.get(progress_key)
+                    if progress is None:
+                        progress = {"origin": move.origin,
+                            "initial_distance": dist(move.origin, current.point),
+                            "last_distance": dist(move.origin, current.point),
+                            "last_action_id": None}
+                    current_distance = dist(point, current.point)
+                    if kind == "avoid":
+                        net_change = current_distance - progress["initial_distance"]
+                    else:
+                        net_change = progress["initial_distance"] - current_distance
+                    if not movement_confirmed:
+                        outcome = "movement_unconfirmed"
+                    elif net_change > 2:
+                        outcome = "distance_improved"
+                    elif net_change < -2:
+                        outcome = "movement_away"
+                    elif detour and current_distance > progress["last_distance"] + 2:
+                        outcome = "temporary_detour"
+                    elif abs(current_distance - progress["last_distance"]) <= 2:
+                        outcome = "no_progress"
+                    else:
+                        outcome = "no_progress"
+                    progress["last_distance"] = current_distance
+                    progress["last_action_id"] = move.action_id
+                    self.target_progress[progress_key] = progress
             elif (self.player.confidence >= .65 and
                     dist(point, target.point) <= max(12, self.player.size + target.size)):
-                outcome = ("collected" if kind == "collect" else
-                    "interaction_completed" if kind == "interact" else "target_disappeared_near")
+                outcome = ("target_disappeared_near" if kind == "collect" else
+                    "target_disappeared" if kind in {"approach", "avoid"} else
+                    "interaction_effect_unconfirmed")
+            elif kind == "interact" and "interact" in move.strategies:
+                outcome = "interaction_effect_observed"
+            elif kind == "attack" and "attack" in move.strategies:
+                outcome = "attack_effect_observed"
             else:
                 outcome = "target_lost"
             key = kind, descriptor
-            if outcome in {"distance_improved", "distance_worsened", "unchanged"}:
-                signal = {"distance_improved": 1, "distance_worsened": 0, "unchanged": .25}[outcome]
+            target_identity = kind, descriptor, target.id
+            if outcome in {"distance_improved", "temporary_detour", "collected",
+                           "interaction_completed", "interaction_effect_observed",
+                           "attack_effect_observed"}:
+                self.target_failures.pop(target_identity, None)
+                self.target_failure_positions.pop(target_identity, None)
+            elif outcome in {"movement_away", "no_progress", "movement_unconfirmed",                              "target_lost", "reached"}:
+                             "target_lost", "reached"}:
+                self.target_failures[target_identity] = self.target_failures.get(
+                    target_identity, 0) + 1
+                self.target_failure_positions[target_identity] = (
+                    current.point if current else target.point)
+            if outcome in {"distance_improved", "movement_away", "no_progress",
+                           "temporary_detour"}:
+                signal = {"distance_improved": 1, "movement_away": 0,
+                    "no_progress": .25, "temporary_detour": .65}[outcome]
                 self.reliability[key] = .85 * self.reliability.get(key, .65) + .15 * signal
             outcomes.append({"behaviour": kind, "target_id": target.id,
                              "descriptor": descriptor, "priority": priority,
@@ -382,11 +471,13 @@ class BehaviourController:
                 if self.selected_target == (kind, descriptor, target.id):
                     self.selected_target = None
                     self.selected_target_point = None
-        if not outcomes and not blocked:
+        if not outcomes and not blocked and not movement_attempted:
             return None
         result = {"blocked": blocked, "displacement": displacement,
                   "input_execution_completed": move.confirmed_at is not None,
                   "movement_confirmed": bool(move.moved), "outcomes": outcomes,
+                  "movement_status": ("unreliable_localization" if not localization_reliable else
+                    "moved" if move.moved else "blocked" if blocked else "no_movement"),
                   "guided_behaviours": move.strategies}
         if move.strategies or blocked:
             self.evidence.append(result)
@@ -399,8 +490,10 @@ class BehaviourController:
                     self.strategy["controls"]["motion"] == "discrete")
 
     def targets(self):
+        if self.player is None or self.player.confidence < .65:
+            return ()
         visible_ids = {(kind, identity, obj.id) for kind, identity, objects, _priority
-                       in self.visible for obj in objects}
+                       in self.visible for obj in objects if obj.confidence >= .65}
         # A fresh visual detection is evidence that a previously resolved target
         # remains actionable. Keep resolved identities across brief detector gaps.
         for identity in visible_ids:
@@ -411,7 +504,44 @@ class BehaviourController:
         candidates = []
         selected = None
         for visible_index, (kind, identity, detected, priority) in enumerate(self.visible):
-            detected = list(detected)
+            detected = [obj for obj in detected if obj.confidence >= .65]
+            if not detected:
+                continue
+            detected_ids = {obj.id for obj in detected}
+            for prior_identity, failure_count in tuple(self.target_failures.items()):
+                if (prior_identity[:2] != (kind, identity) or
+                        prior_identity[2] in detected_ids):
+                    continue
+                prior_point = self.target_failure_positions.get(prior_identity)
+                nearby = [obj for obj in detected if prior_point is not None and
+                    dist(prior_point, obj.point) <= max(20.0, obj.size * 2.5)]
+                if nearby:
+                    replacement = min(nearby,
+                        key=lambda obj: dist(prior_point, obj.point))
+                    current_identity = (kind, identity, replacement.id)
+                    self.target_failures[current_identity] = max(failure_count,
+                        self.target_failures.get(current_identity, 0))
+                    self.target_failure_positions[current_identity] = replacement.point
+                    self.target_failures.pop(prior_identity, None)
+                    self.target_failure_positions.pop(prior_identity, None)
+                    if self.selected_target == prior_identity:
+                        self.selected_target = current_identity
+            actionable = []
+            for obj in detected:
+                target_identity = kind, identity, obj.id
+                if self.target_failures.get(target_identity, 0) >= 3:
+                    prior_point = self.target_failure_positions.get(target_identity)
+                    if prior_point is None or dist(prior_point, obj.point) <= max(20, obj.size * 2.5):
+                        if self.selected_target == target_identity:
+                            self.selected_target = None
+                            self.selected_target_point = None
+                        continue
+                    self.target_failures.pop(target_identity, None)
+                    self.target_failure_positions.pop(target_identity, None)
+                actionable.append(obj)
+            detected = actionable
+            if not detected:
+                continue
             for resolved_identity in tuple(self.resolved_targets):
                 if resolved_identity[:2] != (kind, identity):
                     continue
@@ -485,6 +615,94 @@ class BehaviourController:
                 direction[1] += vector[1]
         return tuple(direction)
 
+    def _position_cell(self, point):
+        cell_size = max(12.0, min(self.viewport) * .08)
+        return tuple(round(value / cell_size) for value in point)
+
+    def _edge_key(self, point, keys):
+        return self._position_cell(point), tuple(sorted(keys))
+
+    def _edge_blocked(self, point, keys):
+        edge = self._edge_key(point, keys)
+        blocked_until = self.blocked.get(edge, 0.0)
+        oscillating_until = self.oscillating_edges.get(edge, 0.0)
+        return max(blocked_until, oscillating_until) > self.now
+
+    def _target_direct_blocked(self, target, origin):
+        vector = tuple(target[2].point[index] - origin[index] for index in (0, 1))
+        magnitude = hypot(*vector)
+        if magnitude < 1:
+            return False
+        candidates = []
+        for row in self.strategy["controls"]["movement"]:
+            direction = DIRECTION[row["direction"]]
+            alignment = sum(a * b for a, b in zip(direction, vector)) / magnitude
+            candidates.append((alignment, (row["key"],)))
+        alignment, keys = max(candidates, default=(-1.0, ()), key=lambda row: row[0])
+        return alignment >= .7 and bool(keys) and self._edge_blocked(origin, keys)
+
+    def _record_transition(self, move, destination):
+        source = self._position_cell(move.origin)
+        destination_cell = self._position_cell(destination)
+        if source == destination_cell:
+            return
+        self.movement_transitions.append({"from": source, "to": destination_cell,
+            "from_position": tuple(move.origin), "to_position": tuple(destination),
+            "keys": move.keys, "action_id": move.action_id, "at": self.now})
+        rows = list(self.movement_transitions)[-4:]
+        if (len(rows) == 4 and rows[0]["from"] == rows[2]["from"] and
+                rows[0]["to"] == rows[2]["to"] and rows[1]["from"] == rows[3]["from"] and
+                rows[1]["to"] == rows[3]["to"] and rows[0]["from"] == rows[1]["to"] and
+                rows[0]["to"] == rows[1]["from"]):
+            for row in rows:
+                edge = (row["from"], row["keys"])
+                self.oscillating_edges[edge] = self.now + 4.0
+
+    def apply_measurement_feedback(self, measurements):
+        """Attach positive, execution-attributed objective evidence to action targets."""
+        if not isinstance(measurements, dict):
+            return []
+        try:
+            reward = float(measurements.get("reward") or 0)
+        except (TypeError, ValueError):
+            return []
+        if not isfinite(reward) or reward <= 0:
+            return []
+        confirmed = []
+        request_id = str(measurements.get("request_id") or "unknown")
+        indicator_changes = dict(measurements.get("indicator_changes") or {})
+        resource_increased = any(isinstance(value, (int, float)) and
+            not isinstance(value, bool) and value > 0 for value in indicator_changes.values())
+        for action_id in measurements.get("attributed_action_ids", ()) or ():
+            action_id = str(action_id)
+            dedupe_key = (request_id, action_id)
+            if dedupe_key in self.measurement_confirmed_actions:
+                continue
+            identities = self.action_targets.get(action_id, ())
+            if not identities:
+                continue
+            self.measurement_confirmed_actions.add(dedupe_key)
+            for kind, descriptor, target_id in identities:
+                identity = kind, descriptor, target_id
+                self.target_failures.pop(identity, None)
+                self.target_failure_positions.pop(identity, None)
+                outcome = ("resource_increase_confirmed" if resource_increased and
+                    kind == "collect" else "objective_progress_confirmed")
+                row = {"behaviour": kind, "target_id": target_id,
+                    "descriptor": descriptor, "outcome": outcome,
+                    "action_id": action_id,
+                    "measurement_request_id": request_id,
+                    "indicator_changes": indicator_changes}
+                if outcome == "resource_increase_confirmed":
+                    self.resolved_targets.add(identity)
+                    if self.selected_target == identity:
+                        self.selected_target = None
+                        self.selected_target_point = None
+                self.evidence.append({"outcome": outcome,
+                    "action_id": action_id, "outcomes": [row]})
+                confirmed.append(row)
+        return confirmed
+
     def evaluate(self, step, targets):
         """Return an executable step and its potential benefit from current pixels."""
         keys = self.movement_keys(step)
@@ -495,11 +713,13 @@ class BehaviourController:
                 changed["keys"] = list(dict.fromkeys([*step.get("keys", ()), shoot]))
                 return changed, .5, .8, ("shoot",)
             return step, 0.0, 0.0, ()
+        if self.player.confidence < .65:
+            return step, 0.0, 0.0, ()
         origin = self.player.point
         controls = self.strategy["controls"]
         width, height = self.viewport
         end = origin
-        if keys and self.blocked.get(keys, 0) <= self.now:
+        if keys and not self._edge_blocked(origin, keys):
             dx, dy = self.effects.get(keys, (0.0, 0.0))
             if keys not in self.effects:
                 scale = max(6, min(width, height) * .033)
@@ -531,10 +751,22 @@ class BehaviourController:
         scores, weights, active = [], [], []
         for row in targets:
             kind, identity, target = row[:3]
+            if target.confidence < .65:
+                continue
             priority = row[3] if len(row) > 3 else 1.0
             before = dist(origin, target.point)
             after = dist(end, target.point)
             gain = (before - after) / max(8, dist(origin, end))
+            direct_blocked = self._target_direct_blocked(
+                (kind, identity, target, priority), origin)
+            movement_vector = self._expected_direction(keys)
+            target_vector = tuple(target.point[index] - origin[index] for index in (0, 1))
+            alignment = (sum(a * b for a, b in zip(movement_vector, target_vector)) /
+                max(1e-6, hypot(*movement_vector) * hypot(*target_vector)))
+            if direct_blocked and keys and abs(alignment) < .75:
+                # A sideways step is useful when the shortest route is blocked,
+                # even if it temporarily increases distance to the target.
+                gain = max(gain, .25)
             if kind == "avoid":
                 danger = 1 / (1 + before / (min(width, height) * .16))
                 gain *= -1.7 * danger
@@ -557,9 +789,9 @@ class BehaviourController:
             scores.append(.25)
             weights.append(.85)
             active.append("shoot")
-        if self.blocked.get(keys, 0) > self.now:
-            scores.append(-.9)
-        return changed, sum(scores), max(weights, default=0), tuple(dict.fromkeys(active))
+        edge_blocked = bool(keys) and self._edge_blocked(origin, keys)
+        return changed, sum(scores) - (1.25 if edge_blocked else 0), \
+            max(weights, default=0), tuple(dict.fromkeys(active))
 
     def dispatched(self, step, strategies, action_id=None, targets=None):
         if not self.player:
@@ -570,4 +802,11 @@ class BehaviourController:
             self.targets() if targets is None else tuple(targets),
             self.player.confidence, self.player.point, strategies=strategies,
             action_id=action_id)
+        if action_id:
+            self.action_targets[str(action_id)] = tuple(
+                (row[0], row[1], row[2].id) for row in self.pending.targets)
+            while len(self.action_targets) > 128:
+                expired = next(iter(self.action_targets))
+                self.action_targets.pop(expired)
+                self.measurement_confirmed_actions.discard(expired)
         return True

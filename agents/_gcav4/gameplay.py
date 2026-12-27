@@ -237,6 +237,9 @@ class GcaV4GameplayMixin:
         if self.behaviour.settling:
             return self._decision(None, "movement_settling")
         else:
+            if not self.behaviour.strategy:
+                self.explorer.restrict_active_keys(self._gameplay_keys,
+                    discrete_movement=self._initial_discrete_movement)
             arm_scores = self._ucb_scores()
             selection = self.behaviour_choice(arm_scores)
             chosen_arm = selection["arm"]
@@ -262,6 +265,9 @@ class GcaV4GameplayMixin:
             "arm": list(chosen_arm), "player_located": self.behaviour.player is not None,
             "localization_source": self.behaviour.localization_source,
             "target_count": sum(len(row[2]) for row in self.behaviour.visible),
+            "active_control_keys": sorted(self.explorer.brief.get("keys", ())),
+            "discrete_movement": bool(self.explorer._discrete_movement),
+            "candidate_arm_count": len(self.explorer.arms),
             "behaviours": list(kinds), "action": native,
             "observation_id": source_id})
         targets = self.behaviour.targets()
@@ -364,16 +370,22 @@ class GcaV4GameplayMixin:
                     "kinds": (), "targets": ()}
         targets = controller.targets()
         behaviour_scores, proposals, confidence = {}, {}, 0.0
+        blocked_arms = set()
         for arm in scores:
             step = _arm_step(arm, self.explorer, self._game_info, self._viewport)
             proposed, score, quality, kinds = controller.evaluate(step, targets)
             behaviour_scores[arm] = score
             proposals[arm] = proposed, kinds, targets
             confidence = max(confidence, quality)
+            movement_keys = controller.movement_keys(proposed)
+            if movement_keys and controller._edge_blocked(controller.player.point,
+                    movement_keys):
+                blocked_arms.add(arm)
         reliability = (sum(controller.reliability.values()) / len(controller.reliability)
                        if controller.reliability else 0.7)
         weight = self._guidance_weight * confidence * max(0.2, min(1.0, reliability))
-        selected = combine_scores(scores, behaviour_scores, weight)
+        available = {arm: value for arm, value in scores.items() if arm not in blocked_arms}
+        selected = combine_scores(available or scores, behaviour_scores, weight)
         self._last_guidance_weight = weight
         return {"arm": selected, "step": proposals[selected][0],
                 "kinds": proposals[selected][1], "targets": proposals[selected][2]}

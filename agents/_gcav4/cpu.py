@@ -86,7 +86,8 @@ class V4UCBExplorer:
 
     def reset_game(self, info: Mapping[str, Any] | None, *,
                    allowed_keys: set[str] | None = None,
-                   allow_mouse: bool | None = None) -> None:
+                   allow_mouse: bool | None = None,
+                   discrete_movement: bool = False) -> None:
         self.last_elapsed = float("inf")
         self.previous = None
         self.previous_observation_id = None
@@ -127,6 +128,7 @@ class V4UCBExplorer:
         self._last_selection_details: dict[str, Any] = {}
         self.rng = random.Random(self.seed)
         self._use_default_keys = allowed_keys is None
+        self._discrete_movement = bool(discrete_movement)
         viewport = (int((info or {}).get("width", 1600)),
                     int((info or {}).get("height", 1000)))
         self.brief = _parse_brief(" ".join((str((info or {}).get("controls") or ""),
@@ -140,7 +142,13 @@ class V4UCBExplorer:
         self.last_kind = "skip"
 
     def install_control_bindings(self, controls, allowed_keys, mouse_buttons):
-        """Add UCB arms from validated V8 bindings supported by the game."""
+        """Install only actions supported by the accepted V8 bindings.
+
+        Lifecycle and generic exploration keys may have been present before a
+        strategy was accepted. They must not remain selectable during active
+        gameplay. Learned statistics stay available if a binding is restored
+        by a later strategy.
+        """
         allowed = {str(key) for key in allowed_keys}
         keys = {row["key"] for row in controls.get("movement", ())
                 if row.get("key") in allowed}
@@ -158,9 +166,16 @@ class V4UCBExplorer:
         self.brief["keys"] = sorted(keys)
         self.brief["mouse_buttons"] = sorted(buttons)
         self.brief["mouse"] = bool(buttons)
+        self._discrete_movement = controls.get("motion") == "discrete"
         self.brief["fire"] = bool(controls.get("shoot", {}).get("key") in allowed or
                                    controls.get("shoot", {}).get("mouse_button") in buttons)
-        self.arms = list(dict.fromkeys([*self.arms, *self._build_arms()]))
+        self.arms = self._build_arms()
+
+    def restrict_active_keys(self, allowed_keys, *, discrete_movement: bool) -> None:
+        """Rebuild the selectable action pool from the current safe controls."""
+        self.brief["keys"] = sorted({str(key) for key in allowed_keys})
+        self._discrete_movement = bool(discrete_movement)
+        self.arms = self._build_arms()
 
     def reset_score_baseline(self, *, reason: str = "unspecified",
                              source_observation_id: str | None = None,
@@ -759,13 +774,14 @@ class V4UCBExplorer:
         arms: list[tuple[Any, ...]] = [("idle",)]
         arms.extend(("keys", (key,)) for key in keys)
         movement = [key for key in keys if key in ARROWS or key in WASD]
-        for first in movement:
-            for second in movement:
-                if first >= second:
-                    continue
-                if {first, second} not in ({"ArrowLeft", "ArrowRight"},
-                    {"ArrowUp", "ArrowDown"}, {"a", "d"}, {"w", "s"}):
-                    arms.append(("keys", (first, second)))
+        if not self._discrete_movement:
+            for first in movement:
+                for second in movement:
+                    if first >= second:
+                        continue
+                    if {first, second} not in ({"ArrowLeft", "ArrowRight"},
+                        {"ArrowUp", "ArrowDown"}, {"a", "d"}, {"w", "s"}):
+                        arms.append(("keys", (first, second)))
         if "Space" in keys:
             arms.extend(("keys", (key, "Space")) for key in movement[:4])
         if self.brief["mouse"]:
