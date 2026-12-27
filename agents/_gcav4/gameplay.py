@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Any, Mapping
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from harnesses.actions import ActionPlan
 from harnesses.base import Decision
@@ -41,6 +41,7 @@ class GcaV4GameplayMixin:
         self._ocr_source = None
         self._ocr_results: dict[str, dict[str, Any]] = {}
         self._ocr_image = None
+        self._last_ocr_submitted_at = float("-inf")
         self._metrics = {}
 
     def _reset_episode_state(self) -> None:
@@ -75,13 +76,21 @@ class GcaV4GameplayMixin:
     @staticmethod
     def _tesseract(image_bytes: bytes, executable: str) -> dict[str, Any]:
         """Recognize lifecycle text and word boxes from one screenshot."""
-        completed = subprocess.run([executable, "stdin", "stdout", "--psm", "6", "tsv"],
-            input=image_bytes, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        # Game art can cover most of the screen with texture. Binary contrast
+        # keeps the sparse lifecycle text while making full-frame TSV fast.
+        with Image.open(io.BytesIO(image_bytes)) as source:
+            width, height = source.size
+            prepared = ImageOps.autocontrast(source.convert("L")).point(
+                lambda value: 255 if value > 160 else 0)
+            buffer = io.BytesIO()
+            prepared.save(buffer, format="PNG")
+            ocr_bytes = buffer.getvalue()
+        completed = subprocess.run([executable, "stdin", "stdout", "--psm", "6",
+            "-c", "tessedit_create_tsv=1"],
+            input=ocr_bytes, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             timeout=3.0, check=False)
         if completed.returncode:
             raise RuntimeError(completed.stderr.decode("utf-8", "replace")[:250])
-        with Image.open(io.BytesIO(image_bytes)) as image:
-            width, height = image.size
         rows = csv.DictReader(io.StringIO(completed.stdout.decode("utf-8", "replace")),
                               delimiter="\t")
         boxes, words = [], []
@@ -108,6 +117,9 @@ class GcaV4GameplayMixin:
             return
         if not self._tesseract_executable:
             return
+        if float(observation.t) - self._last_ocr_submitted_at < 1.0:
+            return
+        self._last_ocr_submitted_at = float(observation.t)
         source_id = str(getattr(observation, "observation_id", "") or f"t:{observation.t}")
         self._ocr_source = source_id
         self._ocr_image = bytes(image)

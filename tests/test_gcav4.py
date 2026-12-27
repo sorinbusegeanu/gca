@@ -297,3 +297,28 @@ def test_abti_configuration_checks_v4_prompt_and_actual_backend_model():
     config["gcastarter_strategic_prompt_variant"] = "v7"
     assert {item["field"] for item in _profile_mismatches(config)} == {
         "model", "gcastarter_strategic_prompt_variant"}
+
+
+def test_v401_tesseract_recognizes_lifecycle_text_without_script_or_ppocr_modules():
+    import importlib.util
+    import shutil
+    from io import BytesIO
+
+    import pytest
+    from PIL import Image, ImageDraw
+
+    from agents._gcav4.gameplay import GcaV4GameplayMixin
+
+    assert importlib.util.find_spec("agents._gcav4.strategic_scripts") is None
+    assert importlib.util.find_spec("agents._gcav4.ppocr_service") is None
+    assert importlib.util.find_spec("agents._gcav4.ppocr_worker") is None
+    executable = shutil.which("tesseract")
+    if executable is None:
+        pytest.skip("Tesseract is not installed")
+    image = Image.new("RGB", (1000, 600), "black")
+    ImageDraw.Draw(image).text((280, 270), "Press Any Key to Begin!", fill="white")
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+    result = GcaV4GameplayMixin._tesseract(buffer.getvalue(), executable)
+    assert result["state"] == "start"
+    assert "begin" in result["text"].casefold()
