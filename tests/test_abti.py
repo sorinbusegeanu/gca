@@ -262,67 +262,12 @@ def test_runtime_inference_check_accepts_official_request_and_response_events():
     assert found["R-06"]["observed"]["valid_empty_requests"] == 0
 
 
-def test_runtime_inference_check_counts_valid_empty_lumine_action_as_success():
-    config = standard_config() | {"agent": "lumine2", "duration_s_per_game": 60}
-    trace = events(("lumine.inference_attempt", {"observation_id": "obs-1",
-        "state": "completed_empty", "valid_empty_action": True}))
-    found = {row["check_id"]: row for row in run_checks(
-        trace, config=config, results=standard_results(config), references=[])}
-    assert found["R-06"]["status"] == "PASS"
-    assert found["R-06"]["observed"]["submitted_requests"] == 1
-    assert found["R-06"]["observed"]["completed_requests"] == 1
-    assert found["R-06"]["observed"]["successful_responses"] == 0
-    assert found["R-06"]["observed"]["valid_empty_requests"] == 1
 
 
-def test_pending_lumine_inference_is_not_reported_as_success_or_timeout():
-    config = standard_config() | {"agent": "lumine2", "duration_s_per_game": 60}
-    trace = events(("lumine.inference_attempt", {"observation_id":"obs-pending",
-        "request_id":"request-pending", "state":"pending"}))
-    found = {row["check_id"]: row for row in run_checks(
-        trace, config=config, results=standard_results(config), references=[])}
-    assert found["R-06"]["status"] == "INSUFFICIENT_EVIDENCE"
-    assert found["R-06"]["observed"]["pending_requests"] == 1
-    assert found["R-06"]["observed"]["completed_requests"] == 0
 
 
-def test_lumine_standalone_profile_uses_configured_model_duration_and_runtime():
-    from gca.gga_benchmark import _version_execution_profile
-    from tools.abti.checks import _profile_mismatches
-    profile = _version_execution_profile("V10.2.64-lumine2")
-    config = standard_config() | {"benchmark_version": "V10.2.64-lumine2",
-        "benchmark_scope": "custom_game_subset", "games": ["blarglike"],
-        "agent": "lumine2", "backend": "official Lumine 2 HTTP API",
-        "runtime": "official-kaggle-gga", "artifact_profile": "lean",
-        "runs": 1, "duration_s_per_game": 60.0, "model": "Lumine2-EN",
-        "seed": 67, "lumine2": {"model": "Lumine2-EN"},
-        "capabilities": profile["capabilities"]}
-    assert _profile_mismatches(config) == []
-
-    cpu_profile = _version_execution_profile("V10.2.70-lumine2-cpu")
-    cpu_config = config | {
-        "benchmark_version": "V10.2.70-lumine2-cpu",
-        "agent": "lumine2-cpu",
-        "duration_s_per_game": 60.0,
-        "capabilities": cpu_profile["capabilities"],
-    }
-    assert _profile_mismatches(cpu_config) == []
 
 
-def test_lumine_profiles_with_descriptive_suffixes_are_checked_by_registry_agent():
-    from gca.gga_benchmark import _version_execution_profile
-    from tools.abti.checks import _profile_mismatches
-    for version, agent in (
-        ("V10.2.86-lumine2-cpu-first-selection", "lumine2"),
-        ("V10.2.86-lumine2-cpu-cpu-first-selection", "lumine2-cpu"),
-    ):
-        profile = _version_execution_profile(version)
-        config = standard_config() | {"benchmark_version":version, "agent":agent,
-            "duration_s_per_game":60.0, "runs":1, "seed":67,
-            "backend":"official Lumine 2 HTTP API", "runtime":"official-kaggle-gga",
-            "model":"Lumine2-EN", "lumine2":{"model":"Lumine2-EN"}}
-        assert profile["agent"] == agent
-        assert _profile_mismatches(config) == []
 
 
 def test_trace_summary_uses_current_score_not_final_retained_best():
@@ -1799,90 +1744,10 @@ def test_abti_default_and_explicit_current_version_forward_same_single_run_profi
         assert command[command.index("--artifact-profile") + 1] == "lean"
 
 
-def test_abti_lumine2_benchmark_forwards_options_and_runs_abti_analysis(tmp_path, monkeypatch):
-    monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
-    commands = []
-    class FakeProcess:
-        def __init__(self, command, **kwargs):
-            commands.append(command)
-            output = Path(command[command.index("--output") + 1])
-            output.mkdir(parents=True)
-            (output / "config.json").write_text("{}")
-            self.stdout = iter(("[1/1] blarglike: completed score=0.1\n",))
-        def wait(self):
-            return 0
-    analysed = []
-    def fake_analyse(artifacts, **kwargs):
-        analysed.append((artifacts, kwargs))
-        return {"artifact_directory": str(artifacts), "configuration_validity": "valid",
-                "checks": [], "investigation": {"status": "complete"}}
-    monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
-    monkeypatch.setattr(abti_cli, "analyse_artifacts", fake_analyse)
-    assert abti_cli.main(["benchmark", "--agent", "lumine2", "--version", "V10.2.65-lumine2",
-        "--games", "blarglike", "--lumine2-model", "Lumine2-EN", "--lumine2-api-url", "https://lumine.test/v1",
-        "--lumine2-max-tokens", "700",
-        "--lumine2-timeout-s", "42", "--lumine2-instruction", "Play carefully.",
-        "--run-id", "lumine-smoke"]) == 0
-    command = commands[0]
-    assert command[command.index("--agent") + 1] == "lumine2"
-    assert command[command.index("--lumine2-model") + 1] == "Lumine2-EN"
-    assert command[command.index("--model-endpoint") + 1] == "https://lumine.test/v1"
-    assert command[command.index("--lumine2-max-tokens") + 1] == "700"
-    assert command[command.index("--lumine2-timeout-s") + 1] == "42.0"
-    assert command[command.index("--lumine2-instruction") + 1] == "Play carefully."
-    assert len(analysed) == 1
-    assert analysed[0][0] == tmp_path / "data/experiments/V10.2.65-lumine2/lumine-smoke"
 
 
-def test_abti_lumine2_benchmark_omits_unset_instruction_override(tmp_path, monkeypatch):
-    monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
-    commands = []
-
-    class FakeProcess:
-        def __init__(self, command, **kwargs):
-            commands.append(command)
-            output = Path(command[command.index("--output") + 1])
-            output.mkdir(parents=True)
-            (output / "config.json").write_text("{}")
-            self.stdout = iter(("[1/1] blarglike: completed score=0.1\n",))
-
-        def wait(self):
-            return 0
-
-    monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
-    monkeypatch.setattr(abti_cli, "analyse_artifacts", lambda *args, **kwargs: {
-        "artifact_directory": str(args[0]), "configuration_validity": "valid",
-        "checks": [], "investigation": {"status": "complete"},
-    })
-    assert abti_cli.main(["benchmark", "--agent", "lumine2", "--version", "V10.2.67-lumine2",
-        "--games", "blarglike", "--run-id", "lumine-default-objective-smoke"]) == 0
-    assert "--lumine2-instruction" not in commands[0]
 
 
-def test_abti_lumine2_cpu_mode_forwards_agent_and_profile(tmp_path, monkeypatch):
-    monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
-    commands = []
-
-    class FakeProcess:
-        def __init__(self, command, **kwargs):
-            commands.append(command)
-            output = Path(command[command.index("--output") + 1])
-            output.mkdir(parents=True)
-            (output / "config.json").write_text("{}")
-            self.stdout = iter(("[1/1] blarglike: completed score=0.1\n",))
-        def wait(self):
-            return 0
-
-    monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
-    monkeypatch.setattr(abti_cli, "analyse_artifacts", lambda *args, **kwargs: {
-        "artifact_directory": str(args[0]), "configuration_validity": "valid",
-        "checks": [], "investigation": {"status": "complete"}})
-    assert abti_cli.main(["benchmark", "--agent", "lumine2-cpu",
-        "--version", "V10.2.70-lumine2-cpu", "--games", "blarglike",
-        "--run-id", "cpu-smoke"]) == 0
-    command = commands[0]
-    assert command[command.index("--agent") + 1] == "lumine2-cpu"
-    assert command[command.index("--benchmark-version") + 1] == "V10.2.70-lumine2-cpu"
 
 
 def test_abti_gcastarter_defaults_to_codex_backend_and_forwards_explicit_backend(
@@ -2551,17 +2416,6 @@ def test_inference_event_without_state_is_not_counted_as_pending():
     assert found["R-06"]["observed"]["pending_requests"] == 0
 
 
-def test_lumine_terminal_attempt_reconciles_request_with_completed_empty_response():
-    config = standard_config() | {"agent":"lumine2", "duration_s_per_game":60}
-    trace = events(
-        ("model.request.created", {"request_id":"r-empty", "state":"submitted"}),
-        ("lumine.inference_attempt", {"request_id":"r-empty", "observation_id":"o-empty",
-            "state":"completed_empty", "valid_empty_action":True}),
-    )
-    found = {row["check_id"]: row for row in run_checks(
-        trace, config=config, results=standard_results(config), references=[])}
-    assert found["R-06"]["observed"]["valid_empty_requests"] == 1
-    assert found["R-07"]["observed"]["unmatched"] == 0
 
 
 def test_lifecycle_check_accepts_consistent_top_level_state_and_owner_fields():

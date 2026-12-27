@@ -35,16 +35,15 @@ These capabilities represent the architectural direction. Implement them increme
 Follow an incremental, experiment-driven approach inspired by VISTA.
 
 - Establish a reproducible baseline before introducing architectural improvements.
-- Introduce one meaningful capability per experiment.
-- Formulate a clear hypothesis for each architectural change.
-- Evaluate improvements against the previous baseline.
+- Keep implementation changes focused on correctness and confirmed gameplay needs.
+- Compare gameplay score with the previous baseline when score optimization is requested.
 - Preserve successful implementations and experiment configurations.
 - Investigate regressions using recorded gameplay sessions.
 - Prioritize improvements supported by measurable results.
+- Drive current development from gameplay results, confirmed implementation defects and explicit project-owner requests.
 - For gameplay performance improvements, benchmark regressions and iterative ABTI corrective development, use the [`gca-score-optimization`](.agents/skills/gca-score-optimization/SKILL.md) skill. Treat measurable gameplay score improvement as the primary experimental objective and capability validation as supporting evidence.
 - Introduce additional abstractions and complexity when justified by demonstrated requirements.
-- Use [`docs/roadmap.md`](docs/roadmap.md) as the authoritative version sequence, scope and acceptance record. Preserve historical revision and benchmark identities; propose roadmap scope changes for owner review rather than inferring approval from an ABTI finding.
-- Increment the active development version whenever changing code or fixing a bug. Use semantic patch increments for corrections within the same capability scope (for example, `V10.2.0` to `V10.2.1`); use a new minor version for a new capability milestone and a major version only for an approved breaking change. Register each new benchmark profile, make it the current default when it supersedes the active profile, and update its experiment record and regression tests. Preserve older profile labels, configurations, benchmark artifacts and result rows; never rewrite historical results. Record gameplay performance as unvalidated until the corresponding benchmark has actually run.
+- Use Git commits as the implementation history. Keep benchmark profile identities explicit when a configuration or protocol needs a distinct comparison; preserve older profile labels, configurations, artifacts and result rows, and never rewrite historical results. Record gameplay performance as unvalidated until the corresponding benchmark has actually run.
 
 ## 4. Repository guidelines
 
@@ -210,9 +209,8 @@ the generated row to the 300-second section. A 600-second duration remains suppo
 for historical protocol runs and writes to the original section. The writer rejects
 duplicate labels within a section. Run `python -m tools.abti.cli benchmark --version
 Vx.y` for gameplay plus complete ABTI analysis, or `python -m tools.abti.cli analyse
-<artifact-directory>` to analyse saved gameplay without rerunning it. Document
-configuration changes, scoring limits and comparison with the previous version in
-the corresponding experiment record.
+<artifact-directory>` to analyse saved gameplay without rerunning it. Use ABTI
+reports for experimental evidence and comparisons.
 
 Evaluate generalist capabilities using the same agent execution path across games.
 
@@ -226,19 +224,31 @@ Preserve held-out games for independent generalization assessment.
 - Provide structured logging and actionable error messages.
 - Implement automated tests for critical functionality.
 - Validate changes through tests and relevant gameplay experiments.
+
+### Test execution
+
+Run the retained V4 and shared-runtime suite from the repository root with:
+
+```bash
+.venv/bin/python -m pytest -q
+```
+
+The suite covers V4 policy behavior, browser/runtime interfaces, inference,
+perception, action execution, lifecycle handling, benchmark reporting, ABTI and
+trace persistence. It excludes tests for retired agent generations and unrelated
+dataset or training workflows.
 - Document architectural decisions, assumptions and known limitations.
 - Maintain backward compatibility where practical.
-- Update relevant documentation when functionality changes.
+- Update architecture documentation when the architecture changes.
+- Update `README.md` when installation, configuration or execution instructions change.
 
-## 11. Incremental development roadmap
+## 11. Historical documentation
 
-Follow the version history, revised V8.0–V12 sequence, implementation status,
-dependencies and measurable acceptance criteria in [`docs/roadmap.md`](docs/roadmap.md).
-Revision 2.20 assigns V9 to the official Kaggle GGA runtime and shared agent adapter;
-spatial/world modelling is V10, persistent skills V11 and policy optimization V12.
-Keep dataset acquisition and local VLM benchmarking independent; model training is
-outside the current roadmap. ABTI findings inform corrective work and proposed
-refinements but do not authorize roadmap scope changes.
+Historical roadmaps, experiment notes, design proposals and review logs are
+preserved under `docs/archive/` for reference. They are not active scope or
+maintenance requirements. Use Git commits for implementation history and ABTI
+reports for experimental evidence. Choose current work from gameplay results,
+confirmed implementation defects and explicit project-owner requests.
 
 ## 12. Working instructions
 
@@ -295,12 +305,11 @@ Execute only the initiatives requested by the project owner.
 
 ### Staged ABTI investigation
 
-ABTI persists deterministic evidence before roadmap-aware classification, then
-investigates selected issues independently and consolidates persisted results.
+ABTI persists deterministic evidence before issue classification, then investigates
+selected issues independently and consolidates persisted results.
 Resume a saved run with `python -m tools.abti.cli analyse <artifact-directory>
 --report-label <label>`. Set `--timeout-s`, `--total-investigation-budget-s`,
 and `--max-issues` to control the analysis. Use `--refresh-classification` or
 `--rerun-issue <issue-id>` for targeted reruns. The versioned manifest and
 stage artifacts reside under the run's `abti/<label>/staged-investigation/`.
-Investigations are read-only and propose issue-register updates. Apply roadmap
-changes and corrective development only with explicit approval.
+Investigations are read-only and propose issue-register updates. Confirmed defects can guide corrective work when requested by the project owner.

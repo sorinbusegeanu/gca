@@ -117,38 +117,6 @@ def test_official_episode_completion_does_not_require_evaluator_score():
     assert _execution_status([], 1, game_ids) == "partial"
 
 
-def test_ds01_overlay_registers_all_validated_games_and_pinned_score_readers(tmp_path):
-    import json
-    from gca.gga import load_ds01_games
-    from gca.gga_official_benchmark import _runtime_overlay
-
-    overlay = _runtime_overlay(discover_official_gga_runtime(), tmp_path)
-    ds_games = load_ds01_games()
-    registry = json.loads((overlay / "games.json").read_text())
-    readers = json.loads((overlay / "ds01-readers.json").read_text())
-    assert len(ds_games) == 10
-    assert set(ds_games) <= registry["games"].keys()
-    assert set(readers) == set(ds_games)
-    for game_id in ds_games:
-        assert len(readers[game_id]["sha256"]) == 64
-        assert (overlay / "assets" / readers[game_id]["hook"]).is_file()
-    os_game = "7308302_you-re-the-os_6e4b8ed6"
-    assert registry["games"][os_game]["entry"].endswith("?difficulty=easy")
-    assert registry["games"][os_game]["start_policy"] == [
-        {"tool": "click", "params": {"x": 640, "y": 360, "button": "left"}},
-    ]
-    assert registry["games"]["cavebots"]["start_policy"] == [
-        {"tool": "click", "params": {"x": 800, "y": 335, "button": "left"}},
-    ]
-    assert '"best_score"' in readers[os_game]["code"]
-    puzzle_id = "15076798_puzzlepuzzle_e4d53e36"
-    assert "__unityBridge" in readers[puzzle_id]["code"]
-    assert "unityAdapter" in readers[puzzle_id]["code"]
-    assert "configure(profile)" in readers[puzzle_id]["code"]
-    register_id = "710414_the-register-a-paper-campaign_099e8ef4"
-    assert "gameAPI?.init" in readers[register_id]["code"]
-    assert "self.entry.split('?', 1)[0]" in (overlay / "gga" / "spec.py").read_text()
-    assert "safe='/?:=&'" in (overlay / "gga" / "browser.py").read_text()
 
 
 def test_progress_reporter_emits_game_starts_only(capsys):

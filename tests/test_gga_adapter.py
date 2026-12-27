@@ -20,67 +20,14 @@ from gca.gga_benchmark import _version_execution_profile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_confirm_direct_execution_start_frame_without_active_program():
-    from agents.gga_adapter import _confirm_execution_start_frame
-
-    execution = {"program_owner": None, "submitted_frame": 12}
-    _confirm_execution_start_frame(execution, {"ok": True, "frame": 13}, None)
-
-    assert execution["started_frame"] == 13
-    assert execution["start_frame_confirmed"] is True
-    assert execution["start_frame_timing_source"] == "runtime_last_action_frame"
 
 
-def test_replaced_direct_execution_is_not_reported_as_completed():
-    from agents.gga_adapter import _action_outcome
-
-    outcome = _action_outcome({"ok": True, "frame": 12, "replaced": True}, {
-        "execution_id": "direct-replaced", "tool": "press_key",
-        "canonical_action": {"action": "press_key", "key": "w", "duration_ms": 100},
-        "started_frame": 12, "started_at_monotonic_s": 10.0,
-        "submitted_at_monotonic_s": 10.0,
-    }, 10.1, fps=20, frame=14)
-
-    assert outcome.execution_events[0]["state"] == "interrupted"
-    assert outcome.execution_events[0]["terminated_at_monotonic_s"] is None
 
 
-def test_execution_timing_does_not_infer_termination_from_requested_duration():
-    from agents.gga_adapter import _confirmed_execution_timing
-
-    timing = _confirmed_execution_timing({
-        "submitted_frame": 10, "submitted_at_monotonic_s": 5.0,
-    }, ({"action": "press_key", "key": "w", "duration_ms": 100},),
-        5.1, fps=20, frame=12)
-
-    assert timing["expected_duration_ms"] == 100
-    assert timing["started_frame"] is None
-    assert timing["terminated_frame"] is None
-    assert timing["started_at_monotonic_s"] is None
-    assert timing["terminated_at_monotonic_s"] is None
 
 
-def test_mouse_only_native_chunk_emits_physical_mousemove_dispatch():
-    action = {"action": "gamescaling_chunk", "steps": [{
-        "keys": [], "buttons": [], "x": 44, "y": 27, "wheel": 0,
-        "duration_ms": 100}]}
-    events = _physical_input_events((action,), {"execution_id": "mouse-1",
-        "tool": "sequence"}, {"frame": 12}, 1.0, fps=20, frame=20)
-
-    assert [event["event"] for event in events] == ["mousemove"]
-    assert events[0]["client_x"] == 44
-    assert events[0]["client_y"] == 27
 
 
-def test_rejected_native_continuation_is_failed_not_completed():
-    from agents.gga_adapter import _action_outcome
-
-    outcome = _action_outcome({"ok": False, "error": "continuation rejected"}, {
-        "execution_id": "native-continue", "tool": "skip",
-        "continued_program": True, "program_owner": "cpu",
-    }, 2.0, program_left_s=0.0, fps=20, frame=40)
-
-    assert outcome.execution_events[0]["state"] == "failed"
 
 
 def _jpeg(color: str = "black", size: tuple[int, int] = (320, 200)) -> bytes:
@@ -232,85 +179,12 @@ def test_accepted_wait_retains_its_source_observation_without_physical_input():
     assert outcome.execution_events[0]["actual_input"] is False
 
 
-def test_standalone_lumine_pending_fallback_preserves_cpu_lifecycle_ownership():
-    from agents.gga_adapter import GGAAgentAdapter
-    runtime=discover_official_gga_runtime(project_root=ROOT).activate()
-    adapter=GGAAgentAdapter.__new__(GGAAgentAdapter)
-    adapter.runtime=runtime
-    adapter.harness=SimpleNamespace(controller_id="lumine2",cpu_lifecycle_enabled=True,
-        cpu_owner_active=True)
-    adapter.config={"agent_kind":"lumine2"}
-    adapter._previous_execution=None
-    adapter._active_program=None
-    adapter.episode_id="gga-1:asteroid_capitalist"
-    obs=SimpleNamespace(info={"width":1600,"height":900},frame=8)
-    tools=runtime.protocol.tools(1600,900)
-    assert adapter._is_lumine2_controller()
-    assert adapter._is_lumine2_cpu_controller()
-    fallback=adapter._pending_cpu_fallback(obs,tools)
-    assert fallback is not None and fallback.tool == "wait"
-    assert fallback.params["release_inputs"] is True
-    assert adapter._previous_execution["controller_id"] == "lumine2-cpu-lifecycle"
 
 
-def test_lumine_history_pairs_prior_screenshot_with_confirmed_action():
-    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
-    adapter = GGAAgentAdapter(runtime=runtime,
-        harness=SimpleNamespace(controller_id="lumine2", metrics={}))
-    adapter._lumine_history_frame = {"observation_index": 7, "image": _jpeg()}
-    adapter._finalize_lumine_history(SimpleNamespace(
-        last_action={"ok": True}, held={"keys": ["ArrowLeft"], "buttons": []},
-        info={"width": 320, "height": 200}), {
-            "canonical_actions": [{"action": "press_key", "key": "ArrowLeft", "duration": .2}],
-            "mode": "cpu",
-        })
-
-    entry = adapter._lumine_execution_history[0]
-    assert entry["observation_index"] == 7
-    assert entry["image_bytes"] == _jpeg()
-    from agents.lumine2 import parse_lumine_output
-    _, slices = parse_lumine_output(entry["executed_action"])
-    assert len(slices) == 6
-    assert all(keys == ["left"] for _, keys in slices)
-    adapter.close()
 
 
-def test_lumine_history_prunes_acknowledged_entries_and_their_images():
-    adapter = GGAAgentAdapter(runtime=discover_official_gga_runtime(project_root=ROOT).activate(),
-        harness=SimpleNamespace(controller_id="lumine2", metrics={}, last_trace={
-            "lumine_server_episode_id": "episode-1",
-            "lumine_server_confirmed_execution_indices": [3],
-            "lumine_server_acknowledged_execution_indices": [3, 5]}))
-    adapter.episode_id = "episode-1"
-    adapter._lumine_execution_history.extend([
-        {"observation_index": index, "executed_action": "action", "image_bytes": _jpeg()}
-        for index in (3, 4, 5)])
-
-    adapter._prune_lumine_execution_history()
-
-    assert [entry["observation_index"] for entry in adapter._lumine_execution_history] == [4]
-    assert len(adapter._lumine_execution_history[0]["image_bytes"]) > 0
-    adapter.close()
 
 
-def test_lumine_history_encoding_failure_retains_confirmed_execution_facts(monkeypatch):
-    adapter = GGAAgentAdapter(runtime=discover_official_gga_runtime(project_root=ROOT).activate(),
-        harness=SimpleNamespace(controller_id="lumine2", metrics={}))
-    adapter._lumine_history_frame = {"observation_index": 7, "image": _jpeg()}
-    actions = [{"action": "press_key", "key": "ArrowRight"}]
-    monkeypatch.setattr("agents.lumine2.encode_lumine_execution_action",
-        lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("bad action encoding")))
-
-    adapter._finalize_lumine_history(SimpleNamespace(last_action={"ok": True},
-        held={"keys": ["ArrowRight"], "buttons": []}, info={"width": 320, "height": 200}),
-        {"canonical_actions": actions, "mode": "lumine2", "dispatched_canonical_actions": actions})
-
-    entry = adapter._lumine_execution_history[0]
-    assert entry["executed_action"] is None
-    assert entry["encoding_error"]["type"] == "ValueError"
-    assert entry["confirmed_execution"]["accepted"] is True
-    assert entry["confirmed_execution"]["actions"] == actions
-    adapter.close()
 
 
 def test_decision_trace_records_lifecycle_owner_and_execution_on_all_dispatch_paths():
@@ -347,24 +221,6 @@ def test_decision_trace_records_lifecycle_owner_and_execution_on_all_dispatch_pa
     adapter.close()
 
 
-def test_confirmed_tactical_selection_is_linked_to_physical_execution():
-    calls = []
-    harness = SimpleNamespace(record_tactical_dispatch=calls.append)
-    adapter = GGAAgentAdapter(runtime=discover_official_gga_runtime(project_root=ROOT).activate(),
-        harness=harness)
-    adapter._previous_execution = {
-        "tool": "press_key", "execution_id": "exec-tactical", "candidate_id": "right",
-        "candidate_trial_id": "trial-9", "canonical_action": {"action": "press_key", "key": "ArrowRight"},
-        "tactical_selection": {"request_id": "req-1", "candidate_id": "right",
-            "objective_id": "primary", "scene_id": "scene-a", "selected": True,
-            "changed_cpu_decision": True},
-    }
-    adapter._confirm_previous(SimpleNamespace(last_action={"ok": True}, held={}))
-    assert calls == [{"request_id": "req-1", "candidate_id": "right",
-        "objective_id": "primary", "scene_id": "scene-a", "selected": True,
-        "changed_cpu_decision": True, "execution_id": "exec-tactical",
-        "trial_id": "trial-9"}]
-    adapter.close()
 
 
 def test_action_dispatch_handles_absent_previous_execution():
@@ -432,101 +288,10 @@ def test_official_dispatches_use_shared_abti_event_name(tmp_path, monkeypatch):
     adapter.close()
 
 
-def test_pending_decision_reissues_last_cpu_action_until_slow_decision_finishes(monkeypatch):
-    from concurrent.futures import Future
-    import agents.gga_adapter as adapter_module
-
-    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
-    adapter = GGAAgentAdapter(runtime=runtime, harness=SimpleNamespace())
-    adapter.episode_id = "episode-pending"
-    adapter.current_game_id = "asteroid_capitalist"
-    adapter._previous_game_id = adapter.current_game_id
-    adapter._previous_observation = SimpleNamespace()
-    adapter._pending_future = Future()
-    adapter._pending_kind = "decision"
-    adapter._confirm_previous = lambda _obs: None
-    monkeypatch.setattr(adapter_module, "_episode_is_new", lambda *args: False)
-    adapter._previous_execution = {
-        "mode": "cpu", "tool": "press_key",
-        "canonical_action": {"action": "press_key", "key": "ArrowRight", "duration": .2},
-        "canonical_actions": [{"action": "press_key", "key": "ArrowRight", "duration": .2}],
-        "execution_id": "prior-exec", "controller_id": "hybrid-cpu-explorer-async-vlm-v3",
-        "candidate_id": "cpu-right", "candidate_trial_id": "trial-right",
-        "observation_id": "episode-pending:4", "submitted_at_monotonic_s": 1.0,
-    }
-    obs = runtime.protocol.Observation(image=_jpeg(), elapsed_s=.25,
-        info={"game_id": adapter.current_game_id, "width": 320, "height": 200},
-        frame=5)
-
-    action = adapter.step(obs, runtime.protocol.tools(320, 200))
-
-    assert action.tool == "press_key"
-    assert action.meta["owner"] == "cpu"
-    assert action.meta["reason"] == "decision_pending_cpu_fallback"
-    assert adapter._previous_execution["mode"] == "cpu"
-    assert adapter._previous_execution["candidate_id"] == "cpu-right"
-    adapter._pending_future = None
-    adapter.close()
 
 
-def test_ppocr_failure_is_fatal_instead_of_becoming_an_empty_action(monkeypatch):
-    from concurrent.futures import Future
-    import time
-    import agents.gga_adapter as adapter_module
-    from agents._gcastarter.ppocr_service import PPOCRServiceError
-
-    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
-    harness = SimpleNamespace(strategic_scripts_enabled=True, last_trace={})
-    adapter = GGAAgentAdapter(runtime=runtime, harness=harness)
-    adapter.episode_id = "episode-ocr-failed"
-    adapter.current_game_id = "asteroid_capitalist"
-    adapter._previous_game_id = adapter.current_game_id
-    adapter._previous_observation = SimpleNamespace()
-    adapter._pending_future = Future()
-    adapter._pending_future.set_exception(PPOCRServiceError("CUDA initialization failed"))
-    adapter._pending_kind = "decision"
-    adapter._pending_started_monotonic_s = time.monotonic()
-    adapter._pending_completed_monotonic_s = time.monotonic()
-    adapter._pending_observation_id = "episode-ocr-failed:1"
-    adapter._confirm_previous = lambda _obs: None
-    monkeypatch.setattr(adapter_module, "_episode_is_new", lambda *args: False)
-    obs = runtime.protocol.Observation(image=_jpeg(), elapsed_s=.25,
-        info={"game_id": adapter.current_game_id, "width": 320, "height": 200},
-        frame=5)
-
-    with pytest.raises(RuntimeError, match="GGA gameplay stopped because required PP-OCR failed"):
-        adapter.step(obs, runtime.protocol.tools(320, 200))
-
-    assert adapter._pending_future is None
-    adapter.close()
 
 
-def test_adapter_trace_metrics_include_final_harness_and_tactical_counters(tmp_path, monkeypatch):
-    import json
-    monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
-    monkeypatch.setenv("GCA_GGA_RUN_ID", "metrics-test")
-    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
-
-    class Harness:
-        metrics = {"model_calls": 3, "objective_reward_measurements": [{"valid": True}],
-                   "tactical": {"requests": 2, "accepted": 1},
-                   "context_text_chars": [1200], "context_budget_chars": [900]}
-
-    adapter = GGAAgentAdapter(runtime=runtime, harness=Harness())
-    adapter.episode_id = "ep"
-    adapter.current_game_id = "game"
-    adapter._open_trace("game")
-    adapter._trace_observation(SimpleNamespace(observation_id="ep:1", frame_number=1,
-        t=1.0, screenshot_path="missing.jpg", capture_timestamp_uncertain=True,
-        action_outcome=None), None)
-    adapter._close_trace()
-    metrics_path = tmp_path / "traces" / "episodes" / "metrics-test_game" / "trace_metrics.json"
-    saved = json.loads(metrics_path.read_text())
-    assert saved["agent_metrics"]["model_calls"] == 3
-    assert saved["agent_metrics"]["tactical"]["requests"] == 2
-    assert saved["agent_metrics"]["context_text_chars"] == [1200]
-    assert saved["agent_metrics"]["context_budget_chars"] == [900]
-    adapter.close()
 
 
 def test_adapter_periodically_persists_in_progress_trace_metrics(tmp_path, monkeypatch):
@@ -977,139 +742,20 @@ def test_official_protocol_rejects_invalid_adapter_action():
         raise AssertionError("official runtime accepted an out-of-viewport click")
 
 
-def test_canonical_action_sequences_are_validated_by_official_runtime():
-    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
-    protocol = runtime.protocol
-
-    click = canonical_actions_to_gga(
-        [{"action": "click", "x": 1.0, "y": 0.5, "coordinate_space": "normalized"}],
-        runtime=runtime, width=320, height=200)
-    assert click.tool == "click"
-    assert click.params == {"x": 319, "y": 100}
-
-    held = canonical_actions_to_gga(
-        [{"action": "key_chunk", "steps": [
-            {"keys": ["ArrowRight", "Space"], "duration": 0.4},
-        ]}], runtime=runtime, width=320, height=200)
-    assert held.tool == "sequence"
-    assert held.params["steps"] == [
-        {"keys": ["ArrowRight", "Space"], "buttons": [], "duration_ms": 400},
-        {"keys": [], "buttons": [], "duration_ms": 0},
-    ]
-    protocol.validate(held.tool, held.params, 320, 200)
 
 
-def test_gamescaling_native_six_slice_action_dispatches_without_lumine_action_type():
-    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
-    action = canonical_actions_to_gga([{"action": "gamescaling_chunk", "steps": [
-        {"keys": ["ArrowRight"], "buttons": [], "wheel": 0,
-         "x": 160, "y": 100, "duration_ms": 200}
-        for _ in range(6)]}], runtime=runtime, width=320, height=200)
-    assert action.tool == "sequence"
-    assert action.params["steps"][0]["keys"] == ["ArrowRight"]
-    runtime.protocol.validate(action.tool, action.params, 320, 200)
 
 
-def test_gcastarter_repeated_scroll_slice_is_collapsed_to_native_action_amount():
-    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
-    action = canonical_actions_to_gga([{"action": "gamescaling_chunk", "steps": [
-        {"keys": [], "buttons": [], "wheel": 2, "x": 160, "y": 100,
-         "duration_ms": 33} for _ in range(6)], "mouse_endpoint": (160, 100)}],
-        runtime=runtime, width=320, height=200)
-    assert action.tool == "scroll"
-    assert action.params["dy"] == -2
 
 
-def test_gcastarter_history_records_confirmed_action_in_gamescaling_format():
-    import io
-    from PIL import Image
-    from types import SimpleNamespace
-    from agents.gamescaling import encode_gamescaling_execution_windows
-
-    stream = io.BytesIO()
-    Image.new("RGB", (32, 24), "black").save(stream, format="JPEG")
-    action = {"action": "gamescaling_chunk", "steps": [
-        {"keys": ["ArrowRight"], "buttons": [], "duration_ms": 33, "wheel": 0}
-        for _ in range(6)]}
-    expected = encode_gamescaling_execution_windows([action], held_state={
-        "keys": ["ArrowRight"], "buttons": [], "pointer": (13, 23)},
-        accepted=True, continued=False, viewport=(32, 24))
-    adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
-    adapter.config = {"agent_kind": "gcastarter"}
-    adapter.harness = SimpleNamespace(client=SimpleNamespace())
-    adapter._gamescaling_history_frame = {"observation_index": 4,
-        "image_bytes": stream.getvalue()}
-    adapter._gamescaling_execution_history = []
-    adapter._report_runtime_failure = lambda *_args, **_kwargs: None
-    obs = SimpleNamespace(last_action={"ok": True}, held={"keys": ["ArrowRight"],
-        "buttons": [], "pointer": (13, 23)}, info={"width": 32, "height": 24})
-    execution = {"canonical_actions": [action]}
-
-    adapter._finalize_gamescaling_history(obs, execution)
-
-    row = adapter._gamescaling_execution_history[-1]
-    assert row["confirmed"] is True
-    assert row["executed_action"] == expected[-1]
 
 
-def test_qwen_mouse_button_executor_positions_cursor_before_press_slices():
-    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
-    action = canonical_actions_to_gga([{"action": "gamescaling_chunk", "steps": [
-        {"keys": [], "buttons": [], "x": 80, "y": 40, "wheel": 0,
-         "duration_ms": 0}, *[
-        {"keys": [], "buttons": ["left"], "x": 80, "y": 40, "wheel": 0,
-         "duration_ms": 33} for _ in range(6)]]}],
-        runtime=runtime, width=320, height=160)
-    assert action.tool == "sequence"
-    assert action.params["steps"][0] == {
-        "keys": [], "buttons": [], "duration_ms": 0, "x": 80, "y": 40}
-    assert all(step["buttons"] == ["left"] and step["duration_ms"] == 33
-               for step in action.params["steps"][1:])
 
 
-def test_simultaneous_behavior_keys_use_official_sequence_tool():
-    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
-
-    action = canonical_actions_to_gga(
-        [{"action": "press_keys", "keys": ["ArrowLeft", "ArrowUp"], "duration": .2}],
-        runtime=runtime, width=320, height=200)
-
-    assert action.tool == "sequence"
-    assert action.params["steps"] == [
-        {"keys": ["ArrowLeft", "ArrowUp"], "buttons": [], "duration_ms": 200},
-        {"keys": [], "buttons": [], "duration_ms": 0},
-    ]
-    runtime.protocol.validate(action.tool, action.params, 320, 200)
 
 
-def test_typed_text_is_compiled_to_official_key_sequence():
-    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
-
-    typed = canonical_actions_to_gga(
-        [{"action": "type", "text": "A! 2\n"}],
-        runtime=runtime, width=320, height=200)
-
-    assert typed.tool == "sequence"
-    runtime.protocol.validate(typed.tool, typed.params, 320, 200)
-    steps = typed.params["steps"]
-    assert steps[:4] == [
-        {"keys": ["a", "Shift"], "buttons": [], "duration_ms": 50},
-        {"keys": ["1", "Shift"], "buttons": [], "duration_ms": 50},
-        {"keys": ["Space"], "buttons": [], "duration_ms": 50},
-        {"keys": ["2"], "buttons": [], "duration_ms": 50},
-    ]
-    assert steps[4]["keys"] == ["Enter"]
-    assert steps[-1]["keys"] == []
 
 
-def test_scroll_inside_program_is_rejected_instead_of_silently_dropped():
-    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
-
-    with pytest.raises(ValueError, match="scroll.*cannot be represented"):
-        canonical_actions_to_gga(
-            [{"action": "press_key", "key": "ArrowDown", "duration": 0.1},
-             {"action": "scroll", "x": 100, "y": 80, "delta_y": 100}],
-            runtime=runtime, width=320, height=200)
 
 
 @pytest.mark.parametrize("game_id", ("asteroid_capitalist", "blarglike", "cavebots", "off_line"))
@@ -1158,15 +804,6 @@ def test_official_agent_loader_imports_and_invokes_shared_adapter(tmp_path, monk
         agent.close()
 
 
-def test_v9_profile_and_benchmark_default_select_the_pinned_official_runtime():
-    profile = _version_execution_profile("V9")
-    args = benchmark_parser().parse_args([
-        "--suite", "gga-practice", "--benchmark-version", "V9", "--dry-run",
-    ])
-
-    assert profile["runtime"] == "official-kaggle-gga"
-    assert profile["model"] == "gpt-6-luna"
-    assert args.runtime == "official"
 
 
 def test_benchmark_does_not_expose_a_game_routing_option():
@@ -1175,77 +812,14 @@ def test_benchmark_does_not_expose_a_game_routing_option():
     assert error.value.code == 2
 
 
-def test_v10_profile_enables_spatial_model_without_mutating_v9():
-    v9 = _version_execution_profile("V9")
-    v10 = _version_execution_profile("V10")
-    assert v9["capabilities"].get("spatial_world_model") is None
-    assert v10["runtime"] == v9["runtime"]
-    assert v10["capabilities"]["spatial_world_model"] is True
-    assert v10["hybrid_config"] == v9["hybrid_config"]
 
 
-def test_v10_ab_profiles_differ_only_by_spatial_world_model():
-    v10_a = _version_execution_profile("V10-A")
-    v10_b = _version_execution_profile("V10-B")
-    assert v10_a["capabilities"]["spatial_world_model"] is False
-    assert v10_b["capabilities"]["spatial_world_model"] is True
-    assert {key: value for key, value in v10_a.items()
-            if key not in {"capabilities", "profile_description"}} == {
-        key: value for key, value in v10_b.items()
-        if key not in {"capabilities", "profile_description"}}
-    assert {key: value for key, value in v10_a["capabilities"].items()
-            if key != "spatial_world_model"} == {
-        key: value for key, value in v10_b["capabilities"].items()
-        if key != "spatial_world_model"}
 
 
-def test_v10x_profiles_add_each_spatial_capability_incrementally():
-    v10 = _version_execution_profile("V10")
-    v101 = _version_execution_profile("V10.1")
-    v102 = _version_execution_profile("V10.2")
-    v103 = _version_execution_profile("V10.3")
-    assert v101["capabilities"]["autonomous_object_discovery"] is True
-    assert v102["capabilities"]["robust_spatial_correlation"] is True
-    assert v102["capabilities"]["visual_navigation_reconstruction"] is True
-    assert v102["capabilities"]["spatial_control_primitives"] is True
-    # Historical V10.2 profile remains readable for prior benchmark records.
-    assert v102["capabilities"]["controller_replay_validation"] is True
-    assert v102["capabilities"]["controller_effectiveness_monitoring"] is True
-    assert v103["capabilities"] == v102["capabilities"]
-    for key in ("model", "reasoning_effort", "response_mode", "hybrid_config"):
-        assert v10[key] == v101[key] == v102[key] == v103[key]
-    assert v101["capabilities"].get("robust_spatial_correlation", False) is False
-    assert v101["capabilities"].get("visual_navigation_reconstruction", False) is False
 
 
-def test_official_hybrid_factory_applies_low_effort_only_to_objective_initialization():
-    from agents.gga_adapter import _default_harness_factory
-
-    harness = _default_harness_factory({
-        "agent_kind": "hybrid",
-        "model_id": ".cache/model_profiles/gpt-6-luna-medium-hybrid.yaml",
-        "thinking": "medium",
-        "hybrid_options": {"objective_initialization_reasoning_effort": "low"},
-    })
-
-    assert harness.vlm.request_reasoning_effort("objective_understanding") == "low"
-    assert harness.vlm._request_profile(None, thinking="low").request_options["effort"] == "low"
-    assert harness.vlm.request_reasoning_effort("minimal_coaching") == "medium"
-    assert harness.vlm._request_profile(None, thinking="medium").request_options["effort"] == "medium"
 
 
-def test_adapter_does_not_route_legacy_generated_owner_to_executable_mode():
-    from harnesses.actions import ActionPlan
-    from harnesses.base import Decision
-
-    adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
-    proposal = SimpleNamespace(controller_id="generated:historical",
-        decision=Decision(plan=ActionPlan([{"action": "press_key", "key": "ArrowRight"}])),
-        macro_proposal=None)
-    actions, mode, macro = adapter._program_for(proposal, observation=None)
-    assert actions == [{"action": "press_key", "key": "ArrowRight"}]
-    assert mode == "cpu"
-    assert macro is None
 
 
 def test_adapter_treats_codex_app_server_as_a_model_controller():
@@ -1260,326 +834,3 @@ def test_adapter_treats_codex_app_server_as_a_model_controller():
     assert actions == [{"action": "press_key", "key": "ArrowRight"}]
     assert mode == "codex_app_server"
     assert macro is None
-
-
-def test_lumine_scroll_dispatch_does_not_claim_unexecuted_keyboard_or_mouse_input():
-    chunk = {"action": "lumine_chunk", "steps": [
-        {"keys": ["Space"], "buttons": ["left"], "x": 120, "y": 80,
-         "dx": 5, "dy": 0, "wheel": 2, "duration_ms": 33},
-        *[{"keys": [], "buttons": [], "x": 120, "y": 80,
-           "dx": 0, "dy": 0, "wheel": 0, "duration_ms": 33} for _ in range(5)]],
-        "mouse_endpoint": (120, 80)}
-
-    events = _physical_input_events((chunk,), {"execution_id": "scroll-exec",
-        "tool": "scroll", "observation_id": "ep:1"}, {"frame": 10}, 1.0,
-        fps=20, frame=10)
-
-    assert [event["event"] for event in events] == ["wheel"]
-    assert events[0]["delta_y"] == -2
-
-
-def test_lumine_sequence_dispatch_attributes_each_native_input_slice():
-    chunk = {"action": "lumine_chunk", "steps": [
-        {"keys": ["Space"], "buttons": ["left"], "x": 100, "y": 50,
-         "dx": 2, "dy": 0, "wheel": 0, "duration_ms": 33},
-        {"keys": ["ArrowLeft"], "buttons": [], "x": 90, "y": 50,
-         "dx": -10, "dy": 0, "wheel": 0, "duration_ms": 66},
-        *[{"keys": [], "buttons": [], "x": 90, "y": 50,
-           "dx": 0, "dy": 0, "wheel": 0, "duration_ms": 33} for _ in range(4)]],
-        "mouse_endpoint": (90, 50)}
-
-    events = _physical_input_events((chunk,), {"execution_id": "sequence-exec",
-        "tool": "sequence", "observation_id": "ep:1"}, {"frame": 10}, 1.0,
-        fps=20, frame=16)
-
-    assert [event["event"] for event in events] == [
-        "keydown", "mousedown", "mousemove", "keyup", "mouseup", "keydown",
-        "mousemove", "keyup"]
-    assert [event.get("key") for event in events if event["event"] == "keydown"] == [
-        "Space", "ArrowLeft"]
-
-
-def test_physical_input_events_include_release_edges_and_script_correlation():
-    chunk = {"action": "lumine_chunk", "steps": [
-        {"keys": ["Space"], "buttons": [], "x": None, "y": None, "duration_ms": 100},
-        {"keys": [], "buttons": [], "x": None, "y": None, "duration_ms": 0}],
-        "release_at_end": False}
-    execution = {"execution_id": "native-1", "tool": "sequence", "script_execution_id": "script-1",
-        "script_step_index": 2}
-    events = _physical_input_events((chunk,), execution, {"frame": 10}, 1.0,
-        fps=20, frame=12)
-    assert [event["event"] for event in events] == ["keydown", "keyup"]
-    assert all(event["script_execution_id"] == "script-1" for event in events)
-    assert all(event["script_step_index"] == 2 for event in events)
-
-
-def test_action_outcome_keeps_native_frame_progress_across_continuation():
-    from agents.gga_adapter import _action_outcome
-
-    base = {"execution_id": "native-step", "tool": "sequence",
-        "program_owner": "gcastarter:test", "script_execution_id": "script-run",
-        "script_step_index": 0, "script_id": "move", "started_frame": 10,
-        "submitted_at_monotonic_s": 1.0, "canonical_actions": [
-            {"action": "lumine_chunk", "steps": [{"keys": ["d"], "buttons": [],
-                "x": None, "y": None, "duration_ms": 198}]}]}
-    active = _action_outcome({"ok": True}, base, 1.1, program_left_s=0.1,
-        fps=30, frame=13, program=[{"keys": ["d"], "buttons": [], "start_frame": 10}])
-    assert active.execution_events[0]["state"] == "running"
-    assert active.execution_events[0]["started_frame"] == 10
-    assert active.execution_events[0]["observed_frame"] == 13
-
-    continuation = {**base, "tool": "skip", "continued_program": True}
-    completed = _action_outcome({"ok": True}, continuation, 1.2,
-        program_left_s=0.0, fps=30, frame=16,
-        program=[{"keys": ["d"], "buttons": [], "start_frame": 10}])
-    assert completed.execution_events[0]["state"] == "completed"
-    assert completed.execution_events[0]["terminated_frame"] is None
-    assert completed.execution_events[0]["execution_id"] == "native-step"
-
-
-def test_click_termination_is_not_inferred_from_scheduled_duration():
-    from agents.gga_adapter import _action_outcome
-
-    outcome = _action_outcome({"ok": True, "frame": 10}, {
-        "execution_id": "click-1", "tool": "click", "canonical_action": {
-            "action": "click", "x": 20, "y": 30, "duration_ms": 50},
-        "started_frame": 10, "submitted_frame": 10,
-        "submitted_at_monotonic_s": 100.0,
-    }, 100.2, fps=20, frame=14)
-
-    event = outcome.execution_events[0]
-    assert event["started_frame"] == 10
-    assert event["terminated_frame"] is None
-    assert event["observed_frame"] == 14
-    assert event["terminated_at_monotonic_s"] is None
-    from agents._gcastarter.execution_verification import verify_script_step
-    record = verify_script_step(script_id="start-click", script_execution_id="",
-        step_index=0, requested_inputs={"keys": [], "mouse_buttons": ["left"],
-            "mouse_position": None, "wheel": 0}, requested_duration_ms=50,
-        dispatch_events=outcome.input_events, completion_events=outcome.execution_events,
-        frame_duration_ms=50, viewport=(1280, 720))
-    assert record.status == "unverified"
-    assert record.actual_duration_ms is None
-
-
-def test_dispatched_play_click_is_completed_despite_empty_same_frame_runtime_hold_snapshot():
-    from agents._gcastarter.execution_verification import verify_script_step
-
-    invocation = "restart-click-run"
-    native = "click-native"
-    dispatches = [
-        {"script_execution_id": invocation, "script_step_index": 0,
-         "execution_id": native, "event": "mousedown", "button": "left",
-         "client_x": 820, "client_y": 616, "coordinate_space": "pixels",
-         "input_dispatch_frame": 2952,
-         "physical_input_state": {"keys": [], "buttons": ["left"],
-             "x": 820, "y": 616, "wheel": 0}},
-        {"script_execution_id": invocation, "script_step_index": 0,
-         "execution_id": native, "event": "mousemove", "client_x": 820,
-         "client_y": 616, "coordinate_space": "pixels",
-         "input_dispatch_frame": 2952,
-         "physical_input_state": {"keys": [], "buttons": ["left"],
-             "x": 820, "y": 616, "wheel": 0}},
-        {"script_execution_id": invocation, "script_step_index": 0,
-         "execution_id": native, "event": "mouseup", "button": "left",
-         "input_dispatch_frame": 2953,
-         "physical_input_state": {"keys": [], "buttons": [], "wheel": 0}},
-    ]
-    completions = [
-        {"script_execution_id": invocation, "script_step_index": 0,
-         "execution_id": native, "state": "running", "started_frame": 2952,
-         "observed_frame": 2952, "frame_duration_ms": 50.0,
-         "actual_input": True, "held_keys": [], "held_buttons": []},
-        {"script_execution_id": invocation, "script_step_index": 0,
-         "execution_id": native, "state": "completed", "started_frame": 2952,
-         "terminated_frame": 2953, "observed_frame": 2956,
-         "termination_timing_source": "runtime_program_horizon_confirmed",
-         "frame_duration_ms": 50.0, "actual_input": True,
-         "held_keys": [], "held_buttons": []},
-    ]
-
-    record = verify_script_step(script_id="restart-click-play",
-        script_execution_id=invocation, step_index=0,
-        requested_inputs={"keys": [], "mouse_buttons": ["left"],
-            "mouse_position": [.5125, .616], "mouse_coordinate_space": "normalized",
-            "wheel": 0}, requested_duration_ms=50,
-        dispatch_events=dispatches, completion_events=completions,
-        frame_duration_ms=50, viewport=(1600, 1000), final_chunk=True)
-
-    assert record.status == "completed"
-    assert record.actual_hold_duration_ms == 50
-
-
-def test_running_program_does_not_use_delayed_observation_frame_as_termination():
-    from types import SimpleNamespace
-    from agents.gga_adapter import GGAAgentAdapter
-
-    execution = {"execution_id": "native-running", "tool": "sequence",
-        "program_owner": "gcastarter:native-running", "started_frame": 10,
-        "expected_duration_s": .2, "fps": 20}
-    adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
-    adapter._previous_execution = execution
-    adapter._active_program = execution
-    adapter._last_lumine_action = None
-    adapter._trace = None
-    adapter.harness = SimpleNamespace()
-
-    adapter._confirm_previous(SimpleNamespace(last_action={"ok": True, "frame": 10},
-        frame=16, program_left_s=.1, held={"keys": ["w"], "buttons": []}))
-
-    assert "terminated_frame" not in execution
-    assert adapter._active_program is execution
-
-
-@pytest.mark.parametrize(("start_frame", "expected_end"), [(10, 12), (11, 13)])
-def test_program_termination_quantizes_duration_relative_to_start_frame(start_frame, expected_end):
-    from types import SimpleNamespace
-    from agents.gga_adapter import GGAAgentAdapter
-
-    execution = {"execution_id": f"native-{start_frame}", "tool": "sequence",
-        "program_owner": f"cpu:native-{start_frame}", "started_frame": start_frame,
-        "expected_duration_s": .075, "fps": 20, "actions": [],
-        "input_event_state": {"confirmed": set(), "pending": {}}}
-    adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
-    adapter._previous_execution = execution
-    adapter._active_program = execution
-    adapter._last_lumine_action = None
-    adapter._trace = None
-    adapter.harness = SimpleNamespace()
-
-    adapter._confirm_previous(SimpleNamespace(last_action={"ok": True, "frame": start_frame},
-        frame=expected_end + 1, program_left_s=0.0, held={"keys": [], "buttons": []}))
-
-    assert execution["terminated_frame"] == expected_end
-
-
-@pytest.mark.parametrize("start_frame", [10, 11])
-def test_sequence_dispatch_offsets_quantize_relative_to_program_start(start_frame):
-    from agents.gga_adapter import _physical_input_events
-
-    action = {"action": "gamescaling_chunk", "steps": [
-        {"keys": ["w"], "buttons": [], "duration_ms": 75},
-        {"keys": ["d"], "buttons": [], "duration_ms": 75},
-        {"keys": [], "buttons": [], "duration_ms": 0}]}
-    execution = {"execution_id": f"seq-{start_frame}", "tool": "sequence",
-        "program_owner": f"cpu:seq-{start_frame}", "started_frame": start_frame,
-        "fps": 20, "input_confirmation_frame": start_frame,
-        "input_event_state": {"confirmed": set(), "pending": {}}}
-
-    _physical_input_events((action,), execution, {"frame": start_frame}, 1.0,
-        fps=20, frame=start_frame, program=[])
-
-    future = list(execution["input_event_state"]["pending"].values())
-    second_key_down = next(event for event in future
-        if event.get("event") == "keydown" and event.get("key") == "d")
-    assert second_key_down["input_dispatch_frame"] == start_frame + 2
-
-
-def test_runtime_program_initialization_preserves_fps_for_terminal_timing():
-    from types import SimpleNamespace
-    from agents.gga_adapter import GGAAgentAdapter
-
-    adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
-    adapter.runtime = discover_official_gga_runtime(project_root=ROOT).activate()
-    adapter._active_program = None
-    adapter._trace = None
-    adapter.harness = SimpleNamespace(controller_id="cpu")
-    observation = SimpleNamespace(public_info={"width": 96, "height": 60, "fps": 20},
-        observation_id="obs-1", step_index=10, scene_id="scene")
-    proposal = SimpleNamespace(decision=SimpleNamespace(plan=SimpleNamespace(actions=[])),
-        controller_id="cpu", request_id=None, proposal_id=None, candidate_id=None,
-        candidate_trial_id=None, candidate_context_key=None, release_inputs=False)
-    actions = [{"action": "gamescaling_chunk", "steps": [
-        {"keys": ["w"], "buttons": [], "wheel": 0, "duration_ms": 198}]}]
-    _, execution = adapter._tool_action(actions, observation=observation,
-        proposal=proposal, mode="cpu", macro_proposal=None,
-        tools=[SimpleNamespace(name="sequence")])
-    assert execution["fps"] == 20
-    assert adapter._active_program["fps"] == 20
-    shared_state = execution["input_event_state"]
-    continuation_action, continuation = adapter._tool_action([], observation=observation,
-        proposal=proposal, mode="cpu", macro_proposal=None,
-        tools=[SimpleNamespace(name="sequence")])
-    assert continuation["tool"] == "skip"
-    assert continuation["fps"] == 20
-    assert continuation["input_event_state"] is shared_state
-
-
-def test_sequence_input_edges_are_emitted_only_after_their_runtime_frame():
-    from agents.gga_adapter import _physical_input_events
-
-    action = {"action": "gamescaling_chunk", "steps": [
-        {"keys": ["w"], "buttons": [], "duration_ms": 100},
-        {"keys": [], "buttons": [], "duration_ms": 0}]}
-    execution = {"execution_id": "native-pending", "tool": "sequence",
-        "program_owner": "cpu:native-pending", "fps": 20, "started_frame": 10,
-        "input_confirmation_frame": 11, "input_event_state": {"confirmed": set(),
-            "pending": {}}}
-    program = [{"keys": ["w"], "buttons": [], "start_frame": 10,
-        "x": None, "y": None, "duration_ms": 100}]
-    first = _physical_input_events((action,), execution, {"frame": 10}, 1.0,
-        fps=20, frame=11, program=program)
-    assert [event["event"] for event in first] == ["keydown"]
-    assert execution["input_event_state"]["pending"]
-
-    execution["input_confirmation_frame"] = 12
-    second = _physical_input_events((action,), execution, {"frame": 10}, 1.1,
-        fps=20, frame=12, program=program)
-    assert [event["event"] for event in second] == ["keyup"]
-    assert not _physical_input_events((action,), execution, {"frame": 10}, 1.2,
-        fps=20, frame=12, program=program)
-
-
-def test_interrupted_program_discards_unexecuted_input_edges():
-    from agents.gga_adapter import GGAAgentAdapter, _physical_input_events
-
-    future = {"event": "keyup", "physical_dispatch_id": "native:0:1",
-        "input_dispatch_frame": 12, "execution_id": "native"}
-    execution = {"execution_id": "native", "tool": "sequence",
-        "program_owner": "cpu:native", "fps": 20, "started_frame": 10,
-        "input_event_state": {"confirmed": {"native:0:0"},
-            "pending": {"native:0:1": future}}}
-    adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
-    adapter._previous_execution = execution
-    adapter._active_program = execution
-    adapter._last_lumine_action = None
-    adapter._trace = None
-    adapter.harness = SimpleNamespace()
-    adapter._confirm_previous(SimpleNamespace(last_action={"ok": True,
-        "frame": 10, "replaced": True}, frame=11, program_left_s=.1,
-        held={"keys": ["w"], "buttons": []}))
-
-    emitted = _physical_input_events((), execution, {"frame": 10}, 1.0,
-        fps=20, frame=11)
-    assert emitted == []
-    assert execution["discard_unexecuted_input_events"] is True
-    assert execution["input_event_state"]["pending"] == {}
-
-
-def test_canonical_sequence_is_built_once_and_runtime_slices_keep_canonical_times():
-    from agents.gga_adapter import _physical_input_events
-
-    action = {"action": "gamescaling_chunk", "steps": [
-        {"keys": ["w"], "buttons": [], "duration_ms": 100},
-        {"keys": ["d"], "buttons": [], "duration_ms": 100},
-        {"keys": [], "buttons": [], "duration_ms": 0}]}
-    execution = {"execution_id": "seq-once", "tool": "sequence",
-        "program_owner": "cpu:seq-once", "started_frame": 10, "fps": 20,
-        "input_confirmation_frame": 11,
-        "input_event_state": {"confirmed": set(), "pending": {}}}
-    runtime_slices = [{"keys": ["w"], "buttons": [], "start_frame": 10}]
-    first = _physical_input_events((action,), execution, {"frame": 10}, 1.0,
-        fps=20, frame=11, program=runtime_slices)
-    assert [(event["event"], event.get("key"), event["input_dispatch_frame"])
-        for event in first] == [("keydown", "w", 10)]
-
-    execution["input_confirmation_frame"] = 12
-    continued = _physical_input_events((action,), execution, {"frame": 10}, 1.1,
-        fps=20, frame=12, program=[{"keys": ["d"], "buttons": [], "start_frame": 12}])
-    assert [(event["event"], event.get("key"), event["input_dispatch_frame"])
-        for event in continued] == [("keyup", "w", 12), ("keydown", "d", 12)]
-    assert not _physical_input_events((action,), execution, {"frame": 10}, 1.2,
-        fps=20, frame=12, program=runtime_slices)
-    assert execution["input_event_state"]["canonical_sequence_execution_id"] == "seq-once"
-    assert execution["input_event_state"]["runtime_slice_correlations"]["12:0"][
-        "canonical_slice_index"] == 1

@@ -3054,7 +3054,7 @@ def resolve_registered_version(agent: str, requested: str | None = None,
                                registry: Mapping[str, Mapping[str, Any]] | None = None) -> str:
     """Keep explicit labels; otherwise select the latest compatible registry entry."""
     if agent == "gcastarter" and requested in {
-            "V4.0.0", "V4.0.1", "V4.0.2", "V4.0.3", "V4.0.4"} and registry is None:
+            "V4.0.0", "V4.0.1", "V4.0.2", "V4.0.3", "V4.0.4", "V4.0.5"} and registry is None:
         return f"{requested}-GCA-Starter"
     return str(requested) if requested is not None else latest_registered_version(agent, registry)
 
@@ -6708,11 +6708,11 @@ def _model_response_latency_summary(runs: list[Mapping[str, Any]]) -> dict[str, 
 
 def _format_model_response_latency(summary: Mapping[str, Any]) -> str:
     def fmt(value):
-        return "N/A" if not isinstance(value, (int, float)) else f"{float(value):.6f}"
+        return ("N/A" if not isinstance(value, (int, float)) else
+            f"{float(value):.6f}s")
 
-    return ("Model response latency P50/P95: "
-        f"{fmt(summary.get('p50'))} / {fmt(summary.get('p95'))} s "
-        f"(n={int(summary.get('count', 0))})")
+    return (f"model_response_time_p50={fmt(summary.get('p50'))}\n"
+        f"model_response_time_p95={fmt(summary.get('p95'))}")
 
 
 def _aggregate_tactical_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -8925,4 +8925,11 @@ _VERSION_EXECUTION_PROFILES["V4.0.4-GCA-Starter"] = {
         "; V4.0.4 adds prioritized behavioural targets, descriptor-primary player tracking, "
         "persistent priority-aware target selection and direction-validated movement learning"),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.0.4"}
+_VERSION_EXECUTION_PROFILES["V4.0.5-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.0.4-GCA-Starter"],
+    "starter_version": "V4.0.5",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.0.4-GCA-Starter"]["profile_description"] +
+        "; V4.0.5 includes model response P50 and P95 in the saved benchmark sysout"),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.0.5"}

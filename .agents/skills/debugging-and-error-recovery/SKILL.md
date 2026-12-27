@@ -14,8 +14,8 @@ Prefer a deterministic replay or focused regression fixture over another live
 game run. If gameplay evidence is needed, use the official GGA runtime and keep
 each standalone diagnostic episode to 60 seconds or less. This limit does not
 override the complete benchmark command supplied for a `gca-score-optimization`
-iteration. Read `AGENTS.md` and the relevant experiment record; do not expand
-roadmap scope from an investigation finding.
+iteration. Read `AGENTS.md`, relevant source and Git history, and any related ABTI report.
+Do not treat an investigation finding as authorization for new work.
 
 For score investigations, route through
 [`gca-score-optimization`](../gca-score-optimization/SKILL.md), which owns the

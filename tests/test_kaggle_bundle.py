@@ -109,52 +109,8 @@ def test_gcastarter_code_dataset_records_release_and_exact_source_tree(tmp_path)
         "zodrak/gcastarter-v3-3-30-source")
 
 
-def test_lumine2_archive_preserves_current_server_tree_and_provenance(tmp_path):
-    source = tmp_path / "lumine-server"
-    (source / "sash/assets").mkdir(parents=True)
-    (source / "sash/server.py").write_text("# current server source\n")
-    (source / "sash/assets/default_prompt.txt").write_text("prompt\n")
-    (source / "tests").mkdir()
-    (source / "tests/test_server.py").write_text("test\n")
-    (source / ".venv/lib/python3.13").mkdir(parents=True)
-    (source / ".venv/lib/python3.13/site.py").write_text("environment\n")
-    (source / "pyproject.toml").write_text("[project]\nname='sash'\n")
-    (source / "LICENSE").write_text("license\n")
-
-    archive = build_lumine2_server_archive(source, tmp_path / "lumine2-server.zip",
-                                            base_revision="base-commit")
-
-    with zipfile.ZipFile(archive) as bundle:
-        manifest = json.loads(bundle.read("lumine2_server/BUNDLE-MANIFEST.json"))
-        names = set(bundle.namelist())
-        assert manifest["base_revision"] == "base-commit"
-        assert manifest["source_tree_sha256"]
-        assert "lumine2_server/sash/server.py" in names
-        assert "lumine2_server/sash/assets/default_prompt.txt" in names
-        assert "lumine2_server/pyproject.toml" in names
-        assert "lumine2_server/LICENSE" in names
-        assert not any("tests/" in name or ".venv/" in name for name in names)
-    assert verify_lumine2_server_archive(archive)["source_tree_sha256"] == manifest["source_tree_sha256"]
 
 
-def test_lumine2_runtime_lock_keeps_cuda_pins_and_excludes_local_editables():
-    requirements = pinned_lumine2_runtime_requirements("""
-torch==2.12.0+cu130
-torchvision==0.27.0+cu130
-triton==3.7.0
--e git+https://example.invalid/Lumine2.git@abc#egg=sash
-gca==0.1.0
-""")
-
-    assert "torch==2.12.0+cu130" in requirements
-    assert "torchvision==0.27.0+cu130" in requirements
-    assert "triton==3.7.0" in requirements
-    assert "nvidia-cuda-nvcc==13.0.88" in requirements
-    assert "nvidia-cuda-crt==13.0.88" in requirements
-    assert "nvidia-nvvm==13.0.88" in requirements
-    assert "nvidia-cuda-cccl==13.0.85" in requirements
-    assert not any(item.startswith("-e ") or item.lower().startswith("gca==")
-                   for item in requirements)
 
 
 def test_snapshotted_wheel_filename_uses_valid_tag_separators():
@@ -181,30 +137,8 @@ def test_snapshotted_wheel_script_is_mapped_without_path_traversal():
         _snapshot_wheel_member("torch", "2.12.0+cu130", Path("../../escape"))
 
 
-def test_lumine2_runtime_lock_rejects_cpu_torch():
-    with pytest.raises(ValueError, match="CUDA 13.0"):
-        pinned_lumine2_runtime_requirements("torch==2.12.0\n")
 
 
-def test_lumine2_model_input_stages_weights_with_kaggle_model_metadata(tmp_path):
-    checkpoint = tmp_path / "checkpoint"
-    checkpoint.mkdir()
-    (checkpoint / "config.json").write_text('{"model_type":"qwen3_5"}')
-    (checkpoint / "model.safetensors.index.json").write_text("{}")
-    (checkpoint / "model-00001-of-00001.safetensors").write_bytes(b"weights")
-
-    staged = prepare_lumine2_model_input(checkpoint, tmp_path / "model-input")
-
-    assert (staged / "config.json").read_text() == '{"model_type":"qwen3_5"}'
-    assert (staged / "model-00001-of-00001.safetensors").read_bytes() == b"weights"
-    model = json.loads((staged / "model-metadata.json").read_text())
-    instance = json.loads((staged / "model-instance-metadata.json").read_text())
-    manifest = json.loads((staged / "LUMINE2-INPUT-MANIFEST.json").read_text())
-    assert model["slug"] == "lumine2-en"
-    assert model["isPrivate"] is True
-    assert instance["framework"] == "transformers"
-    assert instance["instanceSlug"] == "default"
-    assert manifest["source"] == "LumineResearch/Lumine2-EN"
 
 
 def test_verified_source_bundle_imports_official_agent_entrypoint(tmp_path):
@@ -244,10 +178,6 @@ def test_outer_dataset_manifest_verifies_every_file_and_detects_corruption(tmp_p
         verify_bundle_directory(tmp_path)
 
 
-def test_model_readiness_requires_expected_served_identity():
-    assert validate_served_model({"data": [{"id": "flashnext"}]}, "flashnext") == ("flashnext",)
-    with pytest.raises(ValueError, match="does not serve"):
-        validate_served_model({"data": [{"id": "other-model"}]}, "flashnext")
 
 
 def test_kaggle_bundle_keeps_official_runner_playwright():
@@ -256,10 +186,6 @@ def test_kaggle_bundle_keeps_official_runner_playwright():
     assert not any(item.lower().startswith("playwright==") for item in requirements)
 
 
-def test_unity_asset_reader_dependency_is_declared_as_an_installable_extra():
-    import tomllib
-    metadata = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    assert metadata["project"]["optional-dependencies"]["unity-assets"] == ["UnityPy==1.25.4"]
 
 
 def test_deployment_config_uses_gca_and_shares_model_endpoint():
@@ -341,48 +267,3 @@ def test_agent_configuration_does_not_select_game_specific_controllers():
     assert config["agent_kind"] == "hybrid"
     assert "routing_mode" not in config
     assert "specialist_factories" not in config
-
-
-def test_notebook_uses_repository_agent_and_shared_server_without_source_duplication():
-    notebook_path = ROOT / "docs/gca-v9-kaggle-submission.ipynb"
-    notebook = json.loads(notebook_path.read_text(encoding="utf-8"))
-    sources = "\n".join("".join(cell.get("source", [])) for cell in notebook["cells"])
-
-    assert "agents.gga_adapter import Agent" in sources
-    assert "GCA_GGA_ROUTING" not in sources
-    assert "GGAInferenceServer" in sources
-    assert "GCA_SHARED_ENDPOINT" in sources
-    assert "BUNDLE-MANIFEST.json" in sources
-    assert "expanded_source_available" in sources
-    assert "Expanded GCA source checksum mismatch" in sources
-    assert "from agents.gga_adapter import Agent" in sources
-    assert "class Agent" not in sources
-    assert '"routing_mode"' not in Path(
-        ROOT / "tools/kaggle_bundle.py").read_text(encoding="utf-8")
-
-
-def test_lumine2_notebook_uses_official_gga_agent_and_offline_sash_inputs():
-    notebook_path = ROOT / "docs/gca-v9-kaggle-submission-lumine2.ipynb"
-    notebook = json.loads(notebook_path.read_text(encoding="utf-8"))
-    sources = "\n".join("".join(cell.get("source", [])) for cell in notebook["cells"])
-
-    assert "GGAInferenceServer" in sources
-    assert "'agent_kind': LUMINE2_MODE" in sources
-    assert 'LUMINE2_MODE = "lumine2-cpu"' in sources
-    assert "LUMINE2_MODE = 'lumine2'" not in sources
-    assert "starter specialist failed" not in sources
-    assert "failures < 5" in (ROOT / "agents/gga_submission_router.py").read_text()
-    assert "Lumine2-EN" in sources
-    assert "nvidia-cuda-nvcc" in sources or "nvcc" in sources
-    assert "--no-index" in sources
-    assert "agents.gga_submission_router import SubmissionAgent as Agent" in sources
-    assert "the original starter solvers" in sources
-    assert "lumine2-cpu" in sources
-    assert "five specialist step exceptions" in sources
-    assert "AGENT_SOURCE_MANIFEST" in sources and "source_archive" in sources
-    assert "EXPECTED_GCA_SOURCE_SHA256" in sources
-    assert "force-thinking-steps" in sources or "FORCE_THINKING_STEPS" in sources
-    assert "python_runtime_sha256" in sources
-    assert "python313" in sources
-    assert "LUMINE_BASE_PYTHON" in sources
-

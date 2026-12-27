@@ -350,11 +350,11 @@ V3.2.33 removes standalone PP-OCR server discovery and FIFO communication. The a
 
 The `gca-harness-code-review` skill uses Section 2 of this document as its architectural reference and reviews the current implementation against the six harness components, in their defined order.
 
-For each component, define its expected responsibilities, assess the actual source code, investigate suspected defects using code, tests and available execution evidence, specify corrections for confirmed defects, and record them in a cumulative `harness_review_fix_log.md`.
+For each component, define its expected responsibilities, assess the actual source code, investigate suspected defects using code, tests and available execution evidence, specify corrections for confirmed defects, and record confirmed findings in the review output and retain experimental evidence in ABTI reports.
 
-The skill executes one complete review pass. Review all six components before implementing the accumulated confirmed fixes. Run regression tests after implementation and update the fix log. A later invocation reassesses the current implementation, unresolved defects and potential regressions.
+The skill executes one complete review pass. Review all six components before implementing the accumulated confirmed fixes. Run regression tests after implementation and report their results. A later invocation reassesses the current implementation, unresolved defects and potential regressions.
 
-Each fix-log entry records a unique fix ID, review pass, component, priority, defect, supporting evidence, required correction, and implementation and verification status.
+Record confirmed findings, supporting evidence, corrections and verification status in the review output.
 
 The final report presents verified fix counts for each component and an overall total. It also identifies unresolved defects and final regression test results.
 

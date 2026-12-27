@@ -7,8 +7,8 @@ description: Conducts multi-axis code review. Use before merging any change. Use
 
 ## GCA application
 
-Read `AGENTS.md`, the relevant roadmap entry, experiment record and tests before
-reviewing. Review Python changes against the project's interfaces and the
+Read `AGENTS.md`, relevant architecture documentation, source, tests and any
+related ABTI report before reviewing. Review Python changes against the project's interfaces and the
 official Kaggle gameplay runtime; use configured Python tooling rather than
 assuming Node-based checks. Check evaluator isolation, offline competition
 constraints, action ownership, artifact/trace provenance and applicable
@@ -24,7 +24,7 @@ requested; merging and other external mutations also require explicit scope
 authorization. A review finding never authorizes those actions. The shared GCA
 worktree may contain unrelated changes: inspect and preserve them, scope review
 to the assigned diff, and do not demand a clean tree by altering it.
-Record findings in the review output or experiment record; file external issues
+Record findings in the review output; file external issues
 only when explicitly requested.
 
 ## Overview

@@ -52,7 +52,7 @@ trace-backed, GPT-6-Luna medium post-mortem after each evaluation. V2.0.0's two-
 0.095486; Off Line 36 / 0.046095), with three strategic model calls per game and
 no execution errors or decision timeouts. This is a short run, so it is excluded
 from the comparable four-game benchmark table below. See
-`docs/experiments/GCA-Starter-V2.0.0-strategic-script-fast-eval.md`.
+`docs/archive/experiments/GCA-Starter-V2.0.0-strategic-script-fast-eval.md`.
 V2.0.28 contains targeted lifecycle, execution-feedback, standard script-pool
 and FastEval5 completeness corrections. V2.0.29 adds the reasoning-effort CLI
 option for the selected backend. V2.0.30 fixes script-consolidation validation for described library
@@ -93,7 +93,7 @@ V1 remains the default. Its matched two-game 100-second fast evaluation scored
 0.058280 versus 0.097495 for the retained V2.0.7 prompt-V1 reference (Asteroid
 Capitalist 0.053819 vs 0.098958; Off Line 0.062740 vs 0.096031). This is a
 single short-run regression signal, not a standard benchmark result or causal
-proof. See `docs/experiments/GCA-Starter-V2.0.10-strategy-prompt.md`.
+proof. See `docs/archive/experiments/GCA-Starter-V2.0.10-strategy-prompt.md`.
 V2.0.11 added visual title-screen recovery but its 60-second Off Line diagnostic
 revealed a transition-verification defect. V2.0.12 correlated transitions with
 issued lifecycle scripts, and V2.0.13 confirmed start at 2.0s and recovered from
@@ -103,38 +103,38 @@ restart before the episode ended (raw score 15; normalized 0.019206). V2.0.14
 adds the script-arbitration evidence to ABTI lifecycle capability health. These
 single-game diagnostic scores do not establish a gameplay improvement; the
 standard benchmark was not run. See
-`docs/experiments/GCA-Starter-V2.0.14-lifecycle-recovery.md`.
+`docs/archive/experiments/GCA-Starter-V2.0.14-lifecycle-recovery.md`.
 V2.0.15 adds the opt-in `--qwen4` strategic backend for Strata's local
 `qwen4-35b-a3b-ultra` endpoint at `http://127.0.0.1:8080/v1`. The existing
 `--qwen3.8` option remains available. The endpoint model-list preflight and CLI
 regressions pass; no gameplay benchmark was run, so score impact is unvalidated.
-See `docs/experiments/GCA-Starter-V2.0.15-qwen4-strata.md`.
+See `docs/archive/experiments/GCA-Starter-V2.0.15-qwen4-strata.md`.
 V2.0.16 preserves pending strategic scripts across lifecycle recovery and adds
 validated LLM start/restart recommendations. Recovery has a 10-second default
 bound and returns arbitration to script selection after timeout. Targeted
 regressions pass; no gameplay benchmark was run, so score impact is unvalidated.
-See `docs/experiments/GCA-Starter-V2.0.16-lifecycle-recovery.md`.
+See `docs/archive/experiments/GCA-Starter-V2.0.16-lifecycle-recovery.md`.
 V2.0.17 schedules strategic calls every 10 seconds from the first call at 10s,
 samples screenshots once per second, and supplies the latest 10 screenshots and
 preceding 10 seconds of execution history. Pending inference continues to skip
 scheduled submissions. Tests pass; no gameplay run was made and score impact is
-unvalidated. See `docs/experiments/GCA-Starter-V2.0.17-strategic-frequency.md`.
+unvalidated. See `docs/archive/experiments/GCA-Starter-V2.0.17-strategic-frequency.md`.
 V2.0.18 removes post-mortem and script-consolidation status lines from the
 captured CLI output; report generation is unchanged. Targeted tests pass and no
 gameplay benchmark was run. See
-`docs/experiments/GCA-Starter-V2.0.18-quiet-sysout.md`.
+`docs/archive/experiments/GCA-Starter-V2.0.18-quiet-sysout.md`.
 V2.0.19 shortens generated local and ABTI run folder names to the compact
 version-timestamp-agent form, such as `v2019-20261220_123456-gcastarter`.
 Gameplay behavior is unchanged. Focused tests pass; no gameplay benchmark was
-run. See `docs/experiments/GCA-Starter-V2.0.19-compact-run-folders.md`.
+run. See `docs/archive/experiments/GCA-Starter-V2.0.19-compact-run-folders.md`.
 V2.0.20 loads compatible standard and lifecycle scripts from
 `agents/_gcastarter/script_library.json` at episode initialization and prioritizes
 the last successful restart script. Targeted tests pass; no gameplay benchmark was
-run. See `docs/experiments/GCA-Starter-V2.0.20-standard-script-library.md`.
+run. See `docs/archive/experiments/GCA-Starter-V2.0.20-standard-script-library.md`.
 V2.0.21 adds `--fasteval5`: five fast-eval repetitions with an average raw and
 normalized score for each game and an average normalized score across the fast-eval
 games. No gameplay run was started. See
-`docs/experiments/GCA-Starter-V2.0.21-fasteval5.md`.
+`docs/archive/experiments/GCA-Starter-V2.0.21-fasteval5.md`.
 V2.0.22 replaces permanent title-screen blocking after a failed 10-second
 lifecycle recovery with a two-second retry cooldown. The matched five-run,
 100-second fast evaluation (GPT-6-Luna medium, prompt v2, seed 67) averaged
@@ -142,32 +142,32 @@ lifecycle recovery with a two-second retry cooldown. The matched five-run,
 compared with V2.0.21's 0.057262 (0.080208 and 0.034315). The overall score did not
 improve; Off Line's restart screen remained visible for long periods. Nine of ten
 visual post-mortems completed, and script consolidation recommended no additions.
-See `docs/experiments/GCA-Starter-V2.0.22-lifecycle-retry.md`.
+See `docs/archive/experiments/GCA-Starter-V2.0.22-lifecycle-retry.md`.
 V2.0.23 fixes the official runner's top-level aggregate for repeated runs. The
 V2.0.22 CLI had reported correct five-run averages, but `results.json` and
 `results.md` showed the final repetition's aggregate. Future multi-run artifacts
 now average the run-level aggregates. The regression and 101 affected tests pass;
 no gameplay rerun was needed because this change affects reporting only. See
-`docs/experiments/GCA-Starter-V2.0.23-run-aggregate.md`.
+`docs/archive/experiments/GCA-Starter-V2.0.23-run-aggregate.md`.
 V2.0.24 updates the current `--qwen4` model ID to
 `qwen4-35b-a3b-compact`. The earlier V2.0.15 model ID remains in its historical
 record; no gameplay or live endpoint preflight was run for this correction. See
-`docs/experiments/GCA-Starter-V2.0.24-qwen4-compact.md`.
+`docs/archive/experiments/GCA-Starter-V2.0.24-qwen4-compact.md`.
 V2.0.25 adds the median (`P50`) successful model response latency beside P95 in
 standard and five-run CLI evaluation output. Missing latency samples are reported
 as `N/A`; no gameplay benchmark was run for this reporting-only change. See
-`docs/experiments/GCA-Starter-V2.0.25-response-p50.md`.
+`docs/archive/experiments/GCA-Starter-V2.0.25-response-p50.md`.
 V2.0.26 adds concise descriptions derived from validated timed steps to all 150
 standard scripts and to subsequently registered LLM scripts. The strategic prompt
 receives only script IDs and descriptions; the LLM's existing script response
 schema remains `script_id` plus `steps`. No gameplay benchmark was run for this
 catalogue change. See
-`docs/experiments/GCA-Starter-V2.0.26-script-descriptions.md`.
+`docs/archive/experiments/GCA-Starter-V2.0.26-script-descriptions.md`.
 V2.0.27 sends `reasoning_effort: low` on the `--qwen4` Strata request. The
 Qwen3.8 and Codex app-server paths retain their previous reasoning settings. The
 request trace records the effective value. Focused tests pass; no gameplay run
 was performed. See
-`docs/experiments/GCA-Starter-V2.0.27-qwen4-low-reasoning.md`.
+`docs/archive/experiments/GCA-Starter-V2.0.27-qwen4-low-reasoning.md`.
 The V2.0.10 Off Line post-mortem's reported 31-second restart interval was not
 continuous: retained screenshots show multiple short active rounds separated by
 title/death frames. The earlier interval estimate was too coarse.
@@ -228,7 +228,7 @@ its historical latency summary was not recomputed with the supplemental samples.
 
 An earlier V1.1 attempt was stopped during Blarglike at the user's request. The later
 completed V1.1 run is the comparison row above; both runs' artifacts and chronology are
-documented in `docs/experiments/V1.1.md`.
+documented in `docs/archive/experiments/V1.1.md`.
 
 ## 300-second results
 
@@ -240,7 +240,7 @@ historical 600-second record.
 The first `V7.1` row below is configuration-invalid for V7.1 comparisons: run
 `20261201_1331` used the strategic response mode without the V7.1 profile. The
 completed V7.1 reference used for V8.0 is run `20261201_1610`, aggregate 0.128870;
-its per-game results are recorded in `docs/experiments/V8.0.md`.
+its per-game results are recorded in `docs/archive/experiments/V8.0.md`.
 
 | Version | Agent / model configuration | Asteroid Capitalist (raw / norm) | Blarglike (raw / norm) | Cavebots (raw / norm) | Off Line (raw / norm) | Official aggregate normalized | Comparable aggregate (scored games) | Scoring coverage | Screenshot latency mean/p95 (ms) | Decision latency mean/p95 (s) | Observation-to-action mean/p95 (s) | Actions/s | Model calls | Total tokens | Errors/timeouts |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
@@ -369,11 +369,11 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | B `20261204_1309` | 4/4 complete: Asteroid 0.000000; Blarglike 0.000000; Cavebots 0.178333; Off Line 0.032010 | 0.052586 | 5,996 requests; 3,671 abstained; 6 dispatches; zero attributed outcomes; recommendation age p95 0.310s |
 | C `20261204_1331` | 4/4 complete: Asteroid 0.022569; Blarglike 0.001110; Cavebots 0.081667; Off Line 0.032010 | 0.034339 | 2,031 requests; 1,009 valid; 5 dispatches; zero attributed outcomes; recommendation age p95 0.706s; warmup failed but endpoint later recovered |
 
-Initial B/C attempts `20261204_1242` and `20261204_1301` were partial after a tuple-region prompt crash; the subsequent completed reruns above exercised the correction. Full trace counts show tactical selection changed the CPU-preferred action 728 times in B and 3 times in C, but only 6 and 5 dispatches respectively were reconciled, with no attributed outcome events. C also reported 46 Cavebots action failures while the trace lacks corresponding action-error events; this remains unresolved. These single-seed comparisons show B and C below A (0.053836) and do not establish a tactical benefit. See the [V8.8.8 experiment report](experiments/V8.8.8.md).
+Initial B/C attempts `20261204_1242` and `20261204_1301` were partial after a tuple-region prompt crash; the subsequent completed reruns above exercised the correction. Full trace counts show tactical selection changed the CPU-preferred action 728 times in B and 3 times in C, but only 6 and 5 dispatches respectively were reconciled, with no attributed outcome events. C also reported 46 Cavebots action failures while the trace lacks corresponding action-error events; this remains unresolved. These single-seed comparisons show B and C below A (0.053836) and do not establish a tactical benefit. See the [V8.8.8 experiment report](archive/experiments/V8.8.8.md).
 
 Run `20261201_2155` tested the V8.1 lifecycle starvation correction. It restored
 3.3983 completed actions/s and raised the aggregate from 0.055141 to 0.086359.
-The [V8.1 experiment report](experiments/V8.1.md) documents the score shortfall,
+The [V8.1 experiment report](archive/experiments/V8.1.md) documents the score shortfall,
 lifecycle evidence and the dispatch confirmation fix validated after launch.
 
 V8.1d/e/f were first run against the same-revision V8.1b control
@@ -384,16 +384,16 @@ updates and 154 mechanic updates. These are single-seed exploratory results. The
 V8.1d repeat scored 0.078280, well below its first run, with zero macros compiled.
 Its two-run mean (0.104427) is below the two-run control mean (0.123850), so its first
 run's apparent advantage did not reproduce. Full comparisons and ABTI limitations are in the
-[V8.1d](experiments/V8.1d.md), [V8.1e](experiments/V8.1e.md), and
-[V8.1f](experiments/V8.1f.md) experiment records.
+[V8.1d](archive/experiments/V8.1d.md), [V8.1e](archive/experiments/V8.1e.md), and
+[V8.1f](archive/experiments/V8.1f.md) experiment records.
 
 The second matched pair (`V8.1b-control-run2`, `20261203_0540`; `V8.1f-run2`,
 `20261203_0617`) scored 0.143992 and 0.117481 respectively. V8.1f had higher action
 throughput (3.3742 vs 3.1975 actions/s) but lower aggregate and token efficiency.
 Across two seed-67 runs per profile, mean aggregates were 0.123850 for the V8.1b
 control and 0.106769 for V8.1f. The repeats are not independent-seed validation.
-See the [control run 2 report](experiments/V8.1b-control-run2.md) and updated
-[V8.1f report](experiments/V8.1f.md). The V8.1f-run2 ABTI analysis used GPT-6-Luna
+See the [control run 2 report](archive/experiments/V8.1b-control-run2.md) and updated
+[V8.1f report](archive/experiments/V8.1f.md). The V8.1f-run2 ABTI analysis used GPT-6-Luna
 medium; ABTI defaults are now GPT-6-Luna medium.
 
 V8.8.8 is the current canonical profile and defaults to one four-game,
@@ -402,7 +402,7 @@ objective-reward coach mode and the implemented visual, reward and tactical
 capabilities. The matched A/B/C tactical profiles use identical game, seed,
 duration and strategic settings. The local SGLang/Qwen BF16 structured multimodal
 smoke passed with HF access disabled; its game-level effectiveness is reported in
-[`V8.8.8`](experiments/V8.8.8.md). Additional
+[`V8.8.8`](archive/experiments/V8.8.8.md). Additional
 repetitions are requested explicitly with `--runs N`. Historical result rows
 remain unchanged.
 
@@ -434,6 +434,5 @@ Run the standard benchmark once for each version with the configuration in
 it writes the run artifacts, the runner appends one row here. The append refuses a
 duplicate version label to protect historical results. Retain detailed raw scores,
 metric samples, traces, screenshots and recordings under the version-specific
-`data/experiments/<version>/<run-id>/` directory. Compare the new row with the prior version
-and document configuration/scoring changes and limitations in the version's
-experiment record.
+`data/experiments/<version>/<run-id>/` directory. Compare the new row with the prior result and describe configuration, scoring
+limits and experimental evidence in the ABTI report.

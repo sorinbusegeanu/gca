@@ -20,13 +20,12 @@ Sequence; V1 adds the four public GGA practice games.
 
 The current system architecture, functional capabilities (F1–F9), execution flow and validation status are described in [docs/gca-architecture.md](docs/gca-architecture.md).
 
-The [roadmap](docs/roadmap.md) defines milestone scope and acceptance criteria. Historical implementations and results are preserved in [experiment records](docs/experiments/) and [benchmark results](docs/benchmark-results.md).
+Current development follows gameplay results, confirmed implementation defects and project-owner requests. Historical plans and experiment notes are preserved in [`docs/archive/`](docs/archive/); implementation history is in Git and experimental evidence is in ABTI reports and [benchmark results](docs/benchmark-results.md).
 
 Local VLM benchmarking and browser-game dataset acquisition remain independent
-workstreams; model training is outside the current roadmap.
+workstreams; model training is outside the current development scope.
 
-The independent browser-game dataset workstream is tracked separately from the agent
-roadmap. It uses Game2Player Scout/Builder and is documented in
+The independent browser-game dataset workstream has its own planning document. It uses Game2Player Scout/Builder and is documented in
 [`docs/datasets/README.md`](docs/datasets/README.md). DS-01 targets one validated
 game per genre; the 200-game quotas and commands are in
 [`datasets/browser_games_v1/README.md`](datasets/browser_games_v1/README.md).
@@ -78,7 +77,7 @@ python -m gca.benchmark --games 105_memory-match --tasks 105_01,105_02 --dry-run
 The equivalent installed command is `gca-benchmark`. Results, configuration, per-task
 recordings, and aggregate JSON/Markdown reports are written to
 `data/experiments/V0/<run-id>/`. Use a new `--run-id` or `--output` for each run. Run
-`python -m pytest` to execute the automated tests.
+`.venv/bin/python -m pytest -q` to execute the retained V4 and shared-runtime tests.
 
 Run the GGA practice suite as a short smoke test or at its official ten-minute-per-game
 duration. The same V0 Codex/GPT-6-Luna agent and medium reasoning configuration are
@@ -98,7 +97,7 @@ submission runtime. The original V1 run left Cavebots unscored; a supplemental V
 rerun backfilled its score. V1.1 preserves the official bundle and adds a separate
 evaluator-instrumented Go/WASM runtime; the local reader now measures the official
 battle clock. See the Cavebots build notes and benchmark results in
-[`docs/experiments/V1.1.md`](docs/experiments/V1.1.md).
+[`docs/archive/experiments/V1.1.md`](docs/archive/experiments/V1.1.md).
 
 V2 adds the model-free CPU visual controller. It uses only the public brief and
 screenshots, adapts UCB action trials from visual changes, and reports zero model calls
@@ -121,7 +120,7 @@ the corrected screen-relative menu targets and is recorded in
 later versions. The DS-01 command checks all ten registered games for startup, visual
 capture and at least one input; it is an integration smoke, not a normalized performance
 comparison. Controller algorithms and measured limitations are described in
-[`docs/experiments/V2.md`](docs/experiments/V2.md).
+[`docs/archive/experiments/V2.md`](docs/archive/experiments/V2.md).
 
 V3 keeps this CPU controller running while GPT-6-Luna or a local Game2Player model
 provides structured strategy asynchronously. Run a smoke or the standard V3-A suite:
@@ -139,9 +138,9 @@ launch one server using `.venv-sglang/bin/python -m tools.serve_model --model ga
 or `game2player-9b`, then select `--hybrid-config V3-B` or `V3-C`. The default server
 endpoint is `http://127.0.0.1:30000/v1`; override it with `--model-endpoint`. Profile
 thinking can be selected with `--model-thinking off|on`. No model-serving package is
-installed automatically. See [`docs/experiments/V3.md`](docs/experiments/V3.md).
+installed automatically. See [`docs/archive/experiments/V3.md`](docs/archive/experiments/V3.md).
 The completed V3-A result is recorded in [`docs/benchmark-results.md`](docs/benchmark-results.md),
-with per-game metrics, traces and limitations in [`docs/experiments/V3.md`](docs/experiments/V3.md).
+with per-game metrics, traces and limitations in [`docs/archive/experiments/V3.md`](docs/archive/experiments/V3.md).
 
 V4 adds optional action programs to V3-A. They use a bounded DSL (`tap`, `hold`, `click`,
 `move`, `drag`, `wait`) and run through the same `ActionExecutor` while the CPU explorer
@@ -155,7 +154,7 @@ with `--macro-horizon-s`:
   --hybrid-config V3-A --macro-horizon-s 5 --seed 67 --runs 1 --benchmark-version V4
 ```
 
-See [`docs/experiments/V4.md`](docs/experiments/V4.md) for the standard result, observed
+See [`docs/archive/experiments/V4.md`](docs/archive/experiments/V4.md) for the standard result, observed
 regression from V3-A, macro validation and limitations. V4 scored 0.113274 versus V3-A's
 0.176639; the standard GPT run emitted no action programs, while a deterministic browser
 smoke completed one forced macro.
@@ -199,29 +198,29 @@ to dispatched execution IDs, stages strategic updates until validation, and make
 applicability and lifecycle metrics auditable. Select `--hybrid-config V5.1` for the
 corrected structured contract; individual V5.1 capabilities can be toggled with the
 `--v51-*` options. The corrected full-duration run and the superseded diagnostic run are
-distinguished in [`docs/experiments/V5.1.md`](docs/experiments/V5.1.md).
+distinguished in [`docs/archive/experiments/V5.1.md`](docs/archive/experiments/V5.1.md).
 
 Historically, V6 added a persistent, network-disabled Docker worker for model-generated
 visual controllers. That executable-code capability was removed from the active runtime
 in V10.2.58. Current strategic outputs are declarative and validated; native reusable
 behaviors and typed macros are executed by GCA's existing action path. Historical V6
-artifacts and experiment documentation remain available for reference; V6 controller
+artifacts and archived experiment notes remain available for reference; V6 controller
 commands describe the retired runtime and are no longer executable.
 
 The active runtime uses declarative visual entity definitions and validated native
 behavior plans rather than model-generated executable code. V10.2.59 adds targeted
 failure corrections and bounded per-game knowledge persistence with current-frame
 revalidation. V10.2.60 adds priority and resumable sequential behavior-plan execution
-with fresh spatial predicates. See [`docs/experiments/V10.2.60.md`](docs/experiments/V10.2.60.md)
+with fresh spatial predicates. See [`docs/archive/experiments/V10.2.60.md`](docs/archive/experiments/V10.2.60.md)
 for behavior composition; adaptation and memory are documented in
-[`docs/experiments/V10.2.59.md`](docs/experiments/V10.2.59.md). The controller migration is documented in
-[`docs/experiments/V10.2.58.md`](docs/experiments/V10.2.58.md).
+[`docs/archive/experiments/V10.2.59.md`](docs/archive/experiments/V10.2.59.md). The controller migration is documented in
+[`docs/archive/experiments/V10.2.58.md`](docs/archive/experiments/V10.2.58.md).
 
 For local Game2Player-4B compatibility checks, use `--hybrid-config V6.4-4B-Native`
 for upstream Qwen computer-use output, or `V6.4-4B-Structured` for the compact
 candidate-guidance JSON schema. The profile chooses response mode, thinking and output
 budget; explicit `--hybrid-response-mode`, `--model-thinking` and `--model-max-tokens`
-flags override those defaults. See [`docs/experiments/V6.4.md`](docs/experiments/V6.4.md).
+flags override those defaults. See [`docs/archive/experiments/V6.4.md`](docs/archive/experiments/V6.4.md).
 
 All new V0 automated-session and GGA benchmark episodes also include `trace.jsonl`,
 model request/response records, screenshot references, `trace-report.md` and
@@ -234,7 +233,7 @@ from existing artifacts:
 ```
 
 The renderer marks legacy reconstructions where original trace fields were not recorded.
-See [`docs/experiments/V6.5.md`](docs/experiments/V6.5.md) for trace semantics and
+See [`docs/archive/experiments/V6.5.md`](docs/archive/experiments/V6.5.md) for trace semantics and
 measured CPU-smoke overhead.
 
 V6.6 adds a local live dashboard and historical replay on top of the same trace schema.
@@ -247,7 +246,7 @@ responses and generated source only when an event is selected. Start it with:
 
 Open `http://127.0.0.1:8765/`. The dashboard discovers new/completed runs, streams
 events with SSE recovery, and supports screenshot navigation, event filters and replay.
-See [`docs/experiments/V6.6.md`](docs/experiments/V6.6.md) for limitations and validation.
+See [`docs/archive/experiments/V6.6.md`](docs/archive/experiments/V6.6.md) for limitations and validation.
 
 V7 adds prioritized event-driven coaching, persistent strategy trials and reflection on
 actual execution effects. The standard local profile uses Game2Player-4B through the
@@ -261,7 +260,7 @@ standard four-game baseline with:
 
 V7 event cooldown, periodic review and approximate context budget are configurable with
 `--strategic-event-cooldown-s`, `--strategic-periodic-s`, and
-`--strategic-context-token-budget`. See [`docs/experiments/V7.md`](docs/experiments/V7.md)
+`--strategic-context-token-budget`. See [`docs/archive/experiments/V7.md`](docs/archive/experiments/V7.md)
 for validation evidence, results and remaining limitations.
 
 V8.8.9 is the canonical complete-system profile: all implemented entity discovery,
@@ -288,18 +287,18 @@ remain optional reward ablations (observe, learn, coach). ABTI reports tactical
 latency, request validity, recommendation age, actual CPU decision influence,
 attributed outcomes and dispatched actions
 when present. V8.8.9 corrects action trial cancellation, lifecycle confirmation, anchored objective measurement and full-trace ABTI accounting. Its code and unit tests are complete, but gameplay validation was not rerun. `--artifact-profile diagnostic` enables recordings, full model records and detailed visual evidence; `--artifact-profile lean` is the default. Lean runs retain up to 100 event-selected screenshots per episode and render timelines on demand with `python -m tools.trace.render`. See
-[`docs/experiments/V8.7.md`](docs/experiments/V8.7.md), the V8.6.2 foundation
-[`docs/experiments/V8.6.2.md`](docs/experiments/V8.6.2.md),
-and [`docs/experiments/V8.8.3.md`](docs/experiments/V8.8.3.md),
-[`docs/experiments/V8.8.4.md`](docs/experiments/V8.8.4.md),
-[`docs/experiments/V8.8.5.md`](docs/experiments/V8.8.5.md),
-[`docs/experiments/V8.8.7.md`](docs/experiments/V8.8.7.md),
-[`docs/experiments/V8.8.8.md`](docs/experiments/V8.8.8.md),
-[`docs/experiments/V8.8.9.md`](docs/experiments/V8.8.9.md),
-[`docs/experiments/V8.6.md`](docs/experiments/V8.6.md), the historical
-[`docs/experiments/V8.5.md`](docs/experiments/V8.5.md),
-[`docs/experiments/V8.3.md`](docs/experiments/V8.3.md),
-[`docs/experiments/V8.2.md`](docs/experiments/V8.2.md), and the linked V8.2
+[`docs/archive/experiments/V8.7.md`](docs/archive/experiments/V8.7.md), the V8.6.2 foundation
+[`docs/archive/experiments/V8.6.2.md`](docs/archive/experiments/V8.6.2.md),
+and [`docs/archive/experiments/V8.8.3.md`](docs/archive/experiments/V8.8.3.md),
+[`docs/archive/experiments/V8.8.4.md`](docs/archive/experiments/V8.8.4.md),
+[`docs/archive/experiments/V8.8.5.md`](docs/archive/experiments/V8.8.5.md),
+[`docs/archive/experiments/V8.8.7.md`](docs/archive/experiments/V8.8.7.md),
+[`docs/archive/experiments/V8.8.8.md`](docs/archive/experiments/V8.8.8.md),
+[`docs/archive/experiments/V8.8.9.md`](docs/archive/experiments/V8.8.9.md),
+[`docs/archive/experiments/V8.6.md`](docs/archive/experiments/V8.6.md), the historical
+[`docs/archive/experiments/V8.5.md`](docs/archive/experiments/V8.5.md),
+[`docs/archive/experiments/V8.3.md`](docs/archive/experiments/V8.3.md),
+[`docs/archive/experiments/V8.2.md`](docs/archive/experiments/V8.2.md), and the linked V8.2
 ablation records.
 
 To run the latest profile for a different per-game duration, use the positive
@@ -355,8 +354,9 @@ claiming local runtime or Kaggle performance validation.
 - `games/benchmark/` contains bundled Game2Player and GGA practice game builds.
 - `benchmark/v0/evaluation.yaml` records the default benchmark configuration.
 - `gca/benchmark.py` runs tasks and aggregates results; `tests/` covers key contracts.
-- `docs/gca-architecture.md`, `docs/roadmap.md`, and `docs/experiments/` document
-  responsibilities, planned work, and measured baseline results.
+- `docs/gca-architecture.md` and `docs/benchmark-results.md` document
+  architecture and benchmark results. Historical planning and experiment notes are
+  preserved under `docs/archive/`.
 
 The VLM player receives screenshots, game instructions, controls, and prior action
 history. Evaluator state is captured separately for scoring and trajectory analysis.

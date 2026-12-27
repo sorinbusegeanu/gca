@@ -39,7 +39,7 @@ GCA V4 is a **generalist browser-game agent** designed to maximize score from pu
 
 The official GGA runtime owns game execution, screenshots, allowed controls, action dispatch, and the game clock. The V4 policy is registered separately from the V3 agent. `agents/_gcav4/agent.py` owns the CPU explorer, strategy scheduler, behaviour controller, and episode lifecycle. `agents/_gcav4/gameplay.py` currently contains the decision coordination and score-reward plumbing.
 
-Strategic calls use the configured LLM backend asynchronously; the CPU continues selecting actions during an in-flight request. ABTI invokes the game and evaluates raw game score. The V4.0.1 end-to-end Blarglike run is tracked in the V4.0.1 experiment record.
+Strategic calls use the configured LLM backend asynchronously; the CPU continues selecting actions during an in-flight request. ABTI invokes the game and evaluates raw game score. The V4.0.1 end-to-end Blarglike run is retained in its benchmark artifacts and ABTI reports.
 
 ### 2.4 Control flow
 
@@ -159,4 +159,4 @@ V4.0.1 removes `strategic_scripts.py`, `ppocr_service.py`, and `ppocr_worker.py`
 
 ## 8. MVP validation scope
 
-Two 30-second Blarglike smoke runs used V8 strategic LLM inference. One exercised visual grounding and behavioural influence; another verified asynchronous Tesseract start and active-screen recognition through the integrated lifecycle controller. Their scores varied, and the second run did not localize player or target objects. Gameplay performance and full-duration acceptance remain unvalidated under the user's 30-second run limit. See `docs/experiments/GCA-Starter-V4.0.1-native-v8-tesseract.md` for results and limits.
+Two 30-second Blarglike smoke runs used V8 strategic LLM inference. One exercised visual grounding and behavioural influence; another verified asynchronous Tesseract start and active-screen recognition through the integrated lifecycle controller. Their scores varied, and the second run did not localize player or target objects. Gameplay performance and full-duration acceptance remain unvalidated under the user's 30-second run limit. See `docs/archive/experiments/GCA-Starter-V4.0.1-native-v8-tesseract.md` for results and limits.

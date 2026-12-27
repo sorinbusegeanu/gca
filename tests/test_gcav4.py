@@ -1072,12 +1072,13 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.0.4-GCA-Starter"
+    assert label == "V4.0.5-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.3") == "V4.0.3-GCA-Starter"
-    assert resolve_registered_version("gcastarter", "V4.0.4") == label
+    assert resolve_registered_version("gcastarter", "V4.0.4") == "V4.0.4-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.0.5") == label
     profile = _version_execution_profile(label)
     policy = _default_harness_factory({"agent_kind": "gcastarter",
                                       "gcastarter_architecture": profile["starter_architecture"],

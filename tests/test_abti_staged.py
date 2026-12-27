@@ -212,7 +212,7 @@ def test_completed_investigation_accepts_function_names_near_repository_paths():
 def test_completed_investigation_accepts_path_colon_function_source_reference():
     completed = result() | {
         "source": "harnesses/cpu/behaviors.py:follow_target and "
-            "tests/test_spatial_world_model.py:test_player_identity"}
+            "tests/test_gcav4.py:test_visual_descriptor_is_primary_and_motion_is_fallback"}
 
     staged.validate_investigation(completed, staged.roadmap_versions(), current_version="V10.2.54")
 

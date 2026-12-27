@@ -52,7 +52,7 @@ From the repository root:
 .venv/bin/python -m tools.abti.cli analyse data/experiments/V8/<run-id> --reference data/experiments/V7-300s/<run-id>
 ```
 
-The standard benchmark is the four public GGA games, 300 seconds per game, one run, seed 67, headless, using the runner's profile for the requested version. Set `--run-id` or `--output` to choose the artifact destination. `analyse` reads an existing completed run and does not repeat gameplay. Both commands run deterministic checks followed by roadmap-aware classification and independently bounded issue investigations. ABTI reasoning defaults to GPT-6-Luna with medium reasoning. The benchmark uses `--analysis-model` and `--analysis-reasoning` for investigation overrides. The standalone `analyse` command uses `--model` and `--reasoning`.
+The standard benchmark is the four public GGA games, 300 seconds per game, one run, seed 67, headless, using the runner's profile for the requested version. Set `--run-id` or `--output` to choose the artifact destination. `analyse` reads an existing completed run and does not repeat gameplay. Both commands run deterministic checks followed by classification and independently bounded issue investigations. ABTI reasoning defaults to GPT-6-Luna with medium reasoning. The benchmark uses `--analysis-model` and `--analysis-reasoning` for investigation overrides. The standalone `analyse` command uses `--model` and `--reasoning`.
 
 Benchmark mode accepts `--duration SECONDS` as a positive integer (default 300).
 The value is forwarded to the GGA runner as `--duration-s`, saved in benchmark
@@ -127,15 +127,15 @@ ABTI reports the number of checks by status and keeps unavailable counts distinc
 
 ## Codex investigation
 
-The staged pipeline sends the compact deterministic evidence package, roadmap,
-F1–F9 mapping and issue register to a read-only classification call. Separate
+The staged pipeline sends the compact deterministic evidence package, historical
+roadmap context, F1–F9 mapping and issue register to a read-only classification call. Separate
 calls investigate prioritized issues using relevant trace windows, screenshots,
 source excerpts and accumulated prior findings. Codex addresses warnings,
 failures and material regressions, consolidates recurring issues under stable
 IDs, and separates confirmed root causes from hypotheses. Every proposed
 correction includes source locations, regression tests and acceptance criteria.
-The pipeline cannot edit gameplay source, the persistent issue register or the
-roadmap. Failed and timed-out calls retain their evidence and do not prevent
+The pipeline cannot edit gameplay source or the persistent issue register. Failed
+and timed-out calls retain their evidence and do not prevent
 deterministic reports from being generated.
 
 ## Extending ABTI
@@ -158,7 +158,7 @@ gameplay reward engine. Threshold defaults are defined in
 
 The reward engine and its trace events never accept evaluator data. Labelled
 screenshot/action fixtures are still required to establish extraction precision,
-recall and value error. See `docs/experiments/V8.2.md` and its per-variant
+recall and value error. See `docs/archive/experiments/V8.2.md` and its per-variant
 records for the observe-only, CPU-learning and reward-aware coaching profiles.
 
 ABTI also derives offline gameplay diagnostics from evaluator-side score samples
@@ -184,16 +184,15 @@ Objective initialization checks for a committed primary objective per episode
 using the structured response contract. Semantic correctness remains part of
 the investigation.
 
-## Roadmap and recurring issues
+## Classification and recurring issues
 
-The read-only investigator receives AGENTS.md, the roadmap, architecture and
-F1–F9 mapping, available documentation for the execution profile, and the
-persistent issue register. It assigns DEFECT, CAPABILITY_GAP, ROADMAP,
-OPTIMIZATION, or INVESTIGATION, and records functional areas, the target
-milestone and whether an issue blocks progression. It reuses matching register
-IDs and returns proposed updates in analysis.json. Reviewed updates belong in
-docs/abti-issues.md. Implementation and benchmark validation are separate
-status changes.
+The read-only investigator receives AGENTS.md, the archived roadmap as legacy
+context, architecture and F1–F9 mapping, available execution-profile context, and
+the persistent issue register. It classifies findings and returns proposed issue
+register updates in analysis.json. Reviewed updates belong in
+`docs/abti-issues.md`. Implementation and benchmark validation are separate
+status changes. The archived roadmap and experiment notes are retained for
+historical context and are not active scope or maintenance requirements.
 
 R-06 separates response parsing from inference failure and deduplicates parsing
 records by episode and request. R-04 correlates skipped boundaries with recorded
@@ -205,11 +204,11 @@ Historical traces can reconstruct the episode clock when multiple dispatch recor
 
 Analysis writes an evidence package and a versioned manifest under
 `abti/<report-label>/staged-investigation/` within the benchmark artifact
-folder. It then runs a roadmap-aware classification call and separate calls for
+folder. It then runs a classification call and separate calls for
 selected issues. Each validated response and its duration, attempts, status and
 error are recorded immediately. Completed compatible responses are reused on
-resume. Changes in evidence, analysis code, model, roadmap, issue register or
-relevant runtime source invalidate the cached results. When source references are unavailable, ABTI conservatively fingerprints all runtime source.
+resume. Changes in evidence, analysis code, model, archived roadmap context, issue
+register or relevant runtime source invalidate the cached results. When source references are unavailable, ABTI conservatively fingerprints all runtime source.
 
 For saved artifacts, use `.venv/bin/python -m tools.abti.cli analyse ARTIFACTS
 --report-label staged-reanalysis --timeout-s 180
@@ -217,20 +216,21 @@ For saved artifacts, use `.venv/bin/python -m tools.abti.cli analyse ARTIFACTS
 resume. Add `--refresh-classification` to request a new classification or
 `--rerun-issue V81-05` to repeat a particular issue. The benchmark command
 accepts the same options and uses `--analysis-timeout-s` for each call.
-Codex calls use read-only sandbox access. The issue register and roadmap are
-only updated following explicit review and authorization.
+Codex calls use read-only sandbox access. Only the active issue register may be
+updated following explicit review and authorization; archived documents remain
+unchanged.
 
 The version-1 manifest also records the benchmark and source fingerprints,
-roadmap/register revisions, stage status, call attempts, per-call context bytes,
+legacy-context/issue-register revisions, stage status, call attempts, per-call context bytes,
 elapsed time, failures, and the configured and remaining budgets. A new issue
 call consumes the issue limit; a schema-valid cached complete **or incomplete**
 result does not. Incomplete results are retained as provenance when new evidence
-requires a rerun. A failed classification refresh retains the last roadmap-valid
+requires a rerun. A failed classification refresh retains the last valid
 classification and marks it `retained_stale`; deterministic evidence is always
 written before model calls. Reports reconcile all checks and distinguish
 complete, incomplete, failed, timed-out, deferred, and unnecessary investigations.
-Classification updates are schema- and roadmap-validated proposals; they do not
-modify `docs/abti-issues.md` or `docs/roadmap.md`.
+Classification updates are schema-validated proposals; they do not modify
+`docs/abti-issues.md` or archived documents.
 
 Per-issue calls receive only relevant checks, game metrics, trace windows,
 referenced screenshots, source function excerpts, and the previous result for
