@@ -106,7 +106,7 @@ def _visual_behaviour_evidence(kind, payload, capability_id, boundary):
     if boundary == "success":
         return bool(feedback and payload.get("guided_behaviours") and any(
             row.get("behaviour") in payload["guided_behaviours"] and
-            row.get("outcome") in {"distance_improved", "disappeared_near_player"}
+            row.get("outcome") in {"distance_improved", "disappeared_near_player", "reached"}
             for row in payload.get("outcomes", ())))
     return bool(localized if boundary == "opportunity" else decision and state == "guided")
 

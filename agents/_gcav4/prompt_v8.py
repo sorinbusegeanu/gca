@@ -38,7 +38,7 @@ SCHEMA = _object(
         movement=_array(_object(key=_text(24), direction=_enum("left", "right", "up", "down")), 12),
         motion=_enum("discrete", "continuous"), aim=_enum("cursor", "movement", "none"),
         attack=BINDING, interact=BINDING, shoot=BINDING),
-    guidance=_array(_object(behaviour=_enum(*BEHAVIOURS), target=TARGET), 12),
+    guidance=_array(_object(behaviour=_enum(*BEHAVIOURS), target=TARGET, priority=UNIT), 12),
     shoot={"type": "boolean"},
     gameplay_plan=_text(400), strategic_findings=_text(600),
     score=NUMBER,
@@ -57,7 +57,9 @@ control bindings. Provide persistent behavioural guidance using collect, avoid, 
 interact, and shoot. The CPU independently locates objects, navigates, selects actions, and executes
 controls using current visual observations.
 
-Evaluate progress and revise guidance when the current strategy is ineffective. Retain useful findings
+Evaluate progress and revise guidance when the current strategy is ineffective. Assign each behavioural
+target a numeric priority from 0 to 1 using current objectives, resource levels, and gameplay progress;
+higher values mean that target should guide CPU actions sooner. Retain useful findings
 and guidance across requests. Explicitly return strategic_findings within {max_words} words. Report
 visible score, objective indicators, resource values, and gameplay failures; use null for unreadable
 measurements. Keep gameplay_plan within 50 words. Return valid JSON according to the V8 response schema."""

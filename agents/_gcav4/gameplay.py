@@ -267,8 +267,10 @@ class GcaV4GameplayMixin:
             "player_located": self.behaviour.player is not None,
             "localization_source": self.behaviour.localization_source,
             "target_located": bool(targets),
-            "targets": [{"kind": kind, "id": obj.id, "point": obj.point}
-                        for kind, _, obj in targets], "guided_behaviours": list(kinds),
+            "targets": [{"kind": kind, "id": obj.id, "point": obj.point,
+                         "priority": priority}
+                        for kind, _, obj, priority in targets],
+            "guided_behaviours": list(kinds),
             "guidance_weight": getattr(self, "_last_guidance_weight", 0.0),
             "source_observation_id": source_id})
         return self._decision(native, "behaviour_guidance" if kinds else "ucb_exploration")

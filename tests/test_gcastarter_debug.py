@@ -83,7 +83,7 @@ def test_debug_writer_correlates_inference_with_saved_screenshot(tmp_path):
     assert prompt["image"]["type"] == "image_ref"
 
 
-def test_screen_history_is_full_view_and_embeds_attached_and_timeline_images(tmp_path):
+def test_screen_history_shows_requests_with_only_their_attached_images(tmp_path):
     import base64
     from tools.gcastarter_html import render_screen_prompt_history
 
@@ -124,17 +124,45 @@ def test_screen_history_is_full_view_and_embeds_attached_and_timeline_images(tmp
 
     encoded = base64.b64encode(image).decode("ascii")
     assert f"data:image/jpeg;base64,{encoded}" in page
-    assert page.count(f"data:image/jpeg;base64,{encoded}") == 2
+    assert page.count(f"data:image/jpeg;base64,{encoded}") == 1
     assert "System instruction" in page and "User asks to play" in page
     assert "raw answer" in page and "action&quot;: &quot;fire" in page
-    assert "Last accepted score: 12" in page and "Battery: 4" in page
-    assert "score unavailable" not in page
     # Request timestamps are episode-relative: the first observation was at
     # game time 1.0 s, so monotonic 105.0 is game time 6.0 s.
     assert "00:00:06.000" in page and "00:00:07.250" in page
     assert "00:00:01.250" in page
     assert "<details" not in page
     assert ".request-screens{display:grid;grid-template-columns:1fr;" in page
+    assert "LLM requests and responses" in page
+    assert "Screen timeline" not in page
+    assert "screen-card" not in page
+
+
+def test_screen_history_resizes_attached_images_to_quarter_dimensions(tmp_path):
+    import base64
+    from io import BytesIO
+    from PIL import Image
+    from tools.gcastarter_html import render_screen_prompt_history
+
+    screenshots = tmp_path / "screenshots"
+    screenshots.mkdir()
+    image_path = screenshots / "obs-1.png"
+    Image.new("RGB", (80, 40), "red").save(image_path)
+    (tmp_path / "prompt_000001.json").write_text(json.dumps({
+        "prompt": "Inspect this screen", "images": [
+            {"type": "image_ref", "observation_id": "episode:obs-1"}]}),
+        encoding="utf-8")
+    (tmp_path / "events.jsonl").write_text("\n".join(json.dumps(row) for row in [
+        {"event_type": "observation.captured", "observation_id": "episode:obs-1",
+         "timestamp_monotonic": 1.0, "screenshot_ref": "screenshots/obs-1.png"},
+        {"event_type": "vlm.request", "request_id": "request-1",
+         "timestamp_monotonic": 1.1, "payload": {"prompt_ref": "prompt_000001.json"}},
+    ]) + "\n", encoding="utf-8")
+
+    page = render_screen_prompt_history(tmp_path)
+    encoded = page.split("data:image/png;base64,", 1)[1].split('"', 1)[0]
+    with Image.open(BytesIO(base64.b64decode(encoded))) as attached:
+        assert attached.size == (20, 10)
 
 
 def test_screen_history_zip_contains_only_the_standalone_html_page(tmp_path):
@@ -180,6 +208,28 @@ def test_screen_history_renders_v4_model_events_without_legacy_vlm_records(tmp_p
     assert "HTTPError: 502 Server Error" in page
     assert "Prompt body was not captured in this run." in page
     assert "Attached screens (1)" in page
+
+
+def test_screen_history_omits_validation_record_section(tmp_path):
+    from tools.gcastarter_html import render_screen_prompt_history
+
+    events = [
+        {"event_type": "model.request.created", "request_id": "request-1",
+         "timestamp_monotonic": 10.0, "payload": {
+             "request_id": "request-1", "request_type": "strategic_v8",
+             "started_at": 10.0}},
+        {"event_type": "model.response", "request_id": "request-1",
+         "timestamp_monotonic": 11.0, "payload": {
+             "request_id": "request-1", "state": "completed",
+             "guidance_count": 3}},
+    ]
+    (tmp_path / "events.jsonl").write_text(
+        "\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8")
+
+    page = render_screen_prompt_history(tmp_path)
+
+    assert "Validation record" not in page
+    assert "Strategic response accepted" not in page
 
 
 def test_html_server_restarts_on_the_stable_report_directory(tmp_path, monkeypatch):
@@ -448,6 +498,8 @@ def test_debug_cli_enables_policy_capture_and_writes_sysout(tmp_path, monkeypatc
             "timestamp_monotonic": 10.0, "screenshot_ref": None}) + "\n",
             encoding="utf-8")
         (output / "results.json").write_text(json.dumps({"aggregate_score": 0.0,
+            "metrics": {"model_response_latency_s": {"count": 4, "p50": 2.5,
+                "p95": 4.0}},
             "runs": [{"games": [{"game_id": game, "raw_score": 0,
                 "normalized_score": 0.0, "status": "complete",
                 "model_response_latency_s": []} for game in OFFICIAL_GAME_ORDER]}]}))
@@ -460,6 +512,7 @@ def test_debug_cli_enables_policy_capture_and_writes_sysout(tmp_path, monkeypatc
     sysout = (run_dir / "sysout.md").read_text()
     assert "starting " in sysout
     assert f"overall normalized score=0.000000" in sysout
+    assert "Model response latency P50/P95: 2.500000 / 4.000000 s (n=4)" in sysout
     assert "postmortem_analysis=" not in sysout
     assert "script_consolidation=" not in sysout
 
@@ -497,7 +550,8 @@ def test_html_cli_enables_debug_and_keeps_game_zip_in_experiment_run(tmp_path, m
 
     run_dir = next((tmp_path / "data" / "experiments").iterdir())
     page = run_dir / "screen_prompt_history.html"
-    assert "data:image/jpeg;base64," in page.read_text(encoding="utf-8")
+    assert "data:image/jpeg;base64," not in page.read_text(encoding="utf-8")
+    assert "Screen timeline" not in page.read_text(encoding="utf-8")
     archive_path = run_dir / "html" / "asteroid_capitalist" / "screen_prompt_history.zip"
     assert archive_path.is_file()
     assert not (tmp_path / "abti" / run_dir.name / "asteroid_capitalist" /
@@ -505,7 +559,7 @@ def test_html_cli_enables_debug_and_keeps_game_zip_in_experiment_run(tmp_path, m
     with zipfile.ZipFile(archive_path) as archive:
         assert archive.namelist() == ["screen_prompt_history.html"]
         assert b"screen-image" not in archive.read("screen_prompt_history.html")
-        assert b"data:image/jpeg;base64," in archive.read("screen_prompt_history.html")
+        assert b"data:image/jpeg;base64," not in archive.read("screen_prompt_history.html")
     sysout = (run_dir / "sysout.md").read_text(encoding="utf-8")
     assert "html_url=http://192.168.0.51:8089/screen_prompt_history.html" in sysout
     assert "html_download=" in sysout

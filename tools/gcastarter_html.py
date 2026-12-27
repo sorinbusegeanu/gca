@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import html
+from io import BytesIO
 import json
 from pathlib import Path
 import zipfile
@@ -52,6 +53,25 @@ def _image_data_uri(debug_dir: Path, screenshot_ref: Any) -> str | None:
         return None
     extension = candidate.suffix.casefold()
     mime = "image/png" if extension == ".png" else "image/jpeg"
+    try:
+        from PIL import Image
+
+        with Image.open(BytesIO(raw)) as source:
+            image_format = "PNG" if source.format == "PNG" else "JPEG"
+            width, height = source.size
+            resized = source.resize((max(1, round(width * 0.25)),
+                                     max(1, round(height * 0.25))),
+                                    Image.Resampling.LANCZOS)
+            if image_format == "JPEG" and resized.mode not in ("RGB", "L"):
+                resized = resized.convert("RGB")
+            output = BytesIO()
+            resized.save(output, format=image_format, optimize=True,
+                         **({"quality": 80} if image_format == "JPEG" else {}))
+            raw = output.getvalue()
+            mime = "image/png" if image_format == "PNG" else "image/jpeg"
+    except (ImportError, OSError, ValueError):
+        # Preserve unusual or corrupt screenshot files instead of losing them.
+        pass
     encoded = base64.b64encode(raw).decode("ascii")
     return f"data:{mime};base64,{encoded}"
 
@@ -93,9 +113,6 @@ def render_screen_prompt_history(debug_dir: Path, *, title: str | None = None) -
     origin = min(game_start_candidates, key=lambda candidate: candidate[0])[1] \
         if game_start_candidates else None
     observations: dict[str, dict[str, Any]] = {}
-    ocr_by_observation: dict[str, dict[str, Any]] = {}
-    game_state_by_observation: dict[str, dict[str, Any]] = {}
-    executions_by_observation: dict[str, list[dict[str, Any]]] = {}
     requests: dict[str, dict[str, Any]] = {}
     responses: dict[str, dict[str, Any]] = {}
     model_responses: dict[str, dict[str, Any]] = {}
@@ -108,12 +125,6 @@ def render_screen_prompt_history(debug_dir: Path, *, title: str | None = None) -
         request_id = request_id or str(payload.get("request_id") or "")
         if kind == "observation.captured" and observation_id:
             observations[observation_id] = event
-        elif kind == "gcastarter.ppocrv5" and observation_id:
-            ocr_by_observation[observation_id] = event
-        elif kind == "gcastarter.current_game_state" and observation_id:
-            game_state_by_observation[observation_id] = event
-        elif kind == "gcastarter.gameplay_execution_evidence" and observation_id:
-            executions_by_observation.setdefault(observation_id, []).append(payload)
         elif kind == "model.request.created" and request_id:
             requests.setdefault(request_id, {**event, "request_id": request_id,
                 "payload": {**payload,
@@ -149,7 +160,6 @@ def render_screen_prompt_history(debug_dir: Path, *, title: str | None = None) -
             prompt = {}
         if not isinstance(answer, dict):
             answer = {}
-        validation = answer.get("validation") or response_payload.get("validation")
         start = payload.get("request_started_monotonic")
         if start is None:
             start = event.get("timestamp_monotonic")
@@ -193,55 +203,12 @@ def render_screen_prompt_history(debug_dir: Path, *, title: str | None = None) -
 <h4>User prompt</h4><pre>{_safe(prompt_text)}</pre>
 <h4>Attached screens ({len(attached)})</h4><div class="request-screens">{''.join(attached) or '<p class="missing">No attached screens recorded.</p>'}</div></div>
 <div><h4>Raw response or error</h4><pre>{_safe(raw_response)}</pre>
-<h4>Parsed response</h4><pre>{_safe(answer.get('parsed'))}</pre>
-<h4>Validation record</h4><pre>{_safe(validation)}</pre></div></div></article>''')
-
-    timeline_cards: list[str] = []
-    for index, (observation_id, event) in enumerate(observations.items(), start=1):
-        payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
-        game_time = event.get("elapsed_s")
-        caption = f"Screen {index:03d} · {_timecode(event.get('timestamp_monotonic'), origin)}"
-        if isinstance(game_time, (int, float)) and not isinstance(game_time, bool):
-            caption += f" · game {float(game_time):.1f}s"
-        ocr = ocr_by_observation.get(observation_id, {})
-        ocr_payload = ocr.get("payload") if isinstance(ocr.get("payload"), dict) else {}
-        capabilities = ocr_payload.get("capabilities") if isinstance(
-            ocr_payload.get("capabilities"), dict) else {}
-        lifecycle = capabilities.get("StartRestart") if isinstance(
-            capabilities.get("StartRestart"), dict) else {}
-        ocr_summary = (f"OCR: {ocr_payload.get('status', 'not recorded')} · "
-            f"lifecycle {lifecycle.get('state', 'unavailable')}")
-        state_event = game_state_by_observation.get(observation_id, {})
-        state_payload = state_event.get("payload") if isinstance(
-            state_event.get("payload"), dict) else {}
-        score_state = state_payload.get("score")
-        if isinstance(score_state, Mapping) and score_state.get("value") is not None:
-            score_source = score_state.get("source_observation_id") or "unknown source"
-            game_state_summary = (f"Last accepted score: {score_state['value']} · "
-                f"source {score_source}")
-        else:
-            game_state_summary = "No accepted strategic score measurement yet"
-        resources = state_payload.get("health_resources")
-        if isinstance(resources, list):
-            resource_values = [f"{row.get('name')}: {row.get('value')}"
-                for row in resources if isinstance(row, Mapping) and
-                row.get("name") and row.get("value") is not None]
-            if resource_values:
-                game_state_summary += " · " + ", ".join(resource_values)
-        execution_rows = executions_by_observation.get(observation_id, ())
-        execution_summary = "; ".join(
-            f"{row.get('script_id', 'script')} ({row.get('invocation_state', 'unknown')})"
-            for row in execution_rows) or "No execution evidence"
-        timeline_cards.append(f'''<article class="card screen-card searchable" data-kind="screen">
-<h3 id="screen-{index}">{_safe(caption)}</h3>{_screen_image(debug_dir,
-    event.get('screenshot_ref'), caption)}<p class="meta">{_safe(ocr_summary)}</p>
-<p class="meta">{_safe(game_state_summary)}</p>
-<p class="meta">{_safe(execution_summary)}</p></article>''')
+<h4>Parsed response</h4><pre>{_safe(answer.get('parsed'))}</pre></div></div></article>''')
 
     page_title = title or debug_dir.name
     page = f'''<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{_safe(page_title)} · GCA screen and LLM history</title>
+<title>{_safe(page_title)} · GCA LLM request history</title>
 <style>
 :root{{color-scheme:dark;--bg:#10151d;--panel:#1a2430;--line:#344453;--ink:#e7eef5;--muted:#a7b6c4;--accent:#87d3ff}}
 *{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--ink);font:15px/1.48 system-ui,sans-serif}}
@@ -254,14 +221,13 @@ section{{margin:24px 0}}.cards{{display:grid;gap:14px}}.card{{min-width:0;backgr
 .request-columns>div{{min-width:0}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;max-height:640px;overflow:auto;background:#111a24;padding:12px;border-radius:7px}}
 .timing{{display:flex;gap:8px 20px;flex-wrap:wrap;padding:10px;background:#111a24;border-radius:7px;margin:12px 0}}.timing b{{color:var(--accent)}}
 .request-screens{{display:grid;grid-template-columns:1fr;gap:14px}}figure{{margin:0;padding:8px;background:#111a24;border:1px solid var(--line);border-radius:8px}}
-figure img,.screen-card img{{display:block;width:100%;height:auto;max-height:none;object-fit:contain}}.screen-card img{{max-width:1100px}}
+figure img{{display:block;width:100%;height:auto;max-height:none;object-fit:contain}}
 figcaption{{padding:6px 2px}}@media(max-width:900px){{.request-columns{{grid-template-columns:1fr}}}}
-</style></head><body><header><h1>{_safe(page_title)} · screen and LLM history</h1>
-<p>{len(observations)} screens · {len(requests)} LLM calls · standalone page with embedded screenshots</p>
+</style></head><body><header><h1>{_safe(page_title)} · LLM request history</h1>
+<p>{len(requests)} LLM calls · screenshots are attached to their requests</p>
 <p>Times use HH:MM:SS.mmm elapsed from the first recorded trace event.</p></header>
-<main><div class="toolbar"><input id="search" type="search" placeholder="Filter screens, prompts, responses, scripts…"></div>
+<main><div class="toolbar"><input id="search" type="search" placeholder="Filter requests, prompts and responses…"></div>
 <section><h2>LLM requests and responses</h2><div class="cards">{''.join(request_cards) or '<p class="missing">No LLM request records.</p>'}</div></section>
-<section><h2>Screen timeline</h2><div class="cards">{''.join(timeline_cards) or '<p class="missing">No screenshots were recorded.</p>'}</div></section>
 </main><script>const input=document.getElementById('search');input.addEventListener('input',()=>{{const q=input.value.toLowerCase();for(const card of document.querySelectorAll('.searchable'))card.hidden=!card.textContent.toLowerCase().includes(q);}});</script>
 </body></html>'''
     return page

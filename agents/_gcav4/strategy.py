@@ -27,13 +27,13 @@ class Strategy:
     @staticmethod
     def _gameplay_feedback(policy):
         matches = []
-        for behaviour, descriptor, objects in policy.behaviour.visible:
+        for behaviour, descriptor, objects, priority in policy.behaviour.visible:
             values = tuple(descriptor or ())
             target = {"colour": values[0] if len(values) > 0 else None,
                       "shape": values[1] if len(values) > 1 else None,
                       "size": values[2] if len(values) > 2 else None}
             matches.append({"behaviour": behaviour, "target_descriptor": target,
-                "detected_object_count": len(objects)})
+                "detected_object_count": len(objects), "priority": priority})
         player = policy.behaviour.player
         return {
             "behaviour_outcomes": list(policy.behaviour.evidence)[-6:],

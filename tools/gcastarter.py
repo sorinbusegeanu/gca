@@ -820,6 +820,25 @@ def main(argv: list[str] | None = None) -> int:
     else:
         emit_stdout("overall normalized score=N/A" if overall_score is None else
             f"overall normalized score={float(overall_score):.6f}")
+    latency_summary = (result.get("metrics") or {}).get("model_response_latency_s")
+    if isinstance(latency_summary, dict):
+        latency_count = int(latency_summary.get("count", 0) or 0)
+        latency_p50 = latency_summary.get("p50")
+        latency_p95 = latency_summary.get("p95")
+    else:
+        latencies = [value for run in result_runs for row in run.get("games", ())
+            if isinstance(row, dict) for value in row.get("model_response_latency_s", ())
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and
+            math.isfinite(float(value)) and float(value) >= 0]
+        latency_count = len(latencies)
+        latency_p50 = response_time_p50(latencies)
+        latency_p95 = response_time_p95(latencies)
+    def latency_value(value) -> str:
+        return (f"{float(value):.6f}" if isinstance(value, (int, float)) and
+            math.isfinite(float(value)) else "N/A")
+    emit_stdout("Model response latency P50/P95: "
+        f"{latency_value(latency_p50)} / {latency_value(latency_p95)} s "
+        f"(n={latency_count})")
     try:
         _publish_run_artifacts(output, run_id, stdout_lines,
                                include_debug_evidence=cli.debug or cli.html,
