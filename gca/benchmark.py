@@ -536,7 +536,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--llm-img", type=int, default=4,
                         help="V4 maximum screenshots per strategic request (default: 4)")
     result.add_argument("--wait-llm-call", type=float, default=10.0,
-                        help="legacy compatibility setting; first V4 request is immediate during active gameplay")
+                        help="seconds to wait after confirmed gameplay handoff before the first V4 strategic request (default: 10)")
     result.add_argument("--html", action="store_true",
                         help="retain diagnostic HTML timelines for the benchmark")
     result.add_argument("--hybrid-guidance-max-age-s", type=float, default=30.0,

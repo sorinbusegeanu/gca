@@ -128,6 +128,54 @@ def test_gamescaling_client_sends_vllm_contract_and_translates_reply():
     assert client.metrics["model_response_latency_s"][0] >= 0
 
 
+def test_strata_prefix_covers_stable_system_and_bootstrap_messages_only(tmp_path):
+    import io
+    from PIL import Image
+    from agents.gamescaling import GameScalingProposalClient
+
+    class Response:
+        def raise_for_status(self): pass
+        def json(self):
+            return {"choices": [{"message": {"content": "{}"},
+                "finish_reason": "stop"}], "usage": {
+                    "prompt_tokens_details": {"cached_tokens": 6}}}
+
+    class Session:
+        def __init__(self): self.bodies = []
+        def post(self, _url, *, json, **_kwargs):
+            self.bodies.append(json)
+            return Response()
+        def close(self): pass
+
+    images = []
+    for name, colour in (("first.jpg", "red"), ("second.jpg", "blue")):
+        path = tmp_path / name
+        Image.new("RGB", (8, 8), colour).save(path, format="JPEG")
+        images.append(path)
+
+    client = GameScalingProposalClient(strata_prefix_cache=True)
+    client.session = Session()
+    schema = {"type": "object", "properties": {}, "required": []}
+    stable_context = [{"role": "user", "content":
+        "Episode bootstrap: same game, rules and available controls"}]
+    client._run_structured("score is 1", [images[0]], schema,
+        system_prompt="Stable strategic system instructions",
+        text_context_messages=stable_context)
+    client._run_structured("score is now 2", [images[1]], schema,
+        system_prompt="Stable strategic system instructions",
+        text_context_messages=stable_context)
+
+    first, second = client.session.bodies
+    assert first["strata_prefix"] == second["strata_prefix"] == {"messages": 2}
+    assert len(first["messages"]) == len(second["messages"]) == 3
+    assert first["messages"][:2] == second["messages"][:2]
+    assert first["messages"][2]["role"] == second["messages"][2]["role"] == "user"
+    assert first["messages"][2]["content"][0]["text"] == "score is 1"
+    assert second["messages"][2]["content"][0]["text"] == "score is now 2"
+    assert first["messages"][2]["content"][1] != second["messages"][2]["content"][1]
+    assert client.metrics["cached_prompt_tokens"] == 12
+
+
 def test_gamescaling_http_request_failure_still_counts_the_actual_post():
     import io
     import pytest

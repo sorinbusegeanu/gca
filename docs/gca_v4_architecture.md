@@ -1,6 +1,6 @@
 # GCA V4 architecture
 
-**Scope:** The independent GCA V4 agent in `agents/_gcav4/`, registered as V4.5.1. This document describes the current runtime architecture; Git records implementation history.
+**Scope:** The independent GCA V4 agent in `agents/_gcav4/`, registered as V4.5.2. This document describes the current runtime architecture; Git records implementation history.
 
 ## 1. Purpose and principles
 
@@ -17,13 +17,13 @@ GCA V4 is a **generalist browser-game agent** designed to maximize score from pu
 ### 2.1 Instructions and memory
 
 - **Public game rules and available controls** come from the runtime's game and player context; the LLM uses these to infer gameplay objectives and semantic key bindings.
-- **System and user prompts:** `prompt_v9.py` defines the V9 instruction, structured response schema, and validation. `strategy.py` prepares seven sections: rules, available controls, current strategy, visual candidates, objective measurements, execution/gameplay feedback, and relevant memory. It aggregates repeated outcomes, keeps recent significant events, deduplicates strategy and memory entries, and compacts structured content before serialization. Text is limited to 3,000 tokens; screenshots are budgeted separately.
+- **System, bootstrap, and dynamic prompts:** `prompt_v9.py` defines the V9 system instruction, stable episode-bootstrap template, dynamic user template, structured response schema, and validation. The system message and bootstrap message (game identity, rules, and available controls) form the stable two-message Strata prefix; the dynamic message carries current strategy, visual candidates, measurements, execution feedback, memory, and attached screenshots. `strategy.py` compacts the complete three-message text request to 3,000 tokens; screenshots are budgeted separately. Strata cached-token usage remains part of inference metrics.
 - **Persistent strategic state:** V9 returns the complete current guidance, optional named actions and conditional behaviour stages, findings and evidence-bound memory updates. `Strategy` retains measurements; `BehaviourController` holds current guidance, sequence state and short-horizon observations.
 - **Episode and semantic memory:** V4 uses `agents/_gcav4/episode_memory.py` for validated, budgeted episode updates and compaction, and `agents/_gcav4/strategic_memory.py` for bounded persistent lessons. Relevant memory is deduplicated in asynchronous V9 requests; verified outcomes are consolidated at episode completion.
 
 ### 2.2 Tools
 
-| Tool / mechanism | Responsibility | Current V4.5.1 status |
+| Tool / mechanism | Responsibility | Current V4.5.2 status |
 |---|---|---|
 | Screenshot observation | Obtain the current rendered frame and source observation ID | Shared runtime, active |
 | OpenCV perception | Named-colour HSV segmentation, confidence-weighted shape/size cues, connected components, learned appearance matching and time-bounded tracking | `perception.py`, active |
@@ -41,7 +41,7 @@ GCA V4 is a **generalist browser-game agent** designed to maximize score from pu
 
 The official GGA runtime owns game execution, screenshots, allowed controls, action dispatch, and the game clock. The V4 policy is registered separately from the V3 agent. `agents/_gcav4/agent.py` owns the CPU explorer, strategy scheduler, behaviour controller, and episode lifecycle. `agents/_gcav4/gameplay.py` coordinates candidate scoring, action dispatch and score/reward plumbing.
 
-Strategic calls use the configured LLM backend asynchronously; the first request is submitted as soon as active gameplay is established, without waiting for the recurring request interval, and the CPU continues selecting actions during inference. Requests default to four chronological screenshots: the newest frame plus up to three representative earlier frames selected for visual change. The newest screenshot is annotated with candidate boxes tied to current OpenCV detections and tracker IDs. V9 may assign object types, gameplay roles, behaviours and named actions to those candidates, or return a normalized box for a missed object. Candidate references are validated against the originating screenshot before a response is committed. ABTI invokes the game and evaluates raw game score. V4.5.1 gameplay performance is not yet benchmarked.
+Strategic calls use the configured LLM backend asynchronously; the first request is submitted as soon as active gameplay is established, without waiting for the recurring request interval, and the CPU continues selecting actions during inference. Requests default to four chronological screenshots: the newest frame plus up to three representative earlier frames selected for visual change. The newest screenshot is annotated with candidate boxes tied to current OpenCV detections and tracker IDs. V9 may assign object types, gameplay roles, behaviours and named actions to those candidates, or return a normalized box for a missed object. Candidate references are validated against the originating screenshot before a response is committed. ABTI invokes the game and evaluates raw game score. V4.5.2 gameplay performance is not yet benchmarked.
 
 ### 2.4 Control flow
 
@@ -172,4 +172,4 @@ V4 consumes only permitted screenshot observations, public controls and executio
 
 ## 8. Validation status
 
-V4.5.1 has focused regression coverage for V9 localization fallback and response application, named actions, first-active request scheduling, screenshot selection, feedback aggregation and appearance-template integration. Gameplay score impact has not been benchmarked for this version.
+V4.5.2 has focused regression coverage for V9 localization fallback and response application, named actions, first-active request scheduling, screenshot selection, feedback aggregation and appearance-template integration. Gameplay score impact has not been benchmarked for this version.

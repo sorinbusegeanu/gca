@@ -117,15 +117,17 @@ Response: Return the complete updated strategy according to the response schema.
 
 Keep gameplay_plan within 50 words and strategic_findings within {max_words} words. Express guidance through validated objects, controls, behaviours and conditions. Return valid JSON."""
 
-USER = """Game: {game_name}
+EPISODE_BOOTSTRAP = """Episode bootstrap
 
-Rules:
+Game: {game_name}
+
+Game rules:
 {game_rules}
 
 Available controls:
-{available_controls}
+{available_controls}"""
 
-Current strategy:
+USER = """Current strategy:
 {current_strategy}
 
 Visual candidates:

@@ -213,7 +213,7 @@ class GameScalingProposalClient:
         # Strata can pin a stable request prefix in its server-side KV cache.
         # The system prompt and episode bootstrap are invariant within an episode;
         # later text and current images remain request-specific after this boundary.
-        if (self.strata_prefix_cache and len(messages) >= 2 and
+        if (self.strata_prefix_cache and text_context_messages and len(messages) >= 3 and
                 messages[0].get("role") == "system" and
                 messages[1].get("role") == "user"):
             body["strata_prefix"] = {"messages": 2}

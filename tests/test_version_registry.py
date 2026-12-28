@@ -37,11 +37,11 @@ def test_registered_version_resolution_preserves_explicit_version():
 
 
 
-def test_gcastarter_v451_is_the_active_default_benchmark_profile():
+def test_gcastarter_v454_is_the_active_default_benchmark_profile():
     from gca.gga_benchmark import (_version_execution_profile,
         latest_registered_version, resolve_registered_version)
 
-    assert latest_registered_version("gcastarter") == "V4.5.1-GCA-Starter"
+    assert latest_registered_version("gcastarter") == "V4.5.4-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.3") == "V4.0.3-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.4") == "V4.0.4-GCA-Starter"
@@ -70,6 +70,9 @@ def test_gcastarter_v451_is_the_active_default_benchmark_profile():
     assert resolve_registered_version("gcastarter", "V4.4.0") == "V4.4.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.5.0") == "V4.5.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.5.1") == "V4.5.1-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.5.2") == "V4.5.2-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.5.3") == "V4.5.3-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.5.4") == "V4.5.4-GCA-Starter"
     current = _version_execution_profile("V4.2.10-GCA-Starter")
     assert current["starter_version"] == "V4.2.10"
     assert "six failures" in current["profile_description"]
@@ -97,6 +100,17 @@ def test_gcastarter_v451_is_the_active_default_benchmark_profile():
     assert active_profile["starter_version"] == "V4.5.1"
     for capability in ("current screenshot", "prompt budget", "correlates action outcomes"):
         assert capability in active_profile["profile_description"]
+    active_profile = _version_execution_profile("V4.5.2-GCA-Starter")
+    assert active_profile["starter_version"] == "V4.5.2"
+    for capability in ("budget-fitted candidates", "lifecycle snapshots",
+            "objective verification", "lesson provenance to content"):
+        assert capability in active_profile["profile_description"]
+    active_profile = _version_execution_profile("V4.5.3-GCA-Starter")
+    assert active_profile["starter_version"] == "V4.5.3"
+    assert "confirmed gameplay handoff" in active_profile["profile_description"]
+    active_profile = _version_execution_profile("V4.5.4-GCA-Starter")
+    assert active_profile["starter_version"] == "V4.5.4"
+    assert "stable system and" in active_profile["profile_description"]
     active = _version_execution_profile("V4.2.7-GCA-Starter")
     assert active["starter_version"] == "V4.2.7"
     assert "bounded temporal gaps" in active["profile_description"]

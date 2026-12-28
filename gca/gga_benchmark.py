@@ -3058,7 +3058,8 @@ def resolve_registered_version(agent: str, requested: str | None = None,
             "V4.0.6", "V4.0.7", "V4.0.8", "V4.0.9", "V4.0.10", "V4.0.11",
             "V4.0.12", "V4.1.0", "V4.2.0", "V4.2.1", "V4.2.2", "V4.2.3",
             "V4.2.4", "V4.2.5", "V4.2.6", "V4.2.7", "V4.2.8", "V4.2.9",
-            "V4.2.10", "V4.2.11", "V4.3.0", "V4.4.0", "V4.5.0", "V4.5.1"} and registry is None:
+            "V4.2.10", "V4.2.11", "V4.3.0", "V4.4.0", "V4.5.0", "V4.5.1",
+            "V4.5.2", "V4.5.3", "V4.5.4"} and registry is None:
         return f"{requested}-GCA-Starter"
     return str(requested) if requested is not None else latest_registered_version(agent, registry)
 
@@ -9190,3 +9191,39 @@ _VERSION_EXECUTION_PROFILES["V4.5.1-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.1"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.2-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.1-GCA-Starter"],
+    "starter_version": "V4.5.2",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.1-GCA-Starter"]["profile_description"] +
+        "; V4.5.2 associates budget-fitted candidates with requests, publishes lifecycle "
+        "snapshots, correlates actions only with evaluated targets, waits for conditional "
+        "objective verification, binds lesson provenance to content, and preserves "
+        "execution feedback and explicit guidance during prompt reconciliation"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.2"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.3-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.2-GCA-Starter"],
+    "starter_version": "V4.5.3",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.2-GCA-Starter"]["profile_description"] +
+        "; V4.5.3 honors the configured first-request delay and prompt variant, "
+        "requires confirmed gameplay handoff, releases obsolete request reservations, "
+        "and shows raw responses separately from rejection errors"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.3"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.4-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.3-GCA-Starter"],
+    "starter_version": "V4.5.4",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.3-GCA-Starter"]["profile_description"] +
+        "; V4.5.4 enables Strata prefix caching for V9 using a stable system and "
+        "episode bootstrap prefix with a three-message 3,000-token budget"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.4"}

@@ -8,14 +8,14 @@ from tempfile import TemporaryDirectory
 import time
 from uuid import uuid4
 
-from . import prompt_v9
+from . import prompt_v8, prompt_v9
 
 
 TEXT_INPUT_TOKEN_BUDGET = 3000
 
 
 class Strategy:
-    def __init__(self, *, max_images=4):
+    def __init__(self, *, max_images=4, prompt_variant="v9"):
         self.inflight = None
         self.source = None
         self.source_frame = None
@@ -24,6 +24,17 @@ class Strategy:
         self.frames = deque(maxlen=max(32, self.max_images * 8))
         self.last_frame_at = float("-inf")
         self.last_applied_request_id = None
+        self.latest_lifecycle_snapshot = None
+        self.context_generation = None
+        self.prompt_variant = str(prompt_variant or "v9").casefold()
+        if self.prompt_variant not in {"v8", "v9"}:
+            raise ValueError(f"unsupported V4 strategic prompt: {prompt_variant}")
+        self.active_since = None
+        self._obsolete_tasks = set()
+
+    @property
+    def prompt_module(self):
+        return prompt_v8 if self.prompt_variant == "v8" else prompt_v9
 
     @staticmethod
     def _gameplay_feedback(policy):
@@ -82,26 +93,54 @@ class Strategy:
             if not isinstance(record, Mapping):
                 return []
             context = {**(inherited or {}), **{key: record[key] for key in
-                ("action_id", "source_observation_id") if key in record}}
+                ("action_id", "source_observation_id", "movement_status",
+                    "recovery_mode") if key in record}}
             nested = record.get("outcomes")
+            flattened = []
             if isinstance(nested, (list, tuple)):
-                flattened = []
                 for child in nested:
                     flattened.extend(flatten_outcomes(child, context))
-                if flattened:
-                    return flattened
-            if not record.get("behaviour") or not record.get("outcome"):
-                return []
-            descriptor = record.get("descriptor", record.get("target_descriptor"))
-            if isinstance(descriptor, Mapping):
-                descriptor = (descriptor.get("colour"), descriptor.get("shape"),
-                    descriptor.get("size"))
-            if isinstance(descriptor, list):
-                descriptor = tuple(descriptor)
-            return [{**context, **record, "descriptor": descriptor}]
+            behaviour = record.get("behaviour")
+            outcome = record.get("outcome")
+            if behaviour and outcome:
+                descriptor = record.get("descriptor", record.get("target_descriptor"))
+                if isinstance(descriptor, Mapping):
+                    descriptor = (descriptor.get("colour"), descriptor.get("shape"),
+                        descriptor.get("size"))
+                if isinstance(descriptor, list):
+                    descriptor = tuple(descriptor)
+                flattened.append({**context, **record, "descriptor": descriptor})
+            parent_outcomes = []
+            if outcome in {"execution_failed", "execution_unavailable",
+                    "blocked_movement", "recovery_started", "recovery_replanned",
+                    "gameplay_failure_confirmed", "movement_away", "no_progress"}:
+                parent_outcomes.append(outcome)
+            for field, label in (("achievement_confirmed", "achievement_confirmed"),
+                    ("visual_effect_observed", "visual_effect_observed"),
+                    ("effect_inconclusive", "effect_inconclusive"),
+                    ("gameplay_failure_confirmed", "gameplay_failure_confirmed")):
+                if record.get(field):
+                    parent_outcomes.append(label)
+            if record.get("blocked"):
+                parent_outcomes.append("blocked_movement")
+            if record.get("movement_status") == "unreliable_localization":
+                parent_outcomes.append("movement_unreliable")
+            for parent_outcome in dict.fromkeys(parent_outcomes):
+                flattened.append({**context, **record, "behaviour": "execution",
+                    "descriptor": None, "outcome": parent_outcome,
+                    "_parent_execution": True})
+            return flattened
 
         evidence = [row for record in policy.behaviour.evidence
             for row in flatten_outcomes(record)]
+        # Prefer target-specific child evidence when its parent merely repeats
+        # the same action outcome. Keep standalone execution failures and blocks.
+        nested_keys = {(str(row.get("action_id") or ""), row.get("outcome"))
+            for row in evidence if row.get("behaviour") != "execution"}
+        evidence = [row for row in evidence if not (row.get("_parent_execution") and
+            (str(row.get("action_id") or ""), row.get("outcome")) in nested_keys)]
+        for row in evidence:
+            row.pop("_parent_execution", None)
         grouped = {}
         for row in evidence:
             descriptor = row.get("descriptor")
@@ -109,13 +148,42 @@ class Strategy:
             if key not in grouped:
                 grouped[key] = {**row, "count": 0,
                     "target_descriptor": dict(zip(("colour", "shape", "size"),
-                        descriptor or (None, None, None)))}
+                        descriptor or (None, None, None))),
+                    "action_ids": [], "source_observation_ids": []}
             grouped[key]["count"] += 1
+            if row.get("action_id") and row["action_id"] not in grouped[key]["action_ids"]:
+                grouped[key]["action_ids"].append(row["action_id"])
+            if (row.get("source_observation_id") and row["source_observation_id"] not in
+                    grouped[key]["source_observation_ids"]):
+                grouped[key]["source_observation_ids"].append(row["source_observation_id"])
         significant = [row for row in evidence if row.get("outcome") in {
             "collected", "achievement_confirmed", "interaction_completed",
-            "gameplay_failure_confirmed", "blocked_movement", "target_lost"}]
+            "gameplay_failure_confirmed", "blocked_movement", "target_lost",
+            "execution_failed", "execution_unavailable", "recovery_started",
+            "recovery_replanned", "movement_unreliable", "movement_away",
+            "no_progress"}]
         outcomes = list(grouped.values())[-12:]
-        outcomes.extend({**row, "recent": True} for row in significant[-4:])
+        significant_keys = list(dict.fromkeys(
+            (row.get("behaviour"), tuple(row.get("descriptor") or ()), row.get("outcome"))
+            for row in significant[-4:]))
+        selected_keys = set()
+        for row in outcomes:
+            key = (row.get("behaviour"), tuple(row.get("descriptor") or ()),
+                row.get("outcome"))
+            selected_keys.add(key)
+            if key in significant_keys:
+                row["recent"] = True
+        outcomes.extend({**grouped[key], "recent": True}
+            for key in significant_keys if key in grouped and key not in selected_keys)
+        if mode in {"astar", "frontier"}:
+            recovery_action_ids = list(dict.fromkeys(row.get("action_id") for row in evidence
+                if row.get("action_id") and row.get("outcome") in {
+                    "blocked_movement", "movement_away", "no_progress"}))[-4:]
+            outcomes.append({"behaviour": "navigation", "outcome": f"{mode}_recovery_active",
+                "target_descriptor": None, "count": 1, "recent": True,
+                "navigation_mode": mode, "action_ids": recovery_action_ids,
+                "route_available": route_available,
+                "repeated_blocked_transitions": repeated_blocked})
         return {
             "behaviour_outcomes": outcomes,
             "current_matches": matches,
@@ -195,31 +263,13 @@ class Strategy:
         return [ordered[index] for index in sorted(selected)]
 
     @staticmethod
-    def _fit_text_budget(system_prompt, prompt, *, tokenizer=None, model="gca-v8"):
-        """Fit V9 text to the V3.x 3,000-token budget; images are excluded."""
-        from agents.context_management import ContextManager
-
-        model = str(model)
-        if tokenizer is None and model.casefold().startswith("gpt-"):
-            try:
-                import tiktoken
-                try:
-                    tokenizer = tiktoken.encoding_for_model(model)
-                except KeyError:
-                    tokenizer = tiktoken.get_encoding("o200k_base")
-            except (ImportError, ValueError):
-                tokenizer = None
-        elif tokenizer is None:
-            # Match V3: load the model tokenizer from the local cache when present;
-            # ContextManager keeps its conservative estimator as the fallback.
-            tokenizer = model
-        manager = ContextManager(model=model, context_capacity=TEXT_INPUT_TOKEN_BUDGET,
-            fallback_capacity=TEXT_INPUT_TOKEN_BUDGET, tokenizer=tokenizer)
+    def _fit_text_budget(system_prompt, prompt, *, tokenizer=None, model="gca-v8",
+                         context_messages=()):
+        """Fit every textual request message to the 3,000-token budget."""
+        count_input = Strategy._input_token_counter(model, tokenizer)
 
         def count(value):
-            return manager.estimate({"messages": [
-                {"role": "system", "content": str(system_prompt)},
-                {"role": "user", "content": str(value)}]}).total_input_tokens
+            return count_input(system_prompt, value, context_messages)
 
         def section_bounds(value, heading):
             start = value.find(heading)
@@ -285,7 +335,8 @@ class Strategy:
         if total <= TEXT_INPUT_TOKEN_BUDGET:
             return fitted, total
 
-        # Retain game rules while reducing their least useful middle detail.
+        # V8 keeps rules in its user prompt. V9 rules live in a stable bootstrap
+        # whose size is bounded before dynamic request fitting.
         bounds = section_bounds(fitted, "Rules:")
         if bounds is not None:
             start, end = bounds
@@ -301,6 +352,53 @@ class Strategy:
         if total > TEXT_INPUT_TOKEN_BUDGET:
             raise ValueError("essential V9 request text exceeds the 3000-token budget")
         return fitted, total
+
+    @staticmethod
+    def _build_bootstrap_message(snapshot):
+        controls = {"public_descriptions": str(snapshot.get("notes") or ""),
+            "allowed_keys": snapshot.get("controls", {}).get("allowed_keys", []),
+            "mouse_buttons": snapshot.get("controls", {}).get("mouse_buttons", [])}
+        return prompt_v9.EPISODE_BOOTSTRAP.format(
+            game_name=snapshot["game_name"], game_rules=snapshot["game_rules"],
+            available_controls=json.dumps(controls, ensure_ascii=False,
+                separators=(",", ":")))
+
+    @staticmethod
+    def _fit_bootstrap_message(system_prompt, bootstrap, *, model):
+        """Bound the stable prefix independently so its text never varies by request."""
+        count = Strategy._input_token_counter(model)
+        stable_budget = min(1800, TEXT_INPUT_TOKEN_BUDGET - 1)
+        if count(system_prompt, bootstrap) <= stable_budget:
+            return bootstrap
+        start = bootstrap.find("Game rules:\n")
+        end = bootstrap.find("\n\nAvailable controls:", start)
+        if start < 0 or end < 0:
+            return bootstrap
+        body_start = start + len("Game rules:\n")
+        rules = bootstrap[body_start:end]
+        fixed = bootstrap[:body_start] + "{}" + bootstrap[end:]
+        if count(system_prompt, fixed) > stable_budget:
+            raise ValueError("stable episode bootstrap exceeds its prompt token allocation")
+        low, high = 0, len(rules)
+        best = fixed
+        while low <= high:
+            keep = (low + high) // 2
+            if keep >= len(rules):
+                candidate_rules = rules
+            elif keep <= 0:
+                candidate_rules = "[game rules compacted]"
+            else:
+                head = (keep + 1) // 2
+                tail = keep // 2
+                candidate_rules = (rules[:head] + "\n[game rules compacted]\n" +
+                    (rules[-tail:] if tail else ""))
+            candidate = bootstrap[:body_start] + candidate_rules + bootstrap[end:]
+            if count(system_prompt, candidate) <= stable_budget:
+                best = candidate
+                low = keep + 1
+            else:
+                high = keep - 1
+        return best
 
     @staticmethod
     def _snapshot(policy, observation):
@@ -355,13 +453,18 @@ class Strategy:
             "timestamps": measurements.get("indicator_timestamps", {})}
         controls["public_descriptions"] = snapshot["notes"]
         memory = Strategy._compact_memory(snapshot["memory"])
-        return prompt_v9.USER.format(
-            game_name=snapshot["game_name"], game_rules=snapshot["game_rules"],
-            available_controls=compact(controls), current_strategy=compact(current_strategy),
-            visual_candidates=compact(snapshot.get("visual_candidates", [])),
-            measurements=compact(measurements),
-            gameplay_feedback=compact(snapshot["feedback"]),
-            memory=compact(memory))
+        prompt_module = prompt_v8 if snapshot.get("prompt_variant", "v9") == "v8" else prompt_v9
+        dynamic_values = {
+            "current_strategy": compact(current_strategy),
+            "visual_candidates": compact([Strategy._compact_visual_candidate(row)
+                for row in snapshot.get("visual_candidates", [])]),
+            "measurements": compact(measurements),
+            "gameplay_feedback": compact(snapshot["feedback"]),
+            "memory": compact(memory)}
+        if prompt_module is prompt_v8:
+            dynamic_values.update(game_name=snapshot["game_name"],
+                game_rules=snapshot["game_rules"], available_controls=compact(controls))
+        return prompt_module.USER.format(**dynamic_values)
 
     @staticmethod
     def _compact_memory(memory):
@@ -381,32 +484,150 @@ class Strategy:
         return {"knowledge": retained[-48:]}
 
     @staticmethod
-    def _prepare_request(snapshot, entries, max_images):
-        system_prompt = prompt_v9.SYSTEM.format(max_words=snapshot["max_words"])
-        candidates = Strategy._prioritize_visual_candidates(snapshot)
-        fitted = None
-        # Candidate annotations and their text representations must be selected
-        # together. Retry smaller prioritized sets until the textual budget fits.
-        for count in range(len(candidates), -1, -1):
-            request_snapshot = {**snapshot,
-                "visual_candidates": candidates[:count]}
-            prompt = Strategy._build_prompt(request_snapshot)
-            try:
-                prompt, input_tokens = Strategy._fit_text_budget(system_prompt, prompt,
-                    model=snapshot["model"])
-            except ValueError:
-                if count == 0:
-                    raise
+    def _reconcile_lesson_provenance(provenance, before, after, operation):
+        """Bind verification to unchanged lesson content across memory operations."""
+        before_by_id = {row["id"]: row for row in before}
+        after_by_id = {row["id"]: row for row in after}
+        op = operation.get("op")
+        directly_updated = (operation.get("entry_id") if op == "UPDATE" else None)
+        removed_ids = ({operation.get("entry_id")} if op == "REMOVE" else
+            set(operation.get("entry_ids", ())) if op == "MERGE" else set())
+        merged_id = operation.get("id") if op == "MERGE" else None
+        reconciled = []
+        for row in provenance:
+            entry_id = row.get("entry_id")
+            expected = row.get("verified_content")
+            entry = after_by_id.get(entry_id)
+            if entry is None and entry_id not in before_by_id and entry_id not in removed_ids:
+                # The verified ADD may be later in this same response's operation
+                # batch. Keep its provenance until that operation is applied.
+                reconciled.append(row)
                 continue
-            fitted = request_snapshot, prompt, input_tokens
-            break
-        if fitted is None:
-            raise ValueError("V9 request could not be fitted to the prompt budget")
-        request_snapshot, prompt, input_tokens = fitted
+            if (not entry or entry["category"] != "TECHNIQUES" or
+                    not isinstance(expected, str) or entry_id in removed_ids or
+                    entry_id == merged_id):
+                continue
+            if entry_id == directly_updated and (
+                    ("content" in operation and operation["content"] != expected) or
+                    ("category" in operation and operation["category"] != "TECHNIQUES")):
+                continue
+            updated = dict(row)
+            if entry["content"] != expected:
+                # A compaction may shorten an untouched entry. Retain its evidence,
+                # but bind it to the exact surviving content.
+                updated["verified_content"] = entry["content"]
+            reconciled.append(updated)
+        return reconciled
+
+    @staticmethod
+    def _compact_visual_candidate(row):
+        """Keep grounding keys and concise tracked motion for VLM candidate review."""
+        displacement = row.get("displacement")
+        velocity = row.get("velocity")
+        motion = ([round(float(value), 2) for value in displacement]
+            if isinstance(displacement, (list, tuple)) else [None, None])
+        motion += ([round(float(value), 2) for value in velocity]
+            if isinstance(velocity, (list, tuple)) else [None, None])
+        return {"candidate_id": row.get("candidate_id"),
+            "detector_id": row.get("detector_id"),
+            "descriptor": row.get("descriptor"), "bbox": row.get("bbox"),
+            "centre": row.get("centre"),
+            "confidence": round(float(row.get("confidence", 0.0) or 0.0), 2),
+            "motion": motion, "behaviours": row.get("behaviours", [])}
+
+    @staticmethod
+    def _prepare_request(snapshot, entries, max_images):
+        prompt_module = prompt_v8 if snapshot.get("prompt_variant", "v9") == "v8" else prompt_v9
+        system_prompt = prompt_module.SYSTEM.format(max_words=snapshot["max_words"])
+        bootstrap = ""
+        context_messages = ()
+        if prompt_module is prompt_v9:
+            bootstrap = Strategy._fit_bootstrap_message(system_prompt,
+                Strategy._build_bootstrap_message(snapshot), model=snapshot["model"])
+            context_messages = ({"role": "user", "content": bootstrap},)
+        candidates = Strategy._prioritize_visual_candidates(snapshot)
+        base_snapshot = {**snapshot, "visual_candidates": []}
+        _base_prompt, base_tokens = Strategy._fit_text_budget(system_prompt,
+            Strategy._build_prompt(base_snapshot), model=snapshot["model"],
+            context_messages=context_messages)
+        available_candidate_tokens = max(0, TEXT_INPUT_TOKEN_BUDGET - base_tokens)
+        count_candidate_tokens = Strategy._input_token_counter(snapshot["model"])
+        empty_candidates_tokens = count_candidate_tokens("", "[]")
+        selected = []
+        for row in candidates:
+            proposed = [*selected, row]
+            candidate_text = json.dumps([Strategy._compact_visual_candidate(item)
+                for item in proposed], ensure_ascii=False, separators=(",", ":"))
+            candidate_cost = max(0, count_candidate_tokens("", candidate_text) -
+                empty_candidates_tokens)
+            if candidate_cost <= available_candidate_tokens:
+                selected.append(row)
+
+        request_snapshot = {**snapshot, "visual_candidates": selected}
+        prompt = Strategy._build_prompt(request_snapshot)
+        try:
+            prompt, input_tokens = Strategy._fit_text_budget(system_prompt, prompt,
+                model=snapshot["model"], context_messages=context_messages)
+        except ValueError:
+            # Tokenizer boundary interactions can exceed the estimate. A bounded
+            # binary search finds the largest prioritized prefix that validates.
+            low, high = 0, len(selected)
+            fitted = None
+            while low <= high:
+                middle = (low + high) // 2
+                candidate_snapshot = {**snapshot,
+                    "visual_candidates": selected[:middle]}
+                candidate_prompt = Strategy._build_prompt(candidate_snapshot)
+                try:
+                    fitted_prompt, fitted_tokens = Strategy._fit_text_budget(
+                        system_prompt, candidate_prompt, model=snapshot["model"],
+                        context_messages=context_messages)
+                except ValueError:
+                    high = middle - 1
+                else:
+                    fitted = (candidate_snapshot, fitted_prompt, fitted_tokens)
+                    low = middle + 1
+            if fitted is None:
+                raise ValueError("V9 request could not be fitted to the prompt budget")
+            request_snapshot, prompt, input_tokens = fitted
         images = Strategy._prepare_frames(entries, max_images=max_images,
             candidates=request_snapshot.get("visual_candidates", ()),
             source_observation_id=snapshot.get("source_observation_id"))
-        return system_prompt, prompt, images, input_tokens
+        final_candidates = tuple(copy.deepcopy(request_snapshot["visual_candidates"]))
+        return system_prompt, prompt, images, input_tokens, final_candidates, bootstrap
+
+    @staticmethod
+    def _input_token_counter(model="gca-v8", tokenizer=None):
+        from agents.context_management import ContextManager
+
+        model = str(model)
+        if tokenizer is None and model.casefold().startswith("gpt-"):
+            try:
+                import tiktoken
+                try:
+                    tokenizer = tiktoken.encoding_for_model(model)
+                except KeyError:
+                    tokenizer = tiktoken.get_encoding("o200k_base")
+            except (ImportError, ValueError):
+                tokenizer = None
+        elif tokenizer is None:
+            tokenizer = model
+        manager = ContextManager(model=model, context_capacity=TEXT_INPUT_TOKEN_BUDGET,
+            fallback_capacity=TEXT_INPUT_TOKEN_BUDGET, tokenizer=tokenizer)
+
+        def count(system_prompt, prompt, context_messages=()):
+            messages = [{"role": "system", "content": str(system_prompt)}]
+            messages.extend({"role": row["role"], "content": row["content"]}
+                for row in context_messages if isinstance(row, Mapping) and
+                    row.get("role") in {"user", "assistant"} and
+                    isinstance(row.get("content"), str))
+            messages.append({"role": "user", "content": str(prompt)})
+            return manager.estimate({"messages": messages}).total_input_tokens
+        return count
+
+    @staticmethod
+    def _count_input_tokens(system_prompt, prompt, *, model="gca-v8"):
+        return Strategy._input_token_counter(model)(system_prompt, prompt)
 
     @staticmethod
     def _prioritize_visual_candidates(snapshot):
@@ -444,21 +665,46 @@ class Strategy:
         return sorted(rows, key=rank, reverse=True)
 
     async def _prepare_and_request(self, client, snapshot, entries, *, max_images,
-                                   request_id, elapsed_s, source_observation_id=None):
+                                   request_id, elapsed_s, source_observation_id=None,
+                                   request_metadata=None, on_prepared=None):
         snapshot = {**snapshot, "source_observation_id": source_observation_id}
-        system_prompt, prompt, prepared_images, input_tokens = await asyncio.to_thread(
-            self._prepare_request, snapshot, entries, max_images)
+        prepared = await asyncio.to_thread(self._prepare_request, snapshot, entries,
+            max_images)
+        if len(prepared) == 6:
+            system_prompt, prompt, prepared_images, input_tokens, candidates, bootstrap = prepared
+        else:  # Compatibility for tests and callers overriding request preparation.
+            system_prompt, prompt, prepared_images, input_tokens, candidates = prepared
+            bootstrap = ""
+        candidate_metadata = copy.deepcopy(list(candidates))
+        prepared_observation_ids = [identifier for identifier, _ in prepared_images]
+        if request_metadata is not None:
+            request_metadata["visual_candidates"] = candidate_metadata
+            request_metadata["candidate_ids"] = [row["candidate_id"] for row in candidates]
+            request_metadata["candidate_source_observation_id"] = source_observation_id
+            request_metadata["image_index"] = [
+                {"observation_id": identifier} for identifier in prepared_observation_ids]
+            request_metadata["screenshot_observation_ids"] = prepared_observation_ids
+            request_metadata["prepared_prompt_text_tokens"] = input_tokens
+        if on_prepared is not None:
+            on_prepared(request_metadata)
         reply, latency = await self._request(client, prompt,
             tuple(data for _, data in prepared_images), system_prompt=system_prompt,
             max_words=snapshot["max_words"],
             request_id=request_id,
-            observation_ids=tuple(identifier for identifier, _ in prepared_images),
-            elapsed_s=elapsed_s)
-        return (reply, latency), input_tokens, tuple(identifier for identifier, _ in prepared_images)
+            observation_ids=tuple(prepared_observation_ids),
+            elapsed_s=elapsed_s, visual_candidates=candidate_metadata,
+            prompt_variant=snapshot.get("prompt_variant", "v9"),
+            text_context_messages=([{"role": "user", "content": bootstrap}]
+                if bootstrap else None))
+        return ((reply, latency), input_tokens,
+            tuple(identifier for identifier, _ in prepared_images), candidate_metadata)
 
     async def _request(self, client, prompt, frames, *, system_prompt=None, max_words,
-                       request_id=None, observation_ids=(), elapsed_s=None):
-        system_prompt = system_prompt or prompt_v9.SYSTEM.format(max_words=max_words)
+                       request_id=None, observation_ids=(), elapsed_s=None,
+                       visual_candidates=(), prompt_variant="v9",
+                       text_context_messages=None):
+        prompt_module = prompt_v8 if str(prompt_variant).casefold() == "v8" else prompt_v9
+        system_prompt = system_prompt or prompt_module.SYSTEM.format(max_words=max_words)
         with TemporaryDirectory(prefix="gca-v9-") as directory:
             paths = []
             for index, frame in enumerate(frames):
@@ -467,16 +713,23 @@ class Strategy:
                 paths.append(path)
             writer = getattr(client, "debug_writer", None)
             started = time.monotonic()
-            prompt_record = {"system_prompt": system_prompt, "prompt": prompt,
+            prompt_record = {"system_prompt": system_prompt,
+                "text_context_messages": copy.deepcopy(text_context_messages or []),
+                "prompt": prompt,
                 "images": [{"type": "localImage", "path": str(path)} for path in paths]}
             metadata = {"request_id": request_id,
                 "episode_id": getattr(getattr(client, "context", None), "episode_id", None),
                 "elapsed_s": elapsed_s, "request_started_monotonic": started,
-                "request_type": "strategic_v9", "model": getattr(client, "model", None),
-                "screenshot_observation_ids": list(observation_ids)}
+                "request_type": f"strategic_{prompt_variant}",
+                "prompt_variant": str(prompt_variant), "model": getattr(client, "model", None),
+                "screenshot_observation_ids": list(observation_ids),
+                "text_context_messages": copy.deepcopy(text_context_messages or []),
+                "visual_candidates": copy.deepcopy(list(visual_candidates)),
+                "candidate_ids": [row.get("candidate_id") for row in visual_candidates]}
             try:
                 reply, latency = await client.run_structured(prompt=prompt, image_paths=paths,
-                    schema=prompt_v9.response_schema(max_words), system_prompt=system_prompt)
+                    schema=prompt_module.response_schema(max_words), system_prompt=system_prompt,
+                    text_context_messages=text_context_messages)
             except Exception as error:
                 if writer is not None:
                     incomplete = getattr(error, "finish_reason", None) is not None
@@ -500,7 +753,23 @@ class Strategy:
             return reply, latency
 
     def submit(self, policy, observation, *, active):
-        if not active or policy.client is None:
+        generation = policy._score_context_generation
+        if self.context_generation is not None and self.context_generation != generation:
+            self.invalidate_context(generation)
+        else:
+            self.context_generation = generation
+        observation_id = str(getattr(observation, "observation_id", "") or "")
+        self.latest_lifecycle_snapshot = {
+            "observation_id": observation_id,
+            "timestamp_s": float(observation.t),
+            "active": bool(active),
+            "lifecycle_state": getattr(policy, "_lifecycle_state",
+                "active" if active else "inactive"),
+            "score_generation": generation}
+        if not active:
+            self.active_since = None
+            return
+        if policy.client is None:
             return
         now = float(observation.t)
         frame = observation.image_bytes
@@ -512,32 +781,64 @@ class Strategy:
         if now - self.last_frame_at >= policy._strategic_screenshot_frequency_s:
             self.frames.append((now, observation_id, frame))
             self.last_frame_at = now
+        if self.active_since is None:
+            self.active_since = now
+        if now < self.active_since + max(0.0, float(policy._strategic_initial_wait_s)):
+            return
         if self.inflight is not None or now < self.next_at:
             return
         entries = [row for row in self.frames if row[1] != observation_id]
         entries.append((now, observation_id, frame))
         entries = sorted(entries, key=lambda row: float(row[0]))
         snapshot = self._snapshot(policy, observation)
+        snapshot["prompt_variant"] = self.prompt_variant
         feedback_count = len(snapshot["feedback"]["behaviour_outcomes"])
-        source = {"request_id": uuid4().hex, "request_type": "strategic_v9",
-            "prompt_variant": "v9", "source_observation_id": observation_id,
+        source = {"request_id": uuid4().hex,
+            "request_type": f"strategic_{self.prompt_variant}",
+            "prompt_variant": self.prompt_variant, "source_observation_id": observation_id,
             "model": getattr(policy, "strategic_model_id", None), "source_timestamp_s": now,
             "started_at": time.monotonic(), "feedback_count": feedback_count,
             "image_index": [{"observation_id": identifier} for _, identifier, _ in entries],
             "source_viewport": tuple(policy.behaviour.viewport),
-            "score_generation": policy._score_context_generation}
-        source["visual_candidates"] = copy.deepcopy(snapshot["visual_candidates"])
+            "score_generation": generation, "visual_candidates": [], "candidate_ids": [],
+            "lifecycle_state": self.latest_lifecycle_snapshot["lifecycle_state"],
+            "active_gameplay": bool(active)}
         self.source = source
         self.source_frame = frame
         policy._emit_debug_event("gca_v4.semantic_grounding", {
             "state": "opportunity", "source_observation_id": observation_id,
             "candidate_count": len(snapshot["visual_candidates"])})
         self.next_at = now + policy._strategic_interval_s
-        policy._emit_debug_event("model.request.created", {
-            **source, "state": "started", "request_sent": True})
         self.inflight = asyncio.create_task(self._prepare_and_request(policy.client, snapshot,
             tuple(entries), max_images=self.max_images, request_id=source["request_id"],
-            elapsed_s=now, source_observation_id=observation_id), name="gca-v9-strategy")
+            elapsed_s=now, source_observation_id=observation_id, request_metadata=source,
+            on_prepared=lambda metadata: policy._emit_debug_event("model.request.created", {
+                **metadata, "state": "started", "request_sent": True})),
+            name="gca-v9-strategy")
+
+    def invalidate_context(self, generation):
+        """Release scheduling state from an obsolete gameplay generation."""
+        if self.inflight is not None:
+            obsolete = self.inflight
+            if hasattr(obsolete, "add_done_callback"):
+                self._obsolete_tasks.add(obsolete)
+                obsolete.add_done_callback(self._discard_obsolete_task)
+        self.inflight = None
+        self.source = None
+        self.source_frame = None
+        self.next_at = 0.0
+        self.active_since = None
+        self.frames.clear()
+        self.last_frame_at = float("-inf")
+        self.context_generation = generation
+        self.latest_lifecycle_snapshot = None
+
+    def _discard_obsolete_task(self, task):
+        self._obsolete_tasks.discard(task)
+        try:
+            task.exception()
+        except (asyncio.CancelledError, Exception):
+            pass
 
     def harvest(self, policy, observation):
         task = self.inflight
@@ -550,8 +851,17 @@ class Strategy:
         result = {"state": "failed", "model_response_received": False}
         semantic_grounding_result = None
         try:
-            (reply, latency), input_tokens, image_ids = task.result()
+            task_result = task.result()
+            if len(task_result) == 3:
+                (reply, latency), input_tokens, image_ids = task_result
+                submitted_candidates = source.get("visual_candidates", ())
+            else:
+                (reply, latency), input_tokens, image_ids, submitted_candidates = task_result
             source["image_index"] = [{"observation_id": identifier} for identifier in image_ids]
+            # This is the same budget-fitted list used to annotate the submitted
+            # source frame and recorded in request metadata before inference.
+            source["visual_candidates"] = copy.deepcopy(list(submitted_candidates))
+            source["candidate_ids"] = [row["candidate_id"] for row in submitted_candidates]
             result.update(model_response_received=True, latency_s=latency,
                 usage=reply.get("usage"), prompt_text_tokens=input_tokens)
             if source["request_id"] == self.last_applied_request_id:
@@ -559,8 +869,13 @@ class Strategy:
             if source["score_generation"] != policy._score_context_generation:
                 raise ValueError("obsolete gameplay context")
             old_player = (policy.behaviour.strategy or {}).get("player")
-            accepted = prompt_v9.validate(reply["parsed"], *policy.strategy_controls(),
-                max_words=policy._strategic_max_words, previous_player=old_player)
+            if self.prompt_variant == "v9":
+                accepted = self.prompt_module.validate(reply["parsed"],
+                    *policy.strategy_controls(), max_words=policy._strategic_max_words,
+                    previous_player=old_player)
+            else:
+                accepted = self.prompt_module.validate(reply["parsed"],
+                    *policy.strategy_controls(), max_words=policy._strategic_max_words)
             candidates = tuple(source.get("visual_candidates", ()))
             candidate_ids = {row["candidate_id"] for row in candidates}
             candidate_guidance = []
@@ -583,28 +898,23 @@ class Strategy:
                             "target": copy.deepcopy(row["target"]),
                             "priority": row["priority"],
                             "action_name": row.get("action_name")})
-            # A semantic candidate's detector descriptor is authoritative. Remove
-            # semantic guidance that used the model's conflicting descriptor, then
-            # merge grounded and explicit guidance by behaviour/descriptor.
-            for semantic in accepted.get("semantic_objects", ()):
-                if semantic["candidate_id"] is None or semantic["behaviour"] is None:
-                    continue
-                authoritative = semantic["target"]
-                supplied = reply["parsed"].get("semantic_objects", ())
-                supplied_row = next((item for item in supplied
-                    if item.get("candidate_id") == semantic["candidate_id"]), {})
-                original_target = supplied_row.get("target")
-                if original_target and original_target != authoritative:
-                    accepted["guidance"] = [item for item in accepted["guidance"]
-                        if not (item["behaviour"] == semantic["behaviour"] and
-                            item["target"] == original_target)]
+            # Explicit guidance has its own target identity and is independent of
+            # any candidate-derived descriptor. Candidate semantics are resolved
+            # above before their derived guidance enters this merge.
             merged_guidance = {}
             for row in (*accepted["guidance"], *candidate_guidance):
                 identity = (row["behaviour"], json.dumps(row["target"],
                     sort_keys=True, separators=(",", ":")))
                 current = merged_guidance.get(identity)
-                if current is None or row.get("priority", 0) >= current.get("priority", 0):
+                if current is None:
                     merged_guidance[identity] = row
+                else:
+                    merged = dict(current)
+                    if row.get("priority", 0) >= current.get("priority", 0):
+                        merged.update(row)
+                    if current.get("action_name") and not merged.get("action_name"):
+                        merged["action_name"] = current["action_name"]
+                    merged_guidance[identity] = merged
             accepted["guidance"] = list(merged_guidance.values())
             if len(accepted["guidance"]) > 12:
                 raise ValueError("semantic object guidance exceeds 12 targets")
@@ -724,6 +1034,11 @@ class Strategy:
                     "entry_id": entry_id, "action_id": row["action_id"],
                     "measurement_request_id": source["request_id"],
                     "execution_status": action_record.get("status"),
+                    "verified_content": (
+                        f"Verified {row['behaviour']} of {row['descriptor']}: "
+                        f"{row['outcome']} with action {row['action_id']} and objective "
+                        f"evidence from measurement {source['request_id']}."
+                    ),
                     "objective_evidence": objective_evidence})
             # Include generated objective/achievement entries in the same 32-op
             # limit as model proposals. Retain the newest verified outcomes.
@@ -734,9 +1049,13 @@ class Strategy:
             memory_rejections = 0
             for memory_update in (*external_memory_updates, *internal_memory_updates):
                 try:
+                    previous_memory = staged._episode_memory
                     staged._episode_memory, _memory_info = apply_memory_updates_compacted(
                         staged._episode_memory, [memory_update],
                         strategic_objective=next_plan)
+                    staged._confirmed_lesson_provenance = self._reconcile_lesson_provenance(
+                        staged._confirmed_lesson_provenance, previous_memory,
+                        staged._episode_memory, memory_update)
                 except (TypeError, ValueError, KeyError):
                     memory_rejections += 1
             result["memory_update_rejections"] = memory_rejections
@@ -789,11 +1108,16 @@ class Strategy:
         task, source = self.inflight, self.source
         self.inflight = self.source = None
         self.source_frame = None
-        if task is not None:
+        if task is not None and hasattr(task, "cancel"):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             policy._emit_debug_event("model.response", {
                 **source, "state": "cancelled", "model_response_received": False})
+        obsolete = tuple(self._obsolete_tasks)
+        for old_task in obsolete:
+            old_task.cancel()
+        if obsolete:
+            await asyncio.gather(*obsolete, return_exceptions=True)
 
 
 # V8 response normalization lives here; no script catalogue or executor is involved.

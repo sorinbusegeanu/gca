@@ -10,7 +10,7 @@ from typing import Any, Mapping
 from .behaviour import BehaviourController
 from .cpu import V4UCBExplorer, _parse_brief
 from .gameplay import GcaV4GameplayMixin
-from .prompt_v9 import SYSTEM
+from . import prompt_v8, prompt_v9
 from .strategy import Strategy
 
 
@@ -67,9 +67,13 @@ class GcaV4Policy(GcaV4GameplayMixin):
                 history_len=int(config.get("gcav4_history_len", config.get("gamescaling_history_len", 5))),
                 reasoning=bool(config.get("gcav4_reasoning", False)),
                 reasoning_effort=config.get("gcav4_reasoning_effort"),
-                strata_prefix_cache=bool(config.get("gcav4_prefix_cache", False)))
-        self.strategic_prompt_variant = "v9"
-        self.strategy = Strategy(max_images=int(config.get("gcav4_max_images", 4)))
+                strata_prefix_cache=bool(config.get("gcav4_prefix_cache", True)))
+        self.strategic_prompt_variant = str(config.get(
+            "gcav4_strategic_prompt", "v9")).casefold()
+        if self.strategic_prompt_variant not in {"v8", "v9"}:
+            raise ValueError(f"unsupported V4 strategic prompt: {self.strategic_prompt_variant}")
+        self.strategy = Strategy(max_images=int(config.get("gcav4_max_images", 4)),
+            prompt_variant=self.strategic_prompt_variant)
         self.explorer = V4UCBExplorer(seed=self._explorer_seed)
         self.behaviour = BehaviourController()
         self._initialize_configuration(config)
@@ -144,7 +148,8 @@ class GcaV4Policy(GcaV4GameplayMixin):
         self._start_restart = __import__("agents._gcav4.start_restart", fromlist=["StartRestart"]).StartRestart(asynchronous_ocr=True)
         self._lifecycle_state = "unknown"
         self._last_native_action = None
-        self.strategy = Strategy(max_images=self._strategic_max_images)
+        self.strategy = Strategy(max_images=self._strategic_max_images,
+            prompt_variant=self.strategic_prompt_variant)
         if self.debug_dump_enabled:
             from .debug_dump import AsyncDebugDumpWriter
             root = Path(os.environ.get("GCA_GGA_TRACE_ROOT", "."))
@@ -156,7 +161,9 @@ class GcaV4Policy(GcaV4GameplayMixin):
             if self.client is not None:
                 self.client.debug_writer = self.debug_dump_writer
         if self.client is not None:
-            await self.client.activate(context, system_prompt=SYSTEM)
+            prompt_module = prompt_v8 if self.strategic_prompt_variant == "v8" else prompt_v9
+            await self.client.activate(context,
+                system_prompt=prompt_module.SYSTEM.format(max_words=self._strategic_max_words))
 
     async def finish_episode(self) -> None:
         await self.strategy.close(self)
@@ -179,15 +186,19 @@ class GcaV4Policy(GcaV4GameplayMixin):
         # validates them.
         eligible_ids = {row.get("entry_id") for row in self._confirmed_lesson_provenance
             if row.get("execution_status") == "completed" and row.get("action_id") and
-            row.get("measurement_request_id") and row.get("objective_evidence")}
+            row.get("measurement_request_id") and row.get("objective_evidence") and
+            isinstance(row.get("verified_content"), str)}
         lessons = [f"{row['category']}: {row['content']}" for row in
             self._episode_memory if row.get("category") == "TECHNIQUES" and
-            row.get("id") in eligible_ids]
+            row.get("id") in eligible_ids and
+            next((proof.get("verified_content") for proof in
+                self._confirmed_lesson_provenance if proof.get("entry_id") == row.get("id")),
+                None) == row.get("content")]
         if not lessons:
             return
         from .strategic_memory import add_transferable_lessons
         result = await asyncio.to_thread(add_transferable_lessons, self._memory_path,
-            lessons, system_prompts=(SYSTEM,))
+            lessons, system_prompts=(prompt_v9.SYSTEM,))
         self._persistent_memory = str(result.get("memory", ""))
 
     async def close(self) -> None:

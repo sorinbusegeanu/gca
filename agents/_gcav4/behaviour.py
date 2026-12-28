@@ -18,6 +18,7 @@ BLOCKED_EDGE_TTL_S = 4.0
 PREDICTION_DISPATCH_ALLOWANCE_S = .05
 TARGET_RESELECTION_FAILURES = 6
 NAVIGATION_RECOVERY_FAILURES = 2
+STAGE_VERIFICATION_WINDOW_S = 12.0
 
 
 def _normalize(scores):
@@ -213,7 +214,9 @@ class BehaviourController:
         next_sequence = strategy.get("behaviour_sequence", [])
         if next_sequence != previous_sequence:
             self.behaviour_sequence_state = [{"id": row["id"], "state": "pending",
-                "attempts": 0} for row in next_sequence]
+                "attempts": 0, "last_action_id": None,
+                "verification_deadline_s": None, "verification_received": False}
+                for row in next_sequence]
             self.behaviour_sequence_index = 0
             self.behaviour_sequence_attempts = {}
         priorities = {(row["behaviour"], _descriptor(row["target"])): row["priority"]
@@ -491,7 +494,8 @@ class BehaviourController:
                         "target_action_dispatched": True}
                 self.unlocalized_action_ids.discard(action_id)
             elif physical in {"failed", "unavailable"}:
-                self._record_action_outcome(action_id, "gameplay_failure_confirmed")
+                self._record_action_outcome(action_id, "gameplay_failure_confirmed",
+                    measurement=True)
                 self.unlocalized_action_ids.discard(action_id)
                 self.action_targets.pop(action_id, None)
         self.player, self.visible = None, []
@@ -690,11 +694,13 @@ class BehaviourController:
             return None
         if physical in {"failed", "mismatch", "interrupted", "error", "timeout"}:
             self.pending = None
-            self._record_action_outcome(move.action_id, "gameplay_failure_confirmed")
+            self._record_action_outcome(move.action_id, "gameplay_failure_confirmed",
+                measurement=True)
             return {"outcome": "execution_failed", "action_id": move.action_id,
                     "guided_behaviours": move.strategies, "outcomes": []}
         if physical == "completed" and move.confirmed_at is None:
             move.confirmed_at = self.now
+            self._record_action_outcome(move.action_id, "input_execution_confirmed")
             observed_duration = max(.03, self.now - move.started)
             self.action_duration_estimate = .8 * self.action_duration_estimate + \
                 .2 * min(2.0, observed_duration)
@@ -709,6 +715,7 @@ class BehaviourController:
         if self.player is None:
             if expired:
                 self.pending = None
+                self._record_action_outcome(move.action_id, "input_execution_confirmed")
                 return {"action_id": move.action_id,
                     "input_execution_completed": True,
                     "movement_confirmed": False,
@@ -956,30 +963,30 @@ class BehaviourController:
                   "guided_behaviours": move.strategies}
         if move.strategies or blocked:
             self.evidence.append(result)
-        if move.action_id:
-            action_outcome = ("achievement_confirmed" if result["achievement_confirmed"] else
-                "effect_inconclusive" if result["effect_inconclusive"] else
-                "visual_effect_observed" if result["visual_effect_observed"] else
-                "gameplay_failure_confirmed" if result["gameplay_failure_confirmed"] else
-                "input_execution_confirmed")
-            self._record_action_outcome(move.action_id, action_outcome)
-        stage = self._active_behaviour_stage()
-        if stage is not None:
-            state = self.behaviour_sequence_state[self.behaviour_sequence_index]
-            if (state["state"] == "running" and state["attempts"] >= stage["max_attempts"]
-                    and state.get("last_action_id") in self.action_outcomes and
-                    state.get("state") != "succeeded"):
-                state["state"] = "failed"
-                self._active_behaviour_stage()
+        if move.action_id and not move.confirmed_at:
+            self._record_action_outcome(move.action_id, "input_execution_confirmed")
+        self._active_behaviour_stage()
         return result
 
-    def _record_action_outcome(self, action_id, outcome):
+    def _record_action_outcome(self, action_id, outcome, *, measurement=False):
         if action_id is None:
             return
         action_id = str(action_id)
         self.last_action_outcome = outcome
         self.last_action_outcome_action_id = action_id
         self.action_outcomes[action_id] = outcome
+        if self.behaviour_sequence_index < len(self.behaviour_sequence_state):
+            state = self.behaviour_sequence_state[self.behaviour_sequence_index]
+            if state.get("last_action_id") == action_id:
+                if outcome == "achievement_confirmed":
+                    state["verification_received"] = True
+                if measurement:
+                    state["verification_received"] = True
+                elif outcome in {"input_execution_confirmed", "visual_effect_observed",
+                        "effect_inconclusive"}:
+                    state["state"] = "awaiting_verification"
+                    state["verification_deadline_s"] = (
+                        self.now + STAGE_VERIFICATION_WINDOW_S)
         while len(self.action_outcomes) > 128:
             self.action_outcomes.pop(next(iter(self.action_outcomes)))
 
@@ -997,11 +1004,13 @@ class BehaviourController:
         stage = self._active_behaviour_stage()
         while stage is not None and self.behaviour_sequence_state[
                 self.behaviour_sequence_index]["state"] == "pending":
+            stage_action_outcome = self.action_outcomes.get(
+                str(self.last_stage_action_id)) if self.last_stage_action_id else None
             terminal_outcomes = {"input_execution_confirmed", "visual_effect_observed",
                 "achievement_confirmed", "effect_inconclusive", "gameplay_failure_confirmed"}
             impossible = any(condition["kind"] == "action_outcome" and
-                self.last_action_outcome in terminal_outcomes and
-                self.last_action_outcome != condition["outcome"]
+                stage_action_outcome in terminal_outcomes and
+                stage_action_outcome != condition["outcome"]
                 for condition in stage["start_conditions"])
             if not impossible:
                 break
@@ -1088,11 +1097,9 @@ class BehaviourController:
                         # precondition is false; ordinary guidance cannot bypass it.
                         continue
                 if stage is not None:
-                    if (state["state"] == "running" and
-                            state["attempts"] >= stage["max_attempts"]):
-                        state["state"] = "failed"
-                        continue
-                    action_name = stage.get("action_name") or action_name
+                    action_name = (stage.get("action_name") or action_name
+                        if state["state"] != "awaiting_verification" and
+                        state["attempts"] < stage["max_attempts"] else None)
             for obj in objects:
                 named_action = obj.semantic_action or action_name
                 if self._stage_action_exhausted(kind, identity, named_action):
@@ -1131,9 +1138,11 @@ class BehaviourController:
             return None
         stage = sequence[self.behaviour_sequence_index]
         state = self.behaviour_sequence_state[self.behaviour_sequence_index]
-        if state["state"] == "running":
+        if state["state"] in {"running", "awaiting_verification"}:
             action_id = state.get("last_action_id")
             if (stage["success_conditions"] and
+                    (state["state"] != "awaiting_verification" or
+                        state.get("verification_received")) and
                     all(self._condition_met(condition, action_id=action_id)
                         for condition in stage["success_conditions"])):
                 state["state"] = "succeeded"
@@ -1144,11 +1153,24 @@ class BehaviourController:
                 state["state"] = "failed"
                 self.last_stage_action_id = action_id or self.last_stage_action_id
                 return self._active_behaviour_stage()
-            if (state.get("attempts", 0) >= stage["max_attempts"] and action_id and
-                    action_id in self.action_outcomes):
-                state["state"] = "failed"
+            outcome = self.action_outcomes.get(str(action_id)) if action_id else None
+            verified_failure = (state.get("verification_received") and outcome in {
+                "effect_inconclusive", "gameplay_failure_confirmed"})
+            verification_expired = (state["state"] == "awaiting_verification" and
+                state.get("verification_deadline_s") is not None and
+                self.now >= state["verification_deadline_s"])
+            if outcome == "achievement_confirmed" and state.get("verification_received"):
+                state["state"] = "succeeded"
                 self.last_stage_action_id = action_id
                 return self._active_behaviour_stage()
+            if verified_failure or verification_expired:
+                self.last_stage_action_id = action_id or self.last_stage_action_id
+                if state.get("attempts", 0) >= stage["max_attempts"]:
+                    state["state"] = "failed"
+                    return self._active_behaviour_stage()
+                state["state"] = "pending"
+                state["verification_deadline_s"] = None
+                state["verification_received"] = False
         return stage
 
     def _stage_action_exhausted(self, kind, identity, action_name):
@@ -1156,7 +1178,11 @@ class BehaviourController:
             return False
         sequence = (self.strategy or {}).get("behaviour_sequence", ())
         return any(index < len(self.behaviour_sequence_state) and
-            self.behaviour_sequence_state[index].get("state") == "failed" and
+            (self.behaviour_sequence_state[index].get("state") in {
+                "failed", "awaiting_verification"} or
+                (self.behaviour_sequence_state[index].get("state") == "running" and
+                    self.behaviour_sequence_state[index].get("attempts", 0) >=
+                    stage["max_attempts"])) and
             stage["behaviour"] == kind and _descriptor(stage["target"]) == identity and
             stage.get("action_name") == action_name
             for index, stage in enumerate(sequence))
@@ -2007,7 +2033,7 @@ class BehaviourController:
                 elif outcome_failed:
                     outcome = "gameplay_failure_confirmed"
                     self._record_action_outcome(action_id,
-                        "gameplay_failure_confirmed")
+                        "gameplay_failure_confirmed", measurement=True)
                     failure_key = (request_id, identity)
                     if failure_key not in self.measurement_failed_targets:
                         self.measurement_failed_targets.add(failure_key)
@@ -2059,7 +2085,8 @@ class BehaviourController:
                         "blocked_movement", "movement_away", "no_progress",
                         "gameplay_failure_confirmed"}}
                 if outcome == "collection_confirmed":
-                    self._record_action_outcome(action_id, "achievement_confirmed")
+                    self._record_action_outcome(action_id, "achievement_confirmed",
+                        measurement=True)
                     self.resolved_targets.add(identity)
                     target_point = next((obj.point for group, descriptor_row, objects, _priority
                         in self.visible if group == kind and descriptor_row == descriptor
@@ -2071,7 +2098,11 @@ class BehaviourController:
                         self.selected_target = None
                         self.selected_target_point = None
                 elif outcome == "achievement_confirmed":
-                    self._record_action_outcome(action_id, "achievement_confirmed")
+                    self._record_action_outcome(action_id, "achievement_confirmed",
+                        measurement=True)
+                elif outcome not in {"gameplay_failure_confirmed"}:
+                    self._record_action_outcome(action_id, "effect_inconclusive",
+                        measurement=True)
                 self.evidence.append({"outcome": outcome,
                     "action_id": action_id, "outcomes": [row]})
                 confirmed.append(row)
@@ -2360,13 +2391,16 @@ class BehaviourController:
         if (stage is not None and any(row[0] == stage["behaviour"] and
                 row[1] == _descriptor(stage["target"]) for row in target_rows)):
             state = self.behaviour_sequence_state[self.behaviour_sequence_index]
-            if state["attempts"] < stage["max_attempts"]:
+            action_matches_stage = (not stage.get("action_name") or
+                stage["action_name"] in named_action_names)
+            if (state["state"] != "awaiting_verification" and
+                    action_matches_stage and state["attempts"] < stage["max_attempts"]):
                 state["state"] = "running"
                 state["attempts"] += 1
                 state["last_action_id"] = str(action_id) if action_id else None
+                state["verification_deadline_s"] = None
+                state["verification_received"] = False
                 if action_id:
                     self.last_stage_action_id = str(action_id)
                 self.behaviour_sequence_attempts[stage["id"]] = state["attempts"]
-            else:
-                state["state"] = "failed"
         return True

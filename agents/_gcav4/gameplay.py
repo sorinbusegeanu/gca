@@ -203,9 +203,15 @@ class GcaV4GameplayMixin:
                 self._lifecycle_state not in {"start", "restart"}):
             self._invalidate_gameplay_context(source_id, float(observation.t))
         self._lifecycle_state = lifecycle.state
-        active = lifecycle.state not in {"start", "restart"} and not lifecycle.owns_input
+        # Unknown is not enough to send a first strategy request: an unverified
+        # start screen can also have an unknown lifecycle classification. Accept
+        # only the controller's confirmed active state or an explicit handoff.
+        active = (not lifecycle.owns_input and
+            (lifecycle.state == "active" or
+                bool(getattr(lifecycle, "transition_confirmed", False))))
         self._harvest_strategic_response(observation)
         if lifecycle.action is not None:
+            self._publish_strategic_scheduler_snapshot(observation, active_gameplay=False)
             chosen = _lifecycle_action(lifecycle.action, self._viewport)
             self._register_action(lifecycle.attempt_id, chosen, None, None,
                 float(observation.t), lifecycle=True)
@@ -213,6 +219,7 @@ class GcaV4GameplayMixin:
                 "action": chosen, "arm": None, "step": None, "lifecycle": True}
             return self._decision(chosen, "lifecycle_recovery")
         if not active:
+            self._publish_strategic_scheduler_snapshot(observation, active_gameplay=False)
             self._last_native_action = None
             return self._decision(None, "lifecycle_wait")
 
@@ -390,6 +397,7 @@ class GcaV4GameplayMixin:
             self.strategy.frames.clear()
             self.strategy.last_frame_at = float("-inf")
             self.strategy.last_applied_request_id = None
+            self.strategy.invalidate_context(self._score_context_generation)
         from .episode_memory import expire_spatial_memory
         self._episode_memory = expire_spatial_memory(
             getattr(self, "_episode_memory", []))
@@ -458,10 +466,9 @@ class GcaV4GameplayMixin:
                 navigation=navigation, prediction_horizon=prediction_horizon,
                 spatial_field=spatial_by_horizon[horizon_key])
             behaviour_scores[arm] = score
-            action_targets = controller.last_evaluated_targets
-            if not action_targets and kinds:
-                action_targets = tuple(row for row in targets if row[0] in kinds)
-            proposals[arm] = proposed, kinds, action_targets, navigation
+            # Only objects that affected this precise proposal can receive its
+            # later outcome. Empty means the target association is uncertain.
+            proposals[arm] = proposed, kinds, controller.last_evaluated_targets, navigation
             confidence = max(confidence, quality)
             movement_keys = controller.movement_keys(proposed)
             if movement_keys and controller._edge_blocked(controller.player.point,

@@ -1138,7 +1138,8 @@ class StartRestart:
                     self._recovery_candidates_dirty = False
                     self._recovery_screen_image = image.copy()
                     return StartRestartDecision("unknown", False,
-                        reason="completed lifecycle input yielded gameplay")
+                        reason="completed lifecycle input yielded gameplay",
+                        transition_confirmed=True)
             if active_evidence:
                 recognized_observation_id = (lifecycle_ocr_observation_id
                     if lifecycle_recognition is not None and lifecycle_ocr_observation_id

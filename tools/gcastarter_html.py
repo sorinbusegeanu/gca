@@ -192,7 +192,10 @@ def render_screen_prompt_history(debug_dir: Path, *, title: str | None = None) -
         prompt_text = prompt.get("prompt")
         if prompt_text is None and payload.get("image_index") is not None:
             prompt_text = "Prompt body was not captured in this run."
-        raw_response = answer.get("raw_text") or response_payload.get("error")
+        raw_response = (answer.get("raw_text") or response_payload.get("raw_text") or
+            response_payload.get("raw_response"))
+        rejection_error = (response_payload.get("validation_error") or
+            response_payload.get("application_error") or response_payload.get("error"))
         request_cards.append(f'''<article class="card request-card searchable" data-kind="request">
 <h3 id="request-{index}">Request {index:02d} · {_safe(response_type)}</h3>
 <p class="meta">ID <code>{_safe(request_id)}</code> · {_safe(model)} · status {_safe(status)}</p>
@@ -200,9 +203,11 @@ def render_screen_prompt_history(debug_dir: Path, *, title: str | None = None) -
 <span><b>Ended:</b> {_safe(_timecode(end, origin))}</span>
 <span><b>End-to-end:</b> {_safe(_timecode(duration, 0.0))}</span></div>
 <div class="request-columns"><div><h4>System prompt</h4><pre>{_safe(prompt.get('system_prompt'))}</pre>
+<h4>Stable episode bootstrap</h4><pre>{_safe(prompt.get('text_context_messages', []))}</pre>
 <h4>User prompt</h4><pre>{_safe(prompt_text)}</pre>
 <h4>Attached screens ({len(attached)})</h4><div class="request-screens">{''.join(attached) or '<p class="missing">No attached screens recorded.</p>'}</div></div>
-<div><h4>Raw response or error</h4><pre>{_safe(raw_response)}</pre>
+<div><h4>Raw LLM response</h4><pre>{_safe(raw_response)}</pre>
+<h4>Validation or application error</h4><pre>{_safe(rejection_error)}</pre>
 <h4>Parsed response</h4><pre>{_safe(answer.get('parsed'))}</pre></div></div></article>''')
 
     page_title = title or debug_dir.name
