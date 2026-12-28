@@ -23,7 +23,7 @@ from agents._gcav4.start_restart import StartRestart, _classify_lifecycle, _grou
 
 
 class GcaV4GameplayMixin:
-    """Coordinate current-frame perception, native controls, and async V8 strategy."""
+    """Coordinate current-frame perception, native controls, and async V9 strategy."""
 
     def _initialize_configuration(self, config: Mapping[str, Any]) -> None:
         self._strategic_interval_s = max(1.0, float(config.get("gcav4_strategy_interval_s", 10)))
@@ -31,7 +31,7 @@ class GcaV4GameplayMixin:
         self._strategic_screenshot_frequency_s = max(0.01,
             float(config.get("gcav4_screenshot_frequency_s", 0.6)))
         self._strategic_max_words = max(0, int(config.get("gcav4_max_words", 300)))
-        self._strategic_max_images = max(1, int(config.get("gcav4_max_images", 10)))
+        self._strategic_max_images = max(1, int(config.get("gcav4_max_images", 4)))
         self._guidance_weight = max(0.0, float(config.get("gcav4_guidance_weight", 2.4)))
         self._tesseract_executable = shutil.which("tesseract")
         self._objective_indicators: list[dict[str, Any]] = []

@@ -7056,7 +7056,7 @@ async def run_gga_benchmark(args) -> int:
                 if target_v4 else None),
             "gcastarter_architecture": (execution_profile.get("starter_architecture")
                 if agent_kind == "gcastarter" else None),
-            "gcav4_strategic_prompt": getattr(args, "strategic_prompt", "v8")
+            "gcav4_strategic_prompt": getattr(args, "strategic_prompt", "v9")
                 if target_v4 else None,
             "gcav4_reasoning": bool(getattr(args, "reasoning", "off") != "off")
                 if target_v4 else None,
@@ -7065,7 +7065,7 @@ async def run_gga_benchmark(args) -> int:
             "gcav4_initial_wait_s": getattr(args, "wait_llm_call", 10.0) if target_v4 else None,
             "gcav4_screenshot_frequency_s": getattr(args, "sample_freq", 0.6) if target_v4 else None,
             "gcav4_max_words": getattr(args, "max_words", 300) if target_v4 else None,
-            "gcav4_max_images": getattr(args, "llm_img", 10) if target_v4 else None,
+            "gcav4_max_images": getattr(args, "llm_img", 4) if target_v4 else None,
             "artifact_profile": artifact_profile,
             "abti_debug": abti_debug,
             **({"gcastarter_max_scripts": getattr(args, "gcastarter_max_scripts", 30)}
@@ -7242,7 +7242,7 @@ async def run_gga_benchmark(args) -> int:
         "gcastarter_strategic_prompt_variant": getattr(
             args, "gcastarter_strategic_prompt_variant", "v1")
             if agent_kind == "gcastarter" else None,
-        "gcav4_strategic_prompt": getattr(args, "strategic_prompt", "v8")
+        "gcav4_strategic_prompt": getattr(args, "strategic_prompt", "v9")
             if target_v4 else None,
         "gcav4_reasoning": bool(getattr(args, "reasoning", "off") != "off")
             if target_v4 else None,
@@ -7255,7 +7255,7 @@ async def run_gga_benchmark(args) -> int:
         "gcav4_screenshot_frequency_s": getattr(args, "sample_freq", 0.6)
             if target_v4 else None,
         "gcav4_max_words": getattr(args, "max_words", 300) if target_v4 else None,
-        "gcav4_max_images": getattr(args, "llm_img", 10) if target_v4 else None,
+        "gcav4_max_images": getattr(args, "llm_img", 4) if target_v4 else None,
         "use_agent57": bool(getattr(args, "use_agent57", False)) if agent_kind == "gcastarter" else False,
         "gcastarter_json_action_prompt_variant": getattr(
             args, "gcastarter_json_action_prompt_variant", None) if agent_kind == "gcastarter" else None,
@@ -7545,14 +7545,14 @@ async def run_gga_benchmark(args) -> int:
             "gcav4_timeout_s": getattr(args, "gamescaling_timeout_s", 120.0),
             "gcav4_history_len": getattr(args, "gamescaling_history_len", 5),
             "gcav4_debug": bool(getattr(args, "gcastarter_debug", False) or abti_debug),
-            "gcav4_strategic_prompt": getattr(args, "strategic_prompt", "v8"),
+            "gcav4_strategic_prompt": getattr(args, "strategic_prompt", "v9"),
             "gcav4_reasoning": bool(getattr(args, "reasoning", "off") != "off"),
             "gcav4_reasoning_effort": getattr(args, "reasoning", "off"),
             "gcav4_strategy_interval_s": getattr(args, "llm_freq", 10.0),
             "gcav4_initial_wait_s": getattr(args, "wait_llm_call", 10.0),
             "gcav4_screenshot_frequency_s": getattr(args, "sample_freq", 0.6),
             "gcav4_max_words": getattr(args, "max_words", 300),
-            "gcav4_max_images": getattr(args, "llm_img", 10),
+            "gcav4_max_images": getattr(args, "llm_img", 4),
             "gcav4_lifecycle_ocr": "tesseract",
             "gamescaling_api_url": getattr(args, "gamescaling_api_url", None) or
                 getattr(args, "model_endpoint", None),
@@ -9166,3 +9166,15 @@ _VERSION_EXECUTION_PROFILES["V4.4.0-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.4.0"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.4.0-GCA-Starter"],
+    "starter_version": "V4.5.0",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.4.0-GCA-Starter"]["profile_description"] +
+        "; V4.5.0 activates the compact V9 strategic prompt, accepts uncertain player "
+        "localization without discarding valid guidance, supports named native gameplay "
+        "actions, and submits the first request immediately during active gameplay"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.0"}

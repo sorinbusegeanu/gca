@@ -10,7 +10,7 @@ from typing import Any, Mapping
 from .behaviour import BehaviourController
 from .cpu import V4UCBExplorer, _parse_brief
 from .gameplay import GcaV4GameplayMixin
-from .prompt_v8 import SYSTEM
+from .prompt_v9 import SYSTEM
 from .strategy import Strategy
 
 
@@ -67,8 +67,8 @@ class GcaV4Policy(GcaV4GameplayMixin):
                 reasoning=bool(config.get("gcav4_reasoning", False)),
                 reasoning_effort=config.get("gcav4_reasoning_effort"),
                 strata_prefix_cache=bool(config.get("gcav4_prefix_cache", False)))
-        self.strategic_prompt_variant = "v8"
-        self.strategy = Strategy(max_images=int(config.get("gcav4_max_images", 10)))
+        self.strategic_prompt_variant = "v9"
+        self.strategy = Strategy(max_images=int(config.get("gcav4_max_images", 4)))
         self.explorer = V4UCBExplorer(seed=self._explorer_seed)
         self.behaviour = BehaviourController()
         self._initialize_configuration(config)

@@ -1851,6 +1851,94 @@ def test_v8_validates_contract_and_explicit_controls():
         validate(strategy, allowed, set())
 
 
+def test_v9_accepts_cavebots_response_without_player_identity_and_preserves_guidance():
+    """Cavebots emitted visual/null player identity in 10 of 11 V8 responses."""
+    from agents._gcav4.prompt_v9 import SYSTEM, USER, validate
+
+    strategy = _strategy()
+    strategy["player"] = {"mode": "visual", "identity": None, "anchor": [0.38, 0.73]}
+    strategy["guidance"] = [{"behaviour": "collect",
+        "target": {"colour": "gray", "shape": None, "size": "small"}, "priority": .8}]
+    strategy["gameplay_plan"] = "Dig nearby stone and build defenses."
+    strategy["indicator_values"] = [{"name": "Stone", "value": 1, "max_value": None}]
+    accepted = validate(strategy, {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"},
+        {"left", "right"})
+    assert accepted["player"]["mode"] == "unknown"
+    assert accepted["guidance"] == strategy["guidance"]
+    assert accepted["indicator_values"] == strategy["indicator_values"]
+    assert "You are the strategic planner" in SYSTEM
+    assert "Execution and gameplay feedback" in USER
+
+
+def test_v9_preserves_validated_localization_when_response_player_is_uncertain():
+    from agents._gcav4.prompt_v9 import validate
+
+    strategy = _strategy()
+    strategy["player"] = {"mode": "visual", "identity": None, "anchor": [0.4, 0.5]}
+    previous = {"mode": "visual", "identity": {
+        "colour": "yellow", "shape": "round", "size": "small"}, "anchor": None}
+    accepted = validate(strategy, {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"},
+        {"left"}, previous_player=previous)
+    assert accepted["player"] == previous
+
+
+def test_v9_dynamic_actions_validate_and_sequence_stages_reference_them():
+    from agents._gcav4.prompt_v9 import validate
+
+    strategy = _strategy()
+    strategy["controls"]["actions"] = [
+        {"name": "dig", "key": "e", "mouse_button": None},
+        {"name": "construct", "key": None, "mouse_button": "right"}]
+    strategy["guidance"][0]["action_name"] = "dig"
+    strategy["behaviour_sequence"] = [{"id": "mine", "behaviour": "collect",
+        "target": strategy["guidance"][0]["target"], "action_name": "dig",
+        "start_conditions": [], "success_conditions": [],
+        "interrupt_conditions": [], "max_attempts": 2}]
+    accepted = validate(strategy, {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "e"},
+        {"left", "right"})
+    assert accepted["controls"]["actions"][0]["name"] == "dig"
+    assert accepted["behaviour_sequence"][0]["action_name"] == "dig"
+
+
+def test_v9_strategy_uses_four_images_and_first_active_request_is_not_delayed(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from agents._gcav4.strategy import Strategy
+
+    async def exercise():
+        submitted = []
+        monkeypatch.setattr(Strategy, "_prepare_request", staticmethod(
+            lambda snapshot, entries, max_images: (submitted.append(max_images) or
+                ("system", "prompt", [(row[1], row[2]) for row in entries], 4))))
+
+        class Client:
+            debug_writer = None
+            model = "test-model"
+            async def run_structured(self, **_kwargs):
+                return {"text": "{}", "parsed": {}, "usage": {},
+                    "finish_reason": "stop"}, .01
+
+        policy = SimpleNamespace(client=Client(), _context=SimpleNamespace(game=
+            SimpleNamespace(name="test", description="rules", player=None)),
+            behaviour=SimpleNamespace(strategy={}, visible=[], evidence=[], player=None,
+                localization_source=None, viewport=(300, 200)),
+            _last_measurements=None, _gameplay_plan="", _objective_indicators=[],
+            _strategic_max_words=100, _strategic_screenshot_frequency_s=.3,
+            _strategic_initial_wait_s=10, _strategic_interval_s=10,
+            _score_context_generation=0, strategic_model_id="test",
+            strategy_controls=lambda: ({"ArrowRight"}, set()),
+            _emit_debug_event=lambda *_args: None)
+        strategy = Strategy()
+        strategy.submit(policy, SimpleNamespace(t=1, observation_id="active", image_bytes=_frame(),
+            screenshot_path=None), active=True)
+        assert strategy.inflight is not None
+        await strategy.inflight
+        assert submitted == [4]
+
+    asyncio.run(exercise())
+
+
 def test_v8_findings_limit_is_configurable_but_plan_stays_at_50_words():
     import pytest
 
@@ -1892,7 +1980,8 @@ def test_v4_runtime_receives_configured_llm_and_sampling_values(monkeypatch):
     assert policy._strategic_interval_s == 6
     assert policy._strategic_initial_wait_s == 10
     assert policy._strategic_screenshot_frequency_s == .3
-    assert policy.strategy.max_images == policy.strategy.frames.maxlen == 10
+    assert policy.strategy.max_images == 10
+    assert policy.strategy.frames.maxlen == 80
     assert policy._strategic_max_words == 100
 
 
@@ -2119,7 +2208,8 @@ def test_episode_activation_preserves_llm_image_limit_in_strategy():
 
     policy = asyncio.run(exercise())
     assert policy._strategic_max_images == 2
-    assert policy.strategy.max_images == policy.strategy.frames.maxlen == 2
+    assert policy.strategy.max_images == 2
+    assert policy.strategy.frames.maxlen == 32
 
 
 def test_v8_response_application_updates_cpu_guidance_memory_and_measurements():
@@ -2265,7 +2355,7 @@ def test_strategy_caps_actual_screenshots_submitted_after_episode_activation():
         return submitted, policy
 
     submitted, policy = asyncio.run(exercise())
-    assert policy.strategy.frames.maxlen == 2
+    assert policy.strategy.frames.maxlen == 32
     assert submitted == [1, 2]
 
 
@@ -3585,7 +3675,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.4.0-GCA-Starter"
+    assert label == "V4.5.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -3608,7 +3698,7 @@ def test_v4_registry_constructs_independent_policy():
                                       "gcav4_backend": "cpu"})
     assert isinstance(policy, GcaV4Policy)
     assert policy.cpu_only
-    assert policy.strategic_prompt_variant == "v8"
+    assert policy.strategic_prompt_variant == "v9"
     assert policy._decision(None, "version-check").decision.provider_metadata[
         "agent_version"] == profile["starter_version"]
     assert policy.explorer.__class__.__module__ == "agents._gcav4.cpu"

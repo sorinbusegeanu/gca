@@ -521,8 +521,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--gamescaling-timeout-s", type=float, default=30.0)
     result.add_argument("--gamescaling-history-len", type=int, default=5)
     result.add_argument("--gamescaling-reasoning", action=argparse.BooleanOptionalAction, default=True)
-    result.add_argument("--strategic-prompt", choices=("v8",), default="v8",
-                        help="V4 strategic prompt contract (default: v8)")
+    result.add_argument("--strategic-prompt", choices=("v8", "v9"), default="v9",
+                        help="V4 strategic prompt contract (default: v9)")
     result.add_argument("--qwen4", action="store_true", default=False,
                         help="select qwen4-35b-a3b-compact for V4 strategic inference")
     result.add_argument("--reasoning", choices=("off", "low", "medium", "high", "xhigh"),
@@ -533,10 +533,10 @@ def parser() -> argparse.ArgumentParser:
                         help="seconds between V4 strategic requests (default: 10)")
     result.add_argument("--sample-freq", type=float, default=0.6,
                         help="seconds between V4 screenshot samples (default: 0.6)")
-    result.add_argument("--llm-img", type=int, default=10,
-                        help="V4 screenshot buffer capacity and images per request (default: 10)")
+    result.add_argument("--llm-img", type=int, default=4,
+                        help="V4 maximum screenshots per strategic request (default: 4)")
     result.add_argument("--wait-llm-call", type=float, default=10.0,
-                        help="delay before the first V4 strategic request (default: 10)")
+                        help="legacy compatibility setting; first V4 request is immediate during active gameplay")
     result.add_argument("--html", action="store_true",
                         help="retain diagnostic HTML timelines for the benchmark")
     result.add_argument("--hybrid-guidance-max-age-s", type=float, default=30.0,

@@ -47,6 +47,7 @@ class Object:
     gameplay_role: str | None = None
     semantic_behaviour: str | None = None
     semantic_priority: float | None = None
+    semantic_action: str | None = None
 
     def predicted_point(self, seconds):
         seconds = max(0.0, float(seconds))

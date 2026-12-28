@@ -240,6 +240,21 @@ class BehaviourController:
                     "behaviours": [], "observation_id": str(observation_id)})
                 if behaviour not in row["behaviours"]:
                     row["behaviours"].append(behaviour)
+        player = self.player
+        player_descriptor = (self.strategy or {}).get("player", {}).get("identity")
+        if player is not None and isinstance(player_descriptor, dict):
+            descriptor = _descriptor(player_descriptor)
+            box = player.bbox or (int(player.point[0] - max(2, player.size) / 2),
+                int(player.point[1] - max(2, player.size) / 2),
+                max(2, int(player.size)), max(2, int(player.size)))
+            key = descriptor, player.id
+            rows.setdefault(key, {"detector_id": int(player.id),
+                "descriptor": dict(zip(("colour", "shape", "size"), descriptor)),
+                "bbox": list(box), "centre": [round(float(player.point[0]), 2),
+                    round(float(player.point[1]), 2)],
+                "displacement": list(player.displacement) if player.displacement else None,
+                "velocity": [round(float(value), 3) for value in player.velocity],
+                "behaviours": ["player"], "observation_id": str(observation_id)})
         ordered = sorted(rows.items(), key=lambda item: (
             item[1]["bbox"][1], item[1]["bbox"][0], item[0][1]))[:48]
         return [{"candidate_id": f"c{index}", **row}
@@ -275,12 +290,14 @@ class BehaviourController:
                 "candidate_id": candidate_id, "object_type": row["object_type"],
                 "gameplay_role": row["gameplay_role"],
                 "behaviour": row["behaviour"], "priority": row["priority"],
+                "action_name": row.get("action_name"),
                 "detector_id": detector_id})
             if detector_id is not None:
                 self.semantic_tracks[(identity, int(detector_id))] = {
                     "object_type": row["object_type"],
                     "gameplay_role": row["gameplay_role"],
-                    "behaviour": row["behaviour"], "priority": row["priority"]}
+                    "behaviour": row["behaviour"], "priority": row["priority"],
+                    "action_name": row.get("action_name")}
 
     def reset_episode_context(self):
         """Clear episode observations while retaining learned mechanics estimates."""
@@ -548,7 +565,8 @@ class BehaviourController:
                     obj = replace(obj, object_type=latest_semantic.get("object_type"),
                         gameplay_role=latest_semantic.get("gameplay_role"),
                         semantic_behaviour=latest_semantic.get("behaviour"),
-                        semantic_priority=latest_semantic.get("priority"))
+                        semantic_priority=latest_semantic.get("priority"),
+                        semantic_action=latest_semantic.get("action_name"))
                 if self.player is not None:
                     separation = dist(self.player.point, obj.point)
                     player_detail = (obj.size <= self.player.size * .5 and
@@ -2082,6 +2100,18 @@ class BehaviourController:
                     before <= max(14, (target.size + self.player.size) * .7)):
                 binding = controls["interact"]
                 gain += float(apply(binding, target.point if binding["mouse_button"] else None))
+            stage = self._active_behaviour_stage()
+            stage_action = (stage.get("action_name") if stage is not None and
+                stage["behaviour"] == kind and _descriptor(stage["target"]) == identity
+                else None)
+            action_name = stage_action or target.semantic_action
+            if action_name and priority > 0 and before <= max(24,
+                    (target.size + self.player.size) * .8):
+                binding = next((row for row in controls.get("actions", ())
+                    if row["name"] == action_name), None)
+                if binding is not None:
+                    gain += float(apply(binding,
+                        target.point if binding["mouse_button"] else None))
             if priority > 0 and kind == "attack" and controls["aim"] == "cursor":
                 gain = float(apply(controls["attack"], target.point))
             elif priority > 0 and kind == "attack" and (
