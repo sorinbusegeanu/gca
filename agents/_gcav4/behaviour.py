@@ -134,9 +134,12 @@ class BehaviourController:
         self.resource_measurement_values = {}
         self.resource_depletion_samples = {}
         self.resource_depletion_processed_requests = set()
-        self.evidence = deque(maxlen=12)
+        self.evidence = deque(maxlen=128)
+        self.evidence_sequence = 0
+        self.observation_id = None
         self.track_id = None
         self.track_votes = {}
+        self.last_descriptor_action_alignment = 0.0
         self.motion_detector = Detector()
         self.motion_votes = {}
         self.motion_id = None
@@ -253,11 +256,41 @@ class BehaviourController:
     def _same_tracked_component(cls, player, obj, player_descriptor, descriptor):
         if player_descriptor == descriptor and player.id == obj.id:
             return True
-        iou, contained_overlap = cls._box_overlap(player.bbox, obj.bbox)
-        if iou >= .45 or contained_overlap >= .78:
-            return True
-        return (player.bbox is None and obj.bbox is None and
-            dist(player.point, obj.point) <= max(5.0, min(player.size, obj.size) * .35))
+        return cls._same_physical_detection(player, obj, player_descriptor, descriptor)
+
+    @classmethod
+    def _same_physical_detection(cls, first, second, first_descriptor, second_descriptor):
+        first_descriptor = tuple(first_descriptor or ())
+        second_descriptor = tuple(second_descriptor or ())
+        if first_descriptor == second_descriptor:
+            return first.id == second.id
+        appearance_compatible = all(a is None or b is None or a == b
+            for a, b in zip(first_descriptor, second_descriptor))
+        if not appearance_compatible:
+            first_similarity, second_similarity = (first.appearance_similarity,
+                second.appearance_similarity)
+            appearance_compatible = (first_similarity is not None and
+                second_similarity is not None and first_similarity >= .65 and
+                second_similarity >= .65 and
+                abs(first_similarity - second_similarity) <= .12)
+        if not appearance_compatible:
+            return False
+        if first.bbox is not None and second.bbox is not None:
+            iou, _contained = cls._box_overlap(first.bbox, second.bbox)
+            first_size = max(1.0, hypot(first.bbox[2], first.bbox[3]))
+            second_size = max(1.0, hypot(second.bbox[2], second.bbox[3]))
+            size_ratio = max(first_size, second_size) / min(first_size, second_size)
+            centre_distance = dist(first.point, second.point)
+            compatible_geometry = (size_ratio <= 1.45 and
+                centre_distance <= max(3.0, min(first_size, second_size) * .25) and
+                (iou >= .35 or centre_distance <= 2.0))
+        else:
+            size_ratio = max(first.size, second.size, 1.0) / max(
+                min(first.size, second.size), 1.0)
+            compatible_geometry = (size_ratio <= 1.4 and
+                dist(first.point, second.point) <= max(3.0,
+                    min(first.size, second.size) * .25))
+        return compatible_geometry
 
     @classmethod
     def _deduplicate_visible_targets(cls, groups):
@@ -265,10 +298,10 @@ class BehaviourController:
         instances = []
         for kind, descriptor, objects, priority in groups:
             for obj in objects:
-                duplicate = next((index for index, item in enumerate(instances)
-                    if (lambda overlap: overlap[0] >= .45 or overlap[1] >= .78)(
-                        cls._box_overlap(obj.bbox, item[2].bbox))), None)
                 row = (kind, descriptor, obj, priority)
+                duplicate = next((index for index, item in enumerate(instances)
+                    if cls._same_physical_detection(item[2], obj,
+                        item[1], descriptor)), None)
                 if duplicate is None:
                     instances.append(row)
                 elif (priority, obj.confidence) > (
@@ -439,6 +472,7 @@ class BehaviourController:
         self.evidence.clear()
         self.track_id = None
         self.track_votes.clear()
+        self.last_descriptor_action_alignment = 0.0
         self.motion_votes.clear()
         self.motion_id = None
         self.localization_source = None
@@ -474,10 +508,14 @@ class BehaviourController:
 
     def _player(self, objects, keys):
         if not objects:
+            self.last_descriptor_action_alignment = 0.0
             return None
         vectors = self.strategy["controls"]["movement"]
         direction = np.sum([DIRECTION[row["direction"]] for row in vectors
                             if row["key"] in keys], axis=0) if keys else None
+        self.last_descriptor_action_alignment = 0.0
+        self.track_votes = {item.id: self.track_votes.get(item.id, 0.0) * .85
+            for item in objects}
         if direction is not None and hypot(*direction):
             correlated = []
             for item in objects:
@@ -487,20 +525,22 @@ class BehaviourController:
                 alignment = float(np.dot(direction, delta) /
                     (hypot(*direction) * hypot(*delta)))
                 if alignment >= .45:
+                    self.track_votes[item.id] = self.track_votes.get(item.id, 0.0) + alignment
                     correlated.append((alignment, item))
             if correlated:
-                correlated.sort(key=lambda row: (row[0], row[1].confidence), reverse=True)
+                correlated.sort(key=lambda row: (self.track_votes.get(row[1].id, 0.0),
+                    row[0], row[1].confidence), reverse=True)
                 best_alignment, best = correlated[0]
                 runner = correlated[1] if len(correlated) > 1 else None
                 if runner is None or best_alignment - runner[0] >= .12 or best.confidence > runner[1].confidence:
-                    self.track_id = best.id
-                    self.track_votes[best.id] = self.track_votes.get(best.id, 0.0) + 1.0
+                    self.last_descriptor_action_alignment = best_alignment
+                    if self.track_votes.get(best.id, 0.0) >= 1.5:
+                        self.track_id = best.id
                     return best
         if len(objects) == 1:
-            self.track_id = objects[0].id
+            if self.track_id not in {item.id for item in objects}:
+                self.track_id = objects[0].id
             return objects[0]
-        self.track_votes = {item.id: self.track_votes.get(item.id, 0) * .85
-                            for item in objects}
         if direction is not None:
             for item in objects:
                 if item.displacement is not None:
@@ -509,7 +549,7 @@ class BehaviourController:
                         projection = float(np.dot(direction, (dx, dy))) / hypot(dx, dy)
                         self.track_votes[item.id] += max(-.6, min(1, projection))
         tracked = next((item for item in objects if item.id == self.track_id), None)
-        if tracked is not None and tracked.confidence >= .9:
+        if (tracked is not None and self.track_votes.get(tracked.id, 0.0) >= 1.5):
             return tracked
         ranked = sorted(objects, key=lambda obj: self.track_votes[obj.id], reverse=True)
         if self.track_votes[ranked[0].id] - self.track_votes[ranked[1].id] >= .85:
@@ -559,11 +599,20 @@ class BehaviourController:
         candidate = next((item for item in candidates if item.id == self.motion_id), None)
         if candidate is None:
             return None
+        score, history = self.motion_votes.get(candidate.id, (0.0, frozenset()))
+        evidence = min(1.0, max(0.0, score) / 3.2) * min(1.0, len(history) / 2.0)
+        confidence = .65 + .34 * evidence
+        bbox = (tuple(int(round(value * scale)) for value in candidate.bbox)
+            if candidate.bbox is not None else None)
+        displacement = (tuple(float(value) * scale for value in candidate.displacement)
+            if candidate.displacement is not None else None)
         return Object(candidate.id, tuple(point * scale for point in candidate.point),
-                      candidate.size * scale, .86, None)
+                      candidate.size * scale, confidence, displacement, bbox=bbox)
 
-    def observe(self, image, now, *, previous_step=None, previous_action_id=None, physical=None):
+    def observe(self, image, now, *, previous_step=None, previous_action_id=None,
+                physical=None, observation_id=None):
         self.now = now
+        self.observation_id = str(observation_id) if observation_id is not None else None
         previous_target_ids = {(kind, descriptor, obj.id)
             for kind, descriptor, objects, _priority in self.visible for obj in objects
             if obj.confidence >= .65}
@@ -572,6 +621,8 @@ class BehaviourController:
             action_id = str(previous_action_id)
             if physical == "completed":
                 self._record_action_outcome(action_id, "input_execution_confirmed")
+                self._append_evidence({"behaviour": "execution",
+                    "outcome": "input_execution_confirmed", "action_id": action_id})
                 for identity in self.action_targets.get(action_id, ()):
                     pending = self.pending_achievement_confirmations.setdefault(identity, {})
                     pending[action_id] = {**pending.get(action_id, {}),
@@ -580,6 +631,9 @@ class BehaviourController:
             elif physical in {"failed", "unavailable"}:
                 self._record_action_outcome(action_id, "input_execution_failed",
                     measurement=True)
+                self._append_evidence({"behaviour": "execution",
+                    "outcome": ("execution_unavailable" if physical == "unavailable"
+                        else "execution_failed"), "action_id": action_id})
                 self.unlocalized_action_ids.discard(action_id)
                 self.action_targets.pop(action_id, None)
         self.player, self.visible = None, []
@@ -630,6 +684,21 @@ class BehaviourController:
                 pending_matches)
             keys = self.movement_keys(previous_step or {}) if action_confirmed else ()
             candidate = self._player(detect(player["identity"]), keys)
+            descriptor_action_alignment = self.last_descriptor_action_alignment
+            motion_player = self._motion_player(frame, keys)
+            action_correlated_descriptor = (candidate is not None and
+                descriptor_action_alignment >= .45)
+            descriptor_evidence = (self.track_votes.get(candidate.id, 0.0)
+                if candidate is not None else 0.0)
+            descriptor_action_confidence = .65 + .34 * min(1.0,
+                max(0.0, descriptor_evidence) / 3.2)
+            if motion_player is not None and (candidate is None or
+                    not action_correlated_descriptor or
+                    motion_player.confidence >= descriptor_action_confidence):
+                candidate = motion_player
+                motion_selected = True
+            else:
+                motion_selected = False
             movement_validated = False
             if candidate is not None and physical == "completed" and keys:
                 expected = self._expected_direction(keys)
@@ -660,22 +729,22 @@ class BehaviourController:
                     self.tracking_confidence = max(.70, self.tracking_confidence)
                     self.inconsistent_actions = 0
                     self.reacquisition_pending = False
-                self.player = Object(candidate.id, candidate.point, candidate.size,
-                    candidate.confidence * self.tracking_confidence, candidate.displacement,
-                    bbox=candidate.bbox)
-                self.localization_source = ("visual_descriptor+action_correlated"
-                    if movement_validated else "visual_descriptor")
+                if motion_selected:
+                    self.tracking_confidence = 1.0
+                    self.player = candidate
+                    self.localization_source = "action_correlated"
+                else:
+                    confidence = candidate.confidence * self.tracking_confidence
+                    self.player = replace(candidate, confidence=confidence)
+                    self.localization_source = ("visual_descriptor+action_correlated"
+                        if movement_validated or action_correlated_descriptor else
+                        "visual_descriptor")
             else:
-                # The unrestricted colour and motion pass is a fallback only when
-                # descriptor-based localization cannot provide a reliable player.
-                motion_player = self._motion_player(frame, keys)
                 if motion_player is not None:
-                    self.tracking_confidence = .8
+                    self.tracking_confidence = 1.0
                     self.inconsistent_actions = 0
                     self.reacquisition_pending = False
-                    self.player = Object(motion_player.id, motion_player.point,
-                        motion_player.size, motion_player.confidence * .8,
-                        motion_player.displacement, bbox=motion_player.bbox)
+                    self.player = motion_player
                     self.localization_source = "action_correlated"
         else:
             anchor = self.cursor if player["mode"] == "cursor" else player["anchor"]
@@ -684,8 +753,8 @@ class BehaviourController:
                 self.localization_source = player["mode"]
         if self.player is not None:
             self.last_player_point = self.player.point
-            if self.player.confidence >= .8:
-                self._remember_position(self.player.point)
+        if self.player is not None and self.player.confidence >= .65:
+            self._remember_position(self.player.point)
         grouped_targets = []
         for row in self.strategy["guidance"]:
             targets = []
@@ -783,11 +852,13 @@ class BehaviourController:
             self.pending = None
             self._record_action_outcome(move.action_id, "input_execution_failed",
                 measurement=True)
-            return {"outcome": "execution_failed", "action_id": move.action_id,
+            result = {"outcome": "execution_failed", "action_id": move.action_id,
                     "input_execution_confirmed": False,
                     "visual_effect_observed": False, "achievement_confirmed": False,
                     "effect_inconclusive": False, "gameplay_failure_confirmed": False,
                     "guided_behaviours": move.strategies, "outcomes": []}
+            self._append_evidence(result)
+            return result
         if physical == "completed" and move.confirmed_at is None:
             move.confirmed_at = self.now
             self._record_action_outcome(move.action_id, "input_execution_confirmed")
@@ -797,8 +868,10 @@ class BehaviourController:
         if move.confirmed_at is None:
             if physical == "unavailable" and self.now - move.started >= 1.5:
                 self.pending = None
-                return {"outcome": "execution_unavailable", "action_id": move.action_id,
-                        "guided_behaviours": move.strategies, "outcomes": []}
+                result = {"outcome": "execution_unavailable", "action_id": move.action_id,
+                    "guided_behaviours": move.strategies, "outcomes": []}
+                self._append_evidence(result)
+                return result
             return None
         self.last_action_outcome = "input_execution_confirmed"
         expired = self.now - move.confirmed_at >= .75
@@ -806,7 +879,7 @@ class BehaviourController:
             if expired:
                 self.pending = None
                 self._record_action_outcome(move.action_id, "input_execution_confirmed")
-                return {"action_id": move.action_id,
+                result = {"action_id": move.action_id,
                     "input_execution_completed": True,
                     "input_execution_confirmed": True,
                     "movement_confirmed": False,
@@ -814,6 +887,8 @@ class BehaviourController:
                     "effect_inconclusive": False, "gameplay_failure_confirmed": False,
                     "movement_status": "unreliable_localization",
                     "outcomes": [], "guided_behaviours": move.strategies}
+                self._append_evidence(result)
+                return result
             return None
         point = self.player.point
         fixed_localization = self.strategy["player"]["mode"] == "fixed"
@@ -902,8 +977,7 @@ class BehaviourController:
                     proximity_stagnant = immediate_progress <= 2 and (
                         movement_attempted or bool(move.strategies))
                 else:
-                    target_vector = tuple(current.point[index] - move.origin[index]
-                        for index in (0, 1))
+                    target_vector = self._geometry_vector(move.origin, current)
                     move_vector = self._expected_direction(move.keys)
                     alignment = (sum(a * b for a, b in zip(target_vector, move_vector)) /
                         max(1e-6, hypot(*target_vector) * hypot(*move_vector)))
@@ -1092,12 +1166,22 @@ class BehaviourController:
                   "movement_status": ("unreliable_localization" if not localization_reliable else
                     "moved" if move.moved else "blocked" if blocked else "no_movement"),
                   "guided_behaviours": move.strategies}
-        if move.strategies or blocked:
-            self.evidence.append(result)
+        self._append_evidence(result)
         if move.action_id and move.confirmed_at is None:
             self._record_action_outcome(move.action_id, "input_execution_confirmed")
         self._active_behaviour_stage()
         return result
+
+    def _append_evidence(self, record, *, source_observation_id=None):
+        self.evidence_sequence += 1
+        evidence = dict(record)
+        evidence["evidence_sequence"] = self.evidence_sequence
+        source_observation_id = (source_observation_id or
+            evidence.get("source_observation_id") or self.observation_id)
+        if source_observation_id is not None:
+            evidence["source_observation_id"] = str(source_observation_id)
+        self.evidence.append(evidence)
+        return evidence
 
     def _record_action_outcome(self, action_id, outcome, *, measurement=False):
         if action_id is None:
@@ -1228,7 +1312,8 @@ class BehaviourController:
         selected = next((row for row in eligible if self.selected_target ==
             (row[0], row[1], row[2].id)), None)
         best = max(eligible, key=lambda row: (row[3], self._critical_resource(row[1]),
-            -dist(self.player.point, row[2].point) if self.player is not None else 0,
+            -self._geometry_distance(self.player.point, row[2],
+                self.player.size * .5) if self.player is not None else 0,
             -row[4]))
         if selected is None or (best[3], self._critical_resource(best[1])) > (
                 selected[3], self._critical_resource(selected[1])):
@@ -1242,7 +1327,8 @@ class BehaviourController:
         ordered = [selected]
         ordered.extend(sorted((row for row in eligible if row is not selected),
             key=lambda row: (row[3], self._critical_resource(row[1]),
-                -dist(self.player.point, row[2].point), -row[4]), reverse=True))
+                -self._geometry_distance(self.player.point, row[2],
+                    self.player.size * .5), -row[4]), reverse=True))
         return tuple(row[:4] for row in ordered)
 
     def unlocalized_action(self, step):
@@ -1422,10 +1508,13 @@ class BehaviourController:
             return compare(1 if objects else 0, expected)
         if self.player is None or not objects:
             return False
-        target = min(objects, key=lambda obj: dist(self.player.point, obj.point))
+        target = min(objects, key=lambda obj: self._geometry_distance(
+            self.player.point, obj, self.player.size * .5))
         dx, dy = target.point[0] - self.player.point[0], target.point[1] - self.player.point[1]
+        distance = self._geometry_distance(self.player.point, target,
+            self.player.size * .5)
         if kind == "distance":
-            return compare(hypot(dx, dy), expected)
+            return compare(distance, expected)
         relation = condition["relation"]
         if relation == "left":
             return dx < 0 and (expected is None or compare(dx, expected))
@@ -1435,7 +1524,6 @@ class BehaviourController:
             return dy < 0 and (expected is None or compare(dy, expected))
         if relation == "below":
             return dy > 0 and (expected is None or compare(dy, expected))
-        distance = hypot(dx, dy)
         threshold = expected if expected is not None else max(16.0,
             (self.player.size + target.size) * .8)
         relation_met = distance <= threshold if relation == "near" else distance >= threshold
@@ -1871,20 +1959,22 @@ class BehaviourController:
         if source not in self.navigation_graph:
             return None
         cell_size = self.navigation_cell_size or max(12.0, min(self.viewport) * .08)
-        close_radius = max(12.0, cell_size * .75,
-            (self.player.size + target.size) * .7)
+        target_radius = self.player.size * .5 if behaviour != "avoid" else 0.0
+        close_radius = max(4.0, cell_size * .25)
         goals = [(node, data.get("position")) for node, data in
             self.navigation_graph.nodes(data=True) if data.get("observed") and
             data.get("position") is not None and
-            (dist(data["position"], target.point) <= close_radius
+            (self._geometry_distance(data["position"], target, target_radius) <= close_radius
              if behaviour != "avoid" else
-             dist(data["position"], target.point) >= dist(self.player.point, target.point) +
+             self._geometry_distance(data["position"], target) >=
+                self._geometry_distance(self.player.point, target) +
                 max(8.0, self.navigation_cell_size or 12.0) * .5)]
         if behaviour == "avoid" and not goals:
             observed = [(node, data.get("position")) for node, data in
                 self.navigation_graph.nodes(data=True) if data.get("observed") and
                 data.get("position") is not None]
-            goals = sorted(observed, key=lambda row: dist(row[1], target.point), reverse=True)[:1]
+            goals = sorted(observed, key=lambda row: self._geometry_distance(
+                row[1], target), reverse=True)[:1]
         if source in {node for node, _point in goals}:
             return [source]
         if not goals:
@@ -1914,7 +2004,7 @@ class BehaviourController:
             route_cost = sum(float(self._graph_edge_cost(a, b,
                 self.navigation_graph[a][b]))
                              for a, b in zip(route, route[1:]))
-            remaining = dist(point, target.point)
+            remaining = self._geometry_distance(point, target, target_radius)
             objective_cost = (-remaining if behaviour == "avoid" else remaining)
             ranked.append((route_cost + objective_cost / self._movement_speed(), route))
         return min(ranked, key=lambda row: row[0])[1] if ranked else None
@@ -1949,7 +2039,8 @@ class BehaviourController:
             route = paths[node]
             travel_cost = distances[node]
             point = data.get("position", self.player.point)
-            distance = dist(point, target.point)
+            distance = self._geometry_distance(point, target,
+                self.player.size * .5 if behaviour != "avoid" else 0.0)
             proximity_cost = (distance if behaviour != "avoid" else -distance) / self._movement_speed()
             visits = sum(count for (visited_node, _keys), count in self.frontier_visits.items()
                          if visited_node == node)
@@ -1991,10 +2082,11 @@ class BehaviourController:
         identity = kind, descriptor, target.id
         moving = (target.confidence >= .65 and hypot(*target.velocity) >
             max(12.0, target.size * 1.5, target.velocity_uncertainty * .5))
-        close = dist(self.player.point, target.point) <= max(16.0,
+        close = self._geometry_distance(self.player.point, target,
+            self.player.size * .5 if kind != "avoid" else 0.0) <= max(16.0,
             (self.player.size + target.size) * .8)
-        vector = tuple((target.point[index] - self.player.point[index]) *
-            (-1 if kind == "avoid" else 1) for index in (0, 1))
+        vector = tuple(value * (-1 if kind == "avoid" else 1)
+            for value in self._geometry_vector(self.player.point, target))
         directions = [(sum(a * b for a, b in zip(DIRECTION[row["direction"]], vector)) /
                        max(1e-6, hypot(*vector)), (row["key"],))
                       for row in self.strategy["controls"]["movement"]]
@@ -2056,6 +2148,18 @@ class BehaviourController:
         dy = max(top - point[1], 0.0, point[1] - (top + height))
         return max(0.0, hypot(dx, dy) - max(0.0, actor_radius))
 
+    @staticmethod
+    def _geometry_vector(point, target):
+        """Vector from a point to the nearest point on an occupied region."""
+        if target.bbox is None:
+            return target.point[0] - point[0], target.point[1] - point[1]
+        left, top, width, height = target.bbox
+        nearest = (min(max(point[0], left), left + width),
+            min(max(point[1], top), top + height))
+        if nearest == tuple(point):
+            nearest = target.point
+        return nearest[0] - point[0], nearest[1] - point[1]
+
     def expected_action_horizon(self, step=None):
         """Estimate observation-to-action time from duration, execution and dispatch."""
         try:
@@ -2075,7 +2179,7 @@ class BehaviourController:
         return max(blocked_until, oscillating_until) > self.now
 
     def _target_direct_blocked(self, target, origin):
-        vector = tuple(target[2].point[index] - origin[index] for index in (0, 1))
+        vector = self._geometry_vector(origin, target[2])
         magnitude = hypot(*vector)
         if magnitude < 1:
             return False
@@ -2362,8 +2466,9 @@ class BehaviourController:
                 elif outcome not in {"gameplay_failure_confirmed"}:
                     self._record_action_outcome(action_id, "effect_inconclusive",
                         measurement=True)
-                self.evidence.append({"outcome": outcome,
-                    "action_id": action_id, "outcomes": [row]})
+                self._append_evidence({"outcome": outcome,
+                    "action_id": action_id, "outcomes": [row]},
+                    source_observation_id=measurements.get("source_observation_id"))
                 confirmed.append(row)
         self._advance_behaviour_sequence()
         return confirmed

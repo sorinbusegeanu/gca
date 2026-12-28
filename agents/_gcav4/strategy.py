@@ -26,6 +26,7 @@ class Strategy:
         self.frames = deque(maxlen=max(32, self.max_images * 8))
         self.last_frame_at = float("-inf")
         self.last_applied_request_id = None
+        self.outcome_cursor = 0
         self.latest_lifecycle_snapshot = None
         self.context_generation = None
         self.prompt_variant = str(prompt_variant or "v9").casefold()
@@ -39,18 +40,39 @@ class Strategy:
         return prompt_v8 if self.prompt_variant == "v8" else prompt_v9
 
     @staticmethod
-    def _gameplay_feedback(policy):
+    def _gameplay_feedback(policy, outcome_cursor=None):
         matches = []
+        behaviour = policy.behaviour
         effective_priority = getattr(policy.behaviour, "_effective_priority",
             lambda _descriptor, priority: priority)
-        for behaviour, descriptor, objects, priority in policy.behaviour.visible:
+        visible_counts = {}
+        visible_priorities = {}
+        for kind, descriptor, objects, priority in behaviour.visible:
+            key = kind, tuple(descriptor or ())
+            visible_counts[key] = visible_counts.get(key, 0) + len(objects)
+            visible_priorities[key] = max(visible_priorities.get(key, 0.0), priority)
+        definitions = list((getattr(behaviour, "strategy", None) or {}).get(
+            "guidance", ()))
+        if not definitions:
+            definitions = [{"behaviour": kind, "target": dict(zip(
+                ("colour", "shape", "size"), descriptor)), "priority": priority}
+                for kind, descriptor, _objects, priority in behaviour.visible]
+        seen_definitions = set()
+        for definition in definitions:
+            kind, target = definition.get("behaviour"), definition.get("target", {})
+            descriptor = tuple(target.get(key) for key in ("colour", "shape", "size"))
+            key = kind, descriptor
+            if not kind or key in seen_definitions:
+                continue
+            seen_definitions.add(key)
+            priority = definition.get("priority", 0.0)
             values = tuple(descriptor or ())
-            target = {"colour": values[0] if len(values) > 0 else None,
+            target_descriptor = {"colour": values[0] if len(values) > 0 else None,
                       "shape": values[1] if len(values) > 1 else None,
                       "size": values[2] if len(values) > 2 else None}
-            matches.append({"behaviour": behaviour, "target_descriptor": target,
-                "detected_object_count": len(objects), "priority":
-                    effective_priority(values, priority)})
+            matches.append({"behaviour": kind, "target_descriptor": target_descriptor,
+                "detected_object_count": visible_counts.get(key, 0), "priority":
+                    effective_priority(values, visible_priorities.get(key, priority))})
         player = policy.behaviour.player
         selected = getattr(policy.behaviour, "selected_target", None)
         selected_target = None
@@ -96,7 +118,8 @@ class Strategy:
                 return []
             context = {**(inherited or {}), **{key: record[key] for key in
                 ("action_id", "source_observation_id", "movement_status",
-                    "recovery_mode") if key in record}}
+                    "recovery_mode", "evidence_sequence", "measurement_request_id")
+                if key in record}}
             nested = record.get("outcomes")
             flattened = []
             if isinstance(nested, (list, tuple)):
@@ -133,8 +156,16 @@ class Strategy:
                     "_parent_execution": True})
             return flattened
 
-        evidence = [row for record in policy.behaviour.evidence
-            for row in flatten_outcomes(record)]
+        evidence_records = list(behaviour.evidence)
+        sequenced_records = [row for row in evidence_records
+            if type(row.get("evidence_sequence")) is int]
+        outcome_cursor_end = max((row["evidence_sequence"] for row in sequenced_records),
+            default=outcome_cursor if outcome_cursor is not None else 0)
+        if outcome_cursor is not None:
+            evidence_records = [row for row in evidence_records
+                if type(row.get("evidence_sequence")) is int and
+                    row["evidence_sequence"] > outcome_cursor]
+        evidence = [row for record in evidence_records for row in flatten_outcomes(record)]
         # Prefer target-specific child evidence when its parent merely repeats
         # the same action outcome. Keep standalone execution failures and blocks.
         nested_keys = {(str(row.get("action_id") or ""), row.get("outcome"))
@@ -164,7 +195,8 @@ class Strategy:
             "execution_failed", "execution_unavailable", "recovery_started",
             "recovery_replanned", "movement_unreliable", "movement_away",
             "no_progress"}]
-        outcomes = list(grouped.values())[-12:]
+        outcomes = (list(grouped.values()) if outcome_cursor is not None else
+            list(grouped.values())[-12:])
         significant_keys = list(dict.fromkeys(
             (row.get("behaviour"), tuple(row.get("descriptor") or ()), row.get("outcome"))
             for row in significant[-4:]))
@@ -191,6 +223,7 @@ class Strategy:
             "current_matches": matches,
             "player_located": player is not None,
             "player_location_source": policy.behaviour.localization_source,
+            "player_localization_confidence": (player.confidence if player else 0.0),
             "player_position_normalized": [round(value / size, 3) for value, size in
                 zip(player.point, policy.behaviour.viewport)] if player else None,
             "selected_target": selected_target,
@@ -199,6 +232,7 @@ class Strategy:
                 "recovery_active": mode in {"astar", "frontier"},
                 "selected_target_failure_count": selected_failures},
             "measurements": policy._last_measurements,
+            "outcome_cursor_end": outcome_cursor_end,
         }
 
     @staticmethod
@@ -443,14 +477,15 @@ class Strategy:
         return best
 
     @staticmethod
-    def _snapshot(policy, observation):
+    def _snapshot(policy, observation, outcome_cursor=None):
         game = policy._context.game
         notes = getattr(getattr(getattr(game, "player", None), "context", None),
             "control_notes", "")
         keys, buttons = policy.strategy_controls()
         guidance = copy.deepcopy(policy.behaviour.strategy or {})
         player = policy.behaviour.player
-        feedback = Strategy._gameplay_feedback(policy)
+        feedback = Strategy._gameplay_feedback(policy, outcome_cursor=outcome_cursor)
+        outcome_cursor_end = feedback.pop("outcome_cursor_end", outcome_cursor or 0)
         measurements = copy.deepcopy(policy._last_measurements or {})
         controls = {"bindings": guidance.get("controls"),
             "allowed_keys": sorted(keys), "mouse_buttons": sorted(buttons)}
@@ -470,6 +505,7 @@ class Strategy:
             "max_words": int(policy._strategic_max_words),
             "model": getattr(policy.client, "model", "gca-v8"),
             "v9_objects": copy.deepcopy(getattr(policy, "_v9_objects", {})),
+            "_outcome_cursor_end": outcome_cursor_end,
         }
 
     @staticmethod
@@ -767,6 +803,11 @@ class Strategy:
             prompt_variant=snapshot.get("prompt_variant", "v9"),
             text_context_messages=([{"role": "user", "content": bootstrap}]
                 if bootstrap else None))
+        cursor_end = snapshot.get("_outcome_cursor_end")
+        if type(cursor_end) is int:
+            self.outcome_cursor = max(self.outcome_cursor, cursor_end)
+            if request_metadata is not None:
+                request_metadata["outcome_cursor_delivered"] = cursor_end
         return ((reply, latency), input_tokens,
             tuple(row[0] for row in prepared_images), candidate_metadata)
 
@@ -901,7 +942,7 @@ class Strategy:
         else:
             source_timestamp_s, source_observation_id = now, observation_id
             source_frame, source_generation = None, generation
-        snapshot = self._snapshot(policy, observation)
+        snapshot = self._snapshot(policy, observation, outcome_cursor=self.outcome_cursor)
         snapshot["prompt_variant"] = self.prompt_variant
         feedback_count = len(snapshot["feedback"]["behaviour_outcomes"])
         source = {"request_id": uuid4().hex,
@@ -911,6 +952,8 @@ class Strategy:
             "model": getattr(policy, "strategic_model_id", None),
             "source_timestamp_s": source_timestamp_s,
             "started_at": time.monotonic(), "feedback_count": feedback_count,
+            "outcome_cursor_start": self.outcome_cursor,
+            "outcome_cursor_end": snapshot.get("_outcome_cursor_end", self.outcome_cursor),
             "image_index": [{"observation_id": row[1], "context_id": row[3]}
                 for row in entries],
             "source_viewport": tuple(policy.behaviour.viewport),
@@ -1049,6 +1092,7 @@ class Strategy:
                 GcaV4GameplayMixin._apply_strategic_measurements(
                     staged, accepted, source, observation))
             measurements["request_id"] = source["request_id"]
+            measurements["source_observation_id"] = source["source_observation_id"]
             target_feedback = ([] if stale_context else
                 staged.behaviour.apply_measurement_feedback(measurements))
             action_records = getattr(staged, "_action_records", {})

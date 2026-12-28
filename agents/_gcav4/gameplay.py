@@ -255,7 +255,7 @@ class GcaV4GameplayMixin:
         outcome = self.behaviour.observe(image, float(observation.t),
             previous_step=previous.get("step") if isinstance(previous, Mapping) else None,
             previous_action_id=previous.get("attempt_id") if isinstance(previous, Mapping) else None,
-            physical=physical)
+            physical=physical, observation_id=source_id)
         request = getattr(self.strategy, "source", None)
         measurement_started = getattr(self.behaviour,
             "strategic_measurement_started", None)

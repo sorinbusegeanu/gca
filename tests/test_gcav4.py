@@ -1129,7 +1129,7 @@ def test_detector_merges_fragmented_pixel_art_and_keeps_irregular_flower_targets
     assert len(Detector().detect(frame, ("white", "rectangular", "small"))) == 1
 
 
-def test_target_selection_ignores_small_matching_colour_details_inside_player():
+def test_target_selection_preserves_distinct_nested_object_inside_player_region():
     from agents._gcav4.behaviour import BehaviourController
 
     frame = np.zeros((200, 300, 3), np.uint8)
@@ -1146,7 +1146,7 @@ def test_target_selection_ignores_small_matching_colour_details_inside_player():
 
     cpu.observe(screenshot, 1.0)
     target = cpu.targets()[0][2]
-    assert target.point[0] > 180
+    assert target.point == (100.0, 100.0)
 
 
 def test_detector_reacquires_same_target_identity_after_short_detection_gap():
@@ -2181,6 +2181,186 @@ def test_higher_priority_explicit_objective_can_release_approach_region_guard():
     assert not controller.last_region_departure
 
 
+def test_observe_compares_descriptor_and_action_correlated_player_identity():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    descriptor_match = Object(1, (40, 40), 10, .97, None, bbox=(35, 35, 10, 10))
+    correlated_match = Object(90, (120, 80), 14, .84, (8, 0), bbox=(113, 73, 14, 14))
+    controller.detector.detect = lambda *_args, **_kwargs: [descriptor_match]
+    calls = []
+    controller._player = lambda objects, keys: descriptor_match
+    def motion(frame, keys):
+        calls.append(tuple(keys))
+        return correlated_match
+    controller._motion_player = motion
+
+    controller.observe(_frame(), 1.0, previous_step=_step("ArrowRight"),
+        previous_action_id="a1", physical="completed", observation_id="obs-1")
+    assert calls == [("ArrowRight",)]
+    assert controller.player.point == correlated_match.point
+    assert controller.localization_source == "action_correlated"
+    assert controller.player.confidence == correlated_match.confidence
+    controller.observe(_frame(), 1.1, observation_id="obs-2")
+    assert controller.player.point == correlated_match.point
+    assert controller.localization_source == "action_correlated"
+
+
+def test_motion_player_confidence_and_geometry_are_scaled_to_source_frame():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.motion_id = 17
+    controller.motion_votes[17] = (3.2, frozenset({(1, 0), (0, 1)}))
+    detected = Object(17, (100, 50), 12, .7, (4, -2), bbox=(94, 44, 12, 12))
+    controller.motion_detector.detect = lambda *_args, **_kwargs: [detected]
+    result = controller._motion_player(np.zeros((640, 1280, 3), np.uint8), ())
+    assert result.point == (200, 100)
+    assert result.size == 24
+    assert result.bbox == (188, 88, 24, 24)
+    assert result.displacement == (8, -4)
+    assert result.confidence > .86
+
+
+def test_dedup_requires_compatible_appearance_and_geometry():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    same_first = Object(1, (30, 30), 20, .8, None, bbox=(20, 20, 20, 20),
+        appearance_similarity=.91)
+    same_second = Object(8, (31, 30), 21, .9, None, bbox=(20, 20, 22, 20),
+        appearance_similarity=.88)
+    distinct_nested = Object(2, (30, 30), 7, .95, None, bbox=(27, 27, 7, 7),
+        appearance_similarity=.2)
+    distinct_overlap = Object(3, (43, 30), 12, .9, None, bbox=(38, 24, 12, 12),
+        appearance_similarity=.15)
+    groups = BehaviourController._deduplicate_visible_targets([
+        ("collect", ("orange", None, "small"), [same_first], .8),
+        ("approach", ("orange", None, None), [same_second], .9),
+        ("avoid", ("blue", None, None), [distinct_nested, distinct_overlap], .7)])
+    assert sum(len(objects) for _kind, _descriptor, objects, _priority in groups) == 3
+    assert BehaviourController._same_tracked_component(same_first, same_second,
+        ("orange", None, "small"), ("orange", None, None))
+    assert not BehaviourController._same_tracked_component(same_first, distinct_nested,
+        ("orange", None, "small"), ("blue", None, None))
+
+
+def test_gameplay_feedback_filters_by_outcome_cursor_and_reports_zero_count_classes():
+    from types import SimpleNamespace
+    from agents._gcav4.strategy import Strategy
+
+    behaviour = SimpleNamespace(strategy={"guidance": [
+        {"behaviour": "collect", "target": {"colour": "orange", "shape": None,
+            "size": "small"}, "priority": .8},
+        {"behaviour": "avoid", "target": {"colour": "red", "shape": None,
+            "size": "large"}, "priority": .6}]},
+        visible=[("collect", ("orange", None, "small"), [object(), object()], .8)],
+        evidence=[{"evidence_sequence": 4, "action_id": "old", "source_observation_id": "obs-4",
+            "outcomes": [{"behaviour": "collect", "outcome": "no_progress"}]},
+            {"evidence_sequence": 5, "action_id": "new", "source_observation_id": "obs-5",
+                "outcomes": [{"behaviour": "collect", "outcome": "collected"}]}],
+        player=SimpleNamespace(point=(20, 30), confidence=.73),
+        localization_source="action_correlated", viewport=(100, 80), selected_target=None,
+        target_failures={}, navigation_plan={"mode": "reactive"},
+        blocked_transition_history=[], _effective_priority=lambda _descriptor, priority: priority)
+    policy = SimpleNamespace(behaviour=behaviour, _last_measurements=None,
+        _gameplay_plan="", _objective_indicators=[])
+    feedback = Strategy._gameplay_feedback(policy, outcome_cursor=4)
+    assert [row["outcome"] for row in feedback["behaviour_outcomes"]] == ["collected"]
+    assert feedback["behaviour_outcomes"][0]["action_ids"] == ["new"]
+    assert feedback["behaviour_outcomes"][0]["source_observation_ids"] == ["obs-5"]
+    assert feedback["current_matches"] == [
+        {"behaviour": "collect", "target_descriptor": {"colour": "orange",
+            "shape": None, "size": "small"}, "detected_object_count": 2, "priority": .8},
+        {"behaviour": "avoid", "target_descriptor": {"colour": "red",
+            "shape": None, "size": "large"}, "detected_object_count": 0, "priority": .6}]
+    assert feedback["player_localization_confidence"] == .73
+    assert feedback["player_location_source"] == "action_correlated"
+    assert feedback["outcome_cursor_end"] == 5
+    behaviour.evidence.append({"evidence_sequence": 6, "action_id": "late",
+        "source_observation_id": "obs-6", "outcomes": [
+            {"behaviour": "collect", "outcome": "no_progress"}]})
+    delayed = Strategy._gameplay_feedback(policy, outcome_cursor=5)
+    assert delayed["behaviour_outcomes"][0]["action_ids"] == ["late"]
+    assert delayed["behaviour_outcomes"][0]["source_observation_ids"] == ["obs-6"]
+
+
+def test_outcome_cursor_advances_only_after_successful_request_delivery(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcav4.strategy import Strategy
+
+    async def exercise():
+        strategy = Strategy()
+        strategy.outcome_cursor = 4
+        monkeypatch.setattr(Strategy, "_prepare_request", staticmethod(
+            lambda *_args: ("system", "prompt", [("obs-1", b"image", 0)],
+                12, (), "bootstrap")))
+
+        async def delivered(_client, *_args, **_kwargs):
+            return {"parsed": {}}, .1
+
+        monkeypatch.setattr(Strategy, "_request", delivered)
+        metadata = {}
+        await strategy._prepare_and_request(SimpleNamespace(), {
+            "max_words": 100, "prompt_variant": "v9", "_outcome_cursor_end": 5},
+            [(1.0, "obs-1", b"image", 0)], max_images=1, request_id="r1",
+            elapsed_s=1.0, source_observation_id="obs-1", request_metadata=metadata)
+        assert strategy.outcome_cursor == 5
+        assert metadata["outcome_cursor_delivered"] == 5
+
+        async def failed(_client, *_args, **_kwargs):
+            raise OSError("delivery failed")
+
+        monkeypatch.setattr(Strategy, "_request", failed)
+        try:
+            await strategy._prepare_and_request(SimpleNamespace(), {
+                "max_words": 100, "prompt_variant": "v9", "_outcome_cursor_end": 6},
+                [(1.1, "obs-2", b"image", 0)], max_images=1, request_id="r2",
+                elapsed_s=1.1, source_observation_id="obs-2")
+        except OSError:
+            pass
+        else:
+            raise AssertionError("request failure should propagate")
+        assert strategy.outcome_cursor == 5
+
+    asyncio.run(exercise())
+
+
+def test_failed_execution_feedback_keeps_action_and_observation_identity():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    controller.player = Object(1, (150, 100), 14, .9, None, bbox=(143, 93, 14, 14))
+    controller.dispatched(_step("ArrowRight"), ("collect",), action_id="action-7")
+    controller.observe(_frame(), 1.0, previous_step=_step("ArrowRight"),
+        previous_action_id="action-7", physical="failed", observation_id="obs-7")
+    evidence = next(row for row in controller.evidence if row.get("action_id") == "action-7")
+    assert evidence["source_observation_id"] == "obs-7"
+    assert evidence["evidence_sequence"] == 1
+
+
+def test_targets_rank_by_distance_to_object_geometry():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    controller.viewport = (200, 100)
+    controller.player = Object(1, (0, 5), 10, .95, None, bbox=(-5, 0, 10, 10))
+    center_near = Object(2, (25, 5), 10, .9, None, bbox=(20, 0, 10, 10))
+    region_near = Object(3, (60, 5), 100, .9, None, bbox=(10, 0, 100, 10))
+    controller.visible = [("collect", ("blue", None, None), [center_near], .8),
+        ("collect", ("orange", None, None), [region_near], .8)]
+    targets = controller.targets()
+    assert targets[0][2].id == region_near.id
+
+
 def test_player_detection_is_removed_and_overlapping_descriptor_detections_are_deduped():
     from agents._gcav4.behaviour import BehaviourController
     from agents._gcav4.perception import Object
@@ -2188,14 +2368,16 @@ def test_player_detection_is_removed_and_overlapping_descriptor_detections_are_d
     controller = BehaviourController()
     strategy = _strategy()
     strategy["guidance"] = [{"behaviour": "collect", "target": {
-        "colour": "yellow", "shape": None, "size": "small"}, "priority": .8}]
+        "colour": "yellow", "shape": None, "size": None}, "priority": .8}]
     controller.install(strategy)
     controller.observe(_frame(collection=False), 1.0)
     assert controller.player is not None
     assert controller.visible == []
 
-    first = Object(10, (30, 30), 16, .8, None, bbox=(20, 20, 20, 20))
-    duplicate = Object(2, (31, 31), 22, .95, None, bbox=(19, 19, 22, 22))
+    first = Object(10, (30, 30), 16, .8, None, bbox=(20, 20, 20, 20),
+        appearance_similarity=.92)
+    duplicate = Object(2, (31, 31), 22, .95, None, bbox=(19, 19, 22, 22),
+        appearance_similarity=.90)
     other = Object(3, (70, 70), 14, .9, None, bbox=(63, 63, 14, 14))
     groups = controller._deduplicate_visible_targets([
         ("collect", ("orange", None, None), [first, other], .6),
@@ -4847,7 +5029,7 @@ def test_completed_input_without_validated_displacement_is_not_movement():
     assert outcome["outcomes"][0]["outcome"] != "distance_improved"
 
 
-def test_visual_descriptor_is_primary_and_motion_is_fallback(monkeypatch):
+def test_validated_action_correlated_identity_overrides_appearance_only_player(monkeypatch):
     from agents._gcav4.behaviour import BehaviourController
     from agents._gcav4.perception import Object
 
@@ -4856,8 +5038,8 @@ def test_visual_descriptor_is_primary_and_motion_is_fallback(monkeypatch):
     monkeypatch.setattr(cpu, "_motion_player", lambda _frame, _keys:
         Object(99, (40, 40), 10, .99, (10, 0)))
     cpu.observe(_frame(), 1.0)
-    assert cpu.localization_source == "visual_descriptor"
-    assert cpu.player.point == (150.0, 100.0)
+    assert cpu.localization_source == "action_correlated"
+    assert cpu.player.point == (40, 40)
 
 
 def test_inconsistent_action_motion_is_not_reported_as_correlated_localization():
@@ -6351,7 +6533,7 @@ def test_candidate_request_history_is_limited_to_current_interval(monkeypatch):
             return (({"parsed": {}}, .1), 10, tuple(row[1] for row in entries), ())
         strategy = Strategy()
         monkeypatch.setattr(strategy, "_prepare_and_request", prepare)
-        strategy._snapshot = lambda _policy, _observation: {"prompt_variant": "v9",
+        strategy._snapshot = lambda _policy, _observation, **_kwargs: {"prompt_variant": "v9",
             "max_words": 100, "feedback": {"behaviour_outcomes": []},
             "visual_candidates": []}
         policy = SimpleNamespace(client=object(), _score_context_generation=1,
