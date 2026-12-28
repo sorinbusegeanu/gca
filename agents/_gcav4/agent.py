@@ -76,8 +76,8 @@ class GcaV4Policy(GcaV4GameplayMixin):
             prompt_variant=self.strategic_prompt_variant)
         self.explorer = V4UCBExplorer(seed=self._explorer_seed)
         self.behaviour = BehaviourController()
-        self._configure_behaviour_stage_timing()
         self._initialize_configuration(config)
+        self._configure_behaviour_stage_timing()
         self._start_restart = None
 
     @property

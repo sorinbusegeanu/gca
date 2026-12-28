@@ -175,10 +175,9 @@ class BehaviourController:
         self.unlocalized_action_ids = set()
 
     def configure_stage_verification_timing(self, request_interval_s, inference_timeout_s):
-        """Allow an in-flight request and one later measurement request to finish."""
-        interval = max(0.0, float(request_interval_s))
+        """Keep the single request timeout as a fallback verification bound."""
         timeout = max(0.0, float(inference_timeout_s))
-        self.stage_verification_window_s = max(interval, timeout) + timeout
+        self.stage_verification_window_s = timeout
 
     def install(self, strategy):
         previous_sequence = (self.strategy or {}).get("behaviour_sequence", [])
@@ -221,7 +220,9 @@ class BehaviourController:
         if next_sequence != previous_sequence:
             self.behaviour_sequence_state = [{"id": row["id"], "state": "pending",
                 "attempts": 0, "last_action_id": None,
-                "verification_deadline_s": None, "verification_received": False}
+                "attempt_started_at_s": None, "verification_deadline_s": None,
+                "verification_request_id": None, "verification_received": False,
+                "verification_outcome": None}
                 for row in next_sequence]
             self.behaviour_sequence_index = 0
             self.behaviour_sequence_attempts = {}
@@ -945,19 +946,6 @@ class BehaviourController:
             outcomes[-1]["effect_inconclusive"] = outcome == "effect_inconclusive"
             outcomes[-1]["gameplay_failure_confirmed"] = outcome in {
                 "blocked_movement", "movement_away", "no_progress"}
-            if move.action_id:
-                if outcomes[-1]["achievement_confirmed"]:
-                    self._record_action_outcome(move.action_id, "achievement_confirmed",
-                        measurement=True)
-                elif outcomes[-1]["gameplay_failure_confirmed"]:
-                    self._record_action_outcome(move.action_id,
-                        "gameplay_failure_confirmed", measurement=True)
-                elif outcomes[-1]["effect_inconclusive"]:
-                    self._record_action_outcome(move.action_id, "effect_inconclusive")
-                elif outcomes[-1]["visual_effect_observed"]:
-                    self._record_action_outcome(move.action_id, "visual_effect_observed")
-                elif outcomes[-1]["input_execution_confirmed"]:
-                    self._record_action_outcome(move.action_id, "input_execution_confirmed")
             if kind in {"attack", "interact"}:
                 if outcome in {"effect_inconclusive", "visual_effect_observed"}:
                     self.reliability[key] = .85 * self.reliability.get(key, .65) + .15 * (
@@ -971,6 +959,24 @@ class BehaviourController:
                     self.selected_target_point = None
         if not outcomes and not blocked and not movement_attempted:
             return None
+        if move.action_id:
+            # One dispatched input can guide several behaviours. Resolve their
+            # evidence together so a later neutral row cannot overwrite a win.
+            if any(row.get("achievement_confirmed") for row in outcomes):
+                final_outcome, measurement = "achievement_confirmed", True
+            elif any(row.get("gameplay_failure_confirmed") for row in outcomes):
+                final_outcome, measurement = "gameplay_failure_confirmed", True
+            elif any(row.get("effect_inconclusive") for row in outcomes):
+                final_outcome, measurement = "effect_inconclusive", False
+            elif any(row.get("visual_effect_observed") for row in outcomes):
+                final_outcome, measurement = "visual_effect_observed", False
+            elif move.confirmed_at is not None:
+                final_outcome, measurement = "input_execution_confirmed", False
+            else:
+                final_outcome, measurement = None, False
+            if final_outcome is not None:
+                self._record_action_outcome(move.action_id, final_outcome,
+                    measurement=measurement)
         result = {"blocked": blocked, "displacement": displacement,
                   "input_execution_completed": move.confirmed_at is not None,
                   "input_execution_confirmed": move.confirmed_at is not None,
@@ -997,7 +1003,6 @@ class BehaviourController:
         if action_id is None:
             return
         action_id = str(action_id)
-        self.last_action_outcome = outcome
         self.last_action_outcome_action_id = action_id
         previous = self.action_outcomes.get(action_id)
         # A later execution/status update cannot downgrade a target achievement
@@ -1005,21 +1010,50 @@ class BehaviourController:
         effective_outcome = ("achievement_confirmed" if
             previous == "achievement_confirmed" and outcome != "achievement_confirmed"
             else outcome)
+        self.last_action_outcome = effective_outcome
         self.action_outcomes[action_id] = effective_outcome
         if self.behaviour_sequence_index < len(self.behaviour_sequence_state):
             state = self.behaviour_sequence_state[self.behaviour_sequence_index]
             if state.get("last_action_id") == action_id:
                 if effective_outcome == "achievement_confirmed":
                     state["verification_received"] = True
+                    state["verification_outcome"] = "achievement_confirmed"
                 if measurement:
                     state["verification_received"] = True
-                elif outcome in {"input_execution_confirmed", "visual_effect_observed",
-                        "effect_inconclusive"}:
+                    state["verification_outcome"] = effective_outcome
+                elif (outcome in {"input_execution_confirmed", "visual_effect_observed",
+                        "effect_inconclusive"} and
+                        state.get("state") != "awaiting_verification" and
+                        not state.get("verification_received")):
                     state["state"] = "awaiting_verification"
-                    state["verification_deadline_s"] = (
-                        self.now + self.stage_verification_window_s)
         while len(self.action_outcomes) > 128:
             self.action_outcomes.pop(next(iter(self.action_outcomes)))
+
+    def strategic_measurement_started(self, request_id, source_timestamp_s, timeout_s):
+        """Bind a post-action stage attempt to one real measurement request."""
+        if self.behaviour_sequence_index >= len(self.behaviour_sequence_state):
+            return
+        state = self.behaviour_sequence_state[self.behaviour_sequence_index]
+        if (state.get("state") != "awaiting_verification" or
+                state.get("verification_request_id") is not None or
+                state.get("attempt_started_at_s") is None or
+                float(source_timestamp_s) < float(state["attempt_started_at_s"])):
+            return
+        state["verification_request_id"] = str(request_id)
+        state["verification_deadline_s"] = float(source_timestamp_s) + max(
+            0.1, float(timeout_s))
+
+    def strategic_measurement_finished(self, request_id, *, success):
+        """Resolve only the stage attempt correlated with this request."""
+        if self.behaviour_sequence_index >= len(self.behaviour_sequence_state):
+            return
+        state = self.behaviour_sequence_state[self.behaviour_sequence_index]
+        if state.get("verification_request_id") != str(request_id):
+            return
+        state["verification_received"] = True
+        state["verification_outcome"] = ("measurement_processed" if success
+            else "measurement_failed")
+        self._active_behaviour_stage()
 
     @property
     def settling(self):
@@ -1193,7 +1227,10 @@ class BehaviourController:
             outcome = self.action_outcomes.get(str(action_id)) if action_id else None
             verified_failure = (state.get("verification_received") and outcome in {
                 "effect_inconclusive", "gameplay_failure_confirmed",
-                "input_execution_failed"})
+                "input_execution_failed"}) or (
+                state.get("verification_outcome") in {"measurement_processed",
+                    "measurement_failed"} and not correlated_achievement and
+                not explicit_success)
             verification_expired = (state["state"] == "awaiting_verification" and
                 state.get("verification_deadline_s") is not None and
                 self.now >= state["verification_deadline_s"])
@@ -1204,7 +1241,9 @@ class BehaviourController:
                     return self._active_behaviour_stage()
                 state["state"] = "pending"
                 state["verification_deadline_s"] = None
+                state["verification_request_id"] = None
                 state["verification_received"] = False
+                state["verification_outcome"] = None
         return stage
 
     def _stage_action_exhausted(self, kind, identity, action_name):
@@ -2432,8 +2471,11 @@ class BehaviourController:
                 state["state"] = "running"
                 state["attempts"] += 1
                 state["last_action_id"] = str(action_id) if action_id else None
+                state["attempt_started_at_s"] = self.now
                 state["verification_deadline_s"] = None
+                state["verification_request_id"] = None
                 state["verification_received"] = False
+                state["verification_outcome"] = None
                 if action_id:
                     self.last_stage_action_id = str(action_id)
                 self.behaviour_sequence_attempts[stage["id"]] = state["attempts"]

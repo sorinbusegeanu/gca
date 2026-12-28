@@ -2290,6 +2290,7 @@ def test_sequence_retry_limit_blocks_exhausted_action_for_localized_and_unlocali
     timed_out._record_action_outcome("timeout-stage", "input_execution_confirmed")
     timeout_state = timed_out.behaviour_sequence_state[0]
     assert timeout_state["state"] == "awaiting_verification"
+    timed_out.strategic_measurement_started("timeout-request", 0.0, 130.0)
     timed_out.now = timeout_state["verification_deadline_s"]
     assert timed_out._active_behaviour_stage() is None
 
@@ -2336,7 +2337,7 @@ def test_stage_without_success_conditions_accepts_only_correlated_achievement():
     assert state["state"] == "succeeded"
 
 
-def test_stage_verification_window_covers_request_schedule_and_inference_timeout():
+def test_stage_verification_uses_correlated_request_lifecycle():
     from agents._gcav4.agent import GcaV4Policy
     from agents._gcav4.perception import Object
 
@@ -2349,7 +2350,7 @@ def test_stage_verification_window_covers_request_schedule_and_inference_timeout
         "behaviour": "collect", "target": descriptor, "start_conditions": [],
         "success_conditions": [], "interrupt_conditions": [], "max_attempts": 1}]
     cpu.install(strategy)
-    assert cpu.stage_verification_window_s == 40
+    assert cpu.stage_verification_window_s == 20
     cpu.player = Object(1, (100, 100), 12, .95, None)
     target = Object(2, (130, 100), 12, .95, None)
     identity = ("collect", ("orange", None, "small"), target.id)
@@ -2358,9 +2359,11 @@ def test_stage_verification_window_covers_request_schedule_and_inference_timeout
         targets=[("collect", identity[1], target, .8)])
     cpu._record_action_outcome("collect-action", "input_execution_confirmed")
     state = cpu.behaviour_sequence_state[0]
+    cpu.strategic_measurement_started("measurement-1", 20.0, 20.0)
     assert state["verification_deadline_s"] == 40.0
-    # A request already in flight may consume one timeout; the next request
-    # may begin after the configured interval and consume a second timeout.
+    assert state["verification_request_id"] == "measurement-1"
+    cpu.strategic_measurement_started("measurement-2", 30.0, 20.0)
+    assert state["verification_deadline_s"] == 40.0
     cpu.now = 39.0
     assert cpu._active_behaviour_stage() is not None
     assert state["state"] == "awaiting_verification"
@@ -2378,6 +2381,47 @@ def test_stage_verification_window_covers_request_schedule_and_inference_timeout
     assert result[0]["action_id"] == "collect-action"
     assert result[0]["achievement_confirmed"]
     assert state["state"] == "succeeded"
+
+
+def test_stage_verification_resolves_on_correlated_measurement_failure():
+    from agents._gcav4.behaviour import BehaviourController
+
+    cpu = BehaviourController()
+    strategy = _strategy()
+    strategy["behaviour_sequence"] = [{"id": "verify", "behaviour": "collect",
+        "target": {"colour": "orange", "shape": None, "size": "small"},
+        "start_conditions": [], "success_conditions": [],
+        "interrupt_conditions": [], "max_attempts": 2}]
+    cpu.install(strategy)
+    state = cpu.behaviour_sequence_state[0]
+    state.update(state="awaiting_verification", last_action_id="action-1",
+        attempt_started_at_s=3.0)
+    cpu.strategic_measurement_started("request-1", 4.0, 9.0)
+    cpu.strategic_measurement_finished("request-1", success=False)
+    assert state["state"] == "pending"
+    assert state["verification_outcome"] is None
+    assert state["verification_request_id"] is None
+
+
+def test_action_outcome_preserves_verified_result_and_deadline():
+    from agents._gcav4.behaviour import BehaviourController
+
+    cpu = BehaviourController()
+    strategy = _strategy()
+    strategy["behaviour_sequence"] = [{"id": "verify", "behaviour": "collect",
+        "target": {"colour": "orange", "shape": None, "size": "small"},
+        "start_conditions": [], "success_conditions": [],
+        "interrupt_conditions": [], "max_attempts": 2}]
+    cpu.install(strategy)
+    state = cpu.behaviour_sequence_state[0]
+    state.update(state="running", last_action_id="action-1", attempts=1)
+    cpu._record_action_outcome("action-1", "achievement_confirmed", measurement=True)
+    cpu.now = 5.0
+    cpu._record_action_outcome("action-1", "input_execution_confirmed")
+    assert cpu.last_action_outcome == "achievement_confirmed"
+    assert cpu.action_outcomes["action-1"] == "achievement_confirmed"
+    assert state["verification_received"] is True
+    assert state["state"] == "running"
 
 
 def test_behaviour_feedback_records_distinct_action_outcome_classes():
@@ -3195,7 +3239,8 @@ def test_unverified_lifecycle_state_does_not_open_strategic_request_gate():
         result = await policy._decide_native(SimpleNamespace(image_bytes=_frame(),
             screenshot_path=None, t=0.0, observation_id="unverified", previous_result=None,
             public_info={}))
-        assert result.decision.note == "lifecycle_wait"
+        assert result.decision.note != "lifecycle_wait"
+        assert result.decision.plan.actions
         assert calls == [False]
 
     asyncio.run(exercise())

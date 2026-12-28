@@ -224,7 +224,7 @@ class GcaV4GameplayMixin:
             self._last_native_action = {"attempt_id": lifecycle.attempt_id,
                 "action": chosen, "arm": None, "step": None, "lifecycle": True}
             return self._decision(chosen, "lifecycle_recovery")
-        if not active:
+        if not active and (lifecycle.owns_input or lifecycle.state != "unknown"):
             self._publish_strategic_scheduler_snapshot(observation, active_gameplay=False)
             previous_id = (previous.get("attempt_id")
                 if isinstance(previous, Mapping) else None)
@@ -242,9 +242,19 @@ class GcaV4GameplayMixin:
             previous_step=previous.get("step") if isinstance(previous, Mapping) else None,
             previous_action_id=previous.get("attempt_id") if isinstance(previous, Mapping) else None,
             physical=physical)
+        request = getattr(self.strategy, "source", None)
+        measurement_started = getattr(self.behaviour,
+            "strategic_measurement_started", None)
+        if isinstance(request, Mapping) and callable(measurement_started):
+            measurement_started(request.get("request_id"),
+                request.get("source_timestamp_s", float(observation.t)),
+                self._strategic_inference_timeout_s)
         # Candidate IDs, descriptors, boxes, and tracks must come from this exact
         # frame before it is paired with the same observation ID for V9 grounding.
-        self._publish_strategic_scheduler_snapshot(observation, active_gameplay=True)
+        # CPU exploration may proceed while lifecycle classification is unknown,
+        # provided the lifecycle controller did not claim the input. Strategic
+        # requests remain gated until gameplay activation is confirmed.
+        self._publish_strategic_scheduler_snapshot(observation, active_gameplay=active)
         if outcome is not None:
             self._emit_debug_event("gca_v4.behaviour", {"state": "outcome", **outcome,
                 "source_observation_id": source_id})

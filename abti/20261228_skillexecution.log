@@ -1,0 +1,3 @@
+2026-12-28 11:15 UTC — GCA score optimization, Off Line
+Requested implementation iterations: 10. Benchmark repetitions per version: 1. Supplied command (preserved): `.venv/bin/python -m gca.benchmark --strategic-prompt v9 --max-words 100 --llm-freq 8 --sample-freq 0.3 --llm-img 10 --duration 120 --debug --wait-llm-call 10 --game off_line`.
+Baseline source profile: V4.5.5-GCA-Starter. Baseline run is starting; complete and assess it before any correction.

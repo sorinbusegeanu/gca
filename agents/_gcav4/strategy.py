@@ -805,6 +805,11 @@ class Strategy:
             "active_gameplay": bool(active)}
         self.source = source
         self.source_frame = frame
+        measurement_started = getattr(policy.behaviour,
+            "strategic_measurement_started", None)
+        if callable(measurement_started):
+            measurement_started(source["request_id"], now,
+                policy._strategic_inference_timeout_s)
         policy._emit_debug_event("gca_v4.semantic_grounding", {
             "state": "opportunity", "source_observation_id": observation_id,
             "candidate_count": len(snapshot["visual_candidates"])})
@@ -1097,6 +1102,11 @@ class Strategy:
                         "source_observation_id"),
                     "candidate_count": len(source.get("visual_candidates", ())),
                     "error": result["error"]})
+        measurement_finished = getattr(policy.behaviour,
+            "strategic_measurement_finished", None)
+        if source is not None and callable(measurement_finished):
+            measurement_finished(source["request_id"],
+                success=result["state"] == "completed")
         policy._emit_debug_event("model.response", {
             **source, **result, "source_timestamp_s": float(observation.t)})
         policy._emit_debug_event("gca_v4.strategy", {
