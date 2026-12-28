@@ -394,6 +394,8 @@ def test_benchmark_defaults_to_gga_starter_and_exposes_other_suites() -> None:
     defaults = parser().parse_args([])
     assert defaults.suite == "gga-practice"
     assert defaults.agent == "gcastarter"
+    assert defaults.strategic_prompt == "v9"
+    assert defaults.llm_img == 4
     from gca.gga_benchmark import resolve_registered_version
     assert resolve_registered_version(defaults.agent, defaults.benchmark_version) == \
         "V4.5.0-GCA-Starter"

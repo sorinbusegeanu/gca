@@ -1892,7 +1892,9 @@ def test_v9_dynamic_actions_validate_and_sequence_stages_reference_them():
     strategy["guidance"][0]["action_name"] = "dig"
     strategy["behaviour_sequence"] = [{"id": "mine", "behaviour": "collect",
         "target": strategy["guidance"][0]["target"], "action_name": "dig",
-        "start_conditions": [], "success_conditions": [],
+        "start_conditions": [], "success_conditions": [{"kind": "objective_progress",
+            "target": None, "indicator": "Stone", "operator": "gt", "value": 0,
+            "relation": None, "outcome": None}],
         "interrupt_conditions": [], "max_attempts": 2}]
     accepted = validate(strategy, {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "e"},
         {"left", "right"})
@@ -1937,6 +1939,138 @@ def test_v9_strategy_uses_four_images_and_first_active_request_is_not_delayed(mo
         assert submitted == [4]
 
     asyncio.run(exercise())
+
+
+def test_v9_uncertain_cavebots_localization_still_commits_measurements_and_guidance():
+    from types import SimpleNamespace
+    import asyncio
+
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    controls = SimpleNamespace(allowed_keys={"x"}, allow_clicks=False,
+        start_keys=(), restart_keys=(), lifecycle_keys=())
+    player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
+    asyncio.run(policy.activate(SimpleNamespace(game=SimpleNamespace(player=player))))
+    previous = _strategy()
+    previous["player"] = {"mode": "visual", "identity": {
+        "colour": "yellow", "shape": "round", "size": "small"}, "anchor": None}
+    policy.behaviour.install(previous)
+    accepted = _strategy()
+    accepted["player"] = {"mode": "visual", "identity": None, "anchor": [.38, .73]}
+    accepted["controls"]["movement"] = [{"key": "x", "direction": "right"}]
+    accepted["guidance"] = [{"behaviour": "collect", "target": {
+        "colour": "gray", "shape": None, "size": "small"}, "priority": .8}]
+    accepted["score"] = 4
+    accepted["indicator_values"] = [{"name": "Stone", "value": 2, "max_value": None}]
+
+    class CompletedTask:
+        def done(self):
+            return True
+        def result(self):
+            return (({"parsed": accepted, "usage": {}}, .1), 80, ("obs-1",))
+
+    policy.strategy.inflight = CompletedTask()
+    policy.strategy.source = {"request_id": "cavebots-uncertain", "score_generation": 0,
+        "source_observation_id": "obs-1", "source_timestamp_s": 1.0,
+        "visual_candidates": [], "source_viewport": (300, 200)}
+    policy.strategy.harvest(policy, SimpleNamespace(t=1.2))
+    assert policy.behaviour.strategy["player"] == previous["player"]
+    assert policy.behaviour.strategy["guidance"] == accepted["guidance"]
+    assert policy._last_score == 4
+    assert policy._last_measurements["indicator_values"][0]["value"] == 2
+
+
+def test_v9_named_action_is_added_to_the_native_candidate_action():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.gameplay import _merge_behaviour
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    strategy = _strategy()
+    strategy["controls"]["actions"] = [{"name": "dig", "key": "e", "mouse_button": None}]
+    strategy["guidance"] = [{"behaviour": "collect", "target": {
+        "colour": "orange", "shape": None, "size": "small"}, "priority": .9,
+        "action_name": "dig"}]
+    cpu.install(strategy)
+    cpu.viewport = (300, 200)
+    cpu.player = Object(1, (150, 100), 14, .95, None)
+    target = Object(2, (160, 100), 12, .95, None, semantic_action="dig")
+    evaluated, score, *_ = cpu.evaluate(_step("ArrowRight"),
+        [("collect", ("orange", None, "small"), target, .9)])
+    dispatched = _merge_behaviour(None, evaluated, cpu.viewport)
+    assert score > 0
+    assert "e" in dispatched["keys"]
+
+
+def test_v9_named_target_action_executes_without_player_localization():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.viewport = (300, 200)
+    strategy = _strategy()
+    strategy["controls"]["actions"] = [{"name": "construct", "key": None,
+        "mouse_button": "right"}]
+    target_descriptor = {"colour": "gray", "shape": None, "size": "small"}
+    strategy["guidance"] = [{"behaviour": "interact", "target": target_descriptor,
+        "priority": .8, "action_name": "construct"}]
+    cpu.install(strategy)
+    cpu.visible = [("interact", ("gray", None, "small"),
+        [Object(6, (90, 70), 14, .9, None)], .8)]
+    step, kinds, targets = cpu.unlocalized_action(_step("ArrowRight"))
+    assert step["mouse_buttons"] == ["right"]
+    assert step["mouse_position"] == [.3, .35]
+    assert kinds == ("interact",)
+    assert targets[0][2].id == 6
+
+
+def test_v9_player_is_available_as_a_semantic_screenshot_candidate():
+    from agents._gcav4.behaviour import BehaviourController
+
+    cpu = BehaviourController()
+    strategy = _strategy()
+    cpu.install(strategy)
+    cpu.observe(_frame(), 1.0)
+    candidates = cpu.visual_candidates("frame-player")
+    assert any("player" in row["behaviours"] and row["descriptor"] ==
+        strategy["player"]["identity"] for row in candidates)
+
+
+def test_v9_feedback_counts_repeated_equivalent_outcomes_and_keeps_significant_events():
+    from types import SimpleNamespace
+    from agents._gcav4.strategy import Strategy
+
+    outcome = {"behaviour": "collect", "target_id": 4,
+        "descriptor": ("orange", None, "small"), "outcome": "no_progress"}
+    behaviour = SimpleNamespace(visible=[], evidence=[dict(outcome) for _ in range(5)] + [
+        {**outcome, "outcome": "collected"}], player=None, localization_source=None,
+        viewport=(300, 200), selected_target=None, target_failures={},
+        navigation_plan={"mode": "frontier", "route": ()}, blocked_transition_history=[])
+    feedback = Strategy._gameplay_feedback(SimpleNamespace(behaviour=behaviour,
+        _last_measurements=None))
+    repeated = next(row for row in feedback["behaviour_outcomes"]
+        if row["outcome"] == "no_progress")
+    assert repeated["count"] == 5
+    assert any(row["outcome"] == "collected" and row.get("recent")
+        for row in feedback["behaviour_outcomes"])
+    assert feedback["navigation"]["recovery_active"] is True
+
+
+def test_v9_selects_latest_and_three_representative_preceding_screenshots():
+    from agents._gcav4.strategy import Strategy
+
+    frames = []
+    for index in range(8):
+        image = np.zeros((48, 64, 3), np.uint8)
+        if index >= 4:
+            cv2.rectangle(image, (index * 2, 4), (min(63, index * 2 + 8), 20),
+                (0, 0, 255), -1)
+        frames.append((index, f"frame-{index}", cv2.imencode(".png", image)[1].tobytes()))
+    selected = Strategy._select_representative_frames(frames, max_images=4)
+    assert len(selected) == 4
+    assert selected[-1][1] == "frame-7"
+    assert [row[0] for row in selected] == sorted(row[0] for row in selected)
 
 
 def test_v8_findings_limit_is_configurable_but_plan_stays_at_50_words():
@@ -1985,21 +2119,28 @@ def test_v4_runtime_receives_configured_llm_and_sampling_values(monkeypatch):
     assert policy._strategic_max_words == 100
 
 
-def test_v4_strategy_budget_keeps_core_v8_sections_and_counts_text_only():
+def test_v4_strategy_budget_keeps_core_v9_sections_and_counts_text_only():
+    import json
+
     from agents._gcav4.strategy import Strategy
 
     strategy = Strategy()
     system = "planner " * 20
-    prompt = ("Rules:\n" + "rules " * 1200 + "\n\nControls:\nArrow keys\n\n"
-              "Current strategy:\nCollect the orange target.\n\n"
-              "Behavioural guidance:\ncollect orange\n\nGameplay feedback:\n"
-              + "recent success " * 500 + "\n\nMemory:\n" + "old finding " * 1500)
+    prompt = ("Game: test\n\nRules:\n" + "rules " * 1200 +
+              "\n\nAvailable controls:\nArrow keys\n\nCurrent strategy:\n"
+              "Collect the orange target.\n\nVisual candidates:\n[]\n\n"
+              "Objective indicators and latest measurements:\n"
+              '{"score":4,"indicators":[{"name":"Score"}],"values":[{"value":4}]}'
+              "\n\nExecution and gameplay feedback:\n" +
+              json.dumps({"behaviour_outcomes": [{"outcome": "no_progress"}]
+                  * 500, "navigation": {"recovery_active": True}}) +
+              "\n\nRelevant memory:\n" + json.dumps({"knowledge": ["old finding"] * 1500}))
     fit, token_count = strategy._fit_text_budget(system, prompt, tokenizer=lambda text: len(text))
 
     assert token_count <= 3000
     assert "Rules:" in fit and "Controls:" in fit
     assert "Collect the orange target." in fit
-    assert "collect orange" in fit and "recent success" in fit
+    assert '"score":4' in fit and '"recovery_active":true' in fit
     assert "old finding" not in fit
 
 
@@ -2086,17 +2227,23 @@ def test_strategy_sampling_frequency_caps_history_and_always_appends_current_fra
             strategic_model_id="test-model", strategy_controls=lambda: ({"ArrowRight"}, set()),
             _emit_debug_event=lambda *_args: None)
         strategy = Strategy(max_images=2)
-        for timestamp, identifier in ((1.0, "first"), (1.2, "too-soon"), (1.6, "sampled")):
+        strategy.submit(policy, SimpleNamespace(t=1.0, observation_id="first",
+            image_bytes=_frame(), screenshot_path=None), active=True)
+        await strategy.inflight
+        strategy.inflight = None
+        for timestamp, identifier in ((1.2, "too-soon"), (1.6, "sampled")):
             strategy.submit(policy, SimpleNamespace(t=timestamp, observation_id=identifier,
                 image_bytes=_frame(), screenshot_path=None), active=True)
         assert [row[1] for row in strategy.frames] == ["first", "sampled"]
 
-        policy._strategic_initial_wait_s = 0
+        strategy.inflight = None
+        strategy.next_at = 0
         strategy.submit(policy, SimpleNamespace(t=1.7, observation_id="current",
             image_bytes=_frame(), screenshot_path=None), active=True)
         await strategy.inflight
-        assert [identifier for identifier, _ in captured[0][0]] == ["sampled", "current"]
-        assert captured[0][1] == 2
+        assert captured[-1][0][-1][0] == "current"
+        assert len(captured[-1][0]) == 3
+        assert captured[-1][1] == 2
 
     asyncio.run(exercise())
 
@@ -2244,7 +2391,7 @@ def test_v8_response_application_updates_cpu_guidance_memory_and_measurements():
             return True
 
         def result(self):
-            return (({"parsed": accepted, "usage": {}}, .2), 120)
+            return (({"parsed": accepted, "usage": {}}, .2), 120, ("obs-1",))
 
     policy.strategy.inflight = CompletedTask()
     policy.strategy.source = {"request_id": "response-1", "score_generation": 0,
@@ -2297,7 +2444,7 @@ def test_strategy_response_processing_failure_preserves_prior_accepted_state(mon
             return True
 
         def result(self):
-            return (({"parsed": accepted, "usage": {}}, .2), 100)
+            return (({"parsed": accepted, "usage": {}}, .2), 100, ("obs",))
 
     def fail_processing(*_args, **_kwargs):
         raise RuntimeError("measurement processing failed")
@@ -2544,7 +2691,7 @@ def test_lifecycle_recovery_resets_measurements_and_rejects_old_v8_generation():
             stale = _strategy()
             stale["score"] = 99
             stale["strategic_findings"] = "Stale prior-game finding."
-            return (({"parsed": stale, "usage": {}}, .1), 120)
+            return (({"parsed": stale, "usage": {}}, .1), 120, ("obs",))
 
     async def exercise():
         policy = GcaV4Policy({"gcav4_backend": "cpu"})
@@ -4039,7 +4186,7 @@ def test_strategy_harvest_binds_semantics_to_submitted_candidate_and_commits_tem
         def done(self):
             return True
         def result(self):
-            return (({"parsed": accepted, "usage": {}}, .2), 120)
+            return (({"parsed": accepted, "usage": {}}, .2), 120, ("obs",))
 
     policy.strategy.inflight = CompletedTask()
     policy.strategy.source = {"request_id": "semantic-response", "score_generation": 0,
@@ -4117,7 +4264,7 @@ def test_capability_health_requires_observed_v4_success():
     from tools.abti.capability_health import build_capability_health
 
     config = {"agent": "gcastarter", "games": ["test"], "gcastarter_architecture": "target_v4"}
-    request = {"event_type": "model.request.created", "payload": {"request_type": "strategic_v8"}}
+    request = {"event_type": "model.request.created", "payload": {"request_type": "strategic_v9"}}
     response = {"event_type": "gca_v4.strategy", "payload": {"state": "completed", "guidance_count": 2}}
     guided = {"event_type": "gca_v4.behaviour", "payload": {
         "state": "guided", "player_located": True, "target_located": True}}

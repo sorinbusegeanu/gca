@@ -21,7 +21,7 @@ class Strategy:
         self.source_frame = None
         self.next_at = 0.0
         self.max_images = max(1, int(max_images))
-        self.frames = deque(maxlen=max(self.max_images, self.max_images * 8))
+        self.frames = deque(maxlen=max(32, self.max_images * 8))
         self.last_frame_at = float("-inf")
         self.last_applied_request_id = None
 
@@ -112,7 +112,7 @@ class Strategy:
 
         ordered = Strategy._select_representative_frames(entries, max_images=max_images)
         prepared = []
-        with TemporaryDirectory(prefix="gca-v8-images-") as directory:
+        with TemporaryDirectory(prefix="gca-v9-images-") as directory:
             root = Path(directory)
             for index, (_timestamp, identifier, source) in enumerate(ordered):
                 if isinstance(source, (bytes, bytearray)):
@@ -220,45 +220,44 @@ class Strategy:
         if total <= TEXT_INPUT_TOKEN_BUDGET:
             return fitted, total
 
-        # Memory and older measurement detail are optional. Retain the
-        # current plan, behavioural guidance, game rules, controls and feedback.
-        for heading, replacement in (
-                ("Relevant memory:", '{"knowledge":[]}'),
-                ("Objective indicators and latest measurements:",
-                    '{"score":null,"indicators":[],"values":[]}')):
-            fitted = replace_section(fitted, heading, replacement)
-            total = count(fitted)
-            if total <= TEXT_INPUT_TOKEN_BUDGET:
-                return fitted, total
-
-        feedback_bounds = section_bounds(fitted, "Execution and gameplay feedback:")
-        if feedback_bounds is not None:
-            start, end = feedback_bounds
-            body = fitted[start:end].strip()
+        def transform_json_section(value, heading, transform):
+            bounds = section_bounds(value, heading)
+            if bounds is None:
+                return value
+            start, end = bounds
             try:
-                feedback = json.loads(body)
+                data = json.loads(value[start:end].strip())
             except (TypeError, ValueError):
-                feedback = None
-            if isinstance(feedback, dict):
-                outcomes = feedback.get("behaviour_outcomes")
-                if isinstance(outcomes, list):
-                    feedback["behaviour_outcomes"] = outcomes[-2:]
-                fitted = fitted[:start] + json.dumps(feedback, ensure_ascii=False,
-                    separators=(",", ":")) + fitted[end:]
-                total = count(fitted)
-                if total <= TEXT_INPUT_TOKEN_BUDGET:
-                    return fitted, total
-            if len(body) > 300:
-                allowance = max(300, int(len(body) * TEXT_INPUT_TOKEN_BUDGET /
-                    max(total, 1) * .65))
-                if len(body) > allowance:
-                    head = int(allowance * .35)
-                    body = (body[:head] + "\n[older feedback compacted; latest feedback retained]\n" +
-                            body[-(allowance - head):])
-                    fitted = fitted[:start] + body + fitted[end:]
-                    total = count(fitted)
-                    if total <= TEXT_INPUT_TOKEN_BUDGET:
-                        return fitted, total
+                return value
+            compacted = json.dumps(transform(data), ensure_ascii=False, separators=(",", ":"))
+            return value[:start] + compacted + value[end:]
+
+        # Keep current measurements and indicator definitions while dropping older
+        # measurements and duplicate outcomes from the serialized structured sections.
+        fitted = transform_json_section(fitted,
+            "Objective indicators and latest measurements:", lambda data: {
+                **data, "indicators": data.get("indicators", [])[-8:],
+                "values": data.get("values", [])[-8:]})
+        fitted = transform_json_section(fitted, "Execution and gameplay feedback:",
+            lambda data: {**data, "behaviour_outcomes": (
+                [row for row in data.get("behaviour_outcomes", []) if row.get("recent")][-4:] +
+                [row for row in data.get("behaviour_outcomes", []) if not row.get("recent")][-6:])})
+        total = count(fitted)
+        if total <= TEXT_INPUT_TOKEN_BUDGET:
+            return fitted, total
+
+        fitted = replace_section(fitted, "Relevant memory:", '{"knowledge":[]}')
+        total = count(fitted)
+        if total <= TEXT_INPUT_TOKEN_BUDGET:
+            return fitted, total
+
+        fitted = transform_json_section(fitted, "Execution and gameplay feedback:",
+            lambda data: {**data, "behaviour_outcomes": (
+                [row for row in data.get("behaviour_outcomes", []) if row.get("recent")][-3:] +
+                [row for row in data.get("behaviour_outcomes", []) if not row.get("recent")][-3:])})
+        total = count(fitted)
+        if total <= TEXT_INPUT_TOKEN_BUDGET:
+            return fitted, total
 
         # Retain game rules while reducing their least useful middle detail.
         bounds = section_bounds(fitted, "Rules:")
@@ -273,28 +272,7 @@ class Strategy:
                 fitted = fitted[:start] + rules + fitted[end:]
                 total = count(fitted)
 
-        # Use the estimator again after each section-aware reduction. This
-        # keeps at least the beginning and latest end of rules and feedback.
-        for heading in ("Execution and gameplay feedback:", "Rules:"):
-            if total <= TEXT_INPUT_TOKEN_BUDGET:
-                break
-            bounds = section_bounds(fitted, heading)
-            if bounds is None:
-                continue
-            start, end = bounds
-            body = fitted[start:end].strip()
-            allowance = max(200, int(len(body) * TEXT_INPUT_TOKEN_BUDGET /
-                max(total, 1) * .8))
-            if len(body) > allowance:
-                head = max(80, int(allowance * .35))
-                tail = max(100, allowance - head)
-                body = body[:head] + "\n[older context compacted]\n" + body[-tail:]
-                fitted = fitted[:start] + body + fitted[end:]
-                total = count(fitted)
-
         if total > TEXT_INPUT_TOKEN_BUDGET:
-            # Keep all V8 operating sections intact, trimming only the longest
-            # optional findings payload that is embedded in Memory.
             raise ValueError("essential V9 request text exceeds the 3000-token budget")
         return fitted, total
 
@@ -403,7 +381,7 @@ class Strategy:
     async def _request(self, client, prompt, frames, *, system_prompt=None, max_words,
                        request_id=None, observation_ids=(), elapsed_s=None):
         system_prompt = system_prompt or prompt_v9.SYSTEM.format(max_words=max_words)
-        with TemporaryDirectory(prefix="gca-v8-") as directory:
+        with TemporaryDirectory(prefix="gca-v9-") as directory:
             paths = []
             for index, frame in enumerate(frames):
                 path = Path(directory) / f"{index}.jpg"
@@ -416,7 +394,7 @@ class Strategy:
             metadata = {"request_id": request_id,
                 "episode_id": getattr(getattr(client, "context", None), "episode_id", None),
                 "elapsed_s": elapsed_s, "request_started_monotonic": started,
-                "request_type": "strategic_v8", "model": getattr(client, "model", None),
+                "request_type": "strategic_v9", "model": getattr(client, "model", None),
                 "screenshot_observation_ids": list(observation_ids)}
             try:
                 reply, latency = await client.run_structured(prompt=prompt, image_paths=paths,

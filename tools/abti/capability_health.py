@@ -91,7 +91,8 @@ _VISUAL_BEHAVIOUR_IDS = {
 
 def _visual_behaviour_evidence(kind, payload, capability_id, boundary):
     state = payload.get("state")
-    request = kind == "model.request.created" and payload.get("request_type") == "strategic_v8"
+    request = kind == "model.request.created" and payload.get("request_type") in {
+        "strategic_v8", "strategic_v9"}
     accepted = kind == "gca_v4.strategy" and state == "completed"
     decision = kind == "gca_v4.behaviour" and state in {"guided", "exploring"}
     localized = decision and payload.get("player_located") and payload.get("target_located")
@@ -363,7 +364,8 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
         return ((kind == "gamescaling.inference_attempt" and state in {"completed", "completed_empty"}) or
                 (kind == "gcastarter.codex.inference" and state == "completed") or
                 (kind == "model.response" and
-                 str(payload.get("request_type") or "") in {"strategic_scripts", "strategic_v8"} and
+                 str(payload.get("request_type") or "") in {
+                     "strategic_scripts", "strategic_v8", "strategic_v9"} and
                  state in {"valid", "completed"}))
     if capability_id == "gcastarter_strategic_script_queue":
         return (kind == "gcastarter.script_arbitration" and

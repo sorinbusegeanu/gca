@@ -6910,7 +6910,7 @@ async def run_gga_benchmark(args) -> int:
         "starter_architecture") == "target_v4"
     if target_v4:
         # V4 has its own options and deliberately does not inherit V3 script limits.
-        args.gcastarter_strategic_prompt_variant = getattr(args, "strategic_prompt", "v8")
+        args.gcastarter_strategic_prompt_variant = getattr(args, "strategic_prompt", "v9")
         args.gamescaling_max_tokens = _resolve_starter_gamescaling_max_tokens(
             args, execution_profile)
         args.gamescaling_model = ("qwen4-35b-a3b-compact"

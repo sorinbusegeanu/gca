@@ -399,8 +399,11 @@ class GcaV4GameplayMixin:
         baseline = max(scores, key=scores.get)
         if controller.strategy is None or controller.player is None:
             native = _arm_action(baseline, self.explorer, self._game_info, self._viewport)
-            return {"arm": baseline, "step": _action_step(native, self._viewport),
-                    "kinds": (), "targets": (),
+            step = _action_step(native, self._viewport)
+            kinds, targets = (), ()
+            if controller.strategy is not None:
+                step, kinds, targets = controller.unlocalized_action(step)
+            return {"arm": baseline, "step": step, "kinds": kinds, "targets": targets,
                     "navigation": {"mode": "reactive", "keys": None, "route": ()}}
         targets = controller.targets()
         steps = {arm: _arm_step(arm, self.explorer, self._game_info, self._viewport)

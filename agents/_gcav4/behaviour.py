@@ -991,6 +991,45 @@ class BehaviourController:
                 -dist(self.player.point, row[2].point), -row[4]), reverse=True))
         return tuple(row[:4] for row in ordered)
 
+    def unlocalized_action(self, step):
+        """Build a target-specific native action when player localization is unavailable."""
+        if self.player is not None or not self.strategy:
+            return step, (), ()
+        candidates = []
+        guidance = self.strategy.get("guidance", ())
+        for kind, identity, objects, priority in self.visible:
+            row = next((item for item in guidance if item["behaviour"] == kind and
+                _descriptor(item["target"]) == identity), {})
+            action_name = row.get("action_name")
+            stage = self._active_behaviour_stage()
+            if stage is not None and stage["behaviour"] == kind and \
+                    _descriptor(stage["target"]) == identity:
+                action_name = stage.get("action_name") or action_name
+            for obj in objects:
+                named_action = obj.semantic_action or action_name
+                if named_action and obj.confidence >= .65:
+                    candidates.append((priority * obj.confidence, kind, identity, obj,
+                        named_action))
+        if not candidates:
+            return step, (), ()
+        _score, kind, identity, target, action_name = max(candidates, key=lambda row: row[0])
+        binding = next((row for row in self.strategy["controls"].get("actions", ())
+            if row["name"] == action_name), None)
+        if binding is None:
+            return step, (), ()
+        changed = dict(step)
+        changed["keys"] = list(step.get("keys", ()))
+        changed["mouse_buttons"] = list(step.get("mouse_buttons", ()))
+        if binding["key"] and binding["key"] not in changed["keys"]:
+            changed["keys"].append(binding["key"])
+        if binding["mouse_button"]:
+            if binding["mouse_button"] not in changed["mouse_buttons"]:
+                changed["mouse_buttons"].append(binding["mouse_button"])
+            width, height = self.viewport
+            changed["mouse_position"] = [target.point[0] / max(1, width),
+                target.point[1] / max(1, height)]
+        return changed, (kind,), ((kind, identity, target, priority),)
+
     def _active_behaviour_stage(self):
         sequence = (self.strategy or {}).get("behaviour_sequence", ())
         while self.behaviour_sequence_index < len(sequence) and \

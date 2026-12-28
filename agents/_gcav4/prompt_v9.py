@@ -201,10 +201,6 @@ def validate(answer, keys, mouse_buttons, *, max_words=300, previous_player=None
         else:
             answer["player"] = {"mode": "unknown", "identity": None, "anchor": None}
     answer["controls"].setdefault("actions", [])
-    for row in answer["guidance"]:
-        row.setdefault("action_name", None)
-    for row in answer.get("behaviour_sequence", ()):
-        row.setdefault("action_name", None)
     schema = response_schema(max_words)
     for key, field in schema["properties"].items():
         if key not in answer and key not in {"outcome_associations",
@@ -282,10 +278,10 @@ def validate(answer, keys, mouse_buttons, *, max_words=300, previous_player=None
         if action["mouse_button"] is not None and action["mouse_button"] not in mouse_buttons:
             raise ValueError(f"unsupported action mouse button for {name}")
     for row in result["guidance"]:
-        if row["action_name"] is not None and row["action_name"] not in action_names:
+        if row.get("action_name") is not None and row["action_name"] not in action_names:
             raise ValueError("guidance references an unsupported action")
     for row in result["behaviour_sequence"]:
-        if row["action_name"] is not None and row["action_name"] not in action_names:
+        if row.get("action_name") is not None and row["action_name"] not in action_names:
             raise ValueError("behaviour stage references an unsupported action")
     for row in result["semantic_objects"]:
         if row.get("action_name") is not None and row["action_name"] not in action_names:
