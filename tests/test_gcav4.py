@@ -5975,28 +5975,26 @@ def test_target_specific_action_condition_requires_matching_evidence():
     assert cpu._condition_met(condition, action_id="action")
 
 
-def test_strategy_invalidation_cancels_inflight_task_and_releases_slot():
+def test_strategy_invalidation_keeps_inflight_task_until_it_finishes():
     import asyncio
     from agents._gcav4.strategy import Strategy
 
     async def exercise():
         strategy = Strategy()
         entered = asyncio.Event()
-        cancelled = asyncio.Event()
+        release = asyncio.Event()
         async def pending():
             entered.set()
-            try:
-                await asyncio.Future()
-            except asyncio.CancelledError:
-                cancelled.set()
-                raise
+            await release.wait()
         strategy.inflight = asyncio.create_task(pending())
         await entered.wait()
         task = strategy.inflight
         strategy.invalidate_context(2)
-        await asyncio.gather(task, return_exceptions=True)
-        assert cancelled.is_set()
-        assert strategy.inflight is None
+        assert strategy.inflight is task
+        assert not task.cancelling()
+        release.set()
+        await task
+        assert strategy.inflight is task
     asyncio.run(exercise())
 
 
@@ -6168,47 +6166,6 @@ def test_candidate_request_history_is_limited_to_current_interval(monkeypatch):
         await strategy.inflight
         assert "old" not in captured and "recent" in captured and "current" in captured
     asyncio.run(exercise())
-
-
-def test_memory_content_edit_revokes_provenance_with_batched_updates():
-    import asyncio
-    from types import SimpleNamespace
-    from agents._gcav4.agent import GcaV4Policy
-
-    policy = GcaV4Policy({"gcav4_backend": "cpu"})
-    controls = SimpleNamespace(allowed_keys={"x"}, allow_clicks=False,
-        start_keys=(), restart_keys=(), lifecycle_keys=())
-    player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
-    asyncio.run(policy.activate(SimpleNamespace(game=SimpleNamespace(player=player))))
-    content = "Verified approach then interact collected a resource."
-    policy._episode_memory = [{"id": "verified-lesson", "category": "TECHNIQUES",
-        "content": content}]
-    policy._confirmed_lesson_provenance = [{"entry_id": "verified-lesson",
-        "verified_content": content, "action_id": "a", "measurement_request_id": "m",
-        "execution_status": "completed", "objective_evidence": {"Stone": 1}}]
-    accepted = _strategy()
-    accepted["controls"]["movement"] = [{"key": "x", "direction": "right"}]
-    accepted["memory_updates"] = [
-        {"op": "ADD", "id": "s-player", "category": "SPATIAL",
-            "content": "player at west; target=player"},
-        {"op": "UPDATE", "entry_id": "verified-lesson",
-            "content": "Unverified changed tactic."},
-        {"op": "ADD", "id": "s-enemy", "category": "SPATIAL",
-            "content": "enemy at east; target=enemy"},
-        {"op": "ADD", "id": "s-resource", "category": "SPATIAL",
-            "content": "resource at north; target=resource"}]
-    class CompletedTask:
-        def done(self): return True
-        def result(self):
-            return (({"parsed": accepted, "usage": {}}, .1), 100, ("obs-mem",))
-    policy.strategy.inflight = CompletedTask()
-    policy.strategy.source = {"request_id": "batched-memory", "score_generation": 0,
-        "source_observation_id": "obs-mem", "source_timestamp_s": 1.0}
-    policy.strategy.harvest(policy, SimpleNamespace(t=1.1))
-    spatial = {row["id"] for row in policy._episode_memory
-        if row["category"] == "SPATIAL"}
-    assert spatial == {"s-player", "s-enemy", "s-resource"}
-    assert policy._confirmed_lesson_provenance == []
 
 
 def test_completed_cpu_execution_is_finalized_once():

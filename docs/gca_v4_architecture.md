@@ -70,7 +70,7 @@ flowchart TD
 1. Receive a current frame, context and previous action result.
 2. Recognize lifecycle state and handle a start/restart opportunity when present.
 3. While active, update the CPU explorer and OpenCV-based player/target observations.
-4. Harvest completed V9 inference and atomically apply player/object updates, measurements and new memory; prepare later requests asynchronously. Invalidation cancels the obsolete HTTP task and releases its scheduling slot.
+4. Harvest completed V9 inference and atomically apply player/object updates, measurements and new memory; prepare later requests asynchronously. Context invalidation clears lifecycle-bound prompt state while the single in-flight request finishes; stale-context evidence is filtered before application.
 5. Build multi-object spatial costs and action-conditioned short-horizon trajectories, then combine their behavioural value with existing UCB scores.
 6. Dispatch one native action. Observe completion and fresh visual effects before selecting the next discrete movement.
 7. Attribute objective outcomes to their originating action and target; retain uncertain combat/interaction effects until indicator evidence confirms or rejects them.
