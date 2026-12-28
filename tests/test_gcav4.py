@@ -1894,6 +1894,17 @@ def test_v9_requires_identity_for_visual_and_anchor_for_fixed_localization():
     assert validate(strategy, keys, set())["player"]["mode"] == "fixed"
 
 
+def test_v9_unknown_player_mode_preserves_prior_valid_localization():
+    from agents._gcav4.prompt_v9 import validate
+
+    strategy = _strategy()
+    strategy["player"] = {"mode": "unknown", "identity": None, "anchor": None}
+    previous = {"mode": "fixed", "identity": None, "anchor": [.4, .5]}
+    result = validate(strategy, {"ArrowRight", "ArrowUp", "ArrowLeft"}, set(),
+        previous_player=previous)
+    assert result["player"] == previous
+
+
 def test_v9_dynamic_actions_validate_and_sequence_stages_reference_them():
     from agents._gcav4.prompt_v9 import validate
 
@@ -2007,12 +2018,39 @@ def test_v9_named_action_is_added_to_the_native_candidate_action():
     cpu.install(strategy)
     cpu.viewport = (300, 200)
     cpu.player = Object(1, (150, 100), 14, .95, None)
-    target = Object(2, (160, 100), 12, .95, None, semantic_action="dig")
+    target = Object(2, (160, 100), 12, .95, None)
     evaluated, score, *_ = cpu.evaluate(_step("ArrowRight"),
         [("collect", ("orange", None, "small"), target, .9)])
     dispatched = _merge_behaviour(None, evaluated, cpu.viewport)
     assert score > 0
     assert "e" in dispatched["keys"]
+
+
+def test_v9_unlocalized_sequence_action_waits_for_its_start_condition():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.viewport = (300, 200)
+    strategy = _strategy()
+    target_descriptor = {"colour": "gray", "shape": None, "size": "small"}
+    strategy["controls"]["actions"] = [{"name": "dig", "key": "e",
+        "mouse_button": None}]
+    strategy["guidance"] = [{"behaviour": "collect", "target": target_descriptor,
+        "priority": .8}]
+    strategy["behaviour_sequence"] = [{"id": "dig-when-ready", "behaviour": "collect",
+        "target": target_descriptor, "action_name": "dig",
+        "start_conditions": [{"kind": "resource", "target": None,
+            "indicator": "Stone", "operator": "gt", "value": 2,
+            "relation": None, "outcome": None}],
+        "success_conditions": [], "interrupt_conditions": [], "max_attempts": 2}]
+    cpu.install(strategy)
+    cpu.visible = [("collect", ("gray", None, "small"),
+        [Object(6, (90, 70), 14, .9, None)], .8)]
+    cpu.resource_measurement_values["Stone"] = 1
+    step, kinds, targets = cpu.unlocalized_action(_step("ArrowRight"))
+    assert step["keys"] == ["ArrowRight"]
+    assert kinds == () and targets == ()
 
 
 def test_v9_named_target_action_executes_without_player_localization():
@@ -4297,6 +4335,31 @@ def test_capability_health_requires_observed_v4_success():
     legacy_ppocr = next(row for row in build_capability_health({}, config)["aggregate"]
         if row["capability_id"] == "gcastarter_ppocr_service")
     assert legacy_ppocr["enabled"] is False
+
+
+def test_named_native_action_capability_requires_dispatch_and_completion_evidence():
+    from tools.abti.capability_health import build_capability_health
+
+    config = {"agent": "gcastarter", "games": ["test"],
+        "gcastarter_architecture": "target_v4", "gcastarter_backend": "gamescaling",
+        "gcav4_strategic_prompt": "v9"}
+    opportunity = {"event_type": "gca_v4.strategy", "payload": {
+        "state": "completed", "named_action_count": 1}}
+    activation = {"event_type": "gca_v4.named_action_dispatched", "payload": {
+        "state": "dispatched", "names": ["dig"]}}
+    completed = {"event_type": "gca_v4.named_action_execution", "payload": {
+        "state": "completed", "names": ["dig"]}}
+    failed = {"event_type": "gca_v4.named_action_execution", "payload": {
+        "state": "failed", "names": ["dig"]}}
+
+    def status(events):
+        rows = build_capability_health({"test": events}, config)["aggregate"]
+        return next(row["status"] for row in rows
+            if row["capability_id"] == "gcastarter_named_native_actions")
+
+    assert status([opportunity]) == "NOT_EXERCISED"
+    assert status([opportunity, activation, completed]) == "PASS"
+    assert status([opportunity, activation, failed]) == "FAIL"
 
 
 def test_active_policy_keeps_deciding_during_delayed_v8_reply():
