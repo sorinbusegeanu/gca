@@ -3056,7 +3056,9 @@ def resolve_registered_version(agent: str, requested: str | None = None,
     if agent == "gcastarter" and requested in {
             "V4.0.0", "V4.0.1", "V4.0.2", "V4.0.3", "V4.0.4", "V4.0.5",
             "V4.0.6", "V4.0.7", "V4.0.8", "V4.0.9", "V4.0.10", "V4.0.11",
-            "V4.0.12", "V4.1.0", "V4.2.0", "V4.2.1", "V4.2.2"} and registry is None:
+            "V4.0.12", "V4.1.0", "V4.2.0", "V4.2.1", "V4.2.2", "V4.2.3",
+            "V4.2.4", "V4.2.5", "V4.2.6", "V4.2.7", "V4.2.8", "V4.2.9",
+            "V4.2.10"} and registry is None:
         return f"{requested}-GCA-Starter"
     return str(requested) if requested is not None else latest_registered_version(agent, registry)
 
@@ -9036,4 +9038,92 @@ _VERSION_EXECUTION_PROFILES["V4.2.2-GCA-Starter"] = {
         "preserves aggregated graph visit history across resolution rebuilds"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.2.2"}
+_VERSION_EXECUTION_PROFILES["V4.2.3-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.2.2-GCA-Starter"],
+    "starter_version": "V4.2.3",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.2.2-GCA-Starter"]["profile_description"] +
+        "; V4.2.3 treats shape and size as confidence cues for animated visual tracks, "
+        "retains identities through bounded temporal gaps, follows available recovery "
+        "routes in executed actions, reprioritizes critical resources from measurements, "
+        "and feeds navigation and target-specific failures into strategic feedback"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.2.3"}
+
+_VERSION_EXECUTION_PROFILES["V4.2.4-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.2.3-GCA-Starter"],
+    "starter_version": "V4.2.4",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.2.3-GCA-Starter"]["profile_description"] +
+        "; V4.2.4 requires critical resource priorities and activation thresholds "
+        "to agree with the strategic plan and latest measured resource level"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.2.4"}
+
+_VERSION_EXECUTION_PROFILES["V4.2.5-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.2.4-GCA-Starter"],
+    "starter_version": "V4.2.5",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.2.4-GCA-Starter"]["profile_description"] +
+        "; V4.2.5 attributes target-specific resource collection against learned "
+        "per-action resource use when movement costs mask a positive pickup"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.2.5"}
+
+_VERSION_EXECUTION_PROFILES["V4.2.6-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.2.5-GCA-Starter"],
+    "starter_version": "V4.2.6",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.2.5-GCA-Starter"]["profile_description"] +
+        "; V4.2.6 preserves learned per-action resource use across lifecycle "
+        "recovery while clearing current measurements and target feedback"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.2.6"}
+
+_VERSION_EXECUTION_PROFILES["V4.2.7-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.2.6-GCA-Starter"],
+    "starter_version": "V4.2.7",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.2.6-GCA-Starter"]["profile_description"] +
+        "; V4.2.7 reselects among visible same-descriptor targets after repeated "
+        "failures while retaining the only available recovery target"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.2.7"}
+
+_VERSION_EXECUTION_PROFILES["V4.2.8-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.2.7-GCA-Starter"],
+    "starter_version": "V4.2.8",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.2.7-GCA-Starter"]["profile_description"] +
+        "; V4.2.8 keeps the existing two-failure navigation recovery threshold "
+        "while requiring six failures before excluding a still-actionable target"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.2.8"}
+
+_VERSION_EXECUTION_PROFILES["V4.2.9-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.2.8-GCA-Starter"],
+    "starter_version": "V4.2.9",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.2.8-GCA-Starter"]["profile_description"] +
+        "; V4.2.9 records target-specific resource-use estimates and feedback "
+        "outcomes with each strategic measurement event"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.2.9"}
+
+_VERSION_EXECUTION_PROFILES["V4.2.10-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.2.9-GCA-Starter"],
+    "starter_version": "V4.2.10",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.2.9-GCA-Starter"]["profile_description"] +
+        "; V4.2.10 preserves previously discovered objective indicator semantics "
+        "when a strategic response temporarily returns no indicator detections"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.2.10"}

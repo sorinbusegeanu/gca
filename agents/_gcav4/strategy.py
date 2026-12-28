@@ -27,13 +27,16 @@ class Strategy:
     @staticmethod
     def _gameplay_feedback(policy):
         matches = []
+        effective_priority = getattr(policy.behaviour, "_effective_priority",
+            lambda _descriptor, priority: priority)
         for behaviour, descriptor, objects, priority in policy.behaviour.visible:
             values = tuple(descriptor or ())
             target = {"colour": values[0] if len(values) > 0 else None,
                       "shape": values[1] if len(values) > 1 else None,
                       "size": values[2] if len(values) > 2 else None}
             matches.append({"behaviour": behaviour, "target_descriptor": target,
-                "detected_object_count": len(objects), "priority": priority})
+                "detected_object_count": len(objects), "priority":
+                    effective_priority(values, priority)})
         player = policy.behaviour.player
         selected = getattr(policy.behaviour, "selected_target", None)
         selected_target = None
@@ -54,8 +57,26 @@ class Strategy:
                         max(1, policy.behaviour.viewport[0]), 3),
                         round(current.point[1] / max(1, policy.behaviour.viewport[1]), 3)],
                     "relative_position_normalized": relative,
-                    "priority": next((priority for group, identity, _objects, priority
-                        in policy.behaviour.visible if group == kind and identity == descriptor), 0)}
+                    "priority": effective_priority(descriptor,
+                        next((priority for group, identity, _objects, priority
+                            in policy.behaviour.visible if group == kind and
+                            identity == descriptor), 0))}
+        navigation = getattr(policy.behaviour, "navigation_plan", {}) or {}
+        mode = navigation.get("mode", "reactive")
+        route = navigation.get("route", ())
+        if mode == "reactive":
+            route_available = True
+        else:
+            route_available = mode == "astar" and len(route) > 1
+        blocked_counts = {}
+        for row in getattr(policy.behaviour, "blocked_transition_history", ()):
+            key = (row.get("origin"), tuple(row.get("keys", ())))
+            blocked_counts[key] = blocked_counts.get(key, 0) + 1
+        repeated_blocked = sum(count - 1 for count in blocked_counts.values()
+            if count > 1)
+        selected_identity = getattr(policy.behaviour, "selected_target", None)
+        selected_failures = (policy.behaviour.target_failures.get(selected_identity, 0)
+            if selected_identity is not None else 0)
         return {
             "behaviour_outcomes": list(policy.behaviour.evidence)[-6:],
             "current_matches": matches,
@@ -64,6 +85,10 @@ class Strategy:
             "player_position_normalized": [round(value / size, 3) for value, size in
                 zip(player.point, policy.behaviour.viewport)] if player else None,
             "selected_target": selected_target,
+            "navigation": {"mode": mode, "route_available": route_available,
+                "repeated_blocked_transitions": repeated_blocked,
+                "recovery_active": mode in {"astar", "frontier"},
+                "selected_target_failure_count": selected_failures},
             "measurements": policy._last_measurements,
         }
 
@@ -409,7 +434,7 @@ class Strategy:
             measurements = GcaV4GameplayMixin._apply_strategic_measurements(
                 staged, accepted, source, observation)
             measurements["request_id"] = source["request_id"]
-            staged.behaviour.apply_measurement_feedback(measurements)
+            target_feedback = staged.behaviour.apply_measurement_feedback(measurements)
             staged._last_measurement_source_timestamp_s = source_timestamp_s
 
             # Commit is intentionally a short set of non-failing attribute swaps.
@@ -425,7 +450,8 @@ class Strategy:
             self.last_applied_request_id = source["request_id"]
             policy._emit_debug_event("gca_v4.measurement", {
                 **measurements, "source_observation_id": source["source_observation_id"],
-                "source_timestamp_s": source["source_timestamp_s"]})
+                "source_timestamp_s": source["source_timestamp_s"],
+                "target_feedback": target_feedback})
         except (Exception, asyncio.CancelledError) as error:
             incomplete = getattr(error, "finish_reason", None) is not None
             result.update(state="incomplete" if incomplete else (

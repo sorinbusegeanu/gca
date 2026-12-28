@@ -2,6 +2,7 @@
 from collections import deque
 from dataclasses import dataclass, replace
 from math import dist, hypot, isfinite
+from statistics import median
 
 import cv2
 import networkx as nx
@@ -14,6 +15,8 @@ CARDINAL = dict(zip(("ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"), DIRECTI
 CARDINAL.update(zip(("a", "d", "w", "s"), DIRECTION))
 BLOCKED_EDGE_TTL_S = 4.0
 PREDICTION_DISPATCH_ALLOWANCE_S = .05
+TARGET_RESELECTION_FAILURES = 6
+NAVIGATION_RECOVERY_FAILURES = 2
 
 
 def _normalize(scores):
@@ -35,12 +38,17 @@ def _descriptor(row):
     return row["colour"], row["shape"], row["size"]
 
 
-def _target_resource_increased(descriptor, resource_changes, associations=()):
-    """Match positive measurement deltas to an LLM-associated target descriptor."""
+def _target_resource_names(descriptor, associations=()):
+    """Return indicator names explicitly associated with a target descriptor."""
     target = {key: value for key, value in zip(("colour", "shape", "size"), descriptor or ())}
-    names = {str(row.get("resource_indicator", "")).strip().casefold()
+    return {str(row.get("resource_indicator", "")).strip().casefold()
              for row in associations if isinstance(row, dict) and
              all(row.get("target", {}).get(key) == value for key, value in target.items())}
+
+
+def _target_resource_increased(descriptor, resource_changes, associations=()):
+    """Match positive measurement deltas to an LLM-associated target descriptor."""
+    names = _target_resource_names(descriptor, associations)
     for name, value in resource_changes.items():
         if (str(name).strip().casefold() in names and isinstance(value, (int, float))
                 and not isinstance(value, bool) and value > 0):
@@ -102,6 +110,10 @@ class BehaviourController:
         self.action_targets = {}
         self.pending_achievement_confirmations = {}
         self.measurement_confirmed_actions = set()
+        self.measurement_failed_targets = set()
+        self.resource_measurement_values = {}
+        self.resource_depletion_samples = {}
+        self.resource_depletion_processed_requests = set()
         self.evidence = deque(maxlen=12)
         self.track_id = None
         self.track_votes = {}
@@ -158,7 +170,7 @@ class BehaviourController:
                         if (kind, identity) in priorities]
 
     def reset_episode_context(self):
-        """Clear observations and route state while retaining learned controls."""
+        """Clear episode observations while retaining learned mechanics estimates."""
         self.detector = Detector()
         self.motion_detector = Detector()
         self.player = None
@@ -174,6 +186,8 @@ class BehaviourController:
         self.action_targets.clear()
         self.pending_achievement_confirmations.clear()
         self.measurement_confirmed_actions.clear()
+        self.measurement_failed_targets.clear()
+        self.resource_measurement_values.clear()
         self.evidence.clear()
         self.track_id = None
         self.track_votes.clear()
@@ -421,8 +435,6 @@ class BehaviourController:
                 self.target_misses.pop(identity, None)
                 self.resolved_targets.discard(identity)
                 self.resolved_target_points.pop(identity, None)
-                self.target_failures.pop(identity, None)
-                self.target_failure_positions.pop(identity, None)
                 self.target_progress.pop(identity, None)
                 if self.selected_target == identity:
                     self.selected_target = None
@@ -598,7 +610,7 @@ class BehaviourController:
                            "attack_effect_observed"}:
                 self.target_failures.pop(target_identity, None)
                 self.target_failure_positions.pop(target_identity, None)
-            elif outcome in {"movement_away", "no_progress", "blocked_movement"} or proximity_stagnant:
+            elif outcome in {"movement_away", "no_progress", "blocked_movement", "target_lost"} or proximity_stagnant:
                 self.target_failures[target_identity] = self.target_failures.get(
                     target_identity, 0) + 1
                 self.target_failure_positions[target_identity] = (
@@ -664,7 +676,6 @@ class BehaviourController:
         if not self.visible:
             return ()
         candidates = []
-        selected = None
         for kind, identity, detected, priority in self.visible:
             detected = [obj for obj in detected if obj.confidence >= .65]
             if not detected:
@@ -675,26 +686,21 @@ class BehaviourController:
                        if (kind, identity, obj.id) not in self.resolved_targets]
             if not objects:
                 continue
-            existing = next((obj for obj in objects if self.selected_target ==
-                (kind, identity, obj.id)), None)
-            target = existing or min(objects, key=lambda obj:
-                dist(self.player.point, obj.point) if self.player is not None else 0)
-            row = (kind, identity, target, priority)
-            candidates.append(row)
-            if existing is not None:
-                selected = row
+            priority = self._effective_priority(identity, priority)
+            for target in objects:
+                target_identity = kind, identity, target.id
+                failures = self.target_failures.get(target_identity, 0)
+                candidates.append((kind, identity, target, priority, failures))
         if not candidates:
             return ()
-        best = max(candidates, key=lambda row: (row[3],
-            -dist(self.player.point, row[2].point) if self.player is not None else 0))
-        if selected is None:
-            # The old selection is not in the actionable candidate set. Always
-            # fall back to the best available target, including equal priority.
-            selected = best
-            self.selected_target = (selected[0], selected[1], selected[2].id)
-            self.selected_target_point = selected[2].point
-            self.selected_target_size = selected[2].size
-        elif best[3] > selected[3]:
+        eligible = [row for row in candidates
+            if row[4] < TARGET_RESELECTION_FAILURES] or candidates
+        selected = next((row for row in eligible if self.selected_target ==
+            (row[0], row[1], row[2].id)), None)
+        best = max(eligible, key=lambda row: (row[3],
+            -dist(self.player.point, row[2].point) if self.player is not None else 0,
+            -row[4]))
+        if selected is None or best[3] > selected[3]:
             selected = best
             self.selected_target = (selected[0], selected[1], selected[2].id)
             self.selected_target_point = selected[2].point
@@ -702,7 +708,96 @@ class BehaviourController:
         else:
             self.selected_target_point = selected[2].point
             self.selected_target_size = selected[2].size
-        return (selected,)
+        return (selected[:4],)
+
+    def _effective_priority(self, descriptor, priority):
+        """Promote collectibles tied to currently critical measured resources."""
+        if not self.strategy:
+            return priority
+        descriptor_map = dict(zip(("colour", "shape", "size"), descriptor))
+        for association in self.strategy.get("resource_associations", ()):
+            if not isinstance(association, dict) or association.get("target") != descriptor_map:
+                continue
+            threshold = association.get("critical_threshold")
+            indicator = str(association.get("resource_indicator", "")).casefold()
+            measured = next((value for name, value in self.resource_measurement_values.items()
+                if str(name).casefold() == indicator), None)
+            if (isinstance(threshold, (int, float)) and not isinstance(threshold, bool) and
+                    isinstance(measured, (int, float)) and measured <= threshold):
+                return 1.0
+        return priority
+
+    def _has_pending_collection_for_resource(self, resource_name, action_ids):
+        name = str(resource_name).strip().casefold()
+        action_ids = set(action_ids)
+        associations = self.strategy.get("resource_associations", ()) if self.strategy else ()
+        for identity, pending in self.pending_achievement_confirmations.items():
+            kind, descriptor, _target_id = identity
+            if kind != "collect" or name not in _target_resource_names(descriptor, associations):
+                continue
+            if any(action_id in action_ids and evidence.get("target_disappeared_near")
+                    for action_id, evidence in pending.items()):
+                return True
+        return False
+
+    def _record_resource_depletion(self, request_id, resource_changes, action_ids,
+                                   measurement_interval):
+        if request_id in self.resource_depletion_processed_requests:
+            return
+        self.resource_depletion_processed_requests.add(request_id)
+        while len(self.resource_depletion_processed_requests) > 128:
+            self.resource_depletion_processed_requests.pop()
+        if (not isinstance(measurement_interval, (list, tuple)) or
+                len(measurement_interval) != 2 or not action_ids):
+            return
+        start, end = measurement_interval
+        if (not isinstance(start, (int, float)) or not isinstance(end, (int, float)) or
+                not isfinite(start) or not isfinite(end) or end <= start):
+            return
+        for name, change in resource_changes.items():
+            if (not isinstance(change, (int, float)) or isinstance(change, bool) or
+                    not isfinite(change) or change >= 0 or
+                    self._has_pending_collection_for_resource(name, action_ids)):
+                continue
+            samples = self.resource_depletion_samples.setdefault(
+                str(name).strip().casefold(), deque(maxlen=9))
+            samples.append(-float(change) / len(action_ids))
+
+    def _resource_gain_exceeds_expected_use(self, descriptor, resource_changes,
+                                            action_count):
+        return any(row["sufficient"] and row["exceeds_expected_use"]
+            for row in self._resource_use_estimates(descriptor, resource_changes,
+                                                    action_count))
+
+    def _resource_use_estimates(self, descriptor, resource_changes, action_count):
+        if action_count <= 0:
+            return []
+        names = _target_resource_names(descriptor,
+            self.strategy.get("resource_associations", ()) if self.strategy else ())
+        estimates = []
+        for name, change in resource_changes.items():
+            normalized = str(name).strip().casefold()
+            samples = self.resource_depletion_samples.get(normalized, ())
+            if (normalized not in names or not isinstance(change, (int, float)) or
+                    isinstance(change, bool) or not isfinite(change)):
+                continue
+            sufficient = len(samples) >= 2
+            expected_use = median(samples) * action_count if samples else None
+            residual_gain = (float(change) + expected_use
+                if expected_use is not None else None)
+            minimum_residual = (max(1.0, expected_use * .25)
+                if expected_use is not None else None)
+            estimates.append({
+                "resource_indicator": str(name),
+                "sample_count": len(samples),
+                "expected_use": expected_use,
+                "residual_gain": residual_gain,
+                "minimum_residual": minimum_residual,
+                "sufficient": sufficient,
+                "exceeds_expected_use": bool(sufficient and
+                    residual_gain > minimum_residual),
+            })
+        return estimates
 
     def _expected_direction(self, keys):
         direction = [0.0, 0.0]
@@ -1059,7 +1154,7 @@ class BehaviourController:
         oscillating = any(node == source and keys in {
             direct_keys, *self._movement_controls()} and expiry > self.now
             for (node, keys), expiry in self.oscillating_edges.items())
-        stagnant = self.target_failures.get(identity, 0) >= 2
+        stagnant = self.target_failures.get(identity, 0) >= NAVIGATION_RECOVERY_FAILURES
         should_plan = direct_blocked or stagnant or oscillating
         if (moving or close) and not (stagnant or oscillating):
             plan = {"mode": "reactive", "keys": None, "route": (),
@@ -1169,6 +1264,11 @@ class BehaviourController:
         """Attach positive, execution-attributed objective evidence to action targets."""
         if not isinstance(measurements, dict):
             return []
+        for row in measurements.get("indicator_values", ()) or ():
+            if (isinstance(row, dict) and isinstance(row.get("name"), str) and
+                    isinstance(row.get("value"), (int, float)) and
+                    not isinstance(row.get("value"), bool) and isfinite(row["value"])):
+                self.resource_measurement_values[row["name"]] = float(row["value"])
         try:
             reward = float(measurements.get("reward") or 0)
         except (TypeError, ValueError):
@@ -1178,13 +1278,11 @@ class BehaviourController:
         resource_changes = dict(measurements.get("resource_indicator_changes") or {})
         attributed_action_ids = tuple(str(action_id) for action_id in
             measurements.get("attributed_action_ids", ()) or ())
-        matching_resource_increased = any(
-            kind == "collect" and _target_resource_increased(descriptor, resource_changes,
-                self.strategy.get("resource_associations", ()) if self.strategy else ())
-            for action_id in attributed_action_ids
-            for kind, descriptor, _target_id in self.action_targets.get(action_id, ()))
-        if not isfinite(reward) or (reward <= 0 and not matching_resource_increased):
+        attributed_action_ids = tuple(dict.fromkeys(attributed_action_ids))
+        if not isfinite(reward):
             return []
+        self._record_resource_depletion(request_id, resource_changes,
+            attributed_action_ids, measurements.get("measurement_interval_s"))
         confirmed = []
         for action_id in attributed_action_ids:
             dedupe_key = (request_id, action_id)
@@ -1198,9 +1296,15 @@ class BehaviourController:
                 identity = kind, descriptor, target_id
                 evidence = self.pending_achievement_confirmations.get(identity, {}).get(
                     action_id, {})
-                resource_increased = (kind == "collect" and
+                resource_use_estimate = (self._resource_use_estimates(descriptor,
+                    resource_changes, len(attributed_action_ids))
+                    if kind == "collect" and evidence.get("target_disappeared_near")
+                    else [])
+                resource_increased = (kind == "collect" and (
                     _target_resource_increased(descriptor, resource_changes,
-                        self.strategy.get("resource_associations", ()) if self.strategy else ()))
+                        self.strategy.get("resource_associations", ()) if self.strategy else ()) or
+                    any(row["sufficient"] and row["exceeds_expected_use"]
+                        for row in resource_use_estimate)))
                 target_positive = resource_increased or bool(
                     evidence.get("target_specific_positive"))
                 if resource_increased:
@@ -1220,15 +1324,27 @@ class BehaviourController:
                     outcome = "objective_measurement_unconfirmed"
                 else:
                     outcome = "objective_progress_confirmed"
-                if target_positive:
+                if outcome == "collection_confirmed" or (
+                        target_positive and outcome == "objective_progress_confirmed"):
                     self.target_failures.pop(identity, None)
                     self.target_failure_positions.pop(identity, None)
+                elif (kind == "collect" and outcome == "objective_measurement_unconfirmed" and
+                        any(str(name).strip().casefold() in _target_resource_names(descriptor,
+                            self.strategy.get("resource_associations", ())
+                            if self.strategy else ()) for name in resource_changes)):
+                    failure_key = (request_id, identity)
+                    if failure_key not in self.measurement_failed_targets:
+                        self.measurement_failed_targets.add(failure_key)
+                        self.target_failures[identity] = self.target_failures.get(identity, 0) + 1
+                        self.target_failure_positions[identity] = (
+                            evidence.get("target_point") or self.selected_target_point)
                 row = {"behaviour": kind, "target_id": target_id,
                     "descriptor": descriptor, "outcome": outcome,
                     "action_id": action_id,
                     "measurement_request_id": request_id,
                     "indicator_changes": indicator_changes,
-                    "resource_indicator_changes": resource_changes}
+                    "resource_indicator_changes": resource_changes,
+                    "resource_use_estimate": resource_use_estimate}
                 if outcome == "collection_confirmed":
                     self.resolved_targets.add(identity)
                     target_point = next((obj.point for group, descriptor_row, objects, _priority

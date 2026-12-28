@@ -39,7 +39,8 @@ SCHEMA = _object(
         motion=_enum("discrete", "continuous"), aim=_enum("cursor", "movement", "none"),
         attack=BINDING, interact=BINDING, shoot=BINDING),
     guidance=_array(_object(behaviour=_enum(*BEHAVIOURS), target=TARGET, priority=UNIT), 12),
-    resource_associations=_array(_object(target=TARGET, resource_indicator=_text(80)), 12),
+    resource_associations=_array(_object(target=TARGET, resource_indicator=_text(80),
+        critical_threshold=NUMBER), 12),
     shoot={"type": "boolean"},
     gameplay_plan=_text(400), strategic_findings=_text(600),
     score=NUMBER,
@@ -56,7 +57,9 @@ identify objectives, and improve strategy. Identify the controlled player, usefu
 by named colours, with optional shapes and sizes. Identify the player localization mode and supported
 control bindings. Provide persistent behavioural guidance using collect, avoid, approach, attack,
 interact, and shoot. The CPU independently locates objects, navigates, selects actions, and executes
-controls using current visual observations.
+controls using current visual observations. Use navigation feedback (mode, route availability, blocked
+transitions, recovery state, and selected-target failures) to reassess ineffective plans; do not provide
+movement instructions.
 
 Evaluate progress and revise guidance when the current strategy is ineffective. Assign each behavioural
 target a numeric priority from 0 to 1 using the gameplay plan, objective urgency, resource levels, and
@@ -65,9 +68,20 @@ and behavioural guidance focused on the same immediate objective. When battery o
 resource is critically low, prioritize guidance that can restore that resource; when resources permit,
 prioritize collection objectives that advance the score or plan. Do not assign high priority to targets
 that do not support the current immediate objective. For each target whose collection is known to change
-a resource, add a resource_associations entry pairing the complete visual target descriptor with the exact
-objective indicator name; use an empty list when no association is supported by rules, screenshots, or
-measurements. Reassess every retained finding against the newest
+resource, add a resource_associations entry pairing the complete visual target descriptor with the exact
+objective indicator name and a critical_threshold in that indicator's units. Set the threshold to null
+unless rules, screenshots, or measurements support it. The CPU raises that collectible's priority when
+the latest measurement is at or below the threshold and restores its stated priority after recovery.
+Keep the gameplay plan, numeric priorities, and critical thresholds consistent. If you describe a resource
+as critical, its matching collectible must have the highest priority (1.0) among guidance targets that
+can be selected, and its critical_threshold must activate at its current measured value: set the threshold
+at or above that measurement using a value supported by the observed resource level or game evidence.
+Do not call a resource critical while assigning its collectible a lower priority than a non-critical
+target, or while setting a threshold that leaves the current measurement below no activation condition.
+If the evidence does not support an immediately actionable threshold, describe the resource as at risk
+rather than critical. Keep the immediate objective in gameplay_plan aligned with that highest-priority
+collectible.
+Use an empty list when no association is supported. Reassess every retained finding against the newest
 screenshots, measurements, and gameplay feedback. Keep findings that remain supported, update findings
 when evidence changes, and omit findings that are contradicted or resolved. Prefer current measurements
 over older carried-forward values, and state uncertainty when evidence is insufficient. Explicitly return

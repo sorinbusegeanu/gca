@@ -116,6 +116,40 @@ def test_detector_expires_dormant_track_after_real_time_bound():
     assert replacement.id != original.id
 
 
+def test_detector_reacquires_track_after_more_than_two_missed_observations():
+    detector = Detector()
+
+    def frame(present):
+        image = np.zeros((160, 240, 3), np.uint8)
+        if present:
+            cv2.circle(image, (80, 80), 7, (0, 255, 0), -1)
+        return image
+
+    original = detector.detect(frame(True), ("green", None, None), now=1.0)[0]
+    for index in range(1, 5):
+        detector.detect(frame(False), ("green", None, None), now=1.0 + index * .1)
+    reacquired = detector.detect(frame(True), ("green", None, None), now=1.5)[0]
+
+    assert reacquired.id == original.id
+
+
+@pytest.mark.parametrize("offsets", [
+    ((-12, 0), (12, 0), (0, -12), (0, 12)),
+    ((-9, -9), (9, -9), (-9, 9), (9, 9)),
+])
+def test_detector_keeps_animated_irregular_pink_flower_candidates(offsets):
+    frame = np.zeros((200, 300, 3), np.uint8)
+    centre = (150, 100)
+    pink = (145, 124, 209)
+    for dx, dy in offsets:
+        cv2.circle(frame, (centre[0] + dx, centre[1] + dy), 7, pink, -1)
+    cv2.circle(frame, centre, 5, pink, -1)
+
+    detections = Detector().detect(frame, ("pink", "round", "small"), now=1.0)
+
+    assert detections, "shape constraints should not drop a colour-matched animated sprite"
+
+
 def test_detector_matches_every_geometrically_eligible_reacquisition_before_dummy():
     detector = Detector()
 
@@ -365,6 +399,7 @@ def test_cpu_uses_each_candidate_action_duration_for_prediction(monkeypatch):
 
 
 def test_validated_movement_graph_records_cost_and_reset_clears_spatial_knowledge():
+    from collections import deque
     from agents._gcav4.behaviour import BehaviourController, Movement
 
     cpu = BehaviourController()
@@ -386,8 +421,17 @@ def test_validated_movement_graph_records_cost_and_reset_clears_spatial_knowledg
     assert cpu.navigation_graph.nodes[source]["position"] == (60, 100)
     assert cpu.navigation_graph.nodes[destination]["visits"] == 1
 
+    cpu.resource_depletion_samples["battery"] = deque((1.0, 1.1), maxlen=9)
+    cpu.resource_depletion_processed_requests.add("cost-1")
+    cpu.resource_measurement_values["Battery"] = 8.0
+    cpu.pending_achievement_confirmations[("collect", ("orange", None, "small"), 8)] = {
+        "pickup-step": {"target_disappeared_near": True}}
     cpu.reset_episode_context()
     assert cpu.navigation_graph.number_of_nodes() == 0
+    assert list(cpu.resource_depletion_samples["battery"]) == [1.0, 1.1]
+    assert cpu.resource_depletion_processed_requests == {"cost-1"}
+    assert cpu.resource_measurement_values == {}
+    assert cpu.pending_achievement_confirmations == {}
 
 
 def test_navigation_resolution_changes_only_with_rebuild_and_reindexes_all_history():
@@ -1267,7 +1311,6 @@ def test_repeated_blocked_route_retains_target_and_promotes_lateral_detour():
     image = np.zeros((200, 300, 3), np.uint8)
     cv2.circle(image, (150, 100), 7, (0, 255, 255), -1)
     cv2.circle(image, (175, 100), 7, (0, 133, 255), -1)
-    cv2.circle(image, (235, 100), 7, (0, 133, 255), -1)
     screenshot = cv2.imencode(".png", image)[1].tobytes()
     cpu.observe(screenshot, 1.0)
     blocked_id = cpu.targets()[0][2].id
@@ -1287,6 +1330,74 @@ def test_repeated_blocked_route_retains_target_and_promotes_lateral_detour():
     assert cpu.target_failures.get(("collect", ("orange", None, "small"), blocked_id), 0) == 3
     _, detour_score, _, detour_behaviours = cpu.evaluate(_step("ArrowUp"), selected)
     assert detour_score > 0 and "collect" in detour_behaviours
+
+
+def test_repeated_target_failures_reselect_an_actionable_same_descriptor_object():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    strategy = _strategy()
+    strategy["guidance"] = [strategy["guidance"][0]]
+    cpu.install(strategy)
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    first = Object(2, (130, 100), 12, .95, None)
+    alternative = Object(3, (210, 100), 12, .95, None)
+    descriptor = ("orange", None, "small")
+    identity = ("collect", descriptor, first.id)
+    cpu.visible = [("collect", descriptor, [first, alternative], .8)]
+    cpu.selected_target = identity
+    cpu.selected_target_point = first.point
+    cpu.target_failures[identity] = 6
+
+    selected = cpu.targets()
+
+    assert selected[0][2].id == alternative.id
+    assert cpu.selected_target == ("collect", descriptor, alternative.id)
+
+
+def test_target_reselection_waits_beyond_initial_navigation_recovery_failures():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    strategy = _strategy()
+    strategy["guidance"] = [strategy["guidance"][0]]
+    cpu.install(strategy)
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    current = Object(2, (130, 100), 12, .95, None)
+    alternative = Object(3, (210, 100), 12, .95, None)
+    descriptor = ("orange", None, "small")
+    identity = ("collect", descriptor, current.id)
+    cpu.visible = [("collect", descriptor, [current, alternative], .8)]
+    cpu.selected_target = identity
+    cpu.target_failures[identity] = 2
+
+    selected = cpu.targets()
+
+    assert selected[0][2].id == current.id
+    assert cpu.selected_target == identity
+
+
+def test_repeated_target_failures_keep_recovery_target_without_alternative():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    strategy = _strategy()
+    strategy["guidance"] = [strategy["guidance"][0]]
+    cpu.install(strategy)
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    target = Object(2, (130, 100), 12, .95, None)
+    descriptor = ("orange", None, "small")
+    identity = ("collect", descriptor, target.id)
+    cpu.visible = [("collect", descriptor, [target], .8)]
+    cpu.selected_target = identity
+    cpu.target_failures[identity] = 3
+
+    selected = cpu.targets()
+
+    assert selected[0][2].id == target.id
 
 
 def test_positive_objective_measurement_confirms_correlated_target_progress():
@@ -1581,6 +1692,36 @@ def test_null_measurements_retain_last_valid_score_and_resource_values_once():
     assert policy._last_score == 17
 
 
+def test_empty_indicator_redetection_preserves_resource_classification_for_feedback():
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    policy._objective_indicators = [
+        {"name": "Battery", "kind": "resource", "bbox_normalized": [.02, .01, .2, .04]},
+        {"name": "Score", "kind": "score", "bbox_normalized": [.3, .01, .4, .04]},
+    ]
+    policy._last_measurements = {"score": 2, "indicator_values": [
+        {"name": "Battery", "value": 14, "max_value": 50},
+        {"name": "Score", "value": 2, "max_value": None},
+    ]}
+
+    result = policy._apply_strategic_measurements({
+        "score": 2,
+        "indicator_values": [
+            {"name": "Battery", "value": 8, "max_value": 50},
+            {"name": "Score", "value": 2, "max_value": None},
+        ],
+        "gameplay_failures": [],
+        "objective_indicators": [],
+        "gameplay_plan": "",
+    }, {"request_id": "empty-redetection", "measurement_interval_s": [80, 90]}, None)
+
+    assert result["indicator_changes"]["Battery"] == -6
+    assert result["resource_indicator_changes"] == {"Battery": -6}
+    assert {row["name"]: row["kind"] for row in policy._objective_indicators} == {
+        "Battery": "resource", "Score": "score"}
+
+
 def test_active_lifecycle_allows_cpu_actions_and_discrete_settling_waits():
     import asyncio
     from types import SimpleNamespace
@@ -1649,9 +1790,9 @@ def _strategy(*, mode="visual", colour="yellow"):
                                                       "size": "small"}, "priority": 0.5}],
         "resource_associations": [
             {"target": {"colour": "orange", "shape": None, "size": "small"},
-             "resource_indicator": "Battery"},
+             "resource_indicator": "Battery", "critical_threshold": None},
             {"target": {"colour": "pink", "shape": None, "size": "small"},
-             "resource_indicator": "Nutrients"}],
+             "resource_indicator": "Nutrients", "critical_threshold": None}],
         "shoot": False, "gameplay_plan": "Collect nearby objects.", "strategic_findings": "",
         "score": None, "objective_indicators": [], "indicator_values": [], "gameplay_failures": [],
     }
@@ -1690,6 +1831,10 @@ def test_v8_validates_contract_and_explicit_controls():
     guidance_schema = __import__("agents._gcav4.prompt_v8",
         fromlist=["response_schema"]).response_schema()["properties"]["guidance"]
     assert guidance_schema["items"]["required"] == ["behaviour", "target", "priority"]
+    association_schema = __import__("agents._gcav4.prompt_v8",
+        fromlist=["response_schema"]).response_schema()["properties"]["resource_associations"]
+    assert association_schema["items"]["required"] == [
+        "target", "resource_indicator", "critical_threshold"]
     assert "resource_associations" in strategy
     assert "priority" in SYSTEM.lower()
     strategy = _strategy()
@@ -2440,7 +2585,7 @@ def test_selected_target_is_released_when_detection_disappears():
     assert cpu.targets() == ()
     assert cpu.selected_target is None
     cpu.observe(_frame(), 1.4)
-    assert cpu.targets()[0][2].id != target_id
+    assert cpu.targets()[0][2].id == target_id
 
 
 def test_reliably_reacquired_target_restores_selection_eligibility():
@@ -2482,6 +2627,66 @@ def test_gameplay_feedback_publishes_selected_target_identity_and_relative_posit
     assert feedback["selected_target"]["relative_position_normalized"] == [.2, .2]
 
 
+def test_gameplay_feedback_publishes_navigation_recovery_state():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+    from agents._gcav4.strategy import Strategy
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    target = Object(7, (160, 140), 12, .95, None)
+    identity = ("collect", ("orange", None, "small"), target.id)
+    cpu.visible = [(identity[0], identity[1], [target], .8)]
+    cpu.selected_target = identity
+    cpu.target_failures[identity] = 3
+    cpu.navigation_plan = {"mode": "frontier", "keys": ("ArrowLeft",),
+        "route": ((10, 10),), "frontier": (10, 10)}
+    cpu.blocked_transition_history.extend([
+        {"origin": (100, 100), "keys": ("ArrowUp",)},
+        {"origin": (100, 100), "keys": ("ArrowUp",)},
+    ])
+
+    feedback = Strategy._gameplay_feedback(type("Policy", (), {
+        "behaviour": cpu, "_last_measurements": None})())
+
+    assert feedback["navigation"] == {
+        "mode": "frontier", "route_available": False,
+        "repeated_blocked_transitions": 1, "recovery_active": True,
+        "selected_target_failure_count": 3}
+
+
+def test_recovery_navigation_control_is_the_control_selected_for_execution():
+    from agents._gcav4.agent import GcaV4Policy
+    from agents._gcav4.perception import Object
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    policy._game_info = {"width": 300, "height": 200}
+    policy._viewport = (300, 200)
+    cpu = policy.behaviour
+    cpu.install(_strategy())
+    cpu.player = Object(1, (200, 100), 12, .95, None)
+    descriptor = ("orange", None, "small")
+    target = Object(2, (120, 100), 12, .95, None)
+    cpu.visible = [("collect", descriptor, [target], .7)]
+    identity = ("collect", descriptor, target.id)
+    cpu.target_failures[identity] = 2
+    cpu.navigation_decision = lambda *_args, **_kwargs: {
+        "mode": "frontier", "keys": ("ArrowLeft",),
+        "route": ((20, 10),), "frontier": (20, 10), "target": identity}
+
+    choice = policy.behaviour_choice({
+        ("keys", ("ArrowDown",)): 4.0,
+        ("keys", ("ArrowLeft",)): 1.0,
+        ("keys", ("ArrowRight",)): .5,
+        ("keys", ("ArrowUp",)): .4,
+        ("idle",): .1,
+    })
+
+    assert choice["navigation"]["mode"] == "frontier"
+    assert choice["step"]["keys"] == ["ArrowLeft"]
+
+
 def test_target_disappearance_is_not_reported_as_successful_collection():
     from agents._gcav4.behaviour import BehaviourController
     from agents._gcav4.perception import Object
@@ -2505,6 +2710,86 @@ def test_target_disappearance_is_not_reported_as_successful_collection():
         "indicator_changes": {"Battery": 1},
         "resource_indicator_changes": {"Battery": 1}})
     assert feedback[0]["outcome"] == "collection_confirmed"
+
+
+def test_unconfirmed_collection_measurements_accumulate_target_recovery_failures_once_per_request():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    descriptor = ("orange", None, "small")
+    identity = ("collect", descriptor, 2)
+    for action_id in ("collect-1", "collect-2"):
+        cpu.action_targets[action_id] = (identity,)
+    measurement = {"reward": -.2, "attributed_action_ids": ["collect-1", "collect-2"],
+        "resource_indicator_changes": {"Battery": -3}}
+
+    first = cpu.apply_measurement_feedback({**measurement, "request_id": "interval-1"})
+    assert first and all(row["outcome"] == "objective_measurement_unconfirmed" for row in first)
+    assert cpu.target_failures[identity] == 1
+    assert cpu.apply_measurement_feedback({**measurement, "request_id": "interval-1"}) == []
+    second = cpu.apply_measurement_feedback({**measurement, "request_id": "interval-2"})
+
+    assert second
+    assert cpu.target_failures[identity] == 2
+    cpu.player = Object(1, (200, 100), 12, .95, None)
+    target = Object(2, (120, 100), 12, .95, None)
+    cpu.visible = [("collect", descriptor, [target], .7)]
+    assert cpu.navigation_decision((("collect", descriptor, target, .7),))["mode"] in {
+        "astar", "frontier"}
+
+
+def test_target_failure_history_survives_temporary_detection_loss():
+    from agents._gcav4.behaviour import BehaviourController
+
+    cpu = BehaviourController()
+    strategy = _strategy()
+    strategy["guidance"] = [strategy["guidance"][0]]
+    cpu.install(strategy)
+    cpu.observe(_frame(), 1.0)
+    target_id = cpu.visible[0][2][0].id
+    identity = ("collect", ("orange", None, "small"), target_id)
+    cpu.target_failures[identity] = 2
+    cpu.target_failure_positions[identity] = (175, 100)
+
+    for timestamp in (1.1, 1.2, 1.3):
+        cpu.observe(_frame(collection=False), timestamp)
+
+    assert identity not in cpu.target_misses
+    assert cpu.target_failures[identity] == 2
+    assert cpu.target_failure_positions[identity] == (175, 100)
+
+
+def test_critical_resource_threshold_dynamically_promotes_and_restores_target_priority():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    strategy = _strategy()
+    strategy["guidance"] = [
+        {"behaviour": "collect", "target": {"colour": "orange", "shape": None,
+            "size": "small"}, "priority": .55},
+        {"behaviour": "collect", "target": {"colour": "pink", "shape": None,
+            "size": "small"}, "priority": .8},
+    ]
+    strategy["resource_associations"] = [{
+        "target": {"colour": "orange", "shape": None, "size": "small"},
+        "resource_indicator": "Battery", "critical_threshold": 12.0}]
+    cpu.install(strategy)
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    orange = Object(2, (160, 100), 12, .95, None)
+    pink = Object(3, (120, 100), 12, .95, None)
+    cpu.visible = [("collect", ("orange", None, "small"), [orange], .55),
+        ("collect", ("pink", None, "small"), [pink], .8)]
+
+    cpu.apply_measurement_feedback({"request_id": "low-battery", "reward": 0,
+        "indicator_values": [{"name": "Battery", "value": 8, "max_value": 50}]})
+    assert cpu.targets()[0][1] == ("orange", None, "small")
+
+    cpu.apply_measurement_feedback({"request_id": "battery-recovered", "reward": 0,
+        "indicator_values": [{"name": "Battery", "value": 20, "max_value": 50}]})
+    assert cpu.targets()[0][1] == ("pink", None, "small")
 
 
 def test_measurement_feedback_separates_resource_indicators_from_score_changes():
@@ -2551,6 +2836,88 @@ def test_objective_feedback_is_deduplicated_by_action_and_measurement_request():
     assert len(second) == 1
 
 
+def test_collection_feedback_accounts_for_measured_resource_use_per_action():
+    from agents._gcav4.behaviour import BehaviourController
+
+    cpu = BehaviourController()
+    strategy = _strategy()
+    strategy["resource_associations"] = [{
+        "target": {"colour": "orange", "shape": None, "size": "small"},
+        "resource_indicator": "Battery", "critical_threshold": 12.0}]
+    cpu.install(strategy)
+
+    for request_id in ("drain-1", "drain-2"):
+        cpu.apply_measurement_feedback({
+            "request_id": request_id,
+            "measurement_interval_s": [0.0, 10.0] if request_id == "drain-1"
+                else [10.0, 20.0],
+            "resource_indicator_changes": {"Battery": -10.0},
+            "attributed_action_ids": [f"{request_id}-{index}" for index in range(10)],
+            "reward": 0,
+        })
+
+    identity = ("collect", ("orange", None, "small"), 7)
+    cpu.action_targets["pickup-step"] = (identity,)
+    cpu.pending_achievement_confirmations[identity] = {
+        "pickup-step": {"target_disappeared_near": True}}
+    result = cpu.apply_measurement_feedback({
+        "request_id": "pickup-measurement",
+        "measurement_interval_s": [20.0, 30.0],
+        "resource_indicator_changes": {"Battery": -6.0},
+        "attributed_action_ids": [
+            *[f"pickup-context-{index}" for index in range(10)], "pickup-step"],
+        "reward": 0,
+    })
+
+    assert result[0]["outcome"] == "collection_confirmed"
+    assert result[0]["resource_use_estimate"] == [{
+        "resource_indicator": "Battery", "sample_count": 2,
+        "expected_use": pytest.approx(11.0), "residual_gain": pytest.approx(5.0),
+        "minimum_residual": pytest.approx(2.75), "sufficient": True,
+        "exceeds_expected_use": True,
+    }]
+    assert identity in cpu.resolved_targets
+    assert identity not in cpu.pending_achievement_confirmations
+    assert len(cpu.resource_depletion_samples["battery"]) == 2
+
+
+def test_collection_feedback_keeps_unexplained_resource_loss_unconfirmed():
+    from agents._gcav4.behaviour import BehaviourController
+
+    cpu = BehaviourController()
+    strategy = _strategy()
+    strategy["resource_associations"] = [{
+        "target": {"colour": "orange", "shape": None, "size": "small"},
+        "resource_indicator": "Battery", "critical_threshold": 12.0}]
+    cpu.install(strategy)
+    for request_id in ("drain-1", "drain-2"):
+        cpu.apply_measurement_feedback({
+            "request_id": request_id,
+            "measurement_interval_s": [0.0, 10.0] if request_id == "drain-1"
+                else [10.0, 20.0],
+            "resource_indicator_changes": {"Battery": -10.0},
+            "attributed_action_ids": [f"{request_id}-{index}" for index in range(10)],
+            "reward": 0,
+        })
+
+    identity = ("collect", ("orange", None, "small"), 7)
+    cpu.action_targets["pickup-step"] = (identity,)
+    cpu.pending_achievement_confirmations[identity] = {
+        "pickup-step": {"target_disappeared_near": True}}
+    result = cpu.apply_measurement_feedback({
+        "request_id": "no-gain-measurement",
+        "resource_indicator_changes": {"Battery": -11.0},
+        "attributed_action_ids": [
+            *[f"no-gain-context-{index}" for index in range(10)], "pickup-step"],
+        "reward": 0,
+    })
+
+    assert result[0]["outcome"] == "objective_measurement_unconfirmed"
+    assert identity not in cpu.resolved_targets
+    assert cpu.pending_achievement_confirmations[identity]["pickup-step"][
+        "target_disappeared_near"] is True
+
+
 def test_alternating_opposite_movements_use_net_progress_for_same_target():
     from agents._gcav4.behaviour import BehaviourController
     from agents._gcav4.perception import Object
@@ -2582,10 +2949,14 @@ def test_alternating_opposite_movements_use_net_progress_for_same_target():
 def test_v8_prompt_aligns_priority_with_resource_urgency_and_refreshes_findings():
     from agents._gcav4 import prompt_v8
 
-    assert "battery" in prompt_v8.SYSTEM.casefold()
-    assert "same immediate objective" in prompt_v8.SYSTEM.casefold()
-    assert "reassess" in prompt_v8.SYSTEM.casefold()
-    assert "contradicted" in prompt_v8.SYSTEM.casefold()
+    prompt = " ".join(prompt_v8.SYSTEM.casefold().split())
+    assert "battery" in prompt
+    assert "same immediate objective" in prompt
+    assert "if you describe a resource as critical" in prompt
+    assert "threshold must activate at its current measured value" in prompt
+    assert "highest priority" in prompt
+    assert "reassess" in prompt
+    assert "contradicted" in prompt
 
 
 def test_reached_visible_target_is_not_immediately_selected_again():
@@ -2712,7 +3083,7 @@ def test_collection_measurements_require_resource_matching_target_behaviour():
         "attributed_action_ids": ["battery-action-matched"], "reward": .4,
         "resource_indicator_changes": {"Battery": 2}})
     assert battery_evidence[0]["outcome"] == "resource_change_unconfirmed"
-    assert battery_identity not in battery_cpu.target_failures
+    assert battery_cpu.target_failures[battery_identity] == 2
 
     flower_cpu, flower = controller_for("pink", "flower-action")
     unrelated = flower_cpu.apply_measurement_feedback({"request_id": "battery",
@@ -2972,7 +3343,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.2.2-GCA-Starter"
+    assert label == "V4.2.10-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

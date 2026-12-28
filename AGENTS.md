@@ -237,9 +237,14 @@ The suite covers V4 policy behavior, browser/runtime interfaces, inference,
 perception, action execution, lifecycle handling, benchmark reporting, ABTI and
 trace persistence. It excludes tests for retired agent generations and unrelated
 dataset or training workflows.
-- Document architectural decisions, assumptions and known limitations.
 - Maintain backward compatibility where practical.
-- Update architecture documentation when the architecture changes.
+- Maintain `docs/gca_v4_architecture.md` as a concise description of the current
+  architecture. Update it only when architectural components, responsibilities,
+  interfaces or interactions materially change. Integrate those changes into the
+  relevant existing sections and replace outdated descriptions. Use Git commits
+  as the implementation history; do not append version-specific changes, bug
+  fixes, implementation summaries or chronological change logs to the architecture
+  documentation.
 - Update `README.md` when installation, configuration or execution instructions change.
 
 ## 11. Historical documentation
@@ -284,7 +289,7 @@ For each assigned initiative:
 3. Implement the requested capability within the existing architecture.
 4. Add or update tests.
 5. Execute relevant validation.
-6. Update documentation.
+6. Update relevant documentation when the change affects its documented subject.
 7. Report implementation results, test results, architectural decisions and remaining issues.
 
 Maintain a clear distinction between implemented, experimentally validated and planned capabilities.

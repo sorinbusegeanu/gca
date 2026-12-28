@@ -429,7 +429,19 @@ class GcaV4GameplayMixin:
                        if controller.reliability else 0.7)
         weight = self._guidance_weight * confidence * max(0.2, min(1.0, reliability))
         available = {arm: value for arm, value in scores.items() if arm not in blocked_arms}
-        selected = combine_scores(available or scores, behaviour_scores, weight)
+        selection_pool = available or scores
+        selected = combine_scores(selection_pool, behaviour_scores, weight)
+        navigation = (proposals[selected][3] if selected in proposals else {})
+        route_keys = tuple(navigation.get("keys") or ())
+        recovery_mode = navigation.get("mode") in {"astar", "frontier"}
+        if recovery_mode and route_keys:
+            route_arms = [arm for arm in selection_pool if
+                controller.movement_keys(steps[arm]) == route_keys]
+            if route_arms:
+                # Recovery exists because reactive actions have failed or a
+                # transition is blocked. Keep UCB arbitration over viable route
+                # actions, but do not let unrelated exploration cancel the plan.
+                selected = max(route_arms, key=lambda arm: scores.get(arm, float("-inf")))
         self._last_guidance_weight = weight
         controller.navigation_plan = proposals[selected][3]
         return {"arm": selected, "step": proposals[selected][0],
@@ -452,7 +464,7 @@ class GcaV4GameplayMixin:
                        if action.get("x") is not None and action.get("y") is not None else {})}
         return type("V4Decision", (), {"controller_id": self.backend,
             "decision": Decision(plan=ActionPlan(actions=[canonical] if canonical else []), note=note,
-                provider_metadata={"agent_version": "V4.2.2", "source": note})})()
+                provider_metadata={"agent_version": "V4.2.3", "source": note})})()
 
     def _apply_strategic_measurements(self, parsed, source, observation):
         request_id = source.get("request_id")
@@ -529,7 +541,17 @@ class GcaV4GameplayMixin:
             share = max(-1.0, min(1.0, reward)) / len(confirmed)
             for action in confirmed:
                 self.explorer._credit_arm(action["arm"], share)
-        self._objective_indicators = parsed.get("objective_indicators", self._objective_indicators)
+        discovered_indicators = parsed.get("objective_indicators", ()) or ()
+        if discovered_indicators:
+            merged_indicators = {
+                str(row.get("name", "")).casefold(): dict(row)
+                for row in self._objective_indicators
+                if isinstance(row, Mapping) and isinstance(row.get("name"), str)
+            }
+            for row in discovered_indicators:
+                if isinstance(row, Mapping) and isinstance(row.get("name"), str):
+                    merged_indicators[row["name"].casefold()] = dict(row)
+            self._objective_indicators = list(merged_indicators.values())[:24]
         score_observed_at = (source.get("source_timestamp_s")
             if isinstance(reported_score, (int, float)) and not isinstance(reported_score, bool)
             else old_measurements.get("score_observed_at_s"))

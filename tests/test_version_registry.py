@@ -37,11 +37,11 @@ def test_registered_version_resolution_preserves_explicit_version():
 
 
 
-def test_gcastarter_v422_is_the_active_default_benchmark_profile():
+def test_gcastarter_v4210_is_the_active_default_benchmark_profile():
     from gca.gga_benchmark import (_version_execution_profile,
         latest_registered_version, resolve_registered_version)
 
-    assert latest_registered_version("gcastarter") == "V4.2.2-GCA-Starter"
+    assert latest_registered_version("gcastarter") == "V4.2.10-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.3") == "V4.0.3-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.4") == "V4.0.4-GCA-Starter"
@@ -57,10 +57,30 @@ def test_gcastarter_v422_is_the_active_default_benchmark_profile():
     assert resolve_registered_version("gcastarter", "V4.2.0") == "V4.2.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.2.1") == "V4.2.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.2.2") == "V4.2.2-GCA-Starter"
-    active = _version_execution_profile("V4.2.2-GCA-Starter")
-    assert active["starter_version"] == "V4.2.2"
+    assert resolve_registered_version("gcastarter", "V4.2.3") == "V4.2.3-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.2.4") == "V4.2.4-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.2.5") == "V4.2.5-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.2.6") == "V4.2.6-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.2.7") == "V4.2.7-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.2.8") == "V4.2.8-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.2.9") == "V4.2.9-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.2.10") == "V4.2.10-GCA-Starter"
+    current = _version_execution_profile("V4.2.10-GCA-Starter")
+    assert current["starter_version"] == "V4.2.10"
+    assert "six failures" in current["profile_description"]
+    assert "resource-use estimates" in current["profile_description"]
+    assert "preserves previously discovered objective indicator semantics" in current[
+        "profile_description"]
+    active = _version_execution_profile("V4.2.7-GCA-Starter")
+    assert active["starter_version"] == "V4.2.7"
+    assert "bounded temporal gaps" in active["profile_description"]
+    assert "critical resources" in active["profile_description"]
     assert "strategic resource mappings" in active["profile_description"]
     assert "filtered Kalman positions" in active["profile_description"]
+    assert "activation thresholds" in active["profile_description"]
+    assert "per-action resource use" in active["profile_description"]
+    assert "across lifecycle recovery" in active["profile_description"]
+    assert "same-descriptor targets" in active["profile_description"]
     active = _version_execution_profile("V4.2.0-GCA-Starter")
     assert active["starter_version"] == "V4.2.0"
     assert "elapsed-time Kalman prediction" in active["profile_description"]

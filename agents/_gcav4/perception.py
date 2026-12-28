@@ -134,6 +134,8 @@ class Detector:
         self.ids = count(1)
         self._states = {}
         self._last_timestamp = None
+        # Time is the reacquisition bound. An observation-count cutoff is too
+        # short for animated or briefly occluded sprites at variable FPS.
         self.max_missed_observations = 2
         self.max_dormant_seconds = 2.5
 
@@ -254,8 +256,10 @@ class Detector:
                     size_fit = max(0.0, upper / dimension)
                 else:
                     size_fit = 1.0
-            confidence = .65 + .30 * (.65 * shape_fit + .35 * size_fit)
-            if confidence < .85:
+            # Colour establishes the candidate. Shape and size adjust confidence
+            # without acting as brittle gates for animated or irregular sprites.
+            confidence = .65 + .30 * (.15 + .25 * shape_fit + .60 * size_fit)
+            if confidence < .80:
                 continue
             candidates.append((tuple(map(float, centers[index])), max(w, h), area,
                                confidence))
@@ -280,8 +284,7 @@ class Detector:
         descriptor = tuple(descriptor)
         states = self._states.setdefault(descriptor, {})
         for identifier, state in tuple(states.items()):
-            if (state.missed > self.max_missed_observations or
-                    now - state.last_observed_at > self.max_dormant_seconds):
+            if now - state.last_observed_at > self.max_dormant_seconds:
                 states.pop(identifier, None)
             else:
                 state.predict(now)
@@ -339,7 +342,7 @@ class Detector:
                     displacement = tuple(a - b for a, b in
                         zip(state.state[:2, 0], state.last_observed_point))
                     dormant[identifier] = (state.as_object(displacement), state.missed)
-            elif identifier not in matched:
+            elif identifier not in matched and now - state.last_observed_at > self.max_dormant_seconds:
                 states.pop(identifier, None)
         self.tracks[descriptor] = current
         self.dormant[descriptor] = dormant
