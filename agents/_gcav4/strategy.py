@@ -209,7 +209,9 @@ class Strategy:
         prepared = []
         with TemporaryDirectory(prefix="gca-v9-images-") as directory:
             root = Path(directory)
-            for index, (_timestamp, identifier, source) in enumerate(ordered):
+            for index, entry in enumerate(ordered):
+                _timestamp, identifier, source = entry[:3]
+                context_id = entry[3] if len(entry) > 3 else None
                 if isinstance(source, (bytes, bytearray)):
                     path = root / f"source-{index}.img"
                     path.write_bytes(bytes(source))
@@ -223,7 +225,7 @@ class Strategy:
                         annotate_candidates(image, candidates).save(annotated_path)
                     path = annotated_path
                 image_path = prepare_strategic_screenshot(path, root)
-                prepared.append((identifier, image_path.read_bytes()))
+                prepared.append((identifier, image_path.read_bytes(), context_id))
         return prepared
 
     @staticmethod
@@ -238,7 +240,8 @@ class Strategy:
             return ordered
 
         thumbnails = []
-        for _timestamp, _identifier, source in ordered:
+        for entry in ordered:
+            _timestamp, _identifier, source = entry[:3]
             raw = bytes(source) if isinstance(source, (bytes, bytearray)) else Path(source).read_bytes()
             image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_GRAYSCALE)
             thumbnails.append(cv2.resize(image, (32, 32), interpolation=cv2.INTER_AREA)
@@ -709,19 +712,21 @@ class Strategy:
             system_prompt, prompt, prepared_images, input_tokens, candidates = prepared
             bootstrap = ""
         candidate_metadata = copy.deepcopy(list(candidates))
-        prepared_observation_ids = [identifier for identifier, _ in prepared_images]
+        prepared_observation_ids = [row[0] for row in prepared_images]
         if request_metadata is not None:
             request_metadata["visual_candidates"] = candidate_metadata
             request_metadata["candidate_ids"] = [row["candidate_id"] for row in candidates]
             request_metadata["candidate_source_observation_id"] = source_observation_id
             request_metadata["image_index"] = [
-                {"observation_id": identifier} for identifier in prepared_observation_ids]
+                {"observation_id": row[0],
+                    "context_id": row[2] if len(row) > 2 else None}
+                for row in prepared_images]
             request_metadata["screenshot_observation_ids"] = prepared_observation_ids
             request_metadata["prepared_prompt_text_tokens"] = input_tokens
         if on_prepared is not None:
             on_prepared(request_metadata)
         reply, latency = await self._request(client, prompt,
-            tuple(data for _, data in prepared_images), system_prompt=system_prompt,
+            tuple(row[1] for row in prepared_images), system_prompt=system_prompt,
             max_words=snapshot["max_words"],
             request_id=request_id,
             observation_ids=tuple(prepared_observation_ids),
@@ -730,7 +735,7 @@ class Strategy:
             text_context_messages=([{"role": "user", "content": bootstrap}]
                 if bootstrap else None))
         return ((reply, latency), input_tokens,
-            tuple(identifier for identifier, _ in prepared_images), candidate_metadata)
+            tuple(row[0] for row in prepared_images), candidate_metadata)
 
     async def _request(self, client, prompt, frames, *, system_prompt=None, max_words,
                        request_id=None, observation_ids=(), elapsed_s=None,
@@ -840,8 +845,9 @@ class Strategy:
         if frame is None:
             return
         observation_id = str(observation.observation_id or "")
-        if now - self.last_frame_at >= policy._strategic_screenshot_frequency_s:
-            self.frames.append((now, observation_id, frame))
+        sampled_now = now - self.last_frame_at >= policy._strategic_screenshot_frequency_s
+        if sampled_now:
+            self.frames.append((now, observation_id, frame, generation))
             self.last_frame_at = now
         if self.initial_wait_started_at is None:
             self.initial_wait_started_at = now
@@ -850,30 +856,44 @@ class Strategy:
             return
         if self.inflight is not None or now < self.next_at:
             return
-        cutoff = now - max(0.0, float(policy._strategic_interval_s))
-        entries = [row for row in self.frames if row[1] != observation_id and
-            float(row[0]) >= cutoff]
-        entries.append((now, observation_id, frame))
-        entries = sorted(entries, key=lambda row: float(row[0]))
+        interval = max(0.0, float(policy._strategic_interval_s))
+        cutoff = self.next_at - interval if self.next_at > 0 else now - interval
+        entries = []
+        for row in self.frames:
+            context_id = row[3] if len(row) > 3 else generation
+            if float(row[0]) >= cutoff and context_id == generation:
+                entries.append((*row[:3], context_id))
+        entries.sort(key=lambda row: float(row[0]))
+        if entries:
+            source_timestamp_s, source_observation_id, source_frame, source_generation = entries[-1]
+        else:
+            source_timestamp_s, source_observation_id = now, observation_id
+            source_frame, source_generation = None, generation
         snapshot = self._snapshot(policy, observation)
         snapshot["prompt_variant"] = self.prompt_variant
+        if source_frame is None or source_observation_id != observation_id:
+            snapshot["visual_candidates"] = []
         feedback_count = len(snapshot["feedback"]["behaviour_outcomes"])
         source = {"request_id": uuid4().hex,
             "request_type": f"strategic_{self.prompt_variant}",
-            "prompt_variant": self.prompt_variant, "source_observation_id": observation_id,
-            "model": getattr(policy, "strategic_model_id", None), "source_timestamp_s": now,
+            "prompt_variant": self.prompt_variant,
+            "source_observation_id": source_observation_id,
+            "model": getattr(policy, "strategic_model_id", None),
+            "source_timestamp_s": source_timestamp_s,
             "started_at": time.monotonic(), "feedback_count": feedback_count,
-            "image_index": [{"observation_id": identifier} for _, identifier, _ in entries],
+            "image_index": [{"observation_id": row[1], "context_id": row[3]}
+                for row in entries],
             "source_viewport": tuple(policy.behaviour.viewport),
-            "score_generation": generation, "visual_candidates": [], "candidate_ids": [],
+            "score_generation": source_generation, "context_id": source_generation,
+            "visual_candidates": [], "candidate_ids": [],
             "lifecycle_state": self.latest_lifecycle_snapshot["lifecycle_state"],
             "active_gameplay": bool(active)}
         self.source = source
-        self.source_frame = frame
+        self.source_frame = source_frame
         measurement_started = getattr(policy.behaviour,
             "strategic_measurement_started", None)
         if callable(measurement_started):
-            measurement_started(source["request_id"], now,
+            measurement_started(source["request_id"], source_timestamp_s,
                 policy._strategic_inference_timeout_s)
         policy._emit_debug_event("gca_v4.semantic_grounding", {
             "state": "opportunity", "source_observation_id": observation_id,
@@ -881,25 +901,14 @@ class Strategy:
         self.next_at = now + policy._strategic_interval_s
         self.inflight = asyncio.create_task(self._prepare_and_request(policy.client, snapshot,
             tuple(entries), max_images=self.max_images, request_id=source["request_id"],
-            elapsed_s=now, source_observation_id=observation_id, request_metadata=source,
+            elapsed_s=now, source_observation_id=source_observation_id,
+            request_metadata=source,
             on_prepared=lambda metadata: policy._emit_debug_event("model.request.created", {
                 **metadata, "state": "started", "request_sent": True})),
             name="gca-v9-strategy")
 
     def invalidate_context(self, generation):
-        """Release scheduling state from an obsolete gameplay generation."""
-        if self.inflight is not None:
-            if self.inflight.done() and self.source is not None:
-                self._completed_obsolete.append((self.inflight, self.source,
-                    self.source_frame))
-            else:
-                self.inflight.cancel()
-        self.inflight = None
-        self.source = None
-        self.source_frame = None
-        self.next_at = 0.0
-        self.frames.clear()
-        self.last_frame_at = float("-inf")
+        """Invalidate frame history while allowing the single in-flight request to finish."""
         self.context_generation = generation
         self.latest_lifecycle_snapshot = None
 
@@ -923,7 +932,11 @@ class Strategy:
                 submitted_candidates = source.get("visual_candidates", ())
             else:
                 (reply, latency), input_tokens, image_ids, submitted_candidates = task_result
-            source["image_index"] = [{"observation_id": identifier} for identifier in image_ids]
+            context_by_observation = {row.get("observation_id"): row.get("context_id")
+                for row in source.get("image_index", ()) if isinstance(row, Mapping)}
+            source["image_index"] = [{"observation_id": identifier,
+                "context_id": context_by_observation.get(identifier)}
+                for identifier in image_ids]
             # This is the same budget-fitted list used to annotate the submitted
             # source frame and recorded in request metadata before inference.
             source["visual_candidates"] = copy.deepcopy(list(submitted_candidates))
@@ -951,7 +964,7 @@ class Strategy:
                     accepted.get("memory_updates", ()) if isinstance(row, dict) and
                     row.get("op") not in {"REMOVE", "MERGE"} and
                     row.get("category", known_categories.get(
-                        row.get("id", row.get("entry_id")))) in {"MECHANICS", "TECHNIQUES"}]
+                        row.get("id", row.get("entry_id")))) != "SPATIAL"]
                 accepted["semantic_objects"] = []
                 accepted["objective_indicators"] = []
                 accepted["score"] = None

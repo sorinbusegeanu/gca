@@ -49,6 +49,7 @@ class GcaV4GameplayMixin:
         self._objective_indicators: list[dict[str, Any]] = []
         self._gameplay_plan = ""
         self._score_context_generation = 0
+        self._context_interruption_latched = False
         self._last_score = None
         self._last_measurements = None
         self._last_measurement_source_timestamp_s = None
@@ -215,7 +216,12 @@ class GcaV4GameplayMixin:
             lifecycle_ocr_image_bytes=ocr.get("source_image_bytes") if ocr else None,
             lifecycle_ocr_source_timestamp_s=ocr.get("source_timestamp_s") if ocr else None)
         if self._confirmed_context_transition(self._lifecycle_state, lifecycle):
-            self._invalidate_gameplay_context(source_id, float(observation.t))
+            if not getattr(self, "_context_interruption_latched", False):
+                self._invalidate_gameplay_context(source_id, float(observation.t))
+                self._context_interruption_latched = True
+        elif lifecycle.state == "active" and not bool(
+                getattr(lifecycle, "transition_confirmed", False)):
+            self._context_interruption_latched = False
         self._lifecycle_state = lifecycle.state
         # Unknown is not enough to send a first strategy request: an unverified
         # start screen can also have an unknown lifecycle classification. Accept

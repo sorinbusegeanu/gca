@@ -2058,22 +2058,27 @@ class BehaviourController:
                 kind, descriptor, target_id = identity
                 evidence = self.pending_achievement_confirmations.get(identity, {}).get(
                     action_id, {})
-                names = (_target_resource_names(descriptor,
+                resource_names = (_target_resource_names(descriptor,
                     self.strategy.get("resource_associations", ()) if self.strategy else ())
-                    if kind == "collect" else
-                    _target_outcome_names(kind, descriptor, outcome_associations))
+                    if kind == "collect" else set())
+                outcome_names_for_target = _target_outcome_names(
+                    kind, descriptor, outcome_associations)
+                names = resource_names | outcome_names_for_target
                 for name in names:
                     indicator_ids = indicator_action_ids(name)
                     if action_id not in indicator_ids:
                         continue
-                    observed_changes = (resource_changes if kind == "collect" else
-                        indicator_changes)
+                    observed_changes = []
+                    if name in resource_names:
+                        observed_changes.append(resource_changes)
+                    if name in outcome_names_for_target:
+                        observed_changes.append(indicator_changes)
                     if any(str(changed).strip().casefold() == name and
                             isinstance(value, (int, float)) and not isinstance(value, bool)
-                            and ((kind == "collect" and
-                                (value > 0 or evidence.get("target_disappeared_near"))) or
-                                (kind in {"attack", "interact"} and value != 0))
-                            for changed, value in observed_changes.items()):
+                            and ((changes is indicator_changes and value != 0) or
+                                (changes is resource_changes and
+                                    (value > 0 or evidence.get("target_disappeared_near"))))
+                            for changes in observed_changes for changed, value in changes.items()):
                         resource_event_owners.setdefault(name, set()).add(
                             (identity, action_id))
         confirmed = []
@@ -2129,11 +2134,11 @@ class BehaviourController:
                         value > 0) or
                     (outcome_directions.get(str(name).strip().casefold()) == "decrease" and
                         value < 0)}
-                outcome_failed = kind in {"attack", "interact"} and any(
+                outcome_failed = bool(outcome_names) and any(
                     outcome_directions.get(str(name).strip().casefold()) == "increase" and value < 0
                     or outcome_directions.get(str(name).strip().casefold()) == "decrease" and value > 0
                     for name, value in associated_changes.items())
-                gameplay_achievement = kind in {"attack", "interact"} and bool(outcome_changes)
+                gameplay_achievement = bool(outcome_changes)
                 target_positive = resource_increased or gameplay_achievement or bool(
                     evidence.get("target_specific_positive"))
                 if resource_increased and kind == "collect":

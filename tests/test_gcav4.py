@@ -1995,6 +1995,39 @@ def test_v9_unknown_player_mode_preserves_prior_valid_localization():
     assert result["player"] == previous
 
 
+def test_v9_drops_invalid_outcome_associations_without_rejecting_response():
+    from agents._gcav4.prompt_v9 import validate
+
+    strategy = _strategy()
+    target = {"colour": "orange", "shape": None, "size": "small"}
+    strategy["guidance"].append({"behaviour": "attack", "target": target,
+        "priority": .8})
+    all_behaviour_associations = []
+    for index, behaviour in enumerate(("interact", "approach", "collect", "avoid")):
+        descriptor = {"colour": ("pink", "blue", "green", "gray")[index],
+            "shape": None, "size": "small"}
+        strategy["guidance"].append({"behaviour": behaviour, "target": descriptor,
+            "priority": .7})
+        all_behaviour_associations.append({"behaviour": behaviour,
+            "target": descriptor, "indicators": ["Score"],
+            "expected_change": "increase"})
+    strategy["objective_indicators"] = [{"name": "Score", "kind": "score",
+        "bbox_normalized": [.1, .1, .2, .2]}]
+    association = {"behaviour": "attack", "target": target,
+        "indicators": ["Score"], "expected_change": "increase"}
+    strategy["outcome_associations"] = [association, *all_behaviour_associations,
+        {**association, "behaviour": "dance"},
+        {**association, "behaviour": "collect", "target": {
+            "colour": "pink", "shape": None, "size": "small"}},
+        {**association, "target": {"colour": "pink", "shape": None,
+            "size": "small"}},
+        {**association, "indicators": ["Unknown"]}]
+
+    result = validate(strategy, {"ArrowLeft", "ArrowRight", "ArrowUp"}, set())
+    assert result["gameplay_plan"] == strategy["gameplay_plan"]
+    assert result["outcome_associations"] == [association, *all_behaviour_associations]
+
+
 def test_v9_dynamic_actions_validate_and_sequence_stages_reference_them():
     from agents._gcav4.prompt_v9 import validate
 
@@ -2743,12 +2776,13 @@ def test_strategy_screenshot_preparation_keeps_current_frame_in_chronological_or
     from agents._gcav4.strategy import Strategy
 
     prepared = Strategy._prepare_frames([
-        (1.0, "older", _frame()), (2.0, "middle", _frame()),
-        (3.0, "current", _frame())], max_images=2)
+        (1.0, "older", _frame(), 4), (2.0, "middle", _frame(), 4),
+        (3.0, "current", _frame(), 5)], max_images=2)
 
     assert [row[0] for row in prepared][-1] == "current"
     assert len(prepared) == 2
     assert all(isinstance(row[1], bytes) for row in prepared)
+    assert prepared[-1][2] == 5
 
 
 def test_strategy_submit_defers_prompt_and_image_preparation_off_gameplay_callback(monkeypatch):
@@ -2800,7 +2834,7 @@ def test_strategy_submit_defers_prompt_and_image_preparation_off_gameplay_callba
     asyncio.run(exercise())
 
 
-def test_strategy_sampling_frequency_caps_history_and_always_appends_current_frame(monkeypatch):
+def test_strategy_sampling_frequency_caps_history_without_unsampled_current_frame(monkeypatch):
     import asyncio
     from types import SimpleNamespace
 
@@ -2844,8 +2878,8 @@ def test_strategy_sampling_frequency_caps_history_and_always_appends_current_fra
         strategy.submit(policy, SimpleNamespace(t=1.7, observation_id="current",
             image_bytes=_frame(), screenshot_path=None), active=True)
         await strategy.inflight
-        assert captured[-1][0][-1][0] == "current"
-        assert len(captured[-1][0]) == 3
+        assert [row[0] for row in captured[-1][0]] == ["first", "sampled"]
+        assert len(captured[-1][0]) == 2
         assert captured[-1][1] == 2
 
     asyncio.run(exercise())
@@ -3097,6 +3131,8 @@ def test_response_after_confirmed_restart_keeps_reusable_strategy_only():
     player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
     asyncio.run(policy.activate(SimpleNamespace(game=SimpleNamespace(player=player))))
     accepted = _strategy()
+    accepted["player"] = {"mode": "fixed", "identity": None,
+        "anchor": [.25, .75]}
     accepted["controls"]["movement"] = [{"key": "x", "direction": "right"}]
     accepted["guidance"] = [{"behaviour": "collect", "target": {
         "colour": "pink", "shape": None, "size": "small"}, "priority": .9}]
@@ -3106,7 +3142,11 @@ def test_response_after_confirmed_restart_keeps_reusable_strategy_only():
     accepted["indicator_values"] = [{"name": "Score", "value": 99,
         "max_value": None}]
     accepted["memory_updates"] = [{"op": "ADD", "id": "durable-rule",
-        "category": "MECHANICS", "content": "A confirmed restart returns to play."}]
+        "category": "MECHANICS", "content": "A confirmed restart returns to play."},
+        {"op": "ADD", "id": "durable-failure",
+            "category": "FAILURES", "content": "This action failed before restart."},
+        {"op": "ADD", "id": "old-location", "category": "SPATIAL",
+            "content": "The old player location."}]
     class CompletedTask:
         def done(self): return True
         def result(self): return (({"parsed": accepted, "usage": {}}, .2), 80, ())
@@ -3122,10 +3162,13 @@ def test_response_after_confirmed_restart_keeps_reusable_strategy_only():
     assert policy.behaviour.strategy is not None, events
     assert policy.behaviour.strategy["controls"]["movement"] == accepted["controls"]["movement"]
     assert policy.behaviour.strategy["guidance"] == accepted["guidance"]
+    assert policy.behaviour.strategy["player"] == accepted["player"]
     assert policy._last_score == 3
     assert policy._last_measurements["score"] == 3
     assert policy._objective_indicators == []
-    assert any(row["id"] == "durable-rule" for row in policy._episode_memory)
+    assert {row["id"] for row in policy._episode_memory} >= {
+        "durable-rule", "durable-failure"}
+    assert not any(row["id"] == "old-location" for row in policy._episode_memory)
 
 
 def test_response_with_many_memory_updates_respects_total_operation_limit(monkeypatch):
@@ -3326,7 +3369,7 @@ def test_configured_strategic_prompt_selects_request_schema_and_validator():
         prompt_variant="v8"))
 
 
-def test_context_invalidation_releases_obsolete_request_reservation(monkeypatch):
+def test_context_invalidation_keeps_pending_request_single_flight(monkeypatch):
     import asyncio
     from types import SimpleNamespace
     from agents._gcav4.strategy import Strategy
@@ -3340,16 +3383,15 @@ def test_context_invalidation_releases_obsolete_request_reservation(monkeypatch)
         strategy.source = {"request_id": "old", "score_generation": 0}
         strategy.next_at = 99
         strategy.frames.append((1, "old-frame", _frame()))
+        strategy.last_frame_at = 1
         strategy.invalidate_context(1)
-        assert strategy.inflight is None and strategy.source is None
-        assert strategy.next_at == 0 and not strategy.frames
-        assert old_task.cancelling()
+        assert strategy.inflight is old_task
+        assert strategy.source["request_id"] == "old"
+        assert strategy.next_at == 99
+        assert len(strategy.frames) == 1 and strategy.frames[0][:2] == (1, "old-frame")
+        assert strategy.last_frame_at == 1
+        assert not old_task.cancelling()
 
-        prepared = []
-        def prepare(snapshot, entries, max_images):
-            prepared.append(snapshot["prompt_variant"])
-            return "system", "prompt", [(row[1], row[2]) for row in entries], 4, ()
-        monkeypatch.setattr(Strategy, "_prepare_request", staticmethod(prepare))
         class Client:
             model = "test"
             debug_writer = None
@@ -3367,10 +3409,12 @@ def test_context_invalidation_releases_obsolete_request_reservation(monkeypatch)
             _emit_debug_event=lambda *_args: None)
         strategy.submit(policy, SimpleNamespace(t=2.1, observation_id="newer",
             image_bytes=_frame(), screenshot_path=None), active=True)
-        assert strategy.inflight is not None and strategy.source["request_id"] != "old"
-        await strategy.inflight
+        assert strategy.inflight is old_task
+        assert strategy.source["request_id"] == "old"
+        assert strategy.frames[-1][1] == "newer"
+        assert strategy.frames[-1][3] == 1
+        release_old.set()
         await asyncio.gather(old_task, return_exceptions=True)
-        assert prepared == ["v9"]
 
     asyncio.run(exercise())
 
@@ -4990,6 +5034,31 @@ def test_attack_achievement_uses_correlated_indicator_direction():
     assert result[0]["outcome"] == "achievement_confirmed"
 
 
+def test_outcome_associations_confirm_each_supported_behaviour():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    for kind, colour in (("attack", "red"), ("interact", "pink"),
+            ("approach", "blue"), ("collect", "orange"), ("avoid", "gray")):
+        controller = BehaviourController()
+        descriptor = {"colour": colour, "shape": None, "size": "small"}
+        strategy = _strategy()
+        strategy["guidance"] = [{"behaviour": kind, "target": descriptor,
+            "priority": .8}]
+        strategy["objective_indicators"] = [{"name": "Score", "kind": "score",
+            "bbox_normalized": [.1, .1, .2, .2]}]
+        strategy["outcome_associations"] = [{"behaviour": kind, "target": descriptor,
+            "indicators": ["Score"], "expected_change": "increase"}]
+        controller.install(strategy)
+        target = Object(2, (140, 100), 12, .95, None)
+        identity = (kind, (colour, None, "small"), target.id)
+        controller.action_targets["associated-action"] = (identity,)
+        result = controller.apply_measurement_feedback({"request_id": f"{kind}-response",
+            "attributed_action_ids_by_indicator": {"Score": ["associated-action"]},
+            "indicator_changes": {"Score": 1}, "resource_indicator_changes": {}})
+        assert result[0]["achievement_confirmed"], kind
+
+
 def test_behavior_sequence_contract_and_condition_driven_stage_progression():
     from agents._gcav4.behaviour import BehaviourController
     from agents._gcav4.perception import Object
@@ -6154,8 +6223,8 @@ def test_candidate_request_history_is_limited_to_current_interval(monkeypatch):
     async def exercise():
         captured = []
         async def prepare(_client, _snapshot, entries, **_kwargs):
-            captured.extend(identifier for _, identifier, _ in entries)
-            return (({"parsed": {}}, .1), 10, tuple(identifier for _, identifier, _ in entries), ())
+            captured.extend(row[1] for row in entries)
+            return (({"parsed": {}}, .1), 10, tuple(row[1] for row in entries), ())
         strategy = Strategy()
         monkeypatch.setattr(strategy, "_prepare_and_request", prepare)
         strategy._snapshot = lambda _policy, _observation: {"prompt_variant": "v9",

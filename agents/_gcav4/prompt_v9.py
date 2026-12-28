@@ -85,7 +85,7 @@ SCHEMA = _object(
         critical_threshold=NUMBER), 12),
     shoot={"type": "boolean"},
     gameplay_plan=_text(400), strategic_findings=_text(600),
-    outcome_associations=_array(_object(behaviour=_enum(*BEHAVIOURS), target=TARGET,
+    outcome_associations=_array(_object(behaviour=_text(32), target=TARGET,
         indicators=_array(_text(80), 8), expected_change=_enum("any", "increase", "decrease")), 16),
     behaviour_sequence=_array(BEHAVIOUR_STAGE, 12),
     memory_updates=_array(MEMORY_UPDATE, 32),
@@ -291,14 +291,19 @@ def validate(answer, keys, mouse_buttons, *, max_words=300, previous_player=None
                                 for key in ("value", "max_value"))]):
         raise ValueError("nonfinite measurement")
     result["objective_indicators"] = validate_objective_indicators(result["objective_indicators"])
+    valid_indicator_names = {row["name"].casefold()
+        for row in result["objective_indicators"] if isinstance(row.get("name"), str)}
+    valid_associations = []
     for association in result["outcome_associations"]:
         identity = (association["behaviour"], association["target"]["colour"],
             association["target"]["shape"], association["target"]["size"])
-        if association["behaviour"] not in {"attack", "interact"} or identity not in guidance_keys:
-            raise ValueError("outcome associations must match an attack or interaction guidance target")
-        if not association["indicators"] or len({name.casefold() for name in
-                association["indicators"]}) != len(association["indicators"]):
-            raise ValueError("outcome associations need distinct objective indicators")
+        indicators = association["indicators"]
+        if (identity not in guidance_keys or not indicators or
+                len({name.casefold() for name in indicators}) != len(indicators) or
+                any(name.casefold() not in valid_indicator_names for name in indicators)):
+            continue
+        valid_associations.append(association)
+    result["outcome_associations"] = valid_associations
     stage_ids = set()
     for stage in result["behaviour_sequence"]:
         if stage["id"] in stage_ids:
