@@ -2061,6 +2061,58 @@ def test_v9_strategy_waits_after_active_handoff_while_sampling_frames(monkeypatc
     asyncio.run(exercise())
 
 
+def test_v9_initial_wait_spans_lifecycle_resets_and_uses_fresh_screenshots(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from agents._gcav4.strategy import Strategy
+
+    async def exercise():
+        prepared = []
+        def prepare(snapshot, entries, max_images):
+            prepared.append([row[1] for row in entries])
+            return "system", "prompt", [(row[1], row[2]) for row in entries], 4, ()
+        monkeypatch.setattr(Strategy, "_prepare_request", staticmethod(prepare))
+
+        class Client:
+            debug_writer = None
+            model = "test-model"
+            async def run_structured(self, **_kwargs):
+                return {"text": "{}", "parsed": {}, "usage": {},
+                    "finish_reason": "stop"}, .01
+
+        policy = SimpleNamespace(client=Client(), _context=SimpleNamespace(game=
+            SimpleNamespace(name="test-game", description="rules", player=None)),
+            behaviour=SimpleNamespace(strategy={}, visible=[], evidence=[], player=None,
+                localization_source=None, viewport=(300, 200)),
+            _last_measurements=None, _gameplay_plan="", _objective_indicators=[],
+            _strategic_max_words=100, _strategic_screenshot_frequency_s=.1,
+            _strategic_initial_wait_s=10, _strategic_interval_s=8,
+            _score_context_generation=0, strategic_model_id="test-model",
+            strategy_controls=lambda: ({"ArrowRight"}, set()),
+            _emit_debug_event=lambda *_args: None)
+        strategy = Strategy()
+
+        def obs(t, name):
+            return SimpleNamespace(t=t, observation_id=name, image_bytes=_frame(),
+                screenshot_path=None)
+
+        strategy.submit(policy, obs(1, "episode-frame-1"), active=True)
+        strategy.submit(policy, obs(3, "episode-frame-3"), active=False)
+        policy._score_context_generation = 1
+        strategy.invalidate_context(1)
+        strategy.submit(policy, obs(4, "new-context-frame-4"), active=True)
+        strategy.submit(policy, obs(10.9, "new-context-frame-10"), active=True)
+        assert strategy.inflight is None
+        strategy.submit(policy, obs(11.1, "new-context-frame-11"), active=True)
+        assert strategy.inflight is not None
+        await strategy.inflight
+        assert prepared == [["new-context-frame-4", "new-context-frame-10",
+            "new-context-frame-11"]]
+
+    asyncio.run(exercise())
+
+
 def test_v9_uncertain_cavebots_localization_still_commits_measurements_and_guidance():
     from types import SimpleNamespace
     import asyncio
@@ -4586,7 +4638,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.5-GCA-Starter"
+    assert label == "V4.5.6-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

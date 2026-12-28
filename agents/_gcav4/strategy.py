@@ -29,7 +29,7 @@ class Strategy:
         self.prompt_variant = str(prompt_variant or "v9").casefold()
         if self.prompt_variant not in {"v8", "v9"}:
             raise ValueError(f"unsupported V4 strategic prompt: {prompt_variant}")
-        self.active_since = None
+        self.initial_wait_started_at = None
         self._obsolete_tasks = set()
 
     @property
@@ -767,7 +767,6 @@ class Strategy:
                 "active" if active else "inactive"),
             "score_generation": generation}
         if not active:
-            self.active_since = None
             return
         if policy.client is None:
             return
@@ -781,9 +780,10 @@ class Strategy:
         if now - self.last_frame_at >= policy._strategic_screenshot_frequency_s:
             self.frames.append((now, observation_id, frame))
             self.last_frame_at = now
-        if self.active_since is None:
-            self.active_since = now
-        if now < self.active_since + max(0.0, float(policy._strategic_initial_wait_s)):
+        if self.initial_wait_started_at is None:
+            self.initial_wait_started_at = now
+        if now < self.initial_wait_started_at + max(
+                0.0, float(policy._strategic_initial_wait_s)):
             return
         if self.inflight is not None or now < self.next_at:
             return
@@ -832,7 +832,6 @@ class Strategy:
         self.source = None
         self.source_frame = None
         self.next_at = 0.0
-        self.active_since = None
         self.frames.clear()
         self.last_frame_at = float("-inf")
         self.context_generation = generation
