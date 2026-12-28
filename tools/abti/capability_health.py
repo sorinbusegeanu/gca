@@ -201,11 +201,11 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
     if agent == "gcastarter":
         visual_behaviours = config.get("gcastarter_architecture") == "target_v4"
         strategic_enabled = config.get("gcastarter_backend") != "cpu"
+        prompt_variant = str(config.get("gcav4_strategic_prompt", "v9")).casefold()
         if definition.capability_id == "gcastarter_semantic_visual_grounding":
-            return visual_behaviours and strategic_enabled
+            return visual_behaviours and strategic_enabled and prompt_variant == "v8"
         if definition.capability_id == "gcastarter_named_native_actions":
-            return (visual_behaviours and strategic_enabled and
-                str(config.get("gcav4_strategic_prompt", "v9")).casefold() == "v9")
+            return visual_behaviours and strategic_enabled and prompt_variant == "v8"
         if definition.capability_id == "gcav4_tesseract_lifecycle":
             return visual_behaviours and config.get("gcav4_lifecycle_ocr") == "tesseract"
         if definition.capability_id in _VISUAL_BEHAVIOUR_IDS:

@@ -5,6 +5,7 @@ from collections import deque
 import copy
 import json
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 import time
 from uuid import uuid4
@@ -360,6 +361,8 @@ class Strategy:
             fitted = transform_json_section(fitted, "Current strategy:", lambda data: {
                 **{key: data.get(key) for key in ("player", "controls", "gameplay_plan")
                     if key in data},
+                **({"objects": data.get("objects", ())[:12]}
+                    if isinstance(data.get("objects"), list) else {}),
                 **({"guidance": [{key: row.get(key) for key in
                     ("behaviour", "target", "priority", "action_name") if key in row}
                     for row in data.get("guidance", ())[:4] if isinstance(row, Mapping)]}
@@ -376,11 +379,14 @@ class Strategy:
                 "Objective indicators and latest measurements:", lambda data: {
                     key: data.get(key) for key in ("score", "indicators", "values")
                     if key in data})
+            fitted = transform_json_section(fitted, "Recent measurements:", lambda data: {
+                key: data.get(key) for key in ("score", "values") if key in data})
             total = count(fitted)
         if total > TEXT_INPUT_TOKEN_BUDGET:
             for heading, replacement in (
                     ("Visual candidates:", "[]"), ("Relevant memory:", '{"knowledge":[]}'),
-                    ("Execution and gameplay feedback:", "{}")):
+                    ("Memory:", "[]"), ("Execution and gameplay feedback:", "{}"),
+                    ("Execution feedback:", "{}")):
                 fitted = replace_section(fitted, heading, replacement)
                 total = count(fitted)
                 if total <= TEXT_INPUT_TOKEN_BUDGET:
@@ -406,8 +412,8 @@ class Strategy:
         stable_budget = min(1800, TEXT_INPUT_TOKEN_BUDGET - 1)
         if count(system_prompt, bootstrap) <= stable_budget:
             return bootstrap
-        start = bootstrap.find("Game rules:\n")
-        end = bootstrap.find("\n\nAvailable controls:", start)
+        start = bootstrap.find("Rules:\n")
+        end = bootstrap.find("\n\nControls:", start)
         if start < 0 or end < 0:
             return bootstrap
         body_start = start + len("Game rules:\n")
@@ -465,6 +471,7 @@ class Strategy:
             "objective_indicators": copy.deepcopy(policy._objective_indicators),
             "max_words": int(policy._strategic_max_words),
             "model": getattr(policy.client, "model", "gca-v8"),
+            "v9_objects": copy.deepcopy(getattr(policy, "_v9_objects", {})),
         }
 
     @staticmethod
@@ -490,6 +497,15 @@ class Strategy:
         controls["public_descriptions"] = snapshot["notes"]
         memory = Strategy._compact_memory(snapshot["memory"])
         prompt_module = prompt_v8 if snapshot.get("prompt_variant", "v9") == "v8" else prompt_v9
+        if prompt_module is prompt_v9:
+            objects = list(snapshot.get("v9_objects", {}).values())
+            existing_player = guidance.get("player") or {}
+            current_player = (existing_player.get("identity")
+                if isinstance(existing_player, dict) else None)
+            if current_player is None and isinstance(existing_player, dict) and \
+                    existing_player.get("mode") == "fixed":
+                current_player = {"fixed_anchor": existing_player.get("anchor")}
+            current_strategy = {"player": current_player, "objects": objects}
         dynamic_values = {
             "current_strategy": compact(current_strategy),
             "visual_candidates": compact([Strategy._compact_visual_candidate(row)
@@ -501,6 +517,123 @@ class Strategy:
             dynamic_values.update(game_name=snapshot["game_name"],
                 game_rules=snapshot["game_rules"], available_controls=compact(controls))
         return prompt_module.USER.format(**dynamic_values)
+
+    @staticmethod
+    def _normalize_v9_response(policy, response, candidates):
+        """Turn the compact strategic update into native CPU strategy state."""
+        current = policy.behaviour.strategy or {}
+        controls = copy.deepcopy(current.get("controls") or {
+            "movement": [], "motion": "discrete" if
+                getattr(policy, "_initial_discrete_movement", False) else "continuous",
+            "aim": "none", "attack": {"key": None, "mouse_button": None},
+            "interact": {"key": None, "mouse_button": None},
+            "shoot": {"key": None, "mouse_button": None}, "actions": []})
+        if not controls["movement"]:
+            allowed = set(policy.strategy_controls()[0])
+            candidates_by_direction = {"left": ("ArrowLeft", "a", "h"),
+                "right": ("ArrowRight", "d", "l"), "up": ("ArrowUp", "w", "k"),
+                "down": ("ArrowDown", "s", "j")}
+            bindings = {direction: next((key for key in options if key in allowed), None)
+                for direction, options in candidates_by_direction.items()}
+            notes = str(getattr(policy, "_game_info", {}).get("controls", "") or "")
+            for direction in candidates_by_direction:
+                if bindings[direction] is not None:
+                    continue
+                patterns = (rf"\b(?:move|go|steer)\s+{direction}\s+(?:with|using|by)\s+"
+                            rf"['\"]?([a-z0-9]+)",
+                    rf"\b([a-z0-9]+)\s+(?:key\s+)?(?:moves?|goes?)\s+{direction}\b",
+                    rf"\b{direction}\s*[:=]\s*['\"]?([a-z0-9]+)")
+                for pattern in patterns:
+                    match = re.search(pattern, notes, re.I)
+                    if match is not None:
+                        key = match.group(1)
+                        key = key.lower() if key.isalpha() and len(key) == 1 else key
+                        if key in allowed:
+                            bindings[direction] = key
+                            break
+            controls["movement"] = [{"key": key, "direction": direction}
+                for direction, key in bindings.items() if key is not None]
+        player = copy.deepcopy(current.get("player") or
+            {"mode": "unknown", "identity": None, "anchor": None})
+        if response.get("player"):
+            descriptor = response["player"]
+            candidate_id = descriptor.get("candidate")
+            candidate = next((row for row in candidates
+                if row.get("candidate_id") == candidate_id), None)
+            if candidate is not None:
+                descriptor = {**candidate.get("descriptor", {}), **descriptor}
+            identity = {key: descriptor.get(key) for key in ("colour", "shape", "size")}
+            if identity["colour"] is not None:
+                player = {"mode": "visual", "identity": identity, "anchor": None}
+            elif descriptor.get("fixed_anchor") is not None:
+                player = {"mode": "fixed", "identity": None,
+                    "anchor": list(descriptor["fixed_anchor"])}
+            elif descriptor.get("bbox"):
+                x, y, width, height = descriptor["bbox"]
+                player = {"mode": "fixed", "identity": None,
+                    "anchor": [x + width / 2, y + height / 2]}
+        objects = copy.deepcopy(getattr(policy, "_v9_objects", {}))
+        candidate_by_id = {row.get("candidate_id"): row for row in candidates}
+        for row in response.get("objects", ()):
+            identifier = row["id"]
+            if row.get("remove"):
+                objects.pop(identifier, None)
+                continue
+            previous = objects.get(identifier, {})
+            update = {**previous, **row}
+            candidate = candidate_by_id.get(row.get("candidate"))
+            if candidate is not None:
+                update = {**candidate.get("descriptor", {}), **update}
+            update.pop("candidate", None)
+            update.pop("bbox", None)
+            objects[identifier] = update
+        guidance = []
+        resource_associations = []
+        outcome_associations = []
+        measurements = response.get("measurements", {})
+        measured_names = {str(name).casefold(): name for name in measurements}
+        for row in objects.values():
+            if row.get("behaviour") in {"approach", "collect", "avoid", "attack", "interact"}:
+                target = {key: row.get(key) for key in ("colour", "shape", "size")}
+                if target["colour"] is not None:
+                    guidance.append({"behaviour": row["behaviour"], "target": target,
+                        "priority": row.get("priority", .5)})
+                    effect = row.get("effect")
+                    indicator = measured_names.get(str(effect or "").casefold())
+                    if indicator is not None and row["behaviour"] == "collect":
+                        resource_associations.append({"target": target,
+                            "resource_indicator": indicator, "critical_threshold": None})
+                    elif indicator is not None and row["behaviour"] in {"attack", "interact"}:
+                        outcome_associations.append({"behaviour": row["behaviour"],
+                            "target": target, "indicators": [indicator],
+                            "expected_change": "any"})
+        if not guidance:
+            guidance = copy.deepcopy(current.get("guidance", []))
+        score = measurements.get("score")
+        indicator_values = [{"name": key, "value": value, "max_value": None}
+            for key, value in measurements.items() if key != "score" and
+            (type(value) in {int, float} or value is None)]
+        memory_updates = []
+        known = {row.get("content") for row in getattr(policy, "_episode_memory", ())
+            if isinstance(row, dict)}
+        for index, note in enumerate(response.get("memory", ())):
+            if note not in known:
+                import hashlib
+                entry_id = hashlib.sha256(note.encode("utf-8")).hexdigest()[:20]
+                memory_updates.append({"op": "ADD", "id": f"v9-{entry_id}",
+                    "category": "MECHANICS", "content": note})
+                known.add(note)
+        return {"player": player, "controls": controls, "guidance": guidance,
+            "resource_associations": (resource_associations or
+                current.get("resource_associations", [])),
+            "shoot": bool(current.get("shoot", False)),
+            "gameplay_plan": str(getattr(policy, "_gameplay_plan", "") or ""),
+            "strategic_findings": "", "score": score,
+            "objective_indicators": copy.deepcopy(getattr(policy, "_objective_indicators", [])),
+            "indicator_values": indicator_values, "gameplay_failures": [],
+            "outcome_associations": outcome_associations, "behaviour_sequence": [],
+            "memory_updates": memory_updates, "semantic_objects": [],
+            "_v9_objects": objects}
 
     @staticmethod
     def _compact_memory(memory):
@@ -925,6 +1058,7 @@ class Strategy:
             return
         result = {"state": "failed", "model_response_received": False}
         semantic_grounding_result = None
+        next_v9_objects = None
         try:
             task_result = task.result()
             if len(task_result) == 3:
@@ -951,6 +1085,24 @@ class Strategy:
                 accepted = self.prompt_module.validate(reply["parsed"],
                     *policy.strategy_controls(), max_words=policy._strategic_max_words,
                     previous_player=old_player)
+                submitted_candidates = source.get("visual_candidates", ())
+                candidate_ids = {row.get("candidate_id") for row in submitted_candidates}
+                references = ([accepted["player"].get("candidate")]
+                    if accepted.get("player") else [])
+                references.extend(row.get("candidate") for row in accepted.get("objects", ()))
+                # Candidate text is advisory. Only IDs in this request's image
+                # set can ground a descriptor; unknown references are ignored.
+                if any(reference is not None and reference not in candidate_ids
+                        for reference in references):
+                    accepted = copy.deepcopy(accepted)
+                    if accepted.get("player") and accepted["player"].get("candidate") not in candidate_ids:
+                        accepted["player"].pop("candidate", None)
+                    for row in accepted.get("objects", ()):
+                        if row.get("candidate") not in candidate_ids:
+                            row.pop("candidate", None)
+                accepted = self._normalize_v9_response(policy, accepted,
+                    submitted_candidates)
+                next_v9_objects = accepted.pop("_v9_objects")
             else:
                 accepted = self.prompt_module.validate(reply["parsed"],
                     *policy.strategy_controls(), max_words=policy._strategic_max_words)
@@ -1202,6 +1354,8 @@ class Strategy:
             policy._processed_measurement_ids = staged._processed_measurement_ids
             policy._processed_measurement_id_set = staged._processed_measurement_id_set
             policy._last_measurement_source_timestamp_s = staged._last_measurement_source_timestamp_s
+            if next_v9_objects is not None:
+                policy._v9_objects = next_v9_objects
             self.last_applied_request_id = source["request_id"]
             if semantic_grounding_result is not None:
                 policy._emit_debug_event("gca_v4.semantic_grounding", {

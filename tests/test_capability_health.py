@@ -85,7 +85,8 @@ def test_v4_semantic_visual_grounding_requires_learned_template_trace_evidence()
             "learned_template_count": 1, "source_observation_id": "obs-1"}, 2),
     ]
     config = {"agent": "gcastarter", "games": ["blarglike"],
-        "gcastarter_architecture": "target_v4", "gcastarter_backend": "gamescaling"}
+        "gcastarter_architecture": "target_v4", "gcastarter_backend": "gamescaling",
+        "gcav4_strategic_prompt": "v8"}
 
     report = build_capability_health({"episode": events}, config, {})
     grounding = next(row for row in report["aggregate"]
