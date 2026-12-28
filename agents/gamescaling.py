@@ -120,6 +120,7 @@ class GameScalingProposalClient:
         self.trace_writer = None
         self.debug_writer = None
         self._request_generation = 0
+        self.async_transport = None
 
     def invalidate_pending(self) -> None:
         """Prevent already-running blocking HTTP workers from publishing stale results."""
@@ -184,9 +185,44 @@ class GameScalingProposalClient:
     async def run_structured(self, *, prompt: str, image_paths, schema,
                              system_prompt: str | None = None,
                              text_context_messages=None):
-        """Issue a structured multimodal request for GCA Starter V2 strategy."""
-        return await asyncio.to_thread(self._run_structured, prompt, image_paths, schema,
-            system_prompt, text_context_messages)
+        """Issue a cancellable structured HTTP request for V4 strategy."""
+        import httpx
+        messages = []
+        active_system_prompt = system_prompt if system_prompt is not None else self.system_prompt
+        if active_system_prompt:
+            messages.append({"role": "system", "content": active_system_prompt})
+        for item in text_context_messages or ():
+            if (isinstance(item, Mapping) and item.get("role") in {"user", "assistant"}
+                    and isinstance(item.get("content"), str)):
+                messages.append({"role": item["role"], "content": item["content"]})
+        content = [{"type": "text", "text": str(prompt)}]
+        for path in image_paths:
+            content.append({"type": "image_url", "image_url": {
+                "url": _image_url(Path(path).read_bytes())}})
+        messages.append({"role": "user", "content": content})
+        body = {"model": self.model, "messages": messages, "temperature": 0.2,
+            "max_tokens": self.max_tokens, "response_format": {"type": "json_schema",
+                "json_schema": {"name": "gcastarter_strategic_scripts", "strict": True,
+                    "schema": schema}}}
+        if self.reasoning_effort is not None:
+            body["reasoning_effort"] = self.reasoning_effort
+        if (self.strata_prefix_cache and text_context_messages and len(messages) >= 3 and
+                messages[0].get("role") == "system" and messages[1].get("role") == "user"):
+            body["strata_prefix"] = {"messages": 2}
+        started = time.perf_counter()
+        self.metrics["http_requests"] = int(self.metrics.get("http_requests", 0)) + 1
+        self.metrics["model_calls"] = int(self.metrics.get("model_calls", 0)) + 1
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout_s,
+                    transport=self.async_transport) as client:
+                response = await client.post(self.url, json=body, headers=self._headers())
+                response.raise_for_status()
+                received_at = time.perf_counter()
+                return self._parse_structured_payload(response.json(), started, received_at)
+        except Exception:
+            self.metrics["inference_failures"] = int(
+                self.metrics.get("inference_failures", 0)) + 1
+            raise
 
     def _run_structured(self, prompt: str, image_paths, schema, system_prompt=None,
                         text_context_messages=None):
@@ -224,38 +260,48 @@ class GameScalingProposalClient:
             response = self.session.post(self.url, json=body, headers=self._headers(),
                                          timeout=self.timeout_s)
             response.raise_for_status()
-            payload = response.json()
-            choice = (payload.get("choices") or [{}])[0]
-            finish_reason = choice.get("finish_reason")
-            message = choice.get("message") or {}
-            text = message.get("content") or ""
-            if isinstance(text, list):
-                text = "".join(str(part.get("text") or "") for part in text
-                               if isinstance(part, Mapping))
-            if not isinstance(text, str):
-                raise ValueError("structured model response content was not text")
-            if finish_reason == "length":
-                raise IncompleteStructuredResponse(text, str(finish_reason))
-            parsed = json.loads(text)
-            latency = max(0.0, time.perf_counter() - started)
-            self.metrics.setdefault("model_response_latency_s", []).append(round(latency, 6))
-            usage = payload.get("usage") if isinstance(payload, Mapping) else None
-            if isinstance(usage, Mapping):
-                for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
-                    if isinstance(usage.get(key), (int, float)) and not isinstance(usage.get(key), bool):
-                        self.metrics[key] = int(self.metrics.get(key, 0)) + max(0, int(usage[key]))
-                prompt_details = usage.get("prompt_tokens_details")
-                cached_tokens = (prompt_details.get("cached_tokens")
-                    if isinstance(prompt_details, Mapping) else usage.get("cached_tokens"))
-                if isinstance(cached_tokens, (int, float)) and not isinstance(cached_tokens, bool):
-                    self.metrics["cached_prompt_tokens"] = int(
-                        self.metrics.get("cached_prompt_tokens", 0)) + max(0, int(cached_tokens))
-            return {"text": text, "parsed": parsed, "usage": usage or {},
-                    "finish_reason": finish_reason}, latency
+            received_at = time.perf_counter()
+            return self._parse_structured_payload(response.json(), started, received_at)
         except Exception:
             self.metrics["inference_failures"] = int(
                 self.metrics.get("inference_failures", 0)) + 1
             raise
+
+    def _parse_structured_payload(self, payload, started, received_at=None):
+        latency = max(0.0, (received_at or time.perf_counter()) - started)
+        self.metrics.setdefault("model_response_latency_s", []).append(round(latency, 6))
+        usage = payload.get("usage") if isinstance(payload, Mapping) else None
+        if isinstance(usage, Mapping):
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                if isinstance(usage.get(key), (int, float)) and not isinstance(usage.get(key), bool):
+                    self.metrics[key] = int(self.metrics.get(key, 0)) + max(0, int(usage[key]))
+            details = usage.get("prompt_tokens_details")
+            cached = details.get("cached_tokens") if isinstance(details, Mapping) else usage.get("cached_tokens")
+            if isinstance(cached, (int, float)) and not isinstance(cached, bool):
+                self.metrics["cached_prompt_tokens"] = int(
+                    self.metrics.get("cached_prompt_tokens", 0)) + max(0, int(cached))
+        choice = (payload.get("choices") or [{}])[0]
+        finish_reason = choice.get("finish_reason")
+        message = choice.get("message") or {}
+        text = message.get("content") or ""
+        if isinstance(text, list):
+            text = "".join(str(part.get("text") or "") for part in text
+                if isinstance(part, Mapping))
+        if not isinstance(text, str):
+            raise ValueError("structured model response content was not text")
+        if finish_reason == "length":
+            error = IncompleteStructuredResponse(text, str(finish_reason))
+            error.usage, error.latency_s = usage or {}, latency
+            raise error
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError) as error:
+            error.raw_text = text
+            error.usage = usage or {}
+            error.latency_s = latency
+            raise
+        return {"text": text, "parsed": parsed, "usage": usage or {},
+            "finish_reason": finish_reason}, latency
 
     async def finish_episode(self) -> None:
         # Context is constructed from each observation's physically confirmed history.

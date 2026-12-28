@@ -2923,6 +2923,68 @@ def test_incomplete_v8_request_persists_raw_response_and_finish_reason_to_debug_
     assert metadata["finish_reason"] == "length"
 
 
+def test_dispatched_strategy_request_is_written_before_response_returns(tmp_path):
+    import asyncio
+    import json
+    from agents._gcav4.debug_dump import AsyncDebugDumpWriter
+    from agents._gcav4.strategy import Strategy
+
+    class Client:
+        model = "qwen4"
+        def __init__(self): self.debug_writer = AsyncDebugDumpWriter(tmp_path)
+        async def run_structured(self, **_kwargs):
+            return {"text": "{}", "parsed": {}, "usage": {"total_tokens": 9},
+                "finish_reason": "stop"}, .25
+
+    async def exercise():
+        client = Client()
+        await Strategy()._request(client, "new dynamic prompt", (_frame(),),
+            system_prompt="stable", max_words=100, request_id="dispatched")
+        client.debug_writer.close()
+        return client
+
+    client = asyncio.run(exercise())
+    prompt = json.loads((tmp_path / "prompt_000001.json").read_text())
+    events = [json.loads(row) for row in (tmp_path / "events.jsonl").read_text().splitlines()]
+    assert prompt["prompt"] == "new dynamic prompt"
+    request = next(row for row in events if row["event_type"] == "vlm.request")
+    response = next(row for row in events if row["event_type"] == "vlm.response")
+    assert request["request_id"] == response["request_id"] == "dispatched"
+    assert response["payload"]["status"] == "received"
+    assert response["payload"]["usage"]["total_tokens"] == 9
+
+
+def test_cancelled_dispatched_request_keeps_prompt_and_terminal_record(tmp_path):
+    import asyncio
+    import json
+    from agents._gcav4.debug_dump import AsyncDebugDumpWriter
+    from agents._gcav4.strategy import Strategy
+
+    class Client:
+        model = "qwen4"
+        def __init__(self): self.debug_writer = AsyncDebugDumpWriter(tmp_path)
+        async def run_structured(self, **_kwargs):
+            await asyncio.Future()
+
+    async def exercise():
+        client = Client()
+        strategy = Strategy()
+        task = asyncio.create_task(strategy._request(client, "captured before await", (),
+            system_prompt="system", max_words=100, request_id="cancelled-request"))
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        client.debug_writer.close()
+
+    asyncio.run(exercise())
+    prompt = json.loads((tmp_path / "prompt_000001.json").read_text())
+    events = [json.loads(row) for row in (tmp_path / "events.jsonl").read_text().splitlines()]
+    assert prompt["prompt"] == "captured before await"
+    response = next(row for row in events if row["event_type"] == "vlm.response")
+    assert response["request_id"] == "cancelled-request"
+    assert response["payload"]["status"] == "cancelled"
+
+
 def test_gameplay_feedback_keeps_multiple_targets_with_the_same_behaviour():
     from types import SimpleNamespace
 
@@ -3022,6 +3084,48 @@ def test_v8_response_application_updates_cpu_guidance_memory_and_measurements():
         "current-objective", "orange-mechanic"}
     assert next(row for row in policy._episode_memory if row["id"] ==
         "orange-mechanic")["content"] == "Orange objects increase score when collected."
+
+
+def test_response_after_confirmed_restart_keeps_reusable_strategy_only():
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    controls = SimpleNamespace(allowed_keys={"x"}, allow_clicks=False,
+        start_keys=(), restart_keys=(), lifecycle_keys=())
+    player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
+    asyncio.run(policy.activate(SimpleNamespace(game=SimpleNamespace(player=player))))
+    accepted = _strategy()
+    accepted["controls"]["movement"] = [{"key": "x", "direction": "right"}]
+    accepted["guidance"] = [{"behaviour": "collect", "target": {
+        "colour": "pink", "shape": None, "size": "small"}, "priority": .9}]
+    accepted["score"] = 99
+    accepted["objective_indicators"] = [{"name": "Score", "kind": "score",
+        "bbox_normalized": [.1, .1, .2, .2]}]
+    accepted["indicator_values"] = [{"name": "Score", "value": 99,
+        "max_value": None}]
+    accepted["memory_updates"] = [{"op": "ADD", "id": "durable-rule",
+        "category": "MECHANICS", "content": "A confirmed restart returns to play."}]
+    class CompletedTask:
+        def done(self): return True
+        def result(self): return (({"parsed": accepted, "usage": {}}, .2), 80, ())
+    policy._score_context_generation = 1
+    policy._last_score = 3
+    policy._last_measurements = {"score": 3, "indicator_values": []}
+    policy.strategy.inflight = CompletedTask()
+    events = []
+    policy._emit_debug_event = lambda name, payload: events.append((name, payload))
+    policy.strategy.source = {"request_id": "before-restart", "score_generation": 0,
+        "source_observation_id": "old-frame", "source_timestamp_s": 1.0}
+    policy.strategy.harvest(policy, SimpleNamespace(t=4.0))
+    assert policy.behaviour.strategy is not None, events
+    assert policy.behaviour.strategy["controls"]["movement"] == accepted["controls"]["movement"]
+    assert policy.behaviour.strategy["guidance"] == accepted["guidance"]
+    assert policy._last_score == 3
+    assert policy._last_measurements["score"] == 3
+    assert policy._objective_indicators == []
+    assert any(row["id"] == "durable-rule" for row in policy._episode_memory)
 
 
 def test_response_with_many_memory_updates_respects_total_operation_limit(monkeypatch):
@@ -3239,6 +3343,7 @@ def test_context_invalidation_releases_obsolete_request_reservation(monkeypatch)
         strategy.invalidate_context(1)
         assert strategy.inflight is None and strategy.source is None
         assert strategy.next_at == 0 and not strategy.frames
+        assert old_task.cancelling()
 
         prepared = []
         def prepare(snapshot, entries, max_images):
@@ -3260,16 +3365,11 @@ def test_context_invalidation_releases_obsolete_request_reservation(monkeypatch)
             _strategic_interval_s=10, _score_context_generation=1,
             strategic_model_id="test", strategy_controls=lambda: ({"x"}, set()),
             _emit_debug_event=lambda *_args: None)
-        strategy.submit(policy, SimpleNamespace(t=2, observation_id="new",
-            image_bytes=_frame(), screenshot_path=None), active=True)
-        assert strategy.inflight is None and strategy.source is None
-        release_old.set()
-        await old_task
-        await asyncio.sleep(0)
         strategy.submit(policy, SimpleNamespace(t=2.1, observation_id="newer",
             image_bytes=_frame(), screenshot_path=None), active=True)
         assert strategy.inflight is not None and strategy.source["request_id"] != "old"
         await strategy.inflight
+        await asyncio.gather(old_task, return_exceptions=True)
         assert prepared == ["v9"]
 
     asyncio.run(exercise())
@@ -3328,6 +3428,74 @@ def test_html_separates_raw_rejected_response_from_validation_error(tmp_path):
     assert html.escape(raw) in page
     assert "Validation or application error" in page
     assert "ValueError: invalid V8 guidance" in page
+
+
+def test_html_resolves_nested_prepared_prompt_image_references(tmp_path):
+    import json
+    from PIL import Image
+    from tools.gcastarter_html import render_screen_prompt_history
+
+    screenshots = tmp_path / "screenshots"
+    screenshots.mkdir()
+    Image.new("RGB", (32, 32), (20, 80, 180)).save(
+        screenshots / "prepared.jpg", format="JPEG")
+    prompt = {"system_prompt": "system", "prompt": "user", "images": [{
+        "type": "image_url", "image_url": {"url": {
+            "type": "image_ref", "observation_id": "episode:frame-1",
+            "asset": "screenshots/prepared.jpg"}}}]}
+    answer = {"raw_text": "{}", "parsed": {}}
+    (tmp_path / "prompt.json").write_text(json.dumps(prompt), encoding="utf-8")
+    (tmp_path / "answer.json").write_text(json.dumps(answer), encoding="utf-8")
+    events = [
+        {"event_type": "observation.captured", "observation_id": "episode:frame-1",
+            "screenshot_ref": "screenshots/prepared.jpg", "timestamp_monotonic": 1.0,
+            "elapsed_s": 0.0, "payload": {}},
+        {"event_type": "model.request.created", "request_id": "r1",
+            "payload": {"request_id": "r1", "prompt_ref": "prompt.json",
+                "response_ref": "answer.json", "request_type": "strategic_v9",
+                "screenshot_refs": ["screenshots/prepared.jpg"], "state": "started"}},
+    ]
+    (tmp_path / "events.jsonl").write_text("\n".join(
+        json.dumps(event) for event in events), encoding="utf-8")
+
+    page = render_screen_prompt_history(tmp_path)
+
+    assert "Attached screens (1)" in page
+    assert "Observation frame-1" in page
+    assert "status started" in page
+    assert "data:image/jpeg;base64," in page
+    assert "Screenshot file was not retained." not in page
+
+
+def test_html_loads_response_ref_from_vlm_response_when_application_fails(tmp_path):
+    import html
+    import json
+    from tools.gcastarter_html import render_screen_prompt_history
+
+    raw = '{"score":7,"guidance":[]}'
+    (tmp_path / "prompt_000001.json").write_text(json.dumps({
+        "system_prompt": "system", "prompt": "dynamic"}), encoding="utf-8")
+    (tmp_path / "answer_000001.json").write_text(json.dumps({
+        "raw_text": raw, "parsed": {"score": 7}}), encoding="utf-8")
+    events = [
+        {"event_type": "vlm.request", "request_id": "r1", "timestamp_monotonic": 1,
+            "payload": {"request_type": "strategic_v9", "model": "test",
+                "prompt_ref": "prompt_000001.json", "status": "dispatched"}},
+        {"event_type": "vlm.response", "request_id": "r1", "timestamp_monotonic": 2,
+            "payload": {"response_ref": "answer_000001.json", "status": "received",
+                "raw_text": raw}},
+        {"event_type": "model.response", "request_id": "r1", "timestamp_monotonic": 2,
+            "payload": {"state": "invalid", "raw_text": None,
+                "error": "ValueError: validation failed"}},
+    ]
+    (tmp_path / "events.jsonl").write_text("\n".join(json.dumps(row)
+        for row in events), encoding="utf-8")
+
+    page = render_screen_prompt_history(tmp_path)
+
+    assert html.escape(raw) in page
+    assert html.escape('"score": 7') in page
+    assert "ValueError: validation failed" in page
 
 
 def test_benchmark_wait_llm_call_help_describes_initial_delay():
@@ -3494,8 +3662,8 @@ def test_lifecycle_recovery_resets_measurements_and_rejects_old_v8_generation():
 
     class ActiveThenRecovery:
         def observe(self, *args, **kwargs):
-            return SimpleNamespace(state="restart", owns_input=False, action=None,
-                attempt_id=None)
+            return SimpleNamespace(state="restart", owns_input=True, action=None,
+                attempt_id=None, transition_confirmed=True)
 
     class CompletedTask:
         def done(self):
@@ -3539,8 +3707,8 @@ def test_lifecycle_recovery_resets_measurements_and_rejects_old_v8_generation():
     assert policy._last_measurement_source_timestamp_s is None
     assert policy.explorer.last_cumulative_score is None
     assert policy.behaviour.pending is None
-    assert policy.behaviour.strategy["strategic_findings"] == ""
-    assert policy.strategy.last_applied_request_id is None
+    assert policy.behaviour.strategy["strategic_findings"] == "Stale prior-game finding."
+    assert policy.strategy.last_applied_request_id == "old-response"
 
 
 def test_visual_guidance_reports_target_disappearance_without_claiming_collection():
@@ -4643,7 +4811,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.8-GCA-Starter"
+    assert label == "V4.5.10-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -5780,6 +5948,97 @@ def test_awaiting_behaviour_stage_suppresses_ordinary_target_actions():
     assert cpu.targets() == ()
     step, kinds, targets = cpu.unlocalized_action(_step("ArrowRight"))
     assert step["keys"] == ["ArrowRight"] and kinds == () and targets == ()
+
+
+def test_stage_target_suppression_is_scoped_to_active_stage():
+    from agents._gcav4.behaviour import BehaviourController
+
+    cpu = BehaviourController()
+    descriptor = {"colour": "orange", "shape": None, "size": "small"}
+    strategy = _strategy()
+    strategy["behaviour_sequence"] = [
+        {"id": "approach", "behaviour": "collect", "target": descriptor,
+         "action_name": "pickup", "start_conditions": [], "success_conditions": [],
+         "interrupt_conditions": [], "max_attempts": 1},
+        {"id": "verify", "behaviour": "collect", "target": descriptor,
+         "action_name": "pickup", "start_conditions": [], "success_conditions": [],
+         "interrupt_conditions": [], "max_attempts": 2}]
+    cpu.install(strategy)
+    cpu.behaviour_sequence_state[0].update(state="failed", attempts=1)
+    cpu.behaviour_sequence_index = 1
+    cpu.behaviour_sequence_state[1].update(state="running", attempts=0)
+    assert not cpu._stage_suppresses_target("collect", ("orange", None, "small"))
+
+
+def test_target_specific_action_condition_requires_matching_evidence():
+    from agents._gcav4.behaviour import BehaviourController
+
+    cpu = BehaviourController()
+    condition = {"kind": "action_outcome", "operator": "eq", "value": None,
+        "outcome": "achievement_confirmed", "target": {"colour": "pink",
+            "shape": "flower", "size": "small"}}
+    cpu.action_outcomes["action"] = "achievement_confirmed"
+    assert not cpu._condition_met(condition, action_id="action")
+    cpu.action_target_outcomes["action"] = {
+        ("collect", ("pink", "flower", "small"), 12): "achievement_confirmed"}
+    assert cpu._condition_met(condition, action_id="action")
+
+
+def test_strategy_invalidation_cancels_inflight_task_and_releases_slot():
+    import asyncio
+    from agents._gcav4.strategy import Strategy
+
+    async def exercise():
+        strategy = Strategy()
+        entered = asyncio.Event()
+        cancelled = asyncio.Event()
+        async def pending():
+            entered.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+        strategy.inflight = asyncio.create_task(pending())
+        await entered.wait()
+        task = strategy.inflight
+        strategy.invalidate_context(2)
+        await asyncio.gather(task, return_exceptions=True)
+        assert cancelled.is_set()
+        assert strategy.inflight is None
+    asyncio.run(exercise())
+
+
+def test_debug_writer_persists_request_before_response_and_updates_same_id(tmp_path):
+    import json
+    from agents._gcav4.debug_dump import AsyncDebugDumpWriter
+
+    writer = AsyncDebugDumpWriter(tmp_path)
+    request_id = writer.start_request({"prompt": "captured"}, metadata={
+        "request_id": "dispatched-1", "request_type": "strategic_v9",
+        "status": "dispatched"})
+    writer.update_request(request_id, {"raw_text": "{}"}, metadata={
+        "request_id": request_id, "status": "completed"})
+    writer.close()
+    request = json.loads((tmp_path / "prompt_000001.json").read_text())
+    events = [json.loads(row) for row in (tmp_path / "events.jsonl").read_text().splitlines()]
+    assert request["prompt"] == "captured"
+    assert any(row.get("request_id") == "dispatched-1" and
+        row["event_type"] == "vlm.request" for row in events)
+    assert any(row.get("request_id") == "dispatched-1" and
+        row["event_type"] == "vlm.response" and
+        row["payload"]["status"] == "completed" for row in events)
+    assert writer.summary["inference_calls"] == 1
+
+
+def test_lifecycle_context_invalidates_only_on_confirmed_transition():
+    from types import SimpleNamespace
+    from agents._gcav4.gameplay import GcaV4GameplayMixin
+
+    assert not GcaV4GameplayMixin._confirmed_context_transition("active",
+        SimpleNamespace(state="restart", transition_confirmed=False))
+    assert GcaV4GameplayMixin._confirmed_context_transition("restart",
+        SimpleNamespace(state="active", transition_confirmed=True))
 
 
 def test_pending_collection_evidence_survives_detector_track_expiry():

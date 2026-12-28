@@ -155,7 +155,9 @@ def render_screen_prompt_history(debug_dir: Path, *, title: str | None = None) -
         response_payload = (response.get("payload") if
             isinstance(response.get("payload"), dict) else {})
         prompt = _load_json(debug_dir / str(payload.get("prompt_ref") or "")) or {}
-        answer = _load_json(debug_dir / str(payload.get("response_ref") or "")) or {}
+        response_ref = (response_payload.get("response_ref") or
+            payload.get("response_ref"))
+        answer = _load_json(debug_dir / str(response_ref or "")) or {}
         if not isinstance(prompt, dict):
             prompt = {}
         if not isinstance(answer, dict):
@@ -176,9 +178,19 @@ def render_screen_prompt_history(debug_dir: Path, *, title: str | None = None) -
         for image in (image_rows if isinstance(image_rows, list) else ()):
             if not isinstance(image, Mapping):
                 continue
-            image_id = str(image.get("observation_id") or "")
+            # Persisted prepared prompts wrap image references under
+            # image_url.url. Use that asset directly so the HTML shows the
+            # exact JPEG sent to the model, including an annotation or resize.
+            image_url = image.get("image_url")
+            image_ref = (image_url.get("url") if isinstance(image_url, Mapping)
+                         else None)
+            image_ref = image_ref if isinstance(image_ref, Mapping) else {}
+            image_id = str(image_ref.get("observation_id") or
+                           image.get("observation_id") or "")
             source_event = observations.get(image_id, {})
-            screenshot = source_event.get("screenshot_ref")
+            screenshot = image_ref.get("asset")
+            if not isinstance(screenshot, str) or not screenshot:
+                screenshot = source_event.get("screenshot_ref")
             label = f"Observation {image_id.rsplit(':', 1)[-1] or image_id}"
             captured_at = source_event.get("timestamp_monotonic")
             if captured_at is not None and origin is not None:
@@ -188,7 +200,7 @@ def render_screen_prompt_history(debug_dir: Path, *, title: str | None = None) -
         response_type = str(payload.get("request_type") or "LLM request")
         model = payload.get("model") or "model unavailable"
         status = (response_payload.get("state") or response_payload.get("status") or
-                  payload.get("status") or "unknown")
+                  payload.get("state") or payload.get("status") or "unknown")
         prompt_text = prompt.get("prompt")
         if prompt_text is None and payload.get("image_index") is not None:
             prompt_text = "Prompt body was not captured in this run."
@@ -208,7 +220,7 @@ def render_screen_prompt_history(debug_dir: Path, *, title: str | None = None) -
 <h4>Attached screens ({len(attached)})</h4><div class="request-screens">{''.join(attached) or '<p class="missing">No attached screens recorded.</p>'}</div></div>
 <div><h4>Raw LLM response</h4><pre>{_safe(raw_response)}</pre>
 <h4>Validation or application error</h4><pre>{_safe(rejection_error)}</pre>
-<h4>Parsed response</h4><pre>{_safe(answer.get('parsed'))}</pre></div></div></article>''')
+<h4>Parsed response</h4><pre>{_safe(answer.get('parsed') or response_payload.get('parsed'))}</pre></div></div></article>''')
 
     page_title = title or debug_dir.name
     page = f'''<!doctype html><html lang="en"><head><meta charset="utf-8">

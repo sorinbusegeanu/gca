@@ -25,6 +25,12 @@ from agents._gcav4.start_restart import StartRestart, _classify_lifecycle, _grou
 class GcaV4GameplayMixin:
     """Coordinate current-frame perception, native controls, and async V9 strategy."""
 
+    @staticmethod
+    def _confirmed_context_transition(previous_state, lifecycle):
+        return (previous_state in {"active", "start", "restart"} and
+            lifecycle.state in {"active", "start", "restart", "unknown"} and
+            bool(getattr(lifecycle, "transition_confirmed", False)))
+
     def _initialize_configuration(self, config: Mapping[str, Any]) -> None:
         self._strategic_interval_s = max(1.0, float(config.get("gcav4_strategy_interval_s", 10)))
         backend = str(config.get("gcav4_backend", "gamescaling"))
@@ -208,8 +214,7 @@ class GcaV4GameplayMixin:
             lifecycle_ocr_observation_id=ocr.get("source_observation_id") if ocr else None,
             lifecycle_ocr_image_bytes=ocr.get("source_image_bytes") if ocr else None,
             lifecycle_ocr_source_timestamp_s=ocr.get("source_timestamp_s") if ocr else None)
-        if (lifecycle.state in {"start", "restart"} and
-                self._lifecycle_state not in {"start", "restart"}):
+        if self._confirmed_context_transition(self._lifecycle_state, lifecycle):
             self._invalidate_gameplay_context(source_id, float(observation.t))
         self._lifecycle_state = lifecycle.state
         # Unknown is not enough to send a first strategy request: an unverified

@@ -31,7 +31,7 @@ class Strategy:
         if self.prompt_variant not in {"v8", "v9"}:
             raise ValueError(f"unsupported V4 strategic prompt: {prompt_variant}")
         self.initial_wait_started_at = None
-        self._obsolete_tasks = set()
+        self._completed_obsolete = deque()
 
     @property
     def prompt_module(self):
@@ -761,30 +761,58 @@ class Strategy:
                 "text_context_messages": copy.deepcopy(text_context_messages or []),
                 "visual_candidates": copy.deepcopy(list(visual_candidates)),
                 "candidate_ids": [row.get("candidate_id") for row in visual_candidates]}
+            debug_request_id = None
+            debug_metadata = {**metadata, "request_started_monotonic": started,
+                "attached_image_count": len(frames)}
             try:
+                if writer is not None and hasattr(writer, "start_request"):
+                    debug_request_id = writer.start_request(prompt_record,
+                        metadata=debug_metadata)
                 reply, latency = await client.run_structured(prompt=prompt, image_paths=paths,
                     schema=prompt_module.response_schema(max_words), system_prompt=system_prompt,
                     text_context_messages=text_context_messages)
-            except Exception as error:
+            except BaseException as error:
                 if writer is not None:
                     incomplete = getattr(error, "finish_reason", None) is not None
-                    writer.submit(prompt_record, {"raw_text": getattr(error, "raw_text", None),
-                        "finish_reason": getattr(error, "finish_reason", None)}, metadata={
-                        **metadata, "response_arrived_monotonic": time.monotonic(),
+                    failure_metadata = {**debug_metadata,
+                        "response_arrived_monotonic": time.monotonic(),
                         "status": "incomplete" if incomplete else "failed",
                         "raw_text": getattr(error, "raw_text", None),
                         "finish_reason": getattr(error, "finish_reason", None),
-                        "error": f"{type(error).__name__}: {error}"[:500]})
+                        "usage": getattr(error, "usage", None),
+                        "latency_s": getattr(error, "latency_s", None),
+                        "error": f"{type(error).__name__}: {error}"[:500]}
+                    if isinstance(error, asyncio.CancelledError):
+                        failure_metadata["status"] = "cancelled"
+                    if debug_request_id and hasattr(writer, "update_request"):
+                        writer.update_request(debug_request_id, {
+                            "raw_text": getattr(error, "raw_text", None),
+                            "finish_reason": getattr(error, "finish_reason", None),
+                            "usage": getattr(error, "usage", None),
+                            "latency_s": getattr(error, "latency_s", None)},
+                            metadata=failure_metadata)
+                    else:
+                        writer.submit(prompt_record, {"raw_text": getattr(error, "raw_text", None),
+                            "finish_reason": getattr(error, "finish_reason", None)},
+                            metadata=failure_metadata)
                 raise
             if writer is not None:
-                writer.submit(prompt_record, {"raw_text": reply.get("text"),
-                    "parsed": reply.get("parsed"), "finish_reason": reply.get("finish_reason"),
-                    "usage": reply.get("usage", {}), "latency_s": latency}, metadata={
-                    **metadata, "response_arrived_monotonic": time.monotonic(),
+                response_metadata = {**debug_metadata,
+                    "response_arrived_monotonic": time.monotonic(),
                     "response_elapsed_s": (float(elapsed_s) + float(latency)
                         if isinstance(elapsed_s, (int, float)) else None),
-                    "status": "received", "raw_text": reply.get("text"),
-                    "finish_reason": reply.get("finish_reason"), "parsed": reply.get("parsed")})
+                    "status": ("incomplete" if reply.get("finish_reason") == "length"
+                        else "received"), "raw_text": reply.get("text"),
+                    "finish_reason": reply.get("finish_reason"),
+                    "parsed": reply.get("parsed"), "usage": reply.get("usage", {}),
+                    "latency_s": latency}
+                answer = {"raw_text": reply.get("text"),
+                    "parsed": reply.get("parsed"), "finish_reason": reply.get("finish_reason"),
+                    "usage": reply.get("usage", {}), "latency_s": latency}
+                if debug_request_id and hasattr(writer, "update_request"):
+                    writer.update_request(debug_request_id, answer, metadata=response_metadata)
+                else:
+                    writer.submit(prompt_record, answer, metadata=response_metadata)
             return reply, latency
 
     def submit(self, policy, observation, *, active):
@@ -820,7 +848,7 @@ class Strategy:
         if now < self.initial_wait_started_at + max(
                 0.0, float(policy._strategic_initial_wait_s)):
             return
-        if self.inflight is not None or self._obsolete_tasks or now < self.next_at:
+        if self.inflight is not None or now < self.next_at:
             return
         cutoff = now - max(0.0, float(policy._strategic_interval_s))
         entries = [row for row in self.frames if row[1] != observation_id and
@@ -861,10 +889,11 @@ class Strategy:
     def invalidate_context(self, generation):
         """Release scheduling state from an obsolete gameplay generation."""
         if self.inflight is not None:
-            obsolete = self.inflight
-            if hasattr(obsolete, "add_done_callback"):
-                self._obsolete_tasks.add(obsolete)
-                obsolete.add_done_callback(self._discard_obsolete_task)
+            if self.inflight.done() and self.source is not None:
+                self._completed_obsolete.append((self.inflight, self.source,
+                    self.source_frame))
+            else:
+                self.inflight.cancel()
         self.inflight = None
         self.source = None
         self.source_frame = None
@@ -874,21 +903,17 @@ class Strategy:
         self.context_generation = generation
         self.latest_lifecycle_snapshot = None
 
-    def _discard_obsolete_task(self, task):
-        self._obsolete_tasks.discard(task)
-        try:
-            task.exception()
-        except (asyncio.CancelledError, Exception):
-            pass
-
     def harvest(self, policy, observation):
         task = self.inflight
-        if task is None or not task.done():
+        if task is not None and task.done():
+            source = self.source
+            source_frame = self.source_frame
+            self.inflight = self.source = None
+            self.source_frame = None
+        elif task is None and self._completed_obsolete:
+            task, source, source_frame = self._completed_obsolete.popleft()
+        else:
             return
-        source = self.source
-        source_frame = self.source_frame
-        self.inflight = self.source = None
-        self.source_frame = None
         result = {"state": "failed", "model_response_received": False}
         semantic_grounding_result = None
         try:
@@ -907,8 +932,7 @@ class Strategy:
                 usage=reply.get("usage"), prompt_text_tokens=input_tokens)
             if source["request_id"] == self.last_applied_request_id:
                 raise ValueError("duplicate V9 measurement response")
-            if source["score_generation"] != policy._score_context_generation:
-                raise ValueError("obsolete gameplay context")
+            stale_context = source["score_generation"] != policy._score_context_generation
             old_player = (policy.behaviour.strategy or {}).get("player")
             if self.prompt_variant == "v9":
                 accepted = self.prompt_module.validate(reply["parsed"],
@@ -917,6 +941,22 @@ class Strategy:
             else:
                 accepted = self.prompt_module.validate(reply["parsed"],
                     *policy.strategy_controls(), max_words=policy._strategic_max_words)
+            if stale_context:
+                # Retain reusable strategic guidance from a response that crossed
+                # a confirmed restart, while dropping its frame-bound evidence.
+                known_categories = {row.get("id"): row.get("category")
+                    for row in getattr(policy, "_episode_memory", ())
+                    if isinstance(row, dict)}
+                accepted["memory_updates"] = [row for row in
+                    accepted.get("memory_updates", ()) if isinstance(row, dict) and
+                    row.get("op") not in {"REMOVE", "MERGE"} and
+                    row.get("category", known_categories.get(
+                        row.get("id", row.get("entry_id")))) in {"MECHANICS", "TECHNIQUES"}]
+                accepted["semantic_objects"] = []
+                accepted["objective_indicators"] = []
+                accepted["score"] = None
+                accepted["indicator_values"] = []
+                accepted["gameplay_failures"] = []
             candidates = tuple(source.get("visual_candidates", ()))
             candidate_ids = {row["candidate_id"] for row in candidates}
             candidate_guidance = []
@@ -1029,10 +1069,13 @@ class Strategy:
                 isinstance(row.get("observed_at_s"), (int, float)) and
                 float(row["observed_at_s"]) < source_timestamp_s}
             from .gameplay import GcaV4GameplayMixin
-            measurements = GcaV4GameplayMixin._apply_strategic_measurements(
-                staged, accepted, source, observation)
+            measurements = ({"indicator_values": [], "resource_values": [],
+                "gameplay_failures": []} if stale_context else
+                GcaV4GameplayMixin._apply_strategic_measurements(
+                    staged, accepted, source, observation))
             measurements["request_id"] = source["request_id"]
-            target_feedback = staged.behaviour.apply_measurement_feedback(measurements)
+            target_feedback = ([] if stale_context else
+                staged.behaviour.apply_measurement_feedback(measurements))
             action_records = getattr(staged, "_action_records", {})
             verified_target_feedback = []
             for row in target_feedback:
@@ -1064,7 +1107,8 @@ class Strategy:
             if "current-objective" not in memory_index:
                 objective_entry = {"op": "ADD", "id": "current-objective",
                     "category": "MECHANICS", "content": next_plan}
-            internal_memory_updates = [objective_entry] if next_plan else []
+            internal_memory_updates = [] if stale_context else (
+                [objective_entry] if next_plan else [])
             for row, action_record, objective_evidence in verified_target_feedback:
                 entry_id = f"verified-{source['request_id'][:16]}-{row['action_id'][:12]}"
                 internal_memory_updates.append({"op": "ADD", "id": entry_id,
@@ -1194,11 +1238,7 @@ class Strategy:
             await asyncio.gather(task, return_exceptions=True)
             policy._emit_debug_event("model.response", {
                 **source, "state": "cancelled", "model_response_received": False})
-        obsolete = tuple(self._obsolete_tasks)
-        for old_task in obsolete:
-            old_task.cancel()
-        if obsolete:
-            await asyncio.gather(*obsolete, return_exceptions=True)
+        self._completed_obsolete.clear()
 
 
 # V8 response normalization lives here; no script catalogue or executor is involved.

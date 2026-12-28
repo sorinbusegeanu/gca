@@ -31,6 +31,7 @@ class AsyncDebugDumpWriter:
         self._closed = False
         self._sequence = 0
         self._dump_sequence = 0
+        self._inference_requests: dict[str, tuple[int, int, dict[str, Any]]] = {}
         self._submitted_events = 0
         self._inference_calls = 0
         self._screenshot_count = 0
@@ -46,19 +47,45 @@ class AsyncDebugDumpWriter:
 
     def submit(self, prompt: Any, answer: Any, *, metadata: Mapping[str, Any] | None = None) -> None:
         """Queue complete inference evidence; ``answer=None`` represents a failed request."""
+        request_id = self.start_request(prompt, metadata=metadata)
+        self.update_request(request_id, answer, metadata=metadata)
+
+    def start_request(self, prompt: Any, *, metadata: Mapping[str, Any] | None = None) -> str:
+        """Persist prompt and request history as soon as an inference is dispatched."""
+        with self._lock:
+            if self._closed:
+                return str((metadata or {}).get("request_id") or "")
+            if (metadata or {}).get("episode_id"):
+                self.episode_id = str((metadata or {})["episode_id"])
+            request_id = str((metadata or {}).get("request_id") or uuid.uuid4().hex)
+            self._sequence += 1
+            self._submitted_events += 1
+            self._inference_calls += 1
+            self._dump_sequence += 1
+            dump_sequence = self._dump_sequence
+            request_sequence = self._sequence
+            details = dict(metadata or {})
+            details["request_id"] = request_id
+            self._inference_requests[request_id] = (dump_sequence, request_sequence, details)
+            self._queue.put_nowait(("request_start", dump_sequence, request_sequence,
+                prompt, details))
+            return request_id
+
+    def update_request(self, request_id: str, answer: Any, *,
+                       metadata: Mapping[str, Any] | None = None) -> None:
+        """Append the terminal state for a previously persisted request."""
         with self._lock:
             if self._closed:
                 return
-            if (metadata or {}).get("episode_id"):
-                self.episode_id = str((metadata or {})["episode_id"])
-            self._sequence += 2
-            self._submitted_events += 2
-            self._inference_calls += 1
-            request_sequence, response_sequence = self._sequence - 1, self._sequence
-            self._dump_sequence += 1
-            self._queue.put_nowait(("inference", self._dump_sequence, request_sequence,
-                                    response_sequence, prompt, answer,
-                                    dict(metadata or {})))
+            request = self._inference_requests.get(str(request_id))
+            if request is None:
+                return
+            dump_sequence, _request_sequence, original = request
+            self._sequence += 1
+            self._submitted_events += 1
+            details = {**original, **dict(metadata or {}), "request_id": str(request_id)}
+            self._queue.put_nowait(("request_update", dump_sequence, self._sequence,
+                answer, details))
 
     def submit_event(self, event_type: str, payload: Mapping[str, Any], *,
                      elapsed_s: float | None = None, episode_id: str | None = None,
@@ -247,6 +274,12 @@ class AsyncDebugDumpWriter:
                     return
                 if item[0] == "event":
                     self._write_event(item[1])
+                elif item[0] == "request_start":
+                    _, dump_sequence, request_sequence, prompt, metadata = item
+                    self._write_request_start(dump_sequence, request_sequence, prompt, metadata)
+                elif item[0] == "request_update":
+                    _, dump_sequence, response_sequence, answer, metadata = item
+                    self._write_request_update(dump_sequence, response_sequence, answer, metadata)
                 else:
                     _, dump_sequence, request_sequence, response_sequence, prompt, answer, metadata = item
                     self._write_inference(dump_sequence, request_sequence, response_sequence,
@@ -272,6 +305,53 @@ class AsyncDebugDumpWriter:
         self._thread.join()
         if self._errors:
             raise RuntimeError(f"GCA V4 debug dump failed: {self._errors[0]}") from self._errors[0]
+
+    def _write_request_start(self, dump_sequence: int, request_sequence: int,
+                             prompt: Any, metadata: dict[str, Any]) -> None:
+        refs: list[str] = []
+        observation_ids = list(metadata.get("screenshot_observation_ids") or ())
+        if not observation_ids and metadata.get("observation_id"):
+            observation_ids = [metadata["observation_id"]]
+        prompt = self._normalize_images(prompt, refs, observation_ids, [0])
+        prompt_ref = f"prompt_{dump_sequence:06d}.json"
+        self._write_json(self.directory / prompt_ref, prompt)
+        self._write_event({"schema_version": 1, "sequence": request_sequence,
+            "event_id": uuid.uuid4().hex, "event_type": "vlm.request",
+            "episode_id": str(metadata.get("episode_id") or self.episode_id),
+            "elapsed_s": metadata.get("elapsed_s"),
+            "timestamp_monotonic": metadata.get("request_started_monotonic"),
+            "request_id": metadata.get("request_id"),
+            "payload": {"request_type": metadata.get("request_type", "gameplay"),
+                "model": metadata.get("model"), "prompt_ref": prompt_ref,
+                "response_ref": None, "screenshot_refs": list(dict.fromkeys(refs)),
+                "attached_image_count": metadata.get("attached_image_count"),
+                "prompt_text_tokens": metadata.get("prompt_text_tokens"),
+                "request_started_monotonic": metadata.get("request_started_monotonic"),
+                "status": "dispatched"}})
+
+    def _write_request_update(self, dump_sequence: int, response_sequence: int,
+                              answer: Any, metadata: dict[str, Any]) -> None:
+        refs: list[str] = []
+        observation_ids = list(metadata.get("screenshot_observation_ids") or ())
+        answer = self._normalize_images(answer, refs, observation_ids, [0])
+        response_ref = f"answer_{dump_sequence:06d}.json"
+        if answer is not None:
+            self._write_json(self.directory / response_ref, answer)
+        self._write_event({"schema_version": 1, "sequence": response_sequence,
+            "event_id": uuid.uuid4().hex, "event_type": "vlm.response",
+            "episode_id": str(metadata.get("episode_id") or self.episode_id),
+            "elapsed_s": metadata.get("response_elapsed_s", metadata.get("elapsed_s")),
+            "timestamp_monotonic": metadata.get("response_arrived_monotonic"),
+            "request_id": metadata.get("request_id"),
+            "payload": {"request_type": metadata.get("request_type", "gameplay"),
+                "model": metadata.get("model"), "response_ref":
+                    response_ref if answer is not None else None,
+                "status": metadata.get("status"), "raw_text": metadata.get("raw_text"),
+                "parsed": metadata.get("parsed"), "validation": metadata.get("validation"),
+                "finish_reason": metadata.get("finish_reason"),
+                "usage": metadata.get("usage"), "latency_s": metadata.get("latency_s"),
+                "response_arrived_monotonic": metadata.get("response_arrived_monotonic"),
+                "error": metadata.get("error")}})
 
     @property
     def summary(self) -> dict[str, int]:

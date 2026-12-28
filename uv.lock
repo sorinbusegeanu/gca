@@ -385,6 +385,7 @@ dependencies = [
     { name = "colorlog" },
     { name = "fastapi" },
     { name = "filelock" },
+    { name = "httpx" },
     { name = "jinja2" },
     { name = "networkx" },
     { name = "numpy" },
@@ -401,7 +402,6 @@ dependencies = [
 
 [package.optional-dependencies]
 test = [
-    { name = "httpx" },
     { name = "pytest" },
 ]
 unity-assets = [
@@ -414,7 +414,7 @@ requires-dist = [
     { name = "colorlog", specifier = "==6.12.0" },
     { name = "fastapi", specifier = "==0.165.0" },
     { name = "filelock", specifier = "==4.3.1" },
-    { name = "httpx", marker = "extra == 'test'", specifier = "==0.28.1" },
+    { name = "httpx", specifier = "==0.28.1" },
     { name = "jinja2", specifier = "==3.1.6" },
     { name = "networkx", specifier = "==3.7" },
     { name = "numpy", specifier = "==2.5.5" },

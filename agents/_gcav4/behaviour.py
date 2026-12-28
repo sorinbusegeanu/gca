@@ -1278,26 +1278,27 @@ class BehaviourController:
         return stage
 
     def _stage_action_exhausted(self, kind, identity, action_name):
-        sequence = (self.strategy or {}).get("behaviour_sequence", ())
-        return any(index < len(self.behaviour_sequence_state) and
-            (self.behaviour_sequence_state[index].get("state") in {
-                "failed", "awaiting_verification"} or
-                (self.behaviour_sequence_state[index].get("state") == "running" and
-                    self.behaviour_sequence_state[index].get("attempts", 0) >=
-                    stage["max_attempts"])) and
-            stage["behaviour"] == kind and _descriptor(stage["target"]) == identity and
-            (not action_name or stage.get("action_name") == action_name)
-            for index, stage in enumerate(sequence))
+        stage = self._active_behaviour_stage()
+        index = self.behaviour_sequence_index
+        if (stage is None or index >= len(self.behaviour_sequence_state) or
+                stage["behaviour"] != kind or _descriptor(stage["target"]) != identity or
+                (action_name and stage.get("action_name") != action_name)):
+            return False
+        state = self.behaviour_sequence_state[index]
+        return (state.get("state") in {"failed", "awaiting_verification"} or
+            (state.get("state") == "running" and
+             state.get("attempts", 0) >= stage["max_attempts"]))
 
     def _stage_suppresses_target(self, kind, identity):
-        sequence = (self.strategy or {}).get("behaviour_sequence", ())
-        return any(index < len(self.behaviour_sequence_state) and
-            stage["behaviour"] == kind and _descriptor(stage["target"]) == identity and
-            (self.behaviour_sequence_state[index].get("state") in {
-                "awaiting_verification", "failed"} or
-             self.behaviour_sequence_state[index].get("attempts", 0) >=
-                stage["max_attempts"])
-            for index, stage in enumerate(sequence))
+        stage = self._active_behaviour_stage()
+        index = self.behaviour_sequence_index
+        if (stage is None or index >= len(self.behaviour_sequence_state) or
+                stage["behaviour"] != kind or _descriptor(stage["target"]) != identity):
+            return False
+        state = self.behaviour_sequence_state[index]
+        return (state.get("state") in {"awaiting_verification", "failed"} or
+            (state.get("state") not in {"succeeded", "skipped"} and
+             state.get("attempts", 0) >= stage["max_attempts"]))
 
     def _condition_met(self, condition, *, action_id=None):
         kind, operator, expected = condition["kind"], condition["operator"], condition["value"]
@@ -1323,12 +1324,13 @@ class BehaviourController:
                 matching = [value for (_behaviour, identity, _target_id), value in
                     self.action_target_outcomes.get(str(action_id), {}).items()
                     if identity == descriptor]
-                if matching:
-                    precedence = {"input_execution_confirmed": 1,
-                        "visual_effect_observed": 2, "effect_inconclusive": 3,
-                        "gameplay_failure_confirmed": 4,
-                        "input_execution_failed": 4, "achievement_confirmed": 5}
-                    outcome = max(matching, key=lambda item: precedence.get(item, 0))
+                if not matching:
+                    return False
+                precedence = {"input_execution_confirmed": 1,
+                    "visual_effect_observed": 2, "effect_inconclusive": 3,
+                    "gameplay_failure_confirmed": 4,
+                    "input_execution_failed": 4, "achievement_confirmed": 5}
+                outcome = max(matching, key=lambda item: precedence.get(item, 0))
             return (outcome == condition["outcome"] if operator == "eq" else
                 outcome != condition["outcome"] if operator == "ne" and outcome is not None
                 else False)

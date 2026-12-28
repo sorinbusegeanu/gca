@@ -245,6 +245,66 @@ def test_gamescaling_model_latency_stops_at_http_response_before_action_parsing(
     assert client.metrics["model_response_latency_s"][0] >= 0
 
 
+def test_structured_truncated_and_invalid_responses_are_fully_accounted():
+    import pytest
+    from agents.gamescaling import GameScalingProposalClient, IncompleteStructuredResponse
+
+    class Response:
+        def __init__(self, content, finish="stop"):
+            self.content, self.finish = content, finish
+        def raise_for_status(self): pass
+        def json(self): return {"choices": [{"message": {"content": self.content},
+            "finish_reason": self.finish}], "usage": {"prompt_tokens": 11,
+            "completion_tokens": 7, "prompt_tokens_details": {"cached_tokens": 5}}}
+
+    class Session:
+        def __init__(self): self.response = Response('{"partial":', "length")
+        def post(self, *_args, **_kwargs): return self.response
+
+    client = GameScalingProposalClient()
+    client.session = Session()
+    with pytest.raises(IncompleteStructuredResponse):
+        client._run_structured("prompt", [], {"type": "object"})
+    client.session.response = Response("not json")
+    with pytest.raises(ValueError):
+        client._run_structured("prompt", [], {"type": "object"})
+    assert client.metrics["model_response_latency_s"] and len(
+        client.metrics["model_response_latency_s"]) == 2
+    assert client.metrics["prompt_tokens"] == 22
+    assert client.metrics["completion_tokens"] == 14
+    assert client.metrics["cached_prompt_tokens"] == 10
+
+
+def test_async_structured_http_transport_is_cancelled_with_request_task():
+    import asyncio
+    import httpx
+    from agents.gamescaling import GameScalingProposalClient
+
+    async def exercise():
+        entered = asyncio.Event()
+        cancelled = asyncio.Event()
+        async def handler(_request):
+            entered.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+        client = GameScalingProposalClient(timeout_s=30)
+        client.async_transport = httpx.MockTransport(handler)
+        task = asyncio.create_task(client.run_structured(prompt="x", image_paths=[],
+            schema={"type": "object"}))
+        await entered.wait()
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        assert cancelled.is_set()
+        assert client.metrics["http_requests"] == 1
+    asyncio.run(exercise())
+
+
 def test_gamescaling_empty_response_is_accounted_as_http_success_without_proposal():
     import asyncio, io
     from PIL import Image

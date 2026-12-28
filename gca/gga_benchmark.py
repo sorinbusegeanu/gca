@@ -3060,7 +3060,7 @@ def resolve_registered_version(agent: str, requested: str | None = None,
             "V4.2.4", "V4.2.5", "V4.2.6", "V4.2.7", "V4.2.8", "V4.2.9",
             "V4.2.10", "V4.2.11", "V4.3.0", "V4.4.0", "V4.5.0", "V4.5.1",
             "V4.5.2", "V4.5.3", "V4.5.4", "V4.5.5", "V4.5.6", "V4.5.7",
-            "V4.5.8"} and registry is None:
+            "V4.5.8", "V4.5.9"} and registry is None:
         return f"{requested}-GCA-Starter"
     return str(requested) if requested is not None else latest_registered_version(agent, registry)
 
@@ -9274,3 +9274,24 @@ _VERSION_EXECUTION_PROFILES["V4.5.8-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.8"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.9-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.8-GCA-Starter"],
+    "starter_version": "V4.5.9",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.8-GCA-Starter"]["profile_description"] +
+        "; V4.5.9 resolves prepared prompt image references in request-history HTML"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.9"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.10-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.9-GCA-Starter"],
+    "starter_version": "V4.5.10",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.9-GCA-Starter"]["profile_description"] +
+        "; V4.5.10 cancels stale strategic requests, scopes stage evidence, and "
+        "records inference dispatch and completion details"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.10"}

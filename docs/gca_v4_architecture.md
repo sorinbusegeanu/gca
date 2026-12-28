@@ -70,7 +70,7 @@ flowchart TD
 1. Receive a current frame, context and previous action result.
 2. Recognize lifecycle state and handle a start/restart opportunity when present.
 3. While active, update the CPU explorer and OpenCV-based player/target observations.
-4. Harvest completed V9 inference and atomically apply guidance, named actions, behavioural stages, measurements and memory updates; prepare later requests asynchronously.
+4. Harvest completed V9 inference and atomically apply guidance, named actions, behavioural stages, measurements and memory updates; prepare later requests asynchronously. Invalidation cancels the obsolete HTTP task and releases its scheduling slot.
 5. Build multi-object spatial costs and action-conditioned short-horizon trajectories, then combine their behavioural value with existing UCB scores.
 6. Dispatch one native action. Observe completion and fresh visual effects before selecting the next discrete movement.
 7. Attribute objective outcomes to their originating action and target; retain uncertain combat/interaction effects until indicator evidence confirms or rejects them.
@@ -80,7 +80,7 @@ flowchart TD
 - **V9 response validation:** `prompt_v9.validate` checks the schema, named colours, supported controls and action bindings, finite measurements, plan limits, target-bound outcome associations, and bounded declarative conditions and memory operations. Visual localization requires an identity and fixed localization requires an anchor. An uncertain player is normalized to `unknown`, or replaced with prior validated localization, while other valid response fields remain applicable.
 - **Visual grounding:** Behaviour scoring depends on locating the controlled player and relevant current-frame targets. Multiple matching objects are tracked locally; action-correlated displacement helps disambiguate the player.
 - **Action effectiveness:** The controller separates confirmed input, movement, visual effect, achievement, inconclusive effect and gameplay failure. Resource and combat/interaction evidence is deduplicated and correlated to action, target and measurement interval. The explorer learns from observed reward and verified target outcomes.
-- **Lifecycle and source freshness:** Recovery checks use the current scene or validated screenshot evidence. LLM measurements are bound to their originating observation and gameplay context.
+- **Lifecycle and source freshness:** Recovery checks use the current scene or validated screenshot evidence. Context changes require a confirmed lifecycle transition. A response crossing a confirmed restart may update reusable guidance, controls and player identity; measurements, screenshot-derived spatial guidance and action feedback stay bound to their source context.
 - **Execution synchronization:** For discrete movement, the controller waits for movement completion/stability before generating another guided movement. Continuous motion is adjusted from fresh observations.
 
 ### 2.6 Enforcement
@@ -89,7 +89,7 @@ flowchart TD
 - Validated V9 guidance affects native CPU action scores. Named actions are declarative bindings to supported keys or mouse buttons; the LLM does not provide movement sequences or executable code.
 - The lifecycle controller determines when recovery inputs have ownership; gameplay actions run when active.
 - UCB remains available whenever guidance is absent, ungrounded or ineffective.
-- Episode resets invalidate stale strategic requests, player tracks and movement feedback.
+- Episode resets invalidate stale strategic requests, player tracks and movement feedback. Debug request records are persisted at dispatch and linked to completion, failure, truncation or cancellation by request ID.
 - V4 owns its runtime behaviour and execution path. It reuses validated episode and semantic memory utilities by interface; V3 gameplay controllers are not runtime dependencies.
 
 ## 3. V9 strategic response contract
