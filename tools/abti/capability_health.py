@@ -203,7 +203,7 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
         strategic_enabled = config.get("gcastarter_backend") != "cpu"
         prompt_variant = str(config.get("gcav4_strategic_prompt", "v9")).casefold()
         if definition.capability_id == "gcastarter_semantic_visual_grounding":
-            return visual_behaviours and strategic_enabled and prompt_variant == "v8"
+            return visual_behaviours and strategic_enabled and prompt_variant in {"v8", "v9"}
         if definition.capability_id == "gcastarter_named_native_actions":
             return visual_behaviours and strategic_enabled and prompt_variant == "v8"
         if definition.capability_id == "gcav4_tesseract_lifecycle":

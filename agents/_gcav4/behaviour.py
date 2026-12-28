@@ -105,6 +105,8 @@ class BehaviourController:
     def __init__(self):
         self.stage_verification_window_s = 130.0
         self.detector = Detector()
+        self.candidate_detector = Detector()
+        self.candidate_frame = None
         self.strategy = None
         self.player = None
         self.visible = []
@@ -235,7 +237,7 @@ class BehaviourController:
                         if (kind, identity) in priorities]
 
     def visual_candidates(self, observation_id):
-        """Build screenshot-scoped candidate records from current tracked objects."""
+        """Discover screenshot-scoped candidates independently of strategy guidance."""
         rows = {}
         for behaviour, descriptor, objects, _priority in self.visible:
             descriptor_row = dict(zip(("colour", "shape", "size"), descriptor))
@@ -274,6 +276,24 @@ class BehaviourController:
                 "displacement": list(player.displacement) if player.displacement else None,
                 "velocity": [round(float(value), 3) for value in player.velocity],
                 "behaviours": ["player"], "observation_id": str(observation_id)})
+        if self.candidate_frame is not None:
+            hsv = cv2.cvtColor(self.candidate_frame, cv2.COLOR_BGR2HSV)
+            for colour in COLOURS:
+                descriptor = (colour, None, None)
+                for obj in self.candidate_detector.detect(self.candidate_frame, descriptor,
+                        hsv=hsv, now=self.now):
+                    key = descriptor, obj.id
+                    rows.setdefault(key, {"detector_id": int(obj.id),
+                        "descriptor": dict(zip(("colour", "shape", "size"), descriptor)),
+                        "bbox": list(obj.bbox or (int(obj.point[0] - obj.size / 2),
+                            int(obj.point[1] - obj.size / 2), int(obj.size), int(obj.size))),
+                        "centre": [round(float(obj.point[0]), 2),
+                            round(float(obj.point[1]), 2)],
+                        "confidence": round(float(obj.confidence), 3),
+                        "displacement": (list(obj.displacement)
+                            if obj.displacement is not None else None),
+                        "velocity": [round(float(value), 3) for value in obj.velocity],
+                        "behaviours": [], "observation_id": str(observation_id)})
         ordered = sorted(rows.items(), key=lambda item: (
             item[1]["bbox"][1], item[1]["bbox"][0], item[0][1]))[:48]
         return [{"candidate_id": f"c{index}", **row}
@@ -335,6 +355,8 @@ class BehaviourController:
     def reset_episode_context(self):
         """Clear episode observations while retaining learned mechanics estimates."""
         self.detector = Detector()
+        self.candidate_detector = Detector()
+        self.candidate_frame = None
         self.motion_detector = Detector()
         self.player = None
         self.visible = []
@@ -523,6 +545,7 @@ class BehaviourController:
         frame = cv2.imdecode(np.frombuffer(image, np.uint8), cv2.IMREAD_COLOR)
         if frame is None:
             return None
+        self.candidate_frame = frame
         height, width = frame.shape[:2]
         self.viewport = width, height
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
@@ -1377,15 +1400,35 @@ class BehaviourController:
         player_velocity = tuple(getattr(self.player, "velocity", (0.0, 0.0)))
         player_point = self.player.point if self.player is not None else (0.0, 0.0)
         context = []
+        grid_x = np.arange(columns, dtype=np.float32)[None, :] * spacing
+        grid_y = np.arange(rows, dtype=np.float32)[:, None] * spacing
         for row in targets:
             kind, descriptor, raw_target = row[:3]
             priority = row[3] if len(row) > 3 else 1.0
             target = self._predict_target(raw_target, prediction_horizon, self.viewport)
-            target_x = max(0, min(columns - 1, round(target.point[0] / spacing)))
-            target_y = max(0, min(rows - 1, round(target.point[1] / spacing)))
-            seed = np.ones((rows, columns), dtype=np.uint8)
-            seed[target_y, target_x] = 0
-            distance_field = distance_transform_edt(seed, sampling=spacing)
+            if raw_target.bbox is not None:
+                source_x, source_y, source_width, source_height = raw_target.bbox
+                shift_x = target.point[0] - raw_target.point[0]
+                shift_y = target.point[1] - raw_target.point[1]
+                left, top = source_x + shift_x, source_y + shift_y
+                right, bottom = left + source_width, top + source_height
+            else:
+                radius = max(1.0, raw_target.size / 2.0)
+                left, top = raw_target.point[0] - radius, raw_target.point[1] - radius
+                right, bottom = raw_target.point[0] + radius, raw_target.point[1] + radius
+                shift_x = target.point[0] - raw_target.point[0]
+                shift_y = target.point[1] - raw_target.point[1]
+                left, right = left + shift_x, right + shift_x
+                top, bottom = top + shift_y, bottom + shift_y
+            player_radius = max(0.0, self.player.size / 2.0) if self.player else 0.0
+            if kind != "avoid":
+                left, right = left - player_radius, right + player_radius
+                top, bottom = top - player_radius, bottom + player_radius
+            dx = np.maximum(np.maximum(left - grid_x, grid_x - right), 0.0)
+            dy = np.maximum(np.maximum(top - grid_y, grid_y - bottom), 0.0)
+            distance_field = np.hypot(dx, dy)
+            if kind == "avoid" and player_radius:
+                distance_field = np.maximum(0.0, distance_field - player_radius)
             uncertainty = max(0.0, target.forecast_uncertainty(prediction_horizon))
             smoothing_sigma = max(.45, min(4.0, uncertainty / spacing + .45))
             distance_field = gaussian_filter(distance_field, sigma=smoothing_sigma)
@@ -1393,7 +1436,9 @@ class BehaviourController:
                         target.point[1] - player_point[1])
             relative_velocity = tuple(target.velocity[index] - player_velocity[index]
                 for index in (0, 1))
-            distance = hypot(*relative)
+            player_dx = max(left - player_point[0], 0.0, player_point[0] - right)
+            player_dy = max(top - player_point[1], 0.0, player_point[1] - bottom)
+            distance = hypot(player_dx, player_dy)
             context.append({"behaviour": kind, "target_id": target.id,
                 "descriptor": descriptor, "relative_position": relative,
                 "distance": distance,
@@ -2073,9 +2118,12 @@ class BehaviourController:
                         observed_changes.append(resource_changes)
                     if name in outcome_names_for_target:
                         observed_changes.append(indicator_changes)
+                    expected = _target_outcome_directions(kind, descriptor,
+                        outcome_associations).get(name)
                     if any(str(changed).strip().casefold() == name and
                             isinstance(value, (int, float)) and not isinstance(value, bool)
-                            and ((changes is indicator_changes and value != 0) or
+                            and ((changes is indicator_changes and
+                                (value != 0 or expected == "maintain")) or
                                 (changes is resource_changes and
                                     (value > 0 or evidence.get("target_disappeared_near"))))
                             for changes in observed_changes for changed, value in changes.items()):
@@ -2124,19 +2172,21 @@ class BehaviourController:
                 associated_changes = {name: value for name, value in indicator_changes.items()
                     if str(name).strip().casefold() in outcome_names and
                     isinstance(value, (int, float)) and not isinstance(value, bool) and
-                    value != 0 and action_id in indicator_action_ids(name) and
+                    action_id in indicator_action_ids(name) and
                     len(resource_event_owners.get(str(name).strip().casefold(), ())) == 1 and
                     (identity, action_id) in resource_event_owners.get(
                         str(name).strip().casefold(), ())}
                 outcome_changes = {name: value for name, value in associated_changes.items()
-                    if outcome_directions.get(str(name).strip().casefold(), "any") == "any" or
-                    (outcome_directions.get(str(name).strip().casefold()) == "increase" and
+                    if (outcome_directions.get(str(name).strip().casefold()) == "increase" and
                         value > 0) or
                     (outcome_directions.get(str(name).strip().casefold()) == "decrease" and
-                        value < 0)}
+                        value < 0) or
+                    (outcome_directions.get(str(name).strip().casefold()) == "maintain" and
+                        value == 0)}
                 outcome_failed = bool(outcome_names) and any(
                     outcome_directions.get(str(name).strip().casefold()) == "increase" and value < 0
                     or outcome_directions.get(str(name).strip().casefold()) == "decrease" and value > 0
+                    or outcome_directions.get(str(name).strip().casefold()) == "maintain" and value != 0
                     for name, value in associated_changes.items())
                 gameplay_achievement = bool(outcome_changes)
                 target_positive = resource_increased or gameplay_achievement or bool(

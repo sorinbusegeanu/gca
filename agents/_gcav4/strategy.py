@@ -569,11 +569,12 @@ class Strategy:
                 player = {"mode": "fixed", "identity": None,
                     "anchor": list(descriptor["fixed_anchor"])}
             elif descriptor.get("bbox"):
-                x, y, width, height = descriptor["bbox"]
+                left, top, right, bottom = descriptor["bbox"]
                 player = {"mode": "fixed", "identity": None,
-                    "anchor": [x + width / 2, y + height / 2]}
+                    "anchor": [(left + right) / 2, (top + bottom) / 2]}
         objects = copy.deepcopy(getattr(policy, "_v9_objects", {}))
         candidate_by_id = {row.get("candidate_id"): row for row in candidates}
+        semantic_objects = []
         for row in response.get("objects", ()):
             identifier = row["id"]
             if row.get("remove"):
@@ -582,31 +583,81 @@ class Strategy:
             previous = objects.get(identifier, {})
             update = {**previous, **row}
             candidate = candidate_by_id.get(row.get("candidate"))
+            if candidate is None and row.get("bbox") is not None:
+                left, top, right, bottom = row["bbox"]
+                width, height = policy.behaviour.viewport
+                target_box = (left * width, top * height,
+                    (right - left) * width, (bottom - top) * height)
+                best = (0.0, None)
+                for option in candidates:
+                    x, y, box_width, box_height = option.get("bbox", (0, 0, 0, 0))
+                    overlap_width = max(0.0, min(target_box[0] + target_box[2], x + box_width) -
+                        max(target_box[0], x))
+                    overlap_height = max(0.0, min(target_box[1] + target_box[3], y + box_height) -
+                        max(target_box[1], y))
+                    overlap = overlap_width * overlap_height
+                    union = target_box[2] * target_box[3] + box_width * box_height - overlap
+                    score = overlap / union if union > 0 else 0.0
+                    if score > best[0]:
+                        best = (score, option)
+                if best[0] >= .25:
+                    candidate = best[1]
             if candidate is not None:
                 update = {**candidate.get("descriptor", {}), **update}
+            target = {key: update.get(key) for key in ("colour", "shape", "size")}
+            box = row.get("bbox")
+            if box is not None and target["colour"] is not None:
+                left, top, right, bottom = box
+                semantic_objects.append({"candidate_id": (candidate or {}).get("candidate_id"),
+                    "object_type": identifier, "gameplay_role": update.get("behaviour", "object"),
+                    "behaviour": update.get("behaviour"),
+                    "target": target, "priority": update.get("priority", .5),
+                    "action_name": None,
+                    "bbox_normalized": [left, top, right - left, bottom - top]})
             update.pop("candidate", None)
             update.pop("bbox", None)
+            if isinstance(previous.get("effect"), dict) and isinstance(row.get("effect"), dict):
+                update["effect"] = {**previous["effect"], **row["effect"]}
             objects[identifier] = update
+
+        # One CPU target class represents every tracked instance with the same
+        # visual descriptor and behaviour. Keep the highest applicable priority.
+        class_ids = {}
+        consolidated = {}
+        for identifier, row in objects.items():
+            behaviour = row.get("behaviour")
+            descriptor = tuple(row.get(key) for key in ("colour", "shape", "size"))
+            if behaviour not in {"approach", "collect", "avoid", "attack", "interact"} or \
+                    descriptor[0] is None:
+                consolidated[identifier] = row
+                continue
+            identity = (descriptor, behaviour)
+            class_id = class_ids.get(identity)
+            if class_id is None:
+                class_ids[identity] = identifier
+                consolidated[identifier] = row
+                continue
+            current_row = consolidated[class_id]
+            merged = {**current_row, **row, "id": class_id,
+                "priority": max(float(current_row.get("priority", .5)),
+                    float(row.get("priority", .5)))}
+            merged["effect"] = {**current_row.get("effect", {}), **row.get("effect", {})}
+            consolidated[class_id] = merged
+        objects = consolidated
         guidance = []
-        resource_associations = []
         outcome_associations = []
         measurements = response.get("measurements", {})
-        measured_names = {str(name).casefold(): name for name in measurements}
         for row in objects.values():
             if row.get("behaviour") in {"approach", "collect", "avoid", "attack", "interact"}:
                 target = {key: row.get(key) for key in ("colour", "shape", "size")}
                 if target["colour"] is not None:
                     guidance.append({"behaviour": row["behaviour"], "target": target,
                         "priority": row.get("priority", .5)})
-                    effect = row.get("effect")
-                    indicator = measured_names.get(str(effect or "").casefold())
-                    if indicator is not None and row["behaviour"] == "collect":
-                        resource_associations.append({"target": target,
-                            "resource_indicator": indicator, "critical_threshold": None})
-                    elif indicator is not None and row["behaviour"] in {"attack", "interact"}:
+                    effects = row.get("effect", {})
+                    for indicator, expected_change in effects.items():
                         outcome_associations.append({"behaviour": row["behaviour"],
                             "target": target, "indicators": [indicator],
-                            "expected_change": "any"})
+                            "expected_change": expected_change})
         if not guidance:
             guidance = copy.deepcopy(current.get("guidance", []))
         score = measurements.get("score")
@@ -624,16 +675,36 @@ class Strategy:
                     "category": "MECHANICS", "content": note})
                 known.add(note)
         return {"player": player, "controls": controls, "guidance": guidance,
-            "resource_associations": (resource_associations or
-                current.get("resource_associations", [])),
+            "resource_associations": current.get("resource_associations", []),
             "shoot": bool(current.get("shoot", False)),
             "gameplay_plan": str(getattr(policy, "_gameplay_plan", "") or ""),
             "strategic_findings": "", "score": score,
             "objective_indicators": copy.deepcopy(getattr(policy, "_objective_indicators", [])),
             "indicator_values": indicator_values, "gameplay_failures": [],
             "outcome_associations": outcome_associations, "behaviour_sequence": [],
-            "memory_updates": memory_updates, "semantic_objects": [],
+            "memory_updates": memory_updates, "semantic_objects": semantic_objects,
             "_v9_objects": objects}
+
+    @staticmethod
+    def _bind_v9_grounding_to_request(response, candidates, *,
+            candidate_source_observation_id, newest_screenshot_id):
+        """Keep only grounding evidence tied to this request's newest image/list."""
+        accepted = copy.deepcopy(response)
+        screenshot_matches = (newest_screenshot_id is not None and
+            candidate_source_observation_id == newest_screenshot_id)
+        allowed_ids = ({row.get("candidate_id") for row in candidates}
+            if screenshot_matches else set())
+        if isinstance(accepted.get("player"), dict):
+            if accepted["player"].get("candidate") not in allowed_ids:
+                accepted["player"].pop("candidate", None)
+            if not screenshot_matches:
+                accepted["player"].pop("bbox", None)
+        for row in accepted.get("objects", ()):
+            if row.get("candidate") not in allowed_ids:
+                row.pop("candidate", None)
+            if not screenshot_matches:
+                row.pop("bbox", None)
+        return accepted
 
     @staticmethod
     def _compact_memory(memory):
@@ -1019,6 +1090,7 @@ class Strategy:
             "source_viewport": tuple(policy.behaviour.viewport),
             "score_generation": source_generation, "context_id": source_generation,
             "visual_candidates": [], "candidate_ids": [],
+            "candidate_source_observation_id": source_observation_id,
             "lifecycle_state": self.latest_lifecycle_snapshot["lifecycle_state"],
             "active_gameplay": bool(active)}
         self.source = source
@@ -1075,6 +1147,7 @@ class Strategy:
             # source frame and recorded in request metadata before inference.
             source["visual_candidates"] = copy.deepcopy(list(submitted_candidates))
             source["candidate_ids"] = [row["candidate_id"] for row in submitted_candidates]
+            newest_screenshot_id = image_ids[-1] if image_ids else None
             result.update(model_response_received=True, latency_s=latency,
                 usage=reply.get("usage"), prompt_text_tokens=input_tokens)
             if source["request_id"] == self.last_applied_request_id:
@@ -1086,20 +1159,11 @@ class Strategy:
                     *policy.strategy_controls(), max_words=policy._strategic_max_words,
                     previous_player=old_player)
                 submitted_candidates = source.get("visual_candidates", ())
-                candidate_ids = {row.get("candidate_id") for row in submitted_candidates}
-                references = ([accepted["player"].get("candidate")]
-                    if accepted.get("player") else [])
-                references.extend(row.get("candidate") for row in accepted.get("objects", ()))
-                # Candidate text is advisory. Only IDs in this request's image
-                # set can ground a descriptor; unknown references are ignored.
-                if any(reference is not None and reference not in candidate_ids
-                        for reference in references):
-                    accepted = copy.deepcopy(accepted)
-                    if accepted.get("player") and accepted["player"].get("candidate") not in candidate_ids:
-                        accepted["player"].pop("candidate", None)
-                    for row in accepted.get("objects", ()):
-                        if row.get("candidate") not in candidate_ids:
-                            row.pop("candidate", None)
+                accepted = self._bind_v9_grounding_to_request(accepted,
+                    submitted_candidates,
+                    candidate_source_observation_id=source.get(
+                        "candidate_source_observation_id"),
+                    newest_screenshot_id=newest_screenshot_id)
                 accepted = self._normalize_v9_response(policy, accepted,
                     submitted_candidates)
                 next_v9_objects = accepted.pop("_v9_objects")

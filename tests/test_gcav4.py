@@ -1972,6 +1972,12 @@ def test_v9_incremental_objects_and_measurements_reject_retired_fields():
         validate({**answer, "controls": {}})
     with pytest.raises(ValueError, match="V9 response fields"):
         validate({"objects": [], "memory": []})
+    filtered = validate({"objects": [{"id": "bad-box", "colour": "orange",
+        "behaviour": "collect", "bbox": [.4, .2, .1, .8]}],
+        "measurements": {"score": 1, "broken": float("inf")}})
+    assert filtered["objects"] == [{"id": "bad-box", "colour": "orange",
+        "behaviour": "collect"}]
+    assert filtered["measurements"] == {"score": 1}
 
 
 def test_v9_prompt_separates_stable_game_context_from_dynamic_observation():
@@ -1979,6 +1985,15 @@ def test_v9_prompt_separates_stable_game_context_from_dynamic_observation():
 
     assert EPISODE_BOOTSTRAP == "Game: {game_name}\n\nRules:\n{game_rules}\n\nControls:\n{available_controls}"
     assert "Limit new knowledge to {max_words} words." in SYSTEM
+    assert "Assign behaviours and priorities to object classes." in SYSTEM
+    assert "Associate expected effects with measurable indicators." in SYSTEM
+    assert "Use candidate IDs only from the visual candidates supplied with this request." in SYSTEM
+    assert "When no candidates are supplied, discover objects using visual descriptors" in SYSTEM
+    assert "bounding boxes [left, top, right, bottom]." in SYSTEM
+    assert "newest attached screenshot." in SYSTEM
+    assert "Report numeric objective measurements from the newest screenshot." in SYSTEM
+    assert "Use null for unreadable values." in SYSTEM
+    assert "Provide only new strategic knowledge that improves gameplay." in SYSTEM
     assert "Current strategy:" in USER and "Visual candidates:" in USER
     assert "Execution feedback:" in USER and "Screenshots are chronological, newest last." in USER
 
@@ -1995,7 +2010,7 @@ def test_v9_strategy_normalizes_updates_into_metadata_controls_and_cpu_behaviour
         _objective_indicators=[])
     response = validate({"objects": [{"id": "coin", "colour": "orange",
         "shape": None, "size": "small", "behaviour": "collect", "priority": .8,
-        "effect": "health"}],
+        "effect": {"health": "increase"}}],
         "measurements": {"score": 18, "health": 3},
         "memory": ["Orange objects increase score when collected."]})
     result = Strategy._normalize_v9_response(policy, response, ())
@@ -2003,12 +2018,142 @@ def test_v9_strategy_normalizes_updates_into_metadata_controls_and_cpu_behaviour
     assert result["guidance"] == [{"behaviour": "collect", "target": {
         "colour": "orange", "shape": None, "size": "small"}, "priority": .8}]
     assert result["score"] == 18
-    assert result["resource_associations"] == [{"target": {"colour": "orange",
-        "shape": None, "size": "small"}, "resource_indicator": "health",
-        "critical_threshold": None}]
+    assert result["outcome_associations"] == [{"behaviour": "collect",
+        "target": {"colour": "orange", "shape": None, "size": "small"},
+        "indicators": ["health"], "expected_change": "increase"}]
     assert result["indicator_values"] == [{"name": "health", "value": 3,
         "max_value": None}]
     assert len(result["memory_updates"]) == 1
+
+    box_response = validate({"objects": [{"id": "missed-coin",
+        "bbox": [.1, .1, .2, .25], "behaviour": "collect", "priority": .9}],
+        "measurements": {}})
+    grounded = Strategy._normalize_v9_response(policy, box_response, [{
+        "candidate_id": "c1", "descriptor": {"colour": "orange", "shape": None,
+            "size": "small"}, "bbox": [30, 20, 30, 30]}])
+    assert grounded["guidance"] == [{"behaviour": "collect", "target": {
+        "colour": "orange", "shape": None, "size": "small"}, "priority": .9}]
+
+
+def test_v9_effect_mapping_and_measurements_are_filtered_individually():
+    from agents._gcav4.prompt_v9 import validate
+
+    response = validate({
+        "objects": [{"id": "door", "colour": "blue", "behaviour": "interact",
+            "priority": .8, "effect": {"score": "increase", "alarm": "decrease",
+                "lives": "maintain", "bad": "sideways"}},
+            {"id": "coin", "colour": "orange", "behaviour": "collect",
+                "priority": .7, "bbox": [.7, .2, .3, .4]}],
+        "measurements": {"score": 12, "health": None, "nan": float("nan"),
+            "bad": {"nested": True}, "bool_is_not_numeric": True},
+        "memory": ["A useful new observation."]})
+    assert response["objects"][0]["effect"] == {
+        "score": "increase", "alarm": "decrease", "lives": "maintain"}
+    assert "bbox" not in response["objects"][1]
+    assert response["measurements"] == {"score": 12, "health": None}
+
+
+def test_v9_object_classes_merge_and_effects_bind_to_measured_indicators():
+    from types import SimpleNamespace
+    from agents._gcav4.prompt_v9 import validate
+    from agents._gcav4.strategy import Strategy
+
+    policy = SimpleNamespace(behaviour=SimpleNamespace(strategy=None, viewport=(300, 200)),
+        strategy_controls=lambda: ({"ArrowRight"}, set()), _initial_discrete_movement=False,
+        _game_info={"controls": "ArrowRight"}, _episode_memory=[], _gameplay_plan="",
+        _objective_indicators=[])
+    response = validate({"objects": [
+        {"id": "coins-a", "colour": "orange", "shape": None, "size": "small",
+            "behaviour": "collect", "priority": .6, "effect": {"score": "increase"}},
+        {"id": "coins-b", "colour": "orange", "shape": None, "size": "small",
+            "behaviour": "collect", "priority": .9, "effect": {"health": "maintain"}}],
+        "measurements": {"score": 3, "health": 5}})
+    result = Strategy._normalize_v9_response(policy, response, ())
+    assert len(result["_v9_objects"]) == 1
+    assert len(result["guidance"]) == 1
+    assert result["guidance"][0]["priority"] == .9
+    assert result["outcome_associations"] == [
+        {"behaviour": "collect", "target": {"colour": "orange",
+            "shape": None, "size": "small"}, "indicators": ["score"],
+            "expected_change": "increase"},
+        {"behaviour": "collect", "target": {"colour": "orange",
+            "shape": None, "size": "small"}, "indicators": ["health"],
+            "expected_change": "maintain"}]
+
+
+def test_v9_candidates_are_discovered_without_installed_guidance():
+    from agents._gcav4.behaviour import BehaviourController
+
+    controller = BehaviourController()
+    strategy = _strategy()
+    strategy["guidance"] = []
+    controller.install(strategy)
+    controller.observe(_frame(), 1.0)
+    candidates = controller.visual_candidates("unprompted-frame")
+    assert candidates
+    assert any(row["descriptor"]["colour"] == "orange" for row in candidates)
+
+
+def test_v9_bbox_without_candidate_learns_appearance_from_its_source_frame():
+    from agents._gcav4.behaviour import BehaviourController
+
+    controller = BehaviourController()
+    frame = cv2.imdecode(np.frombuffer(_frame(), np.uint8), cv2.IMREAD_COLOR)
+    controller.register_semantic_objects([{"candidate_id": None,
+        "object_type": "orange-target", "gameplay_role": "collect",
+        "behaviour": "collect", "priority": .8,
+        "target": {"colour": "orange", "shape": None, "size": "small"},
+        "bbox_normalized": [.25, .25, .2, .2]}], [], frame)
+    assert controller.detector.appearance_templates[("orange", None, "small")]
+    assert controller.semantic_objects[("orange", None, "small")][0]["detector_id"] is None
+
+
+def test_v9_grounding_is_limited_to_originating_candidates_and_newest_attached_image():
+    from agents._gcav4.strategy import Strategy
+
+    reply = {"player": {"candidate": "old-player", "bbox": [.1, .1, .2, .2],
+        "colour": "yellow"}, "objects": [
+        {"id": "valid", "candidate": "c1", "bbox": [.2, .2, .4, .4],
+            "colour": "orange"},
+        {"id": "foreign", "candidate": "from-another-request",
+            "bbox": [.4, .4, .6, .6], "colour": "blue"}],
+        "measurements": {}}
+    accepted = Strategy._bind_v9_grounding_to_request(reply, [{"candidate_id": "c1"}],
+        candidate_source_observation_id="newest", newest_screenshot_id="newest")
+    assert "candidate" not in accepted["player"]
+    assert accepted["player"]["bbox"] == [.1, .1, .2, .2]
+    assert accepted["objects"][0]["candidate"] == "c1"
+    assert "candidate" not in accepted["objects"][1]
+    assert accepted["objects"][1]["bbox"] == [.4, .4, .6, .6]
+
+    empty = Strategy._bind_v9_grounding_to_request(reply, [],
+        candidate_source_observation_id="newest", newest_screenshot_id="newest")
+    assert all("candidate" not in row for row in empty["objects"])
+    assert all("bbox" in row for row in empty["objects"])
+    stale = Strategy._bind_v9_grounding_to_request(reply, [{"candidate_id": "c1"}],
+        candidate_source_observation_id="older", newest_screenshot_id="newest")
+    assert all("candidate" not in row and "bbox" not in row
+        for row in stale["objects"])
+    assert all(row.get("colour") for row in stale["objects"])
+
+
+def test_spatial_cost_map_uses_the_occupied_target_region():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.viewport = (300, 200)
+    controller.player = Object(1, (40, 100), 10, .95, None)
+    target = Object(2, (120, 100), 40, .95, None, bbox=(100, 90, 40, 20))
+    descriptor = ("orange", None, "medium")
+    approach = controller.spatial_cost_map([("approach", descriptor, target, 1.0)])
+    avoid = controller.spatial_cost_map([("avoid", descriptor, target, 1.0)])
+    near_edge = (145, 100)
+    outside = (165, 100)
+    assert controller._spatial_cost_at(approach, near_edge) < \
+        controller._spatial_cost_at(approach, outside)
+    assert controller._spatial_cost_at(avoid, near_edge) > \
+        controller._spatial_cost_at(avoid, outside)
 
 
 def test_v9_strategy_waits_after_active_handoff_while_sampling_frames(monkeypatch):
@@ -4969,6 +5114,27 @@ def test_outcome_associations_confirm_each_supported_behaviour():
         assert result[0]["achievement_confirmed"], kind
 
 
+def test_v9_expected_maintain_effect_requires_correlated_zero_delta():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    descriptor = {"colour": "orange", "shape": None, "size": "small"}
+    strategy = _strategy()
+    strategy["guidance"] = [{"behaviour": "collect", "target": descriptor,
+        "priority": .8}]
+    strategy["outcome_associations"] = [{"behaviour": "collect", "target": descriptor,
+        "indicators": ["health"], "expected_change": "maintain"}]
+    controller.install(strategy)
+    identity = ("collect", ("orange", None, "small"), 2)
+    controller.action_targets["maintain-action"] = (identity,)
+    result = controller.apply_measurement_feedback({"request_id": "maintain-response",
+        "attributed_action_ids_by_indicator": {"health": ["maintain-action"]},
+        "indicator_changes": {"health": 0}, "resource_indicator_changes": {}})
+    assert result[0]["achievement_confirmed"]
+    assert result[0]["outcome"] == "achievement_confirmed"
+
+
 def test_behavior_sequence_contract_and_condition_driven_stage_progression():
     from agents._gcav4.behaviour import BehaviourController
     from agents._gcav4.perception import Object
@@ -5566,7 +5732,7 @@ def test_v9_capability_health_disables_removed_model_authored_paths():
         "gcav4_strategic_prompt": "v9"}
     rows = build_capability_health({}, config)["aggregate"]
     enabled = {row["capability_id"]: row["enabled"] for row in rows}
-    assert enabled["gcastarter_semantic_visual_grounding"] is False
+    assert enabled["gcastarter_semantic_visual_grounding"] is True
     assert enabled["gcastarter_named_native_actions"] is False
 
 
