@@ -2262,9 +2262,11 @@ def test_lifecycle_wait_preserves_pending_recovery_action_feedback():
         policy._start_restart = lifecycle
         policy._tesseract_executable = None
 
-        def obs(t, status=None):
+        def obs(t, status=None, attempt_id="lifecycle-start"):
             outcome = None if status is None else ActionOutcome(program_status=status,
-                completed=status == "completed")
+                completed=status == "completed", execution_events=({
+                    "gca_action_id": attempt_id, "execution_id": "adapter-lifecycle",
+                    "state": status},))
             return HarnessObservation(int(t * 10), t, image_bytes=_frame(),
                 observation_id=f"obs-{t}", action_outcome=outcome)
 
@@ -2273,12 +2275,12 @@ def test_lifecycle_wait_preserves_pending_recovery_action_feedback():
             assert started.decision.note == "lifecycle_recovery"
             attempt_id = policy._last_native_action["attempt_id"]
 
-            waiting = await policy.decide(obs(0.6, "running"))
+            waiting = await policy.decide(obs(0.6, "running", attempt_id))
             assert waiting.decision.note == "lifecycle_wait"
             assert lifecycle.calls[1]["previous_execution_attempt_id"] == attempt_id
             assert lifecycle.calls[1]["previous_execution_pending"] is True
 
-            handed_off = await policy.decide(obs(0.8, "completed"))
+            handed_off = await policy.decide(obs(0.8, "completed", attempt_id))
             assert lifecycle.calls[2]["previous_execution_attempt_id"] == attempt_id
             assert lifecycle.calls[2]["previous_execution_status"] == "completed"
             assert handed_off.decision.note != "lifecycle_wait"
@@ -2425,6 +2427,30 @@ def test_lifecycle_attempt_timeout_retires_only_its_correlated_attempt():
     assert controller._previous_attempt["attempt_id"] == recovered.attempt_id
 
 
+def test_lifecycle_accepts_matching_terminal_execution_after_deadline():
+    from agents._gcav4.start_restart import StartRestart
+
+    controller = StartRestart(asynchronous_ocr=True)
+    start = controller.observe(_frame(), elapsed_s=0.0, observation_id="late-start",
+        allowed_keys=("Space", "Enter"), start_keys=("Space", "Enter"),
+        lifecycle_ocr={"state": "start", "text": "Press Space to start",
+            "start_key": "Space"}, lifecycle_ocr_observation_id="late-start",
+        lifecycle_ocr_image_bytes=_frame(), lifecycle_ocr_source_timestamp_s=0.0)
+    assert start.attempt_id
+
+    controller.observe(_frame(), elapsed_s=2.0, observation_id="late-terminal",
+        allowed_keys=("Space", "Enter"), start_keys=("Space", "Enter"),
+        previous_execution_status="completed",
+        previous_execution_attempt_id=start.attempt_id,
+        lifecycle_ocr={"state": "start", "text": "Press Space to start",
+            "start_key": "Space"}, lifecycle_ocr_observation_id="late-terminal",
+        lifecycle_ocr_image_bytes=_frame(), lifecycle_ocr_source_timestamp_s=2.0)
+
+    attempt = next(row for row in controller._recovery_attempt_history
+        if row["attempt_id"] == start.attempt_id)
+    assert attempt["status"] == "completed"
+
+
 def test_lifecycle_candidates_refresh_permissions_without_losing_valid_attempts():
     from agents._gcav4.start_restart import StartRestart
 
@@ -2523,8 +2549,9 @@ def test_null_score_reading_preserves_interval_start_for_later_score_attribution
         "indicator_values": [], "gameplay_failures": []}
     policy._last_measurement_source_timestamp_s = 2.0
     arm = ("keys", ("x",))
-    policy._action_history.append({"action_id": "score-window", "status": "completed",
-        "arm": arm, "started_at_s": 3.0, "completed_at_s": 4.0})
+    policy._action_history.append({"action_id": "score-window", "action": {"keys": ["x"]},
+        "status": "completed", "arm": arm, "started_at_s": 3.0,
+        "completed_at_s": 4.0})
     null_result = policy._apply_strategic_measurements({"score": None,
         "indicator_values": []}, {"request_id": "null-score", "source_timestamp_s": 5.0},
         SimpleNamespace(t=5.0))
@@ -2538,6 +2565,7 @@ def test_null_score_reading_preserves_interval_start_for_later_score_attribution
 
 
 def test_completed_score_and_indicator_feedback_credits_only_actions_in_source_interval():
+    from types import SimpleNamespace
     from agents._gcav4.agent import GcaV4Policy
 
     policy = GcaV4Policy({"gcav4_backend": "cpu"})
@@ -2549,13 +2577,19 @@ def test_completed_score_and_indicator_feedback_credits_only_actions_in_source_i
     policy._last_measurement_source_timestamp_s = 1.0
     policy._register_action("confirmed", {"keys": ["ArrowRight"]}, left,
         {"keys": ["ArrowRight"]}, 1.2)
-    policy._resolve_action_feedback({"attempt_id": "confirmed"}, "completed", 2.0)
+    policy._resolve_action_feedback({"attempt_id": "confirmed"}, "completed", 2.0,
+        SimpleNamespace(execution_events=({"gca_action_id": "confirmed",
+            "execution_id": "adapter-confirmed", "state": "completed"},)))
     policy._register_action("failed", {"keys": ["ArrowLeft"]}, right,
         {"keys": ["ArrowLeft"]}, 2.1)
-    policy._resolve_action_feedback({"attempt_id": "failed"}, "failed", 2.2)
+    policy._resolve_action_feedback({"attempt_id": "failed"}, "failed", 2.2,
+        SimpleNamespace(execution_events=({"gca_action_id": "failed",
+            "execution_id": "adapter-failed", "state": "failed"},)))
     policy._register_action("cross_interval", {"keys": ["ArrowLeft"]}, right,
         {"keys": ["ArrowLeft"]}, .9)
-    policy._resolve_action_feedback({"attempt_id": "cross_interval"}, "completed", 1.1)
+    policy._resolve_action_feedback({"attempt_id": "cross_interval"}, "completed", 1.1,
+        SimpleNamespace(execution_events=({"gca_action_id": "cross_interval",
+            "execution_id": "adapter-cross", "state": "completed"},)))
     before_left = policy.explorer.stats.get(left, (0.0, 0.0))
     before_right = policy.explorer.stats.get(right, (0.0, 0.0))
     parsed = {"score": 20, "indicator_values": [
@@ -2563,9 +2597,9 @@ def test_completed_score_and_indicator_feedback_credits_only_actions_in_source_i
         "gameplay_failures": [], "objective_indicators": [], "gameplay_plan": ""}
     result = policy._apply_strategic_measurements(parsed,
         {"request_id": "measurement-2", "measurement_interval_s": [1.0, 3.0]}, None)
-    assert result["attributed_action_ids"] == ["confirmed"]
+    assert result["attributed_action_ids"] == ["confirmed", "cross_interval"]
     assert policy.explorer.stats[left] != before_left
-    assert policy.explorer.stats.get(right, (0.0, 0.0)) == before_right
+    assert policy.explorer.stats[right] != before_right
 
 
 def test_null_measurements_retain_last_valid_score_and_resource_values_once():
@@ -4395,20 +4429,40 @@ def test_strategic_feedback_is_bound_to_current_screenshot_observation():
     assert feedback["current_matches"][0]["target_positions_normalized"] == [[.75, .5]]
 
 
-def test_invalid_current_screenshot_prevents_visual_request(monkeypatch):
+def test_invalid_current_screenshot_is_rejected_during_async_preparation(monkeypatch):
+    import asyncio
     from types import SimpleNamespace
     from agents._gcav4.strategy import Strategy
 
-    strategy = Strategy()
-    client = SimpleNamespace(model="test", debug_writer=None)
-    policy = SimpleNamespace(client=client, _score_context_generation=0,
-        _strategic_screenshot_frequency_s=.1, _strategic_initial_wait_s=0,
-        _strategic_interval_s=1, behaviour=SimpleNamespace(viewport=(10, 10)),
-        _emit_debug_event=lambda *_args: None)
-    strategy.submit(policy, SimpleNamespace(t=1.0, observation_id="bad",
-        image_bytes=b"not an image", screenshot_path=None), active=True)
-    assert strategy.inflight is None
-    assert len(strategy.frames) == 0
+    async def exercise():
+        called = []
+        async def run_structured(**_kwargs):
+            called.append(True)
+            return {"parsed": {}}, .1
+        strategy = Strategy()
+        def reject(_snapshot, _entries, _max_images):
+            raise ValueError("invalid screenshot bytes")
+        monkeypatch.setattr(Strategy, "_prepare_request", staticmethod(reject))
+        strategy._snapshot = lambda *_args, **_kwargs: {
+            "prompt_variant": "v9", "max_words": 100, "model": "test",
+            "feedback": {"behaviour_outcomes": []}}
+        policy = SimpleNamespace(client=SimpleNamespace(model="test",
+                debug_writer=None, run_structured=run_structured),
+            _score_context_generation=0, _lifecycle_state="active",
+            _strategic_screenshot_frequency_s=.1, _strategic_initial_wait_s=0,
+            _strategic_interval_s=1, _strategic_max_words=100,
+            behaviour=SimpleNamespace(viewport=(10, 10)),
+            _emit_debug_event=lambda *_args: None)
+        strategy.submit(policy, SimpleNamespace(t=1.0, observation_id="bad",
+            image_bytes=b"not an image", screenshot_path=None), active=True)
+        task = strategy.inflight
+        assert task is not None
+        assert [row[1] for row in strategy.frames] == ["bad"]
+        with pytest.raises(ValueError, match="invalid screenshot bytes"):
+            await task
+        assert called == []
+
+    asyncio.run(exercise())
 
 
 def test_strategy_deadlines_keep_fixed_cadence_after_delayed_inference(monkeypatch):
@@ -4963,7 +5017,8 @@ def test_context_invalidation_keeps_pending_request_single_flight(monkeypatch):
         strategy.invalidate_context(1)
         assert strategy.inflight is old_task
         assert strategy.source["request_id"] == "old"
-        assert strategy.next_at == 99
+        assert strategy.source["obsolete"] is True
+        assert strategy.next_at == float("-inf")
         assert len(strategy.frames) == 0
         assert strategy.last_frame_at == float("-inf")
         assert not old_task.cancelling()
@@ -4991,6 +5046,23 @@ def test_context_invalidation_keeps_pending_request_single_flight(monkeypatch):
         assert strategy.frames[-1][3] == 1
         release_old.set()
         await asyncio.gather(old_task, return_exceptions=True)
+        strategy.harvest(policy, SimpleNamespace(t=2.2, observation_id="newer",
+            image_bytes=_frame(), screenshot_path=None))
+        assert strategy.inflight is None
+        scheduled = []
+
+        async def prepare_current(*_args, source_observation_id=None, **_kwargs):
+            scheduled.append(source_observation_id)
+            return None
+
+        strategy._prepare_and_request = prepare_current
+        strategy.submit(policy, SimpleNamespace(t=2.2, observation_id="newer",
+            image_bytes=_frame(), screenshot_path=None), active=True)
+        assert strategy.source["score_generation"] == 1
+        assert strategy.source["source_observation_id"] == "newer"
+        assert strategy.inflight is not old_task
+        await strategy.inflight
+        assert scheduled == ["newer"]
 
     asyncio.run(exercise())
 
@@ -5126,6 +5198,7 @@ def test_benchmark_wait_llm_call_help_describes_initial_delay():
 
 
 def test_action_feedback_stays_pending_until_terminal_state_or_deadline():
+    from types import SimpleNamespace
     from agents._gcav4.agent import GcaV4Policy
 
     policy = GcaV4Policy({"gcav4_backend": "cpu"})
@@ -5137,21 +5210,98 @@ def test_action_feedback_stays_pending_until_terminal_state_or_deadline():
     assert record["status"] == "pending"
     assert policy._resolve_action_feedback(previous, "pending", 2.6) == "unavailable"
     assert record["status"] == "unavailable"
-    assert policy._resolve_action_feedback(previous, "completed", 2.7) == "completed"
+    late_event = SimpleNamespace(execution_events=({"gca_action_id": "slow-action",
+        "execution_id": "late-adapter", "state": "completed"},))
+    assert policy._resolve_action_feedback(previous, "completed", 2.7,
+        late_event) == "completed"
 
 
 def test_action_terminal_status_and_completion_timestamp_are_latched_once():
+    from types import SimpleNamespace
     from agents._gcav4.agent import GcaV4Policy
 
     policy = GcaV4Policy({"gcav4_backend": "cpu"})
     previous = {"attempt_id": "latched-action"}
     record = policy._register_action("latched-action", {"keys": ["ArrowRight"]},
         None, None, 1.0)
-    assert policy._resolve_action_feedback(previous, "completed", 1.25) == "completed"
+    completed_event = SimpleNamespace(execution_events=({"gca_action_id": "latched-action",
+        "execution_id": "latched-adapter", "state": "completed"},))
+    assert policy._resolve_action_feedback(previous, "completed", 1.25,
+        completed_event) == "completed"
     assert record["completed_at_s"] == 1.25
     assert policy._resolve_action_feedback(previous, "failed", 1.5) == "completed"
     assert policy._resolve_action_feedback(previous, "completed", 1.75) == "completed"
     assert record["status"] == "completed" and record["completed_at_s"] == 1.25
+
+
+def test_execution_status_requires_terminal_event_for_matching_gca_action_id():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    record = policy._register_action("expected", {"keys": ["ArrowRight"]},
+        policy.explorer.arms[1], None, 1.0)
+    running = SimpleNamespace(execution_events=({"gca_action_id": "expected",
+        "execution_id": "adapter-expected", "state": "running"},))
+    assert policy._resolve_action_feedback({"attempt_id": "expected"},
+        "completed", 1.2, running) == "pending"
+    mismatch = SimpleNamespace(execution_events=({"gca_action_id": "other",
+        "execution_id": "adapter-other", "state": "completed"},))
+    assert policy._resolve_action_feedback({"attempt_id": "expected"},
+        "completed", 1.3, mismatch) == "pending"
+    completed = SimpleNamespace(execution_events=({"gca_action_id": "expected",
+        "execution_id": "adapter-expected", "state": "completed"},))
+    assert policy._resolve_action_feedback({"attempt_id": "expected"},
+        "failed", 1.4, completed) == "completed"
+    assert record["accepted_action"] == {"keys": ["ArrowRight"]}
+
+
+def test_action_interval_attribution_uses_original_action_and_overlap():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    arm = policy.explorer.arms[1]
+    policy._register_action("spanning", {"keys": ["ArrowRight"]}, arm,
+        None, .5)
+    completed = SimpleNamespace(execution_events=({"gca_action_id": "spanning",
+        "execution_id": "adapter-spanning", "state": "completed"},))
+    policy._resolve_action_feedback({"attempt_id": "spanning"}, "completed", 1.5,
+        completed)
+    policy.explorer.arms.remove(arm)
+
+    assert [row["action_id"] for row in policy._confirmed_actions_between(.8, 1.0)] == [
+        "spanning"]
+    assert [row["action_id"] for row in policy._confirmed_actions_between(1.0, 1.4)] == [
+        "spanning"]
+    assert policy._confirmed_actions_between(1.5, 2.0) == []
+
+
+def test_action_record_capacity_evicts_resolved_records_before_pending_dependencies():
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    resolved = {"action_id": "resolved", "action": {"keys": ["x"]},
+        "accepted_action": {"keys": ["x"]}, "arm": policy.explorer.arms[1],
+        "status": "completed", "measurement_processed": True,
+        "execution_evidence_received": True}
+    policy._action_history.append(resolved)
+    policy._action_records["resolved"] = resolved
+    needed = policy._register_action("needed", {"keys": ["x"]},
+        policy.explorer.arms[1], None, 1.0)
+    needed.update(status="completed", accepted_action={"keys": ["x"]},
+        execution_evidence_received=True)
+    for index in range(510):
+        policy._register_action(f"pending-{index}", {"keys": ["x"]},
+            policy.explorer.arms[1], None, 1.0)
+
+    policy._register_action("new-pending", {"keys": ["x"]},
+        policy.explorer.arms[1], None, 2.0)
+
+    assert "resolved" not in policy._action_records
+    assert policy._action_records["needed"] is needed
+    assert "new-pending" in policy._action_records
+    assert len(policy._action_records) == 512
 
 
 def test_lifecycle_recovery_clears_strategic_screenshot_history():
@@ -5238,9 +5388,11 @@ def test_decide_native_waits_for_unresolved_action_then_resumes_after_terminal_o
         policy._start_restart = ActiveLifecycle()
         policy._tesseract_executable = None
 
-        def obs(t, status=None):
+        def obs(t, status=None, attempt_id=None):
             outcome = None if status is None else ActionOutcome(program_status=status,
-                completed=status == "completed")
+                completed=status == "completed", execution_events=({
+                    "gca_action_id": attempt_id, "execution_id": f"adapter-{attempt_id}",
+                    "state": status},))
             return HarnessObservation(int(t * 10), t, image_bytes=_frame(),
                 observation_id=f"obs-{t}", action_outcome=outcome)
 
@@ -5248,17 +5400,17 @@ def test_decide_native_waits_for_unresolved_action_then_resumes_after_terminal_o
             first = await policy.decide(obs(1.0))
             assert first.decision.plan.actions
             first_id = policy._last_native_action["attempt_id"]
-            waiting = await policy.decide(obs(1.1, "running"))
+            waiting = await policy.decide(obs(1.1, "running", first_id))
             assert waiting.decision.note == "execution_pending"
             assert not waiting.decision.plan.actions
             assert policy._action_records[first_id]["status"] == "pending"
 
-            completed = await policy.decide(obs(1.2, "completed"))
+            completed = await policy.decide(obs(1.2, "completed", first_id))
             assert completed.decision.plan.actions
             completed_id = policy._last_native_action["attempt_id"]
             assert completed_id != first_id
 
-            failed = await policy.decide(obs(1.3, "failed"))
+            failed = await policy.decide(obs(1.3, "failed", completed_id))
             assert failed.decision.plan.actions
             failed_id = policy._last_native_action["attempt_id"]
             assert failed_id != completed_id
@@ -5821,9 +5973,11 @@ def test_resource_measurement_interval_and_action_count_are_indicator_specific()
         "gameplay_failures": []}
     policy._last_score = 4
     policy._action_history.extend([
-        {"action_id": "battery-action", "status": "completed", "arm": ("keys", ("ArrowRight",)),
+        {"action_id": "battery-action", "action": {"keys": ["ArrowRight"]},
+         "status": "completed", "arm": ("keys", ("ArrowRight",)),
          "started_at_s": 7.0, "completed_at_s": 8.0},
-        {"action_id": "score-action", "status": "completed", "arm": ("keys", ("ArrowUp",)),
+        {"action_id": "score-action", "action": {"keys": ["ArrowUp"]},
+         "status": "completed", "arm": ("keys", ("ArrowUp",)),
          "started_at_s": 4.0, "completed_at_s": 5.0},
     ])
     result = policy._apply_strategic_measurements({"score": None,
@@ -7367,10 +7521,15 @@ def test_active_policy_keeps_deciding_during_delayed_v9_reply():
             "active", False, reason="active gameplay confirmed")
         policy._strategic_interval_s = 0.1
 
-        def observation(step):
+        def observation(step, previous_action_id=None):
+            outcome = (ActionOutcome(program_status="completed",
+                execution_events=({"gca_action_id": previous_action_id,
+                    "execution_id": f"adapter-{previous_action_id}",
+                    "state": "completed"},)) if previous_action_id else
+                ActionOutcome(program_status="completed"))
             return HarnessObservation(step, 1 + step / 4, image_bytes=_frame(),
                 observation_id=f"test:{step}", public_info={"width": 300, "height": 200, "fps": 20},
-                action_outcome=ActionOutcome(program_status="completed"))
+                action_outcome=outcome)
 
         try:
             first = await policy.decide(observation(0))
@@ -7388,11 +7547,13 @@ def test_active_policy_keeps_deciding_during_delayed_v9_reply():
             assert "Controls:" in bootstrap and "allowed_keys" in bootstrap
             assert len(calls[0]["image_paths"]) == 1
             assert calls[0]["image_bytes"]
-            second = await policy.decide(observation(1))
+            second = await policy.decide(observation(1,
+                policy._last_native_action["attempt_id"]))
             assert second.decision.plan.actions and not policy.strategy.inflight.done()
             ready.set()
             await policy.strategy.inflight
-            await policy.decide(observation(2))
+            await policy.decide(observation(2,
+                policy._last_native_action["attempt_id"]))
             await asyncio.wait_for(second_request_started.wait(), timeout=1)
             assert len(calls) == 2
             assert '"score":23' in calls[1]["prompt"]
@@ -7584,6 +7745,7 @@ def test_codex_structured_client_accepts_episode_context_messages():
 
 
 def test_indicator_only_measurement_credits_its_own_action_interval():
+    from types import SimpleNamespace
     from agents._gcav4.agent import GcaV4Policy
 
     policy = GcaV4Policy({"gcav4_backend": "cpu"})
@@ -7593,7 +7755,9 @@ def test_indicator_only_measurement_credits_its_own_action_interval():
          "max_value": 10}], "gameplay_failures": []}
     policy._register_action("battery-action", {"keys": ["ArrowRight"]}, arm,
         {"keys": ["ArrowRight"]}, 2.0)
-    policy._resolve_action_feedback({"attempt_id": "battery-action"}, "completed", 2.2)
+    policy._resolve_action_feedback({"attempt_id": "battery-action"}, "completed", 2.2,
+        SimpleNamespace(execution_events=({"gca_action_id": "battery-action",
+            "execution_id": "battery-adapter", "state": "completed"},)))
     before = policy.explorer.stats.get(arm, [0.0, 0.0])[0]
     result = policy._apply_strategic_measurements({"score": None,
         "indicator_values": [{"name": "Battery", "value": 8.0, "max_value": 10}],
@@ -8108,8 +8272,9 @@ def test_failure_reward_uses_previous_assessment_timestamp():
     policy._last_measurements = {"score": None, "indicator_values": [],
         "gameplay_failures": [], "failure_observed_at_s": 1.0,
         "failure_assessed_at_s": 1.0, "measurement_source_timestamp_s": 1.0}
-    policy._action_history.append({"action_id": "failure-window", "status": "completed",
-        "arm": arm, "started_at_s": 3.0, "completed_at_s": 4.0})
+    policy._action_history.append({"action_id": "failure-window",
+        "action": {"keys": ["x"]}, "status": "completed", "arm": arm,
+        "started_at_s": 3.0, "completed_at_s": 4.0})
     assessment = policy._apply_strategic_measurements({"score": None,
         "indicator_values": [], "gameplay_failures": [],
         "objective_indicators": []}, {"request_id": "no-failure", "source_timestamp_s": 5.0}, None)
@@ -8236,6 +8401,8 @@ def test_candidate_request_history_is_limited_to_current_interval(monkeypatch):
             captured.extend(row[1] for row in entries)
             return (({"parsed": {}}, .1), 10, tuple(row[1] for row in entries), ())
         strategy = Strategy()
+        strategy._valid_screenshot = lambda _frame: (_ for _ in ()).throw(
+            AssertionError("screenshot validation ran synchronously in submit"))
         monkeypatch.setattr(strategy, "_prepare_and_request", prepare)
         strategy._snapshot = lambda _policy, _observation, **_kwargs: {"prompt_variant": "v9",
             "max_words": 100, "feedback": {"behaviour_outcomes": []},
@@ -8258,7 +8425,19 @@ def test_candidate_request_history_is_limited_to_current_interval(monkeypatch):
     asyncio.run(exercise())
 
 
+def test_strategy_reuses_prepared_screenshot_for_same_observation():
+    from agents._gcav4.strategy import Strategy
+
+    prepared = _frame()
+    entries = [(1.0, "cached-frame", b"broken-source", 4, prepared)]
+
+    images = Strategy._prepare_frames(entries, max_images=1)
+
+    assert images == [("cached-frame", prepared, 4)]
+
+
 def test_completed_cpu_execution_is_finalized_once():
+    from types import SimpleNamespace
     from agents._gcav4.agent import GcaV4Policy
 
     policy = GcaV4Policy({"gcav4_backend": "cpu"})
@@ -8267,7 +8446,9 @@ def test_completed_cpu_execution_is_finalized_once():
     record = policy._register_action("terminal-action", {"keys": ["ArrowRight"]},
         arm, {"keys": ["ArrowRight"]}, 1.0)
     assert policy._resolve_action_feedback({"attempt_id": "terminal-action"},
-        "completed", 1.5) == "completed"
+        "completed", 1.5, SimpleNamespace(execution_events=({
+            "gca_action_id": "terminal-action", "execution_id": "adapter-terminal",
+            "state": "completed"},))) == "completed"
     assert policy.explorer._execution_reward_components["terminal-action"]["terminal"]
     policy._resolve_action_feedback({"attempt_id": "terminal-action"}, "completed", 2.0)
     assert record["completed_at_s"] == 1.5
@@ -8287,7 +8468,7 @@ def test_execution_feedback_requires_matching_adapter_execution_identity():
     assert policy._resolve_action_feedback({"attempt_id": "policy-id"},
         "completed", 1.2, mismatched) == "pending"
     matched = SimpleNamespace(execution_events=({"execution_id": "adapter-2",
-        "gca_action_id": "policy-id"},))
+        "gca_action_id": "policy-id", "state": "completed"},))
     assert policy._resolve_action_feedback({"attempt_id": "policy-id"},
         "completed", 1.3, matched) == "completed"
     assert record["completed_at_s"] == 1.3
@@ -8375,7 +8556,10 @@ def test_gameplay_passes_previous_action_id_and_arm_to_visual_reward_observer():
         policy.explorer.observe = capture
         observation = HarnessObservation(1, 1.0, image_bytes=_frame(),
             observation_id="reward:1", action_outcome=ActionOutcome(
-                program_status="completed", completed=True))
+                program_status="completed", completed=True, execution_events=({
+                    "gca_action_id": "previous-cpu-action",
+                    "execution_id": "adapter-previous-cpu-action",
+                    "state": "completed"},)))
         await policy.decide(observation)
         assert received["execution_id"] == "previous-cpu-action"
         assert received["execution_arm"] == arm

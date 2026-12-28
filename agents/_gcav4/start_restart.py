@@ -1050,7 +1050,7 @@ class StartRestart:
             self._last_recovery_observation_id = observation_key
         terminal_statuses = {"completed", "failed", "partial", "mismatch",
             "interrupted", "unverified", "unavailable"}
-        attempt_expired = False
+        verification_deadline = None
         if self._previous_attempt is not None:
             attempt_action = self._previous_attempt.get("action") or {}
             try:
@@ -1062,13 +1062,8 @@ class StartRestart:
                 deadline_s = float(self._previous_attempt.get("elapsed_s", elapsed_s)) + \
                     max(.5, duration_s) + 1.0
                 self._previous_attempt["verification_deadline_s"] = deadline_s
-            if float(elapsed_s) >= float(deadline_s):
-                previous_execution_attempt_id = str(self._previous_attempt.get("attempt_id"))
-                previous_execution_status = "unavailable"
-                previous_execution_pending = False
-                self._deferred_execution_feedback = None
-                attempt_expired = True
-        if (not attempt_expired and self._previous_attempt is not None and
+            verification_deadline = float(deadline_s)
+        if (self._previous_attempt is not None and
                 previous_execution_attempt_id == self._previous_attempt.get("attempt_id") and
                 previous_execution_status in terminal_statuses):
             self._deferred_execution_feedback = {
@@ -1076,6 +1071,17 @@ class StartRestart:
                 "status": previous_execution_status}
             if self.state in {"start", "restart"} and previous_execution_status == "completed":
                 self._yield_gameplay_after_attempt = True
+        if (self._previous_attempt is not None and verification_deadline is not None and
+                float(elapsed_s) >= verification_deadline and
+                not (previous_execution_attempt_id == self._previous_attempt.get("attempt_id")
+                    and previous_execution_status in terminal_statuses) and
+                not (self._deferred_execution_feedback is not None and
+                    self._deferred_execution_feedback.get("attempt_id") ==
+                        self._previous_attempt.get("attempt_id"))):
+            previous_execution_attempt_id = str(self._previous_attempt.get("attempt_id"))
+            previous_execution_status = "unavailable"
+            previous_execution_pending = False
+            self._deferred_execution_feedback = None
         if (not stable and not recovery_fresh and
                 not (lifecycle_recognition is not None and
                     lifecycle_recognition.state in {"start", "restart"}) and
@@ -1104,7 +1110,7 @@ class StartRestart:
         self._last_recognition = recognition
         deferred = self._deferred_execution_feedback
         deferred_attempt_id = None
-        if (not attempt_expired and deferred is not None and self._previous_attempt is not None and
+        if (deferred is not None and self._previous_attempt is not None and
                 deferred.get("attempt_id") == self._previous_attempt.get("attempt_id")):
             previous_execution_attempt_id = str(deferred["attempt_id"])
             previous_execution_status = str(deferred["status"])
@@ -1385,13 +1391,7 @@ class StartRestart:
                     enumerate(self._candidates) if json.dumps(candidate, sort_keys=True,
                         separators=(",", ":")) == old_identity), None)
                 if selected_index is None:
-                    attempted = {json.dumps(item.get("action"), sort_keys=True,
-                        separators=(",", ":")) for item in self._recovery_attempt_history
-                        if isinstance(item, Mapping) and item.get("screen_generation",
-                            self._recovery_screen_generation) == self._recovery_screen_generation}
-                    selected_index = next((index for index, candidate in
-                        enumerate(self._candidates) if json.dumps(candidate, sort_keys=True,
-                            separators=(",", ":")) not in attempted), len(self._candidates))
+                    selected_index = self._next_untried_candidate_index(self._candidates)
                 self._candidate_index = selected_index
             self._recovery_screen_image = image.copy()
             self._recovery_candidates_dirty = False
@@ -1415,20 +1415,15 @@ class StartRestart:
             if old_selected is not None:
                 old_identity = json.dumps(old_selected, sort_keys=True,
                     separators=(",", ":"))
-                self._candidate_index = next((index for index, candidate in
+                selected_index = next((index for index, candidate in
                     enumerate(self._candidates) if json.dumps(candidate, sort_keys=True,
-                        separators=(",", ":")) == old_identity),
-                    min(self._candidate_index, len(self._candidates)))
+                        separators=(",", ":")) == old_identity), None)
+                self._candidate_index = (selected_index if selected_index is not None else
+                    self._next_untried_candidate_index(self._candidates))
             else:
-                self._candidate_index = min(self._candidate_index, len(self._candidates))
+                self._candidate_index = self._next_untried_candidate_index(self._candidates)
         if advance_to_untried:
-            attempted = {json.dumps(item.get("action"), sort_keys=True,
-                separators=(",", ":")) for item in self._recovery_attempt_history
-                if isinstance(item, Mapping) and item.get("screen_generation",
-                    self._recovery_screen_generation) == self._recovery_screen_generation}
-            self._candidate_index = next((index for index, candidate in
-                enumerate(self._candidates) if json.dumps(candidate, sort_keys=True,
-                    separators=(",", ":")) not in attempted), len(self._candidates))
+            self._candidate_index = self._next_untried_candidate_index(self._candidates)
 
         if self._awaiting_transition > 0:
             self._awaiting_transition -= 1
@@ -1489,4 +1484,13 @@ class StartRestart:
         if untried:
             candidates = [*untried, *tried]
         return candidates
+
+    def _next_untried_candidate_index(self, candidates):
+        attempted = {json.dumps(item.get("action"), sort_keys=True,
+            separators=(",", ":")) for item in self._recovery_attempt_history
+            if isinstance(item, Mapping) and item.get("screen_generation",
+                self._recovery_screen_generation) == self._recovery_screen_generation}
+        return next((index for index, candidate in enumerate(candidates)
+            if json.dumps(candidate, sort_keys=True, separators=(",", ":"))
+                not in attempted), len(candidates))
 

@@ -24,6 +24,7 @@ class Strategy:
         self.next_at = 0.0
         self.max_images = max(1, int(max_images))
         self.frames = deque(maxlen=max(32, self.max_images * 8))
+        self._prepared_frame_cache = {}
         self.last_frame_at = float("-inf")
         self.last_applied_request_id = None
         self.outcome_cursor = 0
@@ -323,6 +324,10 @@ class Strategy:
             for index, entry in enumerate(ordered):
                 _timestamp, identifier, source = entry[:3]
                 context_id = entry[3] if len(entry) > 3 else None
+                cached = entry[4] if len(entry) > 4 else None
+                if isinstance(cached, (bytes, bytearray, memoryview)):
+                    prepared.append((identifier, bytes(cached), context_id))
+                    continue
                 if isinstance(source, (bytes, bytearray)):
                     path = root / f"source-{index}.img"
                     path.write_bytes(bytes(source))
@@ -353,7 +358,9 @@ class Strategy:
         thumbnails = []
         for entry in ordered:
             _timestamp, _identifier, source = entry[:3]
-            raw = bytes(source) if isinstance(source, (bytes, bytearray)) else Path(source).read_bytes()
+            cached = entry[4] if len(entry) > 4 else None
+            source = cached if isinstance(cached, (bytes, bytearray, memoryview)) else source
+            raw = bytes(source) if isinstance(source, (bytes, bytearray, memoryview)) else Path(source).read_bytes()
             image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_GRAYSCALE)
             thumbnails.append(cv2.resize(image, (32, 32), interpolation=cv2.INTER_AREA)
                 if image is not None else None)
@@ -935,6 +942,11 @@ class Strategy:
             bootstrap = ""
         candidate_metadata = copy.deepcopy(list(candidates))
         prepared_observation_ids = [row[0] for row in prepared_images]
+        for row in prepared_images:
+            identifier, image_bytes = row[:2]
+            self._prepared_frame_cache[str(identifier)] = bytes(image_bytes)
+        while len(self._prepared_frame_cache) > self.frames.maxlen:
+            self._prepared_frame_cache.pop(next(iter(self._prepared_frame_cache)))
         if not prepared_images:
             raise ValueError("strategic request has no valid screenshot")
         if request_metadata is not None:
@@ -1079,35 +1091,39 @@ class Strategy:
         frame = observation.image_bytes
         if frame is None and observation.screenshot_path:
             frame = observation.screenshot_path
-        if frame is None or not self._valid_screenshot(frame):
+        if frame is None:
             return
         observation_id = str(observation.observation_id or
             f"observation:{now:.9f}")
         sampled_now = now - self.last_frame_at >= policy._strategic_screenshot_frequency_s
+        if self.initial_wait_started_at is None:
+            self.initial_wait_started_at = now
+        scheduling_eligible = (now >= self.initial_wait_started_at + max(
+            0.0, float(policy._strategic_initial_wait_s)) and
+            self.inflight is None and now >= self.next_at)
+        if not sampled_now and not scheduling_eligible:
+            return
         if sampled_now:
             self.frames.append((now, observation_id, frame, generation))
             self.last_frame_at = now
-        if self.initial_wait_started_at is None:
-            self.initial_wait_started_at = now
-        if now < self.initial_wait_started_at + max(
-                0.0, float(policy._strategic_initial_wait_s)):
-            return
-        if self.inflight is not None or now < self.next_at:
+        if not scheduling_eligible:
             return
         interval = max(0.0, float(policy._strategic_interval_s))
         cutoff = self.next_at - interval if self.next_at > 0 else now - interval
         entries_by_id = {}
         for row in self.frames:
             context_id = row[3] if len(row) > 3 else generation
-            if (float(row[0]) >= cutoff and context_id == generation and
-                    self._valid_screenshot(row[2])):
-                entries_by_id[row[1]] = (*row[:3], context_id)
+            if float(row[0]) >= cutoff and context_id == generation:
+                entries_by_id[row[1]] = (*row[:3], context_id,
+                    self._prepared_frame_cache.get(str(row[1])))
         # Always bind current spatial feedback and the newest visual evidence to
         # the same observation, even when screenshot sampling skipped this frame.
-        entries_by_id[observation_id] = (now, observation_id, frame, generation)
+        entries_by_id[observation_id] = (now, observation_id, frame, generation,
+            self._prepared_frame_cache.get(observation_id))
         entries = list(entries_by_id.values())
         entries.sort(key=lambda row: float(row[0]))
-        source_timestamp_s, source_observation_id, source_frame, source_generation = entries[-1]
+        source_timestamp_s, source_observation_id, source_frame, source_generation = \
+            entries[-1][:4]
         snapshot = self._snapshot(policy, observation, outcome_cursor=self.outcome_cursor,
             source_observation_id=source_observation_id,
             source_timestamp_s=source_timestamp_s)
@@ -1167,9 +1183,13 @@ class Strategy:
 
     def invalidate_context(self, generation):
         """Invalidate frame history while allowing the single in-flight request to finish."""
+        if isinstance(self.source, dict):
+            self.source["obsolete"] = True
         self.context_generation = generation
         self.frames.clear()
+        self._prepared_frame_cache.clear()
         self.last_frame_at = float("-inf")
+        self.next_at = float("-inf")
         self.latest_lifecycle_snapshot = None
 
     def harvest(self, policy, observation):
@@ -1202,7 +1222,8 @@ class Strategy:
                 usage=reply.get("usage"), prompt_text_tokens=input_tokens)
             if source["request_id"] == self.last_applied_request_id:
                 raise ValueError("duplicate V9 measurement response")
-            stale_context = source["score_generation"] != policy._score_context_generation
+            stale_context = (source.get("obsolete") is True or
+                source["score_generation"] != policy._score_context_generation)
             old_player = (policy.behaviour.strategy or {}).get("player")
             if self.prompt_variant == "v9":
                 accepted = self.prompt_module.validate(reply["parsed"],

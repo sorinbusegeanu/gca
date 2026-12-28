@@ -55,7 +55,7 @@ class GcaV4GameplayMixin:
         self._last_measurement_source_timestamp_s = None
         self._last_arm = None
         self._last_observation_id = None
-        self._action_history = deque(maxlen=512)
+        self._action_history = deque()
         self._action_records = {}
         self._processed_measurement_ids = deque(maxlen=128)
         self._processed_measurement_id_set = set()
@@ -388,12 +388,12 @@ class GcaV4GameplayMixin:
         record = {"action_id": str(action_id), "action": dict(action or {}),
             "arm": arm, "step": step, "started_at_s": float(started_at_s),
             "duration_ms": float((action or {}).get("duration_ms", 200)),
+            "measurement_processed": False,
+            "execution_evidence_received": False,
             "status": "pending", "completed_at_s": None, "lifecycle": lifecycle}
         self._action_history.append(record)
         self._action_records[str(action_id)] = record
-        while len(self._action_records) > 512:
-            oldest = next(iter(self._action_records))
-            self._action_records.pop(oldest, None)
+        self._evict_action_records()
         return record
 
     def _resolve_action_feedback(self, previous, physical, now_s, action_outcome=None):
@@ -408,31 +408,57 @@ class GcaV4GameplayMixin:
             return record["status"]
         outcome = action_outcome
         execution_events = getattr(outcome, "execution_events", ()) if outcome else ()
-        if physical in {"completed", "failed"} and record.get("action_id") and execution_events:
-            matched = any(isinstance(event, Mapping) and
-                event.get("gca_action_id") == record["action_id"]
-                for event in execution_events)
-            if not matched:
-                physical = "pending"
-        if physical in {"completed", "failed"}:
-            record["status"] = physical
-            if physical == "completed":
+        expected_id = record.get("action_id")
+        matched_event = next((event for event in execution_events
+            if isinstance(event, Mapping) and expected_id is not None and
+            str(event.get("gca_action_id") or "") == str(expected_id)), None)
+        event_state = str(matched_event.get("state") or "").casefold() if matched_event else ""
+        execution_status = ("completed" if event_state == "completed" else
+            "failed" if event_state in {"failed", "cancelled", "interrupted", "partial",
+                "mismatch", "horizon_exhausted"} else "pending")
+        if execution_status in {"completed", "failed"}:
+            record["status"] = execution_status
+            record["execution_event"] = dict(matched_event)
+            record["execution_id"] = matched_event.get("execution_id")
+            record["execution_evidence_received"] = True
+            record["accepted_action"] = dict(record.get("action") or {})
+            if execution_status == "completed":
                 record["completed_at_s"] = float(now_s)
                 if record.get("arm") is not None:
                     self.explorer.mark_execution_terminal(record["action_id"],
                         record["arm"], completed_at_s=float(now_s))
+            else:
+                record["measurement_processed"] = True
+            self._evict_action_records()
             self._emit_named_action_feedback(record)
-            return physical
+            return execution_status
         if record["status"] in {"completed", "failed", "unavailable"}:
             return record["status"]
         deadline = record["started_at_s"] + max(.5, record["duration_ms"] / 1000) + 1.0
         if float(now_s) >= deadline:
             record["status"] = "unavailable"
             record["resolved_at_s"] = float(now_s)
+            self._evict_action_records()
             self._emit_named_action_feedback(record)
             return "unavailable"
         record["status"] = "pending"
         return "pending"
+
+    def _evict_action_records(self):
+        """Prune resolved records first while retaining unresolved evidence."""
+        limit = 512
+        while len(self._action_records) > limit or len(self._action_history) > limit:
+            victim = next((record for record in self._action_history
+                if ((record.get("status") in {"failed", "unavailable"} and
+                        record.get("execution_evidence_received")) or
+                    (record.get("status") == "completed" and
+                        (record.get("arm") is None or record.get("measurement_processed"))))),
+                None)
+            if victim is None:
+                break
+            self._action_history.remove(victim)
+            if self._action_records.get(str(victim.get("action_id"))) is victim:
+                self._action_records.pop(str(victim["action_id"]), None)
 
     def _emit_named_action_feedback(self, record):
         names = record.get("named_action_names", ())
@@ -473,13 +499,16 @@ class GcaV4GameplayMixin:
             "source_timestamp_s": float(timestamp_s)})
 
     def _confirmed_actions_between(self, start_s, end_s):
-        if not isinstance(start_s, (int, float)) or not isinstance(end_s, (int, float)):
+        if (not isinstance(start_s, (int, float)) or
+                not isinstance(end_s, (int, float)) or float(end_s) <= float(start_s)):
             return []
         return [record for record in self._action_history
-            if record.get("status") == "completed" and record.get("arm") in self.explorer.arms
-            and float(start_s) < float(record.get("started_at_s", float("-inf"))) <= float(end_s)
+            if record.get("status") == "completed" and record.get("action_id") and
+            isinstance(record.get("accepted_action", record.get("action")), Mapping) and
+            isinstance(record.get("arm"), tuple) and
+            float(record.get("started_at_s", float("inf"))) < float(end_s)
             and isinstance(record.get("completed_at_s"), (int, float))
-            and float(start_s) < float(record["completed_at_s"]) <= float(end_s)]
+            and float(record["completed_at_s"]) > float(start_s)]
 
     def _ucb_scores(self):
         total = sum(self.explorer.execution_counts.values()) + 1.0
@@ -625,6 +654,7 @@ class GcaV4GameplayMixin:
             old_measurements.get("indicator_values", ()) if isinstance(row, Mapping) and row.get("name")}
         changes = {}
         indicator_intervals = {}
+        attribution_intervals = []
         actions_by_indicator = {}
         action_count_by_indicator = {}
         normalized_measurements = {}
@@ -695,6 +725,12 @@ class GcaV4GameplayMixin:
         failure_reward = -min(0.5, 0.15 * len(new_failures)) if new_failures else 0.0
         reward += failure_reward
         interval = source.get("measurement_interval_s")
+        if (isinstance(interval, (list, tuple)) and len(interval) == 2 and
+                all(isinstance(value, (int, float)) for value in interval)):
+            attribution_intervals.append((float(interval[0]), float(interval[1])))
+        attribution_intervals.extend(tuple(map(float, value)) for value in
+            indicator_intervals.values() if isinstance(value, (list, tuple)) and
+            len(value) == 2 and all(isinstance(item, (int, float)) for item in value))
         confirmed = self._confirmed_actions_between(*(interval or (None, None)))
         if score_reward and confirmed:
             share = score_reward / len(confirmed)
@@ -704,6 +740,8 @@ class GcaV4GameplayMixin:
         # They remain creditable when the LLM omitted an unreadable score.
         for name, indicator_reward in indicator_rewards.items():
             indicator_interval = indicator_intervals.get(name)
+            if indicator_interval:
+                attribution_intervals.append(tuple(map(float, indicator_interval)))
             indicator_actions = (self._confirmed_actions_between(*indicator_interval)
                 if indicator_interval else [])
             if indicator_reward and indicator_actions:
@@ -716,6 +754,9 @@ class GcaV4GameplayMixin:
             failure_start = old_measurements.get("failure_assessed_at_s",
                 old_measurements.get("measurement_source_timestamp_s"))
             failure_end = source.get("source_timestamp_s")
+            if (isinstance(failure_start, (int, float)) and
+                    isinstance(failure_end, (int, float))):
+                attribution_intervals.append((float(failure_start), float(failure_end)))
             failure_actions = self._confirmed_actions_between(failure_start, failure_end)
             if failure_actions:
                 share = failure_reward / len(failure_actions)
@@ -772,6 +813,11 @@ class GcaV4GameplayMixin:
             "attributed_action_ids_by_indicator": actions_by_indicator,
             "action_count_by_indicator": action_count_by_indicator,
             "reward": float(reward)}
+        for start, end in set(attribution_intervals):
+            for action_record in self._confirmed_actions_between(start, end):
+                if float(action_record["completed_at_s"]) <= end:
+                    action_record["measurement_processed"] = True
+        self._evict_action_records()
         if parsed.get("gameplay_plan"):
             self._gameplay_plan = parsed["gameplay_plan"]
         return result
