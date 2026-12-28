@@ -187,7 +187,8 @@ class GcaV4GameplayMixin:
         ocr = next(reversed(self._ocr_results.values()), None)
         previous = self._last_native_action
         physical = _physical_status(observation)
-        physical = self._resolve_action_feedback(previous, physical, float(observation.t))
+        physical = self._resolve_action_feedback(previous, physical, float(observation.t),
+            getattr(observation, "action_outcome", None))
         lifecycle = self._start_restart.observe(image,
             elapsed_s=float(observation.t), observation_id=source_id or None,
             instructions=str(self._game_info.get("controls", "") or "") + " " +
@@ -198,6 +199,8 @@ class GcaV4GameplayMixin:
             allow_mouse=self._allow_mouse,
             previous_execution_status=physical,
             previous_execution_attempt_id=(previous.get("attempt_id")
+                if isinstance(previous, Mapping) else None),
+            previous_execution_action=(previous.get("action")
                 if isinstance(previous, Mapping) else None),
             previous_execution_pending=(isinstance(previous, Mapping) and
                 self._action_records.get(previous.get("attempt_id"), {}).get("status") == "pending"),
@@ -269,7 +272,11 @@ class GcaV4GameplayMixin:
                     "action_id": outcome.get("action_id"),
                     "source_observation_id": source_id})
         self.explorer.observe(cpu_observation, reward_eligible=True,
-            action_had_input=bool(previous and previous.get("action")))
+            action_had_input=bool(previous and previous.get("action") and
+                physical == "completed"),
+            execution_id=(str(previous.get("attempt_id"))
+                if isinstance(previous, Mapping) and previous.get("attempt_id") else None),
+            execution_arm=(previous.get("arm") if isinstance(previous, Mapping) else None))
         if isinstance(previous, Mapping) and self._action_records.get(
                 previous.get("attempt_id"), {}).get("status") == "pending":
             return self._decision(None, "execution_pending")
@@ -369,7 +376,7 @@ class GcaV4GameplayMixin:
             self._action_records.pop(oldest, None)
         return record
 
-    def _resolve_action_feedback(self, previous, physical, now_s):
+    def _resolve_action_feedback(self, previous, physical, now_s, action_outcome=None):
         if not isinstance(previous, Mapping):
             return "unavailable"
         action_id = previous.get("attempt_id")
@@ -379,10 +386,21 @@ class GcaV4GameplayMixin:
         if record["status"] in {"completed", "failed"}:
             self._emit_named_action_feedback(record)
             return record["status"]
+        outcome = action_outcome
+        execution_events = getattr(outcome, "execution_events", ()) if outcome else ()
+        if physical in {"completed", "failed"} and record.get("action_id") and execution_events:
+            matched = any(isinstance(event, Mapping) and
+                event.get("gca_action_id") == record["action_id"]
+                for event in execution_events)
+            if not matched:
+                physical = "pending"
         if physical in {"completed", "failed"}:
             record["status"] = physical
             if physical == "completed":
                 record["completed_at_s"] = float(now_s)
+                if record.get("arm") is not None:
+                    self.explorer.mark_execution_terminal(record["action_id"],
+                        record["arm"], completed_at_s=float(now_s))
             self._emit_named_action_feedback(record)
             return physical
         if record["status"] in {"completed", "failed", "unavailable"}:
@@ -519,22 +537,27 @@ class GcaV4GameplayMixin:
 
     def _decision(self, action, note):
         from harnesses.actions import ActionPlan
-        canonical = None
+        canonical_actions = []
         if action:
             if action.get("buttons") and not action.get("keys"):
-                canonical = {"action": "click", "x": int(action.get("x", 0)),
-                    "y": int(action.get("y", 0)), "button": action["buttons"][0],
+                canonical_actions = [{"action": "click", "x": int(action.get("x", 0)),
+                    "y": int(action.get("y", 0)), "button": button,
                     "duration": float(action.get("duration_ms", 100)) / 1000}
+                    for button in action["buttons"]]
             elif action.get("keys") or action.get("buttons"):
-                canonical = {"action": "press_keys", "keys": list(action.get("keys", ())),
+                canonical_actions = [{"action": "press_keys", "keys": list(action.get("keys", ())),
                     "buttons": list(action.get("buttons", ())),
                     "duration": float(action.get("duration_ms", 200)) / 1000,
                     **({"x": int(action["x"]), "y": int(action["y"])}
-                       if action.get("x") is not None and action.get("y") is not None else {})}
+                       if action.get("x") is not None and action.get("y") is not None else {})}]
+        canonical = canonical_actions[0] if len(canonical_actions) == 1 else None
+        action_id = (self._last_native_action.get("attempt_id")
+            if isinstance(self._last_native_action, Mapping) else None)
         return type("V4Decision", (), {"controller_id": self.backend,
-            "decision": Decision(plan=ActionPlan(actions=[canonical] if canonical else []), note=note,
+            "decision": Decision(plan=ActionPlan(actions=canonical_actions), note=note,
                 provider_metadata={"agent_version": str(getattr(self, "agent_version",
-                    self._config.get("gcav4_agent_version", "unknown"))), "source": note})})()
+                    self._config.get("gcav4_agent_version", "unknown"))), "source": note,
+                    "gca_action_id": action_id})})()
 
     def _apply_strategic_measurements(self, parsed, source, observation):
         request_id = source.get("request_id")
@@ -550,12 +573,15 @@ class GcaV4GameplayMixin:
         old_measurements = self._last_measurements or {}
         reported_score = parsed.get("score")
         reward = 0.0
+        score_reward = 0.0
+        indicator_rewards = {}
         score = reported_score
         if isinstance(score, (int, float)) and not isinstance(score, bool) and math.isfinite(float(score)):
             score = float(score)
             if old_score is not None:
-                reward += max(-1.0, min(1.0,
+                score_reward = max(-1.0, min(1.0,
                     (score - old_score) / max(1.0, abs(old_score), abs(score))))
+                reward += score_reward
             self._last_score = score
         else:
             score = old_score
@@ -622,18 +648,40 @@ class GcaV4GameplayMixin:
                 delta = -delta
             elif direction == "maintain":
                 delta = 0.0 if delta == 0 else -abs(delta)
-            reward += max(-0.35, min(0.35, delta / max(1.0, abs(float(prior)), abs(float(value)))))
+            indicator_rewards[name] = max(-0.35, min(0.35,
+                delta / max(1.0, abs(float(prior)), abs(float(value)))))
+            reward += indicator_rewards[name]
             changes[name] = float(value) - float(prior)
         old_failures = set(old_measurements.get("gameplay_failures", ()) or ())
         new_failures = set(parsed.get("gameplay_failures", ()) or ()) - old_failures
-        if new_failures:
-            reward -= min(0.5, 0.15 * len(new_failures))
+        failure_reward = -min(0.5, 0.15 * len(new_failures)) if new_failures else 0.0
+        reward += failure_reward
         interval = source.get("measurement_interval_s")
         confirmed = self._confirmed_actions_between(*(interval or (None, None)))
-        if reward and confirmed:
-            share = max(-1.0, min(1.0, reward)) / len(confirmed)
+        if score_reward and confirmed:
+            share = score_reward / len(confirmed)
             for action in confirmed:
                 self.explorer._credit_arm(action["arm"], share)
+        # Indicator deltas use each indicator's own valid observation interval.
+        # They remain creditable when the LLM omitted an unreadable score.
+        for name, indicator_reward in indicator_rewards.items():
+            indicator_interval = indicator_intervals.get(name)
+            indicator_actions = (self._confirmed_actions_between(*indicator_interval)
+                if indicator_interval else [])
+            if indicator_reward and indicator_actions:
+                share = indicator_reward / len(indicator_actions)
+                for action in indicator_actions:
+                    self.explorer._credit_arm(action["arm"], share)
+        if failure_reward:
+            # Failure feedback is associated with the request interval, not with
+            # the presence of a score reading.
+            failure_start = old_measurements.get("failure_observed_at_s")
+            failure_end = source.get("source_timestamp_s")
+            failure_actions = self._confirmed_actions_between(failure_start, failure_end)
+            if failure_actions:
+                share = failure_reward / len(failure_actions)
+                for action in failure_actions:
+                    self.explorer._credit_arm(action["arm"], share)
         discovered_indicators = parsed.get("objective_indicators", ()) or ()
         if discovered_indicators:
             merged_indicators = {
@@ -652,6 +700,8 @@ class GcaV4GameplayMixin:
             "score_observed_at_s": score_observed_at,
             "measurement_source_timestamp_s": source.get("source_timestamp_s"),
             "indicator_values": list(indicator_values.values()),
+            "failure_observed_at_s": (source.get("source_timestamp_s")
+                if new_failures else old_measurements.get("failure_observed_at_s")),
             "gameplay_failures": list(parsed.get("gameplay_failures", ()) or ())}
         resource_names = {row.get("name") for row in self._objective_indicators
             if isinstance(row, Mapping) and row.get("kind") == "resource"}
@@ -746,8 +796,8 @@ def _merge_behaviour(action, step, viewport):
     merged = dict(action)
     merged["keys"] = list(step.get("keys", ()))
     buttons = list(step.get("mouse_buttons", ()))
-    if buttons:
-        merged["buttons"] = buttons
+    # The step describes the complete held-button set. Empty means release.
+    merged["buttons"] = buttons
     point = step.get("mouse_position")
     if point is not None:
         width, height = max(1, int(viewport[0])), max(1, int(viewport[1]))

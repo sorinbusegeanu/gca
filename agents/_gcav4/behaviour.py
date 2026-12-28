@@ -164,6 +164,7 @@ class BehaviourController:
         self.last_action_outcome = None
         self.last_action_outcome_action_id = None
         self.action_outcomes = {}
+        self.action_target_outcomes = {}
         self.last_stage_action_id = None
         self.last_evaluated_targets = ()
         self.latest_indicator_changes = {}
@@ -175,9 +176,10 @@ class BehaviourController:
         self.unlocalized_action_ids = set()
 
     def configure_stage_verification_timing(self, request_interval_s, inference_timeout_s):
-        """Keep the single request timeout as a fallback verification bound."""
+        """Bound verification by one request wait plus its inference timeout."""
+        interval = max(0.0, float(request_interval_s))
         timeout = max(0.0, float(inference_timeout_s))
-        self.stage_verification_window_s = timeout
+        self.stage_verification_window_s = interval + timeout
 
     def install(self, strategy):
         previous_sequence = (self.strategy or {}).get("behaviour_sequence", [])
@@ -354,8 +356,15 @@ class BehaviourController:
         self.last_action_outcome = None
         self.last_action_outcome_action_id = None
         self.action_outcomes.clear()
+        self.action_target_outcomes.clear()
         self.behaviour_sequence_state.clear()
         self.behaviour_sequence_index = 0
+        sequence = (self.strategy or {}).get("behaviour_sequence", ())
+        self.behaviour_sequence_state = [{"id": row["id"], "state": "pending",
+            "attempts": 0, "last_action_id": None, "attempt_started_at_s": None,
+            "verification_deadline_s": None, "verification_request_id": None,
+            "verification_received": False, "verification_outcome": None}
+            for row in sequence]
         self.behaviour_sequence_attempts.clear()
         self.last_stage_action_id = None
         self.last_evaluated_targets = ()
@@ -501,7 +510,7 @@ class BehaviourController:
                         "target_action_dispatched": True}
                 self.unlocalized_action_ids.discard(action_id)
             elif physical in {"failed", "unavailable"}:
-                self._record_action_outcome(action_id, "gameplay_failure_confirmed",
+                self._record_action_outcome(action_id, "input_execution_failed",
                     measurement=True)
                 self.unlocalized_action_ids.discard(action_id)
                 self.action_targets.pop(action_id, None)
@@ -674,13 +683,12 @@ class BehaviourController:
                 self.target_progress.pop(identity, None)
                 self.target_failures.pop(identity, None)
                 self.target_failure_positions.pop(identity, None)
-                self.pending_achievement_confirmations.pop(identity, None)
-                for action_id, identities in tuple(self.action_targets.items()):
-                    remaining = tuple(item for item in identities if item != identity)
-                    if remaining:
-                        self.action_targets[action_id] = remaining
-                    else:
-                        self.action_targets.pop(action_id, None)
+                # Keep pending achievements and action associations past detector
+                # expiry: indicator measurements may arrive after the track is gone.
+                pending_for_target = self.pending_achievement_confirmations.get(identity, {})
+                if not any(row.get("target_action_dispatched")
+                        for row in pending_for_target.values()):
+                    self.pending_achievement_confirmations.pop(identity, None)
                 if self.selected_target == identity:
                     self.selected_target = None
                     self.selected_target_point = None
@@ -960,6 +968,18 @@ class BehaviourController:
         if not outcomes and not blocked and not movement_attempted:
             return None
         if move.action_id:
+            per_target = self.action_target_outcomes.setdefault(str(move.action_id), {})
+            precedence = {"input_execution_confirmed": 1, "visual_effect_observed": 2,
+                "effect_inconclusive": 3, "gameplay_failure_confirmed": 4,
+                "input_execution_failed": 4, "achievement_confirmed": 5}
+            for row in outcomes:
+                target_key = (row.get("behaviour"), tuple(row.get("descriptor") or ()),
+                    row.get("target_id"))
+                outcome = row.get("outcome")
+                if outcome:
+                    previous_target_outcome = per_target.get(target_key)
+                    if precedence.get(outcome, 0) >= precedence.get(previous_target_outcome, 0):
+                        per_target[target_key] = outcome
             # One dispatched input can guide several behaviours. Resolve their
             # evidence together so a later neutral row cannot overwrite a win.
             if any(row.get("achievement_confirmed") for row in outcomes):
@@ -1007,9 +1027,11 @@ class BehaviourController:
         previous = self.action_outcomes.get(action_id)
         # A later execution/status update cannot downgrade a target achievement
         # already confirmed for this same dispatched action.
-        effective_outcome = ("achievement_confirmed" if
-            previous == "achievement_confirmed" and outcome != "achievement_confirmed"
-            else outcome)
+        precedence = {"input_execution_confirmed": 1, "visual_effect_observed": 2,
+            "effect_inconclusive": 3, "gameplay_failure_confirmed": 4,
+            "input_execution_failed": 4, "achievement_confirmed": 5}
+        effective_outcome = (previous if previous is not None and
+            precedence.get(previous, 0) >= precedence.get(outcome, 0) else outcome)
         self.last_action_outcome = effective_outcome
         self.action_outcomes[action_id] = effective_outcome
         if self.behaviour_sequence_index < len(self.behaviour_sequence_state):
@@ -1026,6 +1048,9 @@ class BehaviourController:
                         state.get("state") != "awaiting_verification" and
                         not state.get("verification_received")):
                     state["state"] = "awaiting_verification"
+                    state["verification_deadline_s"] = (float(
+                        state.get("attempt_started_at_s", self.now)) +
+                        max(0.1, float(self.stage_verification_window_s)))
         while len(self.action_outcomes) > 128:
             self.action_outcomes.pop(next(iter(self.action_outcomes)))
 
@@ -1040,8 +1065,10 @@ class BehaviourController:
                 float(source_timestamp_s) < float(state["attempt_started_at_s"])):
             return
         state["verification_request_id"] = str(request_id)
-        state["verification_deadline_s"] = float(source_timestamp_s) + max(
-            0.1, float(timeout_s))
+        request_deadline = float(source_timestamp_s) + max(0.1, float(timeout_s))
+        state["verification_deadline_s"] = max(
+            float(state.get("verification_deadline_s") or request_deadline),
+            request_deadline)
 
     def strategic_measurement_finished(self, request_id, *, success):
         """Resolve only the stage attempt correlated with this request."""
@@ -1091,6 +1118,8 @@ class BehaviourController:
             self.behaviour_sequence_state[self.behaviour_sequence_index]["state"] = "running"
         candidates = []
         for kind, identity, detected, priority in self.visible:
+            if self._stage_suppresses_target(kind, identity):
+                continue
             if stage is not None and (kind, identity) != (stage["behaviour"],
                     _descriptor(stage["target"])):
                 continue
@@ -1143,6 +1172,8 @@ class BehaviourController:
         candidates = []
         guidance = self.strategy.get("guidance", ())
         for kind, identity, objects, priority in self.visible:
+            if self._stage_suppresses_target(kind, identity):
+                continue
             row = next((item for item in guidance if item["behaviour"] == kind and
                 _descriptor(item["target"]) == identity), {})
             action_name = row.get("action_name")
@@ -1247,8 +1278,6 @@ class BehaviourController:
         return stage
 
     def _stage_action_exhausted(self, kind, identity, action_name):
-        if not action_name:
-            return False
         sequence = (self.strategy or {}).get("behaviour_sequence", ())
         return any(index < len(self.behaviour_sequence_state) and
             (self.behaviour_sequence_state[index].get("state") in {
@@ -1257,7 +1286,17 @@ class BehaviourController:
                     self.behaviour_sequence_state[index].get("attempts", 0) >=
                     stage["max_attempts"])) and
             stage["behaviour"] == kind and _descriptor(stage["target"]) == identity and
-            stage.get("action_name") == action_name
+            (not action_name or stage.get("action_name") == action_name)
+            for index, stage in enumerate(sequence))
+
+    def _stage_suppresses_target(self, kind, identity):
+        sequence = (self.strategy or {}).get("behaviour_sequence", ())
+        return any(index < len(self.behaviour_sequence_state) and
+            stage["behaviour"] == kind and _descriptor(stage["target"]) == identity and
+            (self.behaviour_sequence_state[index].get("state") in {
+                "awaiting_verification", "failed"} or
+             self.behaviour_sequence_state[index].get("attempts", 0) >=
+                stage["max_attempts"])
             for index, stage in enumerate(sequence))
 
     def _condition_met(self, condition, *, action_id=None):
@@ -1265,9 +1304,12 @@ class BehaviourController:
         def compare(actual, wanted):
             if actual is None or wanted is None:
                 return False
-            return {"eq": actual == wanted, "ne": actual != wanted,
-                "lt": actual < wanted, "le": actual <= wanted,
-                "gt": actual > wanted, "ge": actual >= wanted}[operator]
+            try:
+                return {"eq": actual == wanted, "ne": actual != wanted,
+                    "lt": actual < wanted, "le": actual <= wanted,
+                    "gt": actual > wanted, "ge": actual >= wanted}[operator]
+            except (TypeError, KeyError):
+                return False
         if kind in {"resource", "objective_progress"}:
             name = condition["indicator"]
             actual = (self.resource_measurement_values.get(name) if kind == "resource" else
@@ -1276,7 +1318,20 @@ class BehaviourController:
             return compare(actual, expected)
         if kind == "action_outcome":
             outcome = self.action_outcomes.get(str(action_id)) if action_id else None
-            return outcome == condition["outcome"]
+            if action_id and condition.get("target"):
+                descriptor = _descriptor(condition["target"])
+                matching = [value for (_behaviour, identity, _target_id), value in
+                    self.action_target_outcomes.get(str(action_id), {}).items()
+                    if identity == descriptor]
+                if matching:
+                    precedence = {"input_execution_confirmed": 1,
+                        "visual_effect_observed": 2, "effect_inconclusive": 3,
+                        "gameplay_failure_confirmed": 4,
+                        "input_execution_failed": 4, "achievement_confirmed": 5}
+                    outcome = max(matching, key=lambda item: precedence.get(item, 0))
+            return (outcome == condition["outcome"] if operator == "eq" else
+                outcome != condition["outcome"] if operator == "ne" and outcome is not None
+                else False)
         descriptor = (_descriptor(condition["target"])
             if condition.get("target") else None)
         objects = [obj for _kind, identity, detected, _priority in self.visible
@@ -1291,17 +1346,18 @@ class BehaviourController:
             return compare(hypot(dx, dy), expected)
         relation = condition["relation"]
         if relation == "left":
-            return dx < 0
+            return dx < 0 and (expected is None or compare(dx, expected))
         if relation == "right":
-            return dx > 0
+            return dx > 0 and (expected is None or compare(dx, expected))
         if relation == "above":
-            return dy < 0
+            return dy < 0 and (expected is None or compare(dy, expected))
         if relation == "below":
-            return dy > 0
+            return dy > 0 and (expected is None or compare(dy, expected))
+        distance = hypot(dx, dy)
         threshold = expected if expected is not None else max(16.0,
             (self.player.size + target.size) * .8)
-        close = hypot(dx, dy) <= threshold
-        return close if relation == "near" else not close
+        relation_met = distance <= threshold if relation == "near" else distance >= threshold
+        return relation_met and (expected is None or compare(distance, expected))
     def _advance_behaviour_sequence(self):
         stage = self._active_behaviour_stage()
         if stage is None:
@@ -2425,7 +2481,7 @@ class BehaviourController:
     def dispatched(self, step, strategies, action_id=None, targets=None,
                    named_action_names=()):
         if not self.player:
-            if not action_id or not targets or not named_action_names:
+            if not action_id or not targets:
                 return False
             identities = tuple((row[0], row[1], row[2].id) for row in targets)
             self.action_targets[str(action_id)] = identities
@@ -2454,7 +2510,8 @@ class BehaviourController:
             self.action_targets.pop(expired)
             self.unlocalized_action_ids.discard(expired)
             for identity, pending in tuple(self.pending_achievement_confirmations.items()):
-                pending.pop(expired, None)
+                if not pending.get(expired, {}).get("target_action_dispatched"):
+                    pending.pop(expired, None)
                 if not pending:
                     self.pending_achievement_confirmations.pop(identity, None)
             self.measurement_confirmed_actions = {key for key in

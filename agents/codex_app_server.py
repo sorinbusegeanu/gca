@@ -151,7 +151,8 @@ class CodexAppServerBackend:
             return self._run_locked(observation, prompt=prompt, contract=contract)
 
     def run_structured(self, *, prompt: str, image_paths: list[str | Path],
-                       schema: dict[str, Any], system_prompt: str | None = None
+                       schema: dict[str, Any], system_prompt: str | None = None,
+                       text_context_messages=None
                        ) -> tuple[dict[str, Any], float]:
         """Run a structured multimodal turn without gameplay action normalization."""
         with self._rpc_lock:
@@ -166,6 +167,9 @@ class CodexAppServerBackend:
                 "input": [
                     *([{"type": "text", "text": system_prompt}]
                       if system_prompt else []),
+                    *[{"type": "text", "text": str(item["content"])}
+                      for item in (text_context_messages or ())
+                      if isinstance(item, Mapping) and isinstance(item.get("content"), str)],
                     {"type": "text", "text": prompt},
                     *[{
                         "type": "localImage", "path": str(Path(path).resolve()), "detail": "auto",
@@ -361,9 +365,11 @@ class CodexAppServerClient:
         await asyncio.to_thread(self.backend.start_episode, system_prompt=prompt)
 
     async def run_structured(self, *, prompt: str, image_paths: list[str | Path],
-                             schema: dict[str, Any], system_prompt: str | None = None):
+                             schema: dict[str, Any], system_prompt: str | None = None,
+                             text_context_messages=None):
         return await asyncio.to_thread(self.backend.run_structured, prompt=prompt,
-            image_paths=image_paths, schema=schema, system_prompt=system_prompt)
+            image_paths=image_paths, schema=schema, system_prompt=system_prompt,
+            text_context_messages=text_context_messages)
 
     def analyze_visual_scene(self, image_bytes: bytes, instructions: str,
                              observation_id: str | None = None) -> str:

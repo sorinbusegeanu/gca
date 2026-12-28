@@ -685,6 +685,7 @@ class StartRestart:
         self._yield_gameplay_after_attempt = False
         self.successful_lifecycle_actions: list[dict[str, Any]] = []
         self._matched_recovery_reference: dict[str, Any] | None = None
+        self._last_observed_image: Image.Image | None = None
 
     def report_execution_feedback(self, attempt_id: str | None, status: str) -> bool:
         """Retain terminal feedback for the currently selected recovery action."""
@@ -989,6 +990,7 @@ class StartRestart:
                 restart_keys: Sequence[str] = (), allow_mouse: bool = True,
                 previous_execution_status: str | None = None,
                 previous_execution_attempt_id: str | None = None,
+                previous_execution_action: Mapping[str, Any] | None = None,
                 previous_execution_pending: bool = False,
                 lifecycle_ocr: Mapping[str, Any] | None = None,
                 lifecycle_ocr_observation_id: str | None = None,
@@ -1001,6 +1003,8 @@ class StartRestart:
         except (OSError, ValueError):
             return StartRestartDecision(self.state, self._owns_recovery_input(), reason="invalid screenshot")
         initial = not self._samples
+        prior_observed_image = self._last_observed_image
+        self._last_observed_image = image.copy()
         if initial:
             self._samples = [(float(elapsed_s), image.copy())]
             self._last_assessment_at = float(elapsed_s)
@@ -1027,6 +1031,10 @@ class StartRestart:
         if (not stable and not recovery_fresh and
                 not (lifecycle_recognition is not None and
                     lifecycle_recognition.state in {"start", "restart"}) and
+                not (self.state == "unknown" and previous_execution_status == "completed"
+                    and isinstance(previous_execution_action, Mapping) and
+                    (previous_execution_action.get("keys") or
+                     previous_execution_action.get("buttons"))) and
                 not (self.asynchronous_ocr and self.state == "active")):
             return StartRestartDecision(self.state,
                 self._owns_recovery_input(), reason="awaiting stable screenshots")
@@ -1068,6 +1076,21 @@ class StartRestart:
             self._last_confirmed_action = dict(self._previous_attempt["action"])
         prior_state = self.state
         if self.state == "unknown":
+            action_has_input = bool(isinstance(previous_execution_action, Mapping) and
+                (previous_execution_action.get("keys") or
+                 previous_execution_action.get("buttons")))
+            action_changed_screen = (prior_observed_image is not None and
+                previous_execution_status == "completed" and action_has_input and
+                _visual_similarity(prior_observed_image, image) < self.similarity_threshold)
+            if recognition.state == "unknown" and action_changed_screen:
+                # Unknown is a conservative startup state. A completed, correlated
+                # native input followed by a visibly changed frame establishes the
+                # gameplay handoff without requiring OCR/HUD recognition.
+                self.state = "active"
+                self._has_been_active = True
+                return StartRestartDecision("active", False,
+                    reason="completed gameplay input changed unknown screen",
+                    transition_confirmed=True)
             self.state = recognition.state
             if self.state == "start":
                 self._reference_start = image.copy()

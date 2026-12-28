@@ -138,13 +138,25 @@ class AsyncDebugDumpWriter:
                 image_index[0] += 1
                 if observation_id is not None:
                     known_rel = self._screenshot_by_observation.get(str(observation_id))
-                    rel = known_rel or f"screenshots/{re.sub(r'[^A-Za-z0-9_.-]', '_', str(observation_id))}.{ext}"
+                    same_observation_image = False
+                    if known_rel:
+                        known_path = self.directory / known_rel
+                        same_observation_image = (known_path.exists() and
+                            hashlib.sha256(known_path.read_bytes()).hexdigest() == digest)
+                    rel = (known_rel if same_observation_image else
+                        f"screenshots/assets/{digest}.{ext}")
                     if raw and known_rel is None:
                         target = self.directory / rel
                         if not target.exists():
                             target.parent.mkdir(parents=True, exist_ok=True)
                             target.write_bytes(raw)
                         self._screenshot_by_observation[str(observation_id)] = rel
+                        self._screenshot_by_hash[digest] = rel
+                    elif raw and not same_observation_image:
+                        target = self.directory / rel
+                        if not target.exists():
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            target.write_bytes(raw)
                         self._screenshot_by_hash[digest] = rel
                 elif rel is None:
                     rel = f"screenshots/assets/{digest}.{ext}"

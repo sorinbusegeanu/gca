@@ -88,7 +88,9 @@ class V4UCBExplorer:
                    allowed_keys: set[str] | None = None,
                    allow_mouse: bool | None = None,
                    discrete_movement: bool = False) -> None:
-        self.last_elapsed = float("inf")
+        # The first observation is not an episode reset: activation may already
+        # have installed a restricted control pool.
+        self.last_elapsed = float("-inf")
         self.previous = None
         self.previous_observation_id = None
         self.last_cumulative_score: float | None = None

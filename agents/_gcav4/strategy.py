@@ -1,5 +1,6 @@
 """Single-flight V9 requests and observation-bound response application."""
 import asyncio
+import base64
 from collections import deque
 import copy
 import json
@@ -350,7 +351,39 @@ class Strategy:
                 total = count(fitted)
 
         if total > TEXT_INPUT_TOKEN_BUDGET:
-            raise ValueError("essential V9 request text exceeds the 3000-token budget")
+            # Oversized retained strategies and feedback must not disable
+            # inference. Keep the current plan and validated controls while
+            # trimming historical and optional structured detail.
+            fitted = transform_json_section(fitted, "Current strategy:", lambda data: {
+                **{key: data.get(key) for key in ("player", "controls", "gameplay_plan")
+                    if key in data},
+                **({"guidance": [{key: row.get(key) for key in
+                    ("behaviour", "target", "priority", "action_name") if key in row}
+                    for row in data.get("guidance", ())[:4] if isinstance(row, Mapping)]}
+                    if isinstance(data.get("guidance"), list) else {}),
+                **({"behaviour_sequence": data.get("behaviour_sequence", ())[:1]}
+                    if isinstance(data.get("behaviour_sequence"), list) else {})})
+            fitted = transform_json_section(fitted, "Execution and gameplay feedback:",
+                lambda data: {key: data.get(key) for key in ("selected_target",
+                    "navigation", "recovery_status", "recent_significant_events")
+                    if key in data})
+            fitted = transform_json_section(fitted, "Visual candidates:", lambda data:
+                data[:4] if isinstance(data, list) else data)
+            fitted = transform_json_section(fitted,
+                "Objective indicators and latest measurements:", lambda data: {
+                    key: data.get(key) for key in ("score", "indicators", "values")
+                    if key in data})
+            total = count(fitted)
+        if total > TEXT_INPUT_TOKEN_BUDGET:
+            for heading, replacement in (
+                    ("Visual candidates:", "[]"), ("Relevant memory:", '{"knowledge":[]}'),
+                    ("Execution and gameplay feedback:", "{}")):
+                fitted = replace_section(fitted, heading, replacement)
+                total = count(fitted)
+                if total <= TEXT_INPUT_TOKEN_BUDGET:
+                    break
+        if total > TEXT_INPUT_TOKEN_BUDGET:
+            raise ValueError("system and stable V9 request text exceed the 3000-token budget")
         return fitted, total
 
     @staticmethod
@@ -716,7 +749,9 @@ class Strategy:
             prompt_record = {"system_prompt": system_prompt,
                 "text_context_messages": copy.deepcopy(text_context_messages or []),
                 "prompt": prompt,
-                "images": [{"type": "localImage", "path": str(path)} for path in paths]}
+                "images": [{"type": "image_url", "image_url": {
+                    "url": "data:image/jpeg;base64," + base64.b64encode(
+                        bytes(frame)).decode("ascii")}} for frame in frames]}
             metadata = {"request_id": request_id,
                 "episode_id": getattr(getattr(client, "context", None), "episode_id", None),
                 "elapsed_s": elapsed_s, "request_started_monotonic": started,
@@ -785,9 +820,11 @@ class Strategy:
         if now < self.initial_wait_started_at + max(
                 0.0, float(policy._strategic_initial_wait_s)):
             return
-        if self.inflight is not None or now < self.next_at:
+        if self.inflight is not None or self._obsolete_tasks or now < self.next_at:
             return
-        entries = [row for row in self.frames if row[1] != observation_id]
+        cutoff = now - max(0.0, float(policy._strategic_interval_s))
+        entries = [row for row in self.frames if row[1] != observation_id and
+            float(row[0]) >= cutoff]
         entries.append((now, observation_id, frame))
         entries = sorted(entries, key=lambda row: float(row[0]))
         snapshot = self._snapshot(policy, observation)
@@ -1018,7 +1055,8 @@ class Strategy:
                 action = action_records.get(str(row.get("action_id")))
                 if action and action.get("arm") is not None:
                     staged.explorer._credit_arm(action["arm"], reward_signal)
-            from .episode_memory import apply_memory_updates_compacted
+            from .episode_memory import (apply_memory_updates,
+                apply_memory_updates_compacted)
             external_memory_updates = list(accepted.get("memory_updates", ()))
             memory_index = {row["id"]: row for row in staged._episode_memory}
             objective_entry = {"op": "UPDATE", "entry_id": "current-objective",
@@ -1050,18 +1088,47 @@ class Strategy:
                 internal_memory_updates[1:][-31:])
             external_memory_updates = external_memory_updates[:max(0,
                 32 - len(internal_memory_updates))]
+            memory_updates = [*internal_memory_updates, *external_memory_updates]
             memory_rejections = 0
-            for memory_update in (*external_memory_updates, *internal_memory_updates):
+            valid_updates = []
+            validation_memory = copy.deepcopy(staged._episode_memory)
+            for memory_update in memory_updates:
                 try:
-                    previous_memory = staged._episode_memory
-                    staged._episode_memory, _memory_info = apply_memory_updates_compacted(
-                        staged._episode_memory, [memory_update],
-                        strategic_objective=next_plan)
-                    staged._confirmed_lesson_provenance = self._reconcile_lesson_provenance(
-                        staged._confirmed_lesson_provenance, previous_memory,
-                        staged._episode_memory, memory_update)
+                    validation_memory = apply_memory_updates(validation_memory,
+                        [memory_update])
+                    valid_updates.append(memory_update)
                 except (TypeError, ValueError, KeyError):
                     memory_rejections += 1
+            if valid_updates:
+                previous_memory = staged._episode_memory
+                try:
+                    reconciliation_memory = copy.deepcopy(previous_memory)
+                    reconciled_provenance = copy.deepcopy(
+                        staged._confirmed_lesson_provenance)
+                    for memory_update in valid_updates:
+                        next_reconciliation_memory = apply_memory_updates(
+                            reconciliation_memory, [memory_update])
+                        reconciled_provenance = self._reconcile_lesson_provenance(
+                            reconciled_provenance, reconciliation_memory,
+                            next_reconciliation_memory, memory_update)
+                        reconciliation_memory = next_reconciliation_memory
+                    staged._episode_memory, _memory_info = apply_memory_updates_compacted(
+                        staged._episode_memory, valid_updates,
+                        strategic_objective=next_plan)
+                    staged._confirmed_lesson_provenance = self._reconcile_lesson_provenance(
+                        reconciled_provenance, reconciliation_memory,
+                        staged._episode_memory, {"op": "COMPACTION"})
+                except (TypeError, ValueError, KeyError):
+                    # The validated sequence can still be rejected by aggregate
+                    # limits; retain isolated valid operations as a safe fallback.
+                    staged._episode_memory = previous_memory
+                    for memory_update in valid_updates:
+                        try:
+                            before = staged._episode_memory
+                            staged._episode_memory, _ = apply_memory_updates_compacted(
+                                before, [memory_update], strategic_objective=next_plan)
+                        except (TypeError, ValueError, KeyError):
+                            memory_rejections += 1
             result["memory_update_rejections"] = memory_rejections
             staged._last_measurement_source_timestamp_s = measurements.get(
                 "score_observed_at_s", policy._last_measurement_source_timestamp_s)
@@ -1107,14 +1174,19 @@ class Strategy:
             measurement_finished(source["request_id"],
                 success=result["state"] == "completed")
         policy._emit_debug_event("model.response", {
-            **source, **result, "source_timestamp_s": float(observation.t)})
+            **source, **result, "response_observed_at_s": float(observation.t)})
         policy._emit_debug_event("gca_v4.strategy", {
             **source, "state": result["state"], "guidance_count": result.get("guidance_count", 0),
             "named_action_count": result.get("named_action_count", 0),
-            "error": result.get("error"), "source_timestamp_s": float(observation.t)})
+            "error": result.get("error"), "response_observed_at_s": float(observation.t)})
 
     async def close(self, policy):
         task, source = self.inflight, self.source
+        if task is not None and task.done():
+            from types import SimpleNamespace
+            self.harvest(policy, SimpleNamespace(t=float(
+                (source or {}).get("source_timestamp_s", 0.0))))
+            task, source = self.inflight, self.source
         self.inflight = self.source = None
         self.source_frame = None
         if task is not None and hasattr(task, "cancel"):

@@ -741,6 +741,7 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
     if execution.get("program_owner"):
         execution_events.append({
             "execution_id": execution_id,
+            "gca_action_id": execution.get("gca_action_id"),
             "script_execution_id": execution.get("script_execution_id"),
             "script_step_index": execution.get("script_step_index"),
             "script_id": execution.get("script_id"),
@@ -816,6 +817,7 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
         # validate the exact decision whose physical input state is empty.
         execution_events.append({
             "execution_id": execution_id,
+            "gca_action_id": execution.get("gca_action_id"),
             "request_id": execution.get("request_id"), "proposal_id": execution.get("proposal_id"),
             "controller_id": execution.get("controller_id"),
             "pre_action_observation_id": execution.get("observation_id"),
@@ -2235,6 +2237,7 @@ class GGAAgentAdapter:
         if isinstance(provider_metadata, Mapping):
             meta["provider_metadata"] = dict(provider_metadata)
         provider_meta = provider_metadata if isinstance(provider_metadata, Mapping) else {}
+        gca_action_id = provider_meta.get("gca_action_id")
         request_id = request_id or provider_meta.get("script_request_id")
         script_execution_id = provider_meta.get("script_execution_id")
         script_step_index = provider_meta.get("script_step_index")
@@ -2242,6 +2245,27 @@ class GGAAgentAdapter:
         if macro_proposal is not None:
             meta["proposal_id"] = str(getattr(macro_proposal, "proposal_id", ""))
         if not actions:
+            active_program = self._active_program
+            if active_program is not None:
+                # A no-op decision does not replace an already-running native
+                # sequence. Keep its execution and policy IDs so the terminal
+                # observation can resolve the original action rather than an
+                # unrelated synthetic skip.
+                return protocol.Action("skip", {}, meta), {
+                    "tool": "skip", "canonical_action": None, "canonical_actions": [],
+                    "execution_id": active_program.get("execution_id"),
+                    "gca_action_id": active_program.get("gca_action_id"),
+                    "program_owner": active_program.get("owner"),
+                    "continued_program": True,
+                    "script_execution_id": active_program.get("script_execution_id"),
+                    "script_step_index": active_program.get("script_step_index"),
+                    "script_id": active_program.get("script_id"),
+                    "controller_id": active_program.get("controller_id"),
+                    "request_id": active_program.get("request_id"),
+                    "proposal_id": active_program.get("proposal_id"),
+                    "mode": active_program.get("mode"),
+                    "observation_id": active_program.get("source_observation_id"),
+                    "fps": active_program.get("fps")}
             return protocol.Action("skip", {}, meta), {"tool": "skip", "canonical_action": None}
         previous_execution = getattr(self, "_previous_execution", None)
         if not isinstance(previous_execution, Mapping):
@@ -2288,6 +2312,7 @@ class GGAAgentAdapter:
                 raw_program_duration_ms, program_fps)
             self._active_program = {
                 "execution_id": execution_id,
+                "gca_action_id": str(gca_action_id) if gca_action_id else None,
                 "script_execution_id": script_execution_id,
                 "script_step_index": script_step_index,
                 "script_id": script_id,
@@ -2345,6 +2370,7 @@ class GGAAgentAdapter:
                   "handoff_release_inserted": owner_transfer,
                   "wheel_action_deferred_for_handoff": deferred_wheel_action,
                   "execution_id": execution_id,
+                  "gca_action_id": str(gca_action_id) if gca_action_id else None,
                   "script_execution_id": script_execution_id,
                   "script_step_index": script_step_index,
                   "script_id": script_id,
