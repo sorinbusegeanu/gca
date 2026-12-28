@@ -14,6 +14,10 @@ from agents._gcav4.visuals import grayscale_thumbnail as _gray
 
 ARROWS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]
 WASD = ["a", "d", "w", "s"]
+DEFAULT_MOVEMENT_DIRECTIONS = {"ArrowLeft": "left", "ArrowRight": "right",
+    "ArrowUp": "up", "ArrowDown": "down", "a": "left", "d": "right",
+    "w": "up", "s": "down"}
+OPPOSING_DIRECTIONS = {frozenset(("left", "right")), frozenset(("up", "down"))}
 
 
 def _parse_brief(text: str, *, viewport: tuple[int, int] | None = None) -> dict[str, Any]:
@@ -87,20 +91,24 @@ class V4UCBExplorer:
     def reset_game(self, info: Mapping[str, Any] | None, *,
                    allowed_keys: set[str] | None = None,
                    allow_mouse: bool | None = None,
-                   discrete_movement: bool = False) -> None:
+                   discrete_movement: bool = False,
+                   episode_id: str | None = None) -> None:
         # The first observation is not an episode reset: activation may already
         # have installed a restricted control pool.
         self.last_elapsed = float("-inf")
+        self.last_episode_id = str(episode_id) if episode_id is not None else None
         self.previous = None
         self.previous_observation_id = None
         self.last_cumulative_score: float | None = None
         self.last_score_source_timestamp: float | None = None
+        self._processed_score_measurements: dict[tuple[str, Any], None] = {}
         self._suspect_score_value: float | None = None
         self._suspect_score_count = 0
         self._suspect_score_values: list[dict[str, Any]] = []
         if not hasattr(self, "_score_debug_events"):
             self._score_debug_events = []
         self.seen: set[bytes] = set()
+        self.seen_order = deque()
         self.arm: tuple[Any, ...] | None = None
         self.arm_age = 0
         self._failure_excluded_arms: set[tuple[Any, ...]] = set()
@@ -114,6 +122,9 @@ class V4UCBExplorer:
         self._execution_attempt_ids: set[str] = set()
         self.execution_counts: dict[tuple[Any, ...], float] = {}
         self._execution_reward_components: dict[str, dict[str, Any]] = {}
+        self._pending_reward_finalizations: set[str] = set()
+        self._finalized_execution_ids: set[str] = set()
+        self._direct_credit_sequence = 0
         self.reward_update_counts: dict[tuple[Any, ...], int] = {}
         self.visual_stats: dict[tuple[Any, ...], list[float]] = {}
         self.visual_update_counts: dict[tuple[Any, ...], int] = {}
@@ -131,6 +142,7 @@ class V4UCBExplorer:
         self.rng = random.Random(self.seed)
         self._use_default_keys = allowed_keys is None
         self._discrete_movement = bool(discrete_movement)
+        self._movement_bindings_authoritative = False
         viewport = (int((info or {}).get("width", 1600)),
                     int((info or {}).get("height", 1000)))
         self.brief = _parse_brief(" ".join((str((info or {}).get("controls") or ""),
@@ -140,6 +152,10 @@ class V4UCBExplorer:
             self.brief["keys"] = sorted({str(key) for key in allowed_keys})
         if allow_mouse is not None:
             self.brief["mouse"] = bool(allow_mouse)
+        self.brief["cursor_aim"] = False
+        self.brief["movement_bindings"] = [
+            {"key": key, "direction": DEFAULT_MOVEMENT_DIRECTIONS[key]}
+            for key in self.brief["keys"] if key in DEFAULT_MOVEMENT_DIRECTIONS]
         self.arms = self._build_arms()
         self.last_kind = "skip"
 
@@ -163,11 +179,17 @@ class V4UCBExplorer:
                    for name in ("attack", "interact", "shoot")}
         buttons.discard(None)
         buttons &= available_buttons
-        if controls.get("aim") == "cursor" and "left" in available_buttons:
-            buttons.add("left")
+        cursor_aim = controls.get("aim") == "cursor" and bool(available_buttons)
         self.brief["keys"] = sorted(keys)
+        self.brief["movement_bindings"] = [{"key": row["key"],
+            "direction": str(row.get("direction") or "").casefold()}
+            for row in controls.get("movement", ())
+            if row.get("key") in keys and str(row.get("direction") or "").casefold()
+                in {"left", "right", "up", "down"}]
+        self._movement_bindings_authoritative = True
         self.brief["mouse_buttons"] = sorted(buttons)
-        self.brief["mouse"] = bool(buttons)
+        self.brief["cursor_aim"] = cursor_aim
+        self.brief["mouse"] = bool(buttons or cursor_aim)
         self._discrete_movement = controls.get("motion") == "discrete"
         self.brief["fire"] = bool(controls.get("shoot", {}).get("key") in allowed or
                                    controls.get("shoot", {}).get("mouse_button") in buttons)
@@ -175,7 +197,16 @@ class V4UCBExplorer:
 
     def restrict_active_keys(self, allowed_keys, *, discrete_movement: bool) -> None:
         """Rebuild the selectable action pool from the current safe controls."""
-        self.brief["keys"] = sorted({str(key) for key in allowed_keys})
+        accepted = {str(key) for key in allowed_keys}
+        self.brief["keys"] = sorted(accepted)
+        current = {row["key"]: row["direction"] for row in
+            self.brief.get("movement_bindings", ())}
+        self.brief["movement_bindings"] = [{"key": key,
+            "direction": current.get(key) if self._movement_bindings_authoritative else
+                current.get(key, DEFAULT_MOVEMENT_DIRECTIONS.get(key))}
+            for key in sorted(accepted) if (current.get(key) is not None or
+                not self._movement_bindings_authoritative and
+                DEFAULT_MOVEMENT_DIRECTIONS.get(key) is not None)]
         self._discrete_movement = bool(discrete_movement)
         self.arms = self._build_arms()
 
@@ -190,6 +221,7 @@ class V4UCBExplorer:
         self._suspect_score_value = None
         self._suspect_score_count = 0
         self._suspect_score_values = []
+        self._processed_score_measurements.clear()
         self._score_debug_events.append({"event_type": "gcav4.score_baseline_reset",
             "reason": str(reason), "previous_score": previous,
             "source_observation_id": source_observation_id,
@@ -257,6 +289,7 @@ class V4UCBExplorer:
         self._execution_reward_components.setdefault(execution_id, {
             "arm": arm, "components": {}, "component_evidence": {},
             "available_components": set(), "applied": False, "terminal": False,
+            "resolves_failure": False,
             "created_at_s": self.last_elapsed if math.isfinite(self.last_elapsed) else 0.0,
             "execution_count": self.execution_counts[arm],
         })
@@ -270,18 +303,37 @@ class V4UCBExplorer:
         discovered_keys = [allowed[key.casefold()] for key in parsed["keys"]
             if key.casefold() in allowed]
         before = set(self.arms)
-        self.brief["keys"] = list(dict.fromkeys([*self.brief.get("keys", ()), *discovered_keys]))
-        if allow_mouse and parsed["mouse"]:
-            self.brief["mouse"] = True
+        validated_existing = [allowed[key.casefold()] for key in self.brief.get("keys", ())
+            if key.casefold() in allowed]
+        self.brief["keys"] = list(dict.fromkeys([*validated_existing, *discovered_keys]))
+        prior_directions = {row.get("key"): row.get("direction") for row in
+            self.brief.get("movement_bindings", ()) if isinstance(row, Mapping)}
+        accepted_movements = []
+        for key in self.brief["keys"]:
+            direction = prior_directions.get(key)
+            if direction is None and not self._movement_bindings_authoritative:
+                direction = DEFAULT_MOVEMENT_DIRECTIONS.get(key)
+            if direction in {"left", "right", "up", "down"}:
+                accepted_movements.append({"key": key, "direction": direction})
+        self.brief["movement_bindings"] = accepted_movements
+        if allow_mouse:
             self.brief["mouse_buttons"] = list(dict.fromkeys([
                 *self.brief.get("mouse_buttons", ()), *parsed["mouse_buttons"]]))
             self.brief["mouse_targets"] = list(dict.fromkeys([
                 *self.brief.get("mouse_targets", ()), *parsed["mouse_targets"]]))
+            self.brief["cursor_aim"] = bool(self.brief.get("cursor_aim"))
+            self.brief["mouse"] = bool(self.brief.get("mouse") or parsed["mouse"])
             self.brief["fire"] = bool(self.brief.get("fire") or parsed["fire"])
+        else:
+            self.brief["mouse_buttons"] = []
+            self.brief["mouse_targets"] = []
+            self.brief["cursor_aim"] = False
+            self.brief["mouse"] = False
+            self.brief["fire"] = False
         new_arms = self._build_arms()
         if allow_mouse and parsed["fire"] and parsed["mouse_targets"]:
             buttons = parsed["mouse_buttons"] or ["left"]
-            movement = [key for key in self.brief["keys"] if key in ARROWS or key in WASD]
+            movement = [row["key"] for row in self.brief["movement_bindings"]]
             for target in parsed["mouse_targets"]:
                 for button in buttons:
                     new_arms.append(("fire", target) if button == "left" else
@@ -289,7 +341,7 @@ class V4UCBExplorer:
                     for key in movement:
                         new_arms.append(("firekey", (*target, key)) if button == "left" else
                             ("firekey", (*target, key), button))
-        self.arms = list(dict.fromkeys([*self.arms, *new_arms]))
+        self.arms = list(dict.fromkeys(new_arms))
         return [arm for arm in self.arms if arm not in before]
 
     def take_score_debug_events(self) -> tuple[dict[str, Any], ...]:
@@ -308,6 +360,8 @@ class V4UCBExplorer:
                     try:
                         source_timestamp = float(source_timestamp)
                     except (TypeError, ValueError, OverflowError):
+                        source_timestamp = None
+                    if source_timestamp is not None and not math.isfinite(source_timestamp):
                         source_timestamp = None
                 target_arm = None
             else:
@@ -338,6 +392,22 @@ class V4UCBExplorer:
                     current=None, applied=0.0, target_arm=None,
                     status="unreliable_reading", candidate_ids=())
                 continue
+            identities = []
+            if isinstance(reading, Mapping):
+                observation_id = str(reading.get("source_observation_id") or "")
+                if observation_id:
+                    identities.append(("observation", observation_id))
+            if source_timestamp is not None:
+                identities.append(("timestamp", source_timestamp))
+            if any(identity in self._processed_score_measurements
+                    for identity in identities):
+                if isinstance(reading, dict):
+                    reading["attribution_status"] = "duplicate_reading"
+                    reading["candidate_execution_ids"] = ()
+                self._record_score_calculation(reading, previous=self.last_cumulative_score,
+                    current=score, applied=0.0, target_arm=None,
+                    status="duplicate_reading", candidate_ids=())
+                continue
             previous_timestamp = self.last_score_source_timestamp
             if (source_timestamp is not None and previous_timestamp is not None and
                     source_timestamp < previous_timestamp):
@@ -350,6 +420,11 @@ class V4UCBExplorer:
                     current=score, applied=0.0, target_arm=None,
                     status="stale_reading", candidate_ids=())
                 continue
+            for identity in identities:
+                self._processed_score_measurements[identity] = None
+            while len(self._processed_score_measurements) > 1024:
+                self._processed_score_measurements.pop(
+                    next(iter(self._processed_score_measurements)))
             previous = self.last_cumulative_score
             if (previous is not None and isinstance(reading, Mapping) and
                     reading.get("baseline_correction_confirmed") is True):
@@ -470,12 +545,14 @@ class V4UCBExplorer:
                         started = execution.get("started_at_s")
                         completed = execution.get("completed_at_s")
                         if (not execution_id or not isinstance(arm, tuple) or
-                                arm not in self.arms or not isinstance(started, (int, float)) or
+                                not isinstance(started, (int, float)) or
                                 not isinstance(completed, (int, float)) or
                                 execution.get("physical_execution_status", "completed") !=
                                     "completed" or float(started) > source_timestamp or
                                 float(completed) <= previous_timestamp or
                                 float(completed) > source_timestamp):
+                            continue
+                        if not self._register_verified_execution(execution_id, arm, execution):
                             continue
                         candidates[execution_id] = execution
                 candidate_ids = tuple(sorted(candidates))
@@ -497,7 +574,7 @@ class V4UCBExplorer:
                     status = "credited" if delta > 0 else "measured_zero"
                     applied = component
                     allocations.append({"execution_id": execution_id,
-                        "script_id": str(target_arm[1]), "reward": component})
+                        "arm": target_arm, "reward": component})
                 elif len(candidate_ids) > 1:
                     status = "ambiguous_unattributed"
                 elif score > previous:
@@ -525,6 +602,72 @@ class V4UCBExplorer:
         # contributes zero; it never increases another component's weight.
         return {"score": 0.50, "objective": 0.35, "visual": 0.15}
 
+    @classmethod
+    def _objective_progress(cls, previous, current, semantics, normalization_scale=None):
+        if (not isinstance(semantics, Mapping) or
+                not isinstance(previous, (int, float)) or
+                not isinstance(current, (int, float))):
+            return None
+        previous, current = float(previous), float(current)
+        scale = normalization_scale
+        if not isinstance(scale, (int, float)) or not math.isfinite(float(scale)):
+            scale = max(abs(previous), abs(current), 1.0)
+        scale = max(1.0, abs(float(scale)))
+        direction = str(semantics.get("direction") or "")
+        delta = current - previous
+        if direction == "increase":
+            return cls._normalize_progress(delta, scale)
+        if direction == "decrease":
+            return cls._normalize_progress(-delta, scale)
+        target = semantics.get("target_range")
+        target_valid = (isinstance(target, (list, tuple)) and len(target) == 2 and
+            all(isinstance(value, (int, float)) and math.isfinite(float(value))
+                for value in target))
+        if direction == "maintain" and not target_valid:
+            return -cls._normalize_progress(abs(delta), scale)
+        if direction not in {"maintain", "target_range"}:
+            return None
+        if not target_valid:
+            return None
+        low, high = sorted((float(target[0]), float(target[1])))
+        before = max(low - previous, 0.0, previous - high)
+        after = max(low - current, 0.0, current - high)
+        return cls._normalize_progress(before - after, scale)
+
+    def _register_verified_execution(self, execution_id, arm, execution) -> bool:
+        """Validate and retain a completed native execution, including retired arms."""
+        execution_id = str(execution_id or "")
+        if (not execution_id or not isinstance(arm, tuple) or
+                execution.get("physical_execution_status", "completed") != "completed"):
+            return False
+        record = self._execution_reward_components.get(execution_id)
+        if record is not None:
+            if record.get("arm") != arm:
+                return False
+            completed_at = execution.get("completed_at_s")
+            if isinstance(completed_at, (int, float)) and math.isfinite(float(completed_at)):
+                record.update(terminal=True, status="completed",
+                    completed_at_s=float(completed_at))
+                if not record.get("finalized"):
+                    self._pending_reward_finalizations.add(execution_id)
+            return True
+        has_interval = (isinstance(execution.get("started_at_s"), (int, float)) and
+            isinstance(execution.get("completed_at_s"), (int, float)) and
+            math.isfinite(float(execution["started_at_s"])) and
+            math.isfinite(float(execution["completed_at_s"])) and
+            float(execution["started_at_s"]) <= float(execution["completed_at_s"]))
+        if arm not in self.arms and not has_interval:
+            return False
+        self._execution_reward_components[execution_id] = {
+            "arm": arm, "components": {}, "component_evidence": {},
+            "available_components": set(), "applied": False,
+            "resolves_failure": False,
+            "terminal": True, "status": "completed",
+            "completed_at_s": float(execution.get("completed_at_s", 0.0)),
+            "execution_count": self.execution_counts.get(arm, 0.0)}
+        self._pending_reward_finalizations.add(execution_id)
+        return True
+
     def _indicator_reward(self, changes) -> tuple[float, set[tuple[Any, ...]], bool]:
         """Return objective progress, its owners, and whether it resolves failures."""
         rows = []
@@ -542,34 +685,11 @@ class V4UCBExplorer:
                     not isinstance(current, (int, float)) or
                     not isinstance(semantics, Mapping)):
                 continue
-            direction = str(semantics.get("direction") or "")
-            delta = float(current) - float(previous)
-            scale = max(abs(float(previous)), abs(float(current)), 1.0)
-            if direction == "increase":
-                value = self._normalize_progress(delta, scale)
-            elif direction == "decrease":
-                value = self._normalize_progress(-delta, scale)
-            elif direction == "maintain":
-                target = semantics.get("target_range")
-                if (isinstance(target, (list, tuple)) and len(target) == 2 and
-                        all(isinstance(x, (int, float)) for x in target)):
-                    low, high = sorted((float(target[0]), float(target[1])))
-                    before_distance = max(low - float(previous), 0.0, float(previous) - high)
-                    after_distance = max(low - float(current), 0.0, float(current) - high)
-                    value = self._normalize_progress(before_distance - after_distance, scale)
-                else:
-                    value = 0.0 if delta == 0 else self._normalize_progress(delta, scale)
-            elif direction == "target_range":
-                target = semantics.get("target_range")
-                if (not isinstance(target, (list, tuple)) or len(target) != 2 or
-                        not all(isinstance(x, (int, float)) for x in target)):
-                    continue
-                low, high = sorted((float(target[0]), float(target[1])))
-                before_distance = max(low - float(previous), 0.0, float(previous) - high)
-                after_distance = max(low - float(current), 0.0, float(current) - high)
-                value = self._normalize_progress(before_distance - after_distance, scale)
-            else:
+            value = self._objective_progress(previous, current, semantics,
+                item.get("normalization_scale"))
+            if value is None:
                 continue
+            direction = str(semantics.get("direction") or "")
             kind = str(item.get("indicator_kind") or "resource")
             group = str(semantics.get("group") or "")
             interval = item.get("measurement_interval")
@@ -588,10 +708,13 @@ class V4UCBExplorer:
                 if (not isinstance(execution, Mapping) or
                         execution.get("physical_execution_status") != "completed"):
                     continue
-                script_id = execution.get("script_id")
-                arm = ("script", str(script_id)) if script_id else None
                 execution_id = str(execution.get("execution_id") or "")
-                if execution_id and arm is not None and arm in self.arms:
+                arm = execution.get("arm")
+                if not isinstance(arm, tuple):
+                    continue
+                if not self._register_verified_execution(execution_id, arm, execution):
+                    continue
+                if execution_id:
                     execution_arms[execution_id] = arm
             if len(set(execution_arms.values())) != 1:
                 continue
@@ -640,46 +763,20 @@ class V4UCBExplorer:
                 continue
             if item.get("progress_attribution") not in (None, "action-associated"):
                 continue
-            direction = str(semantics.get("direction") or "")
-            scale = item.get("normalization_scale")
-            if not isinstance(scale, (int, float)) or not math.isfinite(float(scale)):
-                scale = max(abs(float(previous)), abs(float(current)), 1.0)
-            scale = max(1.0, abs(float(scale)))
-            delta = float(current) - float(previous)
-            if direction == "increase":
-                value = self._normalize_progress(delta, scale)
-            elif direction == "decrease":
-                value = self._normalize_progress(-delta, scale)
-            elif direction == "maintain":
-                target = semantics.get("target_range")
-                if isinstance(target, (tuple, list)) and len(target) == 2 and all(
-                        isinstance(x, (int, float)) for x in target):
-                    low, high = sorted(map(float, target))
-                    before = max(low - float(previous), 0.0, float(previous) - high)
-                    after = max(low - float(current), 0.0, float(current) - high)
-                    value = self._normalize_progress(before - after, scale)
-                else:
-                    value = 0.0 if delta == 0 else self._normalize_progress(delta, scale)
-            elif direction == "target_range":
-                target = semantics.get("target_range")
-                if not isinstance(target, (tuple, list)) or len(target) != 2 or not all(
-                        isinstance(x, (int, float)) for x in target):
-                    continue
-                low, high = sorted(map(float, target))
-                before = max(low - float(previous), 0.0, float(previous) - high)
-                after = max(low - float(current), 0.0, float(current) - high)
-                value = self._normalize_progress(before - after, scale)
-            else:
+            value = self._objective_progress(previous, current, semantics,
+                item.get("normalization_scale"))
+            if value is None:
                 continue
+            direction = str(semantics.get("direction") or "")
             execution_arms = {}
             for execution in item.get("executions", ()) or ():
                 if not isinstance(execution, Mapping) or execution.get(
                         "physical_execution_status") != "completed":
                     continue
                 execution_id = str(execution.get("execution_id") or "")
-                script_id = str(execution.get("script_id") or "")
-                arm = ("script", script_id)
-                if execution_id and arm in self.arms:
+                arm = execution.get("arm")
+                if (execution_id and isinstance(arm, tuple) and
+                        self._register_verified_execution(execution_id, arm, execution)):
                     execution_arms[execution_id] = arm
             if len(execution_arms) != 1:
                 continue
@@ -752,6 +849,7 @@ class V4UCBExplorer:
             "applied_reward": float(applied),
             "rewarded_script_id": (str(target_arm[1]) if target_arm and
                 len(target_arm) > 1 and target_arm[0] == "script" else None),
+            "rewarded_native_action_arm": target_arm,
             "source_observation_id": (reading.get("source_observation_id")
                 if isinstance(reading, Mapping) else None),
             "source_timestamp_s": (reading.get("source_timestamp_s")
@@ -775,26 +873,37 @@ class V4UCBExplorer:
         keys = self.brief["keys"] or ([*ARROWS, "Space"] if self._use_default_keys else [])
         arms: list[tuple[Any, ...]] = [("idle",)]
         arms.extend(("keys", (key,)) for key in keys)
-        movement = [key for key in keys if key in ARROWS or key in WASD]
+        movement_bindings = [row for row in self.brief.get("movement_bindings", ())
+            if row.get("key") in keys and row.get("direction") in {
+                "left", "right", "up", "down"}]
+        if not movement_bindings and not self._movement_bindings_authoritative:
+            movement_bindings = [{"key": key,
+                "direction": DEFAULT_MOVEMENT_DIRECTIONS[key]} for key in keys
+                if key in DEFAULT_MOVEMENT_DIRECTIONS]
+        movement = [row["key"] for row in movement_bindings]
         if not self._discrete_movement:
-            for first in movement:
-                for second in movement:
-                    if first >= second:
+            for first_index, first in enumerate(movement_bindings):
+                for second in movement_bindings[first_index + 1:]:
+                    directions = {first["direction"], second["direction"]}
+                    if len(directions) == 1 or frozenset(directions) in OPPOSING_DIRECTIONS:
                         continue
-                    if {first, second} not in ({"ArrowLeft", "ArrowRight"},
-                        {"ArrowUp", "ArrowDown"}, {"a", "d"}, {"w", "s"}):
-                        arms.append(("keys", (first, second)))
+                    arms.append(("keys", tuple(sorted((first["key"], second["key"])))))
         if "Space" in keys:
-            arms.extend(("keys", (key, "Space")) for key in movement[:4])
+            arms.extend(("keys", (key, "Space")) for key in movement)
         if self.brief["mouse"]:
-            buttons = self.brief.get("mouse_buttons") or ["left"]
-            arms.extend(("click", target) if button == "left" else
-                ("click", target, button) for target in self.brief.get("mouse_targets", ())
-                for button in buttons)
-            arms.extend(("click", (x / 8, y)) if button == "left" else
-                ("click", (x / 8, y), button) for x in range(1, 8)
-                for y in (0.2, 0.4, 0.6, 0.625, 0.8) for button in buttons)
-            if self.brief["fire"]:
+            buttons = self.brief.get("mouse_buttons", ())
+            targets = self.brief.get("mouse_targets", ())
+            if buttons:
+                arms.extend(("click", target) if button == "left" else
+                    ("click", target, button) for target in targets for button in buttons)
+                arms.extend(("click", (x / 8, y)) if button == "left" else
+                    ("click", (x / 8, y), button) for x in range(1, 8)
+                    for y in (0.2, 0.4, 0.6, 0.625, 0.8) for button in buttons)
+            if self.brief.get("cursor_aim"):
+                aim_targets = targets or tuple((x, y) for x in (0.2, 0.5, 0.8)
+                    for y in (0.25, 0.5, 0.75))
+                arms.extend(("aim", target) for target in aim_targets)
+            if self.brief["fire"] and buttons:
                 for x in (0.2, 0.5, 0.8):
                     for y in (0.25, 0.5, 0.75):
                         for button in buttons:
@@ -802,7 +911,7 @@ class V4UCBExplorer:
                                 ("fire", (x, y), button))
                             arms.extend(("firekey", (x, y, key)) if button == "left" else
                                 ("firekey", (x, y, key), button)
-                                for key in movement[:4])
+                                for key in movement)
         return arms
 
     @staticmethod
@@ -863,6 +972,8 @@ class V4UCBExplorer:
         if arm[0] == "keys":
             return {"action": "press_keys", "keys": list(arm[1]), "duration": 0.2}
         x, y = self._point(info, *arm[1][:2])
+        if arm[0] == "aim":
+            return {"action": "mouse_move", "x": x, "y": y, "duration": 0.08}
         button = str(arm[2]) if len(arm) > 2 else "left"
         if arm[0] == "click":
             return {"action": "click", "x": x, "y": y, "button": button, "duration": 0.08}
@@ -876,7 +987,9 @@ class V4UCBExplorer:
                         action_signature: Any = None,
                         execution_id: str | None = None) -> bool:
         """Record direct OCR failure evidence against one confirmed executed arm."""
-        if arm not in self.arms or not str(message).strip():
+        known = self._execution_reward_components.get(str(execution_id or ""))
+        if (arm not in self.arms and
+                (not isinstance(known, Mapping) or known.get("arm") != arm)) or not str(message).strip():
             return False
         try:
             penalty_value = -abs(float(penalty))
@@ -928,9 +1041,20 @@ class V4UCBExplorer:
                 execution_arm: tuple[Any, ...] | None = None) -> None:
         """Update visual feedback and learning without advancing action selection."""
         info = observation.info
-        if observation.elapsed_s < self.last_elapsed or (
-                observation.elapsed_s == self.last_elapsed and not observation.last_action):
-            self.reset_game(info)
+        episode_id = getattr(observation, "episode_id", None)
+        if episode_id is None and isinstance(info, Mapping):
+            episode_id = info.get("episode_id")
+        episode_id = str(episode_id) if episode_id is not None else None
+        observation_id = getattr(observation, "observation_id", None)
+        duplicate_observation = (observation_id is not None and
+            observation_id == self.previous_observation_id)
+        episode_changed = (episode_id is not None and self.last_episode_id is not None and
+            episode_id != self.last_episode_id)
+        if episode_changed or (observation.elapsed_s < self.last_elapsed and
+                not duplicate_observation):
+            self.reset_game(info, episode_id=episode_id)
+        elif episode_id is not None:
+            self.last_episode_id = episode_id
         self.last_elapsed = observation.elapsed_s
         self.decay = self._elapsed_decay(observation.elapsed_s)
         self.novelty_weight = 0.35 * self.decay
@@ -955,8 +1079,12 @@ class V4UCBExplorer:
         self.recent_diffs.append(difference)
         signature = (gray[::10, ::10] // 32).astype(np.uint8).tobytes()
         novel = signature not in self.seen
-        if len(self.seen) < 4000:
+        if novel:
+            if len(self.seen) >= 4000:
+                oldest = self.seen_order.popleft()
+                self.seen.discard(oldest)
             self.seen.add(signature)
+            self.seen_order.append(signature)
         readings = (cumulative_score,) if score_readings is None else tuple(score_readings)
         if action_had_input is None:
             action_had_input = self.arm != ("idle",)
@@ -981,12 +1109,12 @@ class V4UCBExplorer:
             self._score_debug_events.append({"event_type":
                 "gcav4.objective_reward_calculated",
                 "state": "measured_zero" if result["reward"] == 0.0 else "completed",
-                "script_id": str(result["arm"][1]), "execution_id": candidate_id,
+                "native_action_arm": result["arm"], "execution_id": candidate_id,
                 "objective_component": float(result["reward"]),
                 "objective_weight": 0.35,
                 "applied_reward": float(result["reward"] * 0.35),
                 "source_observation_ids": list(result["evidence_ids"]),
-                "credited_script_ids": [str(result["arm"][1])],
+                "credited_native_arms": [result["arm"]],
                 "attribution_candidates": [candidate_id],
                 "learning_eligible": True})
         rewarded_ids = set(objective_rewards)
@@ -1030,9 +1158,11 @@ class V4UCBExplorer:
                 candidate_arms = {item.get("arm") for item in candidates
                     if isinstance(item, Mapping) and
                         item.get("physical_execution_status", "completed") == "completed" and
-                        isinstance(item.get("arm"), tuple) and item.get("arm") in self.arms and
+                        isinstance(item.get("arm"), tuple) and
                         isinstance(item.get("started_at_s"), (int, float)) and
                         isinstance(item.get("completed_at_s"), (int, float)) and
+                        self._register_verified_execution(str(item.get("execution_id") or ""),
+                            item.get("arm"), item) and
                         float(item["started_at_s"]) <= float(source_time) and
                         float(item["completed_at_s"]) > float(previous_time)}
                 if len(candidate_arms) == 1:
@@ -1080,17 +1210,27 @@ class V4UCBExplorer:
     def _apply_arm_credit(self, arm: tuple[Any, ...], reward: float, *,
                           resolves_failure: bool = True) -> None:
         if reward > 0 and resolves_failure:
-            self._failure_excluded_arms.discard(arm)
-            self._failure_context_by_arm.pop(arm, None)
-            signature = self._action_signatures.get(arm)
-            for failure in self.failure_evidence:
-                if (failure.get("arm") == arm or
-                        signature is not None and failure.get("action_signature") == signature):
-                    failure["resolved_by_objective_progress"] = True
+            self._resolve_failure_exclusion(arm)
+        self._direct_credit_sequence += 1
+        sequence = self._direct_credit_sequence
+        at = self.last_elapsed if math.isfinite(self.last_elapsed) else 0.0
+        direct_id = f"direct:{at:020.9f}:{sequence:012d}"
+        ledger = self._reward_contributions.setdefault(arm, {})
+        ledger[direct_id] = {"execution_id": direct_id, "completed_at_s": at,
+            "reward": float(reward), "resolves_failure": bool(resolves_failure and reward > 0)}
         row = self.stats.setdefault(arm, [0.0, 0.0])
         row[0] = row[0] * 0.92 + reward
         row[1] = row[1] * 0.92 + 1.0
         self.reward_update_counts[arm] = self.reward_update_counts.get(arm, 0) + 1
+
+    def _resolve_failure_exclusion(self, arm: tuple[Any, ...]) -> None:
+        self._failure_excluded_arms.discard(arm)
+        self._failure_context_by_arm.pop(arm, None)
+        signature = self._action_signatures.get(arm)
+        for failure in self.failure_evidence:
+            if (failure.get("arm") == arm or
+                    signature is not None and failure.get("action_signature") == signature):
+                failure["resolved_by_objective_progress"] = True
 
     def _credit_execution_reward(self, execution_id: str, arm: tuple[Any, ...],
                                  reward: float, *, component: str,
@@ -1099,12 +1239,15 @@ class V4UCBExplorer:
         """Aggregate measured evidence by invocation without observation-count bias."""
         execution_id = str(execution_id or "")
         component = str(component)
-        if (not execution_id or arm not in self.arms or component not in {
+        known = self._execution_reward_components.get(execution_id)
+        if (not execution_id or (arm not in self.arms and
+                (not isinstance(known, Mapping) or known.get("arm") != arm)) or component not in {
                 "score", "objective", "visual", "failure"}):
             return False
         record = self._execution_reward_components.setdefault(execution_id,
             {"arm": arm, "components": {}, "component_evidence": {},
              "available_components": set(), "applied": False, "terminal": False,
+             "resolves_failure": False,
              "execution_count": self.execution_counts.get(arm, 0.0)})
         if record["arm"] != arm or not available:
             return False
@@ -1115,6 +1258,8 @@ class V4UCBExplorer:
         else:
             evidence.setdefault(evidence_key, float(reward))
         record["available_components"].add(component)
+        if component == "objective" and resolves_failure and float(reward) > 0:
+            record["resolves_failure"] = True
         self._refresh_execution_components(record)
         if record.get("finalized"):
             self._reconcile_finalized_execution(execution_id, record)
@@ -1143,7 +1288,10 @@ class V4UCBExplorer:
     def mark_execution_terminal(self, execution_id: str, arm: tuple[Any, ...], *,
                                 completed_at_s: float, status: str = "completed") -> bool:
         execution_id = str(execution_id or "")
-        if not execution_id or arm not in self.arms or status != "completed":
+        known = self._execution_reward_components.get(execution_id)
+        if (not execution_id or status != "completed" or
+                (arm not in self.arms and
+                    (not isinstance(known, Mapping) or known.get("arm") != arm))):
             return False
         record = self._execution_reward_components.setdefault(execution_id,
             {"arm": arm, "components": {}, "component_evidence": {},
@@ -1154,6 +1302,8 @@ class V4UCBExplorer:
         record["terminal"] = True
         record["status"] = str(status)
         record["completed_at_s"] = float(completed_at_s)
+        if not record.get("finalized"):
+            self._pending_reward_finalizations.add(execution_id)
         return True
 
     def _rebuild_arm_stats(self, arm: tuple[Any, ...]) -> None:
@@ -1178,6 +1328,9 @@ class V4UCBExplorer:
         if visual:
             self.visual_stats[arm] = [visual_total, visual_updates]
             self.visual_update_counts[arm] = len(visual)
+        else:
+            self.visual_stats.pop(arm, None)
+            self.visual_update_counts.pop(arm, None)
 
     def _reconcile_finalized_execution(self, execution_id: str,
                                        record: dict[str, Any]) -> None:
@@ -1197,32 +1350,72 @@ class V4UCBExplorer:
         record.update({"learned_reward": learned_reward,
             "combined_reward": combined_reward, "learned_available": learned_available})
         contributions = self._reward_contributions.setdefault(arm, {})
+        completed_at = float(record.get("completed_at_s", 0.0))
+        rebuild = False
         if learned_available:
-            contributions[execution_id] = {"execution_id": execution_id,
-                "completed_at_s": record.get("completed_at_s", 0.0),
-                "reward": learned_reward}
+            previous = contributions.get(execution_id)
+            contribution = {"execution_id": execution_id,
+                "completed_at_s": completed_at, "reward": learned_reward,
+                "resolves_failure": bool(record.get("resolves_failure"))}
+            contributions[execution_id] = contribution
             record["applied"] = True
+            if previous is not None:
+                rebuild = (float(previous.get("completed_at_s", 0.0)) != completed_at or
+                    float(previous.get("reward", 0.0)) != learned_reward)
+            else:
+                latest = max(((float(row.get("completed_at_s", 0.0)), str(key))
+                    for key, row in contributions.items() if key != execution_id),
+                    default=(float("-inf"), ""))
+                if (completed_at, execution_id) >= latest:
+                    total, updates = self.stats.get(arm, (0.0, 0.0))
+                    self.stats[arm] = [total * .92 + learned_reward, updates * .92 + 1.0]
+                    self.reward_update_counts[arm] = self.reward_update_counts.get(arm, 0) + 1
+                else:
+                    rebuild = True
         else:
-            contributions.pop(execution_id, None)
+            rebuild = contributions.pop(execution_id, None) is not None
             record["applied"] = False
         visuals = self._visual_contributions.setdefault(arm, {})
         if "visual" in available:
+            previous_visual = visuals.get(execution_id)
             visuals[execution_id] = {"execution_id": execution_id,
-                "completed_at_s": record.get("completed_at_s", 0.0), "reward": visual}
+                "completed_at_s": completed_at, "reward": visual}
+            if previous_visual is None:
+                latest_visual = max(((float(row.get("completed_at_s", 0.0)), str(key))
+                    for key, row in visuals.items() if key != execution_id),
+                    default=(float("-inf"), ""))
+                if (completed_at, execution_id) >= latest_visual:
+                    total, updates = self.visual_stats.get(arm, (0.0, 0.0))
+                    self.visual_stats[arm] = [total * .92 + visual, updates * .92 + 1.0]
+                    self.visual_update_counts[arm] = self.visual_update_counts.get(arm, 0) + 1
+                else:
+                    rebuild = True
+            elif (float(previous_visual.get("completed_at_s", 0.0)) != completed_at or
+                    float(previous_visual.get("reward", 0.0)) != visual):
+                rebuild = True
         else:
-            visuals.pop(execution_id, None)
-        self._rebuild_arm_stats(arm)
+            rebuild = visuals.pop(execution_id, None) is not None or rebuild
+        if rebuild:
+            self._rebuild_arm_stats(arm)
+        if record.get("resolves_failure") and objective > 0:
+            self._resolve_failure_exclusion(arm)
 
     def finalize_execution_rewards(self, *, now_s: float, force: bool = False) -> tuple[dict[str, Any], ...]:
         finalized = []
-        for execution_id, record in self._execution_reward_components.items():
-            if (not record.get("terminal") or record.get("finalized") or
+        pending = sorted(self._pending_reward_finalizations, key=lambda execution_id: (
+            float(self._execution_reward_components.get(execution_id, {}).get(
+                "completed_at_s", 0.0)), execution_id))
+        for execution_id in pending:
+            record = self._execution_reward_components.get(execution_id)
+            if (record is None or not record.get("terminal") or record.get("finalized") or
                     not force and float(now_s) < float(record.get("completed_at_s", 0.0)) +
                         self.reward_settle_s):
                 continue
             record["finalized"] = True
             self._refresh_execution_components(record)
             self._reconcile_finalized_execution(execution_id, record)
+            self._pending_reward_finalizations.discard(execution_id)
+            self._finalized_execution_ids.add(execution_id)
             finalized.append(self._append_execution_reward_event(execution_id, record,
                 update_reason="finalized"))
         return tuple(row for row in finalized if row is not None)
@@ -1231,7 +1424,9 @@ class V4UCBExplorer:
             record: Mapping[str, Any], *, update_reason: str) -> dict[str, Any]:
         arm = record.get("arm")
         event = {"event_type": "gcav4.cpu_reward_update",
-            "script_id": str(arm[1]) if isinstance(arm, tuple) and len(arm) > 1 else None,
+            "script_id": (str(arm[1]) if isinstance(arm, tuple) and len(arm) > 1 and
+                arm[0] == "script" else None),
+            "native_action_arm": arm,
             "execution_id": str(execution_id),
             "components": {name: record.get("components", {}).get(name)
                 for name in ("score", "objective", "failure", "visual")},

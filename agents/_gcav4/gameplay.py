@@ -91,7 +91,8 @@ class GcaV4GameplayMixin:
                 "width": int(getattr(game, "width", 1280) or 1280),
                 "height": int(getattr(game, "height", 720) or 720)}
         self._game_info = info
-        self.explorer.reset_game(info, allowed_keys=keys, allow_mouse=self._allow_mouse)
+        self.explorer.reset_game(info, allowed_keys=keys, allow_mouse=self._allow_mouse,
+            episode_id=getattr(event, "episode_id", None))
         self._start_restart = StartRestart(asynchronous_ocr=True)
         self._ocr_results.clear()
         self._ocr_task = self._ocr_source = None
@@ -180,13 +181,20 @@ class GcaV4GameplayMixin:
 
     async def _decide_native(self, observation):
         image = observation.image_bytes
-        if image is None and observation.screenshot_path:
-            image = observation.screenshot_path.read_bytes()
+        try:
+            if image is None and observation.screenshot_path:
+                image = observation.screenshot_path.read_bytes()
+        except Exception:
+            return self._decision(None, "empty_observation")
         image = bytes(image or b"")
         if not image:
             return self._decision(None, "empty_observation")
-        with Image.open(io.BytesIO(image)) as current_frame:
-            self._viewport = tuple(map(int, current_frame.size))
+        try:
+            with Image.open(io.BytesIO(image)) as current_frame:
+                current_frame.load()
+                self._viewport = tuple(map(int, current_frame.size))
+        except Exception:
+            return self._decision(None, "empty_observation")
         self._game_info["width"], self._game_info["height"] = self._viewport
         self._harvest_lifecycle_ocr()
         self._submit_lifecycle_ocr(observation, image)
@@ -251,7 +259,8 @@ class GcaV4GameplayMixin:
             "elapsed_s": float(observation.t), "info": {**self._game_info,
                 **(observation.public_info or {})},
             "last_action": getattr(observation, "previous_result", None) or {},
-            "observation_id": source_id})()
+            "observation_id": source_id,
+            "episode_id": getattr(observation, "episode_id", None)})()
         outcome = self.behaviour.observe(image, float(observation.t),
             previous_step=previous.get("step") if isinstance(previous, Mapping) else None,
             previous_action_id=previous.get("attempt_id") if isinstance(previous, Mapping) else None,
@@ -555,7 +564,12 @@ class GcaV4GameplayMixin:
         from harnesses.actions import ActionPlan
         canonical_actions = []
         if action:
-            if action.get("buttons") and not action.get("keys"):
+            if (action.get("action") == "mouse_move" and not action.get("keys") and
+                    not action.get("buttons")):
+                canonical_actions = [{"action": "mouse_move", "x": int(action.get("x", 0)),
+                    "y": int(action.get("y", 0)),
+                    "duration": float(action.get("duration_ms", 80)) / 1000}]
+            elif action.get("buttons") and not action.get("keys"):
                 canonical_actions = [{"action": "click", "x": int(action.get("x", 0)),
                     "y": int(action.get("y", 0)), "button": button,
                     "duration": float(action.get("duration_ms", 100)) / 1000}
@@ -567,8 +581,9 @@ class GcaV4GameplayMixin:
                     **({"x": int(action["x"]), "y": int(action["y"])}
                        if action.get("x") is not None and action.get("y") is not None else {})}]
         canonical = canonical_actions[0] if len(canonical_actions) == 1 else None
-        action_id = (self._last_native_action.get("attempt_id")
+        action_id = ((self._last_native_action.get("attempt_id")
             if isinstance(self._last_native_action, Mapping) else None)
+            if canonical_actions else None)
         return type("V4Decision", (), {"controller_id": self.backend,
             "decision": Decision(plan=ActionPlan(actions=canonical_actions), note=note,
                 provider_metadata={"agent_version": str(getattr(self, "agent_version",
@@ -601,20 +616,24 @@ class GcaV4GameplayMixin:
             self._last_score = score
         else:
             score = old_score
-        prior_values = {row.get("name"): row.get("value") for row in
+        prior_values = {str(row.get("name", "")).casefold(): row.get("value") for row in
             old_measurements.get("indicator_values", ()) if isinstance(row, Mapping)}
-        semantics = {row["name"]: row.get("reward_semantics", {}) for row in
+        semantics = {str(row["name"]).casefold(): row.get("reward_semantics", {}) for row in
             self._objective_indicators if isinstance(row, Mapping) and row.get("name")}
-        indicator_values = {row.get("name"): dict(row) for row in
+        indicator_values = {str(row.get("name", "")).casefold():
+            {**dict(row), "name": str(row.get("name", "")).casefold()} for row in
             old_measurements.get("indicator_values", ()) if isinstance(row, Mapping) and row.get("name")}
         changes = {}
         indicator_intervals = {}
         actions_by_indicator = {}
         action_count_by_indicator = {}
+        normalized_measurements = {}
         for row in parsed.get("indicator_values", ()) or ():
-            if not isinstance(row, Mapping) or not isinstance(row.get("name"), str):
-                continue
-            name = row["name"]
+            if isinstance(row, Mapping) and isinstance(row.get("name"), str):
+                name = row["name"].casefold()
+                normalized_measurements[name] = {
+                    **normalized_measurements.get(name, {}), **dict(row), "name": name}
+        for name, row in normalized_measurements.items():
             prior = prior_values.get(name)
             value = row.get("value")
             if value is None:
@@ -628,13 +647,16 @@ class GcaV4GameplayMixin:
             if max_value is None:
                 max_value = old_row.get("max_value")
             incoming = dict(row)
+            incoming["name"] = name
             if incoming.get("observed_at_s") is None:
                 incoming.pop("observed_at_s", None)
             indicator_values[name] = {**old_row, **incoming, "value": value,
                 "max_value": max_value}
             source_time = source.get("source_timestamp_s")
             prior_time = old_row.get("observed_at_s")
-            declared_interval = (source.get("indicator_measurement_intervals") or {}).get(name)
+            declared_intervals = source.get("indicator_measurement_intervals") or {}
+            declared_interval = next((value for key, value in declared_intervals.items()
+                if str(key).casefold() == name), None)
             if (isinstance(row.get("value"), (int, float)) and
                     not isinstance(row.get("value"), bool) and
                     isinstance(source_time, (int, float)) and
@@ -691,7 +713,8 @@ class GcaV4GameplayMixin:
         if failure_reward:
             # Failure feedback is associated with the request interval, not with
             # the presence of a score reading.
-            failure_start = old_measurements.get("failure_observed_at_s")
+            failure_start = old_measurements.get("failure_assessed_at_s",
+                old_measurements.get("measurement_source_timestamp_s"))
             failure_end = source.get("source_timestamp_s")
             failure_actions = self._confirmed_actions_between(failure_start, failure_end)
             if failure_actions:
@@ -707,8 +730,18 @@ class GcaV4GameplayMixin:
             }
             for row in discovered_indicators:
                 if isinstance(row, Mapping) and isinstance(row.get("name"), str):
-                    merged_indicators[row["name"].casefold()] = dict(row)
-            self._objective_indicators = list(merged_indicators.values())[:24]
+                    normalized = dict(row)
+                    normalized["name"] = row["name"].casefold()
+                    merged_indicators[row["name"].casefold()] = normalized
+        else:
+            merged_indicators = {
+                str(row.get("name", "")).casefold(): dict(row)
+                for row in self._objective_indicators
+                if isinstance(row, Mapping) and isinstance(row.get("name"), str)
+            }
+        for key, row in merged_indicators.items():
+            row["name"] = key
+        self._objective_indicators = list(merged_indicators.values())[:24]
         score_observed_at = (source.get("source_timestamp_s")
             if isinstance(reported_score, (int, float)) and not isinstance(reported_score, bool)
             else old_measurements.get("score_observed_at_s"))
@@ -718,8 +751,12 @@ class GcaV4GameplayMixin:
             "indicator_values": list(indicator_values.values()),
             "failure_observed_at_s": (source.get("source_timestamp_s")
                 if new_failures else old_measurements.get("failure_observed_at_s")),
+            "failure_assessed_at_s": (source.get("source_timestamp_s")
+                if isinstance(source.get("source_timestamp_s"), (int, float)) and
+                math.isfinite(float(source["source_timestamp_s"]))
+                else old_measurements.get("failure_assessed_at_s")),
             "gameplay_failures": list(parsed.get("gameplay_failures", ()) or ())}
-        resource_names = {row.get("name") for row in self._objective_indicators
+        resource_names = {str(row.get("name", "")).casefold() for row in self._objective_indicators
             if isinstance(row, Mapping) and row.get("kind") == "resource"}
         resource_changes = {name: delta for name, delta in changes.items()
             if name in resource_names}
@@ -742,11 +779,18 @@ class GcaV4GameplayMixin:
     def _emit_debug_event(self, event_type, payload):
         writer = getattr(self, "debug_dump_writer", None)
         if writer is not None:
-            writer.submit_event(event_type, dict(payload), elapsed_s=float(
-                getattr(self, "_last_observation_time", 0.0)))
-        if self._trace_writer is not None:
-            self._trace_writer.emit(event_type, dict(payload), elapsed_s=float(
-                getattr(self, "_last_observation_time", 0.0)), critical=False)
+            try:
+                writer.submit_event(event_type, dict(payload), elapsed_s=float(
+                    getattr(self, "_last_observation_time", 0.0)))
+            except Exception:
+                pass
+        trace_writer = getattr(self, "_trace_writer", None)
+        if trace_writer is not None:
+            try:
+                trace_writer.emit(event_type, dict(payload), elapsed_s=float(
+                    getattr(self, "_last_observation_time", 0.0)), critical=False)
+            except Exception:
+                pass
 
 
 def _physical_status(observation):
@@ -772,6 +816,8 @@ def _arm_step(arm, explorer, info, viewport):
     keys, buttons, point = [], [], None
     if arm[0] == "keys":
         keys = list(arm[1])
+    elif arm[0] == "aim":
+        point = (float(arm[1][0]), float(arm[1][1]))
     elif arm[0] in {"click", "fire", "firekey"}:
         raw = arm[1]
         point = (float(raw[0]), float(raw[1]))
@@ -803,25 +849,33 @@ def _arm_action(arm, explorer, info, viewport):
     if step["mouse_position"]:
         action["x"] = int(step["mouse_position"][0] * viewport[0])
         action["y"] = int(step["mouse_position"][1] * viewport[1])
-    return action if action["keys"] or action.get("buttons") else None
+        if arm[0] == "aim":
+            action["action"] = "mouse_move"
+    return action if action["keys"] or action.get("buttons") or arm[0] == "aim" else None
 
 
 def _merge_behaviour(action, step, viewport):
     if not action:
         action = {}
     merged = dict(action)
+    merged["duration_ms"] = step.get("duration_ms", merged.get("duration_ms", 200))
     merged["keys"] = list(step.get("keys", ()))
     buttons = list(step.get("mouse_buttons", ()))
     # The step describes the complete held-button set. Empty means release.
     merged["buttons"] = buttons
     point = step.get("mouse_position")
     if point is not None:
-        width, height = max(1, int(viewport[0])), max(1, int(viewport[1]))
-        x = max(0.0, min(1.0, float(point[0])))
-        y = max(0.0, min(1.0, float(point[1])))
-        merged["x"] = max(0, min(width - 1, int(x * width)))
-        merged["y"] = max(0, min(height - 1, int(y * height)))
-    return merged if merged.get("keys") or merged.get("buttons") else None
+        merged["x"], merged["y"] = _viewport_point(point, viewport)
+    return merged if (merged.get("keys") or merged.get("buttons") or
+        merged.get("action") == "mouse_move") else None
+
+
+def _viewport_point(point, viewport):
+    width, height = max(1, int(viewport[0])), max(1, int(viewport[1]))
+    x = max(0.0, min(1.0, float(point[0])))
+    y = max(0.0, min(1.0, float(point[1])))
+    return (max(0, min(width - 1, int(x * width))),
+        max(0, min(height - 1, int(y * height))))
 
 
 def _lifecycle_action(action, viewport):
@@ -832,5 +886,5 @@ def _lifecycle_action(action, viewport):
         result["buttons"] = buttons
     point = action.get("mouse_position")
     if point is not None:
-        result["x"], result["y"] = int(float(point[0]) * viewport[0]), int(float(point[1]) * viewport[1])
+        result["x"], result["y"] = _viewport_point(point, viewport)
     return result

@@ -98,12 +98,16 @@ def _fuzzy_phrase(text: str, phrase: str) -> bool:
 
 
 def _lifecycle_cues(text: str) -> tuple[bool, bool]:
-    restart = bool(_RESTART_TEXT.search(text) or _COMPLETION_TEXT.search(text) or
-        _RESTART_INSTRUCTION.search(text)) or any(
-        _fuzzy_phrase(text, phrase) for phrase in (
-            "game over", "try again", "play again", "you died", "mission complete",
-            "mission success", "level complete", "you win", "congratulations",
-            "restart"))
+    restart_instruction = bool(_RESTART_KEY.search(text) or _RESTART_INSTRUCTION.search(text) or
+        re.search(r"\b(?:press|click|tap|use|select)\b.{0,48}\b(?:restart|play\s+again|"
+            r"start\s+over|try\s+again)\b", text, re.I))
+    confirmed_termination = bool(_COMPLETION_TEXT.search(text)) or any(
+        _fuzzy_phrase(text, phrase) for phrase in ("game over", "you died",
+            "mission complete", "mission success", "level complete", "you win",
+            "congratulations"))
+    restart = (confirmed_termination or
+        (bool(_RESTART_TEXT.search(text)) or _fuzzy_phrase(text, "restart")) and
+        not restart_instruction)
     start = bool(_START_TEXT.search(text) or _START_KEY.search(text) or
         _instruction_key(text, r"start|begin|play")) or any(
         _fuzzy_phrase(text, phrase) for phrase in ("start game", "new game", "click to start"))
@@ -139,12 +143,12 @@ def _classify_lifecycle(text: str, boxes, image_size) -> LifecycleRecognition:
     active_hud = bool(_ACTIVE_HUD.search(text))
     if restart_cue or defeat_result:
         state = "restart"
+    elif active_hud:
+        state = "active"
     elif start_cue:
         state = "start"
     elif menu_start:
         state = "start"
-    elif active_hud:
-        state = "active"
     elif button is not None and (re.search(r"\b(?:play|start|begin|continue)\b", text, re.I)
             or _has_start_context(text)):
         # A labeled button is positive lifecycle evidence only when it is
@@ -153,6 +157,17 @@ def _classify_lifecycle(text: str, boxes, image_size) -> LifecycleRecognition:
         state = "start"
     else:
         state = "unknown"
+    button_candidates = _rank_lifecycle_buttons(button_candidates, state)
+    button = button_candidates[0][1] if button_candidates else None
+    if state == "restart":
+        button_priority = {label: index for index, label in enumerate((
+            "restart", "try again", "play again", "continue", "ok"))}
+    else:
+        button_priority = {label: index for index, label in enumerate((
+            "play", "start", "begin", "continue", "ok", "restart", "try again",
+            "play again"))}
+    verified_buttons = sorted(verified_buttons, key=lambda row: button_priority.get(
+        row[0].casefold(), len(button_priority)))
     restart_key = (_normalize_key(restart_match.group(1)) if restart_match else
         _instruction_key(text, r"restart|play\s+again|start\s+over|try\s+again"))
     start_key = (_normalize_key(start_match.group(1)) if start_match and
@@ -170,6 +185,18 @@ def _classify_lifecycle(text: str, boxes, image_size) -> LifecycleRecognition:
     return LifecycleRecognition(state, text, button, restart_key, start_key,
         alternative_buttons=tuple(position for _label, position in button_candidates[1:]),
         button_regions_normalized=button_regions)
+
+
+def _rank_lifecycle_buttons(candidates, state):
+    """Prioritize visually grounded buttons that match the recognized screen."""
+    if state == "restart":
+        priority = {label: index for index, label in enumerate((
+            "restart", "try again", "play again", "continue", "ok"))}
+    else:
+        priority = {label: index for index, label in enumerate((
+            "play", "start", "begin", "continue", "ok", "restart", "try again",
+            "play again"))}
+    return sorted(candidates, key=lambda row: priority.get(row[0], len(priority)))
 
 
 def _button_candidates_from_boxes(boxes, image_size):
@@ -258,7 +285,9 @@ def _visual_button_rectangles(image_or_bytes) -> list[tuple[int, int, int, int]]
             x, y, box_width, box_height = cv2.boundingRect(contour)
             ratio = box_width / max(1, box_height)
             area_fraction = (box_width * box_height) / max(1, width * height)
-            if 1.4 <= ratio <= 8.0 and .004 <= area_fraction <= .12:
+            rectangularity = cv2.contourArea(contour) / max(1, box_width * box_height)
+            if (1.4 <= ratio <= 8.0 and .004 <= area_fraction <= .12 and
+                    rectangularity >= .88):
                 candidates.append((box_width * box_height,
                     (x, y, x + box_width, y + box_height)))
         unique = {}
@@ -689,7 +718,8 @@ class StartRestart:
 
     def report_execution_feedback(self, attempt_id: str | None, status: str) -> bool:
         """Retain terminal feedback for the currently selected recovery action."""
-        terminal = {"completed", "failed", "partial", "mismatch", "interrupted", "unverified"}
+        terminal = {"completed", "failed", "partial", "mismatch", "interrupted",
+            "unverified", "unavailable"}
         if (not attempt_id or status not in terminal or self._previous_attempt is None or
                 self._previous_attempt.get("attempt_id") != attempt_id):
             return False
@@ -1020,7 +1050,25 @@ class StartRestart:
             self._last_recovery_observation_id = observation_key
         terminal_statuses = {"completed", "failed", "partial", "mismatch",
             "interrupted", "unverified", "unavailable"}
-        if (self._previous_attempt is not None and
+        attempt_expired = False
+        if self._previous_attempt is not None:
+            attempt_action = self._previous_attempt.get("action") or {}
+            try:
+                duration_s = max(0.0, float(attempt_action.get("duration_ms", 100)) / 1000)
+            except (TypeError, ValueError):
+                duration_s = .1
+            deadline_s = self._previous_attempt.get("verification_deadline_s")
+            if deadline_s is None:
+                deadline_s = float(self._previous_attempt.get("elapsed_s", elapsed_s)) + \
+                    max(.5, duration_s) + 1.0
+                self._previous_attempt["verification_deadline_s"] = deadline_s
+            if float(elapsed_s) >= float(deadline_s):
+                previous_execution_attempt_id = str(self._previous_attempt.get("attempt_id"))
+                previous_execution_status = "unavailable"
+                previous_execution_pending = False
+                self._deferred_execution_feedback = None
+                attempt_expired = True
+        if (not attempt_expired and self._previous_attempt is not None and
                 previous_execution_attempt_id == self._previous_attempt.get("attempt_id") and
                 previous_execution_status in terminal_statuses):
             self._deferred_execution_feedback = {
@@ -1056,7 +1104,7 @@ class StartRestart:
         self._last_recognition = recognition
         deferred = self._deferred_execution_feedback
         deferred_attempt_id = None
-        if (deferred is not None and self._previous_attempt is not None and
+        if (not attempt_expired and deferred is not None and self._previous_attempt is not None and
                 deferred.get("attempt_id") == self._previous_attempt.get("attempt_id")):
             previous_execution_attempt_id = str(deferred["attempt_id"])
             previous_execution_status = str(deferred["status"])
@@ -1075,6 +1123,7 @@ class StartRestart:
         if matched_attempt and previous_execution_status == "completed":
             self._last_confirmed_action = dict(self._previous_attempt["action"])
         prior_state = self.state
+        lifecycle_state_changed = False
         if self.state == "unknown":
             action_has_input = bool(isinstance(previous_execution_action, Mapping) and
                 (previous_execution_action.get("keys") or
@@ -1109,9 +1158,11 @@ class StartRestart:
                 (returned_to_start or (stable and
                     not _ACTIVE_HUD.search(recognition.text))))
             if recognition.state == "restart" or recognized_start_screen or returned_to_start:
-                self.state = ("restart" if self._has_been_active and
+                next_state = ("restart" if self._has_been_active and
                     (recognized_start_screen or returned_to_start) else
                     recognition.state if recognition.state in {"restart", "start"} else "restart")
+                lifecycle_state_changed = next_state != self.state
+                self.state = next_state
                 # Capture the new opportunity before the pending-native-action
                 # gate below can return. On the next observation prior_state
                 # already equals this lifecycle state, so deferred candidate
@@ -1132,8 +1183,9 @@ class StartRestart:
                 # finishes.
                 next_state = ("restart" if recognition.state == "start" and
                     self._has_been_active else recognition.state)
-                if next_state != self.state:
+                if next_state != self.state or recognition.state != prior_state:
                     self._recovery_candidates_dirty = True
+                    lifecycle_state_changed = True
                 self.state = next_state
             active_evidence = (recognition.state == "active" and
                 bool(_ACTIVE_HUD.search(recognition.text)))
@@ -1298,29 +1350,77 @@ class StartRestart:
                 self._deferred_execution_feedback = None
 
         if screen_changed:
-            self._recovery_screen_generation = int(getattr(
-                self, "_recovery_screen_generation", 0)) + 1
+            meaningful_transition = (lifecycle_state_changed and was_recovering and
+                not new_recovery_context)
+            if meaningful_transition:
+                self._recovery_screen_generation = int(getattr(
+                    self, "_recovery_screen_generation", 0)) + 1
+                self._candidate_failures = 0
+                self._awaiting_transition = 0
+            old_candidates = list(self._candidates)
+            old_selected = (old_candidates[self._candidate_index]
+                if 0 <= self._candidate_index < len(old_candidates) else None)
             refreshed = self._candidates_for_current(recognition, allowed_keys,
                 lifecycle_keys, start_keys, restart_keys, allow_mouse, instructions)
-            self._candidates = refreshed
-            self._candidate_index = 0
-            self._candidate_failures = 0
-            self._awaiting_transition = 0
+            allowed = {str(key).casefold() for key in
+                (*allowed_keys, *lifecycle_keys, *start_keys, *restart_keys) if key}
+            retained = []
+            for candidate in old_candidates:
+                keys = candidate.get("keys", ())
+                buttons = candidate.get("buttons", ())
+                if (all(str(key).casefold() in allowed for key in keys) and
+                        (not buttons or allow_mouse)):
+                    retained.append(candidate)
+            refreshed_ids = {json.dumps(candidate, sort_keys=True,
+                separators=(",", ":")) for candidate in refreshed}
+            self._candidates = [*refreshed, *(candidate for candidate in retained
+                if json.dumps(candidate, sort_keys=True, separators=(",", ":"))
+                not in refreshed_ids and not candidate.get("buttons"))]
+            if meaningful_transition:
+                self._candidate_index = 0
+            else:
+                old_identity = (json.dumps(old_selected, sort_keys=True,
+                    separators=(",", ":")) if old_selected is not None else None)
+                selected_index = next((index for index, candidate in
+                    enumerate(self._candidates) if json.dumps(candidate, sort_keys=True,
+                        separators=(",", ":")) == old_identity), None)
+                if selected_index is None:
+                    attempted = {json.dumps(item.get("action"), sort_keys=True,
+                        separators=(",", ":")) for item in self._recovery_attempt_history
+                        if isinstance(item, Mapping) and item.get("screen_generation",
+                            self._recovery_screen_generation) == self._recovery_screen_generation}
+                    selected_index = next((index for index, candidate in
+                        enumerate(self._candidates) if json.dumps(candidate, sort_keys=True,
+                            separators=(",", ":")) not in attempted), len(self._candidates))
+                self._candidate_index = selected_index
             self._recovery_screen_image = image.copy()
             self._recovery_candidates_dirty = False
         else:
+            old_candidates = list(self._candidates)
+            old_selected = (old_candidates[self._candidate_index]
+                if 0 <= self._candidate_index < len(old_candidates) else None)
             refreshed = self._candidates_for_current(recognition, allowed_keys,
                 lifecycle_keys, start_keys, restart_keys, allow_mouse, instructions)
-            existing = {json.dumps(candidate, sort_keys=True) for candidate in self._candidates}
-            additions = [candidate for candidate in refreshed
-                if json.dumps(candidate, sort_keys=True) not in existing]
-            if additions:
-                resume_index = len(self._candidates)
-                self._candidates.extend(additions)
-                if self._candidate_index >= resume_index:
-                    self._candidate_index = resume_index
-                    self._candidate_failures = 0
-                    self._awaiting_transition = 0
+            allowed = {str(key).casefold() for key in
+                (*allowed_keys, *lifecycle_keys, *start_keys, *restart_keys) if key}
+            retained = [candidate for candidate in old_candidates
+                if all(str(key).casefold() in allowed
+                    for key in candidate.get("keys", ())) and
+                    (not candidate.get("buttons") or allow_mouse)]
+            refreshed_ids = {json.dumps(candidate, sort_keys=True,
+                separators=(",", ":")) for candidate in refreshed}
+            self._candidates = [*refreshed, *(candidate for candidate in retained
+                if json.dumps(candidate, sort_keys=True, separators=(",", ":"))
+                not in refreshed_ids and not candidate.get("buttons"))]
+            if old_selected is not None:
+                old_identity = json.dumps(old_selected, sort_keys=True,
+                    separators=(",", ":"))
+                self._candidate_index = next((index for index, candidate in
+                    enumerate(self._candidates) if json.dumps(candidate, sort_keys=True,
+                        separators=(",", ":")) == old_identity),
+                    min(self._candidate_index, len(self._candidates)))
+            else:
+                self._candidate_index = min(self._candidate_index, len(self._candidates))
         if advance_to_untried:
             attempted = {json.dumps(item.get("action"), sort_keys=True,
                 separators=(",", ":")) for item in self._recovery_attempt_history
@@ -1352,8 +1452,13 @@ class StartRestart:
         action = self._candidates[self._candidate_index]
         attempt_id = uuid.uuid4().hex
         self._yield_gameplay_after_attempt = False
+        try:
+            duration_s = max(0.0, float(action.get("duration_ms", 100)) / 1000)
+        except (TypeError, ValueError):
+            duration_s = .1
         self._previous_attempt = {"action": action, "elapsed_s": float(elapsed_s),
-            "attempt_id": attempt_id}
+            "attempt_id": attempt_id,
+            "verification_deadline_s": float(elapsed_s) + max(.5, duration_s) + 1.0}
         return StartRestartDecision(self.state, True, action=action,
             reason="grounded lifecycle recovery", attempt_id=attempt_id)
 

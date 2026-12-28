@@ -153,7 +153,8 @@ class GcaV4Policy(GcaV4GameplayMixin):
             control_notes, re.I))
         self._initial_discrete_movement = discrete_movement
         self.explorer.reset_game(info, allowed_keys=gameplay_keys,
-            allow_mouse=self._allow_mouse, discrete_movement=discrete_movement)
+            allow_mouse=self._allow_mouse, discrete_movement=discrete_movement,
+            episode_id=getattr(context, "episode_id", None))
         self.behaviour = BehaviourController()
         self._v9_objects = {}
         self._v9_object_aliases = {}
