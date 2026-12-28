@@ -113,6 +113,7 @@ class V4UCBExplorer:
         self.arm_age = 0
         self._failure_excluded_arms: set[tuple[Any, ...]] = set()
         self._failure_context_by_arm: dict[tuple[Any, ...], Any] = {}
+        self._failure_time_by_arm: dict[tuple[Any, ...], float] = {}
         self._action_signatures: dict[tuple[Any, ...], Any] = {}
         self._selection_context_id: Any = None
         self.failure_evidence = deque(maxlen=128)
@@ -130,6 +131,8 @@ class V4UCBExplorer:
         self.visual_update_counts: dict[tuple[Any, ...], int] = {}
         self._reward_contributions: dict[tuple[Any, ...], dict[str, dict[str, Any]]] = {}
         self._visual_contributions: dict[tuple[Any, ...], dict[str, dict[str, Any]]] = {}
+        self._latest_reward_contribution_key: dict[tuple[Any, ...], tuple[float, str]] = {}
+        self._latest_visual_contribution_key: dict[tuple[Any, ...], tuple[float, str]] = {}
         self.indicator_reward_scales: dict[str, float] = {}
         self.recent_diffs = deque(maxlen=12)
         self.diff = 0.0
@@ -279,7 +282,7 @@ class V4UCBExplorer:
         return {signature} if signature is not None else set()
 
     def record_execution_attempt(self, execution_id: str,
-                                 arm: tuple[Any, ...]) -> bool:
+                                 arm: tuple[Any, ...], *, context_id: Any = None) -> bool:
         """Count one native action execution once for UCB exploration."""
         execution_id = str(execution_id or "")
         if not execution_id or arm not in self.arms or execution_id in self._execution_attempt_ids:
@@ -291,8 +294,12 @@ class V4UCBExplorer:
             "available_components": set(), "applied": False, "terminal": False,
             "resolves_failure": False,
             "created_at_s": self.last_elapsed if math.isfinite(self.last_elapsed) else 0.0,
+            "context_id": (self._selection_context_id if context_id is None else context_id),
             "execution_count": self.execution_counts[arm],
         })
+        record = self._execution_reward_components[execution_id]
+        if context_id is not None and record.get("context_id") is None:
+            record["context_id"] = context_id
         return True
 
     def add_observed_controls(self, text: str, *, viewport: tuple[int, int],
@@ -1005,6 +1012,8 @@ class V4UCBExplorer:
             self._credit_arm(arm, penalty_value, resolves_failure=False)
         self._failure_excluded_arms.add(arm)
         self._failure_context_by_arm[arm] = context_id
+        failure_at = (float(self.last_elapsed) if math.isfinite(self.last_elapsed) else 0.0)
+        self._failure_time_by_arm[arm] = failure_at
         if self.arm == arm:
             # The selected arm may otherwise be continued for several more
             # decisions before UCB is consulted again, despite direct failure
@@ -1017,6 +1026,7 @@ class V4UCBExplorer:
         failures.append({"arm": arm, "message": str(message).strip(),
             "target_coordinates": target_coordinates, "action_signature": action_signature,
             "context_id": context_id, "penalty": penalty_value,
+            "failed_at_s": failure_at,
             "resolved_by_objective_progress": False})
         return True
 
@@ -1102,10 +1112,12 @@ class V4UCBExplorer:
                     evidence_id=str(getattr(observation, "observation_id", "") or
                         f"visual:{observation.elapsed_s}"), resolves_failure=False)
         for candidate_id, result in objective_rewards.items():
-            self._credit_execution_reward(candidate_id, result["arm"], result["reward"],
+            changed = self._credit_execution_reward(candidate_id, result["arm"], result["reward"],
                 component="objective", available=True,
                 evidence_id="|".join(result["evidence_ids"]),
                 resolves_failure=result["resolves_failure"])
+            if not changed:
+                continue
             self._score_debug_events.append({"event_type":
                 "gcav4.objective_reward_calculated",
                 "state": "measured_zero" if result["reward"] == 0.0 else "completed",
@@ -1210,7 +1222,9 @@ class V4UCBExplorer:
     def _apply_arm_credit(self, arm: tuple[Any, ...], reward: float, *,
                           resolves_failure: bool = True) -> None:
         if reward > 0 and resolves_failure:
-            self._resolve_failure_exclusion(arm)
+            self._resolve_failure_exclusion(arm,
+                successful_at_s=(self.last_elapsed if math.isfinite(self.last_elapsed) else 0.0),
+                context_id=self._selection_context_id)
         self._direct_credit_sequence += 1
         sequence = self._direct_credit_sequence
         at = self.last_elapsed if math.isfinite(self.last_elapsed) else 0.0
@@ -1218,19 +1232,36 @@ class V4UCBExplorer:
         ledger = self._reward_contributions.setdefault(arm, {})
         ledger[direct_id] = {"execution_id": direct_id, "completed_at_s": at,
             "reward": float(reward), "resolves_failure": bool(resolves_failure and reward > 0)}
+        key = (at, direct_id)
+        if key >= self._latest_reward_contribution_key.get(arm, (float("-inf"), "")):
+            self._latest_reward_contribution_key[arm] = key
         row = self.stats.setdefault(arm, [0.0, 0.0])
         row[0] = row[0] * 0.92 + reward
         row[1] = row[1] * 0.92 + 1.0
         self.reward_update_counts[arm] = self.reward_update_counts.get(arm, 0) + 1
 
-    def _resolve_failure_exclusion(self, arm: tuple[Any, ...]) -> None:
+    def _resolve_failure_exclusion(self, arm: tuple[Any, ...], *,
+                                   successful_at_s: float,
+                                   context_id: Any) -> bool:
+        failure_at = self._failure_time_by_arm.get(arm)
+        failure_context = self._failure_context_by_arm.get(arm)
+        if (failure_at is None or not math.isfinite(float(successful_at_s)) or
+                float(successful_at_s) <= float(failure_at) or
+                context_id != failure_context):
+            return False
         self._failure_excluded_arms.discard(arm)
         self._failure_context_by_arm.pop(arm, None)
+        self._failure_time_by_arm.pop(arm, None)
         signature = self._action_signatures.get(arm)
         for failure in self.failure_evidence:
             if (failure.get("arm") == arm or
                     signature is not None and failure.get("action_signature") == signature):
-                failure["resolved_by_objective_progress"] = True
+                failed_at = failure.get("failed_at_s")
+                if (failure.get("context_id") == context_id and
+                        isinstance(failed_at, (int, float)) and
+                        float(failed_at) < float(successful_at_s)):
+                    failure["resolved_by_objective_progress"] = True
+        return True
 
     def _credit_execution_reward(self, execution_id: str, arm: tuple[Any, ...],
                                  reward: float, *, component: str,
@@ -1244,28 +1275,54 @@ class V4UCBExplorer:
                 (not isinstance(known, Mapping) or known.get("arm") != arm)) or component not in {
                 "score", "objective", "visual", "failure"}):
             return False
+        if not available and not isinstance(known, Mapping):
+            return False
         record = self._execution_reward_components.setdefault(execution_id,
             {"arm": arm, "components": {}, "component_evidence": {},
              "available_components": set(), "applied": False, "terminal": False,
              "resolves_failure": False,
              "execution_count": self.execution_counts.get(arm, 0.0)})
-        if record["arm"] != arm or not available:
+        if record["arm"] != arm:
             return False
         evidence_key = str(evidence_id or f"{component}:default")
-        evidence = record["component_evidence"].setdefault(component, {})
-        if component == "visual":
-            evidence[evidence_key] = max(float(reward), evidence.get(evidence_key, 0.0))
+        all_evidence = record.setdefault("component_evidence", {})
+        evidence = all_evidence.setdefault(component, {})
+        resolution_evidence = record.setdefault("objective_resolution_evidence", {})
+        value = float(reward)
+        prior_exists = evidence_key in evidence
+        prior_value = evidence.get(evidence_key)
+        prior_available = component in record.setdefault("available_components", set())
+        resolution_value = bool(component == "objective" and resolves_failure and value > 0)
+        prior_resolution = resolution_evidence.get(evidence_key)
+        if available:
+            changed = (not prior_exists or float(prior_value) != value or
+                not prior_available or (component == "objective" and
+                    prior_resolution != resolution_value))
+            if not changed:
+                return False
+            # Evidence identifiers refer to a source observation. A later
+            # authoritative reading for that observation replaces its value.
+            evidence[evidence_key] = value
+            record["available_components"].add(component)
+            if component == "objective":
+                resolution_evidence[evidence_key] = resolution_value
         else:
-            evidence.setdefault(evidence_key, float(reward))
-        record["available_components"].add(component)
-        if component == "objective" and resolves_failure and float(reward) > 0:
-            record["resolves_failure"] = True
+            if not prior_exists:
+                return False
+            evidence.pop(evidence_key, None)
+            if not evidence:
+                all_evidence.pop(component, None)
+                record["available_components"].discard(component)
+            if component == "objective":
+                resolution_evidence.pop(evidence_key, None)
+            changed = True
+        record["resolves_failure"] = any(resolution_evidence.values())
         self._refresh_execution_components(record)
         if record.get("finalized"):
             self._reconcile_finalized_execution(execution_id, record)
             self._append_execution_reward_event(execution_id, record,
                 update_reason="late_component")
-        return True
+        return changed
 
     @staticmethod
     def _refresh_execution_components(record: dict[str, Any]) -> None:
@@ -1316,9 +1373,16 @@ class V4UCBExplorer:
         if ledger:
             self.stats[arm] = [total, updates]
             self.reward_update_counts[arm] = len(ledger)
+            latest = max(ledger.values(), key=lambda item: (
+                float(item.get("completed_at_s", 0.0)),
+                str(item.get("execution_id", ""))))
+            self._latest_reward_contribution_key[arm] = (
+                float(latest.get("completed_at_s", 0.0)),
+                str(latest.get("execution_id", "")))
         else:
             self.stats.pop(arm, None)
             self.reward_update_counts.pop(arm, None)
+            self._latest_reward_contribution_key.pop(arm, None)
         visual = self._visual_contributions.get(arm, {})
         visual_total = visual_updates = 0.0
         for row in sorted(visual.values(), key=lambda item: (
@@ -1328,9 +1392,16 @@ class V4UCBExplorer:
         if visual:
             self.visual_stats[arm] = [visual_total, visual_updates]
             self.visual_update_counts[arm] = len(visual)
+            latest_visual = max(visual.values(), key=lambda item: (
+                float(item.get("completed_at_s", 0.0)),
+                str(item.get("execution_id", ""))))
+            self._latest_visual_contribution_key[arm] = (
+                float(latest_visual.get("completed_at_s", 0.0)),
+                str(latest_visual.get("execution_id", "")))
         else:
             self.visual_stats.pop(arm, None)
             self.visual_update_counts.pop(arm, None)
+            self._latest_visual_contribution_key.pop(arm, None)
 
     def _reconcile_finalized_execution(self, execution_id: str,
                                        record: dict[str, Any]) -> None:
@@ -1356,20 +1427,25 @@ class V4UCBExplorer:
             previous = contributions.get(execution_id)
             contribution = {"execution_id": execution_id,
                 "completed_at_s": completed_at, "reward": learned_reward,
-                "resolves_failure": bool(record.get("resolves_failure"))}
+                "resolves_failure": bool(record.get("resolves_failure") and
+                    effective_objective > 0)}
             contributions[execution_id] = contribution
             record["applied"] = True
             if previous is not None:
                 rebuild = (float(previous.get("completed_at_s", 0.0)) != completed_at or
                     float(previous.get("reward", 0.0)) != learned_reward)
+                key = (completed_at, execution_id)
+                if key >= self._latest_reward_contribution_key.get(
+                        arm, (float("-inf"), "")):
+                    self._latest_reward_contribution_key[arm] = key
             else:
-                latest = max(((float(row.get("completed_at_s", 0.0)), str(key))
-                    for key, row in contributions.items() if key != execution_id),
-                    default=(float("-inf"), ""))
+                latest = self._latest_reward_contribution_key.get(
+                    arm, (float("-inf"), ""))
                 if (completed_at, execution_id) >= latest:
                     total, updates = self.stats.get(arm, (0.0, 0.0))
                     self.stats[arm] = [total * .92 + learned_reward, updates * .92 + 1.0]
                     self.reward_update_counts[arm] = self.reward_update_counts.get(arm, 0) + 1
+                    self._latest_reward_contribution_key[arm] = (completed_at, execution_id)
                 else:
                     rebuild = True
         else:
@@ -1381,13 +1457,13 @@ class V4UCBExplorer:
             visuals[execution_id] = {"execution_id": execution_id,
                 "completed_at_s": completed_at, "reward": visual}
             if previous_visual is None:
-                latest_visual = max(((float(row.get("completed_at_s", 0.0)), str(key))
-                    for key, row in visuals.items() if key != execution_id),
-                    default=(float("-inf"), ""))
+                latest_visual = self._latest_visual_contribution_key.get(
+                    arm, (float("-inf"), ""))
                 if (completed_at, execution_id) >= latest_visual:
                     total, updates = self.visual_stats.get(arm, (0.0, 0.0))
                     self.visual_stats[arm] = [total * .92 + visual, updates * .92 + 1.0]
                     self.visual_update_counts[arm] = self.visual_update_counts.get(arm, 0) + 1
+                    self._latest_visual_contribution_key[arm] = (completed_at, execution_id)
                 else:
                     rebuild = True
             elif (float(previous_visual.get("completed_at_s", 0.0)) != completed_at or
@@ -1397,8 +1473,9 @@ class V4UCBExplorer:
             rebuild = visuals.pop(execution_id, None) is not None or rebuild
         if rebuild:
             self._rebuild_arm_stats(arm)
-        if record.get("resolves_failure") and objective > 0:
-            self._resolve_failure_exclusion(arm)
+        if record.get("resolves_failure") and effective_objective > 0:
+            self._resolve_failure_exclusion(arm, successful_at_s=completed_at,
+                context_id=record.get("context_id"))
 
     def finalize_execution_rewards(self, *, now_s: float, force: bool = False) -> tuple[dict[str, Any], ...]:
         finalized = []

@@ -1805,9 +1805,13 @@ def test_delayed_positive_objective_reward_resolves_failure_exclusion():
 
     explorer = V4UCBExplorer(reward_settle_s=0.0)
     arm = explorer.arms[1]
+    explorer.set_context("screen-1")
+    explorer.last_elapsed = 0.0
     explorer._failure_excluded_arms.add(arm)
     explorer._failure_context_by_arm[arm] = "screen-1"
-    explorer.failure_evidence.append({"arm": arm, "action_signature": None})
+    explorer._failure_time_by_arm[arm] = 0.0
+    explorer.failure_evidence.append({"arm": arm, "action_signature": None,
+        "context_id": "screen-1", "failed_at_s": 0.0})
     assert explorer.record_execution_attempt("resolved-later", arm)
     assert explorer.mark_execution_terminal("resolved-later", arm, completed_at_s=1.0)
     explorer.finalize_execution_rewards(now_s=1.0)
@@ -1819,7 +1823,120 @@ def test_delayed_positive_objective_reward_resolves_failure_exclusion():
     contribution = explorer._reward_contributions[arm]["resolved-later"]
     assert contribution["resolves_failure"] is True
     assert arm not in explorer._failure_excluded_arms
+    assert explorer.failure_evidence[-1]["resolved_by_objective_progress"] is True
     assert "resolved-later" not in explorer._pending_reward_finalizations
+
+
+def test_delayed_reward_cannot_resolve_newer_or_other_context_failure():
+    from agents._gcav4.cpu import V4UCBExplorer
+
+    explorer = V4UCBExplorer(reward_settle_s=0.0)
+    arm = explorer.arms[1]
+    explorer.set_context("screen-a")
+    explorer.last_elapsed = 1.0
+    explorer.record_execution_attempt("old-execution", arm)
+    explorer.mark_execution_terminal("old-execution", arm, completed_at_s=2.0)
+    explorer.finalize_execution_rewards(now_s=2.0, force=True)
+    explorer.last_elapsed = 3.0
+    explorer.penalize_action(arm, message="later failure", context_id="screen-a")
+    explorer.set_context("screen-b")
+    assert explorer._credit_execution_reward("old-execution", arm, .8,
+        component="objective", evidence_id="delayed", resolves_failure=True)
+    assert arm in explorer._failure_excluded_arms
+
+    explorer.record_execution_attempt("other-context", arm)
+    explorer.mark_execution_terminal("other-context", arm, completed_at_s=4.0)
+    explorer.finalize_execution_rewards(now_s=4.0, force=True)
+    assert explorer._credit_execution_reward("other-context", arm, .8,
+        component="objective", evidence_id="other-delayed", resolves_failure=True)
+    assert arm in explorer._failure_excluded_arms
+
+
+def test_finalized_execution_resolves_failure_only_from_effective_objective():
+    from agents._gcav4.cpu import V4UCBExplorer
+
+    explorer = V4UCBExplorer(reward_settle_s=0.0)
+    arm = explorer.arms[1]
+    explorer.set_context("screen-a")
+    explorer.last_elapsed = 0.0
+    explorer.penalize_action(arm, message="failure", context_id="screen-a")
+    explorer.record_execution_attempt("mixed-execution", arm)
+    explorer._credit_execution_reward("mixed-execution", arm, .8,
+        component="objective", evidence_id="objective", resolves_failure=True)
+    explorer._credit_execution_reward("mixed-execution", arm, -.5,
+        component="failure", evidence_id="failure", resolves_failure=False)
+    explorer.mark_execution_terminal("mixed-execution", arm, completed_at_s=1.0)
+    explorer.finalize_execution_rewards(now_s=1.0, force=True)
+
+    assert explorer._reward_contributions[arm]["mixed-execution"][
+        "resolves_failure"] is False
+    assert arm in explorer._failure_excluded_arms
+
+
+def test_corrected_objective_evidence_replaces_prior_value_and_resolution():
+    from agents._gcav4.cpu import V4UCBExplorer
+
+    explorer = V4UCBExplorer(reward_settle_s=0.0)
+    arm = explorer.arms[1]
+    explorer.set_context("screen-a")
+    explorer.last_elapsed = 0.0
+    explorer.penalize_action(arm, message="failure", context_id="screen-a")
+    explorer.record_execution_attempt("corrected-execution", arm)
+    explorer._credit_execution_reward("corrected-execution", arm, .8,
+        component="objective", evidence_id="same-source", resolves_failure=True)
+    explorer.mark_execution_terminal("corrected-execution", arm, completed_at_s=1.0)
+    explorer.finalize_execution_rewards(now_s=1.0, force=True)
+    assert arm not in explorer._failure_excluded_arms
+
+    assert explorer._credit_execution_reward("corrected-execution", arm, -.4,
+        component="objective", evidence_id="same-source", resolves_failure=False)
+    record = explorer._execution_reward_components["corrected-execution"]
+    assert record["component_evidence"]["objective"]["same-source"] == -.4
+    assert record["resolves_failure"] is False
+    assert explorer._reward_contributions[arm]["corrected-execution"][
+        "resolves_failure"] is False
+
+
+def test_duplicate_execution_evidence_skips_finalized_reconciliation():
+    from agents._gcav4.cpu import V4UCBExplorer
+
+    explorer = V4UCBExplorer(reward_settle_s=0.0)
+    arm = explorer.arms[1]
+    explorer.record_execution_attempt("duplicate-execution", arm)
+    explorer._credit_execution_reward("duplicate-execution", arm, .5,
+        component="objective", evidence_id="source")
+    explorer.mark_execution_terminal("duplicate-execution", arm, completed_at_s=1.0)
+    explorer.finalize_execution_rewards(now_s=1.0, force=True)
+    calls = []
+    original = explorer._reconcile_finalized_execution
+    def capture(execution_id, record):
+        calls.append(execution_id)
+        return original(execution_id, record)
+    explorer._reconcile_finalized_execution = capture
+
+    assert not explorer._credit_execution_reward("duplicate-execution", arm, .5,
+        component="objective", evidence_id="source")
+    assert calls == []
+
+
+def test_latest_contribution_order_keys_track_incremental_and_rebuilt_history():
+    from agents._gcav4.cpu import V4UCBExplorer
+
+    explorer = V4UCBExplorer(reward_settle_s=0.0)
+    arm = explorer.arms[1]
+    for execution_id, completed in (("later", 3.0), ("earlier", 1.0)):
+        explorer.record_execution_attempt(execution_id, arm)
+        explorer._credit_execution_reward(execution_id, arm, .4,
+            component="objective", evidence_id=execution_id)
+        explorer.mark_execution_terminal(execution_id, arm, completed_at_s=completed)
+        explorer.finalize_execution_rewards(now_s=completed, force=True)
+    assert explorer._latest_reward_contribution_key[arm] == (3.0, "later")
+    assert explorer._latest_visual_contribution_key.get(arm) is None
+    explorer._rebuild_arm_stats(arm)
+    assert explorer._latest_reward_contribution_key[arm] == (3.0, "later")
+    explorer._reward_contributions[arm].pop("later")
+    explorer._rebuild_arm_stats(arm)
+    assert explorer._latest_reward_contribution_key[arm] == (1.0, "earlier")
 
 
 def test_direct_arm_credits_survive_reward_ledger_rebuild_once():
@@ -2073,6 +2190,22 @@ def test_initial_cpu_exploration_excludes_lifecycle_keys_and_respects_discrete_c
     assert {("keys", (key,)) for key in arrows} <= set(policy.explorer.arms)
     assert not any(arm[0] == "keys" and len(arm[1]) > 1
         for arm in policy.explorer.arms)
+
+
+def test_episode_activation_passes_context_episode_id_to_explorer():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    controls = SimpleNamespace(allowed_keys={"ArrowRight"}, lifecycle_keys=set(),
+        start_keys=(), restart_keys=(), allow_clicks=False)
+    game = SimpleNamespace(player=SimpleNamespace(controls=controls),
+        game_rules="Move right", width=320, height=240)
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+
+    policy._activate_episode(SimpleNamespace(episode_id="episode-context"), game,
+        SimpleNamespace(control_notes=""))
+
+    assert policy.explorer.last_episode_id == "episode-context"
 
 
 def test_action_feedback_status_preserves_unavailable_pending_and_failures():
@@ -6455,7 +6588,7 @@ def test_continuous_motion_learning_and_prediction_share_turning_trajectory():
     assert predicted == pytest.approx((100.0, 110.0), abs=.05)
 
 
-def test_pending_achievement_expiry_releases_its_execution_evidence():
+def test_pending_achievement_expiry_preserves_execution_evidence_for_dependents():
     from agents._gcav4.behaviour import BehaviourController
 
     controller = BehaviourController()
@@ -6474,12 +6607,46 @@ def test_pending_achievement_expiry_releases_its_execution_evidence():
     assert "action-7" in controller.action_targets
     controller._expire_pending_achievement_confirmations(10.0)
     assert identity not in controller.pending_achievement_confirmations
-    assert "action-7" not in controller.action_targets
-    assert "action-7" not in controller.action_intervals
-    assert "action-7" not in controller.action_target_outcomes
-    assert "action-7" not in controller.action_outcomes
-    assert "action-7" not in controller.unlocalized_action_ids
-    assert ("request-7", "action-7") not in controller.measurement_confirmed_actions
+    assert controller.action_targets["action-7"] == (identity,)
+    assert controller.action_intervals["action-7"] == (1.0, 2.0)
+    assert controller.action_target_outcomes["action-7"] == {"pending": True}
+    assert controller.action_outcomes["action-7"] == {"outcome": "effect_inconclusive"}
+    assert "action-7" in controller.unlocalized_action_ids
+    assert ("request-7", "action-7") in controller.measurement_confirmed_actions
+
+
+def test_install_invalidates_navigation_evidence_only_for_changed_bindings():
+    from copy import deepcopy
+    from agents._gcav4.behaviour import BehaviourController
+
+    controller = BehaviourController()
+    original = _strategy()
+    controller.install(original)
+    controller.movement_transitions.extend([
+        {"from_position": (20, 20), "to_position": (40, 20),
+         "keys": ("ArrowRight",), "cost": .2, "at": 1.0},
+        {"from_position": (20, 20), "to_position": (20, 40),
+         "keys": ("ArrowUp",), "cost": .2, "at": 1.0},
+    ])
+    controller.blocked_transition_history.extend([
+        {"origin": (20, 20), "attempted_destination": (40, 20),
+         "keys": ("ArrowRight",), "cost": .2, "at": 1.0, "expires": 20.0},
+        {"origin": (20, 20), "attempted_destination": (20, 40),
+         "keys": ("ArrowUp",), "cost": .2, "at": 1.0, "expires": 20.0},
+    ])
+    changed = deepcopy(original)
+    changed["controls"]["movement"] = [
+        {"key": "ArrowRight", "direction": "left"},
+        {"key": "ArrowUp", "direction": "up"},
+        {"key": "ArrowLeft", "direction": "left"},
+    ]
+
+    controller.install(changed)
+
+    assert [row["keys"] for row in controller.movement_transitions] == [("ArrowUp",)]
+    assert [row["keys"] for row in controller.blocked_transition_history] == [("ArrowUp",)]
+    assert controller.direction_status((20, 20), ("ArrowRight",)) == "unexplored"
+    assert controller.direction_status((20, 20), ("ArrowUp",)) == "blocked"
 
 
 def test_attack_disappearance_is_inconclusive_until_associated_measurement():

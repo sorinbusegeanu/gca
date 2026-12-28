@@ -92,7 +92,7 @@ class GcaV4GameplayMixin:
                 "height": int(getattr(game, "height", 720) or 720)}
         self._game_info = info
         self.explorer.reset_game(info, allowed_keys=keys, allow_mouse=self._allow_mouse,
-            episode_id=getattr(event, "episode_id", None))
+            episode_id=getattr(context, "episode_id", None))
         self._start_restart = StartRestart(asynchronous_ocr=True)
         self._ocr_results.clear()
         self._ocr_task = self._ocr_source = None

@@ -227,6 +227,22 @@ class BehaviourController:
         if controls_changed:
             self.effects = {keys: effect for keys, effect in self.effects.items()
                 if all(old_movement.get(key) == new_movement.get(key) for key in keys)}
+        changed_movement_keys = {key for key in old_movement.keys() & new_movement.keys()
+            if old_movement[key] != new_movement[key]}
+        if (old_controls and old_controls.get("motion") !=
+                strategy["controls"].get("motion")):
+            changed_movement_keys.update(old_movement.keys() & new_movement.keys())
+        if changed_movement_keys:
+            self.movement_transitions = deque((row for row in self.movement_transitions
+                if not changed_movement_keys.intersection(row.get("keys", ()))),
+                maxlen=self.movement_transitions.maxlen)
+            self.blocked_transition_history = deque((row for row in
+                self.blocked_transition_history if not changed_movement_keys.intersection(
+                    row.get("keys", ()))), maxlen=self.blocked_transition_history.maxlen)
+            self.frontier_visits = {edge: visits for edge, visits in
+                self.frontier_visits.items() if not changed_movement_keys.intersection(edge[1])}
+            self._rebuild_navigation_graph()
+            self.navigation_plan = {"mode": "reactive", "keys": None, "route": ()}
         self.strategy = strategy
         next_sequence = strategy.get("behaviour_sequence", [])
         if next_sequence != previous_sequence:
@@ -519,9 +535,8 @@ class BehaviourController:
         return stored
 
     def _expire_pending_achievement_confirmations(self, now_s):
-        """Expire confirmation evidence and release its action associations together."""
+        """Expire achievement confirmations without discarding execution evidence."""
         now_s = float(now_s)
-        expired_action_ids = set()
         for identity, pending in tuple(self.pending_achievement_confirmations.items()):
             for action_id, evidence in tuple(pending.items()):
                 expiry = evidence.get("expires_at_s")
@@ -529,20 +544,8 @@ class BehaviourController:
                     evidence["expires_at_s"] = now_s + float(self.stage_verification_window_s)
                 elif float(expiry) <= now_s:
                     pending.pop(action_id, None)
-                    expired_action_ids.add(str(action_id))
             if not pending:
                 self.pending_achievement_confirmations.pop(identity, None)
-        for action_id in expired_action_ids:
-            if any(action_id in pending for pending in
-                    self.pending_achievement_confirmations.values()):
-                continue
-            self.action_targets.pop(action_id, None)
-            self.action_intervals.pop(action_id, None)
-            self.unlocalized_action_ids.discard(action_id)
-            self.action_target_outcomes.pop(action_id, None)
-            self.action_outcomes.pop(action_id, None)
-            self.measurement_confirmed_actions = {key for key in
-                self.measurement_confirmed_actions if key[1] != action_id}
 
     def _reassociate_target_identity(self, previous, current):
         """Accept reassociation only when the persistent detector ID is unchanged."""
