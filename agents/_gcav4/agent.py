@@ -76,6 +76,7 @@ class GcaV4Policy(GcaV4GameplayMixin):
             prompt_variant=self.strategic_prompt_variant)
         self.explorer = V4UCBExplorer(seed=self._explorer_seed)
         self.behaviour = BehaviourController()
+        self._configure_behaviour_stage_timing()
         self._initialize_configuration(config)
         self._start_restart = None
 
@@ -88,6 +89,12 @@ class GcaV4Policy(GcaV4GameplayMixin):
         self._trace_writer = value
         if self.client is not None:
             self.client.trace_writer = value
+
+    def _configure_behaviour_stage_timing(self):
+        timeout_s = getattr(self.client, "timeout_s",
+            self._strategic_inference_timeout_s)
+        self.behaviour.configure_stage_verification_timing(
+            self._strategic_interval_s, timeout_s)
 
     @property
     def metrics(self):
@@ -145,6 +152,7 @@ class GcaV4Policy(GcaV4GameplayMixin):
         self.explorer.reset_game(info, allowed_keys=gameplay_keys,
             allow_mouse=self._allow_mouse, discrete_movement=discrete_movement)
         self.behaviour = BehaviourController()
+        self._configure_behaviour_stage_timing()
         self._start_restart = __import__("agents._gcav4.start_restart", fromlist=["StartRestart"]).StartRestart(asynchronous_ocr=True)
         self._lifecycle_state = "unknown"
         self._last_native_action = None
@@ -197,8 +205,10 @@ class GcaV4Policy(GcaV4GameplayMixin):
         if not lessons:
             return
         from .strategic_memory import add_transferable_lessons
+        prompt_module = prompt_v8 if self.strategic_prompt_variant == "v8" else prompt_v9
+        system_prompt = prompt_module.SYSTEM.format(max_words=self._strategic_max_words)
         result = await asyncio.to_thread(add_transferable_lessons, self._memory_path,
-            lessons, system_prompts=(prompt_v9.SYSTEM,))
+            lessons, system_prompts=(system_prompt,))
         self._persistent_memory = str(result.get("memory", ""))
 
     async def close(self) -> None:

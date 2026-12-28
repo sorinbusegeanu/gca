@@ -1432,7 +1432,7 @@ def test_attack_target_disappearance_is_reported_as_visual_attack_effect():
     cpu = BehaviourController()
     cpu.install(_strategy())
     cpu.player = Object(1, (100, 100), 12, .95, None)
-    target = Object(2, (220, 100), 12, .95, None)
+    target = Object(2, (110, 100), 12, .95, None)
     cpu.visible = [("attack", ("red", None, "small"), [target], .8)]
     cpu.dispatched(_step("ArrowRight"), ("attack",), action_id="attack-action")
     cpu.pending.confirmed_at = 0.0
@@ -1550,6 +1550,67 @@ def test_action_feedback_status_preserves_unavailable_pending_and_failures():
         action_outcome=ActionOutcome(program_status="completed"))) == "completed"
     assert _physical_status(HarnessObservation(0, 0,
         action_outcome=ActionOutcome(program_status="interrupted", completed=False))) == "failed"
+
+
+def test_lifecycle_wait_preserves_pending_recovery_action_feedback():
+    import asyncio
+    from types import SimpleNamespace
+
+    from agents._gcav4.agent import GcaV4Policy
+    from agents._gcav4.start_restart import StartRestartDecision
+    from harnesses.base import ActionOutcome, HarnessObservation
+
+    class Lifecycle:
+        def __init__(self):
+            self.calls = []
+
+        def observe(self, *_args, **kwargs):
+            self.calls.append(kwargs)
+            if len(self.calls) == 1:
+                return StartRestartDecision("start", True,
+                    action={"keys": ["Space"], "duration_ms": 100},
+                    attempt_id="lifecycle-start")
+            if len(self.calls) == 2:
+                return StartRestartDecision("start", True,
+                    reason="waiting for prior native execution")
+            return StartRestartDecision("active", False,
+                reason="active screen transition confirmed", transition_confirmed=True)
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        controls = SimpleNamespace(allowed_keys={"ArrowRight", "ArrowUp", "ArrowLeft"},
+            allow_clicks=False, start_keys=("Space",), restart_keys=(), lifecycle_keys=())
+        player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
+        await policy.activate(SimpleNamespace(game=SimpleNamespace(player=player,
+            game_rules="Move.", width=300, height=200)))
+        lifecycle = Lifecycle()
+        policy._start_restart = lifecycle
+        policy._tesseract_executable = None
+
+        def obs(t, status=None):
+            outcome = None if status is None else ActionOutcome(program_status=status,
+                completed=status == "completed")
+            return HarnessObservation(int(t * 10), t, image_bytes=_frame(),
+                observation_id=f"obs-{t}", action_outcome=outcome)
+
+        try:
+            started = await policy.decide(obs(0.4))
+            assert started.decision.note == "lifecycle_recovery"
+            attempt_id = policy._last_native_action["attempt_id"]
+
+            waiting = await policy.decide(obs(0.6, "running"))
+            assert waiting.decision.note == "lifecycle_wait"
+            assert lifecycle.calls[1]["previous_execution_attempt_id"] == attempt_id
+            assert lifecycle.calls[1]["previous_execution_pending"] is True
+
+            handed_off = await policy.decide(obs(0.8, "completed"))
+            assert lifecycle.calls[2]["previous_execution_attempt_id"] == attempt_id
+            assert lifecycle.calls[2]["previous_execution_status"] == "completed"
+            assert handed_off.decision.note != "lifecycle_wait"
+        finally:
+            await policy.finish_episode()
+
+    asyncio.run(exercise())
 
 
 def test_behavior_feedback_is_correlated_and_keeps_unresolved_movement():
@@ -2231,6 +2292,170 @@ def test_sequence_retry_limit_blocks_exhausted_action_for_localized_and_unlocali
     assert timeout_state["state"] == "awaiting_verification"
     timed_out.now = timeout_state["verification_deadline_s"]
     assert timed_out._active_behaviour_stage() is None
+
+
+def test_stage_success_conditions_cannot_be_bypassed_by_achievement_outcome():
+    from agents._gcav4.behaviour import BehaviourController
+
+    strategy = _strategy()
+    strategy["behaviour_sequence"] = [{"id": "explicit-check",
+        "behaviour": "interact", "target": {"colour": "orange", "shape": None,
+            "size": "small"}, "start_conditions": [],
+        "success_conditions": [{"kind": "action_outcome", "target": None,
+            "indicator": None, "operator": "eq", "value": None, "relation": None,
+            "outcome": "visual_effect_observed"}],
+        "interrupt_conditions": [], "max_attempts": 1}]
+    cpu = BehaviourController()
+    cpu.install(strategy)
+    state = cpu.behaviour_sequence_state[0]
+    state.update(state="awaiting_verification", last_action_id="the-action",
+        verification_received=True)
+    cpu.action_outcomes["the-action"] = "achievement_confirmed"
+
+    assert cpu._active_behaviour_stage()["id"] == "explicit-check"
+    assert state["state"] == "awaiting_verification"
+
+
+def test_stage_without_success_conditions_accepts_only_correlated_achievement():
+    from agents._gcav4.behaviour import BehaviourController
+
+    strategy = _strategy()
+    strategy["behaviour_sequence"] = [{"id": "implicit-check",
+        "behaviour": "interact", "target": {"colour": "orange", "shape": None,
+            "size": "small"}, "start_conditions": [], "success_conditions": [],
+        "interrupt_conditions": [], "max_attempts": 1}]
+    cpu = BehaviourController()
+    cpu.install(strategy)
+    state = cpu.behaviour_sequence_state[0]
+    state.update(state="awaiting_verification", last_action_id="the-action",
+        verification_received=True)
+    cpu.action_outcomes["different-action"] = "achievement_confirmed"
+    assert cpu._active_behaviour_stage() is not None
+    cpu.action_outcomes["the-action"] = "achievement_confirmed"
+    assert cpu._active_behaviour_stage() is None
+    assert state["state"] == "succeeded"
+
+
+def test_stage_verification_window_covers_request_schedule_and_inference_timeout():
+    from agents._gcav4.agent import GcaV4Policy
+    from agents._gcav4.perception import Object
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu",
+        "gcav4_strategy_interval_s": 5, "gcav4_timeout_s": 20})
+    cpu = policy.behaviour
+    strategy = _strategy()
+    descriptor = {"colour": "orange", "shape": None, "size": "small"}
+    strategy["behaviour_sequence"] = [{"id": "verify-collect",
+        "behaviour": "collect", "target": descriptor, "start_conditions": [],
+        "success_conditions": [], "interrupt_conditions": [], "max_attempts": 1}]
+    cpu.install(strategy)
+    assert cpu.stage_verification_window_s == 40
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    target = Object(2, (130, 100), 12, .95, None)
+    identity = ("collect", ("orange", None, "small"), target.id)
+    cpu.visible = [("collect", identity[1], [target], .8)]
+    assert cpu.dispatched(_step("ArrowRight"), ("collect",), action_id="collect-action",
+        targets=[("collect", identity[1], target, .8)])
+    cpu._record_action_outcome("collect-action", "input_execution_confirmed")
+    state = cpu.behaviour_sequence_state[0]
+    assert state["verification_deadline_s"] == 40.0
+    # A request already in flight may consume one timeout; the next request
+    # may begin after the configured interval and consume a second timeout.
+    cpu.now = 39.0
+    assert cpu._active_behaviour_stage() is not None
+    assert state["state"] == "awaiting_verification"
+
+    cpu.pending_achievement_confirmations[identity] = {
+        "collect-action": {"target_disappeared_near": True,
+            "target_point": target.point}}
+    result = cpu.apply_measurement_feedback({"request_id": "post-action-measurement",
+        "reward": .1, "indicator_changes": {"Battery": 1},
+        "resource_indicator_changes": {"Battery": 1},
+        "indicator_values": [{"name": "Battery", "value": 11}],
+        "attributed_action_ids": ["collect-action"],
+        "attributed_action_ids_by_indicator": {"Battery": ["collect-action"]},
+        "action_count_by_indicator": {"Battery": 1}})
+    assert result[0]["action_id"] == "collect-action"
+    assert result[0]["achievement_confirmed"]
+    assert state["state"] == "succeeded"
+
+
+def test_behaviour_feedback_records_distinct_action_outcome_classes():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    target = Object(2, (110, 100), 12, .95, None)
+    cpu.visible = [("attack", ("red", None, "small"), [target], .8)]
+    cpu.dispatched(_step("ArrowRight"), ("attack",), action_id="classified-action",
+        targets=[("attack", ("red", None, "small"), target, .8)])
+    cpu.pending.confirmed_at = 0
+    cpu.now = 1
+    cpu.visible = []
+    feedback = cpu._feedback("completed", "classified-action")
+
+    assert feedback["input_execution_confirmed"] is True
+    assert feedback["visual_effect_observed"] is True
+    assert feedback["effect_inconclusive"] is True
+    assert feedback["achievement_confirmed"] is False
+    assert feedback["gameplay_failure_confirmed"] is False
+    assert cpu.action_outcomes["classified-action"] == "effect_inconclusive"
+
+    cpu._record_action_outcome("classified-action", "achievement_confirmed",
+        measurement=True)
+    cpu._record_action_outcome("classified-action", "input_execution_confirmed")
+    assert cpu.action_outcomes["classified-action"] == "achievement_confirmed"
+
+
+def test_physical_movement_failure_is_not_reported_as_gameplay_failure():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    cpu.visible = [("collect", ("orange", None, "small"),
+        [Object(2, (150, 100), 12, .95, None)], .8)]
+    assert cpu.dispatched(_step("ArrowRight"), ("collect",), action_id="failed-input")
+    result = cpu._feedback("failed", "failed-input")
+    assert result["outcome"] == "execution_failed"
+    assert result["input_execution_confirmed"] is False
+    assert result["gameplay_failure_confirmed"] is False
+
+
+def test_episode_memory_consolidation_uses_selected_prompt_system_message(
+        tmp_path, monkeypatch):
+    import asyncio
+    from agents._gcav4.agent import GcaV4Policy
+    from agents._gcav4 import prompt_v8, prompt_v9, strategic_memory
+
+    captured = []
+    def save(_path, _lessons, *, system_prompts):
+        captured.append(system_prompts[0])
+        return {"memory": "retained"}
+    monkeypatch.setattr(strategic_memory, "add_transferable_lessons", save)
+
+    async def exercise(variant):
+        policy = GcaV4Policy({"gcav4_backend": "cpu",
+            "gcav4_strategic_prompt": variant,
+            "gcav4_memory_path": str(tmp_path / f"{variant}.md"),
+            "gcav4_max_words": 41})
+        content = "Verified approach then interaction raised the objective."
+        policy._episode_memory = [{"id": "lesson", "category": "TECHNIQUES",
+            "content": content}]
+        policy._confirmed_lesson_provenance = [{"entry_id": "lesson",
+            "action_id": "action-1", "measurement_request_id": "measure-1",
+            "verified_content": content, "execution_status": "completed",
+            "objective_evidence": {"indicators": {"Goal": 1}}}]
+        await policy._consolidate_episode_memory()
+
+    asyncio.run(exercise("v8"))
+    asyncio.run(exercise("v9"))
+    expected = [prompt_v8.SYSTEM.format(max_words=41),
+        prompt_v9.SYSTEM.format(max_words=41)]
+    assert captured == expected
 
 
 def test_v9_unlocalized_sequence_action_waits_for_its_start_condition():
@@ -4316,7 +4541,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.4-GCA-Starter"
+    assert label == "V4.5.5-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

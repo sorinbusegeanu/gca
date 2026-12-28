@@ -27,6 +27,12 @@ class GcaV4GameplayMixin:
 
     def _initialize_configuration(self, config: Mapping[str, Any]) -> None:
         self._strategic_interval_s = max(1.0, float(config.get("gcav4_strategy_interval_s", 10)))
+        backend = str(config.get("gcav4_backend", "gamescaling"))
+        timeout_key = "gcav4_codex_timeout_s" if backend == "codex_app_server" else "gcav4_timeout_s"
+        timeout_default = 120.0 if backend == "codex_app_server" else config.get(
+            "gamescaling_timeout_s", 120.0)
+        self._strategic_inference_timeout_s = max(0.1, float(config.get(
+            timeout_key, timeout_default)))
         self._strategic_initial_wait_s = max(0.0, float(config.get("gcav4_initial_wait_s", 10)))
         self._strategic_screenshot_frequency_s = max(0.01,
             float(config.get("gcav4_screenshot_frequency_s", 0.6)))
@@ -220,7 +226,11 @@ class GcaV4GameplayMixin:
             return self._decision(chosen, "lifecycle_recovery")
         if not active:
             self._publish_strategic_scheduler_snapshot(observation, active_gameplay=False)
-            self._last_native_action = None
+            previous_id = (previous.get("attempt_id")
+                if isinstance(previous, Mapping) else None)
+            previous_record = self._action_records.get(previous_id)
+            if not isinstance(previous_record, Mapping) or previous_record.get("status") != "pending":
+                self._last_native_action = None
             return self._decision(None, "lifecycle_wait")
 
         cpu_observation = type("CpuObservation", (), {"image": image,
