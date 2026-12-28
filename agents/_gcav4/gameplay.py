@@ -408,6 +408,7 @@ class GcaV4GameplayMixin:
         behaviour_scores, proposals, confidence = {}, {}, 0.0
         blocked_arms = set()
         navigation_by_horizon = {}
+        spatial_by_horizon = {}
         for arm in scores:
             step = steps[arm]
             prediction_horizon = controller.expected_action_horizon(step)
@@ -415,9 +416,12 @@ class GcaV4GameplayMixin:
             if horizon_key not in navigation_by_horizon:
                 navigation_by_horizon[horizon_key] = controller.navigation_decision(
                     targets, prediction_horizon)
+                spatial_by_horizon[horizon_key] = controller.spatial_cost_map(
+                    targets, prediction_horizon)
             navigation = navigation_by_horizon[horizon_key]
             proposed, score, quality, kinds = controller.evaluate(step, targets,
-                navigation=navigation, prediction_horizon=prediction_horizon)
+                navigation=navigation, prediction_horizon=prediction_horizon,
+                spatial_field=spatial_by_horizon[horizon_key])
             behaviour_scores[arm] = score
             proposals[arm] = proposed, kinds, targets, navigation
             confidence = max(confidence, quality)
@@ -464,7 +468,8 @@ class GcaV4GameplayMixin:
                        if action.get("x") is not None and action.get("y") is not None else {})}
         return type("V4Decision", (), {"controller_id": self.backend,
             "decision": Decision(plan=ActionPlan(actions=[canonical] if canonical else []), note=note,
-                provider_metadata={"agent_version": "V4.2.3", "source": note})})()
+                provider_metadata={"agent_version": str(getattr(self, "agent_version",
+                    self._config.get("gcav4_agent_version", "unknown"))), "source": note})})()
 
     def _apply_strategic_measurements(self, parsed, source, observation):
         request_id = source.get("request_id")
@@ -496,6 +501,9 @@ class GcaV4GameplayMixin:
         indicator_values = {row.get("name"): dict(row) for row in
             old_measurements.get("indicator_values", ()) if isinstance(row, Mapping) and row.get("name")}
         changes = {}
+        indicator_intervals = {}
+        actions_by_indicator = {}
+        action_count_by_indicator = {}
         for row in parsed.get("indicator_values", ()) or ():
             if not isinstance(row, Mapping) or not isinstance(row.get("name"), str):
                 continue
@@ -512,13 +520,33 @@ class GcaV4GameplayMixin:
             old_row = indicator_values.get(name, {})
             if max_value is None:
                 max_value = old_row.get("max_value")
-            indicator_values[name] = {**old_row, **dict(row), "value": value,
+            incoming = dict(row)
+            if incoming.get("observed_at_s") is None:
+                incoming.pop("observed_at_s", None)
+            indicator_values[name] = {**old_row, **incoming, "value": value,
                 "max_value": max_value}
+            source_time = source.get("source_timestamp_s")
+            prior_time = old_row.get("observed_at_s")
+            declared_interval = (source.get("indicator_measurement_intervals") or {}).get(name)
             if (isinstance(row.get("value"), (int, float)) and
-                    not isinstance(row.get("value"), bool)):
-                source_time = source.get("source_timestamp_s")
-                if isinstance(source_time, (int, float)) and math.isfinite(float(source_time)):
-                    indicator_values[name]["observed_at_s"] = float(source_time)
+                    not isinstance(row.get("value"), bool) and
+                    isinstance(source_time, (int, float)) and
+                    math.isfinite(float(source_time))):
+                if (isinstance(declared_interval, (list, tuple)) and len(declared_interval) == 2
+                        and all(isinstance(value, (int, float)) and math.isfinite(float(value))
+                                for value in declared_interval)):
+                    interval_for_indicator = [float(declared_interval[0]),
+                        float(declared_interval[1])]
+                elif isinstance(prior_time, (int, float)) and math.isfinite(float(prior_time)):
+                    interval_for_indicator = [float(prior_time), float(source_time)]
+                else:
+                    interval_for_indicator = None
+                if interval_for_indicator is not None:
+                    indicator_intervals[name] = interval_for_indicator
+                    indicator_actions = self._confirmed_actions_between(*interval_for_indicator)
+                    actions_by_indicator[name] = [item["action_id"] for item in indicator_actions]
+                    action_count_by_indicator[name] = len(indicator_actions)
+                indicator_values[name]["observed_at_s"] = float(source_time)
             if not isinstance(prior, (int, float)):
                 continue
             if not isinstance(row.get("value"), (int, float)) or isinstance(row.get("value"), bool):
@@ -572,6 +600,9 @@ class GcaV4GameplayMixin:
             "resource_indicator_changes": resource_changes,
             "measurement_interval_s": interval,
             "attributed_action_ids": [item["action_id"] for item in confirmed],
+            "indicator_measurement_intervals": indicator_intervals,
+            "attributed_action_ids_by_indicator": actions_by_indicator,
+            "action_count_by_indicator": action_count_by_indicator,
             "reward": float(reward)}
         if parsed.get("gameplay_plan"):
             self._gameplay_plan = parsed["gameplay_plan"]

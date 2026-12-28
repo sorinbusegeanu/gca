@@ -1,5 +1,6 @@
 """Episode-local colour components and short-range track association."""
 from dataclasses import dataclass
+from collections import deque
 from itertools import count
 from math import dist, exp, hypot, pi, sqrt
 from time import monotonic
@@ -21,6 +22,8 @@ SIZE_DIMENSION_RANGES = {
     "tiny": (0.0, .04), "small": (.025, .13),
     "medium": (.07, .30), "large": (.20, .80),
 }
+MAX_APPEARANCE_DESCRIPTORS = 12
+MAX_APPEARANCE_EXAMPLES = 4
 
 
 @dataclass(frozen=True)
@@ -38,6 +41,12 @@ class Object:
     state_covariance: tuple[float, ...] = ()
     process_noise: float = 25.0
     filtered_point: tuple[float, float] | None = None
+    bbox: tuple[int, int, int, int] | None = None
+    appearance_similarity: float | None = None
+    object_type: str | None = None
+    gameplay_role: str | None = None
+    semantic_behaviour: str | None = None
+    semantic_priority: float | None = None
 
     def predicted_point(self, seconds):
         seconds = max(0.0, float(seconds))
@@ -72,6 +81,7 @@ class _TrackState:
     last_observed_point: tuple[float, float]
     size: float
     confidence: float
+    bbox: tuple[int, int, int, int] = (0, 0, 0, 0)
     age: int = 1
     missed: int = 0
 
@@ -91,7 +101,7 @@ class _TrackState:
             self.timestamp = float(timestamp)
         return tuple(float(value) for value in self.state[:2, 0])
 
-    def update(self, point, size, confidence, timestamp):
+    def update(self, point, size, confidence, timestamp, bbox=None):
         measurement = np.asarray(point, dtype=float).reshape(2, 1)
         observation = np.array(((1, 0, 0, 0), (0, 1, 0, 0)), dtype=float)
         noise = np.eye(2, dtype=float) * 9.0
@@ -108,10 +118,13 @@ class _TrackState:
         self.timestamp = float(timestamp)
         self.size = float(size)
         self.confidence = float(confidence)
+        if bbox is not None:
+            self.bbox = tuple(int(value) for value in bbox)
         self.age += 1
         self.missed = 0
 
-    def as_object(self, displacement=None, measured_point=None):
+    def as_object(self, displacement=None, measured_point=None,
+                  appearance_similarity=None):
         position_sigma = sqrt(max(0.0, float(np.trace(self.covariance[:2, :2]) / 2)))
         velocity_sigma = sqrt(max(0.0, float(np.trace(self.covariance[2:, 2:]) / 2)))
         confidence = self.confidence * exp(-position_sigma / max(18.0, self.size * 1.5))
@@ -124,7 +137,8 @@ class _TrackState:
             (float(self.covariance[0, 0]), float(self.covariance[1, 1]),
              float(self.covariance[2, 2]), float(self.covariance[3, 3]),
              float(self.covariance[0, 2]), float(self.covariance[1, 3])),
-            filtered_point=tuple(float(value) for value in self.state[:2, 0]))
+            filtered_point=tuple(float(value) for value in self.state[:2, 0]),
+            bbox=self.bbox, appearance_similarity=appearance_similarity)
 
 
 class Detector:
@@ -138,6 +152,127 @@ class Detector:
         # short for animated or briefly occluded sprites at variable FPS.
         self.max_missed_observations = 2
         self.max_dormant_seconds = 2.5
+        self.appearance_templates = {}
+        self.track_appearance_templates = {}
+        self._last_identifier = 0
+
+    def __deepcopy__(self, memo):
+        """Copy episode-local tracker state while rebuilding its ID counter."""
+        import copy
+        clone = type(self)()
+        memo[id(self)] = clone
+        for name in ("tracks", "dormant", "_states", "_last_timestamp",
+                     "max_missed_observations", "max_dormant_seconds",
+                     "appearance_templates", "track_appearance_templates",
+                     "_last_identifier"):
+            setattr(clone, name, copy.deepcopy(getattr(self, name), memo))
+        clone.ids = count(clone._last_identifier + 1)
+        return clone
+
+    @staticmethod
+    def _appearance_features(bgr, bbox):
+        height, width = bgr.shape[:2]
+        x, y, box_width, box_height = (int(round(value)) for value in bbox)
+        x1, y1 = max(0, x), max(0, y)
+        x2 = min(width, max(x1 + 1, x + box_width))
+        y2 = min(height, max(y1 + 1, y + box_height))
+        object_width, object_height = x2 - x1, y2 - y1
+        pad_x, pad_y = max(2, round(object_width * .25)), max(2, round(object_height * .25))
+        crop = bgr[max(0, y1 - pad_y):min(height, y2 + pad_y),
+                   max(0, x1 - pad_x):min(width, x2 + pad_x)]
+        if crop.size == 0:
+            return None
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        histogram = cv2.calcHist([hsv], [0, 1], None, [18, 8], [0, 180, 0, 256])
+        cv2.normalize(histogram, histogram, alpha=1.0, norm_type=cv2.NORM_L1)
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        template = cv2.resize(gray, (28, 28), interpolation=cv2.INTER_AREA)
+        _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        moments = cv2.moments(binary)
+        hu = cv2.HuMoments(moments).flatten()
+        hu = tuple(float(-np.sign(value) * np.log10(abs(value) + 1e-30)) for value in hu)
+        return {"histogram": histogram, "template": template,
+            "template_raw": gray.copy(), "hu": hu,
+            "aspect": float((x2 - x1) / max(1, y2 - y1)),
+            "size": (object_width, object_height),
+            "offset": (x1 - max(0, x1 - pad_x), y1 - max(0, y1 - pad_y))}
+
+    @staticmethod
+    def _appearance_similarity(sample, examples):
+        if sample is None or not examples:
+            return None
+        scores = []
+        for example in examples:
+            hist = (cv2.compareHist(sample["histogram"], example["histogram"],
+                cv2.HISTCMP_CORREL) + 1.0) * .5
+            template = float(cv2.matchTemplate(sample["template"],
+                example["template"], cv2.TM_CCOEFF_NORMED)[0, 0])
+            template = max(0.0, min(1.0, (template + 1.0) * .5))
+            shape_distance = sum(abs(a - b) for a, b in zip(sample["hu"], example["hu"]))
+            shape = float(np.exp(-shape_distance * .08))
+            aspect = float(np.exp(-abs(np.log(max(1e-6,
+                sample["aspect"] / max(1e-6, example["aspect"]))))))
+            scores.append(.42 * template + .28 * max(0.0, hist) + .20 * shape + .10 * aspect)
+        return max(scores)
+
+    def learn_appearance(self, bgr, descriptor, bbox, *, track_id=None):
+        """Store multiple CPU appearance examples for a semantic visual type."""
+        descriptor = tuple(descriptor)
+        sample = self._appearance_features(bgr, bbox)
+        if sample is None:
+            return False
+        if descriptor not in self.appearance_templates and len(
+                self.appearance_templates) >= MAX_APPEARANCE_DESCRIPTORS:
+            expired = next(iter(self.appearance_templates))
+            self.appearance_templates.pop(expired)
+            for key in tuple(self.track_appearance_templates):
+                if key[0] == expired:
+                    self.track_appearance_templates.pop(key, None)
+        self.appearance_templates.setdefault(descriptor,
+            deque(maxlen=MAX_APPEARANCE_EXAMPLES)).append(sample)
+        if track_id is not None:
+            self.track_appearance_templates.setdefault((descriptor, int(track_id)),
+                deque(maxlen=MAX_APPEARANCE_EXAMPLES)).append(sample)
+        return True
+
+    def _template_candidates(self, bgr, descriptor, candidates):
+        examples = self.appearance_templates.get(tuple(descriptor), ())
+        if not examples:
+            return candidates
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        additions = []
+        for example in examples:
+            template = example["template_raw"]
+            if gray.shape[0] < template.shape[0] or gray.shape[1] < template.shape[1]:
+                continue
+            response = cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED)
+            for _ in range(8):
+                _minimum, maximum, _min_location, location = cv2.minMaxLoc(response)
+                if maximum < .82:
+                    break
+                template_width, template_height = example["size"]
+                box_width = max(4, int(template_width))
+                box_height = max(4, int(template_height))
+                x = location[0] + int(example["offset"][0])
+                y = location[1] + int(example["offset"][1])
+                bbox = (x, y, box_width, box_height)
+                center = (x + box_width / 2.0, y + box_height / 2.0)
+                overlaps = any(abs(center[0] - row[0][0]) <= max(box_width, row[4][2]) * .65
+                    and abs(center[1] - row[0][1]) <= max(box_height, row[4][3]) * .65
+                    for row in [*candidates, *additions])
+                if not overlaps:
+                    confidence = min(.97, .70 + .30 * float(maximum))
+                    additions.append((center, max(box_width, box_height),
+                        box_width * box_height, confidence, bbox))
+                cv2.rectangle(response,
+                    (max(0, x - 3), max(0, y - 3)),
+                    (min(response.shape[1] - 1, x + template.shape[1] + 3),
+                     min(response.shape[0] - 1, y + template.shape[0] + 3)), -1.0, -1)
+        return sorted([*candidates, *additions], key=lambda row: -row[2])[:96]
+
+    def has_track(self, descriptor, identifier):
+        """Whether a descriptor track is still inside its active/dormant lifetime."""
+        return int(identifier) in self._states.get(tuple(descriptor), {})
 
     @staticmethod
     def _global_assignment(pair_costs, eligible):
@@ -262,37 +397,49 @@ class Detector:
             if confidence < .80:
                 continue
             candidates.append((tuple(map(float, centers[index])), max(w, h), area,
-                               confidence))
+                               confidence, (x, y, w, h)))
         candidates.sort(key=lambda row: -row[2])
         merged = []
-        for point, diameter, area, confidence in candidates:
+        for point, diameter, area, confidence, bbox in candidates:
             match = next((index for index, prior in enumerate(merged)
                 if dist(point, prior[0]) <= kernel_size * 2 and
-                .15 <= diameter / max(1.0, prior[1]) <= 5.0), None)
+                .15 <= diameter / max(1.0, prior[1]) <= 5.0 and
+                (bbox[0] < prior[4][0] + prior[4][2] and
+                 bbox[0] + bbox[2] > prior[4][0] and
+                 bbox[1] < prior[4][1] + prior[4][3] and
+                 bbox[1] + bbox[3] > prior[4][1])), None)
             if match is None:
-                merged.append((point, diameter, area, confidence))
+                merged.append((point, diameter, area, confidence, bbox))
                 continue
-            old_point, old_diameter, old_area, old_confidence = merged[match]
+            old_point, old_diameter, old_area, old_confidence, old_bbox = merged[match]
             total_area = old_area + area
             center = tuple((old_point[axis] * old_area + point[axis] * area) /
                 max(1, total_area) for axis in (0, 1))
+            left, top = min(old_bbox[0], bbox[0]), min(old_bbox[1], bbox[1])
+            right = max(old_bbox[0] + old_bbox[2], bbox[0] + bbox[2])
+            bottom = max(old_bbox[1] + old_bbox[3], bbox[1] + bbox[3])
             merged[match] = (center, max(old_diameter, diameter,
                 dist(old_point, point) + min(old_diameter, diameter)),
-                total_area, max(old_confidence, confidence))
-        candidates = sorted(merged, key=lambda row: -row[2])
-        candidates = candidates[:96]
+                total_area, max(old_confidence, confidence),
+                (left, top, right - left, bottom - top))
         descriptor = tuple(descriptor)
+        candidates = self._template_candidates(bgr, descriptor, merged)
         states = self._states.setdefault(descriptor, {})
         for identifier, state in tuple(states.items()):
             if now - state.last_observed_at > self.max_dormant_seconds:
                 states.pop(identifier, None)
+                self.track_appearance_templates.pop((descriptor, identifier), None)
             else:
                 state.predict(now)
         previous = tuple(states.values())
         limit = .09 * max(width, height)
         pair_costs = np.zeros((len(candidates), len(previous)), dtype=float)
         eligible = np.zeros(pair_costs.shape, dtype=bool)
-        for index, (point, diameter, _area, _confidence) in enumerate(candidates):
+        appearance_features = [self._appearance_features(bgr, row[4]) for row in candidates]
+        appearance_scores = [self._appearance_similarity(sample,
+            self.appearance_templates.get(descriptor, ()))
+            for sample in appearance_features]
+        for index, (point, diameter, _area, _confidence, _bbox) in enumerate(candidates):
             for track_index, state in enumerate(previous):
                 predicted = tuple(float(value) for value in state.state[:2, 0])
                 distance = dist(point, predicted)
@@ -304,10 +451,15 @@ class Detector:
                 if distance > local_limit + prediction_slack or not .30 <= size_ratio <= 3.0:
                     continue
                 size_error = abs(np.log(max(1e-6, size_ratio)))
+                appearance = self._appearance_similarity(appearance_features[index],
+                    self.track_appearance_templates.get((descriptor, state.identifier),
+                        self.appearance_templates.get(descriptor, ())))
                 # The predicted-position residual already incorporates the
-                # Kalman velocity estimate; size remains an independent cue.
+                # Kalman velocity estimate. Appearance augments size and distance
+                # without replacing geometric gating.
+                appearance_penalty = (1.0 - appearance) * 30.0 if appearance is not None else 0.0
                 pair_costs[index, track_index] = (distance + 100.0 * size_error +
-                    state.identifier * 1e-9 + index * 1e-10)
+                    appearance_penalty + state.identifier * 1e-9 + index * 1e-10)
                 eligible[index, track_index] = True
         associated = {}
         matched = set()
@@ -316,14 +468,19 @@ class Detector:
             associated[index] = state
             matched.add(state.identifier)
         current = []
-        for index, (point, diameter, area, confidence) in enumerate(candidates):
+        for index, (point, diameter, area, confidence, bbox) in enumerate(candidates):
             state = associated.get(index)
+            similarity = appearance_scores[index]
+            if similarity is not None:
+                confidence = min(.99, max(.05, .55 * confidence + .45 * similarity))
             if state is None:
                 identifier = next(self.ids)
+                self._last_identifier = identifier
                 state = _TrackState(identifier,
                     np.asarray((*point, 0.0, 0.0), dtype=float).reshape(4, 1),
                     np.diag((9.0, 9.0, 10_000.0, 10_000.0)), now, now,
-                    tuple(map(float, point)), float(diameter), float(confidence))
+                    tuple(map(float, point)), float(diameter), float(confidence),
+                    tuple(int(value) for value in bbox))
                 states[identifier] = state
                 matched.add(identifier)
                 delta = None
@@ -331,8 +488,9 @@ class Detector:
                 delta = tuple(a - b for a, b in
                     zip(point, state.last_observed_point))
                 state.update(point, diameter,
-                    min(.99, confidence + (.04 if area >= 12 else 0.0)), now)
-            current.append(state.as_object(delta, measured_point=point))
+                    min(.99, confidence + (.04 if area >= 12 else 0.0)), now, bbox)
+            current.append(state.as_object(delta, measured_point=point,
+                appearance_similarity=similarity))
         dormant = {}
         for identifier, state in tuple(states.items()):
             if identifier not in matched and state.missed < self.max_missed_observations:

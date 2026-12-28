@@ -73,6 +73,35 @@ def test_gcastarter_v4_navigation_health_requires_confirmed_movement():
     assert unconfirmed_navigation["status"] != "PASS"
 
 
+def test_v4_semantic_visual_grounding_requires_learned_template_trace_evidence():
+    events = [
+        _event("gca_v4.semantic_grounding", "blarglike", {
+            "state": "opportunity", "candidate_count": 2,
+            "source_observation_id": "obs-1"}, 0),
+        _event("gca_v4.semantic_grounding", "blarglike", {
+            "state": "applied", "identified_object_count": 1}, 1),
+        _event("gca_v4.semantic_grounding", "blarglike", {
+            "state": "completed", "identified_object_count": 1,
+            "learned_template_count": 1, "source_observation_id": "obs-1"}, 2),
+    ]
+    config = {"agent": "gcastarter", "games": ["blarglike"],
+        "gcastarter_architecture": "target_v4", "gcastarter_backend": "gamescaling"}
+
+    report = build_capability_health({"episode": events}, config, {})
+    grounding = next(row for row in report["aggregate"]
+        if row["capability_id"] == "gcastarter_semantic_visual_grounding")
+    assert grounding["enabled"] is True
+    assert grounding["activation_opportunities"] == 1
+    assert grounding["activations"] == 1
+    assert grounding["successful_outputs"] == 1
+    assert grounding["status"] == "PASS"
+
+    no_template = build_capability_health({"episode": events[:2]}, config, {})
+    incomplete = next(row for row in no_template["aggregate"]
+        if row["capability_id"] == "gcastarter_semantic_visual_grounding")
+    assert incomplete["status"] != "PASS"
+
+
 def test_health_distinguishes_disabled_not_exercised_pass_and_failed_capabilities_per_game():
     config = {
         "games": ["asteroid_capitalist", "cavebots"],

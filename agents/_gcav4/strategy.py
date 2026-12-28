@@ -18,6 +18,7 @@ class Strategy:
     def __init__(self, *, max_images=10):
         self.inflight = None
         self.source = None
+        self.source_frame = None
         self.next_at = 0.0
         self.max_images = max(1, int(max_images))
         self.frames = deque(maxlen=self.max_images)
@@ -93,7 +94,7 @@ class Strategy:
         }
 
     @staticmethod
-    def _prepare_frames(entries, *, max_images):
+    def _prepare_frames(entries, *, max_images, candidates=(), source_observation_id=None):
         """Prepare selected screenshots off-thread, preserving chronological order."""
         from .strategic_images import prepare_strategic_screenshot
 
@@ -107,6 +108,13 @@ class Strategy:
                     path.write_bytes(bytes(source))
                 else:
                     path = Path(source)
+                if candidates and identifier == source_observation_id:
+                    from PIL import Image
+                    from .visual_annotation import annotate_candidates
+                    annotated_path = root / f"annotated-{index}.png"
+                    with Image.open(path) as image:
+                        annotate_candidates(image, candidates).save(annotated_path)
+                    path = annotated_path
                 image_path = prepare_strategic_screenshot(path, root)
                 prepared.append((identifier, image_path.read_bytes()))
         return prepared
@@ -254,7 +262,9 @@ class Strategy:
         controls = {"bindings": guidance.get("controls"),
             "allowed_keys": sorted(keys), "mouse_buttons": sorted(buttons)}
         memory = {"retained_findings": guidance.get("strategic_findings", ""),
-            "persistent_guidance": guidance.get("guidance", [])}
+            "persistent_guidance": guidance.get("guidance", []),
+            "persistent_semantic": getattr(policy, "_persistent_memory", ""),
+            "episode": copy.deepcopy(getattr(policy, "_episode_memory", []))}
         return {
             "game_name": (getattr(game, "game_name", None) or getattr(game, "name", None) or
                 getattr(game, "game_id", None) or "unknown"),
@@ -263,6 +273,8 @@ class Strategy:
             "notes": str(notes or ""), "guidance": guidance, "feedback": feedback,
             "measurements": measurements, "controls": controls, "memory": memory,
             "gameplay_plan": str(policy._gameplay_plan or "(no plan yet)"),
+            "visual_candidates": getattr(policy.behaviour, "visual_candidates",
+                lambda _identifier: [])(str(observation.observation_id or "")),
             "objective_indicators": copy.deepcopy(policy._objective_indicators),
             "max_words": int(policy._strategic_max_words),
             "model": getattr(policy.client, "model", "gca-v8"),
@@ -278,6 +290,7 @@ class Strategy:
             controls=f"{compact(controls)}\nPublic control notes: {snapshot['notes']}",
             player=compact(guidance.get("player")), gameplay_plan=snapshot["gameplay_plan"],
             guidance=compact(guidance.get("guidance", [])),
+            visual_candidates=compact(snapshot.get("visual_candidates", [])),
             shoot=compact({"enabled": bool(guidance.get("shoot", False)),
                 "binding": (guidance.get("controls") or {}).get("shoot")
                     if isinstance(guidance.get("controls"), dict) else None}),
@@ -292,11 +305,14 @@ class Strategy:
         prompt = Strategy._build_prompt(snapshot)
         prompt, input_tokens = Strategy._fit_text_budget(system_prompt, prompt,
             model=snapshot["model"])
-        images = Strategy._prepare_frames(entries, max_images=max_images)
+        images = Strategy._prepare_frames(entries, max_images=max_images,
+            candidates=snapshot.get("visual_candidates", ()),
+            source_observation_id=snapshot.get("source_observation_id"))
         return system_prompt, prompt, images, input_tokens
 
     async def _prepare_and_request(self, client, snapshot, entries, *, max_images,
-                                   request_id, elapsed_s):
+                                   request_id, elapsed_s, source_observation_id=None):
+        snapshot = {**snapshot, "source_observation_id": source_observation_id}
         system_prompt, prompt, prepared_images, input_tokens = await asyncio.to_thread(
             self._prepare_request, snapshot, entries, max_images)
         reply, latency = await self._request(client, prompt,
@@ -375,22 +391,31 @@ class Strategy:
             "model": getattr(policy, "strategic_model_id", None), "source_timestamp_s": now,
             "started_at": time.monotonic(), "feedback_count": feedback_count,
             "image_index": [{"observation_id": identifier} for _, identifier, _ in entries],
+            "source_viewport": tuple(policy.behaviour.viewport),
             "score_generation": policy._score_context_generation}
+        source["visual_candidates"] = copy.deepcopy(snapshot["visual_candidates"])
         self.source = source
+        self.source_frame = frame
+        policy._emit_debug_event("gca_v4.semantic_grounding", {
+            "state": "opportunity", "source_observation_id": observation_id,
+            "candidate_count": len(snapshot["visual_candidates"])})
         self.next_at = now + policy._strategic_interval_s
         policy._emit_debug_event("model.request.created", {
             **source, "state": "started", "request_sent": True})
         self.inflight = asyncio.create_task(self._prepare_and_request(policy.client, snapshot,
             tuple(entries), max_images=self.max_images, request_id=source["request_id"],
-            elapsed_s=now), name="gca-v8-strategy")
+            elapsed_s=now, source_observation_id=observation_id), name="gca-v8-strategy")
 
     def harvest(self, policy, observation):
         task = self.inflight
         if task is None or not task.done():
             return
         source = self.source
+        source_frame = self.source_frame
         self.inflight = self.source = None
+        self.source_frame = None
         result = {"state": "failed", "model_response_received": False}
+        semantic_grounding_result = None
         try:
             (reply, latency), input_tokens = task.result()
             result.update(model_response_received=True, latency_s=latency,
@@ -401,6 +426,31 @@ class Strategy:
                 raise ValueError("obsolete gameplay context")
             accepted = prompt_v8.validate(reply["parsed"], *policy.strategy_controls(),
                 max_words=policy._strategic_max_words)
+            candidates = tuple(source.get("visual_candidates", ()))
+            candidate_ids = {row["candidate_id"] for row in candidates}
+            for row in accepted.get("semantic_objects", ()):
+                if row["candidate_id"] is not None and row["candidate_id"] not in candidate_ids:
+                    raise ValueError("semantic object references a candidate outside the submitted screenshot")
+                if row["candidate_id"] is not None:
+                    candidate = next(item for item in candidates
+                        if item["candidate_id"] == row["candidate_id"])
+                    row["target"] = copy.deepcopy(candidate["descriptor"])
+                    x, y, width, height = candidate["bbox"]
+                    source_viewport = source.get("source_viewport", policy.behaviour.viewport)
+                    viewport_width = max(1, int(source_viewport[0]))
+                    viewport_height = max(1, int(source_viewport[1]))
+                    row["bbox_normalized"] = [x / viewport_width,
+                        y / viewport_height, width / viewport_width,
+                        height / viewport_height]
+                    if row["behaviour"] is not None and not any(
+                            guidance["behaviour"] == row["behaviour"] and
+                            guidance["target"] == row["target"]
+                            for guidance in accepted["guidance"]):
+                        if len(accepted["guidance"]) >= 12:
+                            raise ValueError("semantic object guidance exceeds 12 targets")
+                        accepted["guidance"].append({"behaviour": row["behaviour"],
+                            "target": copy.deepcopy(row["target"]),
+                            "priority": row["priority"]})
             next_plan = retain_gameplay_plan(policy._gameplay_plan, accepted["gameplay_plan"])
             next_indicators = merge_objective_indicators(
                 policy._objective_indicators, accepted["objective_indicators"])
@@ -411,7 +461,7 @@ class Strategy:
             staged.explorer = copy.deepcopy(policy.explorer)
             staged.behaviour = copy.copy(policy.behaviour)
             for name, value in vars(policy.behaviour).items():
-                if name in {"detector", "motion_detector"}:
+                if name == "motion_detector":
                     setattr(staged.behaviour, name, value)
                 else:
                     setattr(staged.behaviour, name, copy.deepcopy(value))
@@ -422,19 +472,80 @@ class Strategy:
                 policy._processed_measurement_id_set)
             staged._objective_indicators = next_indicators
             staged._gameplay_plan = next_plan
+            staged._episode_memory = copy.deepcopy(getattr(policy, "_episode_memory", []))
             staged.explorer.install_control_bindings(
                 accepted["controls"], *policy.strategy_controls())
             staged.behaviour.install(accepted)
+            if accepted.get("semantic_objects") and source_frame is not None:
+                import cv2
+                import io
+                import numpy as np
+                from PIL import Image
+                if isinstance(source_frame, (bytes, bytearray)):
+                    image = Image.open(io.BytesIO(source_frame)).convert("RGB")
+                else:
+                    image = Image.open(source_frame).convert("RGB")
+                bgr = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
+                before_templates = sum(len(rows) for rows in
+                    staged.behaviour.detector.appearance_templates.values())
+                staged.behaviour.register_semantic_objects(
+                    accepted["semantic_objects"], candidates, bgr)
+                after_templates = sum(len(rows) for rows in
+                    staged.behaviour.detector.appearance_templates.values())
+                semantic_grounding_result = {
+                    "source_observation_id": source["source_observation_id"],
+                    "candidate_count": len(candidates),
+                    "identified_object_count": len(accepted["semantic_objects"]),
+                    "learned_template_count": max(0, after_templates - before_templates)}
             result.update(state="completed", guidance_count=len(accepted["guidance"]), **accepted)
             previous_measurement_time = policy._last_measurement_source_timestamp_s
             source_timestamp_s = float(source["source_timestamp_s"])
             source["measurement_interval_s"] = ([float(previous_measurement_time), source_timestamp_s]
                 if previous_measurement_time is not None else None)
+            source["indicator_measurement_intervals"] = {
+                str(row["name"]): [float(row["observed_at_s"]), source_timestamp_s]
+                for row in (policy._last_measurements or {}).get("indicator_values", ())
+                if isinstance(row, dict) and isinstance(row.get("name"), str) and
+                isinstance(row.get("value"), (int, float)) and
+                isinstance(row.get("observed_at_s"), (int, float)) and
+                float(row["observed_at_s"]) < source_timestamp_s}
             from .gameplay import GcaV4GameplayMixin
             measurements = GcaV4GameplayMixin._apply_strategic_measurements(
                 staged, accepted, source, observation)
             measurements["request_id"] = source["request_id"]
             target_feedback = staged.behaviour.apply_measurement_feedback(measurements)
+            action_records = getattr(staged, "_action_records", {})
+            for row in target_feedback:
+                if row.get("achievement_confirmed"):
+                    reward_signal = .2
+                elif row.get("gameplay_failure_confirmed"):
+                    reward_signal = -.2
+                else:
+                    continue
+                action = action_records.get(str(row.get("action_id")))
+                if action and action.get("arm") is not None:
+                    staged.explorer._credit_arm(action["arm"], reward_signal)
+            from .episode_memory import apply_memory_updates_compacted
+            memory_updates = list(accepted.get("memory_updates", ()))
+            memory_index = {row["id"]: row for row in staged._episode_memory}
+            objective_entry = {"op": "UPDATE", "entry_id": "current-objective",
+                "category": "MECHANICS", "content": next_plan}
+            if "current-objective" not in memory_index:
+                objective_entry = {"op": "ADD", "id": "current-objective",
+                    "category": "MECHANICS", "content": next_plan}
+            if next_plan:
+                memory_updates.append(objective_entry)
+            for row in target_feedback:
+                if row.get("achievement_confirmed"):
+                    entry_id = f"verified-{source['request_id'][:16]}-{row['action_id'][:12]}"
+                    memory_updates.append({"op": "ADD", "id": entry_id,
+                        "category": "TECHNIQUES", "content":
+                        f"Verified {row['behaviour']} of {row['descriptor']}: "
+                        f"{row['outcome']} with objective indicator evidence."})
+            if memory_updates:
+                staged._episode_memory, _memory_info = apply_memory_updates_compacted(
+                    staged._episode_memory, memory_updates,
+                    strategic_objective=next_plan)
             staged._last_measurement_source_timestamp_s = source_timestamp_s
 
             # Commit is intentionally a short set of non-failing attribute swaps.
@@ -442,12 +553,18 @@ class Strategy:
             policy.behaviour = staged.behaviour
             policy._gameplay_plan = staged._gameplay_plan
             policy._objective_indicators = next_indicators
+            policy._episode_memory = staged._episode_memory
             policy._last_score = staged._last_score
             policy._last_measurements = staged._last_measurements
             policy._processed_measurement_ids = staged._processed_measurement_ids
             policy._processed_measurement_id_set = staged._processed_measurement_id_set
             policy._last_measurement_source_timestamp_s = staged._last_measurement_source_timestamp_s
             self.last_applied_request_id = source["request_id"]
+            if semantic_grounding_result is not None:
+                policy._emit_debug_event("gca_v4.semantic_grounding", {
+                    "state": "applied", **semantic_grounding_result})
+                policy._emit_debug_event("gca_v4.semantic_grounding", {
+                    "state": "completed", **semantic_grounding_result})
             policy._emit_debug_event("gca_v4.measurement", {
                 **measurements, "source_observation_id": source["source_observation_id"],
                 "source_timestamp_s": source["source_timestamp_s"],
@@ -459,6 +576,12 @@ class Strategy:
                 raw_text=getattr(error, "raw_text", None),
                 finish_reason=getattr(error, "finish_reason", None),
                 error=f"{type(error).__name__}: {error}"[:350])
+            if source is not None:
+                policy._emit_debug_event("gca_v4.semantic_grounding", {
+                    "state": "failed", "source_observation_id": source.get(
+                        "source_observation_id"),
+                    "candidate_count": len(source.get("visual_candidates", ())),
+                    "error": result["error"]})
         policy._emit_debug_event("model.response", {
             **source, **result, "source_timestamp_s": float(observation.t)})
         policy._emit_debug_event("gca_v4.strategy", {
@@ -468,6 +591,7 @@ class Strategy:
     async def close(self, policy):
         task, source = self.inflight, self.source
         self.inflight = self.source = None
+        self.source_frame = None
         if task is not None:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

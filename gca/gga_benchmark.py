@@ -3058,7 +3058,7 @@ def resolve_registered_version(agent: str, requested: str | None = None,
             "V4.0.6", "V4.0.7", "V4.0.8", "V4.0.9", "V4.0.10", "V4.0.11",
             "V4.0.12", "V4.1.0", "V4.2.0", "V4.2.1", "V4.2.2", "V4.2.3",
             "V4.2.4", "V4.2.5", "V4.2.6", "V4.2.7", "V4.2.8", "V4.2.9",
-            "V4.2.10"} and registry is None:
+            "V4.2.10", "V4.2.11", "V4.3.0", "V4.4.0"} and registry is None:
         return f"{requested}-GCA-Starter"
     return str(requested) if requested is not None else latest_registered_version(agent, registry)
 
@@ -7052,6 +7052,8 @@ async def run_gga_benchmark(args) -> int:
                       if agent_kind == "gamescaling" else args.model),
             "agent": agent_kind,
             "benchmark_version": benchmark_version,
+            "gcav4_agent_version": (execution_profile.get("starter_version", benchmark_version)
+                if target_v4 else None),
             "gcastarter_architecture": (execution_profile.get("starter_architecture")
                 if agent_kind == "gcastarter" else None),
             "gcav4_strategic_prompt": getattr(args, "strategic_prompt", "v8")
@@ -7409,6 +7411,8 @@ async def run_gga_benchmark(args) -> int:
         "inference_mode": "realtime",
         "score_source": "local evaluator-only state readers; official game readers withheld",
         "benchmark_version": benchmark_version,
+        "gcav4_agent_version": (execution_profile.get("starter_version", benchmark_version)
+            if agent_kind == "gcastarter" and target_v4 else None),
         "source_revision": subprocess.run(["git", "rev-parse", "HEAD"], cwd=PROJECT_ROOT,
             capture_output=True, text=True, check=False).stdout.strip() or None,
         "source_tree_dirty": bool(git_status),
@@ -7529,6 +7533,7 @@ async def run_gga_benchmark(args) -> int:
             "gcastarter_agent57_score_interval_s": getattr(
                 args, "gcastarter_agent57_score_interval_s", 1.5),
             "gcav4_backend": getattr(args, "gcastarter_backend", "gamescaling"),
+            "gcav4_agent_version": execution_profile.get("starter_version", benchmark_version),
             "gcav4_model": getattr(args, "gamescaling_model", "gamescaling"),
             "gcav4_api_url": getattr(args, "gamescaling_api_url", None) or
                 getattr(args, "model_endpoint", None) or
@@ -9127,3 +9132,37 @@ _VERSION_EXECUTION_PROFILES["V4.2.10-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.2.10"}
+_VERSION_EXECUTION_PROFILES["V4.2.11-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.2.10-GCA-Starter"],
+    "starter_version": "V4.2.11",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.2.10-GCA-Starter"]["profile_description"] +
+        "; V4.2.11 aligns navigation with avoid objectives, confirms fixed-camera movement "
+        "from environmental motion, attributes resource changes by indicator interval, "
+        "and synchronizes target state with detector lifetime"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.2.11"}
+
+_VERSION_EXECUTION_PROFILES["V4.3.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.2.11-GCA-Starter"],
+    "starter_version": "V4.3.0",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.2.11-GCA-Starter"]["profile_description"] +
+        "; V4.3.0 adds multi-object spatial action costs, learned movement dynamics, "
+        "verified interaction outcomes, conditional behaviour stages and persistent "
+        "semantic learning"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.3.0"}
+
+_VERSION_EXECUTION_PROFILES["V4.4.0-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.3.0-GCA-Starter"],
+    "starter_version": "V4.4.0",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.3.0-GCA-Starter"]["profile_description"] +
+        "; V4.4.0 adds screenshot-scoped visual candidate grounding, semantic object "
+        "roles, annotated strategic screenshots and learned CPU appearance templates"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.4.0"}

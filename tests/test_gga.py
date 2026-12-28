@@ -396,7 +396,7 @@ def test_benchmark_defaults_to_gga_starter_and_exposes_other_suites() -> None:
     assert defaults.agent == "gcastarter"
     from gca.gga_benchmark import resolve_registered_version
     assert resolve_registered_version(defaults.agent, defaults.benchmark_version) == \
-        "V4.2.10-GCA-Starter"
+        "V4.4.0-GCA-Starter"
     args = parser().parse_args(["--suite", "gga-practice", "--duration-s", "5", "--runs", "2"])
     assert args.duration_s == 5
     assert args.runs == 2
@@ -427,6 +427,7 @@ def test_gcav4_cli_settings_reach_benchmark_configuration(tmp_path, capsys):
     config = json.loads(capsys.readouterr().out)
     assert config["agent"] == "gcastarter"
     assert config["gcastarter_architecture"] == "target_v4"
+    assert config["gcav4_agent_version"] == "V4.0.1"
     assert config["model"] == "qwen4-35b-a3b-compact"
     assert "gcastarter_max_scripts" not in config
     assert config["gcav4_strategic_prompt"] == "v8"

@@ -37,11 +37,11 @@ def test_registered_version_resolution_preserves_explicit_version():
 
 
 
-def test_gcastarter_v4210_is_the_active_default_benchmark_profile():
+def test_gcastarter_v440_is_the_active_default_benchmark_profile():
     from gca.gga_benchmark import (_version_execution_profile,
         latest_registered_version, resolve_registered_version)
 
-    assert latest_registered_version("gcastarter") == "V4.2.10-GCA-Starter"
+    assert latest_registered_version("gcastarter") == "V4.4.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.3") == "V4.0.3-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.4") == "V4.0.4-GCA-Starter"
@@ -65,12 +65,29 @@ def test_gcastarter_v4210_is_the_active_default_benchmark_profile():
     assert resolve_registered_version("gcastarter", "V4.2.8") == "V4.2.8-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.2.9") == "V4.2.9-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.2.10") == "V4.2.10-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.2.11") == "V4.2.11-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.3.0") == "V4.3.0-GCA-Starter"
+    assert resolve_registered_version("gcastarter", "V4.4.0") == "V4.4.0-GCA-Starter"
     current = _version_execution_profile("V4.2.10-GCA-Starter")
     assert current["starter_version"] == "V4.2.10"
     assert "six failures" in current["profile_description"]
     assert "resource-use estimates" in current["profile_description"]
     assert "preserves previously discovered objective indicator semantics" in current[
         "profile_description"]
+    updated = _version_execution_profile("V4.2.11-GCA-Starter")
+    assert updated["starter_version"] == "V4.2.11"
+    assert "environmental motion" in updated["profile_description"]
+    active_profile = _version_execution_profile("V4.3.0-GCA-Starter")
+    assert active_profile["starter_version"] == "V4.3.0"
+    for capability in ("multi-object spatial action costs", "learned movement dynamics",
+                       "verified interaction outcomes", "conditional behaviour stages",
+                       "persistent semantic learning"):
+        assert capability in active_profile["profile_description"]
+    active_profile = _version_execution_profile("V4.4.0-GCA-Starter")
+    assert active_profile["starter_version"] == "V4.4.0"
+    for capability in ("visual candidate grounding", "semantic object roles",
+            "annotated strategic screenshots", "learned CPU appearance templates"):
+        assert capability in active_profile["profile_description"]
     active = _version_execution_profile("V4.2.7-GCA-Starter")
     assert active["starter_version"] == "V4.2.7"
     assert "bounded temporal gaps" in active["profile_description"]

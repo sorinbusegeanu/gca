@@ -328,8 +328,8 @@ def test_navigation_plans_from_predicted_target_position():
     identity = ("collect", ("orange", None, "small"), target.id)
     cpu.blocked[cpu._edge_key(cpu.player.point, ("ArrowRight",))] = 5.0
     seen = []
-    cpu._astar_to_target = lambda predicted: seen.append(predicted.point) or None
-    cpu._frontier_plan = lambda _predicted: {"mode": "frontier", "keys": None,
+    cpu._astar_to_target = lambda predicted, _kind="collect": seen.append(predicted.point) or None
+    cpu._frontier_plan = lambda _predicted, _kind="collect": {"mode": "frontier", "keys": None,
         "route": (), "frontier": cpu._position_cell(cpu.player.point)}
 
     plan = cpu.navigation_decision(((identity[0], identity[1], target, .7),), .5)
@@ -349,8 +349,8 @@ def test_close_stagnant_target_triggers_navigation_recovery():
     target = Object(2, (108, 100), 12, .95, None)
     identity = ("collect", ("orange", None, "small"), target.id)
     cpu.target_failures[identity] = 2
-    cpu._astar_to_target = lambda _target: None
-    cpu._frontier_plan = lambda _target: {"mode": "frontier", "keys": ("ArrowUp",),
+    cpu._astar_to_target = lambda _target, _kind="collect": None
+    cpu._frontier_plan = lambda _target, _kind="collect": {"mode": "frontier", "keys": ("ArrowUp",),
         "route": (), "frontier": cpu._position_cell(cpu.player.point)}
 
     plan = cpu.navigation_decision(((identity[0], identity[1], target, .7),))
@@ -382,7 +382,7 @@ def test_cpu_uses_each_candidate_action_duration_for_prediction(monkeypatch):
     def navigation(_targets, horizon):
         return {"mode": "reactive", "keys": None, "route": (), "horizon": horizon}
 
-    def evaluate(step, _targets, navigation=None, prediction_horizon=None):
+    def evaluate(step, _targets, navigation=None, prediction_horizon=None, **_kwargs):
         recorded.append((step["duration_ms"], prediction_horizon, navigation["horizon"]))
         return step, 0.0, .8, ()
 
@@ -1439,7 +1439,9 @@ def test_attack_target_disappearance_is_reported_as_visual_attack_effect():
     cpu.now = 1.0
     cpu.visible = []
     result = cpu._feedback("completed", "attack-action")
-    assert result["outcomes"][0]["outcome"] == "attack_effect_observed"
+    assert result["outcomes"][0]["outcome"] == "effect_inconclusive"
+    assert result["outcomes"][0]["visual_effect_observed"]
+    assert not result["outcomes"][0]["achievement_confirmed"]
 
 
 def test_discrete_cardinal_controls_have_individual_direction_candidates():
@@ -1819,7 +1821,13 @@ def test_v8_validates_contract_and_explicit_controls():
 
     strategy = _strategy()
     allowed = {"ArrowRight", "ArrowUp", "ArrowLeft"}
-    assert validate(strategy, allowed, set()) == strategy
+    validated = validate(strategy, allowed, set())
+    assert {key: value for key, value in validated.items()
+        if key not in {"outcome_associations", "behaviour_sequence", "memory_updates",
+            "semantic_objects"}} == strategy
+    assert validated["outcome_associations"] == []
+    assert validated["behaviour_sequence"] == []
+    assert validated["memory_updates"] == []
     strategy["guidance"][0]["priority"] = 1.01
     with pytest.raises(ValueError, match="invalid V8 guidance"):
         validate(strategy, allowed, set())
@@ -2138,6 +2146,8 @@ def test_v8_response_application_updates_cpu_guidance_memory_and_measurements():
         "bbox_normalized": [.1, .1, .3, .2]}]
     accepted["strategic_findings"] = "Orange objects increase the score."
     accepted["score"] = 12
+    accepted["memory_updates"] = [{"op": "ADD", "id": "orange-mechanic",
+        "category": "MECHANICS", "content": "Orange objects increase the score."}]
 
     class CompletedTask:
         def done(self):
@@ -2161,6 +2171,8 @@ def test_v8_response_application_updates_cpu_guidance_memory_and_measurements():
     assert policy._gameplay_plan == accepted["gameplay_plan"]
     assert policy._last_score == policy._last_measurements["score"] == 12
     assert {item["name"] for item in policy._objective_indicators} == {"Score", "Goal"}
+    assert {row["id"] for row in policy._episode_memory} == {
+        "current-objective", "orange-mechanic"}
 
 
 def test_strategy_response_processing_failure_preserves_prior_accepted_state(monkeypatch):
@@ -2487,13 +2499,13 @@ def test_visual_guidance_reports_target_disappearance_without_claiming_collectio
     cpu.install(_strategy())
     cpu.observe(_frame(), 1.0)
     targets = cpu.targets()
-    assert {kind for kind, _, _, _ in targets} == {"collect"}
+    assert {kind for kind, _, _, _ in targets} == {"collect", "avoid"}
     right = _step("ArrowRight")
     _, right_score, weight, kinds = cpu.evaluate(right, targets)
     _, left_score, _, _ = cpu.evaluate(_step("ArrowLeft"), targets)
     assert right_score > left_score
     assert weight > 0
-    assert set(kinds) == {"collect"}
+    assert set(kinds) == {"collect", "avoid"}
     cpu.dispatched(right, kinds)
     assert cpu.observe(_frame((155, 100)), 2.0, previous_step=right, physical="pending") is None
     assert cpu.pending is not None
@@ -2502,7 +2514,8 @@ def test_visual_guidance_reports_target_disappearance_without_claiming_collectio
     assert cpu.settling
     cpu.observe(_frame((165, 100), collection=False), 2.4)
     result = cpu.observe(_frame((165, 100), collection=False), 2.5)
-    assert {row["outcome"] for row in result["outcomes"]} == {"target_disappeared_near"}
+    assert {row["outcome"] for row in result["outcomes"]} == {
+        "target_disappeared_near", "distance_improved"}
     assert not cpu.resolved_targets
     cpu.observe(_frame((165, 100), collection=True), 2.6)
     assert cpu.targets()
@@ -2583,7 +2596,7 @@ def test_selected_target_is_released_when_detection_disappears():
     cpu.observe(_frame(collection=False), 1.2)
     cpu.observe(_frame(collection=False), 1.3)
     assert cpu.targets() == ()
-    assert cpu.selected_target is None
+    assert cpu.selected_target is not None
     cpu.observe(_frame(), 1.4)
     assert cpu.targets()[0][2].id == target_id
 
@@ -2761,6 +2774,233 @@ def test_target_failure_history_survives_temporary_detection_loss():
     assert cpu.target_failure_positions[identity] == (175, 100)
 
 
+def test_fixed_localization_updates_keep_tracking_and_pending_move():
+    from agents._gcav4.behaviour import BehaviourController, Movement
+
+    cpu = BehaviourController()
+    strategy = _strategy(mode="fixed")
+    cpu.install(strategy)
+    cpu.track_id = 42
+    pending = Movement(("ArrowRight",), (150, 100), 1.0, (), 1.0,
+        (150, 100), action_id="moving")
+    cpu.pending = pending
+    updated = _strategy(mode="fixed")
+    updated["player"]["anchor"] = [.48, .52]
+    cpu.install(updated)
+    assert cpu.track_id == 42
+    assert cpu.pending is pending
+
+    changed_mode = _strategy(mode="cursor")
+    cpu.install(changed_mode)
+    assert cpu.pending is None
+    assert cpu.track_id is None
+
+
+def test_critical_resource_urgency_breaks_equal_priority_tie_only():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    strategy = _strategy()
+    strategy["guidance"] = [
+        {"behaviour": "collect", "target": {"colour": "orange", "shape": None,
+            "size": "small"}, "priority": .8},
+        {"behaviour": "collect", "target": {"colour": "pink", "shape": None,
+            "size": "small"}, "priority": .8},
+    ]
+    strategy["resource_associations"] = [{
+        "target": {"colour": "orange", "shape": None, "size": "small"},
+        "resource_indicator": "Battery", "critical_threshold": 12.0}]
+    cpu.install(strategy)
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    cpu.visible = [
+        ("collect", ("orange", None, "small"), [Object(2, (170, 100), 12, .95, None)], .8),
+        ("collect", ("pink", None, "small"), [Object(3, (105, 100), 12, .95, None)], .8),
+    ]
+    cpu.apply_measurement_feedback({"request_id": "critical", "reward": 0,
+        "indicator_values": [{"name": "Battery", "value": 8}]})
+    assert cpu.targets()[0][1] == ("orange", None, "small")
+    cpu.apply_measurement_feedback({"request_id": "recovered", "reward": 0,
+        "indicator_values": [{"name": "Battery", "value": 20}]})
+    assert cpu._effective_priority(("orange", None, "small"), .8) == .8
+    assert not cpu._critical_resource(("orange", None, "small"))
+    cpu.selected_target = None
+    assert cpu.targets()[0][1] == ("pink", None, "small")
+
+
+def test_measurement_null_preserves_indicator_timestamp_and_uses_its_interval():
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    policy._objective_indicators = [{"name": "Battery", "kind": "resource"}]
+    policy._last_measurements = {"indicator_values": [{"name": "Battery", "value": 10,
+        "observed_at_s": 4.0, "max_value": 20}], "gameplay_failures": []}
+    policy._last_score = 0
+    policy._apply_strategic_measurements({"score": None,
+        "indicator_values": [{"name": "Battery", "value": None}]},
+        {"request_id": "null-battery", "source_timestamp_s": 9.0,
+         "measurement_interval_s": [4.0, 9.0]}, None)
+    row, = policy._last_measurements["indicator_values"]
+    assert row["value"] == 10
+    assert row["observed_at_s"] == 4.0
+
+
+def test_one_resource_gain_does_not_confirm_two_collection_events():
+    from agents._gcav4.behaviour import BehaviourController
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    first = ("collect", ("orange", None, "small"), 2)
+    second = ("collect", ("orange", None, "small"), 3)
+    cpu.action_targets["pickup-a"] = (first,)
+    cpu.action_targets["pickup-b"] = (second,)
+    cpu.pending_achievement_confirmations[first] = {"pickup-a": {
+        "target_disappeared_near": True}}
+    cpu.pending_achievement_confirmations[second] = {"pickup-b": {
+        "target_disappeared_near": True}}
+    result = cpu.apply_measurement_feedback({"request_id": "ambiguous-gain", "reward": 0,
+        "resource_indicator_changes": {"Battery": 5},
+        "attributed_action_ids": ["pickup-a", "pickup-b"]})
+    assert {row["outcome"] for row in result} == {"objective_measurement_unconfirmed"}
+    assert first in cpu.pending_achievement_confirmations
+    assert second in cpu.pending_achievement_confirmations
+
+
+def test_runtime_decision_uses_configured_agent_version():
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu", "gcav4_agent_version": "V4.test"})
+    result = policy._decision(None, "test")
+    assert result.decision.provider_metadata["agent_version"] == "V4.test"
+
+
+def test_avoid_scoring_and_recovery_choose_controls_away_from_threat():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    strategy = _strategy(mode="fixed")
+    strategy["guidance"] = [strategy["guidance"][1]]
+    cpu.install(strategy)
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    cpu.viewport = (300, 200)
+    threat = Object(2, (145, 100), 12, .95, None)
+    target_row = ("avoid", ("red", None, "small"), threat, .5)
+    cpu.visible = [("avoid", ("red", None, "small"), [threat], .5)]
+    toward, toward_score, _, _ = cpu.evaluate(_step("ArrowRight"), (target_row,))
+    away, away_score, _, _ = cpu.evaluate(_step("ArrowLeft"), (target_row,))
+    assert toward["keys"] == ["ArrowRight"]
+    assert away["keys"] == ["ArrowLeft"]
+    assert away_score > toward_score
+
+
+def test_avoid_astar_and_frontier_select_safer_destinations():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy(mode="fixed"))
+    cpu.viewport = (300, 200)
+    cpu.player = Object(1, (100, 100), 12, .95, None)
+    threat = Object(2, (125, 100), 12, .95, None)
+    cpu._add_graph_transition((100, 100), (130, 100), ("ArrowRight",), .25, 1.0)
+    cpu._add_graph_transition((100, 100), (70, 100), ("ArrowLeft",), .25, 1.0)
+    route = cpu._astar_to_target(threat, "avoid")
+    assert route is not None
+    assert cpu.navigation_graph.nodes[route[-1]]["position"] == (70.0, 100.0)
+
+    frontier_cpu = BehaviourController()
+    frontier_cpu.install(_strategy(mode="fixed"))
+    frontier_cpu.viewport = (300, 200)
+    frontier_cpu.player = Object(1, (100, 100), 12, .95, None)
+    frontier_cpu._remember_position(frontier_cpu.player.point)
+    frontier = frontier_cpu._frontier_plan(threat, "avoid")
+    assert frontier["keys"] == ("ArrowLeft",)
+
+
+def test_fixed_camera_feedback_uses_environment_displacement_and_gates_blocked_edges():
+    from agents._gcav4.behaviour import BehaviourController, Movement
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy(mode="fixed"))
+    cpu.player = Object(0, (150, 100), 0, .95, None)
+    cpu.now = 1.2
+    cpu.environment_displacement = (8.0, 0.0)
+    cpu.environment_motion_confidence = .9
+    cpu.pending = Movement(("ArrowRight",), (150, 100), .5, (), .95,
+        (150, 100), confirmed_at=.8, action_id="fixed-right")
+    moved = cpu._feedback("completed", "fixed-right")
+    assert moved["movement_status"] == "moved"
+    assert cpu.effects[("ArrowRight",)] == (8.0, 0.0)
+
+    cpu.pending = Movement(("ArrowRight",), (150, 100), 1.3, (), .95,
+        (150, 100), confirmed_at=1.3, action_id="uncertain")
+    cpu.now = 2.2
+    cpu.environment_displacement = None
+    cpu.environment_motion_confidence = 0.0
+    result = cpu._feedback("completed", "uncertain")
+    assert result["movement_status"] == "unreliable_localization"
+    assert not cpu.blocked
+
+
+def test_target_state_expires_with_detector_track_lifecycle():
+    from agents._gcav4.behaviour import BehaviourController
+
+    cpu = BehaviourController()
+    strategy = _strategy()
+    strategy["guidance"] = [strategy["guidance"][0]]
+    cpu.install(strategy)
+    cpu.observe(_frame(), 1.0)
+    identity = ("collect", ("orange", None, "small"), cpu.visible[0][2][0].id)
+    cpu.target_failures[identity] = 3
+    cpu.target_progress[identity] = {"cumulative_progress": 10}
+    cpu.selected_target = identity
+    cpu.pending_achievement_confirmations[identity] = {"old-action": {}}
+    cpu.observe(_frame(collection=False), 1.2)
+    assert cpu.target_failures[identity] == 3
+    assert identity in cpu.pending_achievement_confirmations
+    cpu.observe(_frame(collection=False), 3.7)
+    assert identity not in cpu.target_failures
+    assert identity not in cpu.target_progress
+    assert identity not in cpu.pending_achievement_confirmations
+    assert cpu.selected_target != identity
+
+
+def test_resource_measurement_interval_and_action_count_are_indicator_specific():
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    policy._objective_indicators = [{"name": "Battery", "kind": "resource"},
+        {"name": "Score", "kind": "score"}]
+    policy._last_measurements = {"indicator_values": [
+        {"name": "Battery", "value": 12, "observed_at_s": 6.0},
+        {"name": "Score", "value": 4, "observed_at_s": 6.0}],
+        "gameplay_failures": []}
+    policy._last_score = 4
+    policy._action_history.extend([
+        {"action_id": "battery-action", "status": "completed", "arm": ("keys", ("ArrowRight",)),
+         "started_at_s": 7.0, "completed_at_s": 8.0},
+        {"action_id": "score-action", "status": "completed", "arm": ("keys", ("ArrowUp",)),
+         "started_at_s": 4.0, "completed_at_s": 5.0},
+    ])
+    result = policy._apply_strategic_measurements({"score": None,
+        "indicator_values": [{"name": "Battery", "value": 9},
+            {"name": "Score", "value": None}]},
+        {"request_id": "per-indicator", "source_timestamp_s": 10.0,
+         "measurement_interval_s": [3.0, 10.0]}, None)
+    assert result["indicator_measurement_intervals"]["Battery"] == [6.0, 10.0]
+    assert result["attributed_action_ids_by_indicator"]["Battery"] == ["battery-action"]
+    assert result["action_count_by_indicator"]["Battery"] == 1
+    rows = {row["name"]: row for row in result["indicator_values"]}
+    assert rows["Score"]["observed_at_s"] == 6.0
+    from agents._gcav4.behaviour import BehaviourController
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.apply_measurement_feedback(result)
+    assert cpu.resource_depletion_samples["battery"][-1] == 3.0
+
+
 def test_critical_resource_threshold_dynamically_promotes_and_restores_target_priority():
     from agents._gcav4.behaviour import BehaviourController
     from agents._gcav4.perception import Object
@@ -2769,7 +3009,7 @@ def test_critical_resource_threshold_dynamically_promotes_and_restores_target_pr
     strategy = _strategy()
     strategy["guidance"] = [
         {"behaviour": "collect", "target": {"colour": "orange", "shape": None,
-            "size": "small"}, "priority": .55},
+            "size": "small"}, "priority": .8},
         {"behaviour": "collect", "target": {"colour": "pink", "shape": None,
             "size": "small"}, "priority": .8},
     ]
@@ -2780,7 +3020,7 @@ def test_critical_resource_threshold_dynamically_promotes_and_restores_target_pr
     cpu.player = Object(1, (100, 100), 12, .95, None)
     orange = Object(2, (160, 100), 12, .95, None)
     pink = Object(3, (120, 100), 12, .95, None)
-    cpu.visible = [("collect", ("orange", None, "small"), [orange], .55),
+    cpu.visible = [("collect", ("orange", None, "small"), [orange], .8),
         ("collect", ("pink", None, "small"), [pink], .8)]
 
     cpu.apply_measurement_feedback({"request_id": "low-battery", "reward": 0,
@@ -2789,6 +3029,7 @@ def test_critical_resource_threshold_dynamically_promotes_and_restores_target_pr
 
     cpu.apply_measurement_feedback({"request_id": "battery-recovered", "reward": 0,
         "indicator_values": [{"name": "Battery", "value": 20, "max_value": 50}]})
+    cpu.selected_target = None
     assert cpu.targets()[0][1] == ("pink", None, "small")
 
 
@@ -2954,7 +3195,8 @@ def test_v8_prompt_aligns_priority_with_resource_urgency_and_refreshes_findings(
     assert "same immediate objective" in prompt
     assert "if you describe a resource as critical" in prompt
     assert "threshold must activate at its current measured value" in prompt
-    assert "highest priority" in prompt
+    assert "ordinary strategic priority" in prompt
+    assert "temporary survival urgency" in prompt
     assert "reassess" in prompt
     assert "contradicted" in prompt
 
@@ -3110,7 +3352,7 @@ def test_behaviour_choice_returns_the_evaluated_action_for_execution():
         [Object(2, (175, 100), 10, .95, None)], .7)]
     calls = []
 
-    def evaluate(step, targets, navigation=None, prediction_horizon=None):
+    def evaluate(step, targets, navigation=None, prediction_horizon=None, **_kwargs):
         calls.append((step, targets))
         changed = {**step, "keys": ["ArrowLeft"], "mouse_buttons": ["left"]}
         return changed, 1.0, .9, ("collect",)
@@ -3147,7 +3389,7 @@ def test_decide_native_dispatches_the_same_behaviour_candidate_it_scored():
         policy.behaviour.install(_strategy())
         evaluated = []
 
-        def evaluate(step, targets, navigation=None, prediction_horizon=None):
+        def evaluate(step, targets, navigation=None, prediction_horizon=None, **_kwargs):
             evaluated.append((step, targets))
             return {**step, "keys": ["ArrowLeft"], "mouse_buttons": ["left"],
                 "mouse_position": [.4, .5]}, 1.0, .9, ("collect",)
@@ -3343,7 +3585,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.2.10-GCA-Starter"
+    assert label == "V4.4.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -3362,11 +3604,423 @@ def test_v4_registry_constructs_independent_policy():
     profile = _version_execution_profile(label)
     policy = _default_harness_factory({"agent_kind": "gcastarter",
                                       "gcastarter_architecture": profile["starter_architecture"],
+                                      "gcav4_agent_version": profile["starter_version"],
                                       "gcav4_backend": "cpu"})
     assert isinstance(policy, GcaV4Policy)
     assert policy.cpu_only
     assert policy.strategic_prompt_variant == "v8"
+    assert policy._decision(None, "version-check").decision.provider_metadata[
+        "agent_version"] == profile["starter_version"]
     assert policy.explorer.__class__.__module__ == "agents._gcav4.cpu"
+
+
+def test_spatial_evaluation_keeps_multiple_objects_and_changes_dispatched_action():
+    from agents._gcav4.agent import GcaV4Policy
+    from agents._gcav4.perception import Object
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    controller = policy.behaviour
+    policy._game_info = {"controls": "", "description": "", "width": 300, "height": 200}
+    policy._viewport = (300, 200)
+    strategy = _strategy(mode="fixed")
+    strategy["guidance"] = [
+        {"behaviour": "collect", "target": {"colour": "orange", "shape": None,
+            "size": "small"}, "priority": .8},
+        {"behaviour": "avoid", "target": {"colour": "red", "shape": None,
+            "size": "small"}, "priority": .9},
+    ]
+    controller.install(strategy)
+    controller.viewport = (300, 200)
+    controller.player = Object(1, (150, 100), 12, .95, None)
+    controller.visible = [
+        ("collect", ("orange", None, "small"), [Object(2, (230, 100), 12, .95, None)], .8),
+        ("avoid", ("red", None, "small"), [Object(3, (150, 40), 12, .95, None)], .9),
+    ]
+    targets = controller.targets()
+    assert len(targets) == 2
+    spatial = controller.spatial_cost_map(targets, .2)
+    scores = {arm: 1.0 for arm in policy.explorer.arms}
+    selection = policy.behaviour_choice(scores)
+    assert selection["arm"] == ("keys", ("ArrowRight",))
+    proposed, spatial_score, _, _ = controller.evaluate(selection["step"], targets,
+        spatial_field=spatial)
+    _without_spatial, baseline_score, _, _ = controller.evaluate(selection["step"], targets,
+        spatial_field=spatial * 0)
+    assert spatial_score > baseline_score
+    assert proposed["keys"] == selection["step"]["keys"]
+    assert controller.dispatched(selection["step"], selection["kinds"],
+        action_id="spatial-dispatch", targets=selection["targets"])
+    assert len(controller.action_targets["spatial-dispatch"]) == 2
+
+
+def test_confirmed_movement_updates_duration_and_velocity_dynamics():
+    from agents._gcav4.behaviour import BehaviourController, Movement
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    controller.viewport = (300, 200)
+    controller.player = Object(1, (110, 100), 12, .95, None)
+    controller.now = 1.7
+    controller.pending = Movement(("ArrowRight",), (100, 100), .5, (), .95,
+        (110, 100), confirmed_at=.8, action_id="dynamics")
+    controller._feedback("completed", "dynamics")
+    model = controller.movement_dynamics[("ArrowRight",)]
+    assert model[-1]["displacement"] == (10.0, 0.0)
+    assert model[-1]["duration_s"] > 0
+    assert model[-1]["velocity"] == (10.0 / model[-1]["duration_s"], 0.0)
+    assert controller.predict_action_trajectory(("ArrowRight",), .2)[-1] == (120.0, 100.0)
+
+    from agents._gcav4.agent import GcaV4Policy
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    policy.behaviour = controller
+    policy._game_info = {"controls": "", "description": "", "width": 300, "height": 200}
+    policy._viewport = (300, 200)
+    controller.visible = [("collect", ("orange", None, "small"),
+        [Object(2, (150, 100), 12, .95, None)], .8)]
+    selected = policy.behaviour_choice({("keys", ("ArrowRight",)): 1.0,
+        ("keys", ("ArrowLeft",)): 1.0})
+    assert selected["arm"] == ("keys", ("ArrowRight",))
+    assert controller.dispatched(selected["step"], selected["kinds"],
+        action_id="learned-motion-dispatch", targets=selected["targets"])
+    assert controller.pending.requested_duration_s == .2
+
+
+def test_attack_disappearance_is_inconclusive_until_associated_measurement():
+    from agents._gcav4.behaviour import BehaviourController, Movement
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    strategy = _strategy(mode="fixed")
+    strategy["guidance"] = [{"behaviour": "attack", "target": {
+        "colour": "red", "shape": None, "size": "small"}, "priority": .8}]
+    controller.install(strategy)
+    controller.player = Object(1, (100, 100), 12, .95, None)
+    controller.environment_motion_confidence = .9
+    target = Object(2, (120, 100), 12, .95, None)
+    controller.now = 1.0
+    controller.pending = Movement((), (100, 100), .5,
+        (("attack", ("red", None, "small"), target, .8),), .95,
+        (100, 100), confirmed_at=.8, strategies=("attack",), action_id="attack-action")
+    controller.visible = []
+    feedback = controller._feedback("completed", "attack-action")
+    outcome = feedback["outcomes"][0]
+    assert outcome["effect_inconclusive"]
+    assert not outcome["achievement_confirmed"]
+    assert controller.pending_achievement_confirmations[
+        ("attack", ("red", None, "small"), 2)]["attack-action"][
+            "visual_effect_observed"]
+
+
+def test_attack_achievement_uses_correlated_indicator_direction():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    strategy = _strategy()
+    descriptor = {"colour": "red", "shape": None, "size": "small"}
+    strategy["guidance"] = [{"behaviour": "attack", "target": descriptor,
+        "priority": .8}]
+    strategy["outcome_associations"] = [{"behaviour": "attack", "target": descriptor,
+        "indicators": ["Enemy health"], "expected_change": "decrease"}]
+    controller.install(strategy)
+    controller.player = Object(1, (100, 100), 12, .95, None)
+    target = Object(2, (140, 100), 12, .95, None)
+    controller.visible = [("attack", ("red", None, "small"), [target], .8)]
+    assert controller.dispatched(_step("ArrowRight"), ("attack",),
+        action_id="attack-measurement", targets=controller.targets())
+    result = controller.apply_measurement_feedback({"request_id": "attack-observed",
+        "attributed_action_ids": ["attack-measurement"],
+        "attributed_action_ids_by_indicator": {"Enemy health": ["attack-measurement"]},
+        "indicator_changes": {"Enemy health": -5}, "resource_indicator_changes": {}})
+    assert result[0]["achievement_confirmed"]
+    assert result[0]["outcome"] == "achievement_confirmed"
+
+
+def test_behavior_sequence_contract_and_condition_driven_stage_progression():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+    from agents._gcav4.prompt_v8 import validate
+
+    strategy = _strategy()
+    strategy["guidance"] = [{"behaviour": "interact", "target": {
+        "colour": "orange", "shape": None, "size": "small"}, "priority": .8}]
+    strategy["controls"]["interact"] = {"key": "Space", "mouse_button": None}
+    strategy["behaviour_sequence"] = [{"id": "approach-then-use", "behaviour": "interact",
+        "target": {"colour": "orange", "shape": None, "size": "small"},
+        "start_conditions": [{"kind": "distance", "target": {
+            "colour": "orange", "shape": None, "size": "small"}, "indicator": None,
+            "operator": "le", "value": 30, "relation": None, "outcome": None}],
+        "success_conditions": [{"kind": "action_outcome", "target": None,
+            "indicator": None, "operator": "eq", "value": None, "relation": None,
+            "outcome": "achievement_confirmed"}],
+        "interrupt_conditions": [], "max_attempts": 2}]
+    accepted = validate(strategy, {"ArrowRight", "ArrowUp", "ArrowLeft", "Space"}, {"left"})
+    from agents._gcav4.agent import GcaV4Policy
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    policy._game_info = {"controls": "", "description": "", "width": 300, "height": 200}
+    policy._viewport = (300, 200)
+    controller = policy.behaviour
+    controller.install(accepted)
+    controller.viewport = (300, 200)
+    controller.player = Object(1, (100, 100), 12, .95, None)
+    target = Object(2, (110, 100), 12, .95, None)
+    controller.visible = [("interact", ("orange", None, "small"), [target], .7)]
+    assert controller.targets()[0][0] == "interact"
+    selection = policy.behaviour_choice({("keys", ("ArrowRight",)): 1.0})
+    assert "Space" in selection["step"]["keys"]
+    assert "interact" in selection["kinds"]
+    assert controller.dispatched(selection["step"], selection["kinds"],
+        action_id="sequence-action", targets=selection["targets"])
+    controller.last_action_outcome = "achievement_confirmed"
+    controller._advance_behaviour_sequence()
+    assert controller.behaviour_sequence_state[0]["state"] == "succeeded"
+
+
+def test_v4_episode_memory_is_in_prompt_and_consolidated_at_episode_end(tmp_path):
+    import asyncio
+
+    from agents._gcav4.agent import GcaV4Policy
+    from agents._gcav4.strategy import Strategy
+
+    memory_path = tmp_path / "strategic.md"
+    policy = GcaV4Policy({"gcav4_backend": "cpu", "gcav4_memory_path": str(memory_path)})
+    policy._persistent_memory = "Prior lesson: short movement bursts improved control."
+    policy._episode_memory = [{"id": "lesson-1", "category": "TECHNIQUES",
+        "content": "Verified approach then interact produced a resource increase."}]
+    snapshot = {"guidance": {}, "measurements": {}, "controls": {}, "feedback": {},
+        "game_name": "test", "game_rules": "Move", "notes": "", "gameplay_plan": "",
+        "objective_indicators": [], "max_words": 100, "model": "gca-v8",
+        "memory": {"persistent_semantic": policy._persistent_memory,
+            "episode": policy._episode_memory}}
+    prompt = Strategy._build_prompt(snapshot)
+    assert "short movement bursts" in prompt
+    assert "resource increase" in prompt
+    asyncio.run(policy.finish_episode())
+    assert "approach then interact" in memory_path.read_text(encoding="utf-8")
+
+
+def test_moka_candidate_records_include_ids_boxes_centres_and_motion():
+    from agents._gcav4.perception import Detector
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.visible = [("collect", ("orange", None, "small"), [
+        Object(7, (31, 42), 18, .9, (2, -1), velocity=(4, -2), bbox=(22, 35, 18, 14))
+    ], .8)]
+    candidates = controller.visual_candidates("observation-1")
+    assert candidates == [{"candidate_id": "c1", "detector_id": 7,
+        "descriptor": {"colour": "orange", "shape": None, "size": "small"},
+        "bbox": [22, 35, 18, 14], "centre": [31, 42],
+        "displacement": [2, -1], "velocity": [4, -2],
+        "behaviours": ["collect"], "observation_id": "observation-1"}]
+
+
+def test_moka_candidate_annotation_marks_boxes_with_response_ids():
+    from PIL import Image
+    from agents._gcav4.visual_annotation import annotate_candidates
+
+    image = Image.new("RGB", (120, 80), "black")
+    annotated = annotate_candidates(image, [{"candidate_id": "c1",
+        "bbox": [20, 20, 30, 20]}])
+    assert annotated.size == image.size
+    assert annotated.tobytes() != image.tobytes()
+
+
+def test_v8_semantic_object_identification_validates_candidate_role_and_bbox():
+    from agents._gcav4.prompt_v8 import validate
+
+    response = _strategy()
+    response["semantic_objects"] = [{"candidate_id": "c1", "object_type": "battery",
+        "gameplay_role": "survival resource", "behaviour": "collect",
+        "target": {"colour": "orange", "shape": None, "size": "small"},
+        "priority": .9, "bbox_normalized": [.2, .3, .1, .08]}]
+    accepted = validate(response, {"ArrowRight", "ArrowUp", "ArrowLeft"}, {"left"})
+    assert accepted["semantic_objects"][0]["candidate_id"] == "c1"
+    assert any(row["behaviour"] == "collect" and
+        row["target"]["colour"] == "orange" for row in accepted["guidance"])
+
+
+def test_semantic_template_recognizes_animated_colour_change_and_reacquires_track():
+    import cv2
+    import numpy as np
+    from agents._gcav4.perception import Detector
+
+    first = np.zeros((100, 120, 3), np.uint8)
+    cv2.rectangle(first, (15, 30), (34, 47), (0, 130, 255), -1)
+    detector = Detector()
+    initial = detector.detect(first, ("orange", None, "small"), now=1.0)
+    assert len(initial) == 1
+    detector.learn_appearance(first, ("orange", None, "small"), initial[0].bbox,
+        track_id=initial[0].id)
+
+    changed = np.zeros_like(first)
+    cv2.rectangle(changed, (26, 30), (45, 47), (122, 122, 122), -1)
+    reacquired = detector.detect(changed, ("orange", None, "small"), now=1.2)
+    assert len(reacquired) == 1
+    assert reacquired[0].id == initial[0].id
+    assert reacquired[0].point[0] > initial[0].point[0]
+    assert reacquired[0].confidence > .65
+
+
+def test_appearance_template_descriptor_limit_evicts_oldest_without_failure():
+    import cv2
+    import numpy as np
+    from agents._gcav4.perception import Detector, MAX_APPEARANCE_DESCRIPTORS
+
+    frame = np.zeros((40, 40, 3), np.uint8)
+    cv2.rectangle(frame, (10, 10), (25, 25), (0, 130, 255), -1)
+    detector = Detector()
+    descriptors = [(colour, shape, "small") for colour in
+        ("red", "orange", "yellow", "green", "cyan", "blue", "purple")
+        for shape in (None, "round")][:MAX_APPEARANCE_DESCRIPTORS + 1]
+    for index, descriptor in enumerate(descriptors, start=1):
+        assert detector.learn_appearance(frame, descriptor, (10, 10, 16, 16),
+            track_id=index)
+
+    assert len(detector.appearance_templates) == MAX_APPEARANCE_DESCRIPTORS
+    assert descriptors[0] not in detector.appearance_templates
+    assert descriptors[-1] in detector.appearance_templates
+    assert all(key[0] != descriptors[0] for key in detector.track_appearance_templates)
+
+
+def test_semantic_grounding_learns_candidate_appearance_and_prompt_exposes_candidate(tmp_path):
+    from PIL import Image
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+    from agents._gcav4.strategy import Strategy
+
+    frame = np.zeros((80, 100, 3), np.uint8)
+    cv2.rectangle(frame, (20, 25), (39, 42), (0, 130, 255), -1)
+    controller = BehaviourController()
+    controller.visible = [("collect", ("orange", None, "small"), [
+        Object(7, (30, 34), 20, .9, None, bbox=(20, 25, 20, 18))], .8)]
+    candidates = controller.visual_candidates("frame-1")
+    controller.register_semantic_objects([{"candidate_id": "c1", "object_type": "battery",
+        "gameplay_role": "survival resource", "behaviour": "collect", "priority": .9,
+        "target": {"colour": "orange", "shape": None, "size": "small"},
+        "bbox_normalized": None}], candidates, frame)
+    assert controller.semantic_objects[("orange", None, "small")][0]["object_type"] == "battery"
+    assert len(controller.detector.appearance_templates[("orange", None, "small")]) == 1
+
+    image_path = tmp_path / "frame.png"
+    Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)).save(image_path)
+    images = Strategy._prepare_frames([(1.0, "frame-1", image_path)], max_images=1,
+        candidates=candidates, source_observation_id="frame-1")
+    annotated = Image.open(__import__("io").BytesIO(images[0][1])).convert("RGB")
+    assert annotated.size == (100, 80)
+    assert annotated.tobytes() != Image.open(image_path).convert("RGB").tobytes()
+
+    prompt = Strategy._build_prompt({"guidance": {"guidance": []}, "measurements": {},
+        "controls": {}, "game_name": "test", "game_rules": "Collect", "notes": "",
+        "gameplay_plan": "Collect battery", "objective_indicators": [], "max_words": 50,
+        "feedback": {}, "memory": {}, "visual_candidates": candidates})
+    assert '"candidate_id":"c1"' in prompt
+    assert '"detector_id":7' in prompt
+
+
+def test_strategy_harvest_binds_semantics_to_submitted_candidate_and_commits_template():
+    from types import SimpleNamespace
+    import asyncio
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    events = []
+    policy._emit_debug_event = lambda name, payload: events.append((name, payload))
+    controls = SimpleNamespace(allowed_keys={"x"}, allow_clicks=False,
+        start_keys=(), restart_keys=(), lifecycle_keys=())
+    player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
+    asyncio.run(policy.activate(SimpleNamespace(game=SimpleNamespace(player=player))))
+    accepted = _strategy()
+    accepted["controls"]["movement"] = [{"key": "x", "direction": "right"}]
+    policy.behaviour.install(_strategy())
+    frame = _frame()
+    policy.behaviour.observe(frame, 1.0)
+    candidates = policy.behaviour.visual_candidates("obs-1")
+    orange = next(row for row in candidates if row["descriptor"]["colour"] == "orange")
+    accepted["semantic_objects"] = [{"candidate_id": orange["candidate_id"], "object_type": "battery",
+        "gameplay_role": "survival resource", "behaviour": "collect",
+        "target": {"colour": "orange", "shape": None, "size": "small"},
+        "priority": .9, "bbox_normalized": None}]
+    assert orange["candidate_id"] in {row["candidate_id"] for row in candidates}
+
+    class CompletedTask:
+        def done(self):
+            return True
+        def result(self):
+            return (({"parsed": accepted, "usage": {}}, .2), 120)
+
+    policy.strategy.inflight = CompletedTask()
+    policy.strategy.source = {"request_id": "semantic-response", "score_generation": 0,
+        "source_observation_id": "obs-1", "source_timestamp_s": 1.0,
+        "visual_candidates": candidates}
+    policy.strategy.source_frame = frame
+    policy.strategy.harvest(policy, SimpleNamespace(t=1.2))
+
+    assert policy.behaviour.semantic_objects.get(("orange", None, "small")), repr(events)
+    assert policy.behaviour.semantic_objects[("orange", None, "small")][-1][
+        "object_type"] == "battery"
+    assert policy.behaviour.detector.appearance_templates[("orange", None, "small")]
+    assert policy.behaviour.strategy["semantic_objects"][0]["candidate_id"] == orange[
+        "candidate_id"]
+    policy.behaviour.observe(frame, 1.3)
+    tracked = next(obj for behaviour, descriptor, objects, _priority
+        in policy.behaviour.visible if behaviour == "collect" and descriptor[0] == "orange"
+        for obj in objects)
+    assert tracked.object_type == "battery"
+    assert tracked.gameplay_role == "survival resource"
+
+
+def test_semantic_behaviour_and_priority_affect_existing_target_selection():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    controller.player = Object(1, (30, 30), 12, .95, None)
+    target = Object(8, (90, 30), 18, .95, None, object_type="hazard",
+        gameplay_role="immediate threat", semantic_behaviour="avoid",
+        semantic_priority=.95)
+    descriptor = ("orange", None, "small")
+    controller.visible = [("collect", descriptor, [target], .8),
+        ("avoid", descriptor, [target], .5)]
+
+    selected = controller.targets()
+    assert selected[0][0] == "avoid"
+    assert selected[0][3] == .95
+
+
+def test_similar_candidate_semantics_remain_bound_to_their_tracker_ids():
+    from agents._gcav4.behaviour import BehaviourController
+
+    frame = np.zeros((80, 120, 3), np.uint8)
+    cv2.circle(frame, (30, 40), 9, (0, 130, 255), -1)
+    cv2.circle(frame, (85, 40), 9, (0, 130, 255), -1)
+    controller = BehaviourController()
+    descriptor = {"colour": "orange", "shape": None, "size": "small"}
+    candidates = [
+        {"candidate_id": "c1", "detector_id": 4, "descriptor": descriptor,
+            "bbox": [21, 31, 18, 18]},
+        {"candidate_id": "c2", "detector_id": 9, "descriptor": descriptor,
+            "bbox": [76, 31, 18, 18]},
+    ]
+    controller.register_semantic_objects([
+        {"candidate_id": "c1", "object_type": "battery", "gameplay_role": "resource",
+            "behaviour": "collect", "priority": .9, "target": descriptor,
+            "bbox_normalized": None},
+        {"candidate_id": "c2", "object_type": "hazard", "gameplay_role": "threat",
+            "behaviour": "avoid", "priority": .8, "target": descriptor,
+            "bbox_normalized": None},
+    ], candidates, frame)
+
+    assert controller.semantic_tracks[(('orange', None, 'small'), 4)][
+        "object_type"] == "battery"
+    assert controller.semantic_tracks[(('orange', None, 'small'), 9)][
+        "object_type"] == "hazard"
+    controller.reset_episode_context()
+    assert not controller.semantic_tracks
+    assert not controller.semantic_objects
 
 
 def test_capability_health_requires_observed_v4_success():

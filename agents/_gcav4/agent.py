@@ -18,6 +18,11 @@ class GcaV4Policy(GcaV4GameplayMixin):
     def __init__(self, config: Mapping[str, Any] | None = None):
         self._config = dict(config or {})
         config = self._config
+        from .strategic_memory import DEFAULT_MEMORY_PATH
+        self._memory_path = Path(config.get("gcav4_memory_path", DEFAULT_MEMORY_PATH))
+        self._persistent_memory = ""
+        self._episode_memory = []
+        self._memory_consolidated = False
         self.backend = str(config.get("gcav4_backend", "gamescaling"))
         self.cpu_only = self.backend == "cpu"
         if not self.cpu_only and self.backend not in {"codex_app_server", "gamescaling"}:
@@ -92,6 +97,10 @@ class GcaV4Policy(GcaV4GameplayMixin):
 
     async def activate(self, context) -> None:
         self._context = context
+        from .strategic_memory import load_memory
+        self._persistent_memory = await asyncio.to_thread(load_memory, self._memory_path)
+        self._episode_memory = []
+        self._memory_consolidated = False
         game = getattr(context, "game", None)
         player = getattr(game, "player", None)
         player_context = getattr(player, "context", None)
@@ -149,6 +158,7 @@ class GcaV4Policy(GcaV4GameplayMixin):
 
     async def finish_episode(self) -> None:
         await self.strategy.close(self)
+        await self._consolidate_episode_memory()
         task = self._ocr_task
         if task is not None and not task.done():
             await asyncio.gather(task, return_exceptions=True)
@@ -157,6 +167,23 @@ class GcaV4Policy(GcaV4GameplayMixin):
             await asyncio.to_thread(writer.close)
             if self.client is not None:
                 self.client.debug_writer = None
+
+    async def _consolidate_episode_memory(self) -> None:
+        if self._memory_consolidated:
+            return
+        self._memory_consolidated = True
+        # Persist only mechanics/tactics backed by a confirmed in-episode outcome.
+        # LLM hypotheses remain episode-scoped until visual/objective evidence
+        # validates them.
+        lessons = [f"{row['category']}: {row['content']}" for row in
+            self._episode_memory if row.get("category") == "TECHNIQUES" and
+            str(row.get("content", "")).startswith("Verified ")]
+        if not lessons:
+            return
+        from .strategic_memory import add_transferable_lessons
+        result = await asyncio.to_thread(add_transferable_lessons, self._memory_path,
+            lessons, system_prompts=(SYSTEM,))
+        self._persistent_memory = str(result.get("memory", ""))
 
     async def close(self) -> None:
         await self.finish_episode()
