@@ -1,5 +1,5 @@
 """Episode-local colour components and short-range track association."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from collections import deque
 from itertools import count
 from math import dist, exp, hypot, pi, sqrt
@@ -24,6 +24,8 @@ SIZE_DIMENSION_RANGES = {
 }
 MAX_APPEARANCE_DESCRIPTORS = 12
 MAX_APPEARANCE_EXAMPLES = 4
+MIN_SHAPE_COMPATIBILITY = {"round": .28, "rectangular": .65, "elongated": .58}
+MIN_TEMPLATE_VARIANCE = 4.0
 
 
 @dataclass(frozen=True)
@@ -48,6 +50,10 @@ class Object:
     semantic_behaviour: str | None = None
     semantic_priority: float | None = None
     semantic_action: str | None = None
+    detector_provenance: tuple | None = None
+    appearance_signature: tuple[float, ...] | None = None
+    displacement_start_at: float | None = None
+    displacement_end_at: float | None = None
 
     def predicted_point(self, seconds):
         seconds = max(0.0, float(seconds))
@@ -89,6 +95,7 @@ class _TrackState:
     def predict(self, timestamp):
         dt = max(0.0, float(timestamp) - self.timestamp)
         if dt:
+            previous_position = tuple(float(value) for value in self.state[:2, 0])
             transition = np.array(((1, 0, dt, 0), (0, 1, 0, dt),
                                    (0, 0, 1, 0), (0, 0, 0, 1)), dtype=float)
             q = 25.0
@@ -100,6 +107,10 @@ class _TrackState:
             self.state = transition @ self.state
             self.covariance = transition @ self.covariance @ transition.T + noise
             self.timestamp = float(timestamp)
+            dx = float(self.state[0, 0]) - previous_position[0]
+            dy = float(self.state[1, 0]) - previous_position[1]
+            x, y, width, height = self.bbox
+            self.bbox = (int(round(x + dx)), int(round(y + dy)), width, height)
         return tuple(float(value) for value in self.state[:2, 0])
 
     def update(self, point, size, confidence, timestamp, bbox=None):
@@ -125,7 +136,8 @@ class _TrackState:
         self.missed = 0
 
     def as_object(self, displacement=None, measured_point=None,
-                  appearance_similarity=None):
+                  appearance_similarity=None, displacement_start_at=None,
+                  displacement_end_at=None):
         position_sigma = sqrt(max(0.0, float(np.trace(self.covariance[:2, :2]) / 2)))
         velocity_sigma = sqrt(max(0.0, float(np.trace(self.covariance[2:, 2:]) / 2)))
         confidence = self.confidence * exp(-position_sigma / max(18.0, self.size * 1.5))
@@ -139,7 +151,9 @@ class _TrackState:
              float(self.covariance[2, 2]), float(self.covariance[3, 3]),
              float(self.covariance[0, 2]), float(self.covariance[1, 3])),
             filtered_point=tuple(float(value) for value in self.state[:2, 0]),
-            bbox=self.bbox, appearance_similarity=appearance_similarity)
+            bbox=self.bbox, appearance_similarity=appearance_similarity,
+            displacement_start_at=displacement_start_at,
+            displacement_end_at=displacement_end_at)
 
 
 class Detector:
@@ -188,12 +202,15 @@ class Detector:
         cv2.normalize(histogram, histogram, alpha=1.0, norm_type=cv2.NORM_L1)
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         template = cv2.resize(gray, (28, 28), interpolation=cv2.INTER_AREA)
+        template_variance = float(np.var(template))
         _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         moments = cv2.moments(binary)
         hu = cv2.HuMoments(moments).flatten()
         hu = tuple(float(-np.sign(value) * np.log10(abs(value) + 1e-30)) for value in hu)
         return {"histogram": histogram, "template": template,
             "template_raw": gray.copy(), "hu": hu,
+            "template_variance": template_variance,
+            "template_valid": template_variance >= MIN_TEMPLATE_VARIANCE,
             "aspect": float((x2 - x1) / max(1, y2 - y1)),
             "size": (object_width, object_height),
             "offset": (x1 - max(0, x1 - pad_x), y1 - max(0, y1 - pad_y))}
@@ -206,21 +223,131 @@ class Detector:
         for example in examples:
             hist = (cv2.compareHist(sample["histogram"], example["histogram"],
                 cv2.HISTCMP_CORREL) + 1.0) * .5
-            template = float(cv2.matchTemplate(sample["template"],
-                example["template"], cv2.TM_CCOEFF_NORMED)[0, 0])
-            template = max(0.0, min(1.0, (template + 1.0) * .5))
+            template_valid = (sample.get("template_valid", False) and
+                example.get("template_valid", False))
+            if template_valid:
+                correlation = float(cv2.matchTemplate(sample["template"],
+                    example["template"], cv2.TM_CCOEFF_NORMED)[0, 0])
+                template = max(0.0, min(1.0, (correlation + 1.0) * .5))
+            else:
+                template = None
             shape_distance = sum(abs(a - b) for a, b in zip(sample["hu"], example["hu"]))
             shape = float(np.exp(-shape_distance * .08))
             aspect = float(np.exp(-abs(np.log(max(1e-6,
                 sample["aspect"] / max(1e-6, example["aspect"]))))))
-            scores.append(.42 * template + .28 * max(0.0, hist) + .20 * shape + .10 * aspect)
+            if template is None:
+                scores.append((.28 * max(0.0, hist) + .20 * shape + .10 * aspect) / .58)
+            else:
+                scores.append(.42 * template + .28 * max(0.0, hist) + .20 * shape + .10 * aspect)
         return max(scores)
+
+    @staticmethod
+    def _shape_fit(shape, width, height, fill, circularity, corners):
+        ratio = min(width, height) / max(1.0, max(width, height))
+        if shape == "round":
+            return .25 + .55 * circularity + .20 * min(1.0, corners / 8)
+        if shape == "rectangular":
+            corner_fit = max(0.0, 1.0 - abs(corners - 4) / 4.0)
+            return .25 + .35 * fill + .20 * ratio + .20 * corner_fit
+        if shape == "elongated":
+            return .35 + .65 * (1.0 - ratio)
+        return 1.0
+
+    @staticmethod
+    def _shape_compatible(shape, fit, width, height, circularity, corners):
+        if shape is None:
+            return True
+        if fit < MIN_SHAPE_COMPATIBILITY[shape]:
+            return False
+        ratio = min(width, height) / max(1.0, max(width, height))
+        if shape == "round":
+            return circularity >= .12
+        if shape == "rectangular":
+            return 3 <= corners <= 7
+        return ratio <= .50
+
+    @staticmethod
+    def _size_fit(size, width, height, frame_width, frame_height, shape):
+        expected = SIZE_DIMENSION_RANGES.get(size)
+        if expected is None:
+            return 1.0
+        dimension = ((max(width, height) if shape == "elongated" else min(width, height)) /
+            min(frame_width, frame_height))
+        lower, upper = expected
+        if dimension < lower:
+            return max(0.0, dimension / max(lower, 1e-9))
+        if dimension > upper:
+            return max(0.0, upper / dimension)
+        return 1.0
+
+    @staticmethod
+    def _colour_mask(hsv, colour):
+        height, width = hsv.shape[:2]
+        if colour in {"red", "orange", "yellow", "pink"}:
+            mask = np.zeros((height, width), np.uint8)
+            if colour == "red":
+                for low, high in HUES["red"]:
+                    mask |= cv2.inRange(hsv, (low, 150, 100), (high, 255, 255))
+            elif colour == "orange":
+                mask = cv2.inRange(hsv, (8, 65, 45), (23, 255, 255))
+            elif colour == "yellow":
+                mask = cv2.inRange(hsv, (24, 55, 45), (42, 255, 255))
+            else:
+                mask = cv2.inRange(hsv, (152, 55, 80), (179, 149, 255))
+                mask |= cv2.inRange(hsv, (0, 55, 80), (5, 149, 255))
+            return mask
+        if colour in {"white", "gray", "black"}:
+            ranges = {"white": (179, 255), "gray": (48, 178), "black": (0, 47)}
+            saturation = 55 if colour == "white" else 72 if colour == "black" else 55
+            low, high = ranges[colour]
+            return cv2.inRange(hsv, (0, 0, low), (179, saturation, high))
+        mask = np.zeros((height, width), np.uint8)
+        for low, high in HUES.get(colour, ()):
+            minimum_value = 32 if colour == "brown" else 55
+            mask |= cv2.inRange(hsv, (low, 75, minimum_value), (high, 255, 255))
+        return mask
+
+    @staticmethod
+    def _template_descriptor_compatibility(bgr, bbox, descriptor, template_similarity):
+        colour, shape, size = descriptor
+        x, y, width, height = bbox
+        image_height, image_width = bgr.shape[:2]
+        x1, y1 = max(0, x), max(0, y)
+        x2, y2 = min(image_width, x + width), min(image_height, y + height)
+        if x2 <= x1 or y2 <= y1:
+            return None
+        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+        colour_mask = Detector._colour_mask(hsv, colour)
+        crop = colour_mask[y1:y2, x1:x2]
+        colour_fit = float(np.count_nonzero(crop)) / max(1, crop.size)
+        if colour_fit < .025 and template_similarity < .94:
+            return None
+        contours, _ = cv2.findContours(crop, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if contours:
+            contour = max(contours, key=cv2.contourArea)
+            area = cv2.contourArea(contour)
+            perimeter = cv2.arcLength(contour, True)
+            circularity = min(1.0, 4 * pi * area / max(1.0, perimeter ** 2))
+            corners = len(cv2.approxPolyDP(contour, .04 * perimeter, True))
+            fill = min(1.0, float(area) / max(1, (x2 - x1) * (y2 - y1)))
+        else:
+            circularity, corners, fill = 0.0, 0, 0.0
+        shape_fit = Detector._shape_fit(shape, x2 - x1, y2 - y1,
+            fill, circularity, corners)
+        if not Detector._shape_compatible(shape, shape_fit, x2 - x1, y2 - y1,
+                circularity, corners):
+            return None
+        size_fit = Detector._size_fit(size, x2 - x1, y2 - y1,
+            image_width, image_height, shape)
+        if size_fit < .5:
+            return None
+        return shape_fit, size_fit, min(1.0, colour_fit * 4.0)
 
     def learn_appearance(self, bgr, descriptor, bbox, *, track_id=None):
         """Store multiple CPU appearance examples for a semantic visual type."""
         descriptor = tuple(descriptor)
         sample = self._appearance_features(bgr, bbox)
-        if sample is None:
+        if sample is None or not sample.get("template_valid", False):
             return False
         if descriptor not in self.appearance_templates and len(
                 self.appearance_templates) >= MAX_APPEARANCE_DESCRIPTORS:
@@ -243,6 +370,9 @@ class Detector:
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
         additions = []
         for example in examples:
+            if (not example.get("template_valid", False) or
+                    example.get("template_raw") is None):
+                continue
             template = example["template_raw"]
             if gray.shape[0] < template.shape[0] or gray.shape[1] < template.shape[1]:
                 continue
@@ -254,21 +384,27 @@ class Detector:
                 template_width, template_height = example["size"]
                 box_width = max(4, int(template_width))
                 box_height = max(4, int(template_height))
+                match_x, match_y = location
                 x = location[0] + int(example["offset"][0])
                 y = location[1] + int(example["offset"][1])
                 bbox = (x, y, box_width, box_height)
+                compatibility = self._template_descriptor_compatibility(
+                    bgr, bbox, descriptor, float(maximum))
                 center = (x + box_width / 2.0, y + box_height / 2.0)
                 overlaps = any(abs(center[0] - row[0][0]) <= max(box_width, row[4][2]) * .65
                     and abs(center[1] - row[0][1]) <= max(box_height, row[4][3]) * .65
                     for row in [*candidates, *additions])
-                if not overlaps:
-                    confidence = min(.97, .70 + .30 * float(maximum))
+                if not overlaps and compatibility is not None:
+                    shape_fit, size_fit, colour_fit = compatibility
+                    descriptor_fit = .25 + .30 * shape_fit + .30 * size_fit + .15 * colour_fit
+                    confidence = min(.97, max(.05,
+                        .65 + .35 * (.65 * float(maximum) + .35 * descriptor_fit)))
                     additions.append((center, max(box_width, box_height),
                         box_width * box_height, confidence, bbox))
                 cv2.rectangle(response,
-                    (max(0, x - 3), max(0, y - 3)),
-                    (min(response.shape[1] - 1, x + template.shape[1] + 3),
-                     min(response.shape[0] - 1, y + template.shape[0] + 3)), -1.0, -1)
+                    (max(0, match_x - 3), max(0, match_y - 3)),
+                    (min(response.shape[1] - 1, match_x + template.shape[1] + 3),
+                     min(response.shape[0] - 1, match_y + template.shape[0] + 3)), -1.0, -1)
         return sorted([*candidates, *additions], key=lambda row: -row[2])[:96]
 
     def has_track(self, descriptor, identifier):
@@ -358,13 +494,11 @@ class Detector:
             cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size)))
         count_labels, labels, stats, centers = cv2.connectedComponentsWithStats(mask)
         minimum = max(7, int(width * height * .000008))
-        expected_dimension = SIZE_DIMENSION_RANGES.get(size)
         candidates = []
         for index in range(1, count_labels):
             x, y, w, h, area = map(int, stats[index])
             if area < minimum or area / (width * height) > .24:
                 continue
-            ratio = min(w, h) / max(w, h)
             component = (labels[y:y+h, x:x+w] == index).astype(np.uint8)
             contours, _ = cv2.findContours(component, cv2.RETR_EXTERNAL,
                                             cv2.CHAIN_APPROX_SIMPLE)
@@ -374,24 +508,10 @@ class Detector:
                 max(1.0, perimeter ** 2))
             corners = len(cv2.approxPolyDP(contour, .04 * perimeter, True))
             fill = min(1.0, float(area) / max(1, w * h))
-            shape_fit = 1.0
-            if shape == "round":
-                shape_fit = .25 + .55 * circularity + .20 * min(1.0, corners / 8)
-            elif shape == "rectangular":
-                shape_fit = .25 + .45 * fill + .30 * ratio
-            elif shape == "elongated":
-                shape_fit = .35 + .65 * (1.0 - ratio)
-            dimension = min(w, h) / min(width, height)
-            if expected_dimension is None:
-                size_fit = 1.0
-            else:
-                lower, upper = expected_dimension
-                if dimension < lower:
-                    size_fit = max(0.0, dimension / max(lower, 1e-9))
-                elif dimension > upper:
-                    size_fit = max(0.0, upper / dimension)
-                else:
-                    size_fit = 1.0
+            shape_fit = self._shape_fit(shape, w, h, fill, circularity, corners)
+            if not self._shape_compatible(shape, shape_fit, w, h, circularity, corners):
+                continue
+            size_fit = self._size_fit(size, w, h, width, height, shape)
             # Colour establishes the candidate. Shape and size adjust confidence
             # without acting as brittle gates for animated or irregular sprites.
             confidence = .65 + .30 * (.15 + .25 * shape_fit + .60 * size_fit)
@@ -485,13 +605,24 @@ class Detector:
                 states[identifier] = state
                 matched.add(identifier)
                 delta = None
+                displacement_start_at = None
+                displacement_end_at = None
             else:
+                displacement_start_at = state.last_observed_at
                 delta = tuple(a - b for a, b in
                     zip(point, state.last_observed_point))
                 state.update(point, diameter,
                     min(.99, confidence + (.04 if area >= 12 else 0.0)), now, bbox)
-            current.append(state.as_object(delta, measured_point=point,
-                appearance_similarity=similarity))
+                displacement_end_at = now
+            sample = appearance_features[index]
+            signature = None if sample is None else tuple(float(value) for value in
+                np.concatenate((sample["histogram"].reshape(-1),
+                    cv2.resize(sample["template"], (8, 8)).reshape(-1) / 255.0)))
+            current.append(replace(state.as_object(delta, measured_point=point,
+                appearance_similarity=similarity,
+                displacement_start_at=displacement_start_at,
+                displacement_end_at=displacement_end_at), detector_provenance=descriptor,
+                appearance_signature=signature))
         dormant = {}
         for identifier, state in tuple(states.items()):
             if identifier not in matched and state.missed < self.max_missed_observations:

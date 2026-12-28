@@ -77,6 +77,8 @@ class GcaV4Policy(GcaV4GameplayMixin):
         self.explorer = V4UCBExplorer(seed=self._explorer_seed)
         self.behaviour = BehaviourController()
         self._v9_objects = {}
+        self._v9_object_aliases = {}
+        self._v9_rejections = []
         self._initialize_configuration(config)
         self._configure_behaviour_stage_timing()
         self._start_restart = None
@@ -154,6 +156,8 @@ class GcaV4Policy(GcaV4GameplayMixin):
             allow_mouse=self._allow_mouse, discrete_movement=discrete_movement)
         self.behaviour = BehaviourController()
         self._v9_objects = {}
+        self._v9_object_aliases = {}
+        self._v9_rejections = []
         self._configure_behaviour_stage_timing()
         self._start_restart = __import__("agents._gcav4.start_restart", fromlist=["StartRestart"]).StartRestart(asynchronous_ocr=True)
         self._lifecycle_state = "unknown"

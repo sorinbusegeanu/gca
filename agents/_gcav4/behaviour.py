@@ -139,6 +139,8 @@ class BehaviourController:
         self.observation_id = None
         self.track_id = None
         self.track_votes = {}
+        self.action_intervals = {}
+        self.perception_counts = {}
         self.last_descriptor_action_alignment = 0.0
         self.motion_detector = Detector()
         self.motion_votes = {}
@@ -208,6 +210,7 @@ class BehaviourController:
         if localization_changed:
             self.track_id = None
             self.track_votes.clear()
+            self.action_intervals.clear()
             self.motion_detector = Detector()
             self.motion_votes.clear()
             self.motion_id = None
@@ -254,7 +257,8 @@ class BehaviourController:
 
     @classmethod
     def _same_tracked_component(cls, player, obj, player_descriptor, descriptor):
-        if player_descriptor == descriptor and player.id == obj.id:
+        if (player.id == obj.id and player.detector_provenance is not None and
+                player.detector_provenance == obj.detector_provenance):
             return True
         return cls._same_physical_detection(player, obj, player_descriptor, descriptor)
 
@@ -262,17 +266,18 @@ class BehaviourController:
     def _same_physical_detection(cls, first, second, first_descriptor, second_descriptor):
         first_descriptor = tuple(first_descriptor or ())
         second_descriptor = tuple(second_descriptor or ())
-        if first_descriptor == second_descriptor:
-            return first.id == second.id
-        appearance_compatible = all(a is None or b is None or a == b
-            for a, b in zip(first_descriptor, second_descriptor))
-        if not appearance_compatible:
-            first_similarity, second_similarity = (first.appearance_similarity,
-                second.appearance_similarity)
-            appearance_compatible = (first_similarity is not None and
-                second_similarity is not None and first_similarity >= .65 and
-                second_similarity >= .65 and
-                abs(first_similarity - second_similarity) <= .12)
+        shared_component = (first.id == second.id and
+            first.detector_provenance is not None and
+            first.detector_provenance == second.detector_provenance)
+        if shared_component:
+            return True
+        appearance_compatible = False
+        if first.appearance_signature is not None and second.appearance_signature is not None:
+            a = np.asarray(first.appearance_signature, dtype=float)
+            b = np.asarray(second.appearance_signature, dtype=float)
+            denominator = hypot(float(np.linalg.norm(a)), float(np.linalg.norm(b)))
+            appearance_compatible = (a.shape == b.shape and denominator > 0 and
+                float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b))) >= .985)
         if not appearance_compatible:
             return False
         if first.bbox is not None and second.bbox is not None:
@@ -281,13 +286,13 @@ class BehaviourController:
             second_size = max(1.0, hypot(second.bbox[2], second.bbox[3]))
             size_ratio = max(first_size, second_size) / min(first_size, second_size)
             centre_distance = dist(first.point, second.point)
-            compatible_geometry = (size_ratio <= 1.45 and
+            compatible_geometry = (size_ratio <= 1.35 and
                 centre_distance <= max(3.0, min(first_size, second_size) * .25) and
                 (iou >= .35 or centre_distance <= 2.0))
         else:
             size_ratio = max(first.size, second.size, 1.0) / max(
                 min(first.size, second.size), 1.0)
-            compatible_geometry = (size_ratio <= 1.4 and
+            compatible_geometry = (size_ratio <= 1.3 and
                 dist(first.point, second.point) <= max(3.0,
                     min(first.size, second.size) * .25))
         return compatible_geometry
@@ -472,6 +477,7 @@ class BehaviourController:
         self.evidence.clear()
         self.track_id = None
         self.track_votes.clear()
+        self.action_intervals.clear()
         self.last_descriptor_action_alignment = 0.0
         self.motion_votes.clear()
         self.motion_id = None
@@ -506,7 +512,19 @@ class BehaviourController:
         return tuple(sorted(key for key in step.get("keys", ())
                             if any(key == row["key"] for row in bindings)))
 
-    def _player(self, objects, keys):
+    @staticmethod
+    def _displacement_matches_interval(item, action_interval):
+        if action_interval is None:
+            return True
+        start = item.displacement_start_at
+        end = item.displacement_end_at
+        if not isinstance(start, (int, float)) or not isinstance(end, (int, float)):
+            return False
+        action_start, action_end = action_interval
+        return (float(end) >= float(action_start) - .05 and
+            float(start) <= float(action_end) + .05 and float(end) >= float(start))
+
+    def _player(self, objects, keys, action_interval=None):
         if not objects:
             self.last_descriptor_action_alignment = 0.0
             return None
@@ -514,18 +532,30 @@ class BehaviourController:
         direction = np.sum([DIRECTION[row["direction"]] for row in vectors
                             if row["key"] in keys], axis=0) if keys else None
         self.last_descriptor_action_alignment = 0.0
-        self.track_votes = {item.id: self.track_votes.get(item.id, 0.0) * .85
-            for item in objects}
+        votes = {}
+        for item in objects:
+            prior = self.track_votes.get(item.id, 0.0) * .85
+            alignment = None
+            temporal_match = self._displacement_matches_interval(item, action_interval)
+            if (temporal_match and direction is not None and hypot(*direction) and
+                    item.displacement is not None):
+                delta = np.asarray(item.displacement, dtype=float)
+                if hypot(*delta) >= 2:
+                    alignment = float(np.dot(direction, delta) /
+                        (hypot(*direction) * hypot(*delta)))
+            votes[item.id] = prior + (max(0.0, alignment) if alignment is not None and
+                alignment >= .45 else 0.0)
+        self.track_votes.update(votes)
         if direction is not None and hypot(*direction):
             correlated = []
             for item in objects:
-                if item.displacement is None or hypot(*item.displacement) < 2:
+                if (not self._displacement_matches_interval(item, action_interval) or
+                        item.displacement is None or hypot(*item.displacement) < 2):
                     continue
                 delta = np.asarray(item.displacement, dtype=float)
                 alignment = float(np.dot(direction, delta) /
                     (hypot(*direction) * hypot(*delta)))
                 if alignment >= .45:
-                    self.track_votes[item.id] = self.track_votes.get(item.id, 0.0) + alignment
                     correlated.append((alignment, item))
             if correlated:
                 correlated.sort(key=lambda row: (self.track_votes.get(row[1].id, 0.0),
@@ -541,13 +571,6 @@ class BehaviourController:
             if self.track_id not in {item.id for item in objects}:
                 self.track_id = objects[0].id
             return objects[0]
-        if direction is not None:
-            for item in objects:
-                if item.displacement is not None:
-                    dx, dy = item.displacement
-                    if abs(dx) + abs(dy) >= 2:
-                        projection = float(np.dot(direction, (dx, dy))) / hypot(dx, dy)
-                        self.track_votes[item.id] += max(-.6, min(1, projection))
         tracked = next((item for item in objects if item.id == self.track_id), None)
         if (tracked is not None and self.track_votes.get(tracked.id, 0.0) >= 1.5):
             return tracked
@@ -557,16 +580,19 @@ class BehaviourController:
             return ranked[0]
         return None
 
-    def _motion_player(self, frame, keys):
+    def _motion_player(self, frame, keys, action_interval=None):
         """Recover a visual identity from repeatedly input-correlated components."""
         height, width = frame.shape[:2]
         scale = max(1, max(width, height) / 640)
         small = cv2.resize(frame, (int(width / scale), int(height / scale)),
                            interpolation=cv2.INTER_AREA)
         hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
-        candidates = [item for colour in COLOURS
-                      for item in self.motion_detector.detect(small, (colour, None, None),
-                          hsv=hsv, now=self.now)]
+        candidates = [replace(item, detector_provenance=(colour, None, None))
+            for colour in COLOURS for item in self.motion_detector.detect(small,
+                (colour, None, None), hsv=hsv, now=self.now)]
+        if not keys:
+            self.motion_votes = {identity: (score * .87, history)
+                for identity, (score, history) in self.motion_votes.items()}
         if keys:
             directions = self.strategy["controls"]["movement"]
             direction = tuple(sum(DIRECTION[row["direction"]][axis] for row in directions
@@ -575,9 +601,11 @@ class BehaviourController:
                 votes = {}
                 for item in candidates:
                     delta = item.displacement
-                    score, history = self.motion_votes.get(item.id, (0.0, frozenset()))
+                    identity = (item.detector_provenance, item.id)
+                    score, history = self.motion_votes.get(identity, (0.0, frozenset()))
                     score *= .87
-                    if delta is not None and 1.7 <= hypot(*delta) <= 45:
+                    if (self._displacement_matches_interval(item, action_interval) and
+                            delta is not None and 1.7 <= hypot(*delta) <= 45):
                         alignment = sum(a * b for a, b in zip(delta, direction)) / (
                             hypot(*delta) * hypot(*direction))
                         if alignment >= .78:
@@ -585,34 +613,54 @@ class BehaviourController:
                             history = history | {direction}
                         elif alignment <= -.50:
                             score -= .85
-                    votes[item.id] = score, history
+                    votes[identity] = score, history
                 self.motion_votes = votes
-                ranked = sorted(candidates, key=lambda item: votes[item.id][0], reverse=True)
+                ranked = sorted(candidates, key=lambda item: votes[
+                    (item.detector_provenance, item.id)][0], reverse=True)
                 if ranked:
                     first = ranked[0]
-                    score, history = votes[first.id]
+                    identity = (first.detector_provenance, first.id)
+                    score, history = votes[identity]
                     # Multiple overlapping hue masks can represent the same sprite.
                     runner = next((item for item in ranked[1:] if dist(first.point, item.point) > 13), None)
                     if (score >= 1.8 and len(history) >= 2 and
-                            (runner is None or score - votes[runner.id][0] >= .55)):
-                        self.motion_id = first.id
-        candidate = next((item for item in candidates if item.id == self.motion_id), None)
+                            (runner is None or score - votes[(runner.detector_provenance,
+                                runner.id)][0] >= .55)):
+                        self.motion_id = identity
+        candidate = next((item for item in candidates if
+            (item.detector_provenance, item.id) == self.motion_id or
+            item.id == self.motion_id), None)
         if candidate is None:
             return None
-        score, history = self.motion_votes.get(candidate.id, (0.0, frozenset()))
+        identity = (candidate.detector_provenance, candidate.id)
+        score, history = self.motion_votes.get(identity,
+            self.motion_votes.get(candidate.id, (0.0, frozenset())))
         evidence = min(1.0, max(0.0, score) / 3.2) * min(1.0, len(history) / 2.0)
-        confidence = .65 + .34 * evidence
+        confidence = .99 * evidence
         bbox = (tuple(int(round(value * scale)) for value in candidate.bbox)
             if candidate.bbox is not None else None)
         displacement = (tuple(float(value) * scale for value in candidate.displacement)
             if candidate.displacement is not None else None)
-        return Object(candidate.id, tuple(point * scale for point in candidate.point),
-                      candidate.size * scale, confidence, displacement, bbox=bbox)
+        if confidence < .55:
+            self.motion_votes.pop(identity, None)
+            self.motion_votes.pop(candidate.id, None)
+            if self.motion_id in {identity, candidate.id}:
+                self.motion_id = None
+            return None
+        return replace(candidate, point=tuple(point * scale for point in candidate.point),
+            size=candidate.size * scale, confidence=confidence,
+            displacement=displacement, bbox=bbox)
 
     def observe(self, image, now, *, previous_step=None, previous_action_id=None,
                 physical=None, observation_id=None):
         self.now = now
         self.observation_id = str(observation_id) if observation_id is not None else None
+        action_interval = None
+        if previous_action_id is not None:
+            action_interval = self.action_intervals.pop(str(previous_action_id), None)
+            if action_interval is None and previous_step:
+                duration = max(.03, float(previous_step.get("duration_ms", 200)) / 1000.0)
+                action_interval = (max(0.0, float(now) - duration), float(now))
         previous_target_ids = {(kind, descriptor, obj.id)
             for kind, descriptor, objects, _priority in self.visible for obj in objects
             if obj.confidence >= .65}
@@ -683,9 +731,11 @@ class BehaviourController:
             action_confirmed = (physical == "completed" and bool(previous_action_id) and
                 pending_matches)
             keys = self.movement_keys(previous_step or {}) if action_confirmed else ()
-            candidate = self._player(detect(player["identity"]), keys)
+            candidate = self._player(detect(player["identity"]), keys,
+                action_interval if action_confirmed else None)
             descriptor_action_alignment = self.last_descriptor_action_alignment
-            motion_player = self._motion_player(frame, keys)
+            motion_player = self._motion_player(frame, keys,
+                action_interval if action_confirmed else None)
             action_correlated_descriptor = (candidate is not None and
                 descriptor_action_alignment >= .45)
             descriptor_evidence = (self.track_votes.get(candidate.id, 0.0)
@@ -712,7 +762,8 @@ class BehaviourController:
                     # move, not a bad identity match.
                     pass
                 elif _movement_alignment(measured, expected,
-                        candidate.confidence * self.tracking_confidence):
+                        candidate.confidence * (max(self.tracking_confidence, .75)
+                            if self.reacquisition_pending else self.tracking_confidence)):
                     movement_validated = True
                     self.tracking_confidence = min(1.0, self.tracking_confidence + .1)
                     self.inconsistent_actions = 0
@@ -722,26 +773,34 @@ class BehaviourController:
                     if self.inconsistent_actions >= 3:
                         self.track_id = None
                         self.track_votes.clear()
+                        if motion_selected and candidate.detector_provenance is not None:
+                            rejected_motion_id = (candidate.detector_provenance, candidate.id)
+                            self.motion_votes.pop(rejected_motion_id, None)
+                            if self.motion_id == rejected_motion_id:
+                                self.motion_id = None
+                        motion_player = None
                         self.reacquisition_pending = True
                         candidate = None
             if candidate is not None:
                 if self.reacquisition_pending:
+                    reacquired = movement_validated or motion_selected or action_correlated_descriptor
+                    if not reacquired:
+                        candidate = None
+                if candidate is not None and self.reacquisition_pending:
                     self.tracking_confidence = max(.70, self.tracking_confidence)
                     self.inconsistent_actions = 0
                     self.reacquisition_pending = False
-                if motion_selected:
-                    self.tracking_confidence = 1.0
+                if candidate is not None and motion_selected:
                     self.player = candidate
                     self.localization_source = "action_correlated"
-                else:
+                elif candidate is not None:
                     confidence = candidate.confidence * self.tracking_confidence
                     self.player = replace(candidate, confidence=confidence)
                     self.localization_source = ("visual_descriptor+action_correlated"
                         if movement_validated or action_correlated_descriptor else
                         "visual_descriptor")
             else:
-                if motion_player is not None:
-                    self.tracking_confidence = 1.0
+                if motion_player is not None and motion_player.confidence >= .55:
                     self.inconsistent_actions = 0
                     self.reacquisition_pending = False
                     self.player = motion_player
@@ -756,10 +815,19 @@ class BehaviourController:
         if self.player is not None and self.player.confidence >= .65:
             self._remember_position(self.player.point)
         grouped_targets = []
+        self.perception_counts = {}
+        if self.player is not None and self.player.detector_provenance is not None:
+            player_descriptor = self.player.detector_provenance
         for row in self.strategy["guidance"]:
             targets = []
             semantic = self.semantic_objects.get(_descriptor(row["target"]), ())
-            for obj in detect(row["target"]):
+            raw_targets = detect(row["target"])
+            identity = _descriptor(row["target"])
+            count_key = row["behaviour"], identity
+            counts = self.perception_counts.setdefault(count_key,
+                {"raw_detector_match_count": 0, "actionable_instance_count": 0})
+            counts["raw_detector_match_count"] = len(raw_targets)
+            for obj in raw_targets:
                 known_roles = {(item.get("object_type"), item.get("gameplay_role"))
                     for item in semantic}
                 latest_semantic = self.semantic_tracks.get(
@@ -783,6 +851,10 @@ class BehaviourController:
                 grouped_targets.append((row["behaviour"], _descriptor(row["target"]),
                     targets, row["priority"]))
         self.visible = self._deduplicate_visible_targets(grouped_targets)
+        for kind, descriptor, objects, _priority in self.visible:
+            counts = self.perception_counts.setdefault((kind, descriptor),
+                {"raw_detector_match_count": 0, "actionable_instance_count": 0})
+            counts["actionable_instance_count"] = len(objects)
         visible_target_ids = {(kind, descriptor, obj.id)
             for kind, descriptor, objects, _priority in self.visible for obj in objects
             if obj.confidence >= .65}
@@ -2747,6 +2819,8 @@ class BehaviourController:
             identities = tuple((row[0], row[1], row[2].id) for row in targets)
             self.action_targets[str(action_id)] = identities
             self.unlocalized_action_ids.add(str(action_id))
+            duration = max(.03, float(step.get("duration_ms", 200)) / 1000.0)
+            self.action_intervals[str(action_id)] = (self.now, self.now + duration)
         elif self.pending is not None:
             return False
         else:
@@ -2764,8 +2838,12 @@ class BehaviourController:
                 action_id=action_id, frontier_probe=frontier_probe,
                 requested_duration_s=max(.03, float(step.get("duration_ms", 200)) / 1000.0))
             if action_id:
+                self.action_intervals[str(action_id)] = (self.now,
+                    self.now + self.pending.requested_duration_s)
                 self.action_targets[str(action_id)] = tuple(
                     (row[0], row[1], row[2].id) for row in self.pending.targets)
+        while len(self.action_intervals) > 128:
+            self.action_intervals.pop(next(iter(self.action_intervals)))
         while len(self.action_targets) > 128:
             expired = next(iter(self.action_targets))
             self.action_targets.pop(expired)

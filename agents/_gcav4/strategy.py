@@ -40,7 +40,8 @@ class Strategy:
         return prompt_v8 if self.prompt_variant == "v8" else prompt_v9
 
     @staticmethod
-    def _gameplay_feedback(policy, outcome_cursor=None):
+    def _gameplay_feedback(policy, outcome_cursor=None, *, source_observation_id=None,
+            source_timestamp_s=None):
         matches = []
         behaviour = policy.behaviour
         effective_priority = getattr(policy.behaviour, "_effective_priority",
@@ -71,8 +72,43 @@ class Strategy:
                       "shape": values[1] if len(values) > 1 else None,
                       "size": values[2] if len(values) > 2 else None}
             matches.append({"behaviour": kind, "target_descriptor": target_descriptor,
-                "detected_object_count": visible_counts.get(key, 0), "priority":
+                "detected_object_count": visible_counts.get(key, 0),
+                "raw_detector_match_count": getattr(behaviour, "perception_counts", {}).get(
+                    key, {}).get("raw_detector_match_count", 0),
+                "actionable_instance_count": getattr(behaviour, "perception_counts", {}).get(
+                    key, {}).get("actionable_instance_count", visible_counts.get(key, 0)), "priority":
                     effective_priority(values, visible_priorities.get(key, priority))})
+        registered_objects = getattr(policy, "_v9_objects", None)
+        if isinstance(registered_objects, dict) and registered_objects:
+            matches = []
+            for class_id, definition in registered_objects.items():
+                descriptor = tuple(definition.get(key)
+                    for key in ("colour", "shape", "size"))
+                behaviour_name = definition.get("behaviour")
+                missing = [key for key in ("colour", "shape", "size", "behaviour", "priority")
+                    if key not in definition]
+                perception_counts = getattr(behaviour, "perception_counts", {})
+                counts = perception_counts.get((behaviour_name, descriptor), {})
+                if not counts:
+                    compatible_counts = [value for (_kind, detected_descriptor), value
+                        in perception_counts.items() if all(expected is None or
+                            expected == detected for expected, detected in
+                            zip(descriptor, detected_descriptor))]
+                    if compatible_counts:
+                        counts = {key: max(row.get(key, 0) for row in compatible_counts)
+                            for key in ("raw_detector_match_count", "actionable_instance_count")}
+                matches.append({"class_id": class_id,
+                    "descriptor": {"colour": descriptor[0], "shape": descriptor[1],
+                        "size": descriptor[2]},
+                    "behaviour": behaviour_name,
+                    "raw_detector_match_count": counts.get("raw_detector_match_count", 0),
+                    "actionable_instance_count": counts.get("actionable_instance_count", 0),
+                    "target_positions_normalized": [[round(obj.point[0] /
+                        max(1, behaviour.viewport[0]), 3), round(obj.point[1] /
+                        max(1, behaviour.viewport[1]), 3)] for group, identity, instances,
+                            _priority in behaviour.visible if group == behaviour_name and
+                            identity == descriptor for obj in instances],
+                    "incomplete": bool(missing), "missing_attributes": missing})
         player = policy.behaviour.player
         selected = getattr(policy.behaviour, "selected_target", None)
         selected_target = None
@@ -120,6 +156,8 @@ class Strategy:
                 ("action_id", "source_observation_id", "movement_status",
                     "recovery_mode", "evidence_sequence", "measurement_request_id")
                 if key in record}}
+            if inherited and "_evidence_record_key" in inherited:
+                context["_evidence_record_key"] = inherited["_evidence_record_key"]
             nested = record.get("outcomes")
             flattened = []
             if isinstance(nested, (list, tuple)):
@@ -165,7 +203,9 @@ class Strategy:
             evidence_records = [row for row in evidence_records
                 if type(row.get("evidence_sequence")) is int and
                     row["evidence_sequence"] > outcome_cursor]
-        evidence = [row for record in evidence_records for row in flatten_outcomes(record)]
+        evidence = [row for index, record in enumerate(evidence_records) for row in
+            flatten_outcomes(record, {"_evidence_record_key":
+                record.get("evidence_sequence", index)})]
         # Prefer target-specific child evidence when its parent merely repeats
         # the same action outcome. Keep standalone execution failures and blocks.
         nested_keys = {(str(row.get("action_id") or ""), row.get("outcome"))
@@ -174,16 +214,42 @@ class Strategy:
             (str(row.get("action_id") or ""), row.get("outcome")) in nested_keys)]
         for row in evidence:
             row.pop("_parent_execution", None)
-        grouped = {}
+        unique_evidence = []
+        seen_evidence = set()
         for row in evidence:
             descriptor = row.get("descriptor")
-            key = (row.get("behaviour"), tuple(descriptor or ()), row.get("outcome"))
+            if isinstance(descriptor, list):
+                descriptor = tuple(descriptor)
+            identity = (row.get("_evidence_record_key"), row.get("action_id"),
+                row.get("behaviour"), tuple(descriptor or ()), row.get("outcome"),
+                row.get("target_id"), row.get("measurement_request_id"))
+            if identity not in seen_evidence:
+                seen_evidence.add(identity)
+                row.pop("_evidence_record_key", None)
+                unique_evidence.append(row)
+        evidence = unique_evidence
+        grouped = {}
+        for row in sorted(evidence, key=lambda item: (type(
+                item.get("evidence_sequence")) is int,
+                item.get("evidence_sequence") if type(item.get("evidence_sequence")) is int
+                else -1)):
+            descriptor = row.get("descriptor")
+            key = (row.get("behaviour"), tuple(descriptor or ()), row.get("outcome"),
+                row.get("target_id"))
             if key not in grouped:
                 grouped[key] = {**row, "count": 0,
                     "target_descriptor": dict(zip(("colour", "shape", "size"),
                         descriptor or (None, None, None))),
-                    "action_ids": [], "source_observation_ids": []}
+                    "action_ids": [], "source_observation_ids": [],
+                    "representative_action_id": None,
+                    "representative_source_observation_id": None}
             grouped[key]["count"] += 1
+            grouped[key].update({name: value for name, value in row.items()
+                if name not in {"count", "action_ids", "source_observation_ids",
+                    "target_descriptor", "_parent_execution"}})
+            grouped[key]["representative_action_id"] = row.get("action_id")
+            grouped[key]["representative_source_observation_id"] = row.get(
+                "source_observation_id")
             if row.get("action_id") and row["action_id"] not in grouped[key]["action_ids"]:
                 grouped[key]["action_ids"].append(row["action_id"])
             if (row.get("source_observation_id") and row["source_observation_id"] not in
@@ -198,12 +264,13 @@ class Strategy:
         outcomes = (list(grouped.values()) if outcome_cursor is not None else
             list(grouped.values())[-12:])
         significant_keys = list(dict.fromkeys(
-            (row.get("behaviour"), tuple(row.get("descriptor") or ()), row.get("outcome"))
+            (row.get("behaviour"), tuple(row.get("descriptor") or ()),
+                row.get("outcome"), row.get("target_id"))
             for row in significant[-4:]))
         selected_keys = set()
         for row in outcomes:
             key = (row.get("behaviour"), tuple(row.get("descriptor") or ()),
-                row.get("outcome"))
+                row.get("outcome"), row.get("target_id"))
             selected_keys.add(key)
             if key in significant_keys:
                 row["recent"] = True
@@ -231,6 +298,15 @@ class Strategy:
                 "repeated_blocked_transitions": repeated_blocked,
                 "recovery_active": mode in {"astar", "frontier"},
                 "selected_target_failure_count": selected_failures},
+            "object_update_rejections": copy.deepcopy(getattr(policy,
+                "_v9_rejections", [])),
+            "source_observation_id": source_observation_id,
+            "source_timestamp_s": source_timestamp_s,
+            "previous_measurement_source": {
+                "observation_id": (policy._last_measurements or {}).get(
+                    "source_observation_id"),
+                "timestamp_s": (policy._last_measurements or {}).get(
+                    "measurement_source_timestamp_s")},
             "measurements": policy._last_measurements,
             "outcome_cursor_end": outcome_cursor_end,
         }
@@ -477,14 +553,19 @@ class Strategy:
         return best
 
     @staticmethod
-    def _snapshot(policy, observation, outcome_cursor=None):
+    def _snapshot(policy, observation, outcome_cursor=None, *,
+            source_observation_id=None, source_timestamp_s=None):
         game = policy._context.game
         notes = getattr(getattr(getattr(game, "player", None), "context", None),
             "control_notes", "")
         keys, buttons = policy.strategy_controls()
         guidance = copy.deepcopy(policy.behaviour.strategy or {})
         player = policy.behaviour.player
-        feedback = Strategy._gameplay_feedback(policy, outcome_cursor=outcome_cursor)
+        feedback = Strategy._gameplay_feedback(policy, outcome_cursor=outcome_cursor,
+            source_observation_id=(source_observation_id or
+                str(getattr(observation, "observation_id", "") or "") or None),
+            source_timestamp_s=(source_timestamp_s if source_timestamp_s is not None
+                else float(observation.t)))
         outcome_cursor_end = feedback.pop("outcome_cursor_end", outcome_cursor or 0)
         measurements = copy.deepcopy(policy._last_measurements or {})
         controls = {"bindings": guidance.get("controls"),
@@ -526,6 +607,9 @@ class Strategy:
             "behaviour_sequence": guidance.get("behaviour_sequence", [])}
         measurements = {"score": measurements.get("score"),
             "indicators": snapshot["objective_indicators"],
+            "requested_indicator_names": [row.get("name") for row in
+                snapshot["objective_indicators"] if isinstance(row, dict) and
+                isinstance(row.get("name"), str)],
             "values": measurements.get("indicator_values", []),
             "timestamps": measurements.get("indicator_timestamps", {})}
         controls["public_descriptions"] = snapshot["notes"]
@@ -588,46 +672,111 @@ class Strategy:
         player = copy.deepcopy(current.get("player") or
             {"mode": "unknown", "identity": None, "anchor": None})
         if response.get("player"):
-            descriptor = response["player"]
-            identity = {key: descriptor.get(key) for key in ("colour", "shape", "size")}
-            if identity["colour"] is not None:
+            identity = {key: response["player"].get(key)
+                for key in ("colour", "shape", "size")}
+            if identity.get("colour") is not None:
                 player = {"mode": "visual", "identity": identity, "anchor": None}
         objects = copy.deepcopy(getattr(policy, "_v9_objects", {}))
+        aliases = copy.deepcopy(getattr(policy, "_v9_object_aliases", {}))
+        rejections = list(response.get("_object_rejections", ()))
+
+        def canonical(identifier):
+            seen = set()
+            while identifier in aliases and identifier not in seen:
+                seen.add(identifier)
+                identifier = aliases[identifier]
+            return identifier
+
         for row in response.get("objects", ()):
-            identifier = row["id"]
-            if row.get("remove"):
+            identifier = canonical(row["id"])
+            if row.get("remove") is True:
                 objects.pop(identifier, None)
+                aliases = {alias: target for alias, target in aliases.items()
+                    if alias != identifier and canonical(target) != identifier}
                 continue
-            previous = objects.get(identifier, {})
-            update = {**previous, **row}
-            if isinstance(previous.get("effect"), dict) and isinstance(row.get("effect"), dict):
-                update["effect"] = {**previous["effect"], **row["effect"]}
+            previous = objects.get(identifier)
+            descriptor_alias = False
+            if previous is None:
+                descriptor = tuple(row.get(key) for key in ("colour", "shape", "size"))
+                matching = next((key for key, value in objects.items()
+                    if tuple(value.get(name) for name in ("colour", "shape", "size")) ==
+                        descriptor), None)
+                if matching is not None:
+                    identifier = matching
+                    previous = objects[matching]
+                    aliases[row["id"]] = matching
+                    descriptor_alias = True
+                elif len(objects) >= 48:
+                    rejections.append({"class_id": row["id"],
+                        "attributes": list(row), "reason": "object class capacity 48 exceeded"})
+                    continue
+            if previous is None:
+                update = {**row, "id": identifier}
+            else:
+                if (descriptor_alias and row.get("behaviour") != previous.get("behaviour") and
+                        row.get("priority", 0) <= previous.get("priority", 0)):
+                    rejections.append({"class_id": row["id"], "attributes": ["behaviour"],
+                        "reason": "conflicting behaviour has lower or tied priority"})
+                    continue
+                behaviour_changed = ("behaviour" in row and row["behaviour"] !=
+                    previous.get("behaviour"))
+                update = {**previous, **row, "id": identifier}
+                if behaviour_changed:
+                    update["effect"] = copy.deepcopy(row.get("effect", {}))
+                elif isinstance(previous.get("effect"), dict) and isinstance(
+                        row.get("effect"), dict):
+                    update["effect"] = {**previous["effect"], **row["effect"]}
+                if descriptor_alias and row.get("behaviour") == previous.get("behaviour"):
+                    update["priority"] = max(previous.get("priority", 0),
+                        row.get("priority", 0))
+            required = ("colour", "shape", "size", "behaviour", "priority")
+            if any(key not in update for key in required):
+                rejections.append({"class_id": row["id"],
+                    "attributes": [key for key in required if key not in update],
+                    "reason": "merged class definition is incomplete"})
+                continue
+            valid_behaviours = {"approach", "collect", "avoid", "attack", "interact"}
+            if (update["behaviour"] not in valid_behaviours or any(
+                    not prompt_v9._matches(update[key], prompt_v9.TARGET_PROPERTIES[key])
+                    for key in ("colour", "shape", "size"))):
+                rejections.append({"class_id": row["id"],
+                    "attributes": ["colour", "shape", "size", "behaviour"],
+                    "reason": "merged class definition contains invalid attributes"})
+                continue
+            if not (0 <= update["priority"] <= 1):
+                rejections.append({"class_id": row["id"], "attributes": ["priority"],
+                    "reason": "merged class priority is invalid"})
+                continue
             objects[identifier] = update
 
-        # One CPU target class represents every tracked instance with the same
-        # visual descriptor and behaviour. Keep the highest applicable priority.
-        class_ids = {}
+        # A descriptor identifies one visual class. Preserve its original ID;
+        # use declared priorities to choose the active behaviour definition.
+        by_descriptor = {}
         consolidated = {}
         for identifier, row in objects.items():
-            behaviour = row.get("behaviour")
             descriptor = tuple(row.get(key) for key in ("colour", "shape", "size"))
-            if behaviour not in {"approach", "collect", "avoid", "attack", "interact"} or \
-                    descriptor[0] is None:
+            if descriptor not in by_descriptor:
+                by_descriptor[descriptor] = identifier
                 consolidated[identifier] = row
                 continue
-            identity = (descriptor, behaviour)
-            class_id = class_ids.get(identity)
-            if class_id is None:
-                class_ids[identity] = identifier
-                consolidated[identifier] = row
-                continue
-            current_row = consolidated[class_id]
-            merged = {**current_row, **row, "id": class_id,
-                "priority": max(float(current_row.get("priority", .5)),
-                    float(row.get("priority", .5)))}
-            merged["effect"] = {**current_row.get("effect", {}), **row.get("effect", {})}
-            consolidated[class_id] = merged
+            class_id = by_descriptor[descriptor]
+            prior = consolidated[class_id]
+            if row.get("priority", 0) > prior.get("priority", 0):
+                winner = row
+            else:
+                winner = prior
+            if row.get("behaviour") == prior.get("behaviour"):
+                effects = {**prior.get("effect", {}), **row.get("effect", {})}
+            else:
+                effects = copy.deepcopy(winner.get("effect", {}))
+            consolidated[class_id] = {**winner, "id": class_id, "effect": effects}
+            aliases[identifier] = class_id
+            for alias, target in tuple(aliases.items()):
+                if target == identifier:
+                    aliases[alias] = class_id
         objects = consolidated
+        aliases = {alias: canonical(target) for alias, target in aliases.items()
+            if alias not in objects and canonical(target) in objects}
         guidance = []
         outcome_associations = []
         measurements = response.get("measurements", {})
@@ -642,8 +791,6 @@ class Strategy:
                         outcome_associations.append({"behaviour": row["behaviour"],
                             "target": target, "indicators": [indicator],
                             "expected_change": expected_change})
-        if not guidance:
-            guidance = copy.deepcopy(current.get("guidance", []))
         score = measurements.get("score")
         indicator_values = [{"name": key, "value": value, "max_value": None}
             for key, value in measurements.items() if key != "score" and
@@ -664,10 +811,13 @@ class Strategy:
             "gameplay_plan": str(getattr(policy, "_gameplay_plan", "") or ""),
             "strategic_findings": "", "score": score,
             "objective_indicators": copy.deepcopy(getattr(policy, "_objective_indicators", [])),
-            "indicator_values": indicator_values, "gameplay_failures": [],
+            "indicator_values": indicator_values, "gameplay_failures": [
+                row["description"] for row in response.get("gameplay_failures", ())
+                if row.get("observed") is True],
             "outcome_associations": outcome_associations, "behaviour_sequence": [],
             "memory_updates": memory_updates, "semantic_objects": [],
-            "_v9_objects": objects}
+            "_v9_objects": objects, "_v9_object_aliases": aliases,
+            "_object_rejections": rejections}
 
     @staticmethod
     def _compact_memory(memory):
@@ -785,6 +935,8 @@ class Strategy:
             bootstrap = ""
         candidate_metadata = copy.deepcopy(list(candidates))
         prepared_observation_ids = [row[0] for row in prepared_images]
+        if not prepared_images:
+            raise ValueError("strategic request has no valid screenshot")
         if request_metadata is not None:
             request_metadata["image_index"] = [
                 {"observation_id": row[0],
@@ -803,11 +955,6 @@ class Strategy:
             prompt_variant=snapshot.get("prompt_variant", "v9"),
             text_context_messages=([{"role": "user", "content": bootstrap}]
                 if bootstrap else None))
-        cursor_end = snapshot.get("_outcome_cursor_end")
-        if type(cursor_end) is int:
-            self.outcome_cursor = max(self.outcome_cursor, cursor_end)
-            if request_metadata is not None:
-                request_metadata["outcome_cursor_delivered"] = cursor_end
         return ((reply, latency), input_tokens,
             tuple(row[0] for row in prepared_images), candidate_metadata)
 
@@ -844,8 +991,11 @@ class Strategy:
                 "attached_image_count": len(frames)}
             try:
                 if writer is not None and hasattr(writer, "start_request"):
-                    debug_request_id = writer.start_request(prompt_record,
-                        metadata=debug_metadata)
+                    try:
+                        debug_request_id = writer.start_request(prompt_record,
+                            metadata=debug_metadata)
+                    except Exception:
+                        debug_request_id = None
                 reply, latency = await client.run_structured(prompt=prompt, image_paths=paths,
                     schema=prompt_module.response_schema(max_words), system_prompt=system_prompt,
                     text_context_messages=text_context_messages)
@@ -863,16 +1013,23 @@ class Strategy:
                     if isinstance(error, asyncio.CancelledError):
                         failure_metadata["status"] = "cancelled"
                     if debug_request_id and hasattr(writer, "update_request"):
-                        writer.update_request(debug_request_id, {
-                            "raw_text": getattr(error, "raw_text", None),
-                            "finish_reason": getattr(error, "finish_reason", None),
-                            "usage": getattr(error, "usage", None),
-                            "latency_s": getattr(error, "latency_s", None)},
-                            metadata=failure_metadata)
+                        try:
+                            writer.update_request(debug_request_id, {
+                                "raw_text": getattr(error, "raw_text", None),
+                                "finish_reason": getattr(error, "finish_reason", None),
+                                "usage": getattr(error, "usage", None),
+                                "latency_s": getattr(error, "latency_s", None)},
+                                metadata=failure_metadata)
+                        except Exception:
+                            pass
                     else:
-                        writer.submit(prompt_record, {"raw_text": getattr(error, "raw_text", None),
-                            "finish_reason": getattr(error, "finish_reason", None)},
-                            metadata=failure_metadata)
+                        try:
+                            writer.submit(prompt_record, {
+                                "raw_text": getattr(error, "raw_text", None),
+                                "finish_reason": getattr(error, "finish_reason", None)},
+                                metadata=failure_metadata)
+                        except Exception:
+                            pass
                 raise
             if writer is not None:
                 response_metadata = {**debug_metadata,
@@ -888,9 +1045,16 @@ class Strategy:
                     "parsed": reply.get("parsed"), "finish_reason": reply.get("finish_reason"),
                     "usage": reply.get("usage", {}), "latency_s": latency}
                 if debug_request_id and hasattr(writer, "update_request"):
-                    writer.update_request(debug_request_id, answer, metadata=response_metadata)
+                    try:
+                        writer.update_request(debug_request_id, answer,
+                            metadata=response_metadata)
+                    except Exception:
+                        pass
                 else:
-                    writer.submit(prompt_record, answer, metadata=response_metadata)
+                    try:
+                        writer.submit(prompt_record, answer, metadata=response_metadata)
+                    except Exception:
+                        pass
             return reply, latency
 
     def submit(self, policy, observation, *, active):
@@ -915,9 +1079,10 @@ class Strategy:
         frame = observation.image_bytes
         if frame is None and observation.screenshot_path:
             frame = observation.screenshot_path
-        if frame is None:
+        if frame is None or not self._valid_screenshot(frame):
             return
-        observation_id = str(observation.observation_id or "")
+        observation_id = str(observation.observation_id or
+            f"observation:{now:.9f}")
         sampled_now = now - self.last_frame_at >= policy._strategic_screenshot_frequency_s
         if sampled_now:
             self.frames.append((now, observation_id, frame, generation))
@@ -931,18 +1096,21 @@ class Strategy:
             return
         interval = max(0.0, float(policy._strategic_interval_s))
         cutoff = self.next_at - interval if self.next_at > 0 else now - interval
-        entries = []
+        entries_by_id = {}
         for row in self.frames:
             context_id = row[3] if len(row) > 3 else generation
-            if float(row[0]) >= cutoff and context_id == generation:
-                entries.append((*row[:3], context_id))
+            if (float(row[0]) >= cutoff and context_id == generation and
+                    self._valid_screenshot(row[2])):
+                entries_by_id[row[1]] = (*row[:3], context_id)
+        # Always bind current spatial feedback and the newest visual evidence to
+        # the same observation, even when screenshot sampling skipped this frame.
+        entries_by_id[observation_id] = (now, observation_id, frame, generation)
+        entries = list(entries_by_id.values())
         entries.sort(key=lambda row: float(row[0]))
-        if entries:
-            source_timestamp_s, source_observation_id, source_frame, source_generation = entries[-1]
-        else:
-            source_timestamp_s, source_observation_id = now, observation_id
-            source_frame, source_generation = None, generation
-        snapshot = self._snapshot(policy, observation, outcome_cursor=self.outcome_cursor)
+        source_timestamp_s, source_observation_id, source_frame, source_generation = entries[-1]
+        snapshot = self._snapshot(policy, observation, outcome_cursor=self.outcome_cursor,
+            source_observation_id=source_observation_id,
+            source_timestamp_s=source_timestamp_s)
         snapshot["prompt_variant"] = self.prompt_variant
         feedback_count = len(snapshot["feedback"]["behaviour_outcomes"])
         source = {"request_id": uuid4().hex,
@@ -967,7 +1135,13 @@ class Strategy:
         if callable(measurement_started):
             measurement_started(source["request_id"], source_timestamp_s,
                 policy._strategic_inference_timeout_s)
-        self.next_at = now + policy._strategic_interval_s
+        if interval > 0:
+            deadline = self.next_at if self.next_at > 0 else now
+            while deadline <= now:
+                deadline += interval
+            self.next_at = deadline
+        else:
+            self.next_at = now
         self.inflight = asyncio.create_task(self._prepare_and_request(policy.client, snapshot,
             tuple(entries), max_images=self.max_images, request_id=source["request_id"],
             elapsed_s=now, source_observation_id=source_observation_id,
@@ -976,9 +1150,26 @@ class Strategy:
                 **metadata, "state": "started", "request_sent": True})),
             name="gca-v9-strategy")
 
+    @staticmethod
+    def _valid_screenshot(frame):
+        """Return whether a byte frame or local screenshot path decodes as an image."""
+        try:
+            import cv2
+            import numpy as np
+            if isinstance(frame, (bytes, bytearray, memoryview)):
+                data = np.frombuffer(frame, np.uint8)
+                return bool(data.size and cv2.imdecode(data, cv2.IMREAD_COLOR) is not None)
+            path = Path(frame)
+            return path.is_file() and path.stat().st_size > 0 and cv2.imread(
+                str(path), cv2.IMREAD_COLOR) is not None
+        except Exception:
+            return False
+
     def invalidate_context(self, generation):
         """Invalidate frame history while allowing the single in-flight request to finish."""
         self.context_generation = generation
+        self.frames.clear()
+        self.last_frame_at = float("-inf")
         self.latest_lifecycle_snapshot = None
 
     def harvest(self, policy, observation):
@@ -994,6 +1185,8 @@ class Strategy:
             return
         result = {"state": "failed", "model_response_received": False}
         next_v9_objects = None
+        next_v9_aliases = None
+        next_v9_rejections = None
         try:
             task_result = task.result()
             if len(task_result) == 3:
@@ -1014,9 +1207,14 @@ class Strategy:
             if self.prompt_variant == "v9":
                 accepted = self.prompt_module.validate(reply["parsed"],
                     *policy.strategy_controls(), max_words=policy._strategic_max_words,
-                    previous_player=old_player)
+                    previous_player=old_player,
+                    existing_objects=getattr(policy, "_v9_objects", {}),
+                    existing_aliases=getattr(policy, "_v9_object_aliases", {}),
+                    objective_indicators=getattr(policy, "_objective_indicators", ()))
                 accepted = self._normalize_v9_response(policy, accepted)
                 next_v9_objects = accepted.pop("_v9_objects")
+                next_v9_aliases = accepted.pop("_v9_object_aliases")
+                next_v9_rejections = accepted.pop("_object_rejections", [])
             else:
                 accepted = self.prompt_module.validate(reply["parsed"],
                     *policy.strategy_controls(), max_words=policy._strategic_max_words)
@@ -1032,12 +1230,17 @@ class Strategy:
                     row.get("category", known_categories.get(
                         row.get("id", row.get("entry_id")))) != "SPATIAL"]
                 accepted["semantic_objects"] = []
+                if self.prompt_variant == "v9":
+                    accepted["player"] = copy.deepcopy(
+                        (policy.behaviour.strategy or {}).get("player") or
+                        {"mode": "unknown", "identity": None, "anchor": None})
                 accepted["objective_indicators"] = []
                 accepted["score"] = None
                 accepted["indicator_values"] = []
                 accepted["gameplay_failures"] = []
-            if len(accepted["guidance"]) > 12:
-                raise ValueError("semantic object guidance exceeds 12 targets")
+            object_limit = getattr(self.prompt_module, "OBJECT_CLASS_LIMIT", 48)
+            if len(accepted["guidance"]) > object_limit:
+                raise ValueError(f"semantic object guidance exceeds {object_limit} classes")
             next_plan = retain_gameplay_plan(policy._gameplay_plan, accepted["gameplay_plan"])
             next_indicators = merge_objective_indicators(
                 policy._objective_indicators, accepted["objective_indicators"])
@@ -1210,6 +1413,12 @@ class Strategy:
             policy._last_measurement_source_timestamp_s = staged._last_measurement_source_timestamp_s
             if next_v9_objects is not None:
                 policy._v9_objects = next_v9_objects
+                policy._v9_object_aliases = next_v9_aliases or {}
+                policy._v9_rejections = next_v9_rejections or []
+            cursor_end = source.get("outcome_cursor_end")
+            if type(cursor_end) is int:
+                self.outcome_cursor = max(self.outcome_cursor, cursor_end)
+                result["outcome_cursor_applied"] = cursor_end
             self.last_applied_request_id = source["request_id"]
             policy._emit_debug_event("gca_v4.measurement", {
                 **measurements, "source_observation_id": source["source_observation_id"],

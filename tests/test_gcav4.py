@@ -34,6 +34,117 @@ def test_detector_uses_motion_prediction_to_keep_consistent_object_identities():
     assert next(obj for obj in crossed if obj.point[0] == 75).id == first_left
 
 
+def test_detector_shape_threshold_is_independent_of_size_confidence():
+    from agents._gcav4.perception import Detector
+
+    circle = np.zeros((120, 120, 3), np.uint8)
+    cv2.circle(circle, (60, 60), 22, (0, 133, 255), -1)
+    assert Detector().detect(circle, ("orange", "round", "small"), now=1.0)
+    assert Detector().detect(circle, ("orange", "rectangular", "small"), now=1.0) == []
+
+    rectangle = np.zeros_like(circle)
+    cv2.rectangle(rectangle, (36, 47), (84, 73), (0, 133, 255), -1)
+    assert Detector().detect(rectangle, ("orange", "rectangular", "small"), now=1.0)
+    assert Detector().detect(rectangle, ("orange", "elongated", "large"), now=1.0) == []
+
+
+def test_elongated_size_uses_longest_bbox_dimension():
+    from agents._gcav4.perception import Detector
+
+    frame = np.zeros((200, 300, 3), np.uint8)
+    cv2.rectangle(frame, (80, 94), (145, 106), (0, 133, 255), -1)
+    detected = Detector().detect(frame, ("orange", "elongated", "medium"), now=1.0)
+    assert len(detected) == 1
+    assert detected[0].bbox[2] >= 60
+
+
+def test_degenerate_appearance_template_is_rejected_but_colour_detection_remains():
+    from agents._gcav4.perception import Detector
+
+    frame = np.zeros((80, 100, 3), np.uint8)
+    cv2.rectangle(frame, (25, 25), (49, 45), (0, 133, 255), -1)
+    detector = Detector()
+    objects = detector.detect(frame, ("orange", None, "small"), now=1.0)
+    assert len(objects) == 1
+    flat = np.full_like(frame, 90)
+    assert detector.learn_appearance(flat, ("orange", None, "small"),
+        (20, 20, 30, 25), track_id=objects[0].id) is False
+    assert not detector.appearance_templates
+    assert len(detector.detect(frame, ("orange", None, "small"), now=1.1)) == 1
+
+
+def test_template_candidates_apply_colour_shape_and_size_compatibility():
+    from agents._gcav4.perception import Detector
+
+    orange = np.zeros((100, 100, 3), np.uint8)
+    cv2.circle(orange, (50, 50), 15, (0, 133, 255), -1)
+    blue = np.zeros_like(orange)
+    cv2.circle(blue, (50, 50), 15, (255, 0, 0), -1)
+    assert Detector._template_descriptor_compatibility(blue, (35, 35, 30, 30),
+        ("orange", "round", "small"), .90) is None
+    assert Detector._template_descriptor_compatibility(orange, (35, 35, 30, 30),
+        ("orange", "rectangular", "small"), .90) is None
+    assert Detector._template_descriptor_compatibility(orange, (35, 35, 30, 30),
+        ("orange", "round", "tiny"), .90) is None
+
+
+def test_template_suppression_uses_original_response_location():
+    from agents._gcav4.perception import Detector
+
+    training = np.zeros((80, 120, 3), np.uint8)
+    cv2.rectangle(training, (20, 30), (29, 39), (0, 133, 255), -1)
+    detector = Detector()
+    assert detector.learn_appearance(training, ("orange", None, None), (20, 30, 10, 10))
+    image = np.zeros_like(training)
+    cv2.rectangle(image, (20, 30), (29, 39), (0, 133, 255), -1)
+    cv2.rectangle(image, (75, 30), (84, 39), (0, 133, 255), -1)
+    candidates = detector._template_candidates(image, ("orange", None, None), [])
+    assert len(candidates) == 2
+
+
+def test_measured_displacements_keep_their_observation_interval():
+    from agents._gcav4.perception import Detector
+
+    detector = Detector()
+    first = np.zeros((100, 120, 3), np.uint8)
+    cv2.circle(first, (30, 50), 8, (0, 133, 255), -1)
+    second = np.zeros_like(first)
+    cv2.circle(second, (40, 50), 8, (0, 133, 255), -1)
+    detector.detect(first, ("orange", None, "small"), now=2.0)
+    moved = detector.detect(second, ("orange", None, "small"), now=2.2)[0]
+    assert moved.displacement == (10.0, 0.0)
+    assert moved.displacement_start_at == 2.0
+    assert moved.displacement_end_at == 2.2
+
+
+def test_player_action_correlation_ignores_displacement_outside_action_interval():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    stale = Object(1, (30, 30), 10, .9, (8, 0),
+        displacement_start_at=.1, displacement_end_at=.2)
+    current = Object(2, (50, 30), 10, .9, (8, 0),
+        displacement_start_at=1.0, displacement_end_at=1.1)
+    result = controller._player([stale, current], ("ArrowRight",), (1.0, 1.1))
+    assert result is current
+    assert controller.track_votes[1] == 0
+    assert controller.track_votes[2] == 1
+
+
+def test_dormant_prediction_translates_bbox_without_resizing():
+    from agents._gcav4.perception import _TrackState
+
+    state = _TrackState(1, np.array([[20.], [30.], [10.], [5.]]), np.eye(4),
+        1.0, 1.0, (20., 30.), 12., .9, (14, 24, 12, 12))
+    state.predict(1.0)
+    moved = state.predict(1.5)
+    obj = state.as_object()
+    assert moved == (25.0, 32.5)
+    assert obj.bbox == (19, 26, 12, 12)
+
+
 def test_detector_association_uses_size_when_nearby_similar_targets_compete():
     detector = Detector()
 
@@ -1228,7 +1339,7 @@ def test_mismatched_action_id_cannot_validate_player_motion(monkeypatch):
     cpu = BehaviourController()
     cpu.install(_strategy(colour="cyan"))
     observed_keys = []
-    monkeypatch.setattr(cpu, "_motion_player", lambda _frame, keys:
+    monkeypatch.setattr(cpu, "_motion_player", lambda _frame, keys, action_interval=None:
         observed_keys.append(tuple(keys)))
     cpu.observe(_frame(), 1.0)
     observed_keys.clear()
@@ -1894,9 +2005,11 @@ def test_v9_contract_is_incremental_and_has_only_four_top_level_fields():
     from agents._gcav4.prompt_v9 import response_schema, validate
 
     schema = response_schema()
-    assert set(schema["properties"]) == {"player", "objects", "measurements", "memory"}
+    assert set(schema["properties"]) == {"player", "objects", "measurements", "memory",
+        "gameplay_failures"}
     assert schema["required"] == ["measurements"]
-    payload = {"objects": [{"id": "coin", "colour": "yellow",
+    payload = {"objects": [{"id": "coin", "colour": "yellow", "shape": "round",
+        "size": "small",
         "behaviour": "collect", "priority": .7}],
         "measurements": {"score": 18, "health": None},
         "memory": ["Collecting yellow circles increased score."]}
@@ -1962,11 +2075,14 @@ def test_v9_incremental_objects_and_measurements_reject_retired_fields():
     from agents._gcav4.prompt_v9 import validate
 
     answer = {"player": {"colour": "yellow", "shape": "round", "size": "small"},
-        "objects": [{"id": "coin", "colour": "orange", "behaviour": "collect",
-            "priority": .8}, {"id": "coin", "priority": .95}],
+        "objects": [{"id": "coin", "colour": "orange", "shape": "round",
+            "size": "small", "behaviour": "collect", "priority": .8},
+            {"id": "coin", "priority": .95}],
         "measurements": {"score": 18, "health": None},
         "memory": ["Collecting orange objects increased score."]}
-    accepted = validate(answer, max_words=50)
+    accepted = validate(answer, max_words=50,
+        existing_objects={"coin": {"id": "coin", "colour": "orange", "shape": "round",
+            "size": "small", "behaviour": "collect", "priority": .8}})
     assert accepted == answer
     with pytest.raises(ValueError, match="V9 response fields"):
         validate({**answer, "controls": {}})
@@ -1975,8 +2091,7 @@ def test_v9_incremental_objects_and_measurements_reject_retired_fields():
     filtered = validate({"objects": [{"id": "bad-box", "colour": "orange",
         "behaviour": "collect", "bbox": [.4, .2, .1, .8]}],
         "measurements": {"score": 1, "broken": float("inf")}})
-    assert filtered["objects"] == [{"id": "bad-box", "colour": "orange",
-        "behaviour": "collect"}]
+    assert "objects" not in filtered
     assert filtered["measurements"] == {"score": 1}
 
 
@@ -1985,16 +2100,259 @@ def test_v9_prompt_separates_stable_game_context_from_dynamic_observation():
 
     assert EPISODE_BOOTSTRAP == "Game: {game_name}\n\nRules:\n{game_rules}\n\nControls:\n{available_controls}"
     assert "Limit new knowledge to {max_words} words." in SYSTEM
-    assert "Assign behaviours and priorities to object classes." in SYSTEM
-    assert "Associate expected effects with measurable indicators." in SYSTEM
-    assert "visual descriptors" in SYSTEM
+    assert "behaviour and priority" in SYSTEM
+    assert "Associate expected effects with measurable indicators," in SYSTEM
+    assert "visual descriptor values" in SYSTEM
     assert "candidate" not in SYSTEM.lower()
     assert "bounding box" not in SYSTEM.lower()
-    assert "Report numeric objective measurements from the newest screenshot." in SYSTEM
+    assert "Report current values for all requested objective indicators" in SYSTEM
     assert "Use null for unreadable values." in SYSTEM
-    assert "Provide only new strategic knowledge that improves gameplay." in SYSTEM
+    assert "new, reusable gameplay mechanics and strategic" in SYSTEM
     assert "Current strategy:" in USER and "Visual candidates:" not in USER
     assert "Execution feedback:" in USER and "Screenshots are chronological, newest last." in USER
+
+
+def test_v9_new_classes_require_complete_supported_definitions_but_updates_are_incremental():
+    from agents._gcav4.prompt_v9 import validate
+
+    incomplete = validate({"objects": [{"id": "partial", "colour": "orange",
+        "behaviour": "collect", "priority": .7}], "measurements": {}})
+    assert "objects" not in incomplete
+    unsupported = validate({"objects": [{"id": "bad", "colour": "ultraviolet",
+        "shape": "round", "size": "small", "behaviour": "collect", "priority": .7}],
+        "measurements": {}})
+    assert "objects" not in unsupported
+    updated = validate({"objects": [{"id": "coin", "priority": .9}],
+        "measurements": {}}, existing_objects={"coin": {"id": "coin",
+            "colour": "orange", "shape": "round", "size": "small",
+            "behaviour": "collect", "priority": .7}})
+    assert updated["objects"] == [{"id": "coin", "priority": .9}]
+
+
+def test_v9_feedback_contains_all_registered_classes_and_incomplete_attributes():
+    from types import SimpleNamespace
+    from agents._gcav4.strategy import Strategy
+
+    behaviour = SimpleNamespace(strategy={"guidance": []}, visible=[], evidence=[],
+        player=None, localization_source=None, viewport=(100, 100), selected_target=None,
+        target_failures={}, navigation_plan={"mode": "reactive"},
+        blocked_transition_history=[], perception_counts={
+            ("collect", ("orange", None, "small")): {
+                "raw_detector_match_count": 4, "actionable_instance_count": 2}},
+        _effective_priority=lambda _descriptor, priority: priority)
+    policy = SimpleNamespace(behaviour=behaviour, _v9_objects={
+        "coins": {"id": "coins", "colour": "orange", "shape": None,
+            "size": "small", "behaviour": "collect", "priority": .8},
+        "unknown": {"id": "unknown", "colour": "blue"}},
+        _last_measurements=None, _gameplay_plan="", _objective_indicators=[])
+    matches = Strategy._gameplay_feedback(policy)["current_matches"]
+    assert matches == [
+        {"class_id": "coins", "descriptor": {"colour": "orange", "shape": None,
+            "size": "small"}, "behaviour": "collect", "raw_detector_match_count": 4,
+            "actionable_instance_count": 2, "target_positions_normalized": [],
+            "incomplete": False, "missing_attributes": []},
+        {"class_id": "unknown", "descriptor": {"colour": "blue", "shape": None,
+            "size": None}, "behaviour": None, "raw_detector_match_count": 0,
+            "actionable_instance_count": 0, "target_positions_normalized": [],
+            "incomplete": True,
+            "missing_attributes": ["shape", "size", "behaviour", "priority"]}]
+
+
+def test_v9_requested_indicators_default_to_null_and_failures_reach_gameplay_path():
+    from agents._gcav4.prompt_v9 import validate
+    from agents._gcav4.strategy import Strategy
+    from types import SimpleNamespace
+
+    response = validate({"measurements": {"score": 8}, "gameplay_failures": [
+        {"description": "timer expired", "observed": True},
+        {"description": "possible hazard", "observed": False}]},
+        objective_indicators=[{"name": "Health"}, {"name": "Score"}])
+    assert response["measurements"] == {"score": 8, "Health": None, "Score": None}
+    policy = SimpleNamespace(behaviour=SimpleNamespace(strategy=None, viewport=(10, 10)),
+        strategy_controls=lambda: (set(), set()), _initial_discrete_movement=False,
+        _game_info={}, _episode_memory=[], _gameplay_plan="", _objective_indicators=[])
+    normalized = Strategy._normalize_v9_response(policy, response)
+    assert normalized["gameplay_failures"] == ["timer expired"]
+
+
+def test_v9_normalization_preserves_omitted_effect_associations():
+    from agents._gcav4.prompt_v9 import validate
+    from agents._gcav4.strategy import Strategy
+    from types import SimpleNamespace
+
+    existing = {"coin": {"id": "coin", "colour": "orange", "shape": "round",
+        "size": "small", "behaviour": "collect", "priority": .7,
+        "effect": {"score": "increase"}}}
+    response = validate({"objects": [{"id": "coin", "priority": .9}],
+        "measurements": {}}, existing_objects=existing)
+    policy = SimpleNamespace(behaviour=SimpleNamespace(strategy=None, viewport=(10, 10)),
+        strategy_controls=lambda: (set(), set()), _initial_discrete_movement=False,
+        _game_info={}, _episode_memory=[], _gameplay_plan="", _objective_indicators=[],
+        _v9_objects=existing)
+    normalized = Strategy._normalize_v9_response(policy, response)
+    assert normalized["_v9_objects"]["coin"]["effect"] == {"score": "increase"}
+    assert normalized["outcome_associations"][0]["expected_change"] == "increase"
+
+
+def test_v9_removing_last_class_clears_registry_guidance_and_effects():
+    from agents._gcav4.prompt_v9 import validate
+    from agents._gcav4.strategy import Strategy
+    from types import SimpleNamespace
+
+    definition = {"id": "coin", "colour": "orange", "shape": "round",
+        "size": "small", "behaviour": "collect", "priority": .8,
+        "effect": {"score": "increase"}}
+    policy = SimpleNamespace(behaviour=SimpleNamespace(strategy={"controls": None,
+        "player": {"mode": "unknown", "identity": None, "anchor": None},
+        "guidance": [{"behaviour": "collect", "target": {"colour": "orange",
+            "shape": "round", "size": "small"}, "priority": .8}]}, viewport=(10, 10)),
+        strategy_controls=lambda: (set(), set()), _initial_discrete_movement=False,
+        _game_info={}, _episode_memory=[], _gameplay_plan="", _objective_indicators=[],
+        _v9_objects={"coin": definition}, _v9_object_aliases={})
+    response = validate({"objects": [{"id": "coin", "remove": True}],
+        "measurements": {"score": 12}}, existing_objects=policy._v9_objects)
+    normalized = Strategy._normalize_v9_response(policy, response)
+    assert normalized["_v9_objects"] == {}
+    assert normalized["guidance"] == []
+    assert normalized["outcome_associations"] == []
+    assert normalized["score"] == 12
+
+
+def test_v9_player_descriptor_updates_merge_existing_attributes():
+    from agents._gcav4.prompt_v9 import validate
+    from agents._gcav4.strategy import Strategy
+    from types import SimpleNamespace
+
+    old_player = {"mode": "visual", "identity": {"colour": "yellow",
+        "shape": "round", "size": "small"}, "anchor": None}
+    response = validate({"player": {"shape": "rectangular"}, "measurements": {}},
+        previous_player=old_player)
+    policy = SimpleNamespace(behaviour=SimpleNamespace(strategy={"player": old_player,
+        "controls": None}, viewport=(10, 10)), strategy_controls=lambda: (set(), set()),
+        _initial_discrete_movement=False, _game_info={}, _episode_memory=[],
+        _gameplay_plan="", _objective_indicators=[], _v9_objects={})
+    normalized = Strategy._normalize_v9_response(policy, response)
+    assert normalized["player"]["identity"] == {"colour": "yellow",
+        "shape": "rectangular", "size": "small"}
+
+
+def test_v9_consolidation_keeps_canonical_id_and_resolves_alias_updates_and_removals():
+    from agents._gcav4.prompt_v9 import validate
+    from agents._gcav4.strategy import Strategy
+    from types import SimpleNamespace
+
+    base = {"a": {"id": "a", "colour": "orange", "shape": "round",
+        "size": "small", "behaviour": "collect", "priority": .6},
+        "b": {"id": "b", "colour": "orange", "shape": "round",
+        "size": "small", "behaviour": "collect", "priority": .8}}
+    policy = SimpleNamespace(behaviour=SimpleNamespace(strategy=None, viewport=(10, 10)),
+        strategy_controls=lambda: (set(), set()), _initial_discrete_movement=False,
+        _game_info={}, _episode_memory=[], _gameplay_plan="", _objective_indicators=[],
+        _v9_objects=base, _v9_object_aliases={})
+    initial = validate({"measurements": {}}, existing_objects=base)
+    first = Strategy._normalize_v9_response(policy, initial)
+    assert list(first["_v9_objects"]) == ["a"]
+    assert first["_v9_object_aliases"] == {"b": "a"}
+    policy._v9_objects = first["_v9_objects"]
+    policy._v9_object_aliases = first["_v9_object_aliases"]
+    update = validate({"objects": [{"id": "b", "priority": .9}],
+        "measurements": {}}, existing_objects=policy._v9_objects,
+        existing_aliases=policy._v9_object_aliases)
+    changed = Strategy._normalize_v9_response(policy, update)
+    assert list(changed["_v9_objects"]) == ["a"]
+    assert changed["_v9_objects"]["a"]["priority"] == .9
+    removal = validate({"objects": [{"id": "b", "remove": True}],
+        "measurements": {}}, existing_objects=changed["_v9_objects"],
+        existing_aliases=changed["_v9_object_aliases"])
+    removed = Strategy._normalize_v9_response(policy, removal)
+    assert removed["_v9_objects"] == {}
+
+
+def test_v9_behaviour_change_replaces_effects_and_priority_resolves_visual_class_conflict():
+    from agents._gcav4.prompt_v9 import validate
+    from agents._gcav4.strategy import Strategy
+    from types import SimpleNamespace
+
+    existing = {"coin": {"id": "coin", "colour": "orange", "shape": "round",
+        "size": "small", "behaviour": "collect", "priority": .8,
+        "effect": {"score": "increase"}}}
+    policy = SimpleNamespace(behaviour=SimpleNamespace(strategy=None, viewport=(10, 10)),
+        strategy_controls=lambda: (set(), set()), _initial_discrete_movement=False,
+        _game_info={}, _episode_memory=[], _gameplay_plan="", _objective_indicators=[],
+        _v9_objects=existing, _v9_object_aliases={})
+    response = validate({"objects": [{"id": "coin", "behaviour": "avoid",
+        "priority": .9, "effect": {"health": "decrease"}},
+        {"id": "other", "colour": "orange", "shape": "round", "size": "small",
+         "behaviour": "collect", "priority": .7, "effect": {"score": "increase"}}],
+        "measurements": {}}, existing_objects=existing)
+    normalized = Strategy._normalize_v9_response(policy, response)
+    row = normalized["_v9_objects"]["coin"]
+    assert row["behaviour"] == "avoid"
+    assert row["effect"] == {"health": "decrease"}
+    assert normalized["guidance"] == [{"behaviour": "avoid", "target": {
+        "colour": "orange", "shape": "round", "size": "small"}, "priority": .9}]
+    assert normalized["outcome_associations"] == [{"behaviour": "avoid",
+        "target": {"colour": "orange", "shape": "round", "size": "small"},
+        "indicators": ["health"], "expected_change": "decrease"}]
+
+
+def test_v9_capacity_and_word_budget_reject_only_object_updates_and_keep_measurements():
+    from agents._gcav4.prompt_v9 import validate
+    from agents._gcav4.strategy import Strategy
+    from types import SimpleNamespace
+
+    colours = ("red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink",
+        "brown", "white", "gray", "black")
+    existing = {}
+    for index in range(48):
+        colour = colours[index % len(colours)]
+        shape = ("round", "rectangular", "elongated")[index // len(colours) % 3]
+        size = ("tiny", "small", "medium", "large")[index // (len(colours) * 3)]
+        identifier = f"c{index}"
+        existing[identifier] = {"id": identifier, "colour": colour, "shape": shape,
+            "size": size, "behaviour": "collect", "priority": .5}
+    policy = SimpleNamespace(behaviour=SimpleNamespace(strategy=None, viewport=(10, 10)),
+        strategy_controls=lambda: (set(), set()), _initial_discrete_movement=False,
+        _game_info={}, _episode_memory=[], _gameplay_plan="", _objective_indicators=[],
+        _v9_objects=existing, _v9_object_aliases={})
+    candidate = {"id": "overflow", "colour": "red", "shape": "round", "size": "large",
+        "behaviour": "collect", "priority": .8}
+    response = validate({"objects": [candidate], "measurements": {"score": 9}},
+        existing_objects=existing)
+    normalized = Strategy._normalize_v9_response(policy, response)
+    assert len(normalized["_v9_objects"]) == 48
+    assert normalized["score"] == 9
+    assert normalized["_object_rejections"][-1]["reason"] == "object class capacity 48 exceeded"
+    limited = validate({"objects": [{**candidate, "id": "new"}],
+        "measurements": {"score": 5}, "memory": ["Reusable lesson"]}, max_words=4)
+    assert "objects" not in limited
+    assert limited["measurements"]["score"] == 5
+    assert limited["_object_rejections"][0]["reason"] == "strategic word limit exceeded"
+
+
+def test_v9_invalid_class_update_preserves_definition_and_reports_reason():
+    from agents._gcav4.prompt_v9 import validate
+    from agents._gcav4.strategy import Strategy
+    from types import SimpleNamespace
+
+    existing = {"coin": {"id": "coin", "colour": "orange", "shape": "round",
+        "size": "small", "behaviour": "collect", "priority": .8,
+        "effect": {"score": "increase"}}}
+    response = validate({"objects": [{"id": "coin", "priority": 1.5},
+        {"id": "hazard", "colour": "red", "shape": "round", "size": "small",
+         "behaviour": "avoid", "priority": .9}], "measurements": {"score": 11}},
+        existing_objects=existing)
+    policy = SimpleNamespace(behaviour=SimpleNamespace(strategy=None, viewport=(10, 10)),
+        strategy_controls=lambda: (set(), set()), _initial_discrete_movement=False,
+        _game_info={}, _episode_memory=[], _gameplay_plan="", _objective_indicators=[],
+        _v9_objects=existing, _v9_object_aliases={})
+    normalized = Strategy._normalize_v9_response(policy, response)
+    assert normalized["_v9_objects"]["coin"] == existing["coin"]
+    assert "hazard" in normalized["_v9_objects"]
+    assert normalized["score"] == 11
+    rejection = normalized["_object_rejections"][0]
+    assert rejection["class_id"] == "coin"
+    assert rejection["attributes"] == ["priority"]
 
 
 def test_v9_strategy_normalizes_updates_into_metadata_controls_and_cpu_behaviours():
@@ -2031,18 +2389,18 @@ def test_v9_effect_mapping_and_measurements_are_filtered_individually():
     from agents._gcav4.prompt_v9 import validate
 
     response = validate({
-        "objects": [{"id": "door", "colour": "blue", "behaviour": "interact",
+        "objects": [{"id": "door", "colour": "blue", "shape": "rectangular",
+            "size": "medium", "behaviour": "interact",
             "priority": .8, "effect": {"score": "increase", "alarm": "decrease",
                 "lives": "maintain", "bad": "sideways"}},
-            {"id": "coin", "colour": "orange", "behaviour": "collect",
+            {"id": "coin", "colour": "orange", "shape": "round", "size": "small",
+                "behaviour": "collect",
                 "priority": .7, "bbox": [.7, .2, .3, .4], "candidate": "old"}],
         "measurements": {"score": 12, "health": None, "nan": float("nan"),
             "bad": {"nested": True}, "bool_is_not_numeric": True},
         "memory": ["A useful new observation."]})
-    assert response["objects"][0]["effect"] == {
-        "score": "increase", "alarm": "decrease", "lives": "maintain"}
-    assert "bbox" not in response["objects"][1]
-    assert "candidate" not in response["objects"][1]
+    assert "objects" not in response
+    assert {row["class_id"] for row in response["_object_rejections"]} == {"door", "coin"}
     assert response["measurements"] == {"score": 12, "health": None}
 
 
@@ -2082,13 +2440,13 @@ def test_v9_schema_is_descriptor_only_and_strips_retired_grounding_fields():
         "colour", "shape", "size"}
     assert set(schema["properties"]["objects"]["items"]["properties"]).isdisjoint(
         {"candidate", "bbox", "fixed_anchor"})
-    accepted = validate({"player": {"colour": "yellow", "bbox": [.1, .1, .2, .2]},
-        "objects": [{"id": "coin", "colour": "orange", "candidate": "c1",
-            "bbox": [.2, .2, .4, .4], "behaviour": "collect", "priority": .8}],
+    accepted = validate({"player": {"colour": "yellow"},
+        "objects": [{"id": "coin", "colour": "orange", "shape": "round",
+            "size": "small", "behaviour": "collect", "priority": .8}],
         "measurements": {}})
     assert accepted["player"] == {"colour": "yellow"}
-    assert accepted["objects"] == [{"id": "coin", "colour": "orange",
-        "behaviour": "collect", "priority": .8}]
+    assert accepted["objects"] == [{"id": "coin", "colour": "orange", "shape": "round",
+        "size": "small", "behaviour": "collect", "priority": .8}]
 
 
 def test_v9_descriptor_localization_runs_without_candidate_submission():
@@ -2191,8 +2549,8 @@ def test_observe_compares_descriptor_and_action_correlated_player_identity():
     correlated_match = Object(90, (120, 80), 14, .84, (8, 0), bbox=(113, 73, 14, 14))
     controller.detector.detect = lambda *_args, **_kwargs: [descriptor_match]
     calls = []
-    controller._player = lambda objects, keys: descriptor_match
-    def motion(frame, keys):
+    controller._player = lambda objects, keys, action_interval=None: descriptor_match
+    def motion(frame, keys, action_interval=None):
         calls.append(tuple(keys))
         return correlated_match
     controller._motion_player = motion
@@ -2225,14 +2583,92 @@ def test_motion_player_confidence_and_geometry_are_scaled_to_source_frame():
     assert result.confidence > .86
 
 
+def test_motion_identity_confidence_decays_and_drops_below_execution_threshold():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    identity = (("green", None, None), 17)
+    controller.motion_id = identity
+    controller.motion_votes[identity] = (2.2, frozenset({(1, 0), (0, 1)}))
+    detected = Object(17, (100, 50), 12, .7, None, bbox=(94, 44, 12, 12))
+    controller.motion_detector.detect = lambda *_args, **_kwargs: [detected]
+    first = controller._motion_player(np.zeros((640, 1280, 3), np.uint8), ())
+    assert first is not None and first.confidence < .65
+    controller.motion_votes[identity] = (.4, frozenset({(1, 0)}))
+    assert controller._motion_player(np.zeros((640, 1280, 3), np.uint8), ()) is None
+    assert controller.motion_id is None
+
+
+def test_player_correlation_votes_once_per_tracked_object_per_observation():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    item = Object(44, (40, 40), 10, .8, (5, 0))
+    assert controller._player([item], ("ArrowRight",)) is item
+    assert controller.track_votes[44] == 1.0
+
+
+def test_outcome_feedback_deduplicates_same_record_and_keeps_latest_measurements():
+    from types import SimpleNamespace
+    from agents._gcav4.strategy import Strategy
+
+    evidence = [
+        {"evidence_sequence": 1, "action_id": "a1", "source_observation_id": "o1",
+            "outcome": "achievement_confirmed", "indicator_changes": {"score": 1},
+            "outcomes": [{"behaviour": "collect", "descriptor": ("orange", None, "small"),
+                "target_id": 8, "outcome": "achievement_confirmed",
+                "indicator_changes": {"score": 1}},
+                {"behaviour": "collect", "descriptor": ("orange", None, "small"),
+                 "target_id": 8, "outcome": "achievement_confirmed",
+                 "indicator_changes": {"score": 1}}]},
+        {"evidence_sequence": 2, "action_id": "a2", "source_observation_id": "o2",
+            "outcomes": [{"behaviour": "collect", "descriptor": ("orange", None, "small"),
+                "target_id": 8, "outcome": "achievement_confirmed",
+                "indicator_changes": {"score": 2}}]},
+    ]
+    behaviour = SimpleNamespace(strategy={"guidance": []}, visible=[], evidence=evidence,
+        player=None, localization_source=None, viewport=(100, 100), selected_target=None,
+        target_failures={}, navigation_plan={"mode": "reactive"},
+        blocked_transition_history=[], perception_counts={},
+        _effective_priority=lambda _descriptor, priority: priority)
+    feedback = Strategy._gameplay_feedback(SimpleNamespace(behaviour=behaviour,
+        _last_measurements=None, _gameplay_plan="", _objective_indicators=[]),
+        outcome_cursor=0)
+    outcome = feedback["behaviour_outcomes"][0]
+    assert outcome["count"] == 2
+    assert outcome["indicator_changes"] == {"score": 2}
+    assert outcome["action_id"] == outcome["representative_action_id"] == "a2"
+    assert outcome["source_observation_id"] == outcome[
+        "representative_source_observation_id"] == "o2"
+    assert outcome["action_ids"] == ["a1", "a2"]
+    assert outcome["source_observation_ids"] == ["o1", "o2"]
+
+
+def test_tracked_component_identity_requires_matching_detector_provenance():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    player = Object(4, (10, 10), 10, .9, None, bbox=(5, 5, 10, 10),
+        detector_provenance=("yellow", None, None))
+    other = Object(4, (10, 10), 10, .9, None, bbox=(5, 5, 10, 10),
+        detector_provenance=("blue", None, None))
+    assert not BehaviourController._same_tracked_component(player, other,
+        ("yellow", None, None), ("blue", None, None))
+
+
 def test_dedup_requires_compatible_appearance_and_geometry():
     from agents._gcav4.behaviour import BehaviourController
     from agents._gcav4.perception import Object
 
     same_first = Object(1, (30, 30), 20, .8, None, bbox=(20, 20, 20, 20),
-        appearance_similarity=.91)
+        appearance_similarity=.91, detector_provenance=("orange", None, None),
+        appearance_signature=(1.0, .1, .2))
     same_second = Object(8, (31, 30), 21, .9, None, bbox=(20, 20, 22, 20),
-        appearance_similarity=.88)
+        appearance_similarity=.88, detector_provenance=("orange", None, None),
+        appearance_signature=(1.0, .1, .2))
     distinct_nested = Object(2, (30, 30), 7, .95, None, bbox=(27, 27, 7, 7),
         appearance_similarity=.2)
     distinct_overlap = Object(3, (43, 30), 12, .9, None, bbox=(38, 24, 12, 12),
@@ -2274,9 +2710,11 @@ def test_gameplay_feedback_filters_by_outcome_cursor_and_reports_zero_count_clas
     assert feedback["behaviour_outcomes"][0]["source_observation_ids"] == ["obs-5"]
     assert feedback["current_matches"] == [
         {"behaviour": "collect", "target_descriptor": {"colour": "orange",
-            "shape": None, "size": "small"}, "detected_object_count": 2, "priority": .8},
+            "shape": None, "size": "small"}, "detected_object_count": 2,
+            "raw_detector_match_count": 0, "actionable_instance_count": 2, "priority": .8},
         {"behaviour": "avoid", "target_descriptor": {"colour": "red",
-            "shape": None, "size": "large"}, "detected_object_count": 0, "priority": .6}]
+            "shape": None, "size": "large"}, "detected_object_count": 0,
+            "raw_detector_match_count": 0, "actionable_instance_count": 0, "priority": .6}]
     assert feedback["player_localization_confidence"] == .73
     assert feedback["player_location_source"] == "action_correlated"
     assert feedback["outcome_cursor_end"] == 5
@@ -2288,7 +2726,7 @@ def test_gameplay_feedback_filters_by_outcome_cursor_and_reports_zero_count_clas
     assert delayed["behaviour_outcomes"][0]["source_observation_ids"] == ["obs-6"]
 
 
-def test_outcome_cursor_advances_only_after_successful_request_delivery(monkeypatch):
+def test_outcome_cursor_waits_for_harvest_application_after_request_delivery(monkeypatch):
     import asyncio
     from types import SimpleNamespace
     from agents._gcav4.strategy import Strategy
@@ -2309,8 +2747,8 @@ def test_outcome_cursor_advances_only_after_successful_request_delivery(monkeypa
             "max_words": 100, "prompt_variant": "v9", "_outcome_cursor_end": 5},
             [(1.0, "obs-1", b"image", 0)], max_images=1, request_id="r1",
             elapsed_s=1.0, source_observation_id="obs-1", request_metadata=metadata)
-        assert strategy.outcome_cursor == 5
-        assert metadata["outcome_cursor_delivered"] == 5
+        assert strategy.outcome_cursor == 4
+        assert "outcome_cursor_delivered" not in metadata
 
         async def failed(_client, *_args, **_kwargs):
             raise OSError("delivery failed")
@@ -2325,7 +2763,7 @@ def test_outcome_cursor_advances_only_after_successful_request_delivery(monkeypa
             pass
         else:
             raise AssertionError("request failure should propagate")
-        assert strategy.outcome_cursor == 5
+        assert strategy.outcome_cursor == 4
 
     asyncio.run(exercise())
 
@@ -2373,11 +2811,13 @@ def test_player_detection_is_removed_and_overlapping_descriptor_detections_are_d
     controller.observe(_frame(collection=False), 1.0)
     assert controller.player is not None
     assert controller.visible == []
+    counts = controller.perception_counts[("collect", ("yellow", None, None))]
+    assert counts == {"raw_detector_match_count": 1, "actionable_instance_count": 0}
 
     first = Object(10, (30, 30), 16, .8, None, bbox=(20, 20, 20, 20),
-        appearance_similarity=.92)
+        appearance_similarity=.92, appearance_signature=(.9, .1, .2))
     duplicate = Object(2, (31, 31), 22, .95, None, bbox=(19, 19, 22, 22),
-        appearance_similarity=.90)
+        appearance_similarity=.90, appearance_signature=(.9, .1, .2))
     other = Object(3, (70, 70), 14, .9, None, bbox=(63, 63, 14, 14))
     groups = controller._deduplicate_visible_targets([
         ("collect", ("orange", None, None), [first, other], .6),
@@ -3158,7 +3598,7 @@ def test_strategy_submit_defers_prompt_and_image_preparation_off_gameplay_callba
     asyncio.run(exercise())
 
 
-def test_strategy_sampling_frequency_caps_history_without_unsampled_current_frame(monkeypatch):
+def test_strategy_sampling_frequency_caps_history_and_attaches_current_frame(monkeypatch):
     import asyncio
     from types import SimpleNamespace
 
@@ -3202,11 +3642,115 @@ def test_strategy_sampling_frequency_caps_history_without_unsampled_current_fram
         strategy.submit(policy, SimpleNamespace(t=1.7, observation_id="current",
             image_bytes=_frame(), screenshot_path=None), active=True)
         await strategy.inflight
-        assert [row[0] for row in captured[-1][0]] == ["first", "sampled"]
-        assert len(captured[-1][0]) == 2
+        assert [row[0] for row in captured[-1][0]] == ["first", "sampled", "current"]
+        assert len(captured[-1][0]) == 3
         assert captured[-1][1] == 2
 
     asyncio.run(exercise())
+
+
+def test_strategic_feedback_is_bound_to_current_screenshot_observation():
+    from types import SimpleNamespace
+    from agents._gcav4.perception import Object
+    from agents._gcav4.strategy import Strategy
+
+    behaviour = SimpleNamespace(strategy={"guidance": [{"behaviour": "collect",
+        "target": {"colour": "orange", "shape": "round", "size": "small"},
+        "priority": .8}]}, visible=[("collect", ("orange", "round", "small"),
+        [Object(4, (75, 50), 10, .9, None)], .8)], evidence=[],
+        player=Object(1, (25, 40), 10, .9, None), localization_source="visual_descriptor",
+        viewport=(100, 100), selected_target=None, target_failures={},
+        navigation_plan={"mode": "reactive"}, blocked_transition_history=[],
+        perception_counts={("collect", ("orange", "round", "small")): {
+            "raw_detector_match_count": 1, "actionable_instance_count": 1}},
+        _effective_priority=lambda _descriptor, priority: priority)
+    policy = SimpleNamespace(behaviour=behaviour, _v9_objects={"coin": {
+        "id": "coin", "colour": "orange", "shape": "round", "size": "small",
+        "behaviour": "collect", "priority": .8}}, _last_measurements={
+            "source_observation_id": "old", "measurement_source_timestamp_s": 2.0},
+        _gameplay_plan="", _objective_indicators=[])
+    feedback = Strategy._gameplay_feedback(policy, source_observation_id="obs-9",
+        source_timestamp_s=9.0)
+    assert feedback["source_observation_id"] == "obs-9"
+    assert feedback["source_timestamp_s"] == 9.0
+    assert feedback["previous_measurement_source"] == {
+        "observation_id": "old", "timestamp_s": 2.0}
+    assert feedback["current_matches"][0]["target_positions_normalized"] == [[.75, .5]]
+
+
+def test_invalid_current_screenshot_prevents_visual_request(monkeypatch):
+    from types import SimpleNamespace
+    from agents._gcav4.strategy import Strategy
+
+    strategy = Strategy()
+    client = SimpleNamespace(model="test", debug_writer=None)
+    policy = SimpleNamespace(client=client, _score_context_generation=0,
+        _strategic_screenshot_frequency_s=.1, _strategic_initial_wait_s=0,
+        _strategic_interval_s=1, behaviour=SimpleNamespace(viewport=(10, 10)),
+        _emit_debug_event=lambda *_args: None)
+    strategy.submit(policy, SimpleNamespace(t=1.0, observation_id="bad",
+        image_bytes=b"not an image", screenshot_path=None), active=True)
+    assert strategy.inflight is None
+    assert len(strategy.frames) == 0
+
+
+def test_strategy_deadlines_keep_fixed_cadence_after_delayed_inference(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcav4.strategy import Strategy
+
+    async def exercise():
+        monkeypatch.setattr(Strategy, "_prepare_request", staticmethod(
+            lambda snapshot, entries, _max: ("system", "prompt",
+                [(entries[-1][1], entries[-1][2])], 1, (), "")))
+        class Client:
+            model = "test"
+            debug_writer = None
+            async def run_structured(self, **_kwargs):
+                return {"parsed": {}, "usage": {}}, .01
+        policy = SimpleNamespace(client=Client(), _context=SimpleNamespace(game=
+            SimpleNamespace(name="cadence", description="rules", player=None)),
+            _score_context_generation=0,
+            _strategic_screenshot_frequency_s=.1, _strategic_initial_wait_s=0,
+            _strategic_interval_s=10, behaviour=SimpleNamespace(viewport=(10, 10),
+                strategy=None, visible=[], evidence=[], player=None,
+                localization_source=None, perception_counts={}, target_failures={},
+                navigation_plan={"mode": "reactive"}, blocked_transition_history=[]),
+            _last_measurements=None, _gameplay_plan="", _objective_indicators=[],
+            _strategic_max_words=100, strategy_controls=lambda: (set(), set()),
+            _emit_debug_event=lambda *_args: None)
+        strategy = Strategy()
+        def obs(t): return SimpleNamespace(t=t, observation_id=f"o{t}",
+            image_bytes=_frame(), screenshot_path=None)
+        strategy.submit(policy, obs(1), active=True)
+        await strategy.inflight
+        assert strategy.next_at == 11
+        strategy.inflight = None
+        strategy.submit(policy, obs(35), active=True)
+        assert strategy.next_at == 41
+        await strategy.inflight
+    asyncio.run(exercise())
+
+
+def test_debug_writer_failures_do_not_interrupt_strategic_inference():
+    import asyncio
+    from agents._gcav4.strategy import Strategy
+
+    class BrokenWriter:
+        def start_request(self, *_args, **_kwargs):
+            raise OSError("start failed")
+        def submit(self, *_args, **_kwargs):
+            raise OSError("submit failed")
+
+    class Client:
+        model = "test"
+        debug_writer = BrokenWriter()
+        async def run_structured(self, **_kwargs):
+            return {"parsed": {"measurements": {"score": 1}}, "usage": {}}, .01
+
+    reply, _latency = asyncio.run(Strategy()._request(Client(), "prompt", (_frame(),),
+        max_words=20))
+    assert reply["parsed"]["measurements"]["score"] == 1
 
 
 def test_truncated_v8_response_keeps_last_strategy_and_debug_termination_details():
@@ -3357,9 +3901,11 @@ def test_gameplay_feedback_keeps_multiple_targets_with_the_same_behaviour():
 
     assert feedback["current_matches"] == [
         {"behaviour": "collect", "target_descriptor": {"colour": "orange", "shape": None,
-         "size": "small"}, "detected_object_count": 2, "priority": .8},
+         "size": "small"}, "detected_object_count": 2, "raw_detector_match_count": 0,
+         "actionable_instance_count": 2, "priority": .8},
         {"behaviour": "collect", "target_descriptor": {"colour": "green", "shape": "circle",
-         "size": "small"}, "detected_object_count": 1, "priority": .4}]
+         "size": "small"}, "detected_object_count": 1, "raw_detector_match_count": 0,
+         "actionable_instance_count": 1, "priority": .4}]
 
 
 def test_episode_activation_preserves_llm_image_limit_in_strategy():
@@ -3398,7 +3944,7 @@ def test_v9_response_application_updates_cpu_guidance_memory_and_measurements():
     previous["guidance"][0]["priority"] = .1
     policy.behaviour.install(previous)
     policy.behaviour.observe(_frame(), 1.0)
-    accepted = {"objects": [{"id": "orange-object", "candidate": "stale-candidate",
+    accepted = {"objects": [{"id": "orange-object",
         "colour": "orange",
         "shape": None, "size": "small", "behaviour": "collect", "priority": .8}],
         "measurements": {"score": 12, "Goal": 3},
@@ -3413,12 +3959,14 @@ def test_v9_response_application_updates_cpu_guidance_memory_and_measurements():
 
     policy.strategy.inflight = CompletedTask()
     policy.strategy.source = {"request_id": "response-1", "score_generation": 0,
-        "source_observation_id": "obs-1", "source_timestamp_s": 1.0}
+        "source_observation_id": "obs-1", "source_timestamp_s": 1.0,
+        "outcome_cursor_end": 7}
     policy._objective_indicators = [{"name": "Score", "kind": "score",
         "bbox_normalized": [.1, .2, .3, .3]}]
     policy.strategy.harvest(policy, SimpleNamespace(t=1.2))
 
     assert policy.strategy.inflight is None
+    assert policy.strategy.outcome_cursor == 7
     assert ("keys", ("ArrowRight",)) in policy.explorer.arms
     assert policy.behaviour.strategy["guidance"] == [{"behaviour": "collect", "target": {
         "colour": "orange", "shape": None, "size": "small"}, "priority": .8}]
@@ -3699,8 +4247,8 @@ def test_context_invalidation_keeps_pending_request_single_flight(monkeypatch):
         assert strategy.inflight is old_task
         assert strategy.source["request_id"] == "old"
         assert strategy.next_at == 99
-        assert len(strategy.frames) == 1 and strategy.frames[0][:2] == (1, "old-frame")
-        assert strategy.last_frame_at == 1
+        assert len(strategy.frames) == 0
+        assert strategy.last_frame_at == float("-inf")
         assert not old_task.cancelling()
 
         class Client:
@@ -5035,7 +5583,7 @@ def test_validated_action_correlated_identity_overrides_appearance_only_player(m
 
     cpu = BehaviourController()
     cpu.install(_strategy())
-    monkeypatch.setattr(cpu, "_motion_player", lambda _frame, _keys:
+    monkeypatch.setattr(cpu, "_motion_player", lambda _frame, _keys, action_interval=None:
         Object(99, (40, 40), 10, .99, (10, 0)))
     cpu.observe(_frame(), 1.0)
     assert cpu.localization_source == "action_correlated"
@@ -5089,7 +5637,7 @@ def test_inconsistent_confirmed_movement_reduces_localization_confidence_and_rea
 
     cpu = BehaviourController()
     cpu.install(_strategy())
-    cpu._motion_player = lambda _frame, _keys: None
+    cpu._motion_player = lambda _frame, _keys, action_interval=None: None
     for index, x in enumerate((150, 145, 140, 135)):
         cpu.observe(_frame((x, 100)), 1.0 + index * .1,
             previous_step=_step("ArrowRight") if index else None,
@@ -5097,7 +5645,14 @@ def test_inconsistent_confirmed_movement_reduces_localization_confidence_and_rea
             physical="completed" if index else None)
     assert cpu.tracking_confidence < .5
     assert cpu.player is None
-    cpu.observe(_frame((135, 100)), 1.4)
+    from agents._gcav4.perception import Object
+    def correlated_player(_objects, _keys, action_interval=None):
+        cpu.last_descriptor_action_alignment = 1.0
+        cpu.track_votes[99] = 2.0
+        return Object(99, (145, 100), 14, .9, (10, 0), bbox=(138, 93, 14, 14))
+    cpu._player = correlated_player
+    cpu.observe(_frame((145, 100)), 1.4, previous_step=_step("ArrowRight"),
+        previous_action_id="reacquire", physical="completed")
     assert cpu.player is not None and cpu.player.confidence >= .6
 
 
