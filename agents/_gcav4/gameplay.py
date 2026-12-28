@@ -270,10 +270,23 @@ class GcaV4GameplayMixin:
         if native:
             action_id = uuid4().hex
             self._register_action(action_id, native, chosen_arm, step, float(observation.t))
+            named_action_names = tuple(row["name"] for row in
+                (self.behaviour.strategy or {}).get("controls", {}).get("actions", ())
+                if ((row.get("key") is not None and
+                        row.get("key") in native.get("keys", ())) or
+                    (row.get("mouse_button") is not None and
+                        row.get("mouse_button") in native.get("buttons", ()))))
+            if named_action_names:
+                self._action_records[action_id]["named_action_names"] = named_action_names
+                self._emit_debug_event("gca_v4.named_action_dispatched", {
+                    "state": "dispatched", "action_id": action_id,
+                    "names": list(named_action_names), "target_ids": [
+                        row[2].id for row in selection.get("targets", ())],
+                    "source_observation_id": source_id})
             self._last_native_action = {"attempt_id": action_id, "step": step,
                 "action": native, "arm": chosen_arm, "lifecycle": False}
             self.behaviour.dispatched(step, kinds, action_id=action_id,
-                targets=selection["targets"])
+                targets=selection["targets"], named_action_names=named_action_names)
             self.explorer.record_execution_attempt(action_id, chosen_arm)
             movement_selected = bool(self.behaviour.movement_keys(step))
             if selection.get("targets") and movement_selected:
@@ -335,11 +348,13 @@ class GcaV4GameplayMixin:
         if record is None:
             return physical
         if record["status"] in {"completed", "failed"}:
+            self._emit_named_action_feedback(record)
             return record["status"]
         if physical in {"completed", "failed"}:
             record["status"] = physical
             if physical == "completed":
                 record["completed_at_s"] = float(now_s)
+            self._emit_named_action_feedback(record)
             return physical
         if record["status"] in {"completed", "failed", "unavailable"}:
             return record["status"]
@@ -347,9 +362,21 @@ class GcaV4GameplayMixin:
         if float(now_s) >= deadline:
             record["status"] = "unavailable"
             record["resolved_at_s"] = float(now_s)
+            self._emit_named_action_feedback(record)
             return "unavailable"
         record["status"] = "pending"
         return "pending"
+
+    def _emit_named_action_feedback(self, record):
+        names = record.get("named_action_names", ())
+        if not names or record.get("named_action_feedback_emitted"):
+            return
+        if record.get("status") not in {"completed", "failed", "unavailable"}:
+            return
+        record["named_action_feedback_emitted"] = True
+        self._emit_debug_event("gca_v4.named_action_execution", {
+            "state": record["status"], "action_id": record.get("action_id"),
+            "names": list(names), "completed_at_s": record.get("completed_at_s")})
 
     def _invalidate_gameplay_context(self, observation_id, timestamp_s):
         previous_score = self._last_score

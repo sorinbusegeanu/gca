@@ -68,6 +68,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("visual_behaviour_perception", "CPU localization of the player and matching behaviour targets", "gcastarter_architecture"),
     CapabilityDefinition("visual_behaviour_execution", "UCB selection influenced by current visual guidance, with verified execution feedback", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_semantic_visual_grounding", "Screenshot-bound visual candidate annotation, semantic identification and learned appearance tracking", "gcastarter_architecture"),
+    CapabilityDefinition("gcastarter_named_native_actions", "Strategic named actions validated and dispatched through native CPU controls", "gcastarter_architecture"),
     CapabilityDefinition("gcav4_tesseract_lifecycle", "Asynchronous Tesseract recognition of current start and restart screens", "gcav4_lifecycle_ocr"),
     CapabilityDefinition("gcastarter_target_oriented_cpu_navigation", "V4 reactive, graph-routed, and frontier target navigation", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_strategic_recovery_assistance", "Strategic recovery actions grounded and executed by StartRestart", "gcastarter_architecture"),
@@ -202,6 +203,9 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
         strategic_enabled = config.get("gcastarter_backend") != "cpu"
         if definition.capability_id == "gcastarter_semantic_visual_grounding":
             return visual_behaviours and strategic_enabled
+        if definition.capability_id == "gcastarter_named_native_actions":
+            return (visual_behaviours and strategic_enabled and
+                str(config.get("gcav4_strategic_prompt", "v9")).casefold() == "v9")
         if definition.capability_id == "gcav4_tesseract_lifecycle":
             return visual_behaviours and config.get("gcav4_lifecycle_ocr") == "tesseract"
         if definition.capability_id in _VISUAL_BEHAVIOUR_IDS:
@@ -321,6 +325,9 @@ def _request_type(event: Mapping[str, Any]) -> str:
 def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     kind = str(event.get("event_type") or "")
     payload = _payload(event)
+    if capability_id == "gcastarter_named_native_actions":
+        return (kind == "gca_v4.named_action_execution" and
+                payload.get("state") == "completed" and bool(payload.get("names")))
     if capability_id == "gcastarter_semantic_visual_grounding":
         return (kind == "gca_v4.semantic_grounding" and payload.get("state") == "completed" and
             _integer(payload.get("identified_object_count")) > 0 and
@@ -621,6 +628,9 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
 def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
     kind = str(event.get("event_type") or "")
     payload = _payload(event)
+    if capability_id == "gcastarter_named_native_actions":
+        return (kind == "gca_v4.named_action_dispatched" and
+                payload.get("state") == "dispatched" and bool(payload.get("names")))
     if capability_id == "gcastarter_semantic_visual_grounding":
         return (kind == "gca_v4.semantic_grounding" and payload.get("state") == "applied" and
             _integer(payload.get("identified_object_count")) > 0)
@@ -773,6 +783,9 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
 def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators: set[str]) -> bool:
     kind = str(event.get("event_type") or "")
     payload = _payload(event)
+    if capability_id == "gcastarter_named_native_actions":
+        return (kind == "gca_v4.strategy" and payload.get("state") == "completed" and
+                _integer(payload.get("named_action_count")) > 0)
     if capability_id == "gcastarter_semantic_visual_grounding":
         return (kind == "gca_v4.semantic_grounding" and payload.get("state") == "opportunity" and
             isinstance(payload.get("candidate_count"), int) and payload.get("candidate_count") >= 0)
@@ -927,6 +940,9 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
 def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
     kind = str(event.get("event_type") or "").casefold()
     payload = _payload(event)
+    if capability_id == "gcastarter_named_native_actions":
+        return (kind == "gca_v4.named_action_execution" and
+                payload.get("state") in {"failed", "unavailable"})
     if capability_id == "gcastarter_semantic_visual_grounding":
         return kind == "gca_v4.semantic_grounding" and payload.get("state") == "failed"
     if capability_id in _VISUAL_BEHAVIOUR_IDS:

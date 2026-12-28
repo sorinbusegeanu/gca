@@ -33,7 +33,7 @@ BINDING = _object(key={"type": ["string", "null"]},
 BEHAVIOURS = ("collect", "avoid", "approach", "attack", "interact")
 PLAYER = {"anyOf": [
     _object(mode=_enum("visual"), identity=TARGET,
-            anchor={"type": "null"}),
+            anchor={"anyOf": [ANCHOR, {"type": "null"}]}),
     _object(mode=_enum("fixed"), identity={"anyOf": [TARGET, {"type": "null"}]},
             anchor=ANCHOR),
     _object(mode=_enum("cursor"), identity={"anyOf": [TARGET, {"type": "null"}]},
@@ -180,12 +180,7 @@ def response_schema(max_words=300):
 
 
 def _valid_localization(player):
-    if not isinstance(player, dict):
-        return False
-    mode = player.get("mode")
-    return ((mode == "visual" and isinstance(player.get("identity"), dict)) or
-        (mode == "fixed" and isinstance(player.get("anchor"), list)) or
-        mode in {"cursor", "unknown"})
+    return isinstance(player, dict) and _matches(player, PLAYER)
 
 
 def validate(answer, keys, mouse_buttons, *, max_words=300, previous_player=None):
@@ -195,8 +190,9 @@ def validate(answer, keys, mouse_buttons, *, max_words=300, previous_player=None
         raise ValueError("V9 response fields do not match the contract")
     answer = deepcopy(answer)
     player = answer.get("player")
-    if not _valid_localization(player):
-        if _valid_localization(previous_player):
+    if (not _valid_localization(player) or player.get("mode") == "unknown"):
+        if (_valid_localization(previous_player) and
+                previous_player.get("mode") != "unknown"):
             answer["player"] = deepcopy(previous_player)
         else:
             answer["player"] = {"mode": "unknown", "identity": None, "anchor": None}
@@ -272,6 +268,8 @@ def validate(answer, keys, mouse_buttons, *, max_words=300, previous_player=None
         name = action["name"].strip()
         if not name or name in action_names:
             raise ValueError("dynamic action names must be nonempty and unique")
+        if action["key"] is None and action["mouse_button"] is None:
+            raise ValueError(f"dynamic action {name} has no executable input")
         action_names.add(name)
         if action["key"] is not None and action["key"] not in keys:
             raise ValueError(f"unsupported action key for {name}")

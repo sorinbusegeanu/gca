@@ -33,6 +33,6 @@ was copied from these projects.
   no MOKA source code is copied. GroundingDINO and SAM are not added to GCA runtime.
 
 These references inform independent GCA implementations in `behaviour.py`,
-`prompt_v8.py`, `strategy.py`, and the existing episode/strategic memory modules.
+`prompt_v9.py`, `strategy.py`, and the existing episode/strategic memory modules.
 Their upstream notices remain with their respective source repositories; GCA's
 changes contain no copied upstream code requiring embedded source headers.

@@ -554,7 +554,8 @@ class Strategy:
                     "candidate_count": len(candidates),
                     "identified_object_count": len(accepted["semantic_objects"]),
                     "learned_template_count": max(0, after_templates - before_templates)}
-            result.update(state="completed", guidance_count=len(accepted["guidance"]), **accepted)
+            result.update(state="completed", guidance_count=len(accepted["guidance"]),
+                named_action_count=len(accepted["controls"].get("actions", ())), **accepted)
             previous_measurement_time = policy._last_measurement_source_timestamp_s
             source_timestamp_s = float(source["source_timestamp_s"])
             source["measurement_interval_s"] = ([float(previous_measurement_time), source_timestamp_s]
@@ -643,6 +644,7 @@ class Strategy:
             **source, **result, "source_timestamp_s": float(observation.t)})
         policy._emit_debug_event("gca_v4.strategy", {
             **source, "state": result["state"], "guidance_count": result.get("guidance_count", 0),
+            "named_action_count": result.get("named_action_count", 0),
             "error": result.get("error"), "source_timestamp_s": float(observation.t)})
 
     async def close(self, policy):

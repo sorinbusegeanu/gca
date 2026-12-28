@@ -1,6 +1,6 @@
 # GCA V4 architecture
 
-**Scope:** The independent GCA V4 agent in `agents/_gcav4/`, registered as V4.4.0. This document describes the current runtime architecture; Git records implementation history.
+**Scope:** The independent GCA V4 agent in `agents/_gcav4/`, registered as V4.5.0. This document describes the current runtime architecture; Git records implementation history.
 
 ## 1. Purpose and principles
 
@@ -17,20 +17,20 @@ GCA V4 is a **generalist browser-game agent** designed to maximize score from pu
 ### 2.1 Instructions and memory
 
 - **Public game rules and available controls** come from the runtime's game and player context; the LLM uses these to infer gameplay objectives and semantic key bindings.
-- **System and user prompts:** `prompt_v8.py` defines the V8 instruction, structured response schema, and validation. `strategy.py` sends the public rules, allowed keys/buttons, prior guidance, recent behavioural outcomes, and chronological screenshots.
-- **Persistent strategic state:** V8 returns a concise `gameplay_plan`, findings, complete current guidance, optional conditional behaviour stages, and evidence-bound memory updates. `Strategy` retains measurements; `BehaviourController` holds current guidance, sequence state and short-horizon observations.
-- **Episode and semantic memory:** V4 uses `agents/_gcav4/episode_memory.py` for validated, budgeted episode updates and compaction, and `agents/_gcav4/strategic_memory.py` for bounded persistent lessons. Relevant memory is included in asynchronous V8 requests; verified outcomes are consolidated at episode completion.
+- **System and user prompts:** `prompt_v9.py` defines the compact V9 instruction, structured response schema, and validation. `strategy.py` sends rules, supported controls, current strategy, visual candidates, measurements, aggregated feedback, relevant memory and representative chronological screenshots within the 3,000-token text budget.
+- **Persistent strategic state:** V9 returns the complete current guidance, optional named actions and conditional behaviour stages, findings and evidence-bound memory updates. `Strategy` retains measurements; `BehaviourController` holds current guidance, sequence state and short-horizon observations.
+- **Episode and semantic memory:** V4 uses `agents/_gcav4/episode_memory.py` for validated, budgeted episode updates and compaction, and `agents/_gcav4/strategic_memory.py` for bounded persistent lessons. Relevant memory is deduplicated in asynchronous V9 requests; verified outcomes are consolidated at episode completion.
 
 ### 2.2 Tools
 
-| Tool / mechanism | Responsibility | Current V4.4.0 status |
+| Tool / mechanism | Responsibility | Current V4.5.0 status |
 |---|---|---|
 | Screenshot observation | Obtain the current rendered frame and source observation ID | Shared runtime, active |
 | OpenCV perception | Named-colour HSV segmentation, confidence-weighted shape/size cues, connected components, learned appearance matching and time-bounded tracking | `perception.py`, active |
 | Start/restart recognition | Identify title, restart and recovery controls from visible text and screen evidence | `start_restart.py`, active |
 | Tesseract OCR | Recognize start/restart text asynchronously and bind results to source frames | `gameplay.py`, active; requires local Tesseract |
-| Strategic LLM | Interpret screenshots, game rules, player/target identities, semantic candidate roles, control semantics, HUD readings and failures | `strategy.py` and `prompt_v8.py`, active |
-| Native input dispatch | Execute keyboard and mouse actions through the shared GGA runtime | Active; CPU arms map directly to canonical actions |
+| Strategic LLM | Interpret screenshots, rules, player/target identities, semantic candidate roles, named gameplay actions, HUD readings and failures | `strategy.py` and `prompt_v9.py`, active |
+| Native input dispatch | Execute UCB keyboard/mouse actions and target-bound named gameplay actions through the shared GGA runtime | Active; named actions use validated supported keys/buttons |
 | Execution verification | Correlate dispatched actions with execution status and before/after observations | Shared GGA action outcome plus V4 movement and target feedback |
 | Spatial evaluation | Combine objectives, threats, obstacles, interaction range, priority and uncertainty across detected objects | NumPy grids with SciPy distance transforms and Gaussian filtering |
 | Movement dynamics | Learn displacement, velocity, acceleration, deceleration, momentum and rotation from validated movement | Action-conditioned short-horizon trajectories in `behaviour.py` |
@@ -41,7 +41,7 @@ GCA V4 is a **generalist browser-game agent** designed to maximize score from pu
 
 The official GGA runtime owns game execution, screenshots, allowed controls, action dispatch, and the game clock. The V4 policy is registered separately from the V3 agent. `agents/_gcav4/agent.py` owns the CPU explorer, strategy scheduler, behaviour controller, and episode lifecycle. `agents/_gcav4/gameplay.py` coordinates candidate scoring, action dispatch and score/reward plumbing.
 
-Strategic calls use the configured LLM backend asynchronously; the CPU continues selecting actions during an in-flight request. The newest submitted screenshot is annotated with candidate boxes tied to current OpenCV detections and tracker IDs. V8 may assign object types, gameplay roles and behaviours to those candidates, or return a normalized box for a missed object. Candidate references are validated against the originating screenshot before a response is committed. ABTI invokes the game and evaluates raw game score. V4.4.0 gameplay performance is not yet benchmarked.
+Strategic calls use the configured LLM backend asynchronously; the first request is submitted as soon as active gameplay is established, and the CPU continues selecting actions during inference. Requests include the latest screenshot and up to three representative earlier screenshots, selected for visual change. The newest screenshot is annotated with candidate boxes tied to current OpenCV detections and tracker IDs. V9 may assign object types, gameplay roles, behaviours and named actions to those candidates, or return a normalized box for a missed object. Candidate references are validated against the originating screenshot before a response is committed. ABTI invokes the game and evaluates raw game score. V4.5.0 gameplay performance is not yet benchmarked.
 
 ### 2.4 Control flow
 
@@ -49,7 +49,7 @@ Strategic calls use the configured LLM backend asynchronously; the CPU continues
 flowchart TD
   G[Game runtime: screenshot and public rules] --> L[Lifecycle recognition: start / restart]
   G --> P[OpenCV: player and targets]
-  G --> S[Asynchronous V8 LLM request]
+  G --> S[Asynchronous V9 LLM request]
   S --> V[Validate and install persistent guidance]
   V --> B[Behavioural attraction / repulsion]
   P --> B
@@ -70,14 +70,14 @@ flowchart TD
 1. Receive a current frame, context and previous action result.
 2. Recognize lifecycle state and handle a start/restart opportunity when present.
 3. While active, update the CPU explorer and OpenCV-based player/target observations.
-4. Harvest completed V8 inference and atomically apply guidance, behavioural stages, measurements and memory updates; prepare later requests asynchronously.
+4. Harvest completed V9 inference and atomically apply guidance, named actions, behavioural stages, measurements and memory updates; prepare later requests asynchronously.
 5. Build multi-object spatial costs and action-conditioned short-horizon trajectories, then combine their behavioural value with existing UCB scores.
 6. Dispatch one native action. Observe completion and fresh visual effects before selecting the next discrete movement.
 7. Attribute objective outcomes to their originating action and target; retain uncertain combat/interaction effects until indicator evidence confirms or rejects them.
 
 ### 2.5 Checks
 
-- **V8 response validation:** `prompt_v8.validate` checks the schema, named colours, permissible controls, player localization requirements, finite measurements, plan limits, target-bound outcome associations, and bounded declarative conditions and memory operations.
+- **V9 response validation:** `prompt_v9.validate` checks the schema, named colours, supported controls and action bindings, finite measurements, plan limits, target-bound outcome associations, and bounded declarative conditions and memory operations. Visual localization requires an identity and fixed localization requires an anchor. An uncertain player is normalized to `unknown`, or replaced with prior validated localization, while other valid response fields remain applicable.
 - **Visual grounding:** Behaviour scoring depends on locating the controlled player and relevant current-frame targets. Multiple matching objects are tracked locally; action-correlated displacement helps disambiguate the player.
 - **Action effectiveness:** The controller separates confirmed input, movement, visual effect, achievement, inconclusive effect and gameplay failure. Resource and combat/interaction evidence is deduplicated and correlated to action, target and measurement interval. The explorer learns from observed reward and verified target outcomes.
 - **Lifecycle and source freshness:** Recovery checks use the current scene or validated screenshot evidence. LLM measurements are bound to their originating observation and gameplay context.
@@ -92,18 +92,18 @@ flowchart TD
 - Episode resets invalidate stale strategic requests, player tracks and movement feedback.
 - V4 owns its runtime behaviour and execution path. It reuses validated episode and semantic memory utilities by interface; V3 gameplay controllers are not runtime dependencies.
 
-## 3. V8 strategic response contract
+## 3. V9 strategic response contract
 
-The contract in `prompt_v8.py` currently contains:
+The contract in `prompt_v9.py` currently contains:
 
 | Field | Meaning |
 |---|---|
-| `player` | `mode` = `visual`, `fixed`, or `cursor`; `identity` = named colour and optional shape/size; `anchor` for fixed position |
-| `controls` | Movement keys and directions, discrete/continuous motion, aiming mode and attack/interact/shoot bindings |
-| `guidance` | Array of `collect`, `avoid`, `approach`, `attack`, `interact` instructions with visual target descriptors and numeric priority from 0 to 1 |
+| `player` | `mode` = `visual`, `fixed`, `cursor`, or `unknown`; visual needs an identity and fixed needs an anchor |
+| `controls` | Movement keys/directions, discrete/continuous motion, aim, attack/interact/shoot bindings, and optional named key/mouse actions |
+| `guidance` | `collect`, `avoid`, `approach`, `attack`, or `interact` target descriptors with priority 0–1 and an optional named action |
 | `resource_associations` | Required list pairing visual target descriptors with the exact objective indicator and a nullable critical threshold in indicator units |
 | `outcome_associations` | Optional combat/interaction target mapping to objective indicators and expected change direction (`increase`, `decrease`, or `any`) |
-| `behaviour_sequence` | Optional declarative stages with start, success and interruption conditions and bounded attempts |
+| `behaviour_sequence` | Optional declarative stages with start, success and interruption conditions, bounded attempts and an optional named action |
 | `memory_updates` | Optional bounded episode-memory operations applied with the accepted strategy |
 | `shoot` | Independent repeated-fire instruction |
 | `gameplay_plan` | Short strategy, maximum 50 words |
@@ -113,7 +113,7 @@ The contract in `prompt_v8.py` currently contains:
 | `indicator_values` | Current observed resource values, with optional maxima |
 | `gameplay_failures` | Visible failure messages |
 
-The LLM returns the **complete updated guidance**, not isolated movement commands. The active implementation uses `Strategy.submit` to send the configured number of chronological screenshots and `Strategy.harvest` to validate responses and feed both guidance and observations into gameplay.
+The LLM returns the **complete updated strategy**, not isolated movement commands. `Strategy.submit` sends the latest and up to three selected prior screenshots; `Strategy.harvest` validates and applies the response. Uncertain localization does not discard otherwise valid guidance or measurements.
 
 ## 4. CPU perception, navigation and learning
 
@@ -129,15 +129,15 @@ The persistent detector ID is authoritative in behaviour evaluation. When a sele
 
 Navigation remains reactive while direct movement makes progress, the target moves, or precise positioning is needed. Moving-target classification uses confidence-weighted velocity in screen units per second rather than per-observation displacement, so the decision is stable across observation rates. After a blocked direction, confirmed stagnation or a repeated closed transition cycle, NetworkX A* searches known traversable transitions toward the selected target. If A* can reach only the current node during recovery, frontier exploration selects a reachable alternative probe even when the player is close to the target; proximity feedback does not clear recovery eligibility or confirm collection. A* excludes active blocked and oscillating controls and penalizes revisited or obstacle-constrained nodes; target attraction ranks reachable target-adjacent goals. Frontier travel costs share one shortest-path traversal per planning cycle and reuse obstacle pressure computed for the graph. Equivalent prediction horizons reuse one navigation plan across CPU candidate actions. Predicted target positions and final mouse coordinates are clamped to the playable viewport. During A* or frontier recovery, CPU arbitration selects among viable actions matching the recovery route, so UCB exploration cannot cancel a recovery decision. Updated movement evidence can invalidate a route and trigger replanning.
 
-Conditional V8 stages are declarative. The CPU checks their start, success and interruption conditions against fresh observations, measurements and verified outcomes, then routes each resulting native action through the existing UCB/behaviour arbitration and dispatcher. Retry counts are bounded by the response contract.
+Conditional V9 stages are declarative. The CPU checks their start, success and interruption conditions against fresh observations, measurements and verified outcomes, then routes target-bound named key/mouse actions through the existing UCB/behaviour arbitration and dispatcher. Actions are restricted to supported inputs; retry counts are bounded by the response contract. When the player is not localized, a visible target-bound named action can still be dispatched at that object's current visual position.
 
 ## 5. Reward and feedback
 
-The CPU explorer maintains UCB statistics and receives game outcome and visual evidence. The LLM supplies nullable score, HUD resource values, and failure messages through V8; `Strategy.harvest` validates and forwards source-bound measurements into existing gameplay reward plumbing. The score is cumulative, with a last valid reading retained when a new measurement is null, subject to episode/context resets.
+The CPU explorer maintains UCB statistics and receives game outcome and visual evidence. The LLM supplies nullable score, HUD resource values, and failure messages through V9; `Strategy.harvest` validates and forwards source-bound measurements into existing gameplay reward plumbing. The score is cumulative, with a last valid reading retained when a new measurement is null, subject to episode/context resets.
 
-Behaviour feedback includes immediate and cumulative distance progress, proximity, blocked movement, localization confidence and target-specific outcomes. Collection requires disappearance near the player plus positive evidence for its exact associated resource. For combat and interaction, target disappearance is only a visual effect; an associated, action-attributed indicator change confirms achievement. Opposite changes count as failure when an expected direction is declared. Ambiguous evidence remains pending. Resource deltas and target rewards are deduplicated by request/action identity. Critical-resource urgency remains separate from ordinary strategic priority. V8 guidance and evidence-backed adaptation run asynchronously while the CPU continues acting.
+Behaviour feedback includes immediate and cumulative distance progress, proximity, blocked movement, localization confidence and target-specific outcomes. Equivalent outcomes are sent as counts while recent achievements, failures and recovery state remain available. Collection requires disappearance near the player plus positive evidence for its exact associated resource. For combat and interaction, target disappearance is only a visual effect; an associated, action-attributed indicator change confirms achievement. Opposite changes count as failure when an expected direction is declared. Ambiguous evidence remains pending. Resource deltas and target rewards are deduplicated by request/action identity. Critical-resource urgency remains separate from ordinary strategic priority. V9 guidance and evidence-backed adaptation run asynchronously while the CPU continues acting.
 
-`BehaviourController.visual_candidates()` publishes screenshot-scoped IDs, pixel boxes, centres and tracked motion from the existing HSV/contour detector. `visual_annotation.py` draws candidate marks on the matching screenshot in asynchronous request preparation. V8 can attach object type, gameplay role, behaviour and priority to a candidate, or identify a missed object with a normalized box and target descriptor. Candidate IDs cannot be reused against another screenshot. Accepted semantics commit with the strategy and teach the CPU detector from the original unannotated crop. Track-specific roles and priorities follow their detector identities into target selection; ambiguous descriptor-wide roles are not applied to new tracks. `Detector` retains up to four appearance examples for each of at most twelve descriptors, combines colour histogram, template and shape similarity with confidence, and adds template matches to the existing gated Hungarian/Kalman association path for changed appearances and reacquisition. Gameplay perception and navigation remain CPU driven.
+`BehaviourController.visual_candidates()` publishes screenshot-scoped IDs, pixel boxes, centres and tracked motion from the existing HSV/contour detector, including a localized player candidate. `visual_annotation.py` draws candidate marks on the matching screenshot in asynchronous request preparation. V9 can attach object type, gameplay role, behaviour, priority and named action to a candidate, or identify a missed object with a normalized box and target descriptor. Candidate IDs cannot be reused against another screenshot. Accepted semantics commit with the strategy and teach the CPU detector from the original unannotated crop. Track-specific roles, priorities and actions follow detector identities into target selection; ambiguous descriptor-wide roles are not applied to new tracks. `Detector` retains up to four appearance examples for each of at most twelve descriptors, combines colour histogram, template and shape similarity with confidence, and adds template matches to the existing gated Hungarian/Kalman association path for changed appearances and reacquisition. Gameplay perception and navigation remain CPU driven.
 
 ## 6. Design decisions D01–D09
 
@@ -158,7 +158,7 @@ Behaviour feedback includes immediate and cumulative distance progress, proximit
 | File | Responsibility |
 |---|---|
 | `agent.py` | Top-level V4 policy, lifecycle, backend and episode-memory wiring |
-| `prompt_v8.py` | V8 prompt, structured conditions and response validation |
+| `prompt_v9.py` | V9 prompt, named action/condition contract and response validation |
 | `strategy.py` | Asynchronous requests, atomic response application, outcome attribution and memory updates |
 | `perception.py` | OpenCV colour/shape/size detection, global association and Kalman tracks |
 | `behaviour.py` | Spatial costs, learned movement dynamics, navigation, sequence execution and verified target feedback |
@@ -172,4 +172,4 @@ V4 consumes only permitted screenshot observations, public controls and executio
 
 ## 8. Validation status
 
-V4.4.0 has focused regression coverage for candidate annotation and identity, V8 semantic validation, learned appearance templates, animated appearance reacquisition, and semantic-template integration. Gameplay score impact has not been benchmarked for this version.
+V4.5.0 has focused regression coverage for V9 localization fallback and response application, named actions, first-active request scheduling, screenshot selection, feedback aggregation and appearance-template integration. Gameplay score impact has not been benchmarked for this version.

@@ -3058,7 +3058,7 @@ def resolve_registered_version(agent: str, requested: str | None = None,
             "V4.0.6", "V4.0.7", "V4.0.8", "V4.0.9", "V4.0.10", "V4.0.11",
             "V4.0.12", "V4.1.0", "V4.2.0", "V4.2.1", "V4.2.2", "V4.2.3",
             "V4.2.4", "V4.2.5", "V4.2.6", "V4.2.7", "V4.2.8", "V4.2.9",
-            "V4.2.10", "V4.2.11", "V4.3.0", "V4.4.0"} and registry is None:
+            "V4.2.10", "V4.2.11", "V4.3.0", "V4.4.0", "V4.5.0"} and registry is None:
         return f"{requested}-GCA-Starter"
     return str(requested) if requested is not None else latest_registered_version(agent, registry)
 

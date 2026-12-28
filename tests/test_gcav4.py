@@ -1882,6 +1882,18 @@ def test_v9_preserves_validated_localization_when_response_player_is_uncertain()
     assert accepted["player"] == previous
 
 
+def test_v9_requires_identity_for_visual_and_anchor_for_fixed_localization():
+    from agents._gcav4.prompt_v9 import validate
+
+    keys = {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"}
+    strategy = _strategy()
+    strategy["player"] = {"mode": "fixed", "identity": None, "anchor": None}
+    accepted = validate(strategy, keys, set())
+    assert accepted["player"] == {"mode": "unknown", "identity": None, "anchor": None}
+    strategy["player"] = {"mode": "fixed", "identity": None, "anchor": [.4, .5]}
+    assert validate(strategy, keys, set())["player"]["mode"] == "fixed"
+
+
 def test_v9_dynamic_actions_validate_and_sequence_stages_reference_them():
     from agents._gcav4.prompt_v9 import validate
 
@@ -2138,7 +2150,7 @@ def test_v4_strategy_budget_keeps_core_v9_sections_and_counts_text_only():
     fit, token_count = strategy._fit_text_budget(system, prompt, tokenizer=lambda text: len(text))
 
     assert token_count <= 3000
-    assert "Rules:" in fit and "Controls:" in fit
+    assert "Rules:" in fit and "Available controls:" in fit
     assert "Collect the orange target." in fit
     assert '"score":4' in fit and '"recovery_active":true' in fit
     assert "old finding" not in fit
@@ -2151,7 +2163,8 @@ def test_strategy_screenshot_preparation_keeps_current_frame_in_chronological_or
         (1.0, "older", _frame()), (2.0, "middle", _frame()),
         (3.0, "current", _frame())], max_images=2)
 
-    assert [row[0] for row in prepared] == ["middle", "current"]
+    assert [row[0] for row in prepared][-1] == "current"
+    assert len(prepared) == 2
     assert all(isinstance(row[1], bytes) for row in prepared)
 
 
@@ -4334,11 +4347,12 @@ def test_active_policy_keeps_deciding_during_delayed_v8_reply():
             await asyncio.wait_for(request_started.wait(), timeout=1)
             assert calls and policy.strategy.inflight is not None
             assert "Game: Prompt Test" in calls[0]
-            assert "Controls:" in calls[0] and "allowed_keys" in calls[0]
-            assert "Behavioural guidance:" in calls[0]
-            assert "Shooting:" in calls[0]
-            assert "Objective indicators:" in calls[0]
-            assert "Gameplay feedback:" in calls[0] and "Memory:" in calls[0]
+            assert "Available controls:" in calls[0] and "allowed_keys" in calls[0]
+            assert "Current strategy:" in calls[0]
+            assert "Visual candidates:" in calls[0]
+            assert "Objective indicators and latest measurements:" in calls[0]
+            assert "Execution and gameplay feedback:" in calls[0]
+            assert "Relevant memory:" in calls[0]
             second = await policy.decide(observation(1))
             assert second.decision.plan.actions and not policy.strategy.inflight.done()
             ready.set()
@@ -4346,8 +4360,8 @@ def test_active_policy_keeps_deciding_during_delayed_v8_reply():
             await policy.decide(observation(2))
             await asyncio.wait_for(second_request_started.wait(), timeout=1)
             assert len(calls) == 2
-            assert '"enabled":false' in calls[1]
-            assert "Current measurements:\nnull\n[]" in calls[1]
+            assert '"score":null' in calls[1]
+            assert "Objective indicators and latest measurements:" in calls[1]
             assert policy.behaviour.strategy["guidance"] == _strategy()["guidance"]
             assert policy.behaviour.player is not None
         finally:

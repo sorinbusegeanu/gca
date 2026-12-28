@@ -167,6 +167,7 @@ class BehaviourController:
         self.behaviour_sequence_attempts = {}
         self.semantic_objects = {}
         self.semantic_tracks = {}
+        self.unlocalized_action_ids = set()
 
     def install(self, strategy):
         previous_sequence = (self.strategy or {}).get("behaviour_sequence", [])
@@ -314,6 +315,7 @@ class BehaviourController:
         self.target_failures.clear()
         self.target_failure_positions.clear()
         self.action_targets.clear()
+        self.unlocalized_action_ids.clear()
         self.pending_achievement_confirmations.clear()
         self.measurement_confirmed_actions.clear()
         self.measurement_failed_targets.clear()
@@ -450,6 +452,17 @@ class BehaviourController:
             for kind, descriptor, objects, _priority in self.visible for obj in objects
             if obj.confidence >= .65}
         last_player = self.player.point if self.player is not None else self.last_player_point
+        if previous_action_id in self.unlocalized_action_ids:
+            action_id = str(previous_action_id)
+            if physical == "completed":
+                for identity in self.action_targets.get(action_id, ()):
+                    pending = self.pending_achievement_confirmations.setdefault(identity, {})
+                    pending[action_id] = {**pending.get(action_id, {}),
+                        "target_action_dispatched": True}
+                self.unlocalized_action_ids.discard(action_id)
+            elif physical in {"failed", "unavailable"}:
+                self.unlocalized_action_ids.discard(action_id)
+                self.action_targets.pop(action_id, None)
         self.player, self.visible = None, []
         self.localization_source = None
         if physical == "completed" and previous_step and previous_step.get("mouse_position"):
@@ -561,12 +574,13 @@ class BehaviourController:
                 if latest_semantic is None and len(known_roles) == 1:
                     latest_semantic = semantic[-1]
                 latest_semantic = latest_semantic or {}
-                if latest_semantic:
+                if latest_semantic or row.get("action_name") is not None:
                     obj = replace(obj, object_type=latest_semantic.get("object_type"),
                         gameplay_role=latest_semantic.get("gameplay_role"),
                         semantic_behaviour=latest_semantic.get("behaviour"),
                         semantic_priority=latest_semantic.get("priority"),
-                        semantic_action=latest_semantic.get("action_name"))
+                        semantic_action=(latest_semantic.get("action_name") or
+                            row.get("action_name")))
                 if self.player is not None:
                     separation = dist(self.player.point, obj.point)
                     player_detail = (obj.size <= self.player.size * .5 and
@@ -592,13 +606,21 @@ class BehaviourController:
                 self.target_misses.pop(identity, None)
                 if identity in reliable_visible_target_ids:
                     pending = self.pending_achievement_confirmations.get(identity)
-                    if pending is not None:
+                    if pending is not None and not any(row.get("target_action_dispatched")
+                            for row in pending.values()):
                         # A reliable reappearance disproves an unconfirmed
                         # disappearance or resource-only attribution.
                         pending.clear()
                         self.pending_achievement_confirmations.pop(identity, None)
                 continue
             kind, descriptor, object_id = identity
+            for action_id, identities in self.action_targets.items():
+                if identity in identities:
+                    pending = self.pending_achievement_confirmations.get(identity, {}).get(
+                        action_id)
+                    if pending and pending.get("target_action_dispatched"):
+                        pending["target_disappeared_near"] = True
+                        pending["disappeared_at_s"] = float(now)
             if self.detector.has_track(descriptor, object_id):
                 self.target_misses.pop(identity, None)
                 continue
@@ -1004,15 +1026,24 @@ class BehaviourController:
             stage = self._active_behaviour_stage()
             if stage is not None and stage["behaviour"] == kind and \
                     _descriptor(stage["target"]) == identity:
-                action_name = stage.get("action_name") or action_name
+                state = self.behaviour_sequence_state[self.behaviour_sequence_index]
+                if state["state"] == "pending":
+                    if all(self._condition_met(condition) for condition in
+                            stage["start_conditions"]):
+                        state["state"] = "running"
+                    else:
+                        stage = None
+                if stage is not None:
+                    action_name = stage.get("action_name") or action_name
             for obj in objects:
                 named_action = obj.semantic_action or action_name
                 if named_action and obj.confidence >= .65:
                     candidates.append((priority * obj.confidence, kind, identity, obj,
-                        named_action))
+                        named_action, priority))
         if not candidates:
             return step, (), ()
-        _score, kind, identity, target, action_name = max(candidates, key=lambda row: row[0])
+        _score, kind, identity, target, action_name, priority = max(candidates,
+            key=lambda row: row[0])
         binding = next((row for row in self.strategy["controls"].get("actions", ())
             if row["name"] == action_name), None)
         if binding is None:
@@ -2143,7 +2174,10 @@ class BehaviourController:
             stage_action = (stage.get("action_name") if stage is not None and
                 stage["behaviour"] == kind and _descriptor(stage["target"]) == identity
                 else None)
-            action_name = stage_action or target.semantic_action
+            guidance_action = next((row.get("action_name") for row in
+                self.strategy.get("guidance", ()) if row["behaviour"] == kind and
+                _descriptor(row["target"]) == identity), None)
+            action_name = stage_action or target.semantic_action or guidance_action
             if action_name and priority > 0 and before <= max(24,
                     (target.size + self.player.size) * .8):
                 binding = next((row for row in controls.get("actions", ())
@@ -2173,9 +2207,15 @@ class BehaviourController:
         return changed, sum(scores) + .35 * spatial_gain - (1.25 if edge_blocked else 0), \
             max(weights, default=0), tuple(dict.fromkeys(active))
 
-    def dispatched(self, step, strategies, action_id=None, targets=None):
+    def dispatched(self, step, strategies, action_id=None, targets=None,
+                   named_action_names=()):
         if not self.player:
-            return False
+            if not targets or not action_id or not named_action_names:
+                return False
+            identities = tuple((row[0], row[1], row[2].id) for row in targets)
+            self.action_targets[str(action_id)] = identities
+            self.unlocalized_action_ids.add(str(action_id))
+            return True
         if self.pending is not None:
             return False
         navigation = self.navigation_plan
