@@ -246,7 +246,7 @@ class GcaV4GameplayMixin:
             self._last_native_action = {"attempt_id": lifecycle.attempt_id,
                 "action": chosen, "arm": None, "step": None, "lifecycle": True}
             return self._decision(chosen, "lifecycle_recovery")
-        if not active and (lifecycle.owns_input or lifecycle.state != "unknown"):
+        if not active and lifecycle.owns_input:
             self._publish_strategic_scheduler_snapshot(observation, active_gameplay=False)
             previous_id = (previous.get("attempt_id")
                 if isinstance(previous, Mapping) else None)
@@ -416,10 +416,23 @@ class GcaV4GameplayMixin:
         execution_status = ("completed" if event_state == "completed" else
             "failed" if event_state in {"failed", "cancelled", "interrupted", "partial",
                 "mismatch", "horizon_exhausted"} else "pending")
+        # The adapter returns one ActionOutcome for the immediately preceding
+        # execution. A missing event is valid for rejected non-program input;
+        # in that case its aggregate program_status still belongs to this
+        # action. Never use that aggregate across an explicit, mismatched ID.
+        aggregate_status = str(getattr(outcome, "program_status", "") or "").casefold()
+        if (execution_status == "pending" and not execution_events and
+                aggregate_status in {"success", "complete", "completed"}):
+            execution_status = "completed"
+        elif (execution_status == "pending" and not execution_events and
+                aggregate_status in {"failed", "error", "cancelled", "interrupted"}):
+            execution_status = "failed"
         if execution_status in {"completed", "failed"}:
             record["status"] = execution_status
-            record["execution_event"] = dict(matched_event)
-            record["execution_id"] = matched_event.get("execution_id")
+            record["execution_event"] = (dict(matched_event) if matched_event else {
+                "gca_action_id": expected_id, "state": execution_status,
+                "source": "aggregate_program_status"})
+            record["execution_id"] = matched_event.get("execution_id") if matched_event else None
             record["execution_evidence_received"] = True
             record["accepted_action"] = dict(record.get("action") or {})
             if execution_status == "completed":

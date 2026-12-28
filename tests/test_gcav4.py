@@ -2381,6 +2381,105 @@ def test_completed_restart_input_hands_off_on_first_fresh_active_observation():
     assert transition.state == "active" and transition.transition_confirmed
 
 
+def test_changed_screen_after_completed_recovery_synchronizes_active_state():
+    from io import BytesIO
+    from PIL import Image
+    from agents._gcav4.start_restart import StartRestart
+
+    controller = StartRestart(asynchronous_ocr=True)
+    start = controller.observe(_frame(), elapsed_s=0.0, observation_id="handoff-start",
+        allowed_keys=("Space",), start_keys=("Space",),
+        lifecycle_ocr={"state": "start", "text": "Press Space to start",
+            "start_key": "Space"}, lifecycle_ocr_observation_id="handoff-start")
+    assert start.action is not None
+    image = Image.new("RGB", (640, 640), (0, 0, 0))
+    output = BytesIO()
+    image.save(output, format="PNG")
+
+    transition = controller.observe(output.getvalue(), elapsed_s=.2,
+        observation_id="handoff-changed", allowed_keys=("Space",),
+        start_keys=("Space",), previous_execution_status="completed",
+        previous_execution_attempt_id=start.attempt_id,
+        previous_execution_action=start.action)
+
+    assert transition.state == controller.state == "active"
+    assert transition.transition_confirmed and not transition.owns_input
+    assert controller._previous_attempt is None
+    assert controller._deferred_execution_feedback is None
+    assert controller._candidates == []
+    assert controller._recovery_attempt_history == []
+    next_observation = controller.observe(output.getvalue(), elapsed_s=.4,
+        observation_id="handoff-next", allowed_keys=("Space",), start_keys=("Space",))
+    assert next_observation.state == "active" and not next_observation.owns_input
+
+
+def test_recovery_exhaustion_releases_input_for_cpu_exploration():
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+    from agents._gcav4.start_restart import StartRestartDecision
+    from harnesses.base import HarnessObservation
+
+    class ExhaustedLifecycle:
+        def __init__(self):
+            self.calls = 0
+
+        def observe(self, *_args, **_kwargs):
+            self.calls += 1
+            return StartRestartDecision("start", False,
+                reason="recovery candidates exhausted")
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        controls = SimpleNamespace(allowed_keys={"ArrowRight", "ArrowLeft"},
+            allow_clicks=False, start_keys=("Space",), restart_keys=(), lifecycle_keys=())
+        player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
+        await policy.activate(SimpleNamespace(game=SimpleNamespace(player=player,
+            game_rules="Move with arrow keys.", width=300, height=200)))
+        lifecycle = ExhaustedLifecycle()
+        policy._start_restart = lifecycle
+        policy._harvest_lifecycle_ocr = lambda: None
+        policy._submit_lifecycle_ocr = lambda *_args: None
+        policy.behaviour.observe = lambda *_args, **_kwargs: None
+        try:
+            result = await policy.decide(HarnessObservation(1, .2, image_bytes=_frame(),
+                observation_id="exhausted-1"))
+            assert result.decision.note == "ucb_exploration"
+            assert lifecycle.calls == 1
+            assert policy._last_native_action["lifecycle"] is False
+        finally:
+            await policy.close()
+
+    asyncio.run(exercise())
+
+
+def test_exhausted_recovery_resumes_for_new_actionable_lifecycle_key():
+    from io import BytesIO
+    from PIL import Image
+    from agents._gcav4.start_restart import StartRestart
+
+    controller = StartRestart(asynchronous_ocr=True)
+    controller.state = "start"
+    controller._recovery_context_initialized = True
+    controller._recovery_screen_generation = 3
+    controller._recovery_screen_image = Image.open(BytesIO(_frame())).convert("RGB")
+    controller._candidates = [{"keys": ["Space"], "duration_ms": 100}]
+    controller._candidate_index = 1
+    controller._recovery_attempt_history = [{"action": {"keys": ["Space"],
+        "duration_ms": 100}, "status": "completed", "screen_generation": 3}]
+    controller._last_recovery_observation_id = "exhausted-old"
+
+    resumed = controller.observe(_frame(), elapsed_s=1.0,
+        observation_id="exhausted-new", allowed_keys=("Space", "Enter"),
+        start_keys=("Space", "Enter"),
+        lifecycle_ocr={"state": "start", "text": "Press Enter to start",
+            "start_key": "Enter"}, lifecycle_ocr_observation_id="exhausted-new")
+
+    assert resumed.action["keys"] == ["Enter"]
+    assert resumed.action["duration_ms"] == 100
+    assert resumed.owns_input and resumed.attempt_id
+
+
 def test_restart_instruction_alone_does_not_override_active_gameplay_evidence():
     from agents._gcav4.start_restart import _classify_lifecycle, _lifecycle_cues
 
@@ -8472,6 +8571,37 @@ def test_execution_feedback_requires_matching_adapter_execution_identity():
     assert policy._resolve_action_feedback({"attempt_id": "policy-id"},
         "completed", 1.3, matched) == "completed"
     assert record["completed_at_s"] == 1.3
+
+
+def test_action_feedback_uses_correlated_adapter_aggregate_without_events():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    completed = policy._register_action("aggregate-complete", {"keys": ["Space"]},
+        None, None, 1.0)
+    failed = policy._register_action("aggregate-failure", {"keys": ["Space"]},
+        None, None, 1.0)
+    assert policy._resolve_action_feedback({"attempt_id": "aggregate-complete"},
+        "unavailable", 1.2, SimpleNamespace(program_status="completed",
+            completed=True, execution_events=())) == "completed"
+    assert policy._resolve_action_feedback({"attempt_id": "aggregate-failure"},
+        "unavailable", 1.2, SimpleNamespace(program_status="failed",
+            completed=False, execution_events=())) == "failed"
+    assert completed["execution_evidence_received"] is True
+    assert failed["execution_evidence_received"] is True
+
+
+def test_mismatched_adapter_event_blocks_aggregate_status_fallback():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    policy._register_action("expected-id", {"keys": ["ArrowRight"]}, None, None, 1.0)
+    outcome = SimpleNamespace(program_status="completed", completed=True,
+        execution_events=({"gca_action_id": "different-id", "state": "completed"},))
+    assert policy._resolve_action_feedback({"attempt_id": "expected-id"},
+        "completed", 1.2, outcome) == "pending"
 
 
 def test_debug_inference_persists_exact_prepared_screenshot(tmp_path):

@@ -734,6 +734,34 @@ class StartRestart:
         return (self.state == "restart" or
             (self.state == "start" and not self._yield_gameplay_after_attempt))
 
+    def _confirm_active_handoff(self, image: Image.Image, elapsed_s: float) -> None:
+        """Retire lifecycle recovery state after visual evidence confirms gameplay."""
+        action = self._last_confirmed_action
+        if action is None and self._previous_attempt is not None:
+            action = self._previous_attempt.get("action")
+        if self._recovery_from is not None and isinstance(action, Mapping):
+            self.successful_lifecycle_actions.append({
+                "screen_reference": self._recovery_from.copy(),
+                "state": "active", "action": dict(action),
+                "transition_confirmed": True,
+                "completed_at_s": float(elapsed_s)})
+            self.successful_lifecycle_actions = self.successful_lifecycle_actions[-32:]
+        self.state = "active"
+        self._has_been_active = True
+        self._previous_attempt = None
+        self._deferred_execution_feedback = None
+        self._candidates = []
+        self._candidate_index = 0
+        self._candidate_failures = 0
+        self._recovery_attempt_history = []
+        self._recovery_candidates_dirty = False
+        self._recovery_context_initialized = False
+        self._awaiting_transition = 0
+        self._active_confirmations = 0
+        self._active_observation_id = None
+        self._yield_gameplay_after_attempt = False
+        self._last_confirmed_action = None
+
     def _unsuccessful_actions_for_current_screen(self):
         generation = int(getattr(self, "_recovery_screen_generation", 0))
         return [item.get("action") for item in self._recovery_attempt_history
@@ -1216,9 +1244,9 @@ class StartRestart:
                     # A changed, unclassified screen after the start input
                     # is a gameplay handoff. Declared lifecycle keys alone
                     # do not establish that another recovery screen exists.
-                    self._recovery_candidates_dirty = False
+                    self._confirm_active_handoff(image, float(elapsed_s))
                     self._recovery_screen_image = image.copy()
-                    return StartRestartDecision("unknown", False,
+                    return StartRestartDecision("active", False,
                         reason="completed lifecycle input yielded gameplay",
                         transition_confirmed=True)
             if active_evidence:
@@ -1231,22 +1259,7 @@ class StartRestart:
                 confirmed_handoff = (matched_attempt and
                     previous_execution_status == "completed")
                 if self._active_confirmations >= (1 if confirmed_handoff else 2):
-                    if (self._recovery_from is not None and self._last_confirmed_action is not None):
-                        self.successful_lifecycle_actions.append({
-                            "screen_reference": self._recovery_from.copy(),
-                            "state": self.state,
-                            "action": dict(self._last_confirmed_action),
-                            "transition_confirmed": True,
-                            "completed_at_s": float(elapsed_s)})
-                        self.successful_lifecycle_actions = \
-                            self.successful_lifecycle_actions[-32:]
-                    self.state = "active"
-                    self._has_been_active = True
-                    self._previous_attempt = None
-                    self._deferred_execution_feedback = None
-                    self._candidates = []
-                    self._candidate_index = 0
-                    self._yield_gameplay_after_attempt = False
+                    self._confirm_active_handoff(image, float(elapsed_s))
                     return StartRestartDecision("active", False, reason="active screen transition confirmed",
                                                 transition_confirmed=True)
                 if matched_attempt and previous_execution_status == "completed":
