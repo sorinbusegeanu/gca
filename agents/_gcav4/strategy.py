@@ -466,8 +466,6 @@ class Strategy:
             "notes": str(notes or ""), "guidance": guidance, "feedback": feedback,
             "measurements": measurements, "controls": controls, "memory": memory,
             "gameplay_plan": str(policy._gameplay_plan or "(no plan yet)"),
-            "visual_candidates": getattr(policy.behaviour, "visual_candidates",
-                lambda _identifier: [])(str(observation.observation_id or "")),
             "objective_indicators": copy.deepcopy(policy._objective_indicators),
             "max_words": int(policy._strategic_max_words),
             "model": getattr(policy.client, "model", "gca-v8"),
@@ -508,8 +506,6 @@ class Strategy:
             current_strategy = {"player": current_player, "objects": objects}
         dynamic_values = {
             "current_strategy": compact(current_strategy),
-            "visual_candidates": compact([Strategy._compact_visual_candidate(row)
-                for row in snapshot.get("visual_candidates", [])]),
             "measurements": compact(measurements),
             "gameplay_feedback": compact(snapshot["feedback"]),
             "memory": compact(memory)}
@@ -519,7 +515,7 @@ class Strategy:
         return prompt_module.USER.format(**dynamic_values)
 
     @staticmethod
-    def _normalize_v9_response(policy, response, candidates):
+    def _normalize_v9_response(policy, response, candidates=()):
         """Turn the compact strategic update into native CPU strategy state."""
         current = policy.behaviour.strategy or {}
         controls = copy.deepcopy(current.get("controls") or {
@@ -557,24 +553,10 @@ class Strategy:
             {"mode": "unknown", "identity": None, "anchor": None})
         if response.get("player"):
             descriptor = response["player"]
-            candidate_id = descriptor.get("candidate")
-            candidate = next((row for row in candidates
-                if row.get("candidate_id") == candidate_id), None)
-            if candidate is not None:
-                descriptor = {**candidate.get("descriptor", {}), **descriptor}
             identity = {key: descriptor.get(key) for key in ("colour", "shape", "size")}
             if identity["colour"] is not None:
                 player = {"mode": "visual", "identity": identity, "anchor": None}
-            elif descriptor.get("fixed_anchor") is not None:
-                player = {"mode": "fixed", "identity": None,
-                    "anchor": list(descriptor["fixed_anchor"])}
-            elif descriptor.get("bbox"):
-                left, top, right, bottom = descriptor["bbox"]
-                player = {"mode": "fixed", "identity": None,
-                    "anchor": [(left + right) / 2, (top + bottom) / 2]}
         objects = copy.deepcopy(getattr(policy, "_v9_objects", {}))
-        candidate_by_id = {row.get("candidate_id"): row for row in candidates}
-        semantic_objects = []
         for row in response.get("objects", ()):
             identifier = row["id"]
             if row.get("remove"):
@@ -582,40 +564,6 @@ class Strategy:
                 continue
             previous = objects.get(identifier, {})
             update = {**previous, **row}
-            candidate = candidate_by_id.get(row.get("candidate"))
-            if candidate is None and row.get("bbox") is not None:
-                left, top, right, bottom = row["bbox"]
-                width, height = policy.behaviour.viewport
-                target_box = (left * width, top * height,
-                    (right - left) * width, (bottom - top) * height)
-                best = (0.0, None)
-                for option in candidates:
-                    x, y, box_width, box_height = option.get("bbox", (0, 0, 0, 0))
-                    overlap_width = max(0.0, min(target_box[0] + target_box[2], x + box_width) -
-                        max(target_box[0], x))
-                    overlap_height = max(0.0, min(target_box[1] + target_box[3], y + box_height) -
-                        max(target_box[1], y))
-                    overlap = overlap_width * overlap_height
-                    union = target_box[2] * target_box[3] + box_width * box_height - overlap
-                    score = overlap / union if union > 0 else 0.0
-                    if score > best[0]:
-                        best = (score, option)
-                if best[0] >= .25:
-                    candidate = best[1]
-            if candidate is not None:
-                update = {**candidate.get("descriptor", {}), **update}
-            target = {key: update.get(key) for key in ("colour", "shape", "size")}
-            box = row.get("bbox")
-            if box is not None and target["colour"] is not None:
-                left, top, right, bottom = box
-                semantic_objects.append({"candidate_id": (candidate or {}).get("candidate_id"),
-                    "object_type": identifier, "gameplay_role": update.get("behaviour", "object"),
-                    "behaviour": update.get("behaviour"),
-                    "target": target, "priority": update.get("priority", .5),
-                    "action_name": None,
-                    "bbox_normalized": [left, top, right - left, bottom - top]})
-            update.pop("candidate", None)
-            update.pop("bbox", None)
             if isinstance(previous.get("effect"), dict) and isinstance(row.get("effect"), dict):
                 update["effect"] = {**previous["effect"], **row["effect"]}
             objects[identifier] = update
@@ -682,29 +630,8 @@ class Strategy:
             "objective_indicators": copy.deepcopy(getattr(policy, "_objective_indicators", [])),
             "indicator_values": indicator_values, "gameplay_failures": [],
             "outcome_associations": outcome_associations, "behaviour_sequence": [],
-            "memory_updates": memory_updates, "semantic_objects": semantic_objects,
+            "memory_updates": memory_updates, "semantic_objects": [],
             "_v9_objects": objects}
-
-    @staticmethod
-    def _bind_v9_grounding_to_request(response, candidates, *,
-            candidate_source_observation_id, newest_screenshot_id):
-        """Keep only grounding evidence tied to this request's newest image/list."""
-        accepted = copy.deepcopy(response)
-        screenshot_matches = (newest_screenshot_id is not None and
-            candidate_source_observation_id == newest_screenshot_id)
-        allowed_ids = ({row.get("candidate_id") for row in candidates}
-            if screenshot_matches else set())
-        if isinstance(accepted.get("player"), dict):
-            if accepted["player"].get("candidate") not in allowed_ids:
-                accepted["player"].pop("candidate", None)
-            if not screenshot_matches:
-                accepted["player"].pop("bbox", None)
-        for row in accepted.get("objects", ()):
-            if row.get("candidate") not in allowed_ids:
-                row.pop("candidate", None)
-            if not screenshot_matches:
-                row.pop("bbox", None)
-        return accepted
 
     @staticmethod
     def _compact_memory(memory):
@@ -760,22 +687,6 @@ class Strategy:
         return reconciled
 
     @staticmethod
-    def _compact_visual_candidate(row):
-        """Keep grounding keys and concise tracked motion for VLM candidate review."""
-        displacement = row.get("displacement")
-        velocity = row.get("velocity")
-        motion = ([round(float(value), 2) for value in displacement]
-            if isinstance(displacement, (list, tuple)) else [None, None])
-        motion += ([round(float(value), 2) for value in velocity]
-            if isinstance(velocity, (list, tuple)) else [None, None])
-        return {"candidate_id": row.get("candidate_id"),
-            "detector_id": row.get("detector_id"),
-            "descriptor": row.get("descriptor"), "bbox": row.get("bbox"),
-            "centre": row.get("centre"),
-            "confidence": round(float(row.get("confidence", 0.0) or 0.0), 2),
-            "motion": motion, "behaviours": row.get("behaviours", [])}
-
-    @staticmethod
     def _prepare_request(snapshot, entries, max_images):
         prompt_module = prompt_v8 if snapshot.get("prompt_variant", "v9") == "v8" else prompt_v9
         system_prompt = prompt_module.SYSTEM.format(max_words=snapshot["max_words"])
@@ -785,56 +696,12 @@ class Strategy:
             bootstrap = Strategy._fit_bootstrap_message(system_prompt,
                 Strategy._build_bootstrap_message(snapshot), model=snapshot["model"])
             context_messages = ({"role": "user", "content": bootstrap},)
-        candidates = Strategy._prioritize_visual_candidates(snapshot)
-        base_snapshot = {**snapshot, "visual_candidates": []}
-        _base_prompt, base_tokens = Strategy._fit_text_budget(system_prompt,
-            Strategy._build_prompt(base_snapshot), model=snapshot["model"],
-            context_messages=context_messages)
-        available_candidate_tokens = max(0, TEXT_INPUT_TOKEN_BUDGET - base_tokens)
-        count_candidate_tokens = Strategy._input_token_counter(snapshot["model"])
-        empty_candidates_tokens = count_candidate_tokens("", "[]")
-        selected = []
-        for row in candidates:
-            proposed = [*selected, row]
-            candidate_text = json.dumps([Strategy._compact_visual_candidate(item)
-                for item in proposed], ensure_ascii=False, separators=(",", ":"))
-            candidate_cost = max(0, count_candidate_tokens("", candidate_text) -
-                empty_candidates_tokens)
-            if candidate_cost <= available_candidate_tokens:
-                selected.append(row)
-
-        request_snapshot = {**snapshot, "visual_candidates": selected}
-        prompt = Strategy._build_prompt(request_snapshot)
-        try:
-            prompt, input_tokens = Strategy._fit_text_budget(system_prompt, prompt,
-                model=snapshot["model"], context_messages=context_messages)
-        except ValueError:
-            # Tokenizer boundary interactions can exceed the estimate. A bounded
-            # binary search finds the largest prioritized prefix that validates.
-            low, high = 0, len(selected)
-            fitted = None
-            while low <= high:
-                middle = (low + high) // 2
-                candidate_snapshot = {**snapshot,
-                    "visual_candidates": selected[:middle]}
-                candidate_prompt = Strategy._build_prompt(candidate_snapshot)
-                try:
-                    fitted_prompt, fitted_tokens = Strategy._fit_text_budget(
-                        system_prompt, candidate_prompt, model=snapshot["model"],
-                        context_messages=context_messages)
-                except ValueError:
-                    high = middle - 1
-                else:
-                    fitted = (candidate_snapshot, fitted_prompt, fitted_tokens)
-                    low = middle + 1
-            if fitted is None:
-                raise ValueError("V9 request could not be fitted to the prompt budget")
-            request_snapshot, prompt, input_tokens = fitted
+        prompt = Strategy._build_prompt(snapshot)
+        prompt, input_tokens = Strategy._fit_text_budget(system_prompt, prompt,
+            model=snapshot["model"], context_messages=context_messages)
         images = Strategy._prepare_frames(entries, max_images=max_images,
-            candidates=request_snapshot.get("visual_candidates", ()),
-            source_observation_id=snapshot.get("source_observation_id"))
-        final_candidates = tuple(copy.deepcopy(request_snapshot["visual_candidates"]))
-        return system_prompt, prompt, images, input_tokens, final_candidates, bootstrap
+            candidates=(), source_observation_id=snapshot.get("source_observation_id"))
+        return system_prompt, prompt, images, input_tokens, (), bootstrap
 
     @staticmethod
     def _input_token_counter(model="gca-v8", tokenizer=None):
@@ -869,41 +736,6 @@ class Strategy:
     def _count_input_tokens(system_prompt, prompt, *, model="gca-v8"):
         return Strategy._input_token_counter(model)(system_prompt, prompt)
 
-    @staticmethod
-    def _prioritize_visual_candidates(snapshot):
-        """Order current-frame candidates by strategic relevance before compaction."""
-        rows = list(snapshot.get("visual_candidates", ()) or ())
-        feedback = snapshot.get("feedback", {}) or {}
-        selected = feedback.get("selected_target") or {}
-        selected_id = selected.get("target_id")
-        selected_behaviour = selected.get("behaviour")
-        matches = feedback.get("current_matches", ()) or ()
-        priorities = {}
-        for row in matches:
-            descriptor = row.get("target_descriptor") or {}
-            key = (row.get("behaviour"), descriptor.get("colour"),
-                descriptor.get("shape"), descriptor.get("size"))
-            priorities[key] = max(priorities.get(key, 0.0),
-                float(row.get("priority", 0.0) or 0.0))
-        guidance = (snapshot.get("guidance", {}) or {}).get("guidance", ())
-
-        def rank(row):
-            descriptor = row.get("descriptor", {})
-            behaviours = tuple(row.get("behaviours", ()))
-            best_priority = max((priorities.get((kind, descriptor.get("colour"),
-                descriptor.get("shape"), descriptor.get("size")), 0.0)
-                for kind in behaviours), default=0.0)
-            guided = any(item.get("behaviour") in behaviours and
-                item.get("target") == descriptor for item in guidance)
-            return (row.get("detector_id") == selected_id,
-                "player" in behaviours,
-                "avoid" in behaviours,
-                selected_behaviour in behaviours if selected_behaviour else False,
-                bool(behaviours) or guided, best_priority,
-                row.get("confidence", 0.0))
-
-        return sorted(rows, key=rank, reverse=True)
-
     async def _prepare_and_request(self, client, snapshot, entries, *, max_images,
                                    request_id, elapsed_s, source_observation_id=None,
                                    request_metadata=None, on_prepared=None):
@@ -918,9 +750,6 @@ class Strategy:
         candidate_metadata = copy.deepcopy(list(candidates))
         prepared_observation_ids = [row[0] for row in prepared_images]
         if request_metadata is not None:
-            request_metadata["visual_candidates"] = candidate_metadata
-            request_metadata["candidate_ids"] = [row["candidate_id"] for row in candidates]
-            request_metadata["candidate_source_observation_id"] = source_observation_id
             request_metadata["image_index"] = [
                 {"observation_id": row[0],
                     "context_id": row[2] if len(row) > 2 else None}
@@ -968,8 +797,7 @@ class Strategy:
                 "prompt_variant": str(prompt_variant), "model": getattr(client, "model", None),
                 "screenshot_observation_ids": list(observation_ids),
                 "text_context_messages": copy.deepcopy(text_context_messages or []),
-                "visual_candidates": copy.deepcopy(list(visual_candidates)),
-                "candidate_ids": [row.get("candidate_id") for row in visual_candidates]}
+                "candidate_free_localization": prompt_variant == "v9"}
             debug_request_id = None
             debug_metadata = {**metadata, "request_started_monotonic": started,
                 "attached_image_count": len(frames)}
@@ -1075,8 +903,6 @@ class Strategy:
             source_frame, source_generation = None, generation
         snapshot = self._snapshot(policy, observation)
         snapshot["prompt_variant"] = self.prompt_variant
-        if source_frame is None or source_observation_id != observation_id:
-            snapshot["visual_candidates"] = []
         feedback_count = len(snapshot["feedback"]["behaviour_outcomes"])
         source = {"request_id": uuid4().hex,
             "request_type": f"strategic_{self.prompt_variant}",
@@ -1089,8 +915,6 @@ class Strategy:
                 for row in entries],
             "source_viewport": tuple(policy.behaviour.viewport),
             "score_generation": source_generation, "context_id": source_generation,
-            "visual_candidates": [], "candidate_ids": [],
-            "candidate_source_observation_id": source_observation_id,
             "lifecycle_state": self.latest_lifecycle_snapshot["lifecycle_state"],
             "active_gameplay": bool(active)}
         self.source = source
@@ -1100,9 +924,6 @@ class Strategy:
         if callable(measurement_started):
             measurement_started(source["request_id"], source_timestamp_s,
                 policy._strategic_inference_timeout_s)
-        policy._emit_debug_event("gca_v4.semantic_grounding", {
-            "state": "opportunity", "source_observation_id": observation_id,
-            "candidate_count": len(snapshot["visual_candidates"])})
         self.next_at = now + policy._strategic_interval_s
         self.inflight = asyncio.create_task(self._prepare_and_request(policy.client, snapshot,
             tuple(entries), max_images=self.max_images, request_id=source["request_id"],
@@ -1129,25 +950,18 @@ class Strategy:
         else:
             return
         result = {"state": "failed", "model_response_received": False}
-        semantic_grounding_result = None
         next_v9_objects = None
         try:
             task_result = task.result()
             if len(task_result) == 3:
                 (reply, latency), input_tokens, image_ids = task_result
-                submitted_candidates = source.get("visual_candidates", ())
             else:
-                (reply, latency), input_tokens, image_ids, submitted_candidates = task_result
+                (reply, latency), input_tokens, image_ids, _unused_candidates = task_result
             context_by_observation = {row.get("observation_id"): row.get("context_id")
                 for row in source.get("image_index", ()) if isinstance(row, Mapping)}
             source["image_index"] = [{"observation_id": identifier,
                 "context_id": context_by_observation.get(identifier)}
                 for identifier in image_ids]
-            # This is the same budget-fitted list used to annotate the submitted
-            # source frame and recorded in request metadata before inference.
-            source["visual_candidates"] = copy.deepcopy(list(submitted_candidates))
-            source["candidate_ids"] = [row["candidate_id"] for row in submitted_candidates]
-            newest_screenshot_id = image_ids[-1] if image_ids else None
             result.update(model_response_received=True, latency_s=latency,
                 usage=reply.get("usage"), prompt_text_tokens=input_tokens)
             if source["request_id"] == self.last_applied_request_id:
@@ -1158,14 +972,7 @@ class Strategy:
                 accepted = self.prompt_module.validate(reply["parsed"],
                     *policy.strategy_controls(), max_words=policy._strategic_max_words,
                     previous_player=old_player)
-                submitted_candidates = source.get("visual_candidates", ())
-                accepted = self._bind_v9_grounding_to_request(accepted,
-                    submitted_candidates,
-                    candidate_source_observation_id=source.get(
-                        "candidate_source_observation_id"),
-                    newest_screenshot_id=newest_screenshot_id)
-                accepted = self._normalize_v9_response(policy, accepted,
-                    submitted_candidates)
+                accepted = self._normalize_v9_response(policy, accepted)
                 next_v9_objects = accepted.pop("_v9_objects")
             else:
                 accepted = self.prompt_module.validate(reply["parsed"],
@@ -1186,46 +993,6 @@ class Strategy:
                 accepted["score"] = None
                 accepted["indicator_values"] = []
                 accepted["gameplay_failures"] = []
-            candidates = tuple(source.get("visual_candidates", ()))
-            candidate_ids = {row["candidate_id"] for row in candidates}
-            candidate_guidance = []
-            for row in accepted.get("semantic_objects", ()):
-                if row["candidate_id"] is not None and row["candidate_id"] not in candidate_ids:
-                    raise ValueError("semantic object references a candidate outside the submitted screenshot")
-                if row["candidate_id"] is not None:
-                    candidate = next(item for item in candidates
-                        if item["candidate_id"] == row["candidate_id"])
-                    row["target"] = copy.deepcopy(candidate["descriptor"])
-                    x, y, width, height = candidate["bbox"]
-                    source_viewport = source.get("source_viewport", policy.behaviour.viewport)
-                    viewport_width = max(1, int(source_viewport[0]))
-                    viewport_height = max(1, int(source_viewport[1]))
-                    row["bbox_normalized"] = [x / viewport_width,
-                        y / viewport_height, width / viewport_width,
-                        height / viewport_height]
-                    if row["behaviour"] is not None:
-                        candidate_guidance.append({"behaviour": row["behaviour"],
-                            "target": copy.deepcopy(row["target"]),
-                            "priority": row["priority"],
-                            "action_name": row.get("action_name")})
-            # Explicit guidance has its own target identity and is independent of
-            # any candidate-derived descriptor. Candidate semantics are resolved
-            # above before their derived guidance enters this merge.
-            merged_guidance = {}
-            for row in (*accepted["guidance"], *candidate_guidance):
-                identity = (row["behaviour"], json.dumps(row["target"],
-                    sort_keys=True, separators=(",", ":")))
-                current = merged_guidance.get(identity)
-                if current is None:
-                    merged_guidance[identity] = row
-                else:
-                    merged = dict(current)
-                    if row.get("priority", 0) >= current.get("priority", 0):
-                        merged.update(row)
-                    if current.get("action_name") and not merged.get("action_name"):
-                        merged["action_name"] = current["action_name"]
-                    merged_guidance[identity] = merged
-            accepted["guidance"] = list(merged_guidance.values())
             if len(accepted["guidance"]) > 12:
                 raise ValueError("semantic object guidance exceeds 12 targets")
             next_plan = retain_gameplay_plan(policy._gameplay_plan, accepted["gameplay_plan"])
@@ -1255,27 +1022,6 @@ class Strategy:
             staged.explorer.install_control_bindings(
                 accepted["controls"], *policy.strategy_controls())
             staged.behaviour.install(accepted)
-            if accepted.get("semantic_objects") and source_frame is not None:
-                import cv2
-                import io
-                import numpy as np
-                from PIL import Image
-                if isinstance(source_frame, (bytes, bytearray)):
-                    image = Image.open(io.BytesIO(source_frame)).convert("RGB")
-                else:
-                    image = Image.open(source_frame).convert("RGB")
-                bgr = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
-                before_templates = sum(len(rows) for rows in
-                    staged.behaviour.detector.appearance_templates.values())
-                staged.behaviour.register_semantic_objects(
-                    accepted["semantic_objects"], candidates, bgr)
-                after_templates = sum(len(rows) for rows in
-                    staged.behaviour.detector.appearance_templates.values())
-                semantic_grounding_result = {
-                    "source_observation_id": source["source_observation_id"],
-                    "candidate_count": len(candidates),
-                    "identified_object_count": len(accepted["semantic_objects"]),
-                    "learned_template_count": max(0, after_templates - before_templates)}
             result.update(state="completed", guidance_count=len(accepted["guidance"]),
                 named_action_count=len(accepted["controls"].get("actions", ())), **accepted)
             source_timestamp_s = float(source["source_timestamp_s"])
@@ -1421,11 +1167,6 @@ class Strategy:
             if next_v9_objects is not None:
                 policy._v9_objects = next_v9_objects
             self.last_applied_request_id = source["request_id"]
-            if semantic_grounding_result is not None:
-                policy._emit_debug_event("gca_v4.semantic_grounding", {
-                    "state": "applied", **semantic_grounding_result})
-                policy._emit_debug_event("gca_v4.semantic_grounding", {
-                    "state": "completed", **semantic_grounding_result})
             policy._emit_debug_event("gca_v4.measurement", {
                 **measurements, "source_observation_id": source["source_observation_id"],
                 "source_timestamp_s": source["source_timestamp_s"],
@@ -1437,12 +1178,6 @@ class Strategy:
                 raw_text=getattr(error, "raw_text", None),
                 finish_reason=getattr(error, "finish_reason", None),
                 error=f"{type(error).__name__}: {error}"[:350])
-            if source is not None:
-                policy._emit_debug_event("gca_v4.semantic_grounding", {
-                    "state": "failed", "source_observation_id": source.get(
-                        "source_observation_id"),
-                    "candidate_count": len(source.get("visual_candidates", ())),
-                    "error": result["error"]})
         measurement_finished = getattr(policy.behaviour,
             "strategic_measurement_finished", None)
         if source is not None and callable(measurement_finished):

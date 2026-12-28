@@ -236,6 +236,50 @@ class BehaviourController:
                         for kind, identity, objects, *_ in self.visible
                         if (kind, identity) in priorities]
 
+    @staticmethod
+    def _box_overlap(first, second):
+        if first is None or second is None:
+            return 0.0, 0.0
+        ax, ay, aw, ah = first
+        bx, by, bw, bh = second
+        intersection = max(0.0, min(ax + aw, bx + bw) - max(ax, bx)) * max(
+            0.0, min(ay + ah, by + bh) - max(ay, by))
+        area_a, area_b = max(0.0, aw * ah), max(0.0, bw * bh)
+        union = area_a + area_b - intersection
+        return (intersection / union if union else 0.0,
+            intersection / min(area_a, area_b) if min(area_a, area_b) else 0.0)
+
+    @classmethod
+    def _same_tracked_component(cls, player, obj, player_descriptor, descriptor):
+        if player_descriptor == descriptor and player.id == obj.id:
+            return True
+        iou, contained_overlap = cls._box_overlap(player.bbox, obj.bbox)
+        if iou >= .45 or contained_overlap >= .78:
+            return True
+        return (player.bbox is None and obj.bbox is None and
+            dist(player.point, obj.point) <= max(5.0, min(player.size, obj.size) * .35))
+
+    @classmethod
+    def _deduplicate_visible_targets(cls, groups):
+        """Keep one descriptor-guidance row for each overlapping physical detection."""
+        instances = []
+        for kind, descriptor, objects, priority in groups:
+            for obj in objects:
+                duplicate = next((index for index, item in enumerate(instances)
+                    if (lambda overlap: overlap[0] >= .45 or overlap[1] >= .78)(
+                        cls._box_overlap(obj.bbox, item[2].bbox))), None)
+                row = (kind, descriptor, obj, priority)
+                if duplicate is None:
+                    instances.append(row)
+                elif (priority, obj.confidence) > (
+                        instances[duplicate][3], instances[duplicate][2].confidence):
+                    instances[duplicate] = row
+        by_group = {}
+        for kind, descriptor, obj, priority in instances:
+            by_group.setdefault((kind, descriptor, priority), []).append(obj)
+        return [(kind, descriptor, objects, priority)
+            for (kind, descriptor, priority), objects in by_group.items()]
+
     def visual_candidates(self, observation_id):
         """Discover screenshot-scoped candidates independently of strategy guidance."""
         rows = {}
@@ -262,8 +306,10 @@ class BehaviourController:
                     row["behaviours"].append(behaviour)
         player = self.player
         player_descriptor = (self.strategy or {}).get("player", {}).get("identity")
-        if player is not None and isinstance(player_descriptor, dict):
-            descriptor = _descriptor(player_descriptor)
+        player_descriptor = (_descriptor(player_descriptor)
+            if isinstance(player_descriptor, dict) else None)
+        if player is not None and player_descriptor is not None:
+            descriptor = player_descriptor
             box = player.bbox or (int(player.point[0] - max(2, player.size) / 2),
                 int(player.point[1] - max(2, player.size) / 2),
                 max(2, int(player.size)), max(2, int(player.size)))
@@ -567,6 +613,8 @@ class BehaviourController:
         self.previous_gray = gray
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
         player = self.strategy["player"]
+        player_descriptor = (_descriptor(player.get("identity") or {})
+            if isinstance(player.get("identity"), dict) else None)
         detections = {}
 
         def detect(descriptor):
@@ -613,7 +661,8 @@ class BehaviourController:
                     self.inconsistent_actions = 0
                     self.reacquisition_pending = False
                 self.player = Object(candidate.id, candidate.point, candidate.size,
-                    candidate.confidence * self.tracking_confidence, candidate.displacement)
+                    candidate.confidence * self.tracking_confidence, candidate.displacement,
+                    bbox=candidate.bbox)
                 self.localization_source = ("visual_descriptor+action_correlated"
                     if movement_validated else "visual_descriptor")
             else:
@@ -626,7 +675,7 @@ class BehaviourController:
                     self.reacquisition_pending = False
                     self.player = Object(motion_player.id, motion_player.point,
                         motion_player.size, motion_player.confidence * .8,
-                        motion_player.displacement)
+                        motion_player.displacement, bbox=motion_player.bbox)
                     self.localization_source = "action_correlated"
         else:
             anchor = self.cursor if player["mode"] == "cursor" else player["anchor"]
@@ -637,6 +686,7 @@ class BehaviourController:
             self.last_player_point = self.player.point
             if self.player.confidence >= .8:
                 self._remember_position(self.player.point)
+        grouped_targets = []
         for row in self.strategy["guidance"]:
             targets = []
             semantic = self.semantic_objects.get(_descriptor(row["target"]), ())
@@ -655,16 +705,15 @@ class BehaviourController:
                         semantic_priority=latest_semantic.get("priority"),
                         semantic_action=(latest_semantic.get("action_name") or
                             row.get("action_name")))
-                if self.player is not None:
-                    separation = dist(self.player.point, obj.point)
-                    player_detail = (obj.size <= self.player.size * .5 and
-                        separation <= max(8.0, self.player.size * .60))
-                    if player_detail:
-                        continue
+                if self.player is not None and self._same_tracked_component(
+                        self.player, obj, player_descriptor,
+                        _descriptor(row["target"])):
+                    continue
                 targets.append(obj)
             if targets:
-                self.visible.append((row["behaviour"], _descriptor(row["target"]), targets,
-                                     row["priority"]))
+                grouped_targets.append((row["behaviour"], _descriptor(row["target"]),
+                    targets, row["priority"]))
+        self.visible = self._deduplicate_visible_targets(grouped_targets)
         visible_target_ids = {(kind, descriptor, obj.id)
             for kind, descriptor, objects, _priority in self.visible for obj in objects
             if obj.confidence >= .65}
@@ -824,21 +873,25 @@ class BehaviourController:
             elif blocked and kind in {"collect", "approach", "interact", "avoid"}:
                 outcome = "blocked_movement"
             elif current:
-                near = dist(point, current.point) <= max(12,
-                    (self.player.size + current.size) * .7)
+                region_radius = (self.player.size * .5
+                    if kind in {"approach", "collect", "interact"} else 0.0)
+                near = self._geometry_distance(point, current, region_radius) <= max(
+                    2.0, self.player.size * .15)
                 if near and self.player.confidence >= .65 and kind in {"collect", "approach", "interact"}:
                     outcome = "reached"
                     progress_key = (kind, descriptor, target.id)
                     progress = self.target_progress.get(progress_key)
                     if progress is None:
-                        initial_distance = dist(move.origin, target.point)
+                        initial_distance = self._geometry_distance(move.origin, target,
+                            region_radius)
                         progress = {"origin": move.origin,
                             "initial_distance": initial_distance,
                             "last_distance": initial_distance,
                             "cumulative_progress": 0.0,
                             "best_distance": initial_distance,
                             "last_action_id": None}
-                    current_distance = dist(point, current.point)
+                    current_distance = self._geometry_distance(point, current,
+                        region_radius)
                     immediate_progress = progress["last_distance"] - current_distance
                     progress["cumulative_progress"] = (progress.get(
                         "cumulative_progress", 0.0) + immediate_progress)
@@ -860,14 +913,16 @@ class BehaviourController:
                     progress_key = (kind, descriptor, target.id)
                     progress = self.target_progress.get(progress_key)
                     if progress is None:
-                        initial_distance = dist(move.origin, target.point)
+                        initial_distance = self._geometry_distance(move.origin, target,
+                            region_radius)
                         progress = {"origin": move.origin,
                             "initial_distance": initial_distance,
                             "last_distance": initial_distance,
                             "cumulative_progress": 0.0,
                             "best_distance": initial_distance,
                             "last_action_id": None}
-                    current_distance = dist(point, current.point)
+                    current_distance = self._geometry_distance(point, current,
+                        region_radius)
                     previous_distance = progress["last_distance"]
                     immediate_progress = (current_distance - previous_distance if kind == "avoid"
                                           else previous_distance - current_distance)
@@ -891,7 +946,9 @@ class BehaviourController:
                     progress["last_action_id"] = move.action_id
                     self.target_progress[progress_key] = progress
             elif (self.player.confidence >= .65 and
-                    dist(point, target.point) <= max(12, self.player.size + target.size)):
+                    self._geometry_distance(point, target,
+                        self.player.size * .5 if kind in {"approach", "collect", "interact"}
+                        else 0.0) <= max(2.0, self.player.size * .15)):
                 outcome = ("target_disappeared_near" if kind == "collect" else
                     "target_disappeared" if kind in {"approach", "avoid", "attack"} else
                     "interaction_effect_unconfirmed")
@@ -1981,7 +2038,23 @@ class BehaviourController:
         forecast_uncertainty = target.forecast_uncertainty(seconds)
         confidence = max(.20, target.confidence * np.exp(
             -forecast_uncertainty / max(48.0, target.size * 3.0)))
-        return replace(target, point=point, confidence=float(confidence))
+        anchor = target.filtered_point or target.point
+        delta = (point[0] - anchor[0], point[1] - anchor[1])
+        bbox = ((int(round(target.bbox[0] + delta[0])),
+            int(round(target.bbox[1] + delta[1])), *target.bbox[2:])
+            if target.bbox is not None else None)
+        return replace(target, point=point, bbox=bbox, confidence=float(confidence))
+
+    @staticmethod
+    def _geometry_distance(point, target, actor_radius=0.0):
+        """Distance to the detected target region, with optional actor footprint."""
+        if target.bbox is None:
+            return max(0.0, dist(point, target.point) - max(0.0, actor_radius) -
+                max(0.0, target.size) * .5)
+        left, top, width, height = target.bbox
+        dx = max(left - point[0], 0.0, point[0] - (left + width))
+        dy = max(top - point[1], 0.0, point[1] - (top + height))
+        return max(0.0, hypot(dx, dy) - max(0.0, actor_radius))
 
     def expected_action_horizon(self, step=None):
         """Estimate observation-to-action time from duration, execution and dispatch."""
@@ -2402,6 +2475,7 @@ class BehaviourController:
         """Return an executable step and its potential benefit from current pixels."""
         if prediction_horizon is None:
             prediction_horizon = self.expected_action_horizon(step)
+        self.last_region_departure = False
         navigation = self.navigation_decision(targets, prediction_horizon) if navigation is None else navigation
         keys = self.movement_keys(step)
         if self.player is None:
@@ -2452,6 +2526,8 @@ class BehaviourController:
         scores, weights, active = [], [], []
         contributing_targets = []
         named_action_target = None
+        region_departures = []
+        higher_priority_progress = []
         for row in targets:
             kind, identity, target = row[:3]
             if target.confidence < .65:
@@ -2460,9 +2536,26 @@ class BehaviourController:
             target = self._predict_target(target, prediction_horizon, self.viewport)
             if target.confidence < .35:
                 continue
-            before = dist(origin, target.point)
-            after = dist(end, target.point)
-            gain = (before - after) / max(8, dist(origin, end))
+            actor_radius = self.player.size * .5
+            before = self._geometry_distance(origin, target,
+                actor_radius if kind in {"approach", "collect", "interact"} else 0.0)
+            after_points = [self._geometry_distance(point, target,
+                actor_radius if kind in {"approach", "collect", "interact"} else 0.0)
+                for point in trajectory]
+            after = after_points[-1]
+            movement_length = max(8, dist(origin, end))
+            gain = (before - after) / movement_length
+            if kind == "approach":
+                if before > 0 and after <= 0:
+                    gain += .85
+                elif before <= 0 and after <= 0:
+                    gain += .18
+                elif before <= 0 < after:
+                    gain -= .85 + min(1.0, after / movement_length)
+                if priority >= .75 and before <= 0 < after:
+                    region_departures.append((priority, before, after))
+            if kind != "approach" and gain > .08:
+                higher_priority_progress.append(priority)
             direct_blocked = self._target_direct_blocked(
                 (kind, identity, target, priority), origin)
             movement_vector = self._expected_direction(keys)
@@ -2474,8 +2567,10 @@ class BehaviourController:
                 # even if it temporarily increases distance to the target.
                 gain = max(gain, .25)
             if kind == "avoid":
-                danger = 1 / (1 + before / (min(width, height) * .16))
-                gain = (after - before) / max(8, dist(origin, end)) * 1.7 * danger
+                avoid_before = self._geometry_distance(origin, target)
+                avoid_after = self._geometry_distance(end, target)
+                danger = 1 / (1 + avoid_before / (min(width, height) * .16))
+                gain = (avoid_after - avoid_before) / movement_length * 1.7 * danger
             navigation_match = (kind in {"collect", "approach", "avoid"} and
                 navigation.get("mode") in {"astar", "frontier"} and
                 navigation.get("keys") is not None and keys == navigation["keys"])
@@ -2532,6 +2627,10 @@ class BehaviourController:
         for row in contributing_targets:
             unique_targets[(row[0], row[1], row[2].id)] = row
         self.last_evaluated_targets = tuple(unique_targets.values())
+        if region_departures and not any(other_priority > approach_priority
+                for approach_priority, _before, _after in region_departures
+                for other_priority in higher_priority_progress):
+            self.last_region_departure = True
         return changed, sum(scores) + .35 * spatial_gain - (1.25 if edge_blocked else 0), \
             max(weights, default=0), tuple(dict.fromkeys(active))
 

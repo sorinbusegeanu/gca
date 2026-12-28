@@ -156,9 +156,6 @@ Current strategy:
 Behavioural guidance:
 {guidance}
 
-Visual candidates in the newest annotated screenshot:
-{visual_candidates}
-
 Shooting:
 {shoot}
 

@@ -1987,14 +1987,13 @@ def test_v9_prompt_separates_stable_game_context_from_dynamic_observation():
     assert "Limit new knowledge to {max_words} words." in SYSTEM
     assert "Assign behaviours and priorities to object classes." in SYSTEM
     assert "Associate expected effects with measurable indicators." in SYSTEM
-    assert "Use candidate IDs only from the visual candidates supplied with this request." in SYSTEM
-    assert "When no candidates are supplied, discover objects using visual descriptors" in SYSTEM
-    assert "bounding boxes [left, top, right, bottom]." in SYSTEM
-    assert "newest attached screenshot." in SYSTEM
+    assert "visual descriptors" in SYSTEM
+    assert "candidate" not in SYSTEM.lower()
+    assert "bounding box" not in SYSTEM.lower()
     assert "Report numeric objective measurements from the newest screenshot." in SYSTEM
     assert "Use null for unreadable values." in SYSTEM
     assert "Provide only new strategic knowledge that improves gameplay." in SYSTEM
-    assert "Current strategy:" in USER and "Visual candidates:" in USER
+    assert "Current strategy:" in USER and "Visual candidates:" not in USER
     assert "Execution feedback:" in USER and "Screenshots are chronological, newest last." in USER
 
 
@@ -2025,14 +2024,7 @@ def test_v9_strategy_normalizes_updates_into_metadata_controls_and_cpu_behaviour
         "max_value": None}]
     assert len(result["memory_updates"]) == 1
 
-    box_response = validate({"objects": [{"id": "missed-coin",
-        "bbox": [.1, .1, .2, .25], "behaviour": "collect", "priority": .9}],
-        "measurements": {}})
-    grounded = Strategy._normalize_v9_response(policy, box_response, [{
-        "candidate_id": "c1", "descriptor": {"colour": "orange", "shape": None,
-            "size": "small"}, "bbox": [30, 20, 30, 30]}])
-    assert grounded["guidance"] == [{"behaviour": "collect", "target": {
-        "colour": "orange", "shape": None, "size": "small"}, "priority": .9}]
+    assert "bbox" not in response["objects"][0]
 
 
 def test_v9_effect_mapping_and_measurements_are_filtered_individually():
@@ -2043,13 +2035,14 @@ def test_v9_effect_mapping_and_measurements_are_filtered_individually():
             "priority": .8, "effect": {"score": "increase", "alarm": "decrease",
                 "lives": "maintain", "bad": "sideways"}},
             {"id": "coin", "colour": "orange", "behaviour": "collect",
-                "priority": .7, "bbox": [.7, .2, .3, .4]}],
+                "priority": .7, "bbox": [.7, .2, .3, .4], "candidate": "old"}],
         "measurements": {"score": 12, "health": None, "nan": float("nan"),
             "bad": {"nested": True}, "bool_is_not_numeric": True},
         "memory": ["A useful new observation."]})
     assert response["objects"][0]["effect"] == {
         "score": "increase", "alarm": "decrease", "lives": "maintain"}
     assert "bbox" not in response["objects"][1]
+    assert "candidate" not in response["objects"][1]
     assert response["measurements"] == {"score": 12, "health": None}
 
 
@@ -2081,60 +2074,145 @@ def test_v9_object_classes_merge_and_effects_bind_to_measured_indicators():
             "expected_change": "maintain"}]
 
 
-def test_v9_candidates_are_discovered_without_installed_guidance():
+def test_v9_schema_is_descriptor_only_and_strips_retired_grounding_fields():
+    from agents._gcav4.prompt_v9 import response_schema, validate
+
+    schema = response_schema()
+    assert set(schema["properties"]["player"]["properties"]) == {
+        "colour", "shape", "size"}
+    assert set(schema["properties"]["objects"]["items"]["properties"]).isdisjoint(
+        {"candidate", "bbox", "fixed_anchor"})
+    accepted = validate({"player": {"colour": "yellow", "bbox": [.1, .1, .2, .2]},
+        "objects": [{"id": "coin", "colour": "orange", "candidate": "c1",
+            "bbox": [.2, .2, .4, .4], "behaviour": "collect", "priority": .8}],
+        "measurements": {}})
+    assert accepted["player"] == {"colour": "yellow"}
+    assert accepted["objects"] == [{"id": "coin", "colour": "orange",
+        "behaviour": "collect", "priority": .8}]
+
+
+def test_v9_descriptor_localization_runs_without_candidate_submission():
     from agents._gcav4.behaviour import BehaviourController
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    controller.observe(_frame(), 1.0)
+    assert controller.player is not None
+    assert any(kind == "collect" and descriptor[0] == "orange"
+        for kind, descriptor, _objects, _priority in controller.visible)
+
+
+def test_approach_scoring_uses_target_region_and_protects_region_occupancy():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
 
     controller = BehaviourController()
     strategy = _strategy()
-    strategy["guidance"] = []
+    strategy["guidance"] = [{"behaviour": "approach", "target": {
+        "colour": "orange", "shape": None, "size": "small"}, "priority": .9}]
     controller.install(strategy)
-    controller.observe(_frame(), 1.0)
-    candidates = controller.visual_candidates("unprompted-frame")
-    assert candidates
-    assert any(row["descriptor"]["colour"] == "orange" for row in candidates)
+    controller.viewport = (100, 100)
+    controller.player = Object(1, (5, 5), 10, .95, None, bbox=(0, 0, 10, 10))
+    target = Object(2, (25, 5), 10, .95, None, bbox=(20, 0, 10, 10))
+    row = ("approach", ("orange", None, "small"), target, .9)
+    controller.effects[("ArrowRight",)] = (20, 0)
+    controller.effects[("ArrowLeft",)] = (-20, 0)
+    _right, right_score, *_ = controller.evaluate(_step("ArrowRight"), [row],
+        navigation={"mode": "reactive"}, prediction_horizon=.1)
+    _left, left_score, *_ = controller.evaluate(_step("ArrowLeft"), [row],
+        navigation={"mode": "reactive"}, prediction_horizon=.1)
+    assert right_score > left_score
+
+    target = Object(2, (5, 5), 10, .95, None, bbox=(0, 0, 10, 10))
+    row = ("approach", ("orange", None, "small"), target, .9)
+    controller.effects[("ArrowRight",)] = (20, 0)
+    controller.evaluate(_step("ArrowRight"), [row], navigation={"mode": "reactive"},
+        prediction_horizon=.1)
+    assert controller.last_region_departure
+    controller.effects[("ArrowLeft",)] = (-6, 0)
+    controller.evaluate(_step("ArrowLeft"), [row], navigation={"mode": "reactive"},
+        prediction_horizon=.1)
+    assert not controller.last_region_departure
 
 
-def test_v9_bbox_without_candidate_learns_appearance_from_its_source_frame():
+def test_ucb_cannot_override_a_high_priority_region_maintenance_objective():
+    from agents._gcav4.agent import GcaV4Policy
+    from agents._gcav4.perception import Object
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    policy._game_info = {"width": 100, "height": 100}
+    policy._viewport = (100, 100)
+    strategy = _strategy()
+    strategy["guidance"] = [{"behaviour": "approach", "target": {
+        "colour": "orange", "shape": None, "size": "small"}, "priority": .9}]
+    policy.behaviour.install(strategy)
+    policy.behaviour.viewport = (100, 100)
+    policy.behaviour.player = Object(1, (5, 5), 10, .95, None, bbox=(0, 0, 10, 10))
+    policy.behaviour.visible = [("approach", ("orange", None, "small"),
+        [Object(2, (5, 5), 10, .95, None, bbox=(0, 0, 10, 10))], .9)]
+    policy.behaviour.effects[("ArrowRight",)] = (20, 0)
+    policy.behaviour.effects[("ArrowLeft",)] = (-6, 0)
+    right = ("keys", ("ArrowRight",))
+    left = ("keys", ("ArrowLeft",))
+    choice = policy.behaviour_choice({right: 100.0, left: 1.0})
+    assert choice["arm"] == left
+
+
+def test_higher_priority_explicit_objective_can_release_approach_region_guard():
     from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
 
     controller = BehaviourController()
-    frame = cv2.imdecode(np.frombuffer(_frame(), np.uint8), cv2.IMREAD_COLOR)
-    controller.register_semantic_objects([{"candidate_id": None,
-        "object_type": "orange-target", "gameplay_role": "collect",
-        "behaviour": "collect", "priority": .8,
-        "target": {"colour": "orange", "shape": None, "size": "small"},
-        "bbox_normalized": [.25, .25, .2, .2]}], [], frame)
-    assert controller.detector.appearance_templates[("orange", None, "small")]
-    assert controller.semantic_objects[("orange", None, "small")][0]["detector_id"] is None
+    strategy = _strategy()
+    strategy["guidance"] = [{"behaviour": "approach", "target": {
+        "colour": "orange", "shape": None, "size": "small"}, "priority": .8},
+        {"behaviour": "collect", "target": {"colour": "blue", "shape": None,
+            "size": "small"}, "priority": .95}]
+    controller.install(strategy)
+    controller.viewport = (100, 100)
+    controller.player = Object(1, (5, 5), 10, .95, None, bbox=(0, 0, 10, 10))
+    approach = ("approach", ("orange", None, "small"),
+        Object(2, (5, 5), 10, .95, None, bbox=(0, 0, 10, 10)), .8)
+    collect = ("collect", ("blue", None, "small"),
+        Object(3, (24, 5), 10, .95, None, bbox=(19, 0, 10, 10)), .95)
+    controller.effects[("ArrowRight",)] = (20, 0)
+    controller.evaluate(_step("ArrowRight"), [approach, collect],
+        navigation={"mode": "reactive"}, prediction_horizon=.1)
+    assert not controller.last_region_departure
 
 
-def test_v9_grounding_is_limited_to_originating_candidates_and_newest_attached_image():
+def test_player_detection_is_removed_and_overlapping_descriptor_detections_are_deduped():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    strategy = _strategy()
+    strategy["guidance"] = [{"behaviour": "collect", "target": {
+        "colour": "yellow", "shape": None, "size": "small"}, "priority": .8}]
+    controller.install(strategy)
+    controller.observe(_frame(collection=False), 1.0)
+    assert controller.player is not None
+    assert controller.visible == []
+
+    first = Object(10, (30, 30), 16, .8, None, bbox=(20, 20, 20, 20))
+    duplicate = Object(2, (31, 31), 22, .95, None, bbox=(19, 19, 22, 22))
+    other = Object(3, (70, 70), 14, .9, None, bbox=(63, 63, 14, 14))
+    groups = controller._deduplicate_visible_targets([
+        ("collect", ("orange", None, None), [first, other], .6),
+        ("approach", ("red", None, None), [duplicate], .9)])
+    assert sum(len(objects) for *_prefix, objects, _priority in groups) == 2
+
+
+def test_v9_dynamic_prompt_omits_candidates_and_describes_classes():
     from agents._gcav4.strategy import Strategy
 
-    reply = {"player": {"candidate": "old-player", "bbox": [.1, .1, .2, .2],
-        "colour": "yellow"}, "objects": [
-        {"id": "valid", "candidate": "c1", "bbox": [.2, .2, .4, .4],
-            "colour": "orange"},
-        {"id": "foreign", "candidate": "from-another-request",
-            "bbox": [.4, .4, .6, .6], "colour": "blue"}],
-        "measurements": {}}
-    accepted = Strategy._bind_v9_grounding_to_request(reply, [{"candidate_id": "c1"}],
-        candidate_source_observation_id="newest", newest_screenshot_id="newest")
-    assert "candidate" not in accepted["player"]
-    assert accepted["player"]["bbox"] == [.1, .1, .2, .2]
-    assert accepted["objects"][0]["candidate"] == "c1"
-    assert "candidate" not in accepted["objects"][1]
-    assert accepted["objects"][1]["bbox"] == [.4, .4, .6, .6]
-
-    empty = Strategy._bind_v9_grounding_to_request(reply, [],
-        candidate_source_observation_id="newest", newest_screenshot_id="newest")
-    assert all("candidate" not in row for row in empty["objects"])
-    assert all("bbox" in row for row in empty["objects"])
-    stale = Strategy._bind_v9_grounding_to_request(reply, [{"candidate_id": "c1"}],
-        candidate_source_observation_id="older", newest_screenshot_id="newest")
-    assert all("candidate" not in row and "bbox" not in row
-        for row in stale["objects"])
-    assert all(row.get("colour") for row in stale["objects"])
+    snapshot = {"prompt_variant": "v9", "guidance": {"player": {}, "guidance": []},
+        "measurements": {}, "controls": {}, "gameplay_plan": "", "memory": {}, "notes": "",
+        "feedback": {}, "objective_indicators": [], "v9_objects": {},
+        "visual_candidates": [{"candidate_id": "c1"}]}
+    prompt = Strategy._build_prompt(snapshot)
+    assert "c1" not in prompt
+    assert "Visual candidates:" not in prompt
 
 
 def test_spatial_cost_map_uses_the_occupied_target_region():
@@ -2864,10 +2942,7 @@ def test_strategy_submit_defers_prompt_and_image_preparation_off_gameplay_callba
 
         def prepare(snapshot, entries, max_images):
             prepared.append((snapshot["game_name"], [row[1] for row in entries], max_images))
-            return "system", "prompt", [(row[1], row[2]) for row in entries], 42, (
-                {"candidate_id": "c1", "detector_id": 1, "descriptor": {
-                    "colour": "orange", "shape": None, "size": "small"},
-                    "bbox": [1, 2, 3, 4], "observation_id": "current"},)
+            return "system", "prompt", [(row[1], row[2]) for row in entries], 42, ()
 
         monkeypatch.setattr(Strategy, "_prepare_request", staticmethod(prepare))
 
@@ -2894,9 +2969,8 @@ def test_strategy_submit_defers_prompt_and_image_preparation_off_gameplay_callba
         assert prepared == []
         await strategy.inflight
         assert prepared == [("test-game", ["current"], 2)]
-        assert strategy.source["candidate_ids"] == ["c1"]
-        assert strategy.source["visual_candidates"][0]["observation_id"] == "current"
-        assert strategy.source["candidate_source_observation_id"] == "current"
+        assert "candidate_ids" not in strategy.source
+        assert "visual_candidates" not in strategy.source
         assert strategy.source["screenshot_observation_ids"] == ["current"]
 
     asyncio.run(exercise())
@@ -5356,7 +5430,7 @@ def test_appearance_template_descriptor_limit_evicts_oldest_without_failure():
     assert all(key[0] != descriptors[0] for key in detector.track_appearance_templates)
 
 
-def test_semantic_grounding_learns_candidate_appearance_and_prompt_exposes_candidate(tmp_path):
+def test_descriptor_prompt_omits_candidates_and_screenshot_annotations(tmp_path):
     from PIL import Image
     from agents._gcav4.behaviour import BehaviourController
     from agents._gcav4.perception import Object
@@ -5383,93 +5457,69 @@ def test_semantic_grounding_learns_candidate_appearance_and_prompt_exposes_candi
     assert annotated.size == (100, 80)
     assert annotated.tobytes() != Image.open(image_path).convert("RGB").tobytes()
 
-    prompt = Strategy._build_prompt({"guidance": {"guidance": []}, "measurements": {},
+    prompt = Strategy._build_prompt({"prompt_variant": "v9",
+        "guidance": {"guidance": []}, "measurements": {},
         "controls": {}, "game_name": "test", "game_rules": "Collect", "notes": "",
         "gameplay_plan": "Collect battery", "objective_indicators": [], "max_words": 50,
         "feedback": {}, "memory": {}, "visual_candidates": candidates})
-    assert '"candidate_id":"c1"' in prompt
-    assert '"detector_id":7' in prompt
+    assert "Visual candidates:" not in prompt
+    assert "candidate_id" not in prompt
+    unannotated = Strategy._prepare_frames([(1.0, "frame-1", image_path)],
+        max_images=1, candidates=(), source_observation_id="frame-1")
+    plain = Image.open(image_path).convert("RGB")
+    assert Image.open(__import__("io").BytesIO(unannotated[0][1])).convert(
+        "RGB").tobytes() == plain.tobytes()
 
 
-def test_strategy_harvest_binds_semantics_to_submitted_candidate_and_commits_template():
+def test_strategy_harvest_applies_descriptor_object_classes_without_candidate_grounding():
     from types import SimpleNamespace
     import asyncio
     from agents._gcav4.agent import GcaV4Policy
 
-    policy = GcaV4Policy({"gcav4_backend": "cpu", "gcav4_strategic_prompt": "v8"})
+    policy = GcaV4Policy({"gcav4_backend": "cpu", "gcav4_strategic_prompt": "v9"})
     events = []
     policy._emit_debug_event = lambda name, payload: events.append((name, payload))
     controls = SimpleNamespace(allowed_keys={"x"}, allow_clicks=False,
         start_keys=(), restart_keys=(), lifecycle_keys=())
     player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
     asyncio.run(policy.activate(SimpleNamespace(game=SimpleNamespace(player=player))))
-    accepted = _strategy()
-    accepted["controls"]["movement"] = [{"key": "x", "direction": "right"}]
+    accepted = {"player": {"colour": "yellow", "shape": None, "size": "small"},
+        "objects": [{"id": "coin-class", "colour": "orange", "shape": None,
+            "size": "small", "behaviour": "collect", "priority": .9}],
+        "measurements": {}, "memory": []}
     policy.behaviour.install(_strategy())
+    policy._v9_objects = {}
     frame = _frame()
     policy.behaviour.observe(frame, 1.0)
     candidates = policy.behaviour.visual_candidates("obs-1")
     orange = next(row for row in candidates if row["descriptor"]["colour"] == "orange")
-    accepted["semantic_objects"] = [{"candidate_id": orange["candidate_id"], "object_type": "battery",
-        "gameplay_role": "survival resource", "behaviour": "collect",
-        # The ID resolves to the detector descriptor from the source screenshot.
-        "target": {"colour": "red", "shape": "round", "size": "large"},
-        "priority": .9, "bbox_normalized": None}]
-    accepted["guidance"].append({"behaviour": "collect", "target": {
-        "colour": "red", "shape": "round", "size": "large"}, "priority": .4})
-    assert orange["candidate_id"] in {row["candidate_id"] for row in candidates}
 
     class CompletedTask:
         def done(self):
             return True
         def result(self):
-            return (({"parsed": accepted, "usage": {}}, .2), 120, ("obs",), (orange,))
+            return (({"parsed": accepted, "usage": {}}, .2), 120, ("obs",), ())
 
     policy.strategy.inflight = CompletedTask()
     policy.strategy.source = {"request_id": "semantic-response", "score_generation": 0,
         "source_observation_id": "obs-1", "source_timestamp_s": 1.0,
-        "visual_candidates": candidates, "candidate_ids": [row["candidate_id"]
-            for row in candidates]}
+        "image_index": [{"observation_id": "obs", "context_id": 0}]}
     policy.strategy.source_frame = frame
     policy.strategy.harvest(policy, SimpleNamespace(t=1.2))
 
-    assert policy.behaviour.semantic_objects.get(("orange", None, "small")), repr(events)
-    response_event = next(payload for name, payload in events if name == "model.response")
-    assert response_event["candidate_ids"] == [orange["candidate_id"]]
-    assert response_event["visual_candidates"] == [orange]
-    assert policy.behaviour.semantic_objects[("orange", None, "small")][-1][
-        "object_type"] == "battery"
-    assert policy.behaviour.detector.appearance_templates[("orange", None, "small")]
-    assert policy.behaviour.strategy["semantic_objects"][0]["candidate_id"] == orange[
-        "candidate_id"]
-    assert policy.behaviour.strategy["semantic_objects"][0]["target"] == orange["descriptor"]
-    assert any(row["behaviour"] == "collect" and
-        row["target"] == {"colour": "red", "shape": "round", "size": "large"}
-        for row in policy.behaviour.strategy["guidance"])
+    assert policy.behaviour.strategy["guidance"] == [{"behaviour": "collect",
+        "target": {"colour": "orange", "shape": None, "size": "small"},
+        "priority": .9}]
+    assert not policy.behaviour.semantic_objects
     policy.behaviour.observe(frame, 1.3)
     tracked = next(obj for behaviour, descriptor, objects, _priority
         in policy.behaviour.visible if behaviour == "collect" and descriptor[0] == "orange"
         for obj in objects)
-    assert tracked.object_type == "battery"
-    assert tracked.gameplay_role == "survival resource"
-    import io
-    from PIL import Image
-    frame_bgr = cv2.cvtColor(np.asarray(Image.open(io.BytesIO(frame)).convert("RGB")),
-        cv2.COLOR_RGB2BGR)
-    policy.behaviour.register_semantic_objects([{"candidate_id": orange["candidate_id"],
-        "object_type": "generator", "gameplay_role": "construction objective",
-        "behaviour": "interact", "priority": .7,
-        "target": {"colour": "purple", "shape": None, "size": "large"},
-        "bbox_normalized": None}], candidates, frame_bgr)
-    latest = policy.behaviour.semantic_tracks[(
-        (orange["descriptor"]["colour"], orange["descriptor"]["shape"],
-            orange["descriptor"]["size"]), orange["detector_id"])]
-    assert latest["object_type"] == "generator"
-    assert latest["behaviour"] == "interact"
+    assert tracked.id == orange["detector_id"]
 
 
-def test_runtime_strategic_submission_uses_candidates_from_current_observation():
-    """The real policy path observes before creating its scheduler snapshot."""
+def test_runtime_strategic_submission_uses_cpu_descriptor_localization():
+    """The strategy receives object classes; CPU localization remains current-frame."""
     import asyncio
     from types import SimpleNamespace
 
@@ -5508,10 +5558,8 @@ def test_runtime_strategic_submission_uses_candidates_from_current_observation()
 
     [(source_id, snapshot)] = asyncio.run(exercise())
     assert source_id == "current-frame"
-    assert snapshot["visual_candidates"]
-    assert {row["observation_id"] for row in snapshot["visual_candidates"]} == {source_id}
-    assert all(row["candidate_id"] and len(row["bbox"]) == 4 and row["detector_id"]
-        for row in snapshot["visual_candidates"])
+    assert "visual_candidates" not in snapshot
+    assert snapshot["guidance"]["guidance"]
 
 
 def test_inactive_lifecycle_state_is_published_before_lifecycle_action_return():
@@ -5556,9 +5604,7 @@ def test_lifecycle_context_invalidation_discards_published_scheduler_snapshot():
     assert policy.strategy.context_generation == policy._score_context_generation
 
 
-def test_populated_moka_request_compacts_candidates_and_keeps_annotations_in_sync(monkeypatch):
-    import json
-    import math
+def test_populated_v9_request_omits_candidate_payload_and_annotations(monkeypatch):
     from agents._gcav4.strategy import Strategy, TEXT_INPUT_TOKEN_BUDGET
 
     candidates = []
@@ -5604,21 +5650,13 @@ def test_populated_moka_request_compacts_candidates_and_keeps_annotations_in_syn
 
     system, prompt, _images, input_tokens, final_candidates, bootstrap = Strategy._prepare_request(snapshot,
         [(1.0, "frame-current", b"image")], 1)
-    start = prompt.index("Visual candidates:\n") + len("Visual candidates:\n")
-    end = prompt.index("\n\n", start)
-    submitted = json.loads(prompt[start:end])
     assert input_tokens <= TEXT_INPUT_TOKEN_BUDGET
-    assert len(fit_calls) <= 2 + math.ceil(math.log2(len(candidates) + 1))
-    assert 0 < len(submitted) < len(candidates)
+    assert len(fit_calls) == 1
+    assert "Visual candidates:" not in prompt
+    assert "candidate_id" not in prompt
     assert captured["source"] == "frame-current"
-    assert captured["candidates"] == list(final_candidates)
-    assert [row["candidate_id"] for row in captured["candidates"]] == [
-        row["candidate_id"] for row in submitted]
-    assert [row["bbox"] for row in captured["candidates"]] == [
-        row["bbox"] for row in submitted]
-    assert any("player" in row["behaviours"] for row in submitted)
-    assert any("avoid" in row["behaviours"] for row in submitted)
-    assert "c5" in {row["candidate_id"] for row in submitted}
+    assert captured["candidates"] == ()
+    assert final_candidates == ()
     assert "Game: test" in bootstrap and "Controls:" in bootstrap
 
 
@@ -5795,7 +5833,7 @@ def test_active_policy_keeps_deciding_during_delayed_v9_reply():
             await asyncio.wait_for(request_started.wait(), timeout=1)
             assert calls and policy.strategy.inflight is not None
             assert "Current strategy:" in calls[0]["prompt"]
-            assert "Visual candidates:" in calls[0]["prompt"]
+            assert "Visual candidates:" not in calls[0]["prompt"]
             assert "Recent measurements:" in calls[0]["prompt"]
             assert "Execution feedback:" in calls[0]["prompt"]
             assert "Memory:" in calls[0]["prompt"]

@@ -18,12 +18,9 @@ def _value_schema():
     return {"anyOf": [{"type": "number"}, {"type": "null"}]}
 
 
-TARGET_PROPERTIES = {"candidate": _text(80), "colour": {"enum": [*COLOURS, None]},
+TARGET_PROPERTIES = {"colour": {"enum": [*COLOURS, None]},
     "shape": {"enum": [*SHAPES, None]}, "size": {"enum": [*SIZES, None]},
-    "bbox": {"type": "array", "items": {"type": "number", "minimum": 0,
-        "maximum": 1}, "minItems": 4, "maxItems": 4},
-    "fixed_anchor": {"type": "array", "items": {"type": "number", "minimum": 0,
-        "maximum": 1}, "minItems": 2, "maxItems": 2}}
+    }
 OBJECT = _object({"id": _text(80), **TARGET_PROPERTIES,
     "behaviour": {"enum": ["approach", "collect", "avoid", "attack", "interact"]},
     "priority": {"type": "number", "minimum": 0, "maximum": 1},
@@ -41,13 +38,11 @@ SYSTEM = """You are the strategic planner of a generalist gaming agent.
 Maximize game score.
 
 Identify the player and relevant gameplay objects.
+Define the player and gameplay object classes using visual descriptors.
 Assign behaviours and priorities to object classes.
 Associate expected effects with measurable indicators.
 
-Use candidate IDs only from the visual candidates supplied with this request.
-When no candidates are supplied, discover objects using visual descriptors
-or normalized bounding boxes [left, top, right, bottom].
-Associate every candidate ID and bounding box with the newest attached screenshot.
+Use visual descriptors to identify object classes.
 
 Evaluate execution feedback and objective changes.
 Revise ineffective behaviours and retain productive ones.
@@ -71,9 +66,6 @@ Controls:
 
 USER = """Current strategy:
 {current_strategy}
-
-Visual candidates:
-{visual_candidates}
 
 Recent measurements:
 {measurements}
@@ -128,32 +120,18 @@ def validate(answer, keys=(), mouse_buttons=(), *, max_words=300, previous_playe
             set(answer) - {"player", "objects", "measurements", "memory"} or
             "measurements" not in answer or not isinstance(answer["measurements"], dict)):
         raise ValueError("V9 response fields or values do not match the contract")
-    def valid_box(box):
-        return (isinstance(box, (list, tuple)) and len(box) == 4 and
-            all(type(value) in {int, float} and isfinite(value) and 0 <= value <= 1
-                for value in box) and box[2] > box[0] and box[3] > box[1])
-
     properties = TARGET_PROPERTIES
     def clean_descriptor(raw):
         if not isinstance(raw, dict):
             return None
         cleaned = {}
         for key, value in raw.items():
-            if key == "bbox":
-                if valid_box(value):
-                    cleaned[key] = list(value)
-            elif key == "fixed_anchor":
-                if (isinstance(value, (list, tuple)) and len(value) == 2 and
-                        all(type(part) in {int, float} and isfinite(part) and 0 <= part <= 1
-                            for part in value)):
-                    cleaned[key] = list(value)
-            elif key in properties and key != "bbox" and _matches(value, properties[key]):
+            if key in properties and _matches(value, properties[key]):
                 cleaned[key] = value
         return cleaned or None
 
     player = clean_descriptor(answer.get("player"))
-    if player is not None and not any(key in player for key in
-            ("candidate", "colour", "shape", "bbox", "fixed_anchor")):
+    if player is not None and not any(key in player for key in ("colour", "shape", "size")):
         player = None
     objects = []
     for raw in answer.get("objects", ()) if isinstance(answer.get("objects", ()), list) else ():
@@ -163,9 +141,6 @@ def validate(answer, keys=(), mouse_buttons=(), *, max_words=300, previous_playe
         descriptor = clean_descriptor(raw)
         if descriptor:
             row.update(descriptor)
-        candidate = raw.get("candidate")
-        if isinstance(candidate, str) and len(candidate) <= 80:
-            row["candidate"] = candidate
         if raw.get("behaviour") in {"approach", "collect", "avoid", "attack", "interact"}:
             row["behaviour"] = raw["behaviour"]
         priority = raw.get("priority")

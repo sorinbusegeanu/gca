@@ -499,6 +499,7 @@ class GcaV4GameplayMixin:
                  for arm in scores}
         behaviour_scores, proposals, confidence = {}, {}, 0.0
         blocked_arms = set()
+        region_departure_arms = set()
         navigation_by_horizon = {}
         spatial_by_horizon = {}
         for arm in scores:
@@ -519,6 +520,8 @@ class GcaV4GameplayMixin:
             # later outcome. Empty means the target association is uncertain.
             proposals[arm] = proposed, kinds, controller.last_evaluated_targets, navigation
             confidence = max(confidence, quality)
+            if getattr(controller, "last_region_departure", False):
+                region_departure_arms.add(arm)
             movement_keys = controller.movement_keys(proposed)
             if movement_keys and controller._edge_blocked(controller.player.point,
                     movement_keys):
@@ -527,7 +530,9 @@ class GcaV4GameplayMixin:
                        if controller.reliability else 0.7)
         weight = self._guidance_weight * confidence * max(0.2, min(1.0, reliability))
         available = {arm: value for arm, value in scores.items() if arm not in blocked_arms}
-        selection_pool = available or scores
+        region_safe = {arm: value for arm, value in available.items()
+            if arm not in region_departure_arms}
+        selection_pool = region_safe or available or scores
         selected = combine_scores(selection_pool, behaviour_scores, weight)
         navigation = (proposals[selected][3] if selected in proposals else {})
         route_keys = tuple(navigation.get("keys") or ())
