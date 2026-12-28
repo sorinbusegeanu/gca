@@ -1,6 +1,6 @@
 # GCA V4 architecture
 
-**Scope:** The independent GCA V4 agent in `agents/_gcav4/`, registered as V4.5.0. This document describes the current runtime architecture; Git records implementation history.
+**Scope:** The independent GCA V4 agent in `agents/_gcav4/`, registered as V4.5.1. This document describes the current runtime architecture; Git records implementation history.
 
 ## 1. Purpose and principles
 
@@ -17,13 +17,13 @@ GCA V4 is a **generalist browser-game agent** designed to maximize score from pu
 ### 2.1 Instructions and memory
 
 - **Public game rules and available controls** come from the runtime's game and player context; the LLM uses these to infer gameplay objectives and semantic key bindings.
-- **System and user prompts:** `prompt_v9.py` defines the compact V9 instruction, structured response schema, and validation. `strategy.py` sends rules, supported controls, current strategy, visual candidates, measurements, aggregated feedback, relevant memory and representative chronological screenshots within the 3,000-token text budget.
+- **System and user prompts:** `prompt_v9.py` defines the V9 instruction, structured response schema, and validation. `strategy.py` prepares seven sections: rules, available controls, current strategy, visual candidates, objective measurements, execution/gameplay feedback, and relevant memory. It aggregates repeated outcomes, keeps recent significant events, deduplicates strategy and memory entries, and compacts structured content before serialization. Text is limited to 3,000 tokens; screenshots are budgeted separately.
 - **Persistent strategic state:** V9 returns the complete current guidance, optional named actions and conditional behaviour stages, findings and evidence-bound memory updates. `Strategy` retains measurements; `BehaviourController` holds current guidance, sequence state and short-horizon observations.
 - **Episode and semantic memory:** V4 uses `agents/_gcav4/episode_memory.py` for validated, budgeted episode updates and compaction, and `agents/_gcav4/strategic_memory.py` for bounded persistent lessons. Relevant memory is deduplicated in asynchronous V9 requests; verified outcomes are consolidated at episode completion.
 
 ### 2.2 Tools
 
-| Tool / mechanism | Responsibility | Current V4.5.0 status |
+| Tool / mechanism | Responsibility | Current V4.5.1 status |
 |---|---|---|
 | Screenshot observation | Obtain the current rendered frame and source observation ID | Shared runtime, active |
 | OpenCV perception | Named-colour HSV segmentation, confidence-weighted shape/size cues, connected components, learned appearance matching and time-bounded tracking | `perception.py`, active |
@@ -41,7 +41,7 @@ GCA V4 is a **generalist browser-game agent** designed to maximize score from pu
 
 The official GGA runtime owns game execution, screenshots, allowed controls, action dispatch, and the game clock. The V4 policy is registered separately from the V3 agent. `agents/_gcav4/agent.py` owns the CPU explorer, strategy scheduler, behaviour controller, and episode lifecycle. `agents/_gcav4/gameplay.py` coordinates candidate scoring, action dispatch and score/reward plumbing.
 
-Strategic calls use the configured LLM backend asynchronously; the first request is submitted as soon as active gameplay is established, and the CPU continues selecting actions during inference. Requests include the latest screenshot and up to three representative earlier screenshots, selected for visual change. The newest screenshot is annotated with candidate boxes tied to current OpenCV detections and tracker IDs. V9 may assign object types, gameplay roles, behaviours and named actions to those candidates, or return a normalized box for a missed object. Candidate references are validated against the originating screenshot before a response is committed. ABTI invokes the game and evaluates raw game score. V4.5.0 gameplay performance is not yet benchmarked.
+Strategic calls use the configured LLM backend asynchronously; the first request is submitted as soon as active gameplay is established, without waiting for the recurring request interval, and the CPU continues selecting actions during inference. Requests default to four chronological screenshots: the newest frame plus up to three representative earlier frames selected for visual change. The newest screenshot is annotated with candidate boxes tied to current OpenCV detections and tracker IDs. V9 may assign object types, gameplay roles, behaviours and named actions to those candidates, or return a normalized box for a missed object. Candidate references are validated against the originating screenshot before a response is committed. ABTI invokes the game and evaluates raw game score. V4.5.1 gameplay performance is not yet benchmarked.
 
 ### 2.4 Control flow
 
@@ -86,7 +86,7 @@ flowchart TD
 ### 2.6 Enforcement
 
 - The CPU owns action selection and the dispatcher executes only permitted native controls.
-- Validated V8 guidance affects action scores rather than directly executing arbitrary LLM-generated movement scripts.
+- Validated V9 guidance affects native CPU action scores. Named actions are declarative bindings to supported keys or mouse buttons; the LLM does not provide movement sequences or executable code.
 - The lifecycle controller determines when recovery inputs have ownership; gameplay actions run when active.
 - UCB remains available whenever guidance is absent, ungrounded or ineffective.
 - Episode resets invalidate stale strategic requests, player tracks and movement feedback.
@@ -99,11 +99,11 @@ The contract in `prompt_v9.py` currently contains:
 | Field | Meaning |
 |---|---|
 | `player` | `mode` = `visual`, `fixed`, `cursor`, or `unknown`; visual needs an identity and fixed needs an anchor |
-| `controls` | Movement keys/directions, discrete/continuous motion, aim, attack/interact/shoot bindings, and optional named key/mouse actions |
+| `controls` | Movement keys/directions, discrete/continuous motion, aim, attack/interact/shoot bindings, and optional named key/mouse actions such as dig or construct |
 | `guidance` | `collect`, `avoid`, `approach`, `attack`, or `interact` target descriptors with priority 0–1 and an optional named action |
 | `resource_associations` | Required list pairing visual target descriptors with the exact objective indicator and a nullable critical threshold in indicator units |
 | `outcome_associations` | Optional combat/interaction target mapping to objective indicators and expected change direction (`increase`, `decrease`, or `any`) |
-| `behaviour_sequence` | Optional declarative stages with start, success and interruption conditions, bounded attempts and an optional named action |
+| `behaviour_sequence` | Optional declarative stages with start, success and interruption conditions, bounded attempts and an optional named action; the CPU tracks pending/running/succeeded/failed/skipped stage state |
 | `memory_updates` | Optional bounded episode-memory operations applied with the accepted strategy |
 | `shoot` | Independent repeated-fire instruction |
 | `gameplay_plan` | Short strategy, maximum 50 words |
@@ -113,7 +113,7 @@ The contract in `prompt_v9.py` currently contains:
 | `indicator_values` | Current observed resource values, with optional maxima |
 | `gameplay_failures` | Visible failure messages |
 
-The LLM returns the **complete updated strategy**, not isolated movement commands. `Strategy.submit` sends the latest and up to three selected prior screenshots; `Strategy.harvest` validates and applies the response. Uncertain localization does not discard otherwise valid guidance or measurements.
+The LLM returns the **complete updated strategy**, not isolated movement commands. `Strategy.submit` sends the newest screenshot and up to three selected prior screenshots by default; `Strategy.harvest` validates and applies the response. Visual localization requires an identity and fixed localization requires an anchor. If a response cannot establish localization, the controller retains prior validated player information when available and still applies independently valid guidance and measurements.
 
 ## 4. CPU perception, navigation and learning
 
@@ -172,4 +172,4 @@ V4 consumes only permitted screenshot observations, public controls and executio
 
 ## 8. Validation status
 
-V4.5.0 has focused regression coverage for V9 localization fallback and response application, named actions, first-active request scheduling, screenshot selection, feedback aggregation and appearance-template integration. Gameplay score impact has not been benchmarked for this version.
+V4.5.1 has focused regression coverage for V9 localization fallback and response application, named actions, first-active request scheduling, screenshot selection, feedback aggregation and appearance-template integration. Gameplay score impact has not been benchmarked for this version.

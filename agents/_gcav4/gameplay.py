@@ -205,7 +205,6 @@ class GcaV4GameplayMixin:
         self._lifecycle_state = lifecycle.state
         active = lifecycle.state not in {"start", "restart"} and not lifecycle.owns_input
         self._harvest_strategic_response(observation)
-        self._publish_strategic_scheduler_snapshot(observation, active_gameplay=active)
         if lifecycle.action is not None:
             chosen = _lifecycle_action(lifecycle.action, self._viewport)
             self._register_action(lifecycle.attempt_id, chosen, None, None,
@@ -226,6 +225,9 @@ class GcaV4GameplayMixin:
             previous_step=previous.get("step") if isinstance(previous, Mapping) else None,
             previous_action_id=previous.get("attempt_id") if isinstance(previous, Mapping) else None,
             physical=physical)
+        # Candidate IDs, descriptors, boxes, and tracks must come from this exact
+        # frame before it is paired with the same observation ID for V9 grounding.
+        self._publish_strategic_scheduler_snapshot(observation, active_gameplay=True)
         if outcome is not None:
             self._emit_debug_event("gca_v4.behaviour", {"state": "outcome", **outcome,
                 "source_observation_id": source_id})
@@ -388,6 +390,9 @@ class GcaV4GameplayMixin:
             self.strategy.frames.clear()
             self.strategy.last_frame_at = float("-inf")
             self.strategy.last_applied_request_id = None
+        from .episode_memory import expire_spatial_memory
+        self._episode_memory = expire_spatial_memory(
+            getattr(self, "_episode_memory", []))
         if self.behaviour is not None:
             self.behaviour.reset_episode_context()
         self._processed_measurement_ids.clear()
@@ -453,7 +458,10 @@ class GcaV4GameplayMixin:
                 navigation=navigation, prediction_horizon=prediction_horizon,
                 spatial_field=spatial_by_horizon[horizon_key])
             behaviour_scores[arm] = score
-            proposals[arm] = proposed, kinds, targets, navigation
+            action_targets = controller.last_evaluated_targets
+            if not action_targets and kinds:
+                action_targets = tuple(row for row in targets if row[0] in kinds)
+            proposals[arm] = proposed, kinds, action_targets, navigation
             confidence = max(confidence, quality)
             movement_keys = controller.movement_keys(proposed)
             if movement_keys and controller._edge_blocked(controller.player.point,

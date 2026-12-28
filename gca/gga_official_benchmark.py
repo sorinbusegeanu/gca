@@ -8,6 +8,7 @@ import math
 import os
 import signal
 import shutil
+import statistics
 import stat
 import subprocess
 import sys
@@ -710,6 +711,10 @@ def run_official_gga_benchmark(
                     for row in rows) / (len(member_ids) * run_count),
             }
     results["scoring_coverage"] = results["metrics"]["scoring_coverage"]
+    model_response_samples = [latency for run in all_runs for row in run["games"]
+                              for latency in row.get("model_response_latency_s", [])]
+    results["metrics"]["model_response_latency_s"] = \
+        _model_response_latency_summary(model_response_samples)
     inference_samples = [latency for run in all_runs for row in run["games"]
                          for latency in row.get("inference_latency_samples_s", [])]
     results["metrics"]["inference_latency_s"] = _summary(inference_samples)
@@ -750,6 +755,8 @@ def run_official_gga_benchmark(
     average = results["aggregate_score"]
     print("average normalized score across games=" +
           ("N/A" if not isinstance(average, (int, float)) else f"{average:.6f}"), flush=True)
+    print(_format_model_response_latency(
+        results["metrics"]["model_response_latency_s"]), flush=True)
     debug_config = config.get("debug")
     debug_enabled = (isinstance(debug_config, Mapping) and debug_config.get("enabled"))
     v4_debug_enabled = bool(agent_config.get("gcav4_debug"))
@@ -1223,6 +1230,25 @@ def _summary(samples: list[float]) -> dict[str, Any]:
             "p95": ordered[index]}
 
 
+def _model_response_latency_summary(samples: list[float]) -> dict[str, Any]:
+    """Summarize complete strategic model response latencies for stdout and results."""
+    ordered = sorted(float(value) for value in samples
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and
+        math.isfinite(float(value)) and float(value) >= 0)
+    return {"count": len(ordered),
+        "p50": round(statistics.median(ordered), 6) if ordered else None,
+        "p95": ordered[max(0, math.ceil(.95 * len(ordered)) - 1)] if ordered else None}
+
+
+def _format_model_response_latency(summary: Mapping[str, Any]) -> str:
+    def fmt(value: Any) -> str:
+        return (f"{float(value):.6f}s" if isinstance(value, (int, float)) and
+            not isinstance(value, bool) and math.isfinite(float(value)) else "N/A")
+
+    return (f"model_response_time_p50={fmt(summary.get('p50'))}\n"
+            f"model_response_time_p95={fmt(summary.get('p95'))}")
+
+
 def _model_response_latency_samples(trace_events: list[Mapping[str, Any]]) -> list[float]:
     """Return successful model call-to-complete-response-body latency samples.
 
@@ -1235,7 +1261,8 @@ def _model_response_latency_samples(trace_events: list[Mapping[str, Any]]) -> li
         payload = event.get("payload") or {}
         if event.get("event_type") == "model.response":
             if payload.get("request_type") not in {
-                    "gamescaling", "gcastarter_qwen", "strategic_scripts", "strategic_v8"}:
+                    "gamescaling", "gcastarter_qwen", "strategic_scripts", "strategic_v8",
+                    "strategic_v9"}:
                 continue
             if payload.get("model_response_received") is False:
                 continue

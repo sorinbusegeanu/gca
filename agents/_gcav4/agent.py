@@ -22,6 +22,7 @@ class GcaV4Policy(GcaV4GameplayMixin):
         self._memory_path = Path(config.get("gcav4_memory_path", DEFAULT_MEMORY_PATH))
         self._persistent_memory = ""
         self._episode_memory = []
+        self._confirmed_lesson_provenance = []
         self._memory_consolidated = False
         self.backend = str(config.get("gcav4_backend", "gamescaling"))
         self.cpu_only = self.backend == "cpu"
@@ -100,6 +101,7 @@ class GcaV4Policy(GcaV4GameplayMixin):
         from .strategic_memory import load_memory
         self._persistent_memory = await asyncio.to_thread(load_memory, self._memory_path)
         self._episode_memory = []
+        self._confirmed_lesson_provenance = []
         self._memory_consolidated = False
         game = getattr(context, "game", None)
         player = getattr(game, "player", None)
@@ -175,9 +177,12 @@ class GcaV4Policy(GcaV4GameplayMixin):
         # Persist only mechanics/tactics backed by a confirmed in-episode outcome.
         # LLM hypotheses remain episode-scoped until visual/objective evidence
         # validates them.
+        eligible_ids = {row.get("entry_id") for row in self._confirmed_lesson_provenance
+            if row.get("execution_status") == "completed" and row.get("action_id") and
+            row.get("measurement_request_id") and row.get("objective_evidence")}
         lessons = [f"{row['category']}: {row['content']}" for row in
             self._episode_memory if row.get("category") == "TECHNIQUES" and
-            str(row.get("content", "")).startswith("Verified ")]
+            row.get("id") in eligible_ids]
         if not lessons:
             return
         from .strategic_memory import add_transferable_lessons

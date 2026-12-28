@@ -277,3 +277,20 @@ def test_official_result_deduplicates_gamescaling_requests_and_responses(tmp_pat
     assert row["inference_latency_samples_s"] == [.5]
     assert row["tokens"] == {"prompt_tokens": 4, "completion_tokens": 2,
         "total_tokens": 6, "cached_prompt_tokens": 3}
+
+
+def test_v9_model_response_latency_is_collected_and_printed_as_p50_p95():
+    from gca.gga_official_benchmark import (_format_model_response_latency,
+        _model_response_latency_samples, _model_response_latency_summary)
+
+    events = [{"event_type": "model.response", "payload": {
+        "request_type": "strategic_v9", "state": "completed", "latency_s": value}}
+        for value in (1.0, 2.0, 3.0, 4.0)]
+    samples = _model_response_latency_samples(events)
+    summary = _model_response_latency_summary(samples)
+
+    assert summary == {"count": 4, "p50": 2.5, "p95": 4.0}
+    assert _format_model_response_latency(summary) == (
+        "model_response_time_p50=2.500000s\nmodel_response_time_p95=4.000000s")
+    assert _format_model_response_latency(_model_response_latency_summary([])) == (
+        "model_response_time_p50=N/A\nmodel_response_time_p95=N/A")

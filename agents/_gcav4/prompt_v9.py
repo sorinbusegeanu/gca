@@ -248,7 +248,7 @@ def validate(answer, keys, mouse_buttons, *, max_words=300, previous_player=None
             if width <= 0 or height <= 0 or x + width > 1 or y + height > 1:
                 raise ValueError("semantic object bounding box must be inside the screenshot")
         target = row["target"]
-        if row["behaviour"] is not None and target is not None:
+        if row["candidate_id"] is None and row["behaviour"] is not None and target is not None:
             identity = (row["behaviour"], target["colour"], target["shape"], target["size"])
             if identity not in guidance_keys:
                 if len(result["guidance"]) >= 12:
@@ -331,30 +331,36 @@ def validate(answer, keys, mouse_buttons, *, max_words=300, previous_player=None
 
 
 def _normalize_memory_updates(updates):
-    """Convert the bounded V8 memory operation envelope to episode_memory operations."""
+    """Keep valid optional memory operations without rejecting the strategy."""
     normalized = []
-    for row in updates:
-        op = row["op"]
-        if op == "ADD":
-            if not row.get("id") or row.get("category") is None or not row.get("content"):
-                raise ValueError("ADD memory update requires id, category and content")
-            normalized.append({"op": op, "id": row["id"], "category": row["category"],
-                "content": row["content"]})
-        elif op == "UPDATE":
-            if not row.get("entry_id") or not row.get("content"):
-                raise ValueError("UPDATE memory update requires entry_id and content")
-            update = {"op": op, "entry_id": row["entry_id"], "content": row["content"]}
-            if row["category"] is not None:
-                update["category"] = row["category"]
-            normalized.append(update)
-        elif op == "REMOVE":
-            if not row.get("entry_id"):
-                raise ValueError("REMOVE memory update requires entry_id")
-            normalized.append({"op": op, "entry_id": row["entry_id"]})
-        else:
-            if not row.get("id") or not row.get("entry_ids") or row.get("category") is None or \
-                    not row.get("content"):
-                raise ValueError("MERGE memory update requires source IDs and new entry")
-            normalized.append({"op": op, "entry_ids": row["entry_ids"], "id": row["id"],
-                "category": row["category"], "content": row["content"]})
+    for row in updates[:32]:
+        if not isinstance(row, dict):
+            continue
+        op = row.get("op")
+        try:
+            if op == "ADD":
+                if not row.get("id") or row.get("category") is None or not row.get("content"):
+                    continue
+                normalized.append({"op": op, "id": row["id"], "category": row["category"],
+                    "content": row["content"]})
+            elif op == "UPDATE":
+                if not row.get("entry_id") or not row.get("content"):
+                    continue
+                update = {"op": op, "entry_id": row["entry_id"], "content": row["content"]}
+                if row.get("category") is not None:
+                    update["category"] = row["category"]
+                normalized.append(update)
+            elif op == "REMOVE":
+                if row.get("entry_id"):
+                    normalized.append({"op": op, "entry_id": row["entry_id"]})
+            elif op == "MERGE":
+                if (row.get("id") and row.get("entry_ids") and
+                        row.get("category") is not None and row.get("content")):
+                    normalized.append({"op": op, "entry_ids": row["entry_ids"],
+                        "id": row["id"], "category": row["category"],
+                        "content": row["content"]})
+        except (KeyError, TypeError, ValueError):
+            # Memory is optional strategy context. A malformed memory row must
+            # not invalidate otherwise usable controls, guidance, or measurements.
+            continue
     return normalized

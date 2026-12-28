@@ -78,12 +78,38 @@ class Strategy:
         selected_identity = getattr(policy.behaviour, "selected_target", None)
         selected_failures = (policy.behaviour.target_failures.get(selected_identity, 0)
             if selected_identity is not None else 0)
-        evidence = list(policy.behaviour.evidence)
+        def flatten_outcomes(record, inherited=None):
+            if not isinstance(record, Mapping):
+                return []
+            context = {**(inherited or {}), **{key: record[key] for key in
+                ("action_id", "source_observation_id") if key in record}}
+            nested = record.get("outcomes")
+            if isinstance(nested, (list, tuple)):
+                flattened = []
+                for child in nested:
+                    flattened.extend(flatten_outcomes(child, context))
+                if flattened:
+                    return flattened
+            if not record.get("behaviour") or not record.get("outcome"):
+                return []
+            descriptor = record.get("descriptor", record.get("target_descriptor"))
+            if isinstance(descriptor, Mapping):
+                descriptor = (descriptor.get("colour"), descriptor.get("shape"),
+                    descriptor.get("size"))
+            if isinstance(descriptor, list):
+                descriptor = tuple(descriptor)
+            return [{**context, **record, "descriptor": descriptor}]
+
+        evidence = [row for record in policy.behaviour.evidence
+            for row in flatten_outcomes(record)]
         grouped = {}
         for row in evidence:
-            key = (row.get("behaviour"), row.get("descriptor"), row.get("outcome"))
+            descriptor = row.get("descriptor")
+            key = (row.get("behaviour"), tuple(descriptor or ()), row.get("outcome"))
             if key not in grouped:
-                grouped[key] = {**row, "count": 0}
+                grouped[key] = {**row, "count": 0,
+                    "target_descriptor": dict(zip(("colour", "shape", "size"),
+                        descriptor or (None, None, None)))}
             grouped[key]["count"] += 1
         significant = [row for row in evidence if row.get("outcome") in {
             "collected", "achievement_confirmed", "interaction_completed",
@@ -357,13 +383,65 @@ class Strategy:
     @staticmethod
     def _prepare_request(snapshot, entries, max_images):
         system_prompt = prompt_v9.SYSTEM.format(max_words=snapshot["max_words"])
-        prompt = Strategy._build_prompt(snapshot)
-        prompt, input_tokens = Strategy._fit_text_budget(system_prompt, prompt,
-            model=snapshot["model"])
+        candidates = Strategy._prioritize_visual_candidates(snapshot)
+        fitted = None
+        # Candidate annotations and their text representations must be selected
+        # together. Retry smaller prioritized sets until the textual budget fits.
+        for count in range(len(candidates), -1, -1):
+            request_snapshot = {**snapshot,
+                "visual_candidates": candidates[:count]}
+            prompt = Strategy._build_prompt(request_snapshot)
+            try:
+                prompt, input_tokens = Strategy._fit_text_budget(system_prompt, prompt,
+                    model=snapshot["model"])
+            except ValueError:
+                if count == 0:
+                    raise
+                continue
+            fitted = request_snapshot, prompt, input_tokens
+            break
+        if fitted is None:
+            raise ValueError("V9 request could not be fitted to the prompt budget")
+        request_snapshot, prompt, input_tokens = fitted
         images = Strategy._prepare_frames(entries, max_images=max_images,
-            candidates=snapshot.get("visual_candidates", ()),
+            candidates=request_snapshot.get("visual_candidates", ()),
             source_observation_id=snapshot.get("source_observation_id"))
         return system_prompt, prompt, images, input_tokens
+
+    @staticmethod
+    def _prioritize_visual_candidates(snapshot):
+        """Order current-frame candidates by strategic relevance before compaction."""
+        rows = list(snapshot.get("visual_candidates", ()) or ())
+        feedback = snapshot.get("feedback", {}) or {}
+        selected = feedback.get("selected_target") or {}
+        selected_id = selected.get("target_id")
+        selected_behaviour = selected.get("behaviour")
+        matches = feedback.get("current_matches", ()) or ()
+        priorities = {}
+        for row in matches:
+            descriptor = row.get("target_descriptor") or {}
+            key = (row.get("behaviour"), descriptor.get("colour"),
+                descriptor.get("shape"), descriptor.get("size"))
+            priorities[key] = max(priorities.get(key, 0.0),
+                float(row.get("priority", 0.0) or 0.0))
+        guidance = (snapshot.get("guidance", {}) or {}).get("guidance", ())
+
+        def rank(row):
+            descriptor = row.get("descriptor", {})
+            behaviours = tuple(row.get("behaviours", ()))
+            best_priority = max((priorities.get((kind, descriptor.get("colour"),
+                descriptor.get("shape"), descriptor.get("size")), 0.0)
+                for kind in behaviours), default=0.0)
+            guided = any(item.get("behaviour") in behaviours and
+                item.get("target") == descriptor for item in guidance)
+            return (row.get("detector_id") == selected_id,
+                "player" in behaviours,
+                "avoid" in behaviours,
+                selected_behaviour in behaviours if selected_behaviour else False,
+                bool(behaviours) or guided, best_priority,
+                row.get("confidence", 0.0))
+
+        return sorted(rows, key=rank, reverse=True)
 
     async def _prepare_and_request(self, client, snapshot, entries, *, max_images,
                                    request_id, elapsed_s, source_observation_id=None):
@@ -485,6 +563,7 @@ class Strategy:
                 max_words=policy._strategic_max_words, previous_player=old_player)
             candidates = tuple(source.get("visual_candidates", ()))
             candidate_ids = {row["candidate_id"] for row in candidates}
+            candidate_guidance = []
             for row in accepted.get("semantic_objects", ()):
                 if row["candidate_id"] is not None and row["candidate_id"] not in candidate_ids:
                     raise ValueError("semantic object references a candidate outside the submitted screenshot")
@@ -499,15 +578,36 @@ class Strategy:
                     row["bbox_normalized"] = [x / viewport_width,
                         y / viewport_height, width / viewport_width,
                         height / viewport_height]
-                    if row["behaviour"] is not None and not any(
-                            guidance["behaviour"] == row["behaviour"] and
-                            guidance["target"] == row["target"]
-                            for guidance in accepted["guidance"]):
-                        if len(accepted["guidance"]) >= 12:
-                            raise ValueError("semantic object guidance exceeds 12 targets")
-                        accepted["guidance"].append({"behaviour": row["behaviour"],
+                    if row["behaviour"] is not None:
+                        candidate_guidance.append({"behaviour": row["behaviour"],
                             "target": copy.deepcopy(row["target"]),
-                            "priority": row["priority"]})
+                            "priority": row["priority"],
+                            "action_name": row.get("action_name")})
+            # A semantic candidate's detector descriptor is authoritative. Remove
+            # semantic guidance that used the model's conflicting descriptor, then
+            # merge grounded and explicit guidance by behaviour/descriptor.
+            for semantic in accepted.get("semantic_objects", ()):
+                if semantic["candidate_id"] is None or semantic["behaviour"] is None:
+                    continue
+                authoritative = semantic["target"]
+                supplied = reply["parsed"].get("semantic_objects", ())
+                supplied_row = next((item for item in supplied
+                    if item.get("candidate_id") == semantic["candidate_id"]), {})
+                original_target = supplied_row.get("target")
+                if original_target and original_target != authoritative:
+                    accepted["guidance"] = [item for item in accepted["guidance"]
+                        if not (item["behaviour"] == semantic["behaviour"] and
+                            item["target"] == original_target)]
+            merged_guidance = {}
+            for row in (*accepted["guidance"], *candidate_guidance):
+                identity = (row["behaviour"], json.dumps(row["target"],
+                    sort_keys=True, separators=(",", ":")))
+                current = merged_guidance.get(identity)
+                if current is None or row.get("priority", 0) >= current.get("priority", 0):
+                    merged_guidance[identity] = row
+            accepted["guidance"] = list(merged_guidance.values())
+            if len(accepted["guidance"]) > 12:
+                raise ValueError("semantic object guidance exceeds 12 targets")
             next_plan = retain_gameplay_plan(policy._gameplay_plan, accepted["gameplay_plan"])
             next_indicators = merge_objective_indicators(
                 policy._objective_indicators, accepted["objective_indicators"])
@@ -530,6 +630,8 @@ class Strategy:
             staged._objective_indicators = next_indicators
             staged._gameplay_plan = next_plan
             staged._episode_memory = copy.deepcopy(getattr(policy, "_episode_memory", []))
+            staged._confirmed_lesson_provenance = copy.deepcopy(
+                getattr(policy, "_confirmed_lesson_provenance", []))
             staged.explorer.install_control_bindings(
                 accepted["controls"], *policy.strategy_controls())
             staged.behaviour.install(accepted)
@@ -556,10 +658,18 @@ class Strategy:
                     "learned_template_count": max(0, after_templates - before_templates)}
             result.update(state="completed", guidance_count=len(accepted["guidance"]),
                 named_action_count=len(accepted["controls"].get("actions", ())), **accepted)
-            previous_measurement_time = policy._last_measurement_source_timestamp_s
             source_timestamp_s = float(source["source_timestamp_s"])
-            source["measurement_interval_s"] = ([float(previous_measurement_time), source_timestamp_s]
-                if previous_measurement_time is not None else None)
+            previous_score_time = (policy._last_measurements or {}).get(
+                "score_observed_at_s")
+            if previous_score_time is None:
+                previous_score_time = policy._last_measurement_source_timestamp_s
+            score_valid = (isinstance(accepted.get("score"), (int, float)) and
+                not isinstance(accepted.get("score"), bool) and
+                math.isfinite(float(accepted["score"])))
+            source["measurement_interval_s"] = (
+                [float(previous_score_time), source_timestamp_s]
+                if score_valid and isinstance(previous_score_time, (int, float)) and
+                    float(previous_score_time) < source_timestamp_s else None)
             source["indicator_measurement_intervals"] = {
                 str(row["name"]): [float(row["observed_at_s"]), source_timestamp_s]
                 for row in (policy._last_measurements or {}).get("indicator_values", ())
@@ -573,9 +683,20 @@ class Strategy:
             measurements["request_id"] = source["request_id"]
             target_feedback = staged.behaviour.apply_measurement_feedback(measurements)
             action_records = getattr(staged, "_action_records", {})
+            verified_target_feedback = []
             for row in target_feedback:
                 if row.get("achievement_confirmed"):
-                    reward_signal = .2
+                    action_record = action_records.get(str(row.get("action_id")))
+                    objective_evidence = {"indicators": row.get(
+                        "attributed_indicator_changes", {}), "resources": row.get(
+                        "attributed_resource_indicator_changes", {})}
+                    if (action_record is not None and action_record.get("status") == "completed"
+                            and any(objective_evidence.values())):
+                        verified_target_feedback.append((row, action_record,
+                            objective_evidence))
+                        reward_signal = .2
+                    else:
+                        continue
                 elif row.get("gameplay_failure_confirmed"):
                     reward_signal = -.2
                 else:
@@ -584,27 +705,43 @@ class Strategy:
                 if action and action.get("arm") is not None:
                     staged.explorer._credit_arm(action["arm"], reward_signal)
             from .episode_memory import apply_memory_updates_compacted
-            memory_updates = list(accepted.get("memory_updates", ()))
+            external_memory_updates = list(accepted.get("memory_updates", ()))
             memory_index = {row["id"]: row for row in staged._episode_memory}
             objective_entry = {"op": "UPDATE", "entry_id": "current-objective",
                 "category": "MECHANICS", "content": next_plan}
             if "current-objective" not in memory_index:
                 objective_entry = {"op": "ADD", "id": "current-objective",
                     "category": "MECHANICS", "content": next_plan}
-            if next_plan:
-                memory_updates.append(objective_entry)
-            for row in target_feedback:
-                if row.get("achievement_confirmed"):
-                    entry_id = f"verified-{source['request_id'][:16]}-{row['action_id'][:12]}"
-                    memory_updates.append({"op": "ADD", "id": entry_id,
-                        "category": "TECHNIQUES", "content":
-                        f"Verified {row['behaviour']} of {row['descriptor']}: "
-                        f"{row['outcome']} with objective indicator evidence."})
-            if memory_updates:
-                staged._episode_memory, _memory_info = apply_memory_updates_compacted(
-                    staged._episode_memory, memory_updates,
-                    strategic_objective=next_plan)
-            staged._last_measurement_source_timestamp_s = source_timestamp_s
+            internal_memory_updates = [objective_entry] if next_plan else []
+            for row, action_record, objective_evidence in verified_target_feedback:
+                entry_id = f"verified-{source['request_id'][:16]}-{row['action_id'][:12]}"
+                internal_memory_updates.append({"op": "ADD", "id": entry_id,
+                    "category": "TECHNIQUES", "content":
+                    f"Verified {row['behaviour']} of {row['descriptor']}: "
+                    f"{row['outcome']} with action {row['action_id']} and objective "
+                    f"evidence from measurement {source['request_id']}."})
+                staged._confirmed_lesson_provenance.append({
+                    "entry_id": entry_id, "action_id": row["action_id"],
+                    "measurement_request_id": source["request_id"],
+                    "execution_status": action_record.get("status"),
+                    "objective_evidence": objective_evidence})
+            # Include generated objective/achievement entries in the same 32-op
+            # limit as model proposals. Retain the newest verified outcomes.
+            internal_memory_updates = (internal_memory_updates[:1] +
+                internal_memory_updates[1:][-31:])
+            external_memory_updates = external_memory_updates[:max(0,
+                32 - len(internal_memory_updates))]
+            memory_rejections = 0
+            for memory_update in (*external_memory_updates, *internal_memory_updates):
+                try:
+                    staged._episode_memory, _memory_info = apply_memory_updates_compacted(
+                        staged._episode_memory, [memory_update],
+                        strategic_objective=next_plan)
+                except (TypeError, ValueError, KeyError):
+                    memory_rejections += 1
+            result["memory_update_rejections"] = memory_rejections
+            staged._last_measurement_source_timestamp_s = measurements.get(
+                "score_observed_at_s", policy._last_measurement_source_timestamp_s)
 
             # Commit is intentionally a short set of non-failing attribute swaps.
             policy.explorer = staged.explorer
@@ -612,6 +749,7 @@ class Strategy:
             policy._gameplay_plan = staged._gameplay_plan
             policy._objective_indicators = next_indicators
             policy._episode_memory = staged._episode_memory
+            policy._confirmed_lesson_provenance = staged._confirmed_lesson_provenance
             policy._last_score = staged._last_score
             policy._last_measurements = staged._last_measurements
             policy._processed_measurement_ids = staged._processed_measurement_ids
