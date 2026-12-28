@@ -1328,6 +1328,9 @@ class V4UCBExplorer:
     def _refresh_execution_components(record: dict[str, Any]) -> None:
         evidence = record.get("component_evidence", {})
         components = record.setdefault("components", {})
+        for name in tuple(components):
+            if not evidence.get(name):
+                components.pop(name, None)
         for name, samples in evidence.items():
             values = list(samples.values())
             if not values:
@@ -1366,16 +1369,15 @@ class V4UCBExplorer:
     def _rebuild_arm_stats(self, arm: tuple[Any, ...]) -> None:
         ledger = self._reward_contributions.get(arm, {})
         total = updates = 0.0
-        for row in sorted(ledger.values(), key=lambda item: (
-                float(item.get("completed_at_s", 0.0)), item["execution_id"])):
+        ordered_ledger = sorted(ledger.values(), key=lambda item: (
+            float(item.get("completed_at_s", 0.0)), item["execution_id"]))
+        for row in ordered_ledger:
             total = total * 0.92 + float(row["reward"])
             updates = updates * 0.92 + 1.0
         if ledger:
             self.stats[arm] = [total, updates]
             self.reward_update_counts[arm] = len(ledger)
-            latest = max(ledger.values(), key=lambda item: (
-                float(item.get("completed_at_s", 0.0)),
-                str(item.get("execution_id", ""))))
+            latest = ordered_ledger[-1]
             self._latest_reward_contribution_key[arm] = (
                 float(latest.get("completed_at_s", 0.0)),
                 str(latest.get("execution_id", "")))
@@ -1385,16 +1387,15 @@ class V4UCBExplorer:
             self._latest_reward_contribution_key.pop(arm, None)
         visual = self._visual_contributions.get(arm, {})
         visual_total = visual_updates = 0.0
-        for row in sorted(visual.values(), key=lambda item: (
-                float(item.get("completed_at_s", 0.0)), item["execution_id"])):
+        ordered_visual = sorted(visual.values(), key=lambda item: (
+            float(item.get("completed_at_s", 0.0)), item["execution_id"]))
+        for row in ordered_visual:
             visual_total = visual_total * 0.92 + float(row["reward"])
             visual_updates = visual_updates * 0.92 + 1.0
         if visual:
             self.visual_stats[arm] = [visual_total, visual_updates]
             self.visual_update_counts[arm] = len(visual)
-            latest_visual = max(visual.values(), key=lambda item: (
-                float(item.get("completed_at_s", 0.0)),
-                str(item.get("execution_id", ""))))
+            latest_visual = ordered_visual[-1]
             self._latest_visual_contribution_key[arm] = (
                 float(latest_visual.get("completed_at_s", 0.0)),
                 str(latest_visual.get("execution_id", "")))

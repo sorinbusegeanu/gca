@@ -1895,6 +1895,12 @@ def test_corrected_objective_evidence_replaces_prior_value_and_resolution():
     assert record["resolves_failure"] is False
     assert explorer._reward_contributions[arm]["corrected-execution"][
         "resolves_failure"] is False
+    assert explorer._credit_execution_reward("corrected-execution", arm, -.4,
+        component="objective", evidence_id="same-source", available=False,
+        resolves_failure=False)
+    assert "objective" not in record["components"]
+    assert "objective" not in record["available_components"]
+    assert "corrected-execution" not in explorer._reward_contributions[arm]
 
 
 def test_duplicate_execution_evidence_skips_finalized_reconciliation():
