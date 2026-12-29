@@ -1,13 +1,39 @@
 ---
 name: gca-harness-code-review
-description: Review and correct GCA harness architecture across instructions and memory, tools, execution environment, control flow, checks and enforcement. Use when explicitly asked to run a structured harness review.
+description: Review and correct GCA harness architecture across instructions and memory, tools, execution environment, control flow, checks and enforcement. Orchestrate existing engineering skills during a structured harness review.
 ---
 
 # GCA Harness Code Review
 
-Review the GCA harness against [Section 2 of the architecture document](../../../docs/gca-architecture.md#2-agent-harness). Treat that section as authoritative. Inspect the current implementation and tests; use retained traces or screenshots when they can confirm runtime behaviour. Separate confirmed defects from risks, hypotheses and missing evidence.
+## Objective
 
-The workflow is one complete review-and-fix pass across these components, in order:
+Review the GCA harness against [Section 2 of the architecture document](../../../docs/gca-architecture.md#2-agent-harness).
+
+Treat that section as the authoritative architectural contract, accounting for later documented decisions.
+
+Act as the orchestrator of a complete review-and-fix pass. Delegate specialized investigation, validation and implementation work to the existing repository skills.
+
+## Supporting skills
+
+Read and apply each supporting skill when its responsibility is relevant.
+
+| Skill | Responsibility | When to invoke |
+|---|---|---|
+| [code-review-and-quality](../code-review-and-quality/SKILL.md) | Implementation correctness, code quality and architectural consistency | During component inspection and after corrections |
+| [debugging-and-error-recovery](../debugging-and-error-recovery/SKILL.md) | Root-cause investigation and reproducible defect diagnosis | When suspected defects or regressions are identified |
+| [doubt-driven-development](../doubt-driven-development/SKILL.md) | Independent challenge of assumptions, findings and proposed corrections | For non-trivial findings and implementation decisions |
+| [test-driven-development](../test-driven-development/SKILL.md) | Defect reproduction, regression tests and verified corrections | When implementing confirmed fixes |
+| [performance-optimization](../performance-optimization/SKILL.md) | Profiling and correction of measured runtime performance defects | When performance problems are supported by evidence |
+
+Apply supporting skills selectively. Read their instructions before using them.
+
+The harness review owns the overall scope, component order, findings, correction decisions and consolidated results.
+
+Supporting skills provide their specialized procedures within that scope.
+
+## Review components
+
+Execute one complete review-and-fix pass across the following components, in order:
 
 1. Instructions and memory
 2. Tools
@@ -16,28 +42,76 @@ The workflow is one complete review-and-fix pass across these components, in ord
 5. Checks
 6. Enforcement
 
-For each component, define its expected responsibility from the architecture, assess actual code and test behaviour, investigate suspected defects with evidence, and specify a concrete correction only for confirmed defects. Record confirmed findings in the review output before changing code.
+For each component:
+
+1. Determine expected responsibilities from the architecture.
+2. Inspect the current implementation and relevant tests.
+3. Apply `code-review-and-quality` to identify correctness and architectural issues.
+4. Apply `debugging-and-error-recovery` to investigate suspected defects using code, tests and available runtime evidence.
+5. Apply `doubt-driven-development` when non-trivial findings or proposed corrections require independent verification.
+6. Classify findings as confirmed defects, risks, hypotheses or missing evidence.
+7. Record confirmed findings with source references before modifying code.
+8. Apply `test-driven-development` to reproduce and correct confirmed, in-scope defects.
+9. Apply `performance-optimization` when measured performance evidence establishes a relevant defect.
+10. Review and verify the corrections before proceeding.
 
 ## Review procedure
 
-1. Inspect the current codebase, starting from the six components in the required order. Reassess unresolved prior findings against current code and evidence.
-2. Complete the component findings in the review output. Cite file paths and relevant symbols or line numbers; include trace or screenshot references when available.
-3. Implement every confirmed, in-scope correction identified in this pass. Keep each change focused and preserve unrelated working-tree edits.
-4. Add or update regression tests for the corrected behaviour. Run the affected tests and any broader regression suite needed to establish that the change did not break adjacent harness behaviour.
-5. Report implementation and test status, unresolved items, their blocker or missing evidence, and the next concrete step.
+### 1. Inspect
+
+Read `AGENTS.md`, the architecture contract, current source code and relevant tests.
+
+Reassess unresolved prior findings against the current implementation.
+
+Use retained traces, screenshots and benchmark artifacts where they help establish actual runtime behavior.
+
+### 2. Investigate
+
+Use the supporting debugging and review skills to establish evidence for suspected defects.
+
+Distinguish confirmed implementation defects from theoretical risks and unverified hypotheses.
+
+For non-trivial findings, apply independent doubt-driven review before accepting the conclusion.
+
+### 3. Correct
+
+Implement every confirmed, in-scope correction identified during the review.
+
+Use the test-driven development skill to establish the defective behavior, implement the focused correction and verify it.
+
+Preserve unrelated working-tree changes.
+
+### 4. Validate
+
+Run the affected regression tests and any broader tests necessary to establish correctness across directly dependent components.
+
+Apply code-review-and-quality to the completed corrections.
+
+Evaluate performance using the performance-optimization skill when the review identified a measured performance defect.
+
+### 5. Consolidate
+
+Complete all six components and consolidate the verified corrections.
+
+Separate completed fixes from unresolved defects, hypotheses and unavailable evidence.
 
 ## Review boundaries
 
-- Use the architecture document as the contract, while checking whether later documented decisions refine a responsibility.
-- A code smell or theoretical risk is not a confirmed defect. State what evidence would be needed to confirm it.
-- Prefer current source and reproducible tests over stale reports. Treat missing or contradictory runtime evidence explicitly.
-- Keep corrections within the six harness components and their direct dependencies. Do not add new architecture or expand the review into gameplay optimization.
-- Preserve existing user changes. Do not commit, push, upload, or run a new gameplay benchmark as part of this workflow. If a confirmed runtime issue cannot be validated from retained evidence and tests, record it as unresolved and explain the limitation.
-- Use Git history for implementation changes and ABTI reports for experimental evidence. Update architecture documentation when architecture changes; update the README when install, configuration or execution instructions change.
+- Maintain the six-component architecture as the review scope.
+- Apply supporting skills only to work required by the assigned harness review.
+- Use current source and reproducible evidence as the basis for defect confirmation.
+- Keep corrections focused on confirmed defects and their direct dependencies.
+- Preserve existing user changes.
+- Do not commit, push or upload without explicit authorization.
+- Do not run a new gameplay benchmark as part of this workflow.
+- Use retained benchmark evidence and tests for verification.
+- Keep gameplay score optimization under [gca-score-optimization](../gca-score-optimization/SKILL.md).
+- Update architecture documentation only when architectural responsibilities or interfaces change.
+- Update the README only when installation, configuration or execution instructions change.
 
 ## Final report
 
-After the pass, report only fixes whose implementation and regression verification completed. Provide the table:
+Report only fixes whose implementation and regression verification completed.
 
 | Component | Verified fixes |
 |---|---:|
@@ -49,5 +123,11 @@ After the pass, report only fixes whose implementation and regression verificati
 | Enforcement | |
 | **Total** | |
 
-Also summarize unresolved confirmed defects, any limits in available execution evidence, and the final regression-test commands and results. Do not imply that a review finding was fixed unless its correction and validation are supported by source and test evidence.
+Also report:
 
+- Unresolved confirmed defects and their blockers.
+- Evidence limitations.
+- Supporting skills applied.
+- Regression-test commands and results.
+
+Distinguish confirmed fixes from unverified findings and proposed corrections.

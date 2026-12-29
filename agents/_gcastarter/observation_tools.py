@@ -173,9 +173,15 @@ def GetScore(request: OCRToolInput) -> ToolResult[None]:
     result = _capability(request, "GetScore")
     raw_value = result.measurements.get("value")
     score: int | float | None = None
-    if result.status == "found" and raw_value is not None:
+    raw_text = str(raw_value).strip() if raw_value is not None else ""
+    decimal_head, decimal_separator, decimal_tail = raw_text.rpartition(".")
+    ambiguous_separator = ("," in raw_text or
+        (bool(decimal_separator) and decimal_head and decimal_tail.isdigit() and
+         len(decimal_tail) == 3))
+    if (result.status == "found" and raw_value is not None and
+            not isinstance(raw_value, bool) and not ambiguous_separator):
         try:
-            parsed = float(str(raw_value).replace(",", "").strip())
+            parsed = float(raw_text)
             if np.isfinite(parsed):
                 score = int(parsed) if parsed.is_integer() else parsed
         except (TypeError, ValueError, OverflowError):

@@ -272,6 +272,7 @@ primary orchestrator and selects supporting workflows as needed:
 | Root-cause investigation | [`debugging-and-error-recovery`](.agents/skills/debugging-and-error-recovery/SKILL.md) |
 | Fresh-context challenge of non-trivial assumptions and claims | [`doubt-driven-development`](.agents/skills/doubt-driven-development/SKILL.md) |
 | Defect reproduction and behavioral implementation | [`test-driven-development`](.agents/skills/test-driven-development/SKILL.md) |
+| Structured GCA harness architecture review | [`gca-harness-code-review`](.agents/skills/gca-harness-code-review/SKILL.md) |
 | Implementation review | [`code-review-and-quality`](.agents/skills/code-review-and-quality/SKILL.md) |
 | Measured gameplay/runtime performance work | [`performance-optimization`](.agents/skills/performance-optimization/SKILL.md) |
 
