@@ -803,6 +803,11 @@ class StartRestart:
         return self._last_raw_recognition
 
     def _apply_visual_reference(self, recognition, image):
+        # Historical references cannot change an explicitly recognized active
+        # observation. Avoid scanning the growing recovery history in that case.
+        if recognition.state == "active":
+            self._matched_recovery_reference = None
+            return recognition
         from agents._gcav4.observation_tools import (
             MatchVisualReference, SourceEvidence, VisualReferenceInput)
         matches = [(reference, MatchVisualReference(VisualReferenceInput(
@@ -1061,13 +1066,17 @@ class StartRestart:
                 lifecycle_ocr: Mapping[str, Any] | None = None,
                 lifecycle_ocr_observation_id: str | None = None,
                 lifecycle_ocr_image_bytes: bytes | None = None,
-                lifecycle_ocr_source_timestamp_s: float | None = None
+                lifecycle_ocr_source_timestamp_s: float | None = None,
+                decoded_image: Image.Image | None = None
                 ) -> StartRestartDecision:
         """Assess lifecycle and return at most one grounded recovery input."""
-        try:
-            image = Image.open(BytesIO(image_bytes)).convert("RGB")
-        except (OSError, ValueError):
-            return StartRestartDecision(self.state, self._owns_recovery_input(), reason="invalid screenshot")
+        if decoded_image is not None:
+            image = decoded_image.convert("RGB")
+        else:
+            try:
+                image = Image.open(BytesIO(image_bytes)).convert("RGB")
+            except (OSError, ValueError):
+                return StartRestartDecision(self.state, self._owns_recovery_input(), reason="invalid screenshot")
         initial = not self._samples
         prior_observed_image = self._last_observed_image
         self._last_observed_image = image.copy()

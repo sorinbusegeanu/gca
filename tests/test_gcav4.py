@@ -2647,6 +2647,38 @@ def test_only_qualified_recovery_references_compete_for_best_match(monkeypatch):
         object()).state == "restart"
 
 
+def test_visual_recovery_references_are_skipped_for_confirmed_active_screen(
+        monkeypatch):
+    from agents._gcav4 import observation_tools
+    from agents._gcav4.start_restart import LifecycleRecognition, StartRestart
+
+    def unexpected_match(_request):
+        raise AssertionError("known lifecycle state must not scan recovery references")
+
+    monkeypatch.setattr(observation_tools, "MatchVisualReference", unexpected_match)
+    controller = StartRestart()
+    controller.successful_lifecycle_actions = [{"screen_reference": object(), "state": "start"}]
+    controller._matched_recovery_reference = controller.successful_lifecycle_actions[0]
+
+    recognized = LifecycleRecognition("active", "Score: 0")
+    assert controller._apply_visual_reference(recognized, object()) is recognized
+    assert controller._matched_recovery_reference is None
+
+
+def test_lifecycle_observation_reuses_already_decoded_screenshot(monkeypatch):
+    from PIL import Image
+    from agents._gcav4.start_restart import StartRestart
+
+    def unexpected_open(*_args, **_kwargs):
+        raise AssertionError("screenshot should not be decoded twice")
+
+    monkeypatch.setattr(Image, "open", unexpected_open)
+    controller = StartRestart()
+    result = controller.observe(b"already-decoded", elapsed_s=0,
+        observation_id="decoded", decoded_image=Image.new("RGB", (16, 12)))
+    assert result.state == "unknown"
+
+
 def test_recovery_candidate_keeps_highest_priority_when_already_recognized():
     from agents._gcav4.start_restart import LifecycleRecognition, StartRestart
 
@@ -4115,12 +4147,10 @@ def test_v9_initial_wait_spans_lifecycle_resets_and_uses_fresh_screenshots(monke
         strategy.submit(policy, obs(10.9, "new-context-frame-10"), active=True)
         assert strategy.inflight is None
         strategy.submit(policy, obs(11.1, "new-context-frame-11"), active=True)
-        assert strategy.inflight is None
-        strategy.submit(policy, obs(12.1, "new-context-frame-12"), active=True)
         assert strategy.inflight is not None
         await strategy.inflight
         assert prepared == [["new-context-frame-4", "new-context-frame-10",
-            "new-context-frame-11", "new-context-frame-12"]]
+            "new-context-frame-11"]]
 
     asyncio.run(exercise())
 
@@ -4176,8 +4206,6 @@ def test_v9_screenshots_sample_during_uncertain_lifecycle_and_refill_before_requ
         strategy.submit(policy, obs(2.1, "new-uncertain-1"), active=False)
         assert [row[1] for row in strategy.frames] == ["new-uncertain-1"]
         strategy.submit(policy, obs(5, "active-before-due"), active=True)
-        assert strategy.inflight is None
-        strategy.submit(policy, obs(5.2, "active-after-due"), active=True)
         assert strategy.inflight is not None
         await strategy.inflight
 
@@ -5549,15 +5577,14 @@ def test_context_invalidation_keeps_pending_request_single_flight(monkeypatch):
         strategy.context_generation = 0
         strategy.inflight = old_task
         strategy.source = {"request_id": "old", "score_generation": 0}
-        strategy.next_at = 99
+        strategy.next_at = 10
         strategy.frames.append((1, "old-frame", _frame()))
         strategy.last_frame_at = 1
         strategy.invalidate_context(1)
         assert strategy.inflight is old_task
         assert strategy.source["request_id"] == "old"
         assert strategy.source["obsolete"] is True
-        assert strategy.next_at == float("inf")
-        assert strategy.context_refill_pending
+        assert strategy.next_at == 10
         assert len(strategy.frames) == 0
         assert strategy.last_frame_at == float("-inf")
         assert not old_task.cancelling()
@@ -5598,8 +5625,8 @@ def test_context_invalidation_keeps_pending_request_single_flight(monkeypatch):
         strategy.submit(policy, SimpleNamespace(t=2.2, observation_id="newer",
             image_bytes=_frame(), screenshot_path=None), active=True)
         assert strategy.inflight is None
-        assert strategy.next_at == 12.1
-        strategy.submit(policy, SimpleNamespace(t=12.1, observation_id="newer",
+        assert strategy.next_at == 10
+        strategy.submit(policy, SimpleNamespace(t=10, observation_id="newer",
             image_bytes=_frame(), screenshot_path=None), active=True)
         assert strategy.source["score_generation"] == 1
         assert strategy.source["source_observation_id"] == "newer"

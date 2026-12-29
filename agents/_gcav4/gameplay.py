@@ -283,7 +283,8 @@ class GcaV4GameplayMixin:
         try:
             with Image.open(io.BytesIO(image)) as current_frame:
                 current_frame.load()
-                self._viewport = tuple(map(int, current_frame.size))
+                decoded_frame = current_frame.convert("RGB")
+                self._viewport = tuple(map(int, decoded_frame.size))
         except Exception:
             return self._decision(None, "empty_observation")
         self._game_info["width"], self._game_info["height"] = self._viewport
@@ -317,7 +318,8 @@ class GcaV4GameplayMixin:
             lifecycle_ocr=ocr.get("lifecycle") if ocr else None,
             lifecycle_ocr_observation_id=ocr.get("source_observation_id") if ocr else None,
             lifecycle_ocr_image_bytes=ocr.get("source_image_bytes") if ocr else None,
-            lifecycle_ocr_source_timestamp_s=ocr.get("source_timestamp_s") if ocr else None)
+            lifecycle_ocr_source_timestamp_s=ocr.get("source_timestamp_s") if ocr else None,
+            decoded_image=decoded_frame)
         self._emit_decision_stage_timing("lifecycle_assessment", stage_started_at, source_id)
         if (previous_record.get("lifecycle") and physical in {"failed", "unavailable"} and
                 physical != prior_execution_status):

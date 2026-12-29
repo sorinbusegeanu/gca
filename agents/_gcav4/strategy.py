@@ -30,7 +30,6 @@ class Strategy:
         self.outcome_cursor = 0
         self.latest_lifecycle_snapshot = None
         self.context_generation = None
-        self.context_refill_pending = False
         self.prompt_variant = str(prompt_variant or "v9").casefold()
         if self.prompt_variant not in {"v8", "v9"}:
             raise ValueError(f"unsupported V4 strategic prompt: {prompt_variant}")
@@ -1105,9 +1104,6 @@ class Strategy:
             frame = observation.screenshot_path
         if frame is None:
             return
-        if self.context_refill_pending:
-            self.next_at = now + max(0.0, float(policy._strategic_interval_s))
-            self.context_refill_pending = False
         observation_id = str(observation.observation_id or
             f"observation:{now:.9f}")
         sampled_now = now - self.last_frame_at >= policy._strategic_screenshot_frequency_s
@@ -1202,8 +1198,6 @@ class Strategy:
         self.frames.clear()
         self._prepared_frame_cache.clear()
         self.last_frame_at = float("-inf")
-        self.next_at = float("inf")
-        self.context_refill_pending = True
         self.latest_lifecycle_snapshot = None
 
     def harvest(self, policy, observation):
