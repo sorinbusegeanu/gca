@@ -827,8 +827,10 @@ class BehaviourController:
         self._expire_pending_achievement_confirmations(now)
         self.observation_id = str(observation_id) if observation_id is not None else None
         action_interval = None
+        action_interval_recorded = False
         if previous_action_id is not None:
             action_interval = self.action_intervals.pop(str(previous_action_id), None)
+            action_interval_recorded = action_interval is not None
             if action_interval is None and previous_step:
                 duration = max(.03, float(previous_step.get("duration_ms", 200)) / 1000.0)
                 action_interval = (max(0.0, float(now) - duration), float(now))
@@ -906,7 +908,7 @@ class BehaviourController:
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
         if self.strategy is None:
             confirmed = bool(localization_eligible and previous_action_id and
-                physical == "completed" and previous_step)
+                physical == "completed" and previous_step and action_interval_recorded)
             keys = self.movement_keys(previous_step or {}) if confirmed else ()
             motion_player = self._motion_player(frame, keys,
                 action_interval if confirmed else None)

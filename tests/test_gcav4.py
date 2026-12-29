@@ -3086,6 +3086,34 @@ def test_changed_screen_after_unlinked_completion_does_not_confirm_lifecycle_han
     assert not transition.transition_confirmed
 
 
+def test_stale_confirmed_lifecycle_dispatch_cannot_authorize_later_attempt():
+    from io import BytesIO
+    from PIL import Image
+    from agents._gcav4.start_restart import StartRestart
+
+    controller = StartRestart(asynchronous_ocr=True)
+    start = controller.observe(_frame(), elapsed_s=0.0, observation_id="stale-start",
+        allowed_keys=("Space",), start_keys=("Space",),
+        lifecycle_ocr={"state": "start", "text": "Press Space to start",
+            "start_key": "Space"}, lifecycle_ocr_observation_id="stale-start")
+    controller.observe(_frame(), elapsed_s=.2, observation_id="stale-retry",
+        allowed_keys=("Space",), start_keys=("Space",),
+        previous_execution_status="completed",
+        previous_execution_attempt_id=start.attempt_id,
+        previous_execution_action=start.action, previous_execution_dispatched=True)
+    changed = Image.new("RGB", (640, 640), (12, 24, 36))
+    output = BytesIO()
+    changed.save(output, format="PNG")
+
+    transition = controller.observe(output.getvalue(), elapsed_s=.4,
+        observation_id="stale-changed", allowed_keys=("Space",), start_keys=("Space",),
+        previous_execution_status="completed", previous_execution_attempt_id="unmatched",
+        previous_execution_action={"keys": ["Space"]}, previous_execution_dispatched=False)
+
+    assert transition.state != "active"
+    assert not transition.transition_confirmed
+
+
 def test_initial_exploration_motion_localization_uses_confirmed_displacement():
     from agents._gcav4.behaviour import BehaviourController
     from agents._gcav4.perception import Object
@@ -3118,6 +3146,22 @@ def test_initial_exploration_keeps_motion_baseline_before_first_action():
 
     controller.observe(_frame(), 1.0, observation_id="initial-baseline",
         localization_eligible=True)
+
+    assert calls == [((), None)]
+
+
+def test_initial_exploration_ignores_unrecorded_completed_action_for_motion():
+    from agents._gcav4.behaviour import BehaviourController
+
+    controller = BehaviourController()
+    controller.bootstrap_movement_bindings = {"ArrowRight": "right"}
+    calls = []
+    controller._motion_player = lambda frame, keys, action_interval=None: (
+        calls.append((tuple(keys), action_interval)) or None)
+
+    controller.observe(_frame(), 1.2, previous_step=_step("ArrowRight"),
+        previous_action_id="not-dispatched-here", physical="completed",
+        observation_id="unrecorded-completion", localization_eligible=True)
 
     assert calls == [((), None)]
 
@@ -8278,7 +8322,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.31-GCA-Starter"
+    assert label == "V4.5.32-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -9601,8 +9645,31 @@ def test_unknown_lifecycle_accepts_only_action_correlated_visual_handoff():
     second = controller.observe(image("white"), elapsed_s=0.2,
         observation_id="unknown-1", previous_execution_status="completed",
         previous_execution_attempt_id="game-action",
-        previous_execution_action={"keys": ["ArrowRight"]})
+        previous_execution_action={"keys": ["ArrowRight"]},
+        previous_execution_dispatched=True)
     assert second.state == "active" and second.transition_confirmed
+
+
+def test_unknown_lifecycle_rejects_changed_screen_without_correlated_dispatch():
+    from io import BytesIO
+    from PIL import Image
+    from agents._gcav4.start_restart import StartRestart
+
+    def image(colour):
+        output = BytesIO()
+        Image.new("RGB", (64, 48), colour).save(output, format="PNG")
+        return output.getvalue()
+
+    controller = StartRestart()
+    controller.observe(image("black"), elapsed_s=0.0, observation_id="unknown-no-dispatch-0")
+    transition = controller.observe(image("white"), elapsed_s=.2,
+        observation_id="unknown-no-dispatch-1", previous_execution_status="completed",
+        previous_execution_attempt_id="unlinked-action",
+        previous_execution_action={"keys": ["ArrowRight"]},
+        previous_execution_dispatched=False)
+
+    assert transition.state != "active"
+    assert not transition.transition_confirmed
 
 
 def test_reset_episode_context_reinitializes_retained_behaviour_sequence():

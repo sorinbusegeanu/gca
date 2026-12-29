@@ -9515,3 +9515,14 @@ _VERSION_EXECUTION_PROFILES["V4.5.31-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.31"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.32-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.31-GCA-Starter"],
+    "starter_version": "V4.5.32",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.31-GCA-Starter"]["profile_description"] +
+        "; V4.5.32 requires current, source-correlated dispatch evidence for "
+        "lifecycle handoff and recorded action intervals for initial localization"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.32"}

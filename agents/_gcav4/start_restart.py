@@ -1262,6 +1262,7 @@ class StartRestart:
                  previous_execution_action.get("buttons")))
             action_changed_screen = (prior_observed_image is not None and
                 previous_execution_status == "completed" and action_has_input and
+                previous_execution_dispatched and
                 _visual_similarity(prior_observed_image, image) < self.similarity_threshold)
             if recognition.state == "unknown" and action_changed_screen:
                 # Unknown is a conservative startup state. A completed, correlated
@@ -1325,9 +1326,7 @@ class StartRestart:
             active_evidence = (recognition.state == "active" and
                 bool(_ACTIVE_HUD.search(recognition.text)))
             recovery_progress = (recognition.state == "unknown" and
-                ((self._last_confirmed_action is not None and
-                    self._last_confirmed_action.get("dispatch_confirmed")) or
-                    matched_attempt and previous_execution_dispatched) and
+                matched_attempt and previous_execution_dispatched and
                 self._recovery_from is not None and
                 _visual_similarity(self._recovery_from, image) < self.similarity_threshold)
             if recovery_progress:
