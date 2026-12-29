@@ -23,6 +23,23 @@ from agents._gcav4.behaviour import combine_scores
 from agents._gcav4.start_restart import StartRestart, _classify_lifecycle, _ground_ocr_button_labels_in_visual_rectangles
 
 
+def _execution_completion_time_s(event, fallback_s: float) -> float:
+    """Use the runtime-confirmed terminal frame in the episode clock when available."""
+    if isinstance(event, Mapping):
+        frame = event.get("terminated_frame")
+        frame_duration_ms = event.get("frame_duration_ms")
+        if (isinstance(frame, (int, float)) and not isinstance(frame, bool) and
+                math.isfinite(float(frame)) and
+                isinstance(frame_duration_ms, (int, float)) and
+                not isinstance(frame_duration_ms, bool) and
+                math.isfinite(float(frame_duration_ms)) and float(frame_duration_ms) > 0):
+            completed_at_s = float(frame) * float(frame_duration_ms) / 1000.0
+            frame_tolerance_s = float(frame_duration_ms) / 1000.0
+            if completed_at_s <= float(fallback_s) + frame_tolerance_s:
+                return completed_at_s
+    return float(fallback_s)
+
+
 class GcaV4GameplayMixin:
     """Coordinate current-frame perception, native controls, and async V9 strategy."""
 
@@ -725,10 +742,11 @@ class GcaV4GameplayMixin:
             record["execution_evidence_received"] = True
             record["accepted_action"] = dict(record.get("action") or {})
             if execution_status == "completed":
-                record["completed_at_s"] = float(now_s)
+                completed_at_s = _execution_completion_time_s(matched_event, now_s)
+                record["completed_at_s"] = completed_at_s
                 if record.get("arm") is not None:
                     self.explorer.mark_execution_terminal(record["action_id"],
-                        record["arm"], completed_at_s=float(now_s))
+                        record["arm"], completed_at_s=completed_at_s)
             else:
                 record["measurement_processed"] = True
             self._evict_action_records()
@@ -874,7 +892,8 @@ class GcaV4GameplayMixin:
             isinstance(record.get("arm"), tuple) and
             float(record.get("started_at_s", float("inf"))) < float(end_s)
             and isinstance(record.get("completed_at_s"), (int, float))
-            and float(record["completed_at_s"]) > float(start_s)]
+            and float(record["completed_at_s"]) > float(start_s)
+            and float(record["completed_at_s"]) <= float(end_s)]
 
     def _ucb_scores(self):
         total = sum(self.explorer.execution_counts.values()) + 1.0
@@ -884,7 +903,12 @@ class GcaV4GameplayMixin:
             reward, updates = self.explorer.stats.get(arm, (0.0, 0.0))
             count = self.explorer.execution_counts.get(arm, 0.0)
             mean = reward / updates if updates else 1.0
-            scores[arm] = mean + .9 * math.sqrt(math.log(total + 1) / (count + .5))
+            visual_total, visual_updates = self.explorer.visual_stats.get(arm, (0.0, 0.0))
+            visual_mean = visual_total / visual_updates if visual_updates else 0.0
+            visual_bonus = .15 * visual_mean / (
+                self.explorer.visual_update_counts.get(arm, 0) + 1.0)
+            scores[arm] = (mean + .9 * math.sqrt(math.log(total + 1) / (count + .5)) +
+                visual_bonus)
         return scores or {("idle",): 1.0}
 
     def _emit_cpu_reward_debug_events(self):

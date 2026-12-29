@@ -160,6 +160,55 @@ def test_context_metadata_keeps_controls_used_for_gameplay_and_lifecycle():
     assert "Space" not in controls.allowed_keys
 
 
+def test_v4_final_dispatch_rejects_lifecycle_only_key_for_gameplay():
+    from types import SimpleNamespace
+
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    adapter = GGAAgentAdapter(runtime=runtime, harness=SimpleNamespace())
+    decision = SimpleNamespace(
+        plan=SimpleNamespace(actions=[{"action": "press_key", "key": "Space"}]),
+        provider_metadata={"action_purpose": "gameplay",
+            "gcav4_control_permissions": {"gameplay_keys": ["ArrowRight"],
+                "lifecycle_keys": ["Space"], "allow_mouse": False}})
+    proposal = SimpleNamespace(decision=decision, controller_id="gamescaling")
+    observation = SimpleNamespace(observation_id="ep:4", scene_id="ep:0",
+        public_info={"width": 320, "height": 200})
+
+    with pytest.raises(ValueError, match="not permitted for gameplay"):
+        adapter._tool_action([{"action": "press_key", "key": "Space"}],
+            observation=observation, proposal=proposal, mode="gamescaling",
+            macro_proposal=None, tools=runtime.protocol.tools(320, 200))
+    adapter.close()
+
+
+def test_v4_final_dispatch_allows_lifecycle_key_and_rejects_unpermitted_mouse():
+    from types import SimpleNamespace
+
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    adapter = GGAAgentAdapter(runtime=runtime, harness=SimpleNamespace())
+    observation = SimpleNamespace(observation_id="ep:4", scene_id="ep:0",
+        public_info={"width": 320, "height": 200})
+    permissions = {"gameplay_keys": ["ArrowRight"], "lifecycle_keys": ["Space"],
+        "allow_mouse": False}
+    decision = SimpleNamespace(plan=SimpleNamespace(actions=[]),
+        provider_metadata={"action_purpose": "lifecycle",
+            "gcav4_control_permissions": permissions})
+    proposal = SimpleNamespace(decision=decision, controller_id="gamescaling")
+    action, _execution = adapter._tool_action(
+        [{"action": "press_key", "key": "Space", "duration": .1}],
+        observation=observation, proposal=proposal, mode="gamescaling",
+        macro_proposal=None, tools=runtime.protocol.tools(320, 200))
+    assert action.tool == "press_key"
+
+    decision.provider_metadata["action_purpose"] = "gameplay"
+    with pytest.raises(ValueError, match="mouse input is not permitted"):
+        adapter._tool_action([{"action": "click", "x": 40, "y": 40,
+                "button": "left", "duration": .1}],
+            observation=observation, proposal=proposal, mode="gamescaling",
+            macro_proposal=None, tools=runtime.protocol.tools(320, 200))
+    adapter.close()
+
+
 def test_confirmed_official_key_input_is_a_causal_dispatch_and_execution_record():
     from agents.gga_adapter import _action_outcome
     from harnesses.lifecycle import causal_dispatched_actions
@@ -530,12 +579,42 @@ def test_adapter_waits_for_episode_cleanup_before_closing_trace(tmp_path, monkey
     adapter.current_game_id = "off_line"
     adapter._gca_activated = True
     adapter._open_trace("off_line")
+    adapter._active_program = {
+        "execution_id": "episode-end-execution", "gca_action_id": "episode-end-action",
+        "source_observation_id": "episode-cleanup:20", "actions": [
+            {"action": "press_keys", "keys": ["Space"], "duration": .1}],
+        "action_purpose": "lifecycle", "lifecycle_state": "restart",
+        "confirmed_action_indexes": set(), "input_event_state": {
+            "confirmed": {"episode-end-execution:0:0"}, "pending": {}}}
     adapter.close()
 
     trace_path = (tmp_path / "traces" / "episodes" /
         "cleanup-order_off_line" / "trace.jsonl")
     events = [json.loads(line) for line in trace_path.read_text().splitlines()]
     assert any(row["event_type"] == "harness.cleanup_complete" for row in events)
+    terminal = [row for row in events if row["event_type"] == "action.execution" and
+        row["payload"].get("execution_id") == "episode-end-execution"]
+    assert len(terminal) == 1
+    assert terminal[0]["payload"]["state"] == "interrupted"
+    assert adapter._active_program is None
+
+
+def test_action_outcome_reconstructs_completion_monotonic_time_from_confirmed_frame():
+    from agents.gga_adapter import _action_outcome
+
+    outcome = _action_outcome({"tool": "sequence", "ok": True, "frame": 20}, {
+        "tool": "sequence", "program_owner": "gamescaling:execution",
+        "execution_id": "execution", "gca_action_id": "action",
+        "pre_action_observation_id": "episode:10", "observation_id": "episode:10",
+        "started_frame": 10, "terminated_frame": 18,
+        "termination_timing_source": "runtime_program_horizon_confirmed",
+        "fps": 20.0, "canonical_actions": [{"action": "press_keys",
+            "keys": ["ArrowRight"], "duration": .4}],
+    }, 100.0, program_left_s=0.0, fps=20.0, frame=20)
+
+    event = outcome.execution_events[0]
+    assert event["terminated_at_monotonic_s"] == pytest.approx(99.9)
+    assert event["completed_at_monotonic_s"] == pytest.approx(99.9)
 
 
 def test_adapter_trace_metrics_sanitize_non_finite_final_counters(tmp_path, monkeypatch):

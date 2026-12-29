@@ -2929,6 +2929,25 @@ def test_visual_only_cpu_reward_is_reported_as_visual_learning_update():
     assert event["visual_learning_updated"] is True
 
 
+def test_gameplay_ucb_score_uses_visual_reward_statistics():
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    arm = ("keys", ("ArrowRight",))
+    policy.explorer.arms = [arm]
+    policy.explorer.execution_counts[arm] = 2
+    policy.explorer.stats[arm] = [0.0, 0.0]
+    policy.explorer.visual_stats[arm] = [0.0, 0.0]
+    policy.explorer.visual_update_counts[arm] = 0
+    without_visual_evidence = policy._ucb_scores()[arm]
+
+    policy.explorer.visual_stats[arm] = [0.8, 1.0]
+    policy.explorer.visual_update_counts[arm] = 1
+    with_visual_evidence = policy._ucb_scores()[arm]
+
+    assert with_visual_evidence == pytest.approx(without_visual_evidence + 0.06)
+
+
 def test_behaviour_outcome_payload_keeps_action_and_source_observation_ids():
     from agents._gcav4.gameplay import GcaV4GameplayMixin
 
@@ -9921,6 +9940,43 @@ def test_action_feedback_uses_latest_matching_terminal_event():
     assert policy._resolve_action_feedback({"attempt_id": "latest-terminal"},
         "pending", 1.5, outcome) == "completed"
     assert record["execution_event"]["sequence"] == 2
+
+
+def test_action_feedback_uses_confirmed_terminal_frame_for_completion_time():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    arm = ("keys", ("ArrowRight",))
+    record = policy._register_action("frame-timed", {"keys": ["ArrowRight"]},
+        arm, {"keys": ["ArrowRight"]}, 0.5, source_observation_id="obs:10")
+    outcome = SimpleNamespace(execution_events=({
+        "gca_action_id": "frame-timed", "execution_id": "exec-frame-timed",
+        "pre_action_observation_id": "obs:10", "state": "completed",
+        "terminated_frame": 18, "frame_duration_ms": 50.0,
+        "termination_timing_source": "runtime_program_horizon_confirmed",
+    },))
+
+    assert policy._resolve_action_feedback({"attempt_id": "frame-timed"},
+        "pending", 1.0, outcome) == "completed"
+    assert record["completed_at_s"] == pytest.approx(0.9)
+
+
+def test_measurement_attribution_excludes_execution_completed_after_interval_end():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    arm = ("keys", ("ArrowRight",))
+    policy._register_action("after-interval", {"keys": ["ArrowRight"]}, arm,
+        {"keys": ["ArrowRight"]}, 0.8, source_observation_id="obs:16")
+    policy._resolve_action_feedback({"attempt_id": "after-interval"}, "pending",
+        3.2, SimpleNamespace(execution_events=({
+            "gca_action_id": "after-interval", "execution_id": "exec-late",
+            "pre_action_observation_id": "obs:16", "state": "completed",
+        },)))
+
+    assert policy._confirmed_actions_between(1.0, 3.0) == []
 
 
 def test_action_feedback_keeps_pending_when_matching_events_are_nonterminal():
