@@ -143,6 +143,23 @@ def test_standard_benchmark_games_declare_detected_lifecycle_keys():
         assert not controls.allowed_keys.intersection(expected_keys)
 
 
+def test_context_metadata_keeps_controls_used_for_gameplay_and_lifecycle():
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    observation = SimpleNamespace(image=_jpeg(), info={
+        "game_id": "dual-control", "title": "Dual control",
+        "description": "Use R to fire during gameplay.",
+        "controls": "Use ArrowRight to move. Press R to restart. Press Space to start.",
+        "width": 1600, "height": 1000,
+    })
+    context = _build_context(observation, episode_id="dual-control",
+        runtime=runtime, tools=runtime.protocol.tools(1600, 1000))
+
+    controls = context.game.player.controls
+    assert "r" in controls.allowed_keys
+    assert controls.lifecycle_keys == {"r", "Space"}
+    assert "Space" not in controls.allowed_keys
+
+
 def test_confirmed_official_key_input_is_a_causal_dispatch_and_execution_record():
     from agents.gga_adapter import _action_outcome
     from harnesses.lifecycle import causal_dispatched_actions
@@ -162,6 +179,8 @@ def test_confirmed_official_key_input_is_a_causal_dispatch_and_execution_record(
     assert len(causal_dispatched_actions(SimpleNamespace(action_outcome=outcome))) == 1
     assert outcome.input_events[0]["key"] == "ArrowRight"
     assert outcome.input_events[0]["physical_dispatch_id"] == "exec-key:0:0"
+    assert outcome.input_events[0]["gca_action_id"] == "policy-key"
+    assert outcome.input_events[0]["source_observation_id"] == "ep:20"
     assert outcome.execution_events[0]["state"] == "completed"
     assert outcome.execution_events[0]["gca_action_id"] == "policy-key"
     assert outcome.execution_events[0]["candidate_trial_id"] == "trial-1"
@@ -316,11 +335,14 @@ def test_official_dispatches_use_shared_abti_event_name(tmp_path, monkeypatch):
     outcome = _action_outcome(
         {"tool": "press_key", "ok": True, "frame": 4},
         {"tool": "press_key", "canonical_action": {"action": "press_key", "key": "Space"},
-         "execution_id": "exec", "observation_id": "ep:0", "submitted_at_monotonic_s": 2.0},
+         "execution_id": "exec", "gca_action_id": "gca-1",
+         "observation_id": "ep:0", "submitted_at_monotonic_s": 2.0},
         2.1, frame=4)
     adapter._trace_observation(SimpleNamespace(action_outcome=outcome, t=.2,
         observation_id="ep:4", frame_number=4, capture_timestamp_uncertain=True), None)
     assert adapter._trace.events[0][0] == "input.dispatched"
+    assert adapter._trace.events[0][2]["correlations"]["gca_action_id"] == "gca-1"
+    assert adapter._trace.events[0][2]["correlations"]["source_observation_id"] == "ep:0"
     adapter._trace = None
     adapter.close()
 

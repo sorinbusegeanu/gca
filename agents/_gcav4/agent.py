@@ -140,10 +140,14 @@ class GcaV4Policy(GcaV4GameplayMixin):
         self._game_info = info
         declared_keys = {str(key) for key in
             (getattr(controls, "allowed_keys", ()) or ())}
-        lifecycle_only = set(self._lifecycle_keys) | set(self._start_keys) | set(self._restart_keys)
-        gameplay_keys = declared_keys - lifecycle_only
+        lifecycle_keys = set(self._lifecycle_keys) | set(self._start_keys) | set(self._restart_keys)
+        # Runtime allowed_keys already describes controls permitted for ordinary
+        # gameplay. A key present in both sets serves both purposes; only
+        # lifecycle keys absent from allowed_keys are recovery-only.
+        gameplay_keys = declared_keys
+        self._lifecycle_only_keys = lifecycle_keys - declared_keys
         control_notes = str(getattr(player_context, "control_notes", "") or "")
-        self._allowed_keys = gameplay_keys | lifecycle_only
+        self._allowed_keys = declared_keys | lifecycle_keys
         self._gameplay_keys = gameplay_keys
         self._allow_mouse = bool(getattr(controls, "allow_clicks", True))
         semantics = getattr(controls, "input_semantics", {}) or {}
@@ -304,7 +308,7 @@ class GcaV4Policy(GcaV4GameplayMixin):
         return await self._decide_native(observation)
 
     def strategy_controls(self):
-        excluded = set(self._lifecycle_keys) | set(self._start_keys) | set(self._restart_keys)
+        excluded = set(getattr(self, "_lifecycle_only_keys", ()))
         return self._allowed_keys - excluded, ({"left", "middle", "right"} if self._allow_mouse else set())
 
     def _harvest_strategic_response(self, observation):

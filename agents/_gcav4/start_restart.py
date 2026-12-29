@@ -353,6 +353,10 @@ class StartRestartDecision:
     transition_confirmed: bool = False
     attempt_id: str | None = None
     status: RecoveryStatus | None = None
+    active_evidence_current: bool | None = None
+    active_observation_id: str | None = None
+    start_reference_similarity: float | None = None
+    visual_reference_matches: tuple[Mapping[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         if isinstance(self.status, RecoveryStatus):
@@ -703,6 +707,8 @@ class StartRestart:
         self._samples: list[tuple[float, Image.Image, str | None]] = []
         self._last_assessment_at: float | None = None
         self._reference_start: Image.Image | None = None
+        self._reference_start_observation_id: str | None = None
+        self._last_start_reference_similarity: float | None = None
         self._recovery_from: Image.Image | None = None
         self._recovery_screen_image: Image.Image | None = None
         self._candidates: list[dict[str, Any]] = []
@@ -727,6 +733,7 @@ class StartRestart:
         self._yield_gameplay_after_attempt = False
         self.successful_lifecycle_actions: list[dict[str, Any]] = []
         self._matched_recovery_reference: dict[str, Any] | None = None
+        self.last_visual_reference_matches: tuple[dict[str, Any], ...] = ()
         self._last_observed_image: Image.Image | None = None
         self._visual_reference_thumbnail_cache: dict[int, tuple[Image.Image, Any]] = {}
 
@@ -815,6 +822,7 @@ class StartRestart:
         # observation. Avoid scanning the growing recovery history in that case.
         if recognition.state == "active":
             self._matched_recovery_reference = None
+            self.last_visual_reference_matches = ()
             return recognition
         from agents._gcav4.observation_tools import (
             MatchVisualReference, SourceEvidence, VisualReferenceInput,
@@ -850,6 +858,15 @@ class StartRestart:
                 screenshot_thumbnail=screenshot_thumbnail,
                 reference_thumbnail=reference_thumbnail))
             matches.append((reference, result))
+        self.last_visual_reference_matches = tuple({
+            "source_observation_id": observation_id,
+            "reference_observation_id": reference.get("source_observation_id"),
+            "status": str(result.status),
+            "similarity": (float(result.measurements["similarity"])
+                if isinstance(result.measurements.get("similarity"), (int, float)) else None),
+            "matches": result.measurements.get("matches")
+                if type(result.measurements.get("matches")) is bool else None,
+        } for reference, result in matches)
         best, _ = max(
             (item for item in matches if item[1].status == "found" and
                 item[1].measurements.get("matches") is True and
@@ -1189,6 +1206,13 @@ class StartRestart:
                 recognition.button, recognition.restart_key, recognition.start_key,
                 recognition.alternative_restart_keys, recognition.alternative_start_keys,
                 recognition.alternative_buttons, recognition.button_regions_normalized)
+        start_reference_similarity = None
+        current_ocr_source = (lifecycle_ocr_observation_id == observation_key)
+        if (self.state == "active" and
+                (recognition.state != "active" or not current_ocr_source) and
+                self._reference_start is not None):
+            start_reference_similarity = _visual_similarity(self._reference_start, image)
+        self._last_start_reference_similarity = start_reference_similarity
         self._samples = self._samples[-SAMPLES_REQUIRED:]
         self._last_recognition = recognition
         deferred = self._deferred_execution_feedback
@@ -1234,10 +1258,12 @@ class StartRestart:
                 self._has_been_active = True
                 return StartRestartDecision("active", False,
                     reason="completed gameplay input changed unknown screen",
-                    transition_confirmed=True)
+                    transition_confirmed=True, active_evidence_current=True,
+                    active_observation_id=observation_key)
             self.state = recognition.state
             if self.state == "start":
                 self._reference_start = image.copy()
+                self._reference_start_observation_id = observation_key
             elif self.state == "active":
                 self._has_been_active = True
         elif self.state == "active":
@@ -1247,8 +1273,8 @@ class StartRestart:
             # inconclusive. Require positive lifecycle recognition before the
             # reference can accelerate this transition.
             returned_to_start = (recognition.state == "start" and
-                self._reference_start is not None and
-                _visual_similarity(self._reference_start, image) >= self.similarity_threshold)
+                start_reference_similarity is not None and
+                start_reference_similarity >= self.similarity_threshold)
             recognized_start_screen = (recognition.state == "start" and
                 (returned_to_start or (stable and
                     (not _ACTIVE_HUD.search(recognition.text) or
@@ -1310,7 +1336,9 @@ class StartRestart:
                     self._recovery_screen_image = image.copy()
                     return StartRestartDecision("active", False,
                         reason="completed lifecycle input yielded gameplay",
-                        transition_confirmed=True)
+                        transition_confirmed=True, active_evidence_current=True,
+                        active_observation_id=observation_key,
+                        visual_reference_matches=self.last_visual_reference_matches)
             if active_evidence:
                 recognized_observation_id = (lifecycle_ocr_observation_id
                     if lifecycle_recognition is not None and lifecycle_ocr_observation_id
@@ -1323,7 +1351,9 @@ class StartRestart:
                 if self._active_confirmations >= (1 if confirmed_handoff else 2):
                     self._confirm_active_handoff(image, float(elapsed_s))
                     return StartRestartDecision("active", False, reason="active screen transition confirmed",
-                                                transition_confirmed=True)
+                        transition_confirmed=True, active_evidence_current=True,
+                        active_observation_id=observation_key,
+                        visual_reference_matches=self.last_visual_reference_matches)
                 if matched_attempt and previous_execution_status == "completed":
                     # Physical completion has already been correlated. Retire
                     # the attempt now so a later OCR-ready observation can
@@ -1336,8 +1366,15 @@ class StartRestart:
                 self._active_confirmations = 0
 
         if self.state == "active":
+            current_active = ((recognition.state == "active" and current_ocr_source) or
+                start_reference_similarity is None or
+                start_reference_similarity < self.similarity_threshold)
             return StartRestartDecision("active", False,
-                reason="active gameplay confirmed" if prior_state != "unknown" else "no lifecycle cue")
+                reason="active gameplay confirmed" if prior_state != "unknown" else "no lifecycle cue",
+                active_evidence_current=current_active,
+                active_observation_id=observation_key if current_active else None,
+                start_reference_similarity=start_reference_similarity,
+                visual_reference_matches=self.last_visual_reference_matches)
         if self.state not in {"start", "restart"}:
             return StartRestartDecision("unknown", False, reason="lifecycle state unverified")
 

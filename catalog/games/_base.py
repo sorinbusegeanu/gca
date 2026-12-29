@@ -30,8 +30,9 @@ class RoleControls:
     allow_clicks: bool = True
     # Optional public-input semantics used by adaptive GGA controllers.
     # Values are "discrete" (press/release), "continuous" (persistent hold),
-    # or "ambiguous" (offer both). Lifecycle keys are documented start/restart
-    # controls; they remain valid for macros but are not exploration candidates.
+    # or "ambiguous" (offer both). Lifecycle keys document start/restart use.
+    # A key also present in allowed_keys is dual-purpose; lifecycle-only keys
+    # are absent from allowed_keys and reserved for recovery.
     input_semantics: dict[str, str] = field(default_factory=dict)
     lifecycle_keys: set[str] = field(default_factory=set)
 

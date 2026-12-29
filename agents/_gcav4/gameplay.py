@@ -331,14 +331,29 @@ class GcaV4GameplayMixin:
             lifecycle_ocr_source_timestamp_s=ocr.get("source_timestamp_s") if ocr else None,
             decoded_image=decoded_frame)
         self._emit_decision_stage_timing("lifecycle_assessment", stage_started_at, source_id)
+        lifecycle_debug = {
+            "visual_reference_source_observation_id": source_id,
+            "visual_reference_matches": [dict(row) for row in
+                getattr(self._start_restart, "last_visual_reference_matches", ())],
+            "start_reference_match": ({
+                "source_observation_id": source_id,
+                "reference_observation_id": getattr(self._start_restart,
+                    "_reference_start_observation_id", None),
+                "similarity": getattr(lifecycle, "start_reference_similarity", None),
+                "matches": bool(getattr(lifecycle, "start_reference_similarity", 0) >=
+                    getattr(self._start_restart, "similarity_threshold", 1.0))}
+                if getattr(lifecycle, "start_reference_similarity", None) is not None
+                else None)}
         if (previous_record.get("lifecycle") and physical in {"failed", "unavailable"} and
                 physical != prior_execution_status):
             self._emit_debug_event("gca_v4.lifecycle_recovery", {"state": physical,
-                "action_id": previous_record["action_id"], "observation_id": source_id})
+                "action_id": previous_record["action_id"], "observation_id": source_id,
+                **lifecycle_debug})
         if (self._lifecycle_state in {"start", "restart"} and lifecycle.state == "active" and
                 getattr(lifecycle, "transition_confirmed", False)):
             self._emit_debug_event("gca_v4.lifecycle_recovery", {"state": "completed",
-                "observation_id": source_id, "from_state": self._lifecycle_state})
+                "observation_id": source_id, "from_state": self._lifecycle_state,
+                **lifecycle_debug})
         context_transition = self._confirmed_context_transition(
             self._lifecycle_state, lifecycle)
         transition_evidence = []
@@ -375,8 +390,8 @@ class GcaV4GameplayMixin:
             transition_cpu_observed = True
             if terminal_outcome is not None:
                 self._emit_debug_event("gca_v4.behaviour", {
-                    "state": "outcome", **terminal_outcome,
-                    "source_observation_id": source_id,
+                    **self._behaviour_outcome_payload(terminal_outcome,
+                        action_id=action_id, source_observation_id=source_id),
                     "before_context_invalidation": True,
                     "lifecycle_terminal_transition": True})
         if (context_transition and not transition_cpu_observed and
@@ -406,8 +421,9 @@ class GcaV4GameplayMixin:
             self._emit_cpu_reward_debug_events()
             if transition_outcome is not None:
                 self._emit_debug_event("gca_v4.behaviour", {
-                    "state": "outcome", **transition_outcome,
-                    "source_observation_id": source_id,
+                    **self._behaviour_outcome_payload(transition_outcome,
+                        action_id=str(previous["attempt_id"]),
+                        source_observation_id=source_id),
                     "before_context_invalidation": True})
         if context_transition:
             if not getattr(self, "_context_interruption_latched", False):
@@ -427,12 +443,14 @@ class GcaV4GameplayMixin:
         # only the controller's confirmed active state or an explicit handoff.
         active = (not lifecycle.owns_input and
             (lifecycle.state == "active" or
-                bool(getattr(lifecycle, "transition_confirmed", False))))
+                bool(getattr(lifecycle, "transition_confirmed", False))) and
+            getattr(lifecycle, "active_evidence_current", True) is not False and
+            (getattr(lifecycle, "active_observation_id", None) in {None, source_id}))
         if lifecycle.action is not None:
             self._harvest_strategic_response(observation)
             self._emit_debug_event("gca_v4.lifecycle_recovery", {"state": "selected",
                 "action_id": lifecycle.attempt_id, "observation_id": source_id,
-                "from_state": lifecycle.state})
+                "from_state": lifecycle.state, **lifecycle_debug})
             self._publish_strategic_scheduler_snapshot(observation, active_gameplay=False)
             chosen = _lifecycle_action(lifecycle.action, self._viewport)
             self._register_action(lifecycle.attempt_id, chosen, None, None,
@@ -478,8 +496,11 @@ class GcaV4GameplayMixin:
         # frame. Keep the current reward and prior-action evidence in the same
         # snapshot, then apply a completed response before selecting the next action.
         if outcome is not None:
-            self._emit_debug_event("gca_v4.behaviour", {"state": "outcome", **outcome,
-                "source_observation_id": source_id})
+            self._emit_debug_event("gca_v4.behaviour",
+                self._behaviour_outcome_payload(outcome,
+                    action_id=(str(previous.get("attempt_id"))
+                        if isinstance(previous, Mapping) and previous.get("attempt_id") else None),
+                    source_observation_id=source_id))
             if outcome.get("input_execution_completed"):
                 movement_confirmed = bool(outcome.get("movement_confirmed"))
                 self._emit_debug_event("gcastarter.target_navigation", {
@@ -557,11 +578,8 @@ class GcaV4GameplayMixin:
                         row.get("mouse_button") in native.get("buttons", ()))))
             if named_action_names:
                 self._action_records[action_id]["named_action_names"] = named_action_names
-                self._emit_debug_event("gca_v4.named_action_dispatched", {
-                    "state": "dispatched", "action_id": action_id,
-                    "names": list(named_action_names), "target_ids": [
-                        row[2].id for row in selection.get("targets", ())],
-                    "source_observation_id": source_id})
+                self._action_records[action_id]["named_action_target_ids"] = [
+                    row[2].id for row in selection.get("targets", ())]
             self._last_native_action = {"attempt_id": action_id, "step": step,
                 "action": native, "arm": chosen_arm, "lifecycle": False}
             self.behaviour.dispatched(step, kinds, action_id=action_id,
@@ -613,6 +631,18 @@ class GcaV4GameplayMixin:
                          lifecycle=False, source_observation_id=None):
         if not action_id:
             return None
+        key = str(action_id)
+        history_matches = [record for record in self._action_history
+            if str(record.get("action_id")) == key]
+        record = history_matches[0] if history_matches else self._action_records.get(key)
+        if record is not None:
+            self._action_records[key] = record
+            if len(history_matches) != 1 or not history_matches:
+                self._action_history = deque([item for item in self._action_history
+                    if str(item.get("action_id")) != key])
+                self._action_history.append(record)
+            self._evict_action_records()
+            return record
         record = {"action_id": str(action_id), "action": dict(action or {}),
             "arm": arm, "step": step, "started_at_s": float(started_at_s),
             "source_observation_id": source_observation_id,
@@ -621,8 +651,13 @@ class GcaV4GameplayMixin:
             "execution_evidence_received": False,
             "status": "pending", "completed_at_s": None, "lifecycle": lifecycle}
         self._action_history.append(record)
-        self._action_records[str(action_id)] = record
+        self._action_records[key] = record
         self._evict_action_records()
+        self._emit_debug_event("gca_v4.action_proposed", {
+            "state": "selected", "action_id": key,
+            "action": dict(record.get("action") or {}),
+            "source_observation_id": source_observation_id,
+            "lifecycle": bool(lifecycle)})
         return record
 
     def _resolve_action_feedback(self, previous, physical, now_s, action_outcome=None):
@@ -632,23 +667,40 @@ class GcaV4GameplayMixin:
         record = self._action_records.get(action_id)
         if record is None:
             return physical
+        self._emit_named_action_dispatch(record, action_outcome)
         if record["status"] in {"completed", "failed"}:
             self._emit_named_action_feedback(record)
             return record["status"]
         outcome = action_outcome
         execution_events = getattr(outcome, "execution_events", ()) or ()
         expected_id = record.get("action_id")
-        matched_event = next((event for event in execution_events
-            if isinstance(event, Mapping) and expected_id is not None and
-            str(event.get("gca_action_id") or "") == str(expected_id)), None)
+        source_id = record.get("source_observation_id")
+        matching_events = []
+        for event in execution_events:
+            if not isinstance(event, Mapping):
+                continue
+            event_action_id = event.get("gca_action_id")
+            event_source_id = event.get("pre_action_observation_id",
+                event.get("source_observation_id"))
+            if (expected_id is not None and event_action_id not in (None, "") and
+                    str(event_action_id) == str(expected_id) and
+                    (not source_id or event_source_id in (None, "") or
+                        event_source_id == source_id)):
+                matching_events.append(event)
         # Older adapter events can omit the policy ID while retaining the
         # observation that produced the dispatched action.
-        source_id = record.get("source_observation_id")
-        if matched_event is None and source_id and len(execution_events) == 1:
+        if not matching_events and source_id and len(execution_events) == 1:
             event = execution_events[0]
             if (isinstance(event, Mapping) and event.get("gca_action_id") in (None, "") and
-                    event.get("pre_action_observation_id") == source_id):
-                matched_event = event
+                    event.get("pre_action_observation_id",
+                        event.get("source_observation_id")) == source_id):
+                matching_events.append(event)
+        terminal_states = {"completed", "complete", "failed", "cancelled",
+            "interrupted", "partial", "mismatch", "horizon_exhausted"}
+        terminal_events = [event for event in matching_events
+            if str(event.get("state") or "").casefold() in terminal_states]
+        matched_event = terminal_events[-1] if terminal_events else (
+            matching_events[-1] if matching_events else None)
         event_state = str(matched_event.get("state") or "").casefold() if matched_event else ""
         execution_status = ("completed" if event_state in {"completed", "complete"} else
             "failed" if event_state in {"failed", "cancelled", "interrupted", "partial",
@@ -694,6 +746,41 @@ class GcaV4GameplayMixin:
         record["status"] = "pending"
         return "pending"
 
+    def _emit_named_action_dispatch(self, record, action_outcome):
+        names = record.get("named_action_names", ())
+        if not names or record.get("named_action_dispatch_emitted"):
+            return
+        events = getattr(action_outcome, "input_events", ()) or ()
+        action_id = record.get("action_id")
+        source_id = record.get("source_observation_id")
+        matched = []
+        for event in events:
+            if not isinstance(event, Mapping):
+                continue
+            event_id = event.get("gca_action_id")
+            event_source = event.get("pre_action_observation_id",
+                event.get("source_observation_id"))
+            if (event_id not in (None, "") and str(event_id) == str(action_id) and
+                    (not source_id or event_source in (None, "") or
+                        event_source == source_id)):
+                matched.append(event)
+        if not matched and len(events) == 1 and source_id:
+            event = events[0]
+            if (isinstance(event, Mapping) and event.get("gca_action_id") in (None, "") and
+                    event.get("pre_action_observation_id",
+                        event.get("source_observation_id")) == source_id):
+                matched.append(event)
+        if not matched:
+            return
+        record["named_action_dispatch_emitted"] = True
+        self._emit_debug_event("gca_v4.named_action_dispatched", {
+            "state": "dispatched", "action_id": action_id,
+            "names": list(names),
+            "target_ids": list(record.get("named_action_target_ids", ())),
+            "source_observation_id": source_id,
+            "physical_dispatch_ids": [row.get("physical_dispatch_id")
+                for row in matched if row.get("physical_dispatch_id")]})
+
     def _evict_action_records(self):
         """Prefer fully processed records, then prune the oldest terminal evidence."""
         limit = 512
@@ -716,14 +803,16 @@ class GcaV4GameplayMixin:
 
     def _emit_named_action_feedback(self, record):
         names = record.get("named_action_names", ())
-        if not names or record.get("named_action_feedback_emitted"):
+        if (not names or not record.get("named_action_dispatch_emitted") or
+                record.get("named_action_feedback_emitted")):
             return
         if record.get("status") not in {"completed", "failed", "unavailable"}:
             return
         record["named_action_feedback_emitted"] = True
         self._emit_debug_event("gca_v4.named_action_execution", {
             "state": record["status"], "action_id": record.get("action_id"),
-            "names": list(names), "completed_at_s": record.get("completed_at_s")})
+            "names": list(names), "completed_at_s": record.get("completed_at_s"),
+            "source_observation_id": record.get("source_observation_id")})
 
     def _invalidate_gameplay_context(self, observation_id, timestamp_s):
         previous_score = self._last_score
@@ -751,7 +840,29 @@ class GcaV4GameplayMixin:
             "reason": "lifecycle_recovery",
             "score_context_generation": self._score_context_generation,
             "source_observation_id": observation_id,
-            "source_timestamp_s": float(timestamp_s)})
+            "source_timestamp_s": float(timestamp_s),
+            "visual_reference_source_observation_id": observation_id,
+            "visual_reference_matches": [dict(row) for row in
+                getattr(self._start_restart, "last_visual_reference_matches", ())],
+            "start_reference_match": ({
+                "source_observation_id": observation_id,
+                "reference_observation_id": getattr(self._start_restart,
+                    "_reference_start_observation_id", None),
+                "similarity": getattr(self._start_restart,
+                    "_last_start_reference_similarity", None),
+                "matches": bool(getattr(self._start_restart,
+                    "_last_start_reference_similarity", 0) >= getattr(
+                        self._start_restart, "similarity_threshold", 1.0))}
+                if getattr(self._start_restart,
+                    "_last_start_reference_similarity", None) is not None else None)})
+
+    @staticmethod
+    def _behaviour_outcome_payload(outcome, *, action_id=None,
+                                   source_observation_id=None):
+        payload = {"state": "outcome", **dict(outcome or {})}
+        payload["action_id"] = (payload.get("action_id") or action_id)
+        payload["source_observation_id"] = source_observation_id
+        return payload
 
     def _confirmed_actions_between(self, start_s, end_s):
         if (not isinstance(start_s, (int, float)) or

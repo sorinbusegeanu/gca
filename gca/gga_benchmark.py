@@ -9379,3 +9379,24 @@ _VERSION_EXECUTION_PROFILES["V4.5.18-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.18"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.19-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.18-GCA-Starter"],
+    "starter_version": "V4.5.19",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.18-GCA-Starter"]["profile_description"] +
+        "; V4.5.19 preserves dual-purpose controls and correlates idempotent action records, confirmed dispatch, and terminal feedback"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.19"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.20-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.19-GCA-Starter"],
+    "starter_version": "V4.5.20",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.19-GCA-Starter"]["profile_description"] +
+        "; V4.5.20 gates strategic eligibility on current lifecycle evidence and records "
+        "object validation, registry, lifecycle match, behaviour correlation, and visual UCB diagnostics"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.20"}

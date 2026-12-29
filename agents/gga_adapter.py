@@ -622,6 +622,7 @@ def _dispatch_provenance(event: dict[str, Any], action: Mapping[str, Any],
         "script_step_index": execution.get("script_step_index"),
         "script_id": execution.get("script_id"),
         "request_id":execution.get("request_id"), "proposal_id":execution.get("proposal_id"),
+        "gca_action_id": execution.get("gca_action_id"),
         "controller_id": execution.get("controller_id"), "candidate_id": execution.get("candidate_id"),
         "action_purpose": execution.get("action_purpose"),
         "lifecycle_state": execution.get("lifecycle_state"),
@@ -950,7 +951,7 @@ def _agent_metric_snapshot(harness: Any) -> dict[str, Any]:
 
 _LIFECYCLE_KEY_PATTERN = re.compile(
     r"\b(?:press|tap|hit)\s+(?:the\s+)?"
-    r"(Arrow(?:Left|Right|Up|Down)|Space(?:bar)?|Enter|Return|Escape|Esc|[A-Za-z])"
+    r"['\"]?(Arrow(?:Left|Right|Up|Down)|Space(?:bar)?|Enter|Return|Escape|Esc|[A-Za-z])['\"]?"
     r"(?:\s+key)?\s+(?:to\s+(?:start|begin|restart|resume|continue|play(?:\s+again)?)|"
     r"again\s+after\s+(?:dying|death|failure|game\s+over))\b", re.I)
 
@@ -987,13 +988,16 @@ def _build_context(observation: Any, *, episode_id: str, runtime: OfficialGGARun
     controls_text = str(info.get("controls") or "")
     text = f"{description}\n{controls_text}"
     lifecycle_keys, allow_mouse, input_semantics = _public_control_profile(controls_text, tools)
-    control_profile = RoleControls(lifecycle_keys=lifecycle_keys, allow_clicks=allow_mouse,
+    # Parse gameplay permissions after removing lifecycle-only clauses. If the
+    # same key is separately documented for gameplay, it remains in allowed_keys
+    # alongside lifecycle_keys and the V4 controller can enforce lifecycle ownership.
+    gameplay_text = _LIFECYCLE_KEY_PATTERN.sub('', text)
+    control_profile = RoleControls(allow_clicks=allow_mouse,
                                    input_semantics=input_semantics)
-    parsed = AdaptiveExplorer.build_action_space(control_profile, text,
+    parsed = AdaptiveExplorer.build_action_space(control_profile, gameplay_text,
         max_actions=128, max_keys_per_action=2)
     allowed_keys = {key for item in parsed
                     for key in (*item.get("keys", ()), item.get("key")) if key}
-    allowed_keys.difference_update(lifecycle_keys)
     controls = RoleControls(allowed_keys=allowed_keys, allow_clicks=allow_mouse,
                            hold_duration=0.2, input_semantics=input_semantics,
                            lifecycle_keys=lifecycle_keys)
@@ -1613,14 +1617,16 @@ class GGAAgentAdapter:
                 writer.emit("input.dispatched", input_event,
                     elapsed_s=observation.t,
                     correlations={key: input_event[key] for key in
-                        ("execution_id", "physical_dispatch_id", "source_observation_id", "request_id", "proposal_id",
+                        ("execution_id", "physical_dispatch_id", "gca_action_id",
+                         "source_observation_id", "request_id", "proposal_id",
                          "script_execution_id", "script_step_index")
                         if input_event.get(key)}, critical=True)
             for execution_event in outcome.execution_events:
                 writer.emit("action.execution_feedback", execution_event,
                     elapsed_s=observation.t,
                     correlations={key: execution_event[key] for key in
-                        ("execution_id", "candidate_id", "request_id", "proposal_id",
+                        ("execution_id", "gca_action_id", "pre_action_observation_id",
+                         "source_observation_id", "candidate_id", "request_id", "proposal_id",
                          "script_execution_id", "script_step_index") if execution_event.get(key)},
                     critical=True)
         observation_event = {

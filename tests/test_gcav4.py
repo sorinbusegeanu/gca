@@ -2176,7 +2176,7 @@ def test_initial_cpu_exploration_excludes_lifecycle_keys_and_respects_discrete_c
     from agents._gcav4.agent import GcaV4Policy
 
     arrows = {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"}
-    controls = SimpleNamespace(allowed_keys=arrows | {"r", "0"}, lifecycle_keys={"r"},
+    controls = SimpleNamespace(allowed_keys=arrows | {"0"}, lifecycle_keys={"r"},
         start_keys=(), restart_keys=("r",), allow_clicks=False,
         input_semantics={})
     player = SimpleNamespace(controls=controls,
@@ -2197,6 +2197,28 @@ def test_initial_cpu_exploration_excludes_lifecycle_keys_and_respects_discrete_c
     assert ("keys", ("0",)) in policy.explorer.arms
     assert not any(arm[0] == "keys" and len(arm[1]) > 1
         for arm in policy.explorer.arms)
+
+
+def test_shared_lifecycle_gameplay_key_remains_in_gameplay_pool():
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    controls = SimpleNamespace(allowed_keys={"ArrowRight", "r"},
+        lifecycle_keys={"r", "Space"}, start_keys=("Space",),
+        restart_keys=("r",), allow_clicks=False, input_semantics={})
+    player = SimpleNamespace(controls=controls,
+        context=SimpleNamespace(control_notes="Use ArrowRight and R to move/fire. "
+            "Press R to restart; press Space to start."))
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+
+    asyncio.run(policy.activate(SimpleNamespace(game=SimpleNamespace(player=player,
+        width=300, height=200))))
+
+    assert {"ArrowRight", "r"} <= policy._gameplay_keys
+    assert "Space" not in policy._gameplay_keys
+    assert policy.strategy_controls()[0] == {"ArrowRight", "r"}
+    assert ("keys", ("r",)) in policy.explorer.arms
 
 
 def test_v4_runtime_gameplay_controls_are_not_removed_by_partial_text_description():
@@ -2758,6 +2780,11 @@ def test_only_qualified_recovery_references_compete_for_best_match(monkeypatch):
     assert requests[0].source.observation_id == "current-obs"
     assert requests[0].source.timestamp_s == 2.0
     assert requests[0].source.related_observation_ids == ("source-1", "source-2")
+    assert controller.last_visual_reference_matches == (
+        {"source_observation_id": "current-obs", "reference_observation_id": "source-1",
+            "status": "uncertain", "similarity": .96, "matches": True},
+        {"source_observation_id": "current-obs", "reference_observation_id": "source-2",
+            "status": "found", "similarity": .96, "matches": True})
 
 
 def test_lifecycle_stability_supplies_observation_ids_and_requires_measured_status(monkeypatch):
@@ -2812,6 +2839,105 @@ def test_visual_recovery_references_are_skipped_for_confirmed_active_screen(
     recognized = LifecycleRecognition("active", "Score: 0")
     assert controller._apply_visual_reference(recognized, object()) is recognized
     assert controller._matched_recovery_reference is None
+
+
+def test_stale_active_lifecycle_state_does_not_mark_start_reference_frame_active(
+        monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    from agents._gcav4.start_restart import StartRestart
+    import agents._gcav4.start_restart as lifecycle_module
+
+    monkeypatch.setattr(lifecycle_module, "_visual_similarity", lambda _a, _b: .99)
+    frame = _frame()
+    image = Image.open(BytesIO(frame)).convert("RGB")
+    controller = StartRestart(asynchronous_ocr=True)
+    controller.state = "active"
+    controller._reference_start = image.copy()
+
+    decision = controller.observe(frame, elapsed_s=1.0, observation_id="obs-current",
+        decoded_image=image)
+
+    assert decision.state == "active"
+    assert decision.active_observation_id is None
+    assert decision.start_reference_similarity == pytest.approx(.99)
+
+
+def test_stale_source_active_ocr_does_not_override_current_start_reference(monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    from agents._gcav4.start_restart import LifecycleRecognition, StartRestart
+    import agents._gcav4.start_restart as lifecycle_module
+
+    monkeypatch.setattr(lifecycle_module, "_visual_similarity", lambda _a, _b: .99)
+    monkeypatch.setattr(StartRestart, "_external_recognition",
+        lambda *_args, **_kwargs: LifecycleRecognition("active", "Score: 1"))
+    frame = _frame()
+    image = Image.open(BytesIO(frame)).convert("RGB")
+    controller = StartRestart(asynchronous_ocr=True)
+    controller.state = "active"
+    controller._reference_start = image.copy()
+
+    decision = controller.observe(frame, elapsed_s=1.0, observation_id="obs-current",
+        lifecycle_ocr={"state": "active", "text": "Score: 1"},
+        lifecycle_ocr_observation_id="obs-older", decoded_image=image)
+
+    assert decision.active_evidence_current is False
+    assert decision.active_observation_id is None
+
+
+def test_obsolete_guidance_merges_by_descriptor_and_keeps_current_conflicting_action():
+    from agents._gcav4.strategy import Strategy
+
+    current = [{"behaviour": "collect",
+        "target": {"colour": "blue", "shape": "rectangular", "size": "small"},
+        "priority": .8}]
+    obsolete = [{"behaviour": "avoid",
+        "target": {"colour": "blue", "shape": "rectangular", "size": "small"},
+        "priority": .95}, {"behaviour": "collect",
+        "target": {"colour": "orange", "shape": "round", "size": "small"},
+        "priority": .5}]
+
+    merged = Strategy._merge_obsolete_guidance(current, obsolete,
+        current_objects={"new-id": {"colour": "blue", "shape": "rectangular",
+            "size": "small", "behaviour": "collect", "priority": .8}},
+        current_aliases={"new-alias": "new-id"},
+        obsolete_objects={"old-id": {"colour": "blue", "shape": "rectangular",
+            "size": "small", "behaviour": "avoid", "priority": .95},
+            "other": {"colour": "orange", "shape": "round", "size": "small",
+                "behaviour": "collect", "priority": .5}},
+        obsolete_aliases={"old-alias": "old-id"})
+
+    assert [(row["behaviour"], row["target"]["colour"]) for row in merged] == [
+        ("collect", "blue"), ("collect", "orange")]
+
+
+def test_visual_only_cpu_reward_is_reported_as_visual_learning_update():
+    from agents._gcav4.cpu import V4UCBExplorer
+
+    explorer = V4UCBExplorer(reward_settle_s=0.0)
+    arm = explorer.arms[1]
+    explorer.record_execution_attempt("visual-only", arm)
+    explorer._credit_execution_reward("visual-only", arm, .7,
+        component="visual", evidence_id="visual-observation")
+    explorer.mark_execution_terminal("visual-only", arm, completed_at_s=1.0)
+    event = explorer.finalize_execution_rewards(now_s=1.0, force=True)[0]
+
+    assert explorer.visual_update_counts[arm] == 1
+    assert explorer._choose(candidates=[arm]) == arm
+    assert event["learning_updated"] is False
+    assert event["visual_learning_updated"] is True
+
+
+def test_behaviour_outcome_payload_keeps_action_and_source_observation_ids():
+    from agents._gcav4.gameplay import GcaV4GameplayMixin
+
+    payload = GcaV4GameplayMixin._behaviour_outcome_payload(
+        {"state": "outcome", "outcome": "reached"},
+        action_id="action-7", source_observation_id="obs-9")
+
+    assert payload["action_id"] == "action-7"
+    assert payload["source_observation_id"] == "obs-9"
 
 
 def test_lifecycle_observation_reuses_already_decoded_screenshot(monkeypatch):
@@ -4579,9 +4705,35 @@ def test_runtime_named_mouse_dispatch_evidence_uses_final_canonical_action():
     action = policy._last_native_action
     assert policy._action_records[action["attempt_id"]]["named_action_names"] == (
         "construct",)
+    assert not any(name == "gca_v4.named_action_dispatched" for name, _ in events)
+    proposed = next(payload for name, payload in events
+        if name == "gca_v4.action_proposed")
+    assert proposed["action_id"] == action["attempt_id"]
+    assert proposed["source_observation_id"] == "named-action-frame"
+    assert proposed["state"] == "selected"
+
+    from types import SimpleNamespace
+    policy._resolve_action_feedback({"attempt_id": action["attempt_id"]}, "pending",
+        1.1, SimpleNamespace(
+            input_events=({"gca_action_id": action["attempt_id"],
+                "source_observation_id": "named-action-frame",
+                "physical_dispatch_id": "dispatch-1"},),
+            execution_events=({"gca_action_id": action["attempt_id"],
+                "pre_action_observation_id": "named-action-frame", "state": "running"},)))
     dispatched = next(payload for name, payload in events
         if name == "gca_v4.named_action_dispatched")
+    assert dispatched["action_id"] == action["attempt_id"]
+    assert dispatched["source_observation_id"] == "named-action-frame"
+    assert dispatched["physical_dispatch_ids"] == ["dispatch-1"]
     assert dispatched["target_ids"] == [22]
+    policy._resolve_action_feedback({"attempt_id": action["attempt_id"]}, "pending",
+        1.2, SimpleNamespace(input_events=(), execution_events=({
+            "gca_action_id": action["attempt_id"],
+            "pre_action_observation_id": "named-action-frame", "state": "completed"},)))
+    executed = next(payload for name, payload in events
+        if name == "gca_v4.named_action_execution")
+    assert executed["action_id"] == action["attempt_id"]
+    assert executed["source_observation_id"] == "named-action-frame"
 
 
 def test_sequence_retry_limit_blocks_exhausted_action_for_localized_and_unlocalized_paths():
@@ -5573,6 +5725,8 @@ def test_v9_response_application_updates_cpu_guidance_memory_and_measurements():
     policy.strategy.source = {"request_id": "response-1", "score_generation": 0,
         "source_observation_id": "obs-1", "source_timestamp_s": 1.0,
         "outcome_cursor_end": 7}
+    events = []
+    policy._emit_debug_event = lambda name, payload: events.append((name, payload))
     policy._objective_indicators = [{"name": "Score", "kind": "score",
         "bbox_normalized": [.1, .2, .3, .3]}]
     policy.strategy.harvest(policy, SimpleNamespace(t=1.2))
@@ -5589,6 +5743,16 @@ def test_v9_response_application_updates_cpu_guidance_memory_and_measurements():
     assert {item["name"] for item in policy._objective_indicators} == {"Score"}
     assert len(policy._episode_memory) == 1
     assert policy._episode_memory[0]["content"] == accepted["memory"][0]
+    response_event = next(payload for name, payload in events if name == "model.response")
+    assert response_event["accepted_object_registry"]["orange-object"]["behaviour"] == "collect"
+    assert response_event["accepted_object_aliases"] == {}
+    assert response_event["object_registry_applied"] is True
+    assert response_event["object_rejections"] == [{
+        "class_id": "measurements", "field": "measurements",
+        "attributes": ["Goal"], "reason": "measurement name is not permitted"}]
+    strategy_event = next(payload for name, payload in events if name == "gca_v4.strategy")
+    assert strategy_event["accepted_object_registry"] == response_event["accepted_object_registry"]
+    assert strategy_event["object_rejections"] == response_event["object_rejections"]
 
 
 def test_response_after_confirmed_restart_keeps_reusable_strategy_only():
@@ -6005,6 +6169,20 @@ def test_unverified_lifecycle_state_does_not_open_strategic_request_gate():
             screenshot_path=None, t=0.0, observation_id="unverified", previous_result=None,
             public_info={}))
         assert result.decision.note != "lifecycle_wait"
+        assert result.decision.note == "ucb_exploration"
+        assert calls == [False]
+
+        class StaleActiveLifecycle:
+            def observe(self, *_args, **_kwargs):
+                return StartRestartDecision("active", False,
+                    reason="old active state; current frame matches start reference",
+                    active_evidence_current=False, start_reference_similarity=.99)
+
+        policy._start_restart = StaleActiveLifecycle()
+        calls.clear()
+        result = await policy._decide_native(SimpleNamespace(image_bytes=_frame(),
+            screenshot_path=None, t=.2, observation_id="stale-active", previous_result=None,
+            public_info={}))
         assert result.decision.note == "ucb_exploration"
         assert calls == [False]
 
@@ -7610,7 +7788,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.18-GCA-Starter"
+    assert label == "V4.5.20-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -9702,6 +9880,85 @@ def test_execution_feedback_requires_matching_adapter_execution_identity():
     assert policy._resolve_action_feedback({"attempt_id": "policy-id"},
         "completed", 1.3, matched) == "completed"
     assert record["completed_at_s"] == 1.3
+
+
+def test_duplicate_action_registration_preserves_original_record_and_history():
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    first = policy._register_action("same-id", {"keys": ["ArrowRight"]}, None,
+        None, 1.0, source_observation_id="source-one")
+    first["status"] = "completed"
+    first["measurement_processed"] = True
+    first["execution_event"] = {"state": "completed", "evidence": "original"}
+
+    duplicate = policy._register_action("same-id", {"keys": ["ArrowLeft"]}, None,
+        None, 2.0, source_observation_id="source-two")
+
+    assert duplicate is first
+    assert duplicate["action"] == {"keys": ["ArrowRight"]}
+    assert duplicate["status"] == "completed"
+    assert duplicate["measurement_processed"] is True
+    assert duplicate["execution_event"]["evidence"] == "original"
+    assert list(policy._action_records) == ["same-id"]
+    assert list(policy._action_history) == [first]
+
+
+def test_action_feedback_uses_latest_matching_terminal_event():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    record = policy._register_action("latest-terminal", {"keys": ["Space"]},
+        None, None, 1.0, source_observation_id="origin")
+    outcome = SimpleNamespace(execution_events=(
+        {"gca_action_id": "latest-terminal", "pre_action_observation_id": "origin",
+            "state": "running", "sequence": 1},
+        {"gca_action_id": "latest-terminal", "pre_action_observation_id": "origin",
+            "state": "completed", "sequence": 2},
+    ))
+
+    assert policy._resolve_action_feedback({"attempt_id": "latest-terminal"},
+        "pending", 1.5, outcome) == "completed"
+    assert record["execution_event"]["sequence"] == 2
+
+
+def test_action_feedback_keeps_pending_when_matching_events_are_nonterminal():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    record = policy._register_action("running-only", {"keys": ["Space"]},
+        None, None, 1.0, source_observation_id="origin")
+    outcome = SimpleNamespace(program_status="completed", execution_events=(
+        {"gca_action_id": "running-only", "pre_action_observation_id": "origin",
+            "state": "running"},
+        {"gca_action_id": "running-only", "pre_action_observation_id": "origin",
+            "state": "submitted"},
+    ))
+
+    assert policy._resolve_action_feedback({"attempt_id": "running-only"},
+        "pending", 1.2, outcome) == "pending"
+    assert record["status"] == "pending"
+
+
+def test_action_feedback_uses_latest_terminal_after_multiple_matching_events():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    record = policy._register_action("terminal-order", {"keys": ["Space"]},
+        None, None, 1.0, source_observation_id="origin")
+    outcome = SimpleNamespace(execution_events=(
+        {"gca_action_id": "terminal-order", "pre_action_observation_id": "origin",
+            "state": "completed", "sequence": 2},
+        {"gca_action_id": "terminal-order", "pre_action_observation_id": "origin",
+            "state": "cancelled", "sequence": 3},
+    ))
+
+    assert policy._resolve_action_feedback({"attempt_id": "terminal-order"},
+        "pending", 1.5, outcome) == "failed"
+    assert record["execution_event"]["state"] == "cancelled"
 
 
 @pytest.mark.parametrize(("event_state", "expected"), [

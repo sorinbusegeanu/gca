@@ -1364,6 +1364,9 @@ class Strategy:
         next_v9_objects = None
         next_v9_aliases = None
         next_v9_rejections = None
+        diagnostic_v9_objects = {}
+        diagnostic_v9_aliases = {}
+        diagnostic_v9_rejections = []
         try:
             task_result = task.result()
             if len(task_result) == 3:
@@ -1406,11 +1409,17 @@ class Strategy:
                     normalize_policy._v9_object_aliases = {}
                     normalize_policy._objective_indicators = []
                     accepted = self._normalize_v9_response(normalize_policy, accepted)
+                    diagnostic_v9_objects = accepted.pop("_v9_objects", {})
+                    diagnostic_v9_aliases = accepted.pop("_v9_object_aliases", {})
+                    diagnostic_v9_rejections = accepted.pop("_object_rejections", [])
                 else:
                     accepted = self._normalize_v9_response(policy, accepted)
                     next_v9_objects = accepted.pop("_v9_objects")
                     next_v9_aliases = accepted.pop("_v9_object_aliases")
                     next_v9_rejections = accepted.pop("_object_rejections", [])
+                    diagnostic_v9_objects = copy.deepcopy(next_v9_objects)
+                    diagnostic_v9_aliases = copy.deepcopy(next_v9_aliases)
+                    diagnostic_v9_rejections = copy.deepcopy(next_v9_rejections)
             else:
                 accepted = self.prompt_module.validate(reply["parsed"],
                     *policy.strategy_controls(), max_words=policy._strategic_max_words)
@@ -1431,7 +1440,11 @@ class Strategy:
                         current_strategy.get("player") or
                         {"mode": "unknown", "identity": None, "anchor": None})
                 accepted["guidance"] = self._merge_obsolete_guidance(
-                    current_strategy.get("guidance", ()), accepted.get("guidance", ()))
+                    current_strategy.get("guidance", ()), accepted.get("guidance", ()),
+                    current_objects=getattr(policy, "_v9_objects", {}),
+                    current_aliases=getattr(policy, "_v9_object_aliases", {}),
+                    obsolete_objects=diagnostic_v9_objects,
+                    obsolete_aliases=diagnostic_v9_aliases)
                 for key in ("controls", "resource_associations", "shoot",
                         "outcome_associations", "behaviour_sequence"):
                     if key in current_strategy:
@@ -1476,6 +1489,11 @@ class Strategy:
             staged.behaviour.install(accepted)
             result.update(state="completed", guidance_count=len(accepted["guidance"]),
                 named_action_count=len(accepted["controls"].get("actions", ())), **accepted)
+            if self.prompt_variant == "v9":
+                result.update(accepted_object_registry=copy.deepcopy(diagnostic_v9_objects),
+                    accepted_object_aliases=copy.deepcopy(diagnostic_v9_aliases),
+                    object_rejections=copy.deepcopy(diagnostic_v9_rejections),
+                    object_registry_applied=not stale_context)
             source_timestamp_s = float(source["source_timestamp_s"])
             previous_score_time = (policy._last_measurements or {}).get(
                 "score_observed_at_s")
@@ -1653,23 +1671,80 @@ class Strategy:
         policy._emit_debug_event("gca_v4.strategy", {
             **source, "state": result["state"], "guidance_count": result.get("guidance_count", 0),
             "named_action_count": result.get("named_action_count", 0),
-            "error": result.get("error"), "response_observed_at_s": float(observation.t)})
+            "error": result.get("error"), "response_observed_at_s": float(observation.t),
+            "accepted_object_registry": copy.deepcopy(
+                result.get("accepted_object_registry", {})),
+            "accepted_object_aliases": copy.deepcopy(
+                result.get("accepted_object_aliases", {})),
+            "object_rejections": copy.deepcopy(result.get("object_rejections", [])),
+            "object_registry_applied": result.get("object_registry_applied")})
 
     @staticmethod
-    def _merge_obsolete_guidance(current, reusable):
-        """Keep current guidance on collisions and add novel reusable rows."""
-        merged = []
-        seen = set()
-        for row in (*tuple(current or ()), *tuple(reusable or ())):
-            if not isinstance(row, Mapping):
-                continue
+    def _merge_obsolete_guidance(current, reusable, *, current_objects=None,
+            current_aliases=None, obsolete_objects=None, obsolete_aliases=None):
+        """Merge reusable definitions by canonical class and visual descriptor.
+
+        Existing guidance is the accepted live definition, so it wins a behaviour
+        conflict from a response that completed after its context became obsolete.
+        Compatible definitions can raise priority without replacing that behaviour.
+        """
+        current_objects = current_objects or {}
+        obsolete_objects = obsolete_objects or {}
+
+        def canonical(identifier, aliases, objects):
+            seen = set()
+            while identifier in aliases and identifier not in seen:
+                seen.add(identifier)
+                identifier = aliases[identifier]
+            return identifier if identifier in objects else None
+
+        def descriptor(row):
             target = row.get("target") or {}
-            key = (str(row.get("behaviour") or ""), tuple(
-                target.get(name) for name in ("colour", "shape", "size")))
-            if not key[0] or key in seen:
-                continue
-            seen.add(key)
-            merged.append(copy.deepcopy(dict(row)))
+            return tuple(target.get(name) for name in ("colour", "shape", "size"))
+
+        def class_for(row, objects, aliases):
+            identity = descriptor(row)
+            match = next((identifier for identifier, definition in objects.items()
+                if tuple(definition.get(name) for name in ("colour", "shape", "size")) ==
+                    identity), None)
+            return canonical(match, aliases, objects) if match is not None else None
+
+        merged = []
+        by_descriptor = {}
+        by_class = {}
+        for source_rows, objects, aliases, is_current in (
+                (tuple(current or ()), current_objects, current_aliases or {}, True),
+                (tuple(reusable or ()), obsolete_objects, obsolete_aliases or {}, False)):
+            for row in source_rows:
+                if not isinstance(row, Mapping):
+                    continue
+                copy_row = copy.deepcopy(dict(row))
+                behaviour = str(copy_row.get("behaviour") or "")
+                target_descriptor = descriptor(copy_row)
+                if not behaviour or not target_descriptor[0]:
+                    continue
+                class_id = class_for(copy_row, objects, aliases)
+                existing_index = by_descriptor.get(target_descriptor)
+                if existing_index is None and class_id is not None:
+                    existing_index = by_class.get(class_id)
+                if existing_index is None:
+                    by_descriptor[target_descriptor] = len(merged)
+                    if class_id is not None:
+                        by_class[class_id] = len(merged)
+                    merged.append(copy_row)
+                    continue
+                existing = merged[existing_index]
+                if behaviour == existing.get("behaviour"):
+                    if isinstance(copy_row.get("priority"), (int, float)):
+                        existing["priority"] = max(float(existing.get("priority", 0)),
+                            float(copy_row["priority"]))
+                elif not is_current:
+                    # The live definition remains authoritative on conflict.
+                    continue
+                # Keep the live canonical identity even when the obsolete registry
+                # used an alias or a different identifier for the same descriptor.
+                if class_id is not None and existing_index not in by_class.values():
+                    by_class[class_id] = existing_index
         return merged
 
     async def close(self, policy):

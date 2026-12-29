@@ -1521,7 +1521,9 @@ class V4UCBExplorer:
             "attribution_rejection_reasons": list(record.get(
                 "attribution_rejection_reasons", ())),
             "update_reason": update_reason,
-            "learning_updated": bool(record.get("learned_available"))}
+            "learning_updated": bool(record.get("learned_available")),
+            "visual_learning_updated": "visual" in record.get(
+                "available_components", ())}
         self._score_debug_events.append(event)
         return event
 
