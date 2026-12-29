@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import csv
 from collections import deque
 import io
@@ -336,9 +337,44 @@ class GcaV4GameplayMixin:
                 getattr(lifecycle, "transition_confirmed", False)):
             self._emit_debug_event("gca_v4.lifecycle_recovery", {"state": "completed",
                 "observation_id": source_id, "from_state": self._lifecycle_state})
-        if self._confirmed_context_transition(self._lifecycle_state, lifecycle):
+        context_transition = self._confirmed_context_transition(
+            self._lifecycle_state, lifecycle)
+        transition_evidence = []
+        transition_cpu_observed = False
+        outcome = None
+        if (context_transition and isinstance(previous, Mapping) and
+                not previous.get("lifecycle") and previous.get("attempt_id")):
+            # Resolve the last gameplay action against the pre-transition
+            # guidance before reset_episode_context clears its visual evidence.
+            previous_sequence = self.behaviour.evidence_sequence
+            transition_outcome = self.behaviour.observe(image, float(observation.t),
+                previous_step=previous.get("step"),
+                previous_action_id=previous.get("attempt_id"), physical=physical,
+                observation_id=source_id)
+            transition_evidence = [row for row in self.behaviour.evidence
+                if row.get("evidence_sequence", 0) > previous_sequence]
+            transition_cpu_observed = True
+            cpu_observation = type("CpuObservation", (), {"image": image,
+                "elapsed_s": float(observation.t), "info": {**self._game_info,
+                    **(observation.public_info or {})},
+                "last_action": getattr(observation, "previous_result", None) or {},
+                "observation_id": source_id,
+                "episode_id": getattr(observation, "episode_id", None)})()
+            self.explorer.observe(cpu_observation,
+                reward_eligible=(lifecycle.state == "active"),
+                action_had_input=bool(previous.get("action") and physical == "completed"),
+                execution_id=str(previous["attempt_id"]),
+                execution_arm=previous.get("arm"))
+            if transition_outcome is not None:
+                self._emit_debug_event("gca_v4.behaviour", {
+                    "state": "outcome", **transition_outcome,
+                    "source_observation_id": source_id,
+                    "before_context_invalidation": True})
+        if context_transition:
             if not getattr(self, "_context_interruption_latched", False):
                 self._invalidate_gameplay_context(source_id, float(observation.t))
+                if transition_evidence:
+                    self.behaviour.evidence.extend(transition_evidence)
                 self._context_interruption_latched = True
         elif lifecycle.state == "active" and not bool(
                 getattr(lifecycle, "transition_confirmed", False)):
@@ -350,8 +386,8 @@ class GcaV4GameplayMixin:
         active = (not lifecycle.owns_input and
             (lifecycle.state == "active" or
                 bool(getattr(lifecycle, "transition_confirmed", False))))
-        self._harvest_strategic_response(observation)
         if lifecycle.action is not None:
+            self._harvest_strategic_response(observation)
             self._emit_debug_event("gca_v4.lifecycle_recovery", {"state": "selected",
                 "action_id": lifecycle.attempt_id, "observation_id": source_id,
                 "from_state": lifecycle.state})
@@ -363,6 +399,7 @@ class GcaV4GameplayMixin:
                 "action": chosen, "arm": None, "step": None, "lifecycle": True}
             return self._decision(chosen, "lifecycle_recovery")
         if not active and lifecycle.owns_input:
+            self._harvest_strategic_response(observation)
             self._publish_strategic_scheduler_snapshot(observation, active_gameplay=False)
             previous_id = (previous.get("attempt_id")
                 if isinstance(previous, Mapping) else None)
@@ -377,12 +414,13 @@ class GcaV4GameplayMixin:
             "last_action": getattr(observation, "previous_result", None) or {},
             "observation_id": source_id,
             "episode_id": getattr(observation, "episode_id", None)})()
-        stage_started_at = time.perf_counter()
-        outcome = self.behaviour.observe(image, float(observation.t),
-            previous_step=previous.get("step") if isinstance(previous, Mapping) else None,
-            previous_action_id=previous.get("attempt_id") if isinstance(previous, Mapping) else None,
-            physical=physical, observation_id=source_id)
-        self._emit_decision_stage_timing("visual_behaviour_observation", stage_started_at, source_id)
+        if not transition_cpu_observed:
+            stage_started_at = time.perf_counter()
+            outcome = self.behaviour.observe(image, float(observation.t),
+                previous_step=previous.get("step") if isinstance(previous, Mapping) else None,
+                previous_action_id=previous.get("attempt_id") if isinstance(previous, Mapping) else None,
+                physical=physical, observation_id=source_id)
+            self._emit_decision_stage_timing("visual_behaviour_observation", stage_started_at, source_id)
         if self.debug_dump_enabled or self._trace_writer is not None:
             self._emit_debug_event("gcav4.perception_stage_detail", {
                 **getattr(self.behaviour, "last_detection_metrics", {}),
@@ -394,12 +432,9 @@ class GcaV4GameplayMixin:
             measurement_started(request.get("request_id"),
                 request.get("source_timestamp_s", float(observation.t)),
                 self._strategic_inference_timeout_s)
-        # Candidate IDs, descriptors, boxes, and tracks must come from this exact
-        # frame before it is paired with the same observation ID for V9 grounding.
-        # CPU exploration may proceed while lifecycle classification is unknown,
-        # provided the lifecycle controller did not claim the input. Strategic
-        # requests remain gated until gameplay activation is confirmed.
-        self._publish_strategic_scheduler_snapshot(observation, active_gameplay=active)
+        # Candidate IDs, descriptors, boxes, and tracks come from this exact
+        # frame. Keep the current reward and prior-action evidence in the same
+        # snapshot, then apply a completed response before selecting the next action.
         if outcome is not None:
             self._emit_debug_event("gca_v4.behaviour", {"state": "outcome", **outcome,
                 "source_observation_id": source_id})
@@ -413,14 +448,32 @@ class GcaV4GameplayMixin:
                     "movement_status": outcome.get("movement_status"),
                     "action_id": outcome.get("action_id"),
                     "source_observation_id": source_id})
-        stage_started_at = time.perf_counter()
-        self.explorer.observe(cpu_observation, reward_eligible=True,
-            action_had_input=bool(previous and previous.get("action") and
-                physical == "completed"),
-            execution_id=(str(previous.get("attempt_id"))
-                if isinstance(previous, Mapping) and previous.get("attempt_id") else None),
-            execution_arm=(previous.get("arm") if isinstance(previous, Mapping) else None))
-        self._emit_decision_stage_timing("cpu_reward_observation", stage_started_at, source_id)
+        if not transition_cpu_observed:
+            stage_started_at = time.perf_counter()
+            self.explorer.observe(cpu_observation, reward_eligible=active,
+                action_had_input=bool(previous and previous.get("action") and
+                    physical == "completed"),
+                execution_id=(str(previous.get("attempt_id"))
+                    if isinstance(previous, Mapping) and previous.get("attempt_id") else None),
+                execution_arm=(previous.get("arm") if isinstance(previous, Mapping) else None))
+            self._emit_decision_stage_timing("cpu_reward_observation", stage_started_at, source_id)
+        prior_strategy = copy.deepcopy(self.behaviour.strategy)
+        prior_request_id = getattr(self.strategy, "last_applied_request_id", None)
+        self._harvest_strategic_response(observation)
+        response_applied = (getattr(self.strategy, "last_applied_request_id", None) !=
+            prior_request_id)
+        if response_applied and (self.behaviour.player is None or
+                (prior_strategy or {}).get("player") !=
+                    (self.behaviour.strategy or {}).get("player")):
+            # The response may establish or change player localization. Refresh
+            # perception on the same screenshot before selecting the next action;
+            # the previous-action outcome was already processed under old guidance.
+            stage_started_at = time.perf_counter()
+            self.behaviour.observe(image, float(observation.t),
+                physical="unavailable", observation_id=source_id)
+            self._emit_decision_stage_timing("visual_behaviour_relocalization",
+                stage_started_at, source_id)
+        self._publish_strategic_scheduler_snapshot(observation, active_gameplay=active)
         if isinstance(previous, Mapping) and self._action_records.get(
                 previous.get("attempt_id"), {}).get("status") == "pending":
             return self._decision(None, "execution_pending")
@@ -772,7 +825,10 @@ class GcaV4GameplayMixin:
             "decision": Decision(plan=ActionPlan(actions=canonical_actions), note=note,
                 provider_metadata={"agent_version": str(getattr(self, "agent_version",
                     self._config.get("gcav4_agent_version", "unknown"))), "source": note,
-                    "gca_action_id": action_id})})()
+                    "gca_action_id": action_id,
+                    "action_purpose": ("lifecycle" if note == "lifecycle_recovery"
+                        else "gameplay"),
+                    "lifecycle_state": self._lifecycle_state})})()
 
     def _apply_strategic_measurements(self, parsed, source, observation):
         request_id = source.get("request_id")

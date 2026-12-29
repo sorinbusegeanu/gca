@@ -1127,6 +1127,11 @@ class Strategy:
             if float(row[0]) >= cutoff and context_id == generation:
                 entries_by_id[row[1]] = (*row[:3], context_id,
                     self._prepared_frame_cache.get(str(row[1])))
+        # The strategic snapshot below describes this observation's localization,
+        # targets, and action feedback. Pair it with this same screenshot even
+        # when the sampling interval did not retain the frame in history.
+        entries_by_id[observation_id] = (now, observation_id, frame, generation,
+            self._prepared_frame_cache.get(observation_id))
         entries = list(entries_by_id.values())
         if not entries:
             return
@@ -1236,14 +1241,28 @@ class Strategy:
             if self.prompt_variant == "v9":
                 accepted = self.prompt_module.validate(reply["parsed"],
                     *policy.strategy_controls(), max_words=policy._strategic_max_words,
-                    previous_player=old_player,
-                    existing_objects=getattr(policy, "_v9_objects", {}),
-                    existing_aliases=getattr(policy, "_v9_object_aliases", {}),
-                    objective_indicators=getattr(policy, "_objective_indicators", ()))
-                accepted = self._normalize_v9_response(policy, accepted)
-                next_v9_objects = accepted.pop("_v9_objects")
-                next_v9_aliases = accepted.pop("_v9_object_aliases")
-                next_v9_rejections = accepted.pop("_object_rejections", [])
+                    previous_player=None if stale_context else old_player,
+                    existing_objects=({} if stale_context else
+                        getattr(policy, "_v9_objects", {})),
+                    existing_aliases=({} if stale_context else
+                        getattr(policy, "_v9_object_aliases", {})),
+                    objective_indicators=(() if stale_context else
+                        getattr(policy, "_objective_indicators", ())))
+                if stale_context:
+                    # Normalize reusable guidance in isolation. The result may
+                    # inform gameplay, but cannot rewrite current object classes.
+                    normalize_policy = copy.copy(policy)
+                    normalize_policy.behaviour = copy.copy(policy.behaviour)
+                    normalize_policy.behaviour.strategy = None
+                    normalize_policy._v9_objects = {}
+                    normalize_policy._v9_object_aliases = {}
+                    normalize_policy._objective_indicators = []
+                    accepted = self._normalize_v9_response(normalize_policy, accepted)
+                else:
+                    accepted = self._normalize_v9_response(policy, accepted)
+                    next_v9_objects = accepted.pop("_v9_objects")
+                    next_v9_aliases = accepted.pop("_v9_object_aliases")
+                    next_v9_rejections = accepted.pop("_object_rejections", [])
             else:
                 accepted = self.prompt_module.validate(reply["parsed"],
                     *policy.strategy_controls(), max_words=policy._strategic_max_words)

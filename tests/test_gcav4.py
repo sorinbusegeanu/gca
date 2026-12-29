@@ -5069,9 +5069,13 @@ def test_strategy_sampling_frequency_caps_history_and_attaches_sampled_frames(mo
         strategy.submit(policy, SimpleNamespace(t=1.7, observation_id="current",
             image_bytes=_frame(), screenshot_path=None), active=True)
         await strategy.inflight
-        assert [row[0] for row in captured[-1][0]] == ["first", "sampled"]
+        selected_ids = [row[0] for row in captured[-1][0]]
+        assert selected_ids[-1] == "current"
+        assert len(selected_ids) <= captured[-1][1]
         assert len(captured[-1][0]) <= captured[-1][1]
         assert captured[-1][1] == 2
+        assert strategy.source["source_observation_id"] == "current"
+        assert strategy.source["source_timestamp_s"] == 1.7
 
     asyncio.run(exercise())
 
@@ -5176,6 +5180,52 @@ def test_strategy_deadlines_keep_fixed_cadence_after_delayed_inference(monkeypat
         strategy.submit(policy, obs(35), active=True)
         assert strategy.next_at == 41
         await strategy.inflight
+    asyncio.run(exercise())
+
+
+def test_cancelled_strategic_task_releases_request_state_and_allows_resubmission(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcav4.strategy import Strategy
+
+    async def exercise():
+        monkeypatch.setattr(Strategy, "_prepare_request", staticmethod(
+            lambda *_args: ("system", "prompt", [("next", b"image")], 1, (), "")))
+
+        class Client:
+            model = "test"
+            debug_writer = None
+            async def run_structured(self, **_kwargs):
+                return {"parsed": {}, "usage": {}}, .01
+
+        completed = []
+        strategy = Strategy()
+        task = asyncio.create_task(asyncio.sleep(60))
+        strategy.inflight = task
+        strategy.source = {"request_id": "cancelled-request", "source_timestamp_s": 1.0}
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        policy = SimpleNamespace(client=Client(), _score_context_generation=0,
+            _lifecycle_state="active", _strategic_screenshot_frequency_s=.1,
+            _strategic_initial_wait_s=0, _strategic_interval_s=1,
+            _strategic_inference_timeout_s=9, _strategic_max_words=100,
+            strategic_model_id="test", behaviour=SimpleNamespace(viewport=(10, 10),
+                strategic_measurement_finished=lambda request_id, *, success:
+                    completed.append((request_id, success)),
+                strategic_measurement_started=lambda *_args: None),
+            strategy_controls=lambda: (set(), set()),
+            _emit_debug_event=lambda *_args: None)
+        strategy.harvest(policy, SimpleNamespace(t=1.1))
+        assert strategy.inflight is None and strategy.source is None
+        assert completed == [("cancelled-request", False)]
+
+        strategy._snapshot = lambda *_args, **_kwargs: {"prompt_variant": "v9",
+            "max_words": 100, "model": "test", "feedback": {"behaviour_outcomes": []}}
+        strategy.submit(policy, SimpleNamespace(t=2.0, observation_id="next",
+            image_bytes=_frame(), screenshot_path=None), active=True)
+        assert strategy.inflight is not None
+        await strategy.inflight
+
     asyncio.run(exercise())
 
 
@@ -5514,6 +5564,8 @@ def test_v9_stale_response_keeps_reusable_memory_and_drops_old_context():
     assert "Collecting coins increased the score." in contents
     assert "Old player position." not in contents
     assert policy.behaviour.strategy["gameplay_failures"] == []
+    assert policy._v9_objects == {}
+    assert policy._v9_object_aliases == {}
 
 
 def test_response_with_many_memory_updates_respects_total_operation_limit(monkeypatch):
@@ -7359,7 +7411,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.14-GCA-Starter"
+    assert label == "V4.5.16-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -9598,6 +9650,138 @@ def test_gameplay_passes_previous_action_id_and_arm_to_visual_reward_observer():
         assert received["execution_arm"] == arm
         assert received["action_had_input"] is True
         await policy.finish_episode()
+    asyncio.run(exercise())
+
+
+def test_gameplay_processes_visual_and_reward_evidence_before_harvest_and_submit():
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+    from agents._gcav4.start_restart import StartRestartDecision
+    from harnesses.base import HarnessObservation
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        controls = SimpleNamespace(allowed_keys={"ArrowRight"}, allow_clicks=False,
+            start_keys=(), restart_keys=(), lifecycle_keys=())
+        player = SimpleNamespace(controls=controls,
+            context=SimpleNamespace(control_notes="Move right."))
+        await policy.activate(SimpleNamespace(game=SimpleNamespace(player=player,
+            game_rules="Move right.")))
+        policy._start_restart.observe = lambda *_args, **_kwargs: StartRestartDecision(
+            "active", False, reason="confirmed active")
+        policy._tesseract_executable = None
+        order = []
+        original_behaviour_observe = policy.behaviour.observe
+        original_explorer_observe = policy.explorer.observe
+        def observe(*args, **kwargs):
+            order.append("visual")
+            return original_behaviour_observe(*args, **kwargs)
+        def reward(*args, **kwargs):
+            order.append(("reward", kwargs.get("reward_eligible")))
+            return original_explorer_observe(*args, **kwargs)
+        policy.behaviour.observe = observe
+        policy.explorer.observe = reward
+        policy._harvest_strategic_response = lambda _observation: order.append("harvest")
+        policy._publish_strategic_scheduler_snapshot = lambda _observation, *, active_gameplay: \
+            order.append(("submit", active_gameplay))
+        await policy.decide(HarnessObservation(1, 1.0, image_bytes=_frame(),
+            observation_id="order-frame"))
+        assert order.index("visual") < order.index(("reward", True))
+        assert order.index(("reward", True)) < order.index("harvest")
+        assert order.index("harvest") < order.index(("submit", True))
+        await policy.finish_episode()
+
+    asyncio.run(exercise())
+
+
+def test_uncertain_lifecycle_allows_cpu_exploration_without_reward_eligibility():
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+    from agents._gcav4.start_restart import StartRestartDecision
+    from harnesses.base import HarnessObservation
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        controls = SimpleNamespace(allowed_keys={"ArrowRight", "ArrowLeft"},
+            allow_clicks=False, start_keys=(), restart_keys=(), lifecycle_keys=())
+        player = SimpleNamespace(controls=controls,
+            context=SimpleNamespace(control_notes="Use arrow keys."))
+        await policy.activate(SimpleNamespace(game=SimpleNamespace(player=player,
+            game_rules="Move.")))
+        policy._tesseract_executable = None
+        policy._start_restart.observe = lambda *_args, **_kwargs: StartRestartDecision(
+            "unknown", False, reason="lifecycle uncertain")
+        eligibility = []
+        original = policy.explorer.observe
+        def observe(*args, **kwargs):
+            eligibility.append(kwargs.get("reward_eligible"))
+            return original(*args, **kwargs)
+        policy.explorer.observe = observe
+        decision = await policy.decide(HarnessObservation(1, 1.0, image_bytes=_frame(),
+            observation_id="uncertain-frame"))
+        assert decision.decision.plan.actions
+        assert eligibility == [False]
+        await policy.finish_episode()
+
+    asyncio.run(exercise())
+
+
+def test_confirmed_lifecycle_transition_resolves_previous_action_before_context_reset():
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+    from agents._gcav4.start_restart import StartRestartDecision
+    from harnesses.base import ActionOutcome, HarnessObservation
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        controls = SimpleNamespace(allowed_keys={"ArrowRight", "Space"},
+            allow_clicks=False, start_keys=("Space",), restart_keys=("Space",),
+            lifecycle_keys=("Space",))
+        player = SimpleNamespace(controls=controls,
+            context=SimpleNamespace(control_notes="Move right. Press Space to restart."))
+        await policy.activate(SimpleNamespace(game=SimpleNamespace(player=player,
+            game_rules="Move and collect.")))
+        policy._tesseract_executable = None
+        policy._lifecycle_state = "active"
+        policy.behaviour.install(_strategy())
+        arm = policy.explorer.arms[1]
+        policy._register_action("prior-gameplay", {"keys": ["ArrowRight"]}, arm,
+            {"keys": ["ArrowRight"]}, .5)
+        policy._last_native_action = {"attempt_id": "prior-gameplay", "arm": arm,
+            "step": {"keys": ["ArrowRight"], "duration_ms": 200},
+            "action": {"keys": ["ArrowRight"]}, "lifecycle": False}
+        policy._start_restart.observe = lambda *_args, **_kwargs: StartRestartDecision(
+            "restart", True, action={"keys": ["Space"], "duration_ms": 100},
+            reason="confirmed restart screen", transition_confirmed=True,
+            attempt_id="restart-now")
+        order = []
+        original_behaviour = policy.behaviour.observe
+        original_explorer = policy.explorer.observe
+        original_invalidate = policy._invalidate_gameplay_context
+        def behaviour(*args, **kwargs):
+            order.append("visual")
+            return original_behaviour(*args, **kwargs)
+        def explorer(*args, **kwargs):
+            order.append(("reward", kwargs.get("reward_eligible")))
+            return original_explorer(*args, **kwargs)
+        def invalidate(*args, **kwargs):
+            order.append("invalidate")
+            return original_invalidate(*args, **kwargs)
+        policy.behaviour.observe = behaviour
+        policy.explorer.observe = explorer
+        policy._invalidate_gameplay_context = invalidate
+        result = await policy.decide(HarnessObservation(1, 1.0, image_bytes=_frame(),
+            observation_id="transition-frame", action_outcome=ActionOutcome(
+                program_status="completed", completed=True, execution_events=({
+                    "gca_action_id": "prior-gameplay", "state": "completed"},))))
+        assert result.decision.note == "lifecycle_recovery"
+        assert order == ["visual", ("reward", False), "invalidate"]
+        assert policy._action_records["prior-gameplay"]["status"] == "completed"
+        await policy.finish_episode()
+
     asyncio.run(exercise())
 
 

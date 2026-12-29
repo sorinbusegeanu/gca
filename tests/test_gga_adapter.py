@@ -153,6 +153,7 @@ def test_confirmed_official_key_input_is_a_causal_dispatch_and_execution_record(
          "execution_id": "exec-key", "gca_action_id": "policy-key",
          "controller_id": "cpu", "candidate_id": "right",
          "candidate_trial_id": "trial-1", "observation_id": "ep:20",
+         "action_purpose": "lifecycle", "lifecycle_state": "restart",
          "submitted_at_monotonic_s": 50.25, "intended_effect": "move toward target",
          "component_influence": {"cpu_candidate_id": "right", "strategic_request_id": "strat-1"}},
         50.30, program_left_s=0.0)
@@ -165,6 +166,10 @@ def test_confirmed_official_key_input_is_a_causal_dispatch_and_execution_record(
     assert outcome.execution_events[0]["gca_action_id"] == "policy-key"
     assert outcome.execution_events[0]["candidate_trial_id"] == "trial-1"
     assert outcome.execution_events[0]["pre_action_observation_id"] == "ep:20"
+    assert outcome.input_events[0]["action_purpose"] == "lifecycle"
+    assert outcome.input_events[0]["lifecycle_state"] == "restart"
+    assert outcome.execution_events[0]["action_purpose"] == "lifecycle"
+    assert outcome.execution_events[0]["lifecycle_state"] == "restart"
     assert outcome.execution_events[0]["intended_effect"] == "move toward target"
     assert outcome.execution_events[0]["component_influence"]["strategic_request_id"] == "strat-1"
     assert outcome.input_events[0]["component_influence"]["cpu_candidate_id"] == "right"
@@ -175,11 +180,14 @@ def test_accepted_wait_retains_its_source_observation_without_physical_input():
     outcome = _action_outcome(
         {"tool":"wait","ok":True,"frame":25},
         {"tool":"wait","canonical_action":{"action":"wait","duration":0.2},
-         "execution_id":"exec-wait","controller_id":"lumine2","observation_id":"ep:21"},
+         "execution_id":"exec-wait","controller_id":"lumine2","observation_id":"ep:21",
+         "action_purpose":"lifecycle","lifecycle_state":"restart"},
         50.4)
     assert outcome.input_events == ()
     assert outcome.execution_events[0]["pre_action_observation_id"] == "ep:21"
     assert outcome.execution_events[0]["actual_input"] is False
+    assert outcome.execution_events[0]["action_purpose"] == "lifecycle"
+    assert outcome.execution_events[0]["lifecycle_state"] == "restart"
 
 
 
@@ -220,6 +228,32 @@ def test_decision_trace_records_lifecycle_owner_and_execution_on_all_dispatch_pa
     adapter._emit_agent_decision_event(observation, action, execution, mode="cpu",
         latency_s=.01)
     assert recorded[0][1]["held_state_confirmed"] is False
+    adapter._trace = None
+    adapter.close()
+
+
+def test_v4_lifecycle_state_and_action_purpose_are_copied_to_decision_trace():
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    harness = SimpleNamespace(controller_id="gamescaling", metrics={},
+        last_trace={"gcav4_lifecycle_state": "restart"})
+    adapter = GGAAgentAdapter(runtime=runtime, harness=harness)
+    recorded = []
+    adapter._trace = SimpleNamespace(emit=lambda kind, payload, **kwargs:
+        recorded.append((kind, payload, kwargs)))
+    observation = SimpleNamespace(observation_id="ep:10", episode_id="ep", t=2.0,
+        frame_number=10, held={}, image_bytes=_jpeg())
+    execution = {"execution_id": "life-10", "observation_id": "ep:10",
+        "controller_id": "gamescaling", "mode": "gamescaling",
+        "action_purpose": "lifecycle", "lifecycle_state": "restart"}
+    action = SimpleNamespace(tool="press_key", params={"key": "Space"})
+
+    adapter._emit_agent_decision_event(observation, action, execution, mode="gamescaling",
+        latency_s=.01, decision=SimpleNamespace(provider_metadata={
+            "action_purpose": "lifecycle", "lifecycle_state": "restart"}))
+
+    payload = recorded[0][1]
+    assert payload["lifecycle_state"] == "restart"
+    assert payload["action_purpose"] == "lifecycle"
     adapter._trace = None
     adapter.close()
 
@@ -870,6 +904,93 @@ def test_expired_completed_decision_is_discarded_and_feedback_reaches_fresh_deci
     assert fresh_action.tool != "skip"
     assert adapter._previous_execution["canonical_action"]["key"] == "ArrowRight"
     adapter.close()
+
+
+def test_direct_decision_return_over_deadline_is_discarded_and_restarted(
+        tmp_path, monkeypatch):
+    import asyncio
+    import json
+    import time
+    from harnesses.actions import ActionPlan
+    from harnesses.base import Decision
+
+    monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
+    monkeypatch.setenv("GCA_GGA_RUN_ID", "direct-late-decision")
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    protocol = runtime.protocol
+
+    class Harness:
+        controller_id = "gamescaling"
+        metrics = {}
+
+        def __init__(self):
+            self.calls = 0
+            self.fresh_outcome = None
+
+        async def activate(self, _context):
+            return None
+
+        async def decide(self, observation):
+            self.calls += 1
+            if self.calls == 1:
+                return Decision(plan=ActionPlan([{"action": "press_key",
+                    "key": "ArrowLeft"}]), provider_metadata={
+                        "gca_action_id": "direct-expired-action"})
+            self.fresh_outcome = observation.action_outcome
+            return Decision(plan=ActionPlan([{"action": "press_key",
+                "key": "ArrowRight"}]))
+
+    harness = Harness()
+    adapter = GGAAgentAdapter(runtime=runtime, harness=harness, decision_timeout_s=.015)
+    tools = protocol.tools(320, 200)
+    info = {"game_id": "direct-late", "description": "Use arrow keys.",
+        "controls": "Use arrow keys.", "width": 320, "height": 200,
+        "remaining_s": 10.0, "fps": 20, "grid_frames": 4}
+    original_submit = adapter.loop.submit
+    delay_next_result = True
+
+    class DelayedResult:
+        def __init__(self, future):
+            self.future = future
+
+        def result(self, timeout=None):
+            nonlocal delay_next_result
+            value = self.future.result(timeout=timeout)
+            if delay_next_result:
+                delay_next_result = False
+                time.sleep(.02)
+            return value
+
+    def submit(coroutine):
+        future = original_submit(coroutine)
+        code = getattr(coroutine, "cr_code", None)
+        if delay_next_result and code is not None and code.co_name == "_decide":
+            return DelayedResult(future)
+        return future
+
+    adapter.loop.submit = submit
+    initial = adapter.step(protocol.Observation(_jpeg(), 0.0, info, frame=0), tools)
+    time.sleep(.02)
+    fresh = adapter.step(protocol.Observation(_jpeg(), .2, info, frame=4), tools)
+    assert initial.tool == "skip"
+    assert fresh.tool != "skip"
+    assert harness.calls == 2
+    assert harness.fresh_outcome is not None
+    assert any(event.get("gca_action_id") == "direct-expired-action" and
+        event.get("state") == "cancelled" and not event.get("actual_input")
+        for event in harness.fresh_outcome.execution_events)
+    adapter.close()
+
+    trace = next((tmp_path / "traces" / "episodes").glob("direct-late-decision_*/trace.jsonl"))
+    events = [json.loads(line) for line in trace.read_text().splitlines()]
+    expired = [event for event in events if event["event_type"] == "runtime.decision_timing"
+        and event["payload"].get("status") == "expired"]
+    discarded = [event for event in events if event["event_type"] == "runtime.decision_discarded"]
+    cancelled = [event for event in events if event["event_type"] == "action.execution_feedback"
+        and event["payload"].get("gca_action_id") == "direct-expired-action"]
+    assert expired and expired[0]["payload"]["decision_latency_s"] > .015
+    assert discarded and discarded[0]["payload"]["gca_action_id"] == "direct-expired-action"
+    assert len(cancelled) == 1 and cancelled[0]["payload"]["state"] == "cancelled"
 
 
 def test_official_protocol_rejects_invalid_adapter_action():

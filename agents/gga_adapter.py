@@ -101,6 +101,8 @@ def _hybrid_decision_trace(harness: Any, observation: HarnessObservation | None 
         "action_program",
     )
     result = {key: source[key] for key in fields if key in source}
+    if "lifecycle" not in result and source.get("gcav4_lifecycle_state"):
+        result["lifecycle"] = {"state": source["gcav4_lifecycle_state"]}
     if observation is not None:
         result.update(decision_source_observation_id=getattr(observation, "observation_id", None),
             source_frame_id=getattr(observation, "frame_number", getattr(observation, "frame", None)),
@@ -621,6 +623,8 @@ def _dispatch_provenance(event: dict[str, Any], action: Mapping[str, Any],
         "script_id": execution.get("script_id"),
         "request_id":execution.get("request_id"), "proposal_id":execution.get("proposal_id"),
         "controller_id": execution.get("controller_id"), "candidate_id": execution.get("candidate_id"),
+        "action_purpose": execution.get("action_purpose"),
+        "lifecycle_state": execution.get("lifecycle_state"),
         "candidate_trial_id": execution.get("candidate_trial_id"), "trial_id": execution.get("candidate_trial_id"),
         "context_key": execution.get("candidate_context_key"),
         "source_observation_id": execution.get("observation_id"),
@@ -844,6 +848,11 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
         event["held_buttons"] = list((held_state or {}).get("buttons", ()))
         event["request_id"] = execution.get("request_id")
         event["proposal_id"] = execution.get("proposal_id")
+        event["action_purpose"] = execution.get("action_purpose")
+        event["lifecycle_state"] = execution.get("lifecycle_state")
+    for event in execution_events:
+        event["action_purpose"] = execution.get("action_purpose")
+        event["lifecycle_state"] = execution.get("lifecycle_state")
     return ActionOutcome(
         actions=actions,
         completed=accepted,
@@ -1476,6 +1485,39 @@ class GGAAgentAdapter:
     def _mark_pending_completed(self, _future: Future) -> None:
         self._pending_completed_monotonic_s = time.monotonic()
 
+    def _attach_discarded_decision_feedback(self, observation, proposal,
+                                            source_observation_id, reason):
+        decision = getattr(proposal, "decision", proposal)
+        metadata = getattr(decision, "provider_metadata", None)
+        metadata = metadata if isinstance(metadata, Mapping) else {}
+        action_id = metadata.get("gca_action_id")
+        if not action_id:
+            return observation
+        event = {"execution_id": f"discarded:{uuid.uuid4().hex}",
+            "gca_action_id": str(action_id),
+            "source_observation_id": source_observation_id,
+            "pre_action_observation_id": source_observation_id,
+            "action_purpose": metadata.get("action_purpose"),
+            "lifecycle_state": metadata.get("lifecycle_state"),
+            "state": "cancelled", "actual_input": False, "error": reason}
+        if self._trace is not None:
+            self._trace.emit("action.execution_feedback", event,
+                elapsed_s=getattr(observation, "t", None),
+                correlations={key: event[key] for key in
+                    ("execution_id", "gca_action_id", "source_observation_id")
+                    if event.get(key)}, critical=True)
+        outcome = observation.action_outcome
+        if outcome is None:
+            outcome = ActionOutcome(completed=False,
+                errors=("pending decision discarded before dispatch",),
+                program_status="cancelled", program_reason=reason,
+                execution_events=(event,))
+        else:
+            outcome = replace(outcome, completed=False,
+                errors=(*outcome.errors, "pending decision discarded before dispatch"),
+                execution_events=(*outcome.execution_events, event))
+        return replace(observation, action_outcome=outcome)
+
     def _open_trace(self, game_id: str) -> None:
         try:
             from tools.trace.writer import TraceWriter
@@ -2007,14 +2049,18 @@ class GGAAgentAdapter:
                           execution.get("observation_id"))
         lifecycle_state = (lifecycle.get("state") if isinstance(lifecycle, Mapping)
                            else None)
+        decision_metadata = dict(getattr(decision, "provider_metadata", {}) or {})
+        lifecycle_state = (lifecycle_state or execution.get("lifecycle_state") or
+            decision_metadata.get("lifecycle_state"))
         lifecycle_state = lifecycle_state or "unknown"
+        action_purpose = (execution.get("action_purpose") or
+            decision_metadata.get("action_purpose"))
         owner = (hybrid_trace.get("execution_lifecycle_owner") or
                  execution.get("controller_id") or mode)
         elapsed = getattr(observation, "t", getattr(observation, "elapsed_s", None))
         held = dict(getattr(observation, "held", {}) or {})
         held_state_confirmed = (all(name in held and isinstance(held.get(name),
             (list, tuple, set, frozenset)) for name in ("keys", "buttons")))
-        decision_metadata = dict(getattr(decision, "provider_metadata", {}) or {})
         self._trace.emit("agent.decision", {
             "observation_id": observation_id,
             "execution_id": execution.get("execution_id"),
@@ -2028,6 +2074,7 @@ class GGAAgentAdapter:
             "controller_id": execution.get("controller_id"),
             "execution_lifecycle_owner": owner,
             "lifecycle_state": lifecycle_state,
+            "action_purpose": action_purpose,
             "held_state": {key: value for key, value in held.items()
                 if key in {"keys", "buttons", "pointer"}},
             "held_state_confirmed": held_state_confirmed,
@@ -2284,6 +2331,12 @@ class GGAAgentAdapter:
         if isinstance(provider_metadata, Mapping):
             meta["provider_metadata"] = dict(provider_metadata)
         provider_meta = provider_metadata if isinstance(provider_metadata, Mapping) else {}
+        action_purpose = provider_meta.get("action_purpose")
+        lifecycle_state = provider_meta.get("lifecycle_state")
+        if action_purpose is not None:
+            meta["action_purpose"] = str(action_purpose)
+        if lifecycle_state is not None:
+            meta["lifecycle_state"] = str(lifecycle_state)
         gca_action_id = provider_meta.get("gca_action_id")
         request_id = request_id or provider_meta.get("script_request_id")
         script_execution_id = provider_meta.get("script_execution_id")
@@ -2308,6 +2361,8 @@ class GGAAgentAdapter:
                     "script_step_index": active_program.get("script_step_index"),
                     "script_id": active_program.get("script_id"),
                     "controller_id": active_program.get("controller_id"),
+                    "action_purpose": active_program.get("action_purpose"),
+                    "lifecycle_state": active_program.get("lifecycle_state"),
                     "request_id": active_program.get("request_id"),
                     "proposal_id": active_program.get("proposal_id"),
                     "mode": active_program.get("mode"),
@@ -2379,6 +2434,8 @@ class GGAAgentAdapter:
                 "actions": [dict(item) for item in actions],
                 "controller_id": getattr(proposal, "controller_id", None) or
                     getattr(self.harness, "controller_id", mode),
+                "action_purpose": action_purpose,
+                "lifecycle_state": lifecycle_state,
                 "candidate_id": getattr(proposal, "candidate_id", None),
                 "candidate_trial_id": getattr(proposal, "candidate_trial_id", None),
                 "candidate_context_key": getattr(proposal, "candidate_context_key", None),
@@ -2423,6 +2480,8 @@ class GGAAgentAdapter:
                   "script_id": script_id,
                   "controller_id": getattr(proposal, "controller_id", None) or
                       getattr(self.harness, "controller_id", mode),
+                  "action_purpose": action_purpose,
+                  "lifecycle_state": lifecycle_state,
                   "candidate_id": candidate_id,
                   "candidate_trial_id": candidate_trial_id,
                   "candidate_context_key": getattr(proposal, "candidate_context_key", None),
@@ -2673,10 +2732,16 @@ class GGAAgentAdapter:
                         discarded_pending = (pending_result, pending_observation_id,
                             pending_latency, discard_reason)
                         if self._trace is not None:
+                            discarded_decision = getattr(pending_result, "decision", pending_result)
+                            discarded_metadata = getattr(discarded_decision,
+                                "provider_metadata", None)
+                            discarded_action_id = (discarded_metadata.get("gca_action_id")
+                                if isinstance(discarded_metadata, Mapping) else None)
                             self._trace.emit("runtime.decision_discarded", {
                                 "latency_s": pending_latency,
                                 "decision_deadline_s": self.decision_timeout_s,
                                 "reason": discard_reason,
+                                "gca_action_id": discarded_action_id,
                             }, correlations={"observation_id": pending_observation_id}, critical=False)
                     else:
                         completed_pending_proposal = pending_result
@@ -2698,29 +2763,8 @@ class GGAAgentAdapter:
         else:
             if discarded_pending is not None:
                 discarded_proposal, discarded_observation_id, discarded_latency, discard_reason = discarded_pending
-                decision = getattr(discarded_proposal, "decision", discarded_proposal)
-                metadata = getattr(decision, "provider_metadata", None)
-                discarded_action_id = (metadata.get("gca_action_id")
-                    if isinstance(metadata, Mapping) else None)
-                if discarded_action_id:
-                    event = {"execution_id": f"discarded:{uuid.uuid4().hex}",
-                        "gca_action_id": str(discarded_action_id),
-                        "source_observation_id": discarded_observation_id,
-                        "pre_action_observation_id": discarded_observation_id,
-                        "state": "cancelled", "actual_input": False,
-                        "error": discard_reason}
-                    outcome = observation.action_outcome
-                    if outcome is None:
-                        outcome = ActionOutcome(completed=False,
-                            errors=("pending decision discarded before dispatch",),
-                            program_status="cancelled", program_reason=discard_reason,
-                            execution_events=(event,))
-                    else:
-                        outcome = replace(outcome, completed=False,
-                            errors=(*outcome.errors,
-                                "pending decision discarded before dispatch"),
-                            execution_events=(*outcome.execution_events, event))
-                    observation = replace(observation, action_outcome=outcome)
+                observation = self._attach_discarded_decision_feedback(
+                    observation, discarded_proposal, discarded_observation_id, discard_reason)
             started = time.monotonic()
             future = self.loop.submit(self._decide(observation))
             try:
@@ -2764,9 +2808,31 @@ class GGAAgentAdapter:
                     started_monotonic_s=started)
                 return self._skip(f"GCA decision failed: {type(exc).__name__}: {exc}")
             latency = time.monotonic() - started
+            expired = latency > self.decision_timeout_s
             self._emit_decision_timing(observation_id=observation.observation_id,
-                latency_s=latency, status="completed_within_budget",
+                latency_s=latency, status="expired" if expired else "completed_within_budget",
                 started_monotonic_s=started)
+            if expired:
+                reason = "decision_deadline_expired"
+                decision = getattr(proposal, "decision", proposal)
+                metadata = getattr(decision, "provider_metadata", None)
+                action_id = (metadata.get("gca_action_id")
+                    if isinstance(metadata, Mapping) else None)
+                if self._trace is not None:
+                    self._trace.emit("runtime.decision_discarded", {
+                        "latency_s": latency,
+                        "decision_deadline_s": self.decision_timeout_s,
+                        "reason": reason,
+                        "gca_action_id": action_id,
+                    }, correlations={"observation_id": observation.observation_id}, critical=False)
+                observation = self._attach_discarded_decision_feedback(
+                    observation, proposal, observation.observation_id, reason)
+                replacement_started = time.monotonic()
+                replacement_future = self.loop.submit(self._decide(observation))
+                self._set_pending_future(replacement_future, "decision")
+                self._pending_started_monotonic_s = replacement_started
+                self._pending_observation_id = observation.observation_id
+                return self._skip("gca_decision_deadline_expired_restart_pending")
         actions, mode, macro_proposal = self._program_for(proposal, observation)
         if actions:
             self._retain_pre_action_screenshot(observation)

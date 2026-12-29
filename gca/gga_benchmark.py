@@ -9339,3 +9339,23 @@ _VERSION_EXECUTION_PROFILES["V4.5.14-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.14"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.15-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.14-GCA-Starter"],
+    "starter_version": "V4.5.15",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.14-GCA-Starter"]["profile_description"] +
+        "; V4.5.15 enforces elapsed decision deadlines and records lifecycle attribution"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.15"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.16-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.15-GCA-Starter"],
+    "starter_version": "V4.5.16",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.15-GCA-Starter"]["profile_description"] +
+        "; V4.5.16 aligns strategic screenshots, response ordering, and lifecycle reward attribution"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.16"}
