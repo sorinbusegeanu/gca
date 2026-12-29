@@ -2948,6 +2948,25 @@ def test_gameplay_ucb_score_uses_visual_reward_statistics():
     assert with_visual_evidence == pytest.approx(without_visual_evidence + 0.06)
 
 
+def test_v4_decision_carries_distinct_gameplay_and_lifecycle_permissions():
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    policy._gameplay_keys = {"ArrowRight"}
+    policy._lifecycle_keys = ("Space",)
+    policy._start_keys = ()
+    policy._restart_keys = ()
+    policy._allow_mouse = False
+    policy._lifecycle_state = "active"
+
+    decision = policy._decision({"keys": ["ArrowRight"], "duration_ms": 200},
+        "ucb_exploration").decision
+
+    assert decision.provider_metadata["gcav4_control_permissions"] == {
+        "gameplay_keys": ["ArrowRight"], "lifecycle_keys": ["Space"],
+        "allow_mouse": False}
+
+
 def test_behaviour_outcome_payload_keeps_action_and_source_observation_ids():
     from agents._gcav4.gameplay import GcaV4GameplayMixin
 
@@ -4038,6 +4057,87 @@ def test_v9_descriptor_localization_runs_without_candidate_submission():
     assert controller.player is not None
     assert any(kind == "collect" and descriptor[0] == "orange"
         for kind, descriptor, _objects, _priority in controller.visible)
+
+
+def test_player_localization_debug_snapshot_exposes_candidates_and_decision_reason():
+    from agents._gcav4.behaviour import BehaviourController
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    controller.observe(_frame(), 1.25, previous_action_id="move-7", diagnostics=True,
+        observation_id="episode:frame-9")
+
+    diagnostics = controller.last_localization_diagnostics
+    assert diagnostics["source_observation_id"] == "episode:frame-9"
+    assert diagnostics["source_timestamp_s"] == 1.25
+    assert diagnostics["originating_action_id"] == "move-7"
+    assert diagnostics["active_player_descriptor"] == _strategy()["player"]["identity"]
+    assert diagnostics["selected_candidate"] is not None
+    assert diagnostics["accepted"] is True
+    assert diagnostics["rejection_reason"] is None
+    assert diagnostics["decision_reason"].startswith("accepted_")
+    assert diagnostics["candidates"]
+    candidate = diagnostics["candidates"][0]
+    assert {"candidate_id", "bbox", "confidence", "displacement",
+        "tracking_votes", "motion_votes", "action_alignment",
+        "temporal_correlation", "selected"} <= set(candidate)
+
+
+def test_player_tracking_reset_reason_is_carried_into_localization_diagnostics():
+    from agents._gcav4.behaviour import BehaviourController
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    replacement = _strategy()
+    replacement["player"]["identity"]["colour"] = "purple"
+    controller.install(replacement)
+    controller.observe(_frame(), 2.0, diagnostics=True, observation_id="reset:frame-1")
+
+    assert controller.last_localization_diagnostics[
+        "tracking_identity_reset_reason"] == "player_descriptor_changed"
+
+
+def test_localization_debug_event_keeps_observation_action_and_screenshot_correlation():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    policy.debug_dump_enabled = True
+    policy.behaviour.last_detection_metrics = {"detected_instances": 2}
+    policy.behaviour.last_localization_diagnostics = {
+        "source_observation_id": "episode:frame-4", "source_timestamp_s": 1.0,
+        "originating_action_id": "action-3", "active_player_descriptor": {},
+        "candidates": [], "selected_candidate": None, "accepted": False,
+        "rejection_reason": "no_descriptor_candidates",
+        "tracking_identity_reset_reason": None}
+    emitted = []
+    policy._emit_debug_event = lambda kind, payload, **correlation: emitted.append(
+        (kind, dict(payload), correlation))
+
+    policy._emit_player_localization_diagnostics(SimpleNamespace(
+        captured_at_monotonic_s=12.5), "episode:frame-4", "action-3")
+
+    kind, payload, correlation = emitted[0]
+    assert kind == "gcav4.perception_stage_detail"
+    assert payload["screenshot_observation_id"] == "episode:frame-4"
+    assert payload["screenshot_storage_event"] == "observation.captured"
+    assert payload["originating_action_id"] == "action-3"
+    assert payload["captured_at_monotonic_s"] == 12.5
+    assert correlation == {"observation_id": "episode:frame-4", "action_id": "action-3"}
+
+
+def test_localization_debug_event_is_not_emitted_when_debug_is_disabled():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    policy.behaviour.last_localization_diagnostics = {"accepted": False}
+    emitted = []
+    policy._emit_debug_event = lambda *args, **kwargs: emitted.append(args)
+
+    policy._emit_player_localization_diagnostics(SimpleNamespace(), "obs-1", None)
+
+    assert emitted == []
 
 
 def test_approach_scoring_uses_target_region_and_protects_region_occupancy():
@@ -6369,7 +6469,7 @@ def test_execution_status_requires_terminal_event_for_matching_gca_action_id():
     assert record["accepted_action"] == {"keys": ["ArrowRight"]}
 
 
-def test_action_interval_attribution_uses_original_action_and_overlap():
+def test_action_interval_attribution_requires_physical_completion_inside_interval():
     from types import SimpleNamespace
     from agents._gcav4.agent import GcaV4Policy
 
@@ -6383,9 +6483,9 @@ def test_action_interval_attribution_uses_original_action_and_overlap():
         completed)
     policy.explorer.arms.remove(arm)
 
-    assert [row["action_id"] for row in policy._confirmed_actions_between(.8, 1.0)] == [
-        "spanning"]
-    assert [row["action_id"] for row in policy._confirmed_actions_between(1.0, 1.4)] == [
+    assert policy._confirmed_actions_between(.8, 1.0) == []
+    assert policy._confirmed_actions_between(1.0, 1.4) == []
+    assert [row["action_id"] for row in policy._confirmed_actions_between(1.0, 1.5)] == [
         "spanning"]
     assert policy._confirmed_actions_between(1.5, 2.0) == []
 
@@ -7807,7 +7907,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.20-GCA-Starter"
+    assert label == "V4.5.23-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -10090,6 +10190,24 @@ def test_debug_inference_persists_exact_prepared_screenshot(tmp_path):
     prompt = json.loads((tmp_path / "prompt_000001.json").read_text())
     ref = prompt["images"][0]["image_url"]["url"]["asset"]
     assert (tmp_path / ref).read_bytes() == prepared
+
+
+def test_debug_capture_can_reuse_resolved_screenshot_bytes(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from agents._gcav4.debug_dump import AsyncDebugDumpWriter
+
+    image = _frame()
+    writer = AsyncDebugDumpWriter(tmp_path)
+    writer.capture_observation(SimpleNamespace(image_bytes=None,
+        observation_id="resolved-frame", t=2.0, episode_id="episode",
+        observation_index=7), image_bytes=image)
+    writer.close()
+
+    event = json.loads((tmp_path / "events.jsonl").read_text().splitlines()[0])
+    screenshot = tmp_path / event["screenshot_ref"]
+    assert event["observation_id"] == "resolved-frame"
+    assert screenshot.read_bytes() == image
 
 
 def test_strategy_response_log_preserves_request_source_timestamp():

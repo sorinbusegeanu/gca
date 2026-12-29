@@ -117,8 +117,10 @@ class AsyncDebugDumpWriter:
                 envelope["screenshot_ref"] = f"screenshots/{safe_observation_id}.{screenshot_extension}"
             self._queue.put_nowait(("event", envelope))
 
-    def capture_observation(self, observation: Any) -> None:
-        image = getattr(observation, "image_bytes", None)
+    def capture_observation(self, observation: Any, *,
+                            image_bytes: bytes | bytearray | None = None) -> None:
+        image = (image_bytes if isinstance(image_bytes, (bytes, bytearray)) else
+            getattr(observation, "image_bytes", None))
         observation_id = getattr(observation, "observation_id", None)
         if not isinstance(image, (bytes, bytearray)) or not observation_id:
             return

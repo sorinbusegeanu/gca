@@ -307,6 +307,10 @@ class GcaV4GameplayMixin:
         image = bytes(image or b"")
         if not image:
             return self._decision(None, "empty_observation")
+        if (self.debug_dump_enabled and self.debug_dump_writer is not None and
+                not isinstance(getattr(observation, "image_bytes", None),
+                    (bytes, bytearray))):
+            self._capture_debug_observation(observation, image_bytes=image)
         try:
             with Image.open(io.BytesIO(image)) as current_frame:
                 current_frame.load()
@@ -388,7 +392,9 @@ class GcaV4GameplayMixin:
             before_sequence = self.behaviour.evidence_sequence
             terminal_outcome = self.behaviour.observe(image, float(observation.t),
                 previous_step=previous.get("step"), previous_action_id=action_id,
-                physical=physical, observation_id=source_id)
+                physical=physical, observation_id=source_id,
+                diagnostics=self.debug_dump_enabled)
+            self._emit_player_localization_diagnostics(observation, source_id, action_id)
             self._lifecycle_observed_action_ids.add(action_id)
             self._pending_lifecycle_evidence.extend(copy.deepcopy(row)
                 for row in self.behaviour.evidence
@@ -420,7 +426,9 @@ class GcaV4GameplayMixin:
             transition_outcome = self.behaviour.observe(image, float(observation.t),
                 previous_step=previous.get("step"),
                 previous_action_id=previous.get("attempt_id"), physical=physical,
-                observation_id=source_id)
+                observation_id=source_id, diagnostics=self.debug_dump_enabled)
+            self._emit_player_localization_diagnostics(observation, source_id,
+                previous.get("attempt_id"))
             transition_evidence = [row for row in self.behaviour.evidence
                 if row.get("evidence_sequence", 0) > previous_sequence]
             transition_cpu_observed = True
@@ -496,9 +504,12 @@ class GcaV4GameplayMixin:
             outcome = self.behaviour.observe(image, float(observation.t),
                 previous_step=previous.get("step") if isinstance(previous, Mapping) else None,
                 previous_action_id=previous.get("attempt_id") if isinstance(previous, Mapping) else None,
-                physical=physical, observation_id=source_id)
+                physical=physical, observation_id=source_id,
+                diagnostics=self.debug_dump_enabled)
             self._emit_decision_stage_timing("visual_behaviour_observation", stage_started_at, source_id)
-        if self.debug_dump_enabled or self._trace_writer is not None:
+            self._emit_player_localization_diagnostics(observation, source_id,
+                previous.get("attempt_id") if isinstance(previous, Mapping) else None)
+        if not self.debug_dump_enabled and self._trace_writer is not None:
             self._emit_debug_event("gcav4.perception_stage_detail", {
                 **getattr(self.behaviour, "last_detection_metrics", {}),
                 "source_observation_id": source_id})
@@ -551,9 +562,14 @@ class GcaV4GameplayMixin:
             # the previous-action outcome was already processed under old guidance.
             stage_started_at = time.perf_counter()
             self.behaviour.observe(image, float(observation.t),
-                physical="unavailable", observation_id=source_id)
+                physical="unavailable", observation_id=source_id,
+                previous_action_id=(previous.get("attempt_id")
+                    if isinstance(previous, Mapping) else None),
+                diagnostics=self.debug_dump_enabled)
             self._emit_decision_stage_timing("visual_behaviour_relocalization",
                 stage_started_at, source_id)
+            self._emit_player_localization_diagnostics(observation, source_id,
+                previous.get("attempt_id") if isinstance(previous, Mapping) else None)
         self._publish_strategic_scheduler_snapshot(observation, active_gameplay=active)
         if isinstance(previous, Mapping) and self._action_records.get(
                 previous.get("attempt_id"), {}).get("status") == "pending":
@@ -1098,7 +1114,13 @@ class GcaV4GameplayMixin:
                     "gca_action_id": action_id,
                     "action_purpose": ("lifecycle" if note == "lifecycle_recovery"
                         else "gameplay"),
-                    "lifecycle_state": self._lifecycle_state})})()
+                    "lifecycle_state": self._lifecycle_state,
+                    "gcav4_control_permissions": {
+                        "gameplay_keys": sorted(getattr(self, "_gameplay_keys", ())),
+                        "lifecycle_keys": sorted(set(getattr(self, "_lifecycle_keys", ())) |
+                            set(getattr(self, "_start_keys", ())) |
+                            set(getattr(self, "_restart_keys", ()))),
+                        "allow_mouse": bool(getattr(self, "_allow_mouse", False))}})})()
 
     def _apply_strategic_measurements(self, parsed, source, observation):
         request_id = source.get("request_id")
@@ -1303,19 +1325,40 @@ class GcaV4GameplayMixin:
             self._gameplay_plan = parsed["gameplay_plan"]
         return result
 
-    def _emit_debug_event(self, event_type, payload):
+    def _emit_player_localization_diagnostics(self, observation, source_id,
+            action_id=None):
+        if not self.debug_dump_enabled:
+            return
+        diagnostics = getattr(self.behaviour, "last_localization_diagnostics", None)
+        if not isinstance(diagnostics, Mapping):
+            return
+        payload = {**getattr(self.behaviour, "last_detection_metrics", {}),
+            **dict(diagnostics), "source_observation_id": source_id,
+            "screenshot_observation_id": source_id,
+            "screenshot_storage_event": "observation.captured",
+            "captured_at_monotonic_s": getattr(
+                observation, "captured_at_monotonic_s", None)}
+        self._emit_debug_event("gcav4.perception_stage_detail", payload,
+            observation_id=source_id, action_id=action_id)
+
+    def _emit_debug_event(self, event_type, payload, *, observation_id=None,
+            action_id=None):
         writer = getattr(self, "debug_dump_writer", None)
         if writer is not None:
             try:
                 writer.submit_event(event_type, dict(payload), elapsed_s=float(
-                    getattr(self, "_last_observation_time", 0.0)))
+                    getattr(self, "_last_observation_time", 0.0)),
+                    observation_id=observation_id, action_id=action_id)
             except Exception:
                 pass
         trace_writer = getattr(self, "_trace_writer", None)
         if trace_writer is not None:
             try:
                 trace_writer.emit(event_type, dict(payload), elapsed_s=float(
-                    getattr(self, "_last_observation_time", 0.0)), critical=False)
+                    getattr(self, "_last_observation_time", 0.0)),
+                    correlations={key: value for key, value in {
+                        "observation_id": observation_id, "action_id": action_id}.items()
+                        if value is not None}, critical=False)
             except Exception:
                 pass
 

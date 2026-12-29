@@ -596,6 +596,13 @@ def test_adapter_waits_for_episode_cleanup_before_closing_trace(tmp_path, monkey
         row["payload"].get("execution_id") == "episode-end-execution"]
     assert len(terminal) == 1
     assert terminal[0]["payload"]["state"] == "interrupted"
+    feedback = [row for row in events if row["event_type"] ==
+        "action.execution_feedback" and row["payload"].get("execution_id") ==
+            "episode-end-execution"]
+    assert len(feedback) == 1
+    assert feedback[0]["payload"]["state"] == "interrupted"
+    assert feedback[0]["payload"]["gca_action_id"] == "episode-end-action"
+    assert feedback[0]["payload"]["actual_input"] is True
     assert adapter._active_program is None
 
 

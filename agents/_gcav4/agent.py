@@ -293,18 +293,25 @@ class GcaV4Policy(GcaV4GameplayMixin):
             if self.client is not None:
                 await self.client.close()
 
+    def _capture_debug_observation(self, observation, *, image_bytes=None) -> None:
+        writer = self.debug_dump_writer
+        if writer is None:
+            return
+        try:
+            if image_bytes is None:
+                writer.capture_observation(observation)
+            else:
+                writer.capture_observation(observation, image_bytes=image_bytes)
+        except Exception:
+            writer, self.debug_dump_writer = self.debug_dump_writer, None
+            if self.client is not None:
+                self.client.debug_writer = None
+            self._schedule_debug_writer_close(writer)
+
     async def decide(self, observation, **_kwargs):
         self._last_observation_time = float(observation.t)
         if self.debug_dump_writer is not None:
-            writer, self.debug_dump_writer = self.debug_dump_writer, None
-            try:
-                writer.capture_observation(observation)
-            except Exception:
-                if self.client is not None:
-                    self.client.debug_writer = None
-                self._schedule_debug_writer_close(writer)
-            else:
-                self.debug_dump_writer = writer
+            self._capture_debug_observation(observation)
         return await self._decide_native(observation)
 
     def strategy_controls(self):

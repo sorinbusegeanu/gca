@@ -398,7 +398,7 @@ def test_benchmark_defaults_to_gga_starter_and_exposes_other_suites() -> None:
     assert defaults.llm_img == 4
     from gca.gga_benchmark import resolve_registered_version
     assert resolve_registered_version(defaults.agent, defaults.benchmark_version) == \
-        "V4.5.20-GCA-Starter"
+        "V4.5.23-GCA-Starter"
     args = parser().parse_args(["--suite", "gga-practice", "--duration-s", "5", "--runs", "2"])
     assert args.duration_s == 5
     assert args.runs == 2
@@ -489,6 +489,62 @@ def test_v4_stdout_model_response_latency_reports_p50_and_p95():
         "model_response_time_p50=2.500000s\nmodel_response_time_p95=4.000000s")
     assert _format_model_response_latency(_model_response_latency_summary([])) == (
         "model_response_time_p50=N/A\nmodel_response_time_p95=N/A")
+
+
+def test_v4_trace_metrics_are_derived_from_persisted_events(tmp_path):
+    import json
+
+    from gca.gga_benchmark import _v4_trace_metrics
+
+    trace = tmp_path / "trace.jsonl"
+    events = [
+        {"event_type": "gca_v4.behaviour", "payload": {"player_located": True}},
+        {"event_type": "gca_v4.behaviour", "payload": {"player_located": False}},
+        {"event_type": "gca_v4.strategy", "payload": {"state": "completed",
+            "obsolete": True}},
+        {"event_type": "gca_v4.strategy", "payload": {"state": "completed",
+            "obsolete": False}},
+        {"event_type": "gca_v4.measurement", "payload": {"score": 4}},
+        {"event_type": "gca_v4.measurement", "payload": {"score": None}},
+        {"event_type": "gca_v4.behaviour", "payload": {"state": "outcome",
+            "outcomes": [{"achievement_confirmed": True, "outcome": "achievement_confirmed"},
+                {"achievement_confirmed": False, "outcome": "movement_away"}]}},
+    ]
+    trace.write_text("\n".join(json.dumps(event) for event in events), encoding="utf-8")
+
+    assert _v4_trace_metrics(trace) == {
+        "player_localization_rate": 50.0,
+        "obsolete_strategic_responses": 50.0,
+        "applied_numerical_score_measurements": 1,
+        "confirmed_objective_achievements": 1,
+        "movement_away_outcomes": 1,
+    }
+
+
+def test_v4_console_table_has_seven_metrics_dynamic_games_and_available_means():
+    from gca.gga_benchmark import _format_v4_console_table
+
+    runs = [{"games": [
+        {"game_id": "alpha", "raw_score": 100, "normalized_score": 0.5,
+         "v4_console_metrics": {"player_localization_rate": 50.0,
+             "obsolete_strategic_responses": 50.0,
+             "applied_numerical_score_measurements": 2,
+             "confirmed_objective_achievements": 1, "movement_away_outcomes": 2}},
+        {"game_id": "beta", "raw_score": None, "normalized_score": 0.3,
+         "v4_console_metrics": {"player_localization_rate": 100.0,
+             "obsolete_strategic_responses": 0.0,
+             "applied_numerical_score_measurements": 0,
+             "confirmed_objective_achievements": 0, "movement_away_outcomes": 0}},
+    ]}]
+
+    table = _format_v4_console_table(runs, ["alpha", "beta"])
+
+    assert table.splitlines()[0] == "| Metric | alpha | beta | Average |"
+    assert len(table.splitlines()) == 9
+    assert "| Raw gameplay score | 100 | N/A | 100 |" in table
+    assert "| Normalized score | 0.500 | 0.300 | 0.400 |" in table
+    assert "| Player localization rate (%) | 50.0% | 100.0% | 75.0% |" in table
+    assert "| Applied numerical score measurements | 2 | 0 | 1 |" in table
 
 
 def test_token_aggregation_keeps_unreported_usage_unavailable():

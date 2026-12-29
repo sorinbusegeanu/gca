@@ -151,6 +151,12 @@ class BehaviourController:
         self.motion_votes = {}
         self.motion_id = None
         self.localization_source = None
+        self.last_localization_diagnostics = None
+        self._localization_diagnostics_enabled = False
+        self._localization_candidate_details = {}
+        self._localization_rejection_reason = None
+        self._selected_localization_source = None
+        self.tracking_identity_reset_reason = None
         self.last_step = None
         self.viewport = (1, 1)
         self.now = 0.0
@@ -214,6 +220,7 @@ class BehaviourController:
         if localization_changed or pending_controls_changed:
             self.pending = None
         if localization_changed:
+            self.tracking_identity_reset_reason = "player_descriptor_changed"
             self.track_id = None
             self.track_votes.clear()
             self.action_intervals.clear()
@@ -521,6 +528,7 @@ class BehaviourController:
         self.environment_motion_confidence = 0.0
         self.spatial_context = ()
         self.motion_state = {"velocity": (0.0, 0.0), "heading_rad": None}
+        self.tracking_identity_reset_reason = "episode_context_reset"
         # Keep self.strategy, validated movement effects, and learned reliability.
 
     def _store_achievement_confirmation(self, identity, action_id, evidence):
@@ -569,6 +577,23 @@ class BehaviourController:
         return (float(end) >= float(action_start) - .05 and
             float(start) <= float(action_end) + .05 and float(end) >= float(start))
 
+    @staticmethod
+    def _localization_candidate_payload(item, source, *, candidate_id=None,
+            bbox_scale=1.0, displacement_scale=1.0):
+        bbox = (list(item.bbox) if item.bbox is not None else None)
+        displacement = (list(item.displacement)
+            if item.displacement is not None else None)
+        if bbox is not None and bbox_scale != 1.0:
+            bbox = [float(value) * bbox_scale for value in bbox]
+        if displacement is not None and displacement_scale != 1.0:
+            displacement = [float(value) * displacement_scale for value in displacement]
+        provenance = item.detector_provenance
+        return {"candidate_id": item.id if candidate_id is None else candidate_id,
+            "candidate_source": source,
+            "detector_provenance": (list(provenance) if provenance is not None else None),
+            "bbox": bbox, "confidence": float(item.confidence),
+            "displacement": displacement}
+
     def _player(self, objects, keys, action_interval=None):
         if not objects:
             self.last_descriptor_action_alignment = 0.0
@@ -590,6 +615,19 @@ class BehaviourController:
                         (hypot(*direction) * hypot(*delta)))
             votes[item.id] = prior + (max(0.0, alignment) if alignment is not None and
                 alignment >= .45 else 0.0)
+            if self._localization_diagnostics_enabled:
+                motion_value = self.motion_votes.get(item.id)
+                if motion_value is None:
+                    motion_value = next((value for identity, value in self.motion_votes.items()
+                        if isinstance(identity, tuple) and identity[-1] == item.id), None)
+                details = self._localization_candidate_payload(item, "descriptor")
+                details.update({"tracking_votes": votes[item.id],
+                    "motion_votes": motion_value[0] if isinstance(motion_value, tuple) else None,
+                    "action_alignment": alignment,
+                    "temporal_correlation": (bool(temporal_match)
+                        if action_interval is not None else None)})
+                details["temporal_correlation_checked"] = action_interval is not None
+                self._localization_candidate_details[f"descriptor:{item.id}"] = details
         self.track_votes.update(votes)
         if direction is not None and hypot(*direction):
             correlated = []
@@ -672,6 +710,32 @@ class BehaviourController:
                             (runner is None or score - votes[(runner.detector_provenance,
                                 runner.id)][0] >= .55)):
                         self.motion_id = identity
+        if self._localization_diagnostics_enabled:
+            for item in candidates:
+                identity = (item.detector_provenance, item.id)
+                score, history = self.motion_votes.get(identity,
+                    self.motion_votes.get(item.id, (0.0, frozenset())))
+                delta = item.displacement
+                temporal_match = self._displacement_matches_interval(item, action_interval)
+                alignment = None
+                direction = (tuple(sum(DIRECTION[row["direction"]][axis]
+                    for row in self.strategy["controls"]["movement"]
+                    if row["key"] in keys) for axis in (0, 1)) if keys else (0, 0))
+                if (temporal_match and delta is not None and
+                        1.7 <= hypot(*delta) <= 45 and hypot(*direction)):
+                    alignment = sum(a * b for a, b in zip(delta, direction)) / (
+                        hypot(*delta) * hypot(*direction))
+                details = self._localization_candidate_payload(item, "motion",
+                    candidate_id=f"{item.detector_provenance}:{item.id}",
+                    bbox_scale=scale, displacement_scale=scale)
+                details.update({"tracking_votes": self.track_votes.get(item.id, 0.0),
+                    "motion_votes": float(score), "motion_vote_directions": [list(row)
+                        for row in sorted(history)], "action_alignment": alignment,
+                    "temporal_correlation": (bool(temporal_match)
+                        if action_interval is not None else None),
+                    "temporal_correlation_checked": action_interval is not None})
+                self._localization_candidate_details[
+                    f"motion:{item.detector_provenance}:{item.id}"] = details
         candidate = next((item for item in candidates if
             (item.detector_provenance, item.id) == self.motion_id or
             item.id == self.motion_id), None)
@@ -691,13 +755,22 @@ class BehaviourController:
             self.motion_votes.pop(candidate.id, None)
             if self.motion_id in {identity, candidate.id}:
                 self.motion_id = None
+                if self._localization_diagnostics_enabled:
+                    self.tracking_identity_reset_reason = \
+                        "motion_candidate_below_confidence_threshold"
             return None
         return replace(candidate, point=tuple(point * scale for point in candidate.point),
             size=candidate.size * scale, confidence=confidence,
             displacement=displacement, bbox=bbox)
 
     def observe(self, image, now, *, previous_step=None, previous_action_id=None,
-                physical=None, observation_id=None):
+                physical=None, observation_id=None, diagnostics=False):
+        tracking_identity_before = self.track_id
+        self._localization_diagnostics_enabled = bool(diagnostics)
+        self._localization_candidate_details = {}
+        self._localization_rejection_reason = None
+        self._selected_localization_source = None
+        self.last_localization_diagnostics = None
         self.now = now
         self._expire_pending_achievement_confirmations(now)
         self.observation_id = str(observation_id) if observation_id is not None else None
@@ -734,9 +807,29 @@ class BehaviourController:
         if physical == "completed" and previous_step and previous_step.get("mouse_position"):
             self.cursor = tuple(previous_step["mouse_position"])
         if not self.strategy or not image:
+            if self._localization_diagnostics_enabled:
+                self.last_localization_diagnostics = {
+                    "source_observation_id": self.observation_id,
+                    "source_timestamp_s": float(now),
+                    "originating_action_id": previous_action_id,
+                    "accepted": False, "rejection_reason": "missing_strategy_or_screenshot",
+                    "decision_reason": "missing_strategy_or_screenshot",
+                    "candidates": [], "selected_candidate": None,
+                    "tracking_identity_reset_reason": self.tracking_identity_reset_reason}
+                self.tracking_identity_reset_reason = None
             return None
         frame = cv2.imdecode(np.frombuffer(image, np.uint8), cv2.IMREAD_COLOR)
         if frame is None:
+            if self._localization_diagnostics_enabled:
+                self.last_localization_diagnostics = {
+                    "source_observation_id": self.observation_id,
+                    "source_timestamp_s": float(now),
+                    "originating_action_id": previous_action_id,
+                    "accepted": False, "rejection_reason": "screenshot_decode_failed",
+                    "decision_reason": "screenshot_decode_failed",
+                    "candidates": [], "selected_candidate": None,
+                    "tracking_identity_reset_reason": self.tracking_identity_reset_reason}
+                self.tracking_identity_reset_reason = None
             return None
         self.candidate_frame = frame
         height, width = frame.shape[:2]
@@ -822,6 +915,9 @@ class BehaviourController:
                     if self.inconsistent_actions >= 3:
                         self.track_id = None
                         self.track_votes.clear()
+                        if self._localization_diagnostics_enabled:
+                            self.tracking_identity_reset_reason = \
+                                "repeated_inconsistent_action_displacement"
                         if motion_selected and candidate.detector_provenance is not None:
                             rejected_motion_id = (candidate.detector_provenance, candidate.id)
                             self.motion_votes.pop(rejected_motion_id, None)
@@ -842,23 +938,42 @@ class BehaviourController:
                 if candidate is not None and motion_selected:
                     self.player = candidate
                     self.localization_source = "action_correlated"
+                    self._selected_localization_source = "motion"
                 elif candidate is not None:
                     confidence = candidate.confidence * self.tracking_confidence
                     self.player = replace(candidate, confidence=confidence)
                     self.localization_source = ("visual_descriptor+action_correlated"
                         if movement_validated or action_correlated_descriptor else
                         "visual_descriptor")
+                    self._selected_localization_source = "descriptor"
             else:
                 if motion_player is not None and motion_player.confidence >= .55:
                     self.inconsistent_actions = 0
                     self.reacquisition_pending = False
                     self.player = motion_player
                     self.localization_source = "action_correlated"
+                    self._selected_localization_source = "motion"
+            if (self._localization_diagnostics_enabled and self.player is None and
+                    self._localization_rejection_reason is None):
+                candidate_sources = {row.get("candidate_source")
+                    for row in self._localization_candidate_details.values()}
+                self._localization_rejection_reason = (
+                    "reacquisition_not_confirmed" if self.reacquisition_pending else
+                    "repeated_inconsistent_action_displacement"
+                        if self.tracking_identity_reset_reason ==
+                            "repeated_inconsistent_action_displacement" else
+                    "descriptor_candidates_not_disambiguated"
+                        if "descriptor" in candidate_sources else
+                    "motion_candidates_below_confidence_threshold"
+                        if "motion" in candidate_sources else "no_visual_candidates")
         else:
             anchor = self.cursor if player["mode"] == "cursor" else player["anchor"]
             if anchor is not None:
                 self.player = Object(0, (anchor[0] * width, anchor[1] * height), 0, .95, None)
                 self.localization_source = player["mode"]
+                self._selected_localization_source = player["mode"]
+            elif self._localization_diagnostics_enabled:
+                self._localization_rejection_reason = "missing_localization_anchor"
         if self.player is not None:
             self.last_player_point = self.player.point
         if self.player is not None and self.player.confidence >= .65:
@@ -967,6 +1082,43 @@ class BehaviourController:
             if identity in visible_target_ids:
                 self.target_misses.pop(identity, None)
         self.targets()
+        if self._localization_diagnostics_enabled:
+            selected_candidate = None
+            if self.player is not None:
+                selected_candidate = {"candidate_source": self._selected_localization_source,
+                    "candidate_id": (self.player.id if self._selected_localization_source != "motion"
+                        else f"{self.player.detector_provenance}:{self.player.id}")}
+            candidates = list(self._localization_candidate_details.values())
+            for candidate_row in candidates:
+                candidate_row["selected"] = bool(selected_candidate and
+                    candidate_row.get("candidate_source") ==
+                        selected_candidate.get("candidate_source") and
+                    candidate_row.get("candidate_id") == selected_candidate.get("candidate_id"))
+                candidate_row["rejection_reason"] = (None if candidate_row["selected"] else
+                    self._localization_rejection_reason)
+            self.last_localization_diagnostics = {
+                "source_observation_id": self.observation_id,
+                "source_timestamp_s": float(now),
+                "originating_action_id": (str(previous_action_id)
+                    if previous_action_id is not None else None),
+                "active_player_descriptor": dict(player.get("identity") or {})
+                    if isinstance(player.get("identity"), dict) else None,
+                "player_mode": player.get("mode"),
+                "candidates": candidates,
+                "selected_candidate": selected_candidate,
+                "accepted": self.player is not None,
+                "rejection_reason": (None if self.player is not None else
+                    self._localization_rejection_reason or "no_candidate_selected"),
+                "decision_reason": (f"accepted_{self.localization_source}"
+                    if self.player is not None else
+                    self._localization_rejection_reason or "no_candidate_selected"),
+                "tracking_identity_before": tracking_identity_before,
+                "tracking_identity_reset_reason": self.tracking_identity_reset_reason,
+                "tracking_confidence": float(self.tracking_confidence),
+                "reacquisition_pending": bool(self.reacquisition_pending),
+                "localization_source": self.localization_source,
+            }
+            self.tracking_identity_reset_reason = None
         return self._feedback(physical, previous_action_id)
 
     def _feedback(self, physical, action_id=None):

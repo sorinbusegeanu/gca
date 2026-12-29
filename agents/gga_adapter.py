@@ -611,6 +611,37 @@ def _action_buttons(action: Mapping[str, Any]) -> list[str]:
     return [buttons] if isinstance(buttons, str) else [str(button) for button in buttons]
 
 
+def _validate_v4_action_permissions(actions: Sequence[Mapping[str, Any]],
+                                    provider_metadata: Mapping[str, Any] | None) -> None:
+    """Fail closed at dispatch for a V4 decision carrying runtime permissions."""
+    metadata = provider_metadata if isinstance(provider_metadata, Mapping) else {}
+    permissions = metadata.get("gcav4_control_permissions")
+    if not isinstance(permissions, Mapping):
+        return
+    gameplay_keys = {str(key).casefold() for key in permissions.get("gameplay_keys", ())}
+    lifecycle_keys = {str(key).casefold() for key in permissions.get("lifecycle_keys", ())}
+    purpose = str(metadata.get("action_purpose") or "gameplay").casefold()
+    allowed_keys = gameplay_keys | (lifecycle_keys if purpose == "lifecycle" else set())
+    for action in actions:
+        if not isinstance(action, Mapping):
+            continue
+        invalid_keys = sorted({key for key in _action_keys(action)
+            if key.casefold() not in allowed_keys})
+        if invalid_keys:
+            raise ValueError(
+                f"V4 keyboard controls {invalid_keys!r} are not permitted for {purpose}")
+        kind = str(action.get("action") or "")
+        uses_mouse = bool(_action_buttons(action) or _action_has_pointer_motion(action) or
+            kind in {"click", "click_hold", "drag", "mouse_move", "move", "scroll"} or
+            int(action.get("wheel", 0) or 0))
+        if kind in {"lumine_chunk", "gamescaling_chunk"}:
+            uses_mouse = uses_mouse or any(
+                isinstance(step, Mapping) and int(step.get("wheel", 0) or 0)
+                for step in action.get("steps", ()))
+        if uses_mouse and not bool(permissions.get("allow_mouse", False)):
+            raise ValueError("V4 mouse input is not permitted by runtime controls")
+
+
 def _dispatch_provenance(event: dict[str, Any], action: Mapping[str, Any],
                          execution: Mapping[str, Any], action_index: int, input_index: int,
                          dispatch_time: float, game_time: float | None, source: str) -> dict[str, Any]:
@@ -706,6 +737,15 @@ def _confirmed_execution_timing(execution: Mapping[str, Any],
         start_time = None
     if not isinstance(end_time, (int, float)):
         end_time = None
+    termination_source = execution.get("termination_timing_source")
+    if (end_time is None and end_frame is not None and
+            isinstance(frame, (int, float)) and float(frame) >= float(end_frame) and
+            termination_source == "runtime_program_horizon_confirmed"):
+        # The runtime confirms completion at this exact episode frame but may
+        # only report it on a later screenshot. Anchor host-monotonic time to
+        # that observation and the known frame interval instead of treating the
+        # later feedback-observation time as the physical completion time.
+        end_time = float(observed_at) - (float(frame) - float(end_frame)) / max(1.0, fps)
     return {"started_frame": int(start_frame) if start_frame is not None else None,
         "start_frame_confirmed": bool(execution.get("start_frame_confirmed")),
         "start_frame_timing_source": execution.get("start_frame_timing_source"),
@@ -713,7 +753,7 @@ def _confirmed_execution_timing(execution: Mapping[str, Any],
         "started_at_monotonic_s": float(start_time) if start_time is not None else None,
         "terminated_at_monotonic_s": float(end_time) if end_time is not None else None,
         "expected_duration_ms": duration_ms,
-        "termination_timing_source": execution.get("termination_timing_source")}
+        "termination_timing_source": termination_source}
 
 
 def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | None,
@@ -763,6 +803,8 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
             "observed_at_monotonic_s": observed_at,
             "terminated_at_monotonic_s": (timing["terminated_at_monotonic_s"]
                 if program_state == "completed" else None),
+            "completed_at_monotonic_s": (timing["terminated_at_monotonic_s"]
+                if program_state == "completed" else None),
             "terminated_frame": (timing["terminated_frame"]
                 if program_state == "completed" else None),
             "termination_timing_source": (timing["termination_timing_source"]
@@ -804,7 +846,8 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
             "start_frame_timing_source": timing["start_frame_timing_source"],
             "observed_frame": frame,
             "observed_at_monotonic_s": observed_at,
-            "completed_at_monotonic_s": observed_at if program_state == "completed" else None,
+            "completed_at_monotonic_s": (timing["terminated_at_monotonic_s"]
+                if program_state == "completed" else None),
             "terminated_at_monotonic_s": (timing["terminated_at_monotonic_s"]
                 if program_state == "completed" else None),
             "terminated_frame": (timing["terminated_frame"]
@@ -1385,9 +1428,8 @@ class GGAAgentAdapter:
                 game_id, context, previous_future, previous_kind)), "episode_transition")
             return
 
+        self._terminalize_program_at_episode_end()
         if self._trace is not None:
-            self._emit_program_terminal("interrupted", "episode ended before program completion")
-            self._active_program = None
             self._executor_shutdown_verified = had_prior_episode
             self._close_trace()
         self._open_trace(game_id)
@@ -1425,8 +1467,7 @@ class GGAAgentAdapter:
             finally:
                 self._gca_activated = False
                 self._gca_activation_started = False
-        self._emit_program_terminal("interrupted", "episode ended before program completion")
-        self._active_program = None
+        self._terminalize_program_at_episode_end()
         if self._trace is not None:
             self._executor_shutdown_verified = True
             self._close_trace()
@@ -1999,6 +2040,36 @@ class GGAAgentAdapter:
                               "proposal_id": record.get("proposal_id")}, critical=True)
         self._active_program = None
 
+    def _terminalize_program_at_episode_end(self) -> None:
+        """Close any native program that cannot receive another observation."""
+        program = self._active_program
+        if not isinstance(program, Mapping):
+            return
+        reason = "episode ended before program completion"
+        self._emit_program_terminal("interrupted", reason)
+        if self._trace is None:
+            return
+        input_state = program.get("input_event_state")
+        confirmed = (input_state.get("confirmed", ())
+            if isinstance(input_state, Mapping) else ())
+        event = {"execution_id": program.get("execution_id"),
+            "gca_action_id": program.get("gca_action_id"),
+            "script_execution_id": program.get("script_execution_id"),
+            "script_step_index": program.get("script_step_index"),
+            "script_id": program.get("script_id"),
+            "request_id": program.get("request_id"),
+            "proposal_id": program.get("proposal_id"),
+            "controller_id": program.get("controller_id"),
+            "pre_action_observation_id": program.get("source_observation_id"),
+            "source_observation_id": program.get("source_observation_id"),
+            "state": "interrupted", "actual_input": bool(confirmed),
+            "physical_dispatch_ids": sorted(str(value) for value in confirmed),
+            "action_purpose": program.get("action_purpose"),
+            "lifecycle_state": program.get("lifecycle_state"), "error": reason}
+        self._trace.emit("action.execution_feedback", event,
+            correlations={key: event[key] for key in ("execution_id", "gca_action_id",
+                "pre_action_observation_id") if event.get(key)}, critical=True)
+
     async def _decide(self, observation: HarnessObservation) -> Any:
         decide = getattr(self.harness, "decide", None)
         if decide is not None:
@@ -2140,6 +2211,9 @@ class GGAAgentAdapter:
         # only authority that dispatches it and clears held inputs.
         if isinstance(action.get("duration"), (int, float)):
             action["duration"] = min(.2, max(.05, float(action["duration"])))
+        provider_metadata = previous.get("provider_metadata")
+        if isinstance(provider_metadata, Mapping):
+            _validate_v4_action_permissions([action], provider_metadata)
         info = dict(getattr(obs, "info", None) or getattr(obs, "public_info", None) or {})
         if info.get("width") and info.get("height"):
             width, height = int(info["width"]), int(info["height"])
@@ -2150,6 +2224,14 @@ class GGAAgentAdapter:
         observation_id = f"{self.episode_id}:{getattr(obs, 'frame', 0)}"
         meta = {"source": "gca", "owner": "cpu", "reason": "decision_pending_cpu_fallback",
                 "observation_id": observation_id}
+        action_purpose = previous.get("action_purpose")
+        lifecycle_state = previous.get("lifecycle_state")
+        if action_purpose is not None:
+            meta["action_purpose"] = action_purpose
+        if lifecycle_state is not None:
+            meta["lifecycle_state"] = lifecycle_state
+        if isinstance(provider_metadata, Mapping):
+            meta["provider_metadata"] = dict(provider_metadata)
         fallback = canonical_actions_to_gga([action], runtime=self.runtime,
             width=width, height=height, meta=meta)
         allowed = {str(getattr(item, "name", "")) for item in tools or ()}
@@ -2165,6 +2247,10 @@ class GGAAgentAdapter:
             "candidate_context_key": previous.get("candidate_context_key"),
             "observation_id": observation_id, "submitted_at_monotonic_s": time.monotonic(),
             "mode": "cpu", "scene_id": None, "pending_fallback": True,
+            "action_purpose": action_purpose, "lifecycle_state": lifecycle_state,
+            "gcav4_control_permissions": previous.get("gcav4_control_permissions"),
+            "provider_metadata": dict(provider_metadata)
+                if isinstance(provider_metadata, Mapping) else {},
         }
         return fallback
 
@@ -2337,6 +2423,7 @@ class GGAAgentAdapter:
         if isinstance(provider_metadata, Mapping):
             meta["provider_metadata"] = dict(provider_metadata)
         provider_meta = provider_metadata if isinstance(provider_metadata, Mapping) else {}
+        _validate_v4_action_permissions(actions, provider_meta)
         action_purpose = provider_meta.get("action_purpose")
         lifecycle_state = provider_meta.get("lifecycle_state")
         if action_purpose is not None:
@@ -2488,6 +2575,9 @@ class GGAAgentAdapter:
                       getattr(self.harness, "controller_id", mode),
                   "action_purpose": action_purpose,
                   "lifecycle_state": lifecycle_state,
+                  "gcav4_control_permissions": provider_meta.get(
+                      "gcav4_control_permissions"),
+                  "provider_metadata": dict(provider_meta),
                   "candidate_id": candidate_id,
                   "candidate_trial_id": candidate_trial_id,
                   "candidate_context_key": getattr(proposal, "candidate_context_key", None),
@@ -2919,6 +3009,8 @@ class GGAAgentAdapter:
                 self._gca_activated = False
                 self._gca_activation_started = False
                 self._gca_activation_attempted = False
+        self._terminalize_program_at_episode_end()
+        self._previous_execution = None
         self._executor_shutdown_verified = self.episode_id is not None
         self._close_trace()
         if self._screenshot_persist_executor is not None:
