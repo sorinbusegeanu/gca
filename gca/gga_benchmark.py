@@ -9359,3 +9359,23 @@ _VERSION_EXECUTION_PROFILES["V4.5.16-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.16"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.17-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.16-GCA-Starter"],
+    "starter_version": "V4.5.17",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.16-GCA-Starter"]["profile_description"] +
+        "; V4.5.17 preserves terminal gameplay evidence and traces strategic preparation and action scores"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.17"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.18-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.17-GCA-Starter"],
+    "starter_version": "V4.5.18",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.17-GCA-Starter"]["profile_description"] +
+        "; V4.5.18 validates all V9 response fields, measurements, identifiers, effects, failures, and collection limits"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.18"}

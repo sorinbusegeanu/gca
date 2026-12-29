@@ -313,12 +313,18 @@ class Strategy:
         }
 
     @staticmethod
-    def _prepare_frames(entries, *, max_images, candidates=(), source_observation_id=None):
+    def _prepare_frames(entries, *, max_images, candidates=(), source_observation_id=None,
+                        timing=None):
         """Prepare selected screenshots off-thread, preserving chronological order."""
         from .strategic_images import prepare_strategic_screenshot
 
+        frame_timings = {}
+        selection_started_at = time.perf_counter()
         ordered = Strategy._select_representative_frames(entries, max_images=max_images)
+        frame_timings["screenshot_selection_ms"] = (time.perf_counter() -
+            selection_started_at) * 1000.0
         prepared = []
+        image_started_at = time.perf_counter()
         with TemporaryDirectory(prefix="gca-v9-images-") as directory:
             root = Path(directory)
             for index, entry in enumerate(ordered):
@@ -342,6 +348,10 @@ class Strategy:
                     path = annotated_path
                 image_path = prepare_strategic_screenshot(path, root)
                 prepared.append((identifier, image_path.read_bytes(), context_id))
+        frame_timings["screenshot_processing_ms"] = (time.perf_counter() -
+            image_started_at) * 1000.0
+        if timing is not None:
+            timing.update(frame_timings)
         return prepared
 
     @staticmethod
@@ -576,17 +586,20 @@ class Strategy:
     @staticmethod
     def _snapshot(policy, observation, outcome_cursor=None, *,
             source_observation_id=None, source_timestamp_s=None):
+        snapshot_started_at = time.perf_counter()
         game = policy._context.game
         notes = getattr(getattr(getattr(game, "player", None), "context", None),
             "control_notes", "")
         keys, buttons = policy.strategy_controls()
         guidance = copy.deepcopy(policy.behaviour.strategy or {})
         player = policy.behaviour.player
+        feedback_started_at = time.perf_counter()
         feedback = Strategy._gameplay_feedback(policy, outcome_cursor=outcome_cursor,
             source_observation_id=(source_observation_id or
                 str(getattr(observation, "observation_id", "") or "") or None),
             source_timestamp_s=(source_timestamp_s if source_timestamp_s is not None
                 else float(observation.t)))
+        feedback_assembly_ms = (time.perf_counter() - feedback_started_at) * 1000.0
         outcome_cursor_end = feedback.pop("outcome_cursor_end", outcome_cursor or 0)
         measurements = copy.deepcopy(policy._last_measurements or {})
         controls = {"bindings": guidance.get("controls"),
@@ -595,7 +608,7 @@ class Strategy:
             "persistent_guidance": guidance.get("guidance", []),
             "persistent_semantic": getattr(policy, "_persistent_memory", ""),
             "episode": copy.deepcopy(getattr(policy, "_episode_memory", []))}
-        return {
+        snapshot = {
             "game_name": (getattr(game, "game_name", None) or getattr(game, "name", None) or
                 getattr(game, "game_id", None) or "unknown"),
             "game_rules": str(getattr(game, "game_rules", "") or
@@ -609,6 +622,60 @@ class Strategy:
             "v9_objects": copy.deepcopy(getattr(policy, "_v9_objects", {})),
             "_outcome_cursor_end": outcome_cursor_end,
         }
+        snapshot["_preparation_timings_ms"] = {
+            "snapshot_build_ms": (time.perf_counter() - snapshot_started_at) * 1000.0,
+            "feedback_assembly_ms": feedback_assembly_ms}
+        return snapshot
+
+    @staticmethod
+    def _freeze_snapshot_policy(policy):
+        """Copy the mutable policy fields needed by snapshot assembly once."""
+        from types import SimpleNamespace
+
+        behavior = policy.behaviour
+        feedback_started_at = time.perf_counter()
+        frozen_behavior = SimpleNamespace(
+            strategy=copy.deepcopy(getattr(behavior, "strategy", None)),
+            visible=copy.deepcopy(getattr(behavior, "visible", ())),
+            player=copy.deepcopy(getattr(behavior, "player", None)),
+            viewport=tuple(getattr(behavior, "viewport", (0, 0))),
+            localization_source=getattr(behavior, "localization_source", None),
+            perception_counts=copy.deepcopy(getattr(behavior, "perception_counts", {})),
+            selected_target=copy.deepcopy(getattr(behavior, "selected_target", None)),
+            navigation_plan=copy.deepcopy(getattr(behavior, "navigation_plan", {})),
+            target_failures=copy.deepcopy(getattr(behavior, "target_failures", {})),
+            evidence=copy.deepcopy(list(getattr(behavior, "evidence", ()))),
+            blocked_transition_history=copy.deepcopy(getattr(
+                behavior, "blocked_transition_history", ())),
+            _effective_priority=lambda _descriptor, priority: priority)
+        feedback_copy_ms = (time.perf_counter() - feedback_started_at) * 1000.0
+
+        copy_started_at = time.perf_counter()
+        context = getattr(policy, "_context", None)
+        game = getattr(context, "game", None) or SimpleNamespace()
+        game_player = getattr(game, "player", None)
+        player_context = getattr(game_player, "context", None)
+        control_reader = getattr(policy, "strategy_controls", None)
+        keys, buttons = control_reader() if callable(control_reader) else (set(), set())
+        frozen_game = SimpleNamespace(
+            game_name=getattr(game, "game_name", None),
+            name=getattr(game, "name", None), game_id=getattr(game, "game_id", None),
+            game_rules=getattr(game, "game_rules", ""),
+            description=getattr(game, "description", ""),
+            player=SimpleNamespace(context=SimpleNamespace(
+                control_notes=str(getattr(player_context, "control_notes", "") or ""))))
+        frozen = SimpleNamespace(
+            _context=SimpleNamespace(game=frozen_game), behaviour=frozen_behavior,
+            _last_measurements=copy.deepcopy(getattr(policy, "_last_measurements", None)),
+            _gameplay_plan=str(getattr(policy, "_gameplay_plan", "") or ""),
+            _objective_indicators=copy.deepcopy(getattr(policy, "_objective_indicators", [])),
+            _persistent_memory=copy.deepcopy(getattr(policy, "_persistent_memory", "")),
+            _episode_memory=copy.deepcopy(getattr(policy, "_episode_memory", [])),
+            _v9_objects=copy.deepcopy(getattr(policy, "_v9_objects", {})),
+            _strategic_max_words=int(getattr(policy, "_strategic_max_words", 300)),
+            client=SimpleNamespace(model=getattr(getattr(policy, "client", None), "model", "gca-v8")),
+            strategy_controls=lambda: (set(keys), set(buttons)))
+        return frozen, feedback_copy_ms, (time.perf_counter() - copy_started_at) * 1000.0
 
     @staticmethod
     def _build_prompt(snapshot):
@@ -896,7 +963,9 @@ class Strategy:
 
     @staticmethod
     def _prepare_request(snapshot, entries, max_images):
+        timings = snapshot.setdefault("_preparation_timings_ms", {})
         prompt_module = prompt_v8 if snapshot.get("prompt_variant", "v9") == "v8" else prompt_v9
+        prompt_started_at = time.perf_counter()
         system_prompt = prompt_module.SYSTEM.format(max_words=snapshot["max_words"])
         bootstrap = ""
         context_messages = ()
@@ -907,9 +976,48 @@ class Strategy:
         prompt = Strategy._build_prompt(snapshot)
         prompt, input_tokens = Strategy._fit_text_budget(system_prompt, prompt,
             model=snapshot["model"], context_messages=context_messages)
+        timings["prompt_construction_ms"] = (time.perf_counter() -
+            prompt_started_at) * 1000.0
+        frame_timings = {}
         images = Strategy._prepare_frames(entries, max_images=max_images,
-            candidates=(), source_observation_id=snapshot.get("source_observation_id"))
+            candidates=(),
+            source_observation_id=snapshot.get("source_observation_id"),
+            timing=frame_timings)
+        timings.update(frame_timings)
         return system_prompt, prompt, images, input_tokens, (), bootstrap
+
+    async def _prepare_snapshot_and_request(self, client, frozen_policy, observation,
+            entries, *, max_images, request_id, elapsed_s, source, policy,
+            outcome_cursor, source_observation_id, feedback_copy_ms,
+            snapshot_capture_ms):
+        snapshot_started_at = time.perf_counter()
+        snapshot = await asyncio.to_thread(self._snapshot, frozen_policy, observation,
+            outcome_cursor=outcome_cursor,
+            source_observation_id=source_observation_id,
+            source_timestamp_s=source["source_timestamp_s"])
+        snapshot["prompt_variant"] = self.prompt_variant
+        feedback_count = len(snapshot["feedback"]["behaviour_outcomes"])
+        source["feedback_count"] = feedback_count
+        source["outcome_cursor_end"] = snapshot.get("_outcome_cursor_end", outcome_cursor)
+        snapshot_timings = snapshot.pop("_preparation_timings_ms", {})
+        policy._emit_debug_event("gcav4.strategic_preparation_timing", {
+            "stage": "snapshot_assembly", "request_id": request_id,
+            "source_observation_id": source_observation_id,
+            "feedback_copy_ms": round(feedback_copy_ms, 3),
+            "other_snapshot_capture_ms": round(max(0.0,
+                snapshot_capture_ms - feedback_copy_ms), 3),
+            "snapshot_worker_ms": round((time.perf_counter() -
+                snapshot_started_at) * 1000.0, 3),
+            **{key: round(float(value), 3) for key, value in snapshot_timings.items()}})
+        return await self._prepare_and_request(client, snapshot, entries,
+            max_images=max_images, request_id=request_id, elapsed_s=elapsed_s,
+            source_observation_id=source_observation_id, request_metadata=source,
+            on_prepared=lambda metadata: policy._emit_debug_event("model.request.created", {
+                **metadata, "state": "started", "request_sent": True}),
+            on_timing=lambda payload: policy._emit_debug_event(
+                "gcav4.strategic_preparation_timing", {
+                    **payload, "request_id": request_id,
+                    "source_observation_id": source_observation_id}))
 
     @staticmethod
     def _input_token_counter(model="gca-v8", tokenizer=None):
@@ -946,7 +1054,8 @@ class Strategy:
 
     async def _prepare_and_request(self, client, snapshot, entries, *, max_images,
                                    request_id, elapsed_s, source_observation_id=None,
-                                   request_metadata=None, on_prepared=None):
+                                   request_metadata=None, on_prepared=None,
+                                   on_timing=None):
         snapshot = {**snapshot, "source_observation_id": source_observation_id}
         prepared = await asyncio.to_thread(self._prepare_request, snapshot, entries,
             max_images)
@@ -973,6 +1082,10 @@ class Strategy:
             request_metadata["prepared_prompt_text_tokens"] = input_tokens
         if on_prepared is not None:
             on_prepared(request_metadata)
+        if on_timing is not None:
+            on_timing({"stage": "asynchronous_screenshot_prompt_preparation",
+                **{key: round(float(value), 3) for key, value in
+                    snapshot.get("_preparation_timings_ms", {}).items()}})
         reply, latency = await self._request(client, prompt,
             tuple(row[1] for row in prepared_images), system_prompt=system_prompt,
             max_words=snapshot["max_words"],
@@ -981,30 +1094,29 @@ class Strategy:
             elapsed_s=elapsed_s, visual_candidates=candidate_metadata,
             prompt_variant=snapshot.get("prompt_variant", "v9"),
             text_context_messages=([{"role": "user", "content": bootstrap}]
-                if bootstrap else None))
+                if bootstrap else None), on_timing=on_timing,
+            objective_indicators=snapshot.get("objective_indicators", ()))
         return ((reply, latency), input_tokens,
             tuple(row[0] for row in prepared_images), candidate_metadata)
 
     async def _request(self, client, prompt, frames, *, system_prompt=None, max_words,
                        request_id=None, observation_ids=(), elapsed_s=None,
                        visual_candidates=(), prompt_variant="v9",
-                       text_context_messages=None):
+                       text_context_messages=None, on_timing=None,
+                       objective_indicators=()):
         prompt_module = prompt_v8 if str(prompt_variant).casefold() == "v8" else prompt_v9
         system_prompt = system_prompt or prompt_module.SYSTEM.format(max_words=max_words)
         with TemporaryDirectory(prefix="gca-v9-") as directory:
-            paths = []
-            for index, frame in enumerate(frames):
-                path = Path(directory) / f"{index}.jpg"
-                path.write_bytes(frame)
-                paths.append(path)
+            payload_started_at = time.perf_counter()
+            paths, prompt_record = await asyncio.to_thread(
+                Strategy._write_request_payload, directory, tuple(frames),
+                system_prompt, prompt, text_context_messages)
+            if on_timing is not None:
+                on_timing({"stage": "provider_payload_preparation",
+                    "duration_ms": round((time.perf_counter() -
+                        payload_started_at) * 1000.0, 3)})
             writer = getattr(client, "debug_writer", None)
             started = time.monotonic()
-            prompt_record = {"system_prompt": system_prompt,
-                "text_context_messages": copy.deepcopy(text_context_messages or []),
-                "prompt": prompt,
-                "images": [{"type": "image_url", "image_url": {
-                    "url": "data:image/jpeg;base64," + base64.b64encode(
-                        bytes(frame)).decode("ascii")}} for frame in frames]}
             metadata = {"request_id": request_id,
                 "episode_id": getattr(getattr(client, "context", None), "episode_id", None),
                 "elapsed_s": elapsed_s, "request_started_monotonic": started,
@@ -1023,8 +1135,11 @@ class Strategy:
                             metadata=debug_metadata)
                     except Exception:
                         debug_request_id = None
+                schema = (prompt_module.response_schema(max_words,
+                    objective_indicators=objective_indicators)
+                    if prompt_module is prompt_v9 else prompt_module.response_schema(max_words))
                 reply, latency = await client.run_structured(prompt=prompt, image_paths=paths,
-                    schema=prompt_module.response_schema(max_words), system_prompt=system_prompt,
+                    schema=schema, system_prompt=system_prompt,
                     text_context_messages=text_context_messages)
             except BaseException as error:
                 if writer is not None:
@@ -1084,6 +1199,22 @@ class Strategy:
                         pass
             return reply, latency
 
+    @staticmethod
+    def _write_request_payload(directory, frames, system_prompt, prompt,
+                               text_context_messages):
+        paths = []
+        for index, frame in enumerate(frames):
+            path = Path(directory) / f"{index}.jpg"
+            path.write_bytes(frame)
+            paths.append(path)
+        prompt_record = {"system_prompt": system_prompt,
+            "text_context_messages": copy.deepcopy(text_context_messages or []),
+            "prompt": prompt,
+            "images": [{"type": "image_url", "image_url": {
+                "url": "data:image/jpeg;base64," + base64.b64encode(
+                    bytes(frame)).decode("ascii")}} for frame in frames]}
+        return paths, prompt_record
+
     def submit(self, policy, observation, *, active):
         generation = policy._score_context_generation
         if self.context_generation is not None and self.context_generation != generation:
@@ -1138,20 +1269,26 @@ class Strategy:
         entries.sort(key=lambda row: float(row[0]))
         source_timestamp_s, source_observation_id, source_frame, source_generation = \
             entries[-1][:4]
-        snapshot = self._snapshot(policy, observation, outcome_cursor=self.outcome_cursor,
-            source_observation_id=source_observation_id,
-            source_timestamp_s=source_timestamp_s)
-        snapshot["prompt_variant"] = self.prompt_variant
-        feedback_count = len(snapshot["feedback"]["behaviour_outcomes"])
-        source = {"request_id": uuid4().hex,
+        request_id = uuid4().hex
+        snapshot_capture_started_at = time.perf_counter()
+        frozen_policy, feedback_copy_ms, other_snapshot_capture_ms = \
+            self._freeze_snapshot_policy(policy)
+        snapshot_capture_ms = (time.perf_counter() - snapshot_capture_started_at) * 1000.0
+        policy._emit_debug_event("gcav4.strategic_preparation_timing", {
+            "stage": "synchronous_snapshot_capture", "request_id": request_id,
+            "source_observation_id": source_observation_id,
+            "feedback_copy_ms": round(feedback_copy_ms, 3),
+            "other_snapshot_capture_ms": round(other_snapshot_capture_ms, 3),
+            "synchronous_snapshot_capture_ms": round(snapshot_capture_ms, 3)})
+        source = {"request_id": request_id,
             "request_type": f"strategic_{self.prompt_variant}",
             "prompt_variant": self.prompt_variant,
             "source_observation_id": source_observation_id,
             "model": getattr(policy, "strategic_model_id", None),
             "source_timestamp_s": source_timestamp_s,
-            "started_at": time.monotonic(), "feedback_count": feedback_count,
+            "started_at": time.monotonic(), "feedback_count": None,
             "outcome_cursor_start": self.outcome_cursor,
-            "outcome_cursor_end": snapshot.get("_outcome_cursor_end", self.outcome_cursor),
+            "outcome_cursor_end": self.outcome_cursor,
             "image_index": [{"observation_id": row[1], "context_id": row[3]}
                 for row in entries],
             "source_viewport": tuple(policy.behaviour.viewport),
@@ -1172,12 +1309,19 @@ class Strategy:
             self.next_at = deadline
         else:
             self.next_at = now
-        self.inflight = asyncio.create_task(self._prepare_and_request(policy.client, snapshot,
-            tuple(entries), max_images=self.max_images, request_id=source["request_id"],
-            elapsed_s=now, source_observation_id=source_observation_id,
-            request_metadata=source,
-            on_prepared=lambda metadata: policy._emit_debug_event("model.request.created", {
-                **metadata, "state": "started", "request_sent": True})),
+        # Build feedback and the final prompt snapshot from copied state in a
+        # worker. Scheduling state and single-flight ownership are established
+        # synchronously above, so later observations cannot alter this request.
+        from types import SimpleNamespace
+        self.inflight = asyncio.create_task(self._prepare_snapshot_and_request(
+            policy.client, frozen_policy, SimpleNamespace(t=now,
+                observation_id=source_observation_id),
+            tuple(entries), max_images=self.max_images, request_id=request_id,
+            elapsed_s=now, source=source, policy=policy,
+            outcome_cursor=self.outcome_cursor,
+            source_observation_id=source_observation_id,
+            feedback_copy_ms=feedback_copy_ms,
+            snapshot_capture_ms=snapshot_capture_ms),
             name="gca-v9-strategy")
 
     @staticmethod
@@ -1237,7 +1381,11 @@ class Strategy:
                 raise ValueError("duplicate V9 measurement response")
             stale_context = (source.get("obsolete") is True or
                 source["score_generation"] != policy._score_context_generation)
-            old_player = (policy.behaviour.strategy or {}).get("player")
+            current_strategy = copy.deepcopy(policy.behaviour.strategy or {})
+            old_player = current_strategy.get("player")
+            next_v9_objects = None
+            next_v9_aliases = None
+            next_v9_rejections = None
             if self.prompt_variant == "v9":
                 accepted = self.prompt_module.validate(reply["parsed"],
                     *policy.strategy_controls(), max_words=policy._strategic_max_words,
@@ -1280,8 +1428,17 @@ class Strategy:
                 accepted["semantic_objects"] = []
                 if self.prompt_variant == "v9":
                     accepted["player"] = copy.deepcopy(
-                        (policy.behaviour.strategy or {}).get("player") or
+                        current_strategy.get("player") or
                         {"mode": "unknown", "identity": None, "anchor": None})
+                accepted["guidance"] = self._merge_obsolete_guidance(
+                    current_strategy.get("guidance", ()), accepted.get("guidance", ()))
+                for key in ("controls", "resource_associations", "shoot",
+                        "outcome_associations", "behaviour_sequence"):
+                    if key in current_strategy:
+                        accepted[key] = copy.deepcopy(current_strategy[key])
+                current_findings = str(current_strategy.get("strategic_findings") or "")
+                obsolete_findings = str(accepted.get("strategic_findings") or "")
+                accepted["strategic_findings"] = current_findings or obsolete_findings
                 accepted["objective_indicators"] = []
                 accepted["score"] = None
                 accepted["indicator_values"] = []
@@ -1290,8 +1447,9 @@ class Strategy:
             if len(accepted["guidance"]) > object_limit:
                 raise ValueError(f"semantic object guidance exceeds {object_limit} classes")
             next_plan = retain_gameplay_plan(policy._gameplay_plan, accepted["gameplay_plan"])
-            next_indicators = merge_objective_indicators(
-                policy._objective_indicators, accepted["objective_indicators"])
+            next_indicators = (copy.deepcopy(policy._objective_indicators)
+                if stale_context else merge_objective_indicators(
+                    policy._objective_indicators, accepted["objective_indicators"]))
             # Prepare the entire accepted response against isolated state. Measurement
             # processing can credit UCB arms and update baselines, so it must finish
             # before any live strategy component is replaced.
@@ -1496,6 +1654,23 @@ class Strategy:
             **source, "state": result["state"], "guidance_count": result.get("guidance_count", 0),
             "named_action_count": result.get("named_action_count", 0),
             "error": result.get("error"), "response_observed_at_s": float(observation.t)})
+
+    @staticmethod
+    def _merge_obsolete_guidance(current, reusable):
+        """Keep current guidance on collisions and add novel reusable rows."""
+        merged = []
+        seen = set()
+        for row in (*tuple(current or ()), *tuple(reusable or ())):
+            if not isinstance(row, Mapping):
+                continue
+            target = row.get("target") or {}
+            key = (str(row.get("behaviour") or ""), tuple(
+                target.get(name) for name in ("colour", "shape", "size")))
+            if not key[0] or key in seen:
+                continue
+            seen.add(key)
+            merged.append(copy.deepcopy(dict(row)))
+        return merged
 
     async def close(self, policy):
         task, source = self.inflight, self.source

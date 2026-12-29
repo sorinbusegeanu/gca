@@ -25,8 +25,8 @@ TARGET_PROPERTIES = {"colour": {"enum": [*COLOURS, None]},
 OBJECT = _object({"id": _text(80), **TARGET_PROPERTIES,
     "behaviour": {"enum": ["approach", "collect", "avoid", "attack", "interact"]},
     "priority": {"type": "number", "minimum": 0, "maximum": 1},
-    "effect": {"type": "object", "additionalProperties": {
-        "enum": ["increase", "decrease", "maintain"]}},
+    "effect": {"type": "object", "propertyNames": _text(80),
+        "additionalProperties": {"enum": ["increase", "decrease", "maintain"]}},
     "remove": {"type": "boolean"}}, required=("id",))
 FAILURE = _object({"description": _text(180), "observed": {"type": "boolean"}},
     required=("description", "observed"))
@@ -292,6 +292,9 @@ def _matches(value, schema):
         props = schema.get("properties", {})
         return (isinstance(value, dict) and set(schema.get("required", ())) <= value.keys() and
                 (schema.get("additionalProperties", True) or value.keys() <= props.keys()) and
+                ("propertyNames" not in schema or all(_matches(key, schema["propertyNames"])
+                    for key in value)) and
+                len(value) <= schema.get("maxProperties", float("inf")) and
                 all(_matches(item, props[key]) for key, item in value.items() if key in props) and
                 all(_matches(item, schema["additionalProperties"]) for key, item in value.items()
                     if key not in props and isinstance(schema.get("additionalProperties"), dict)))
@@ -313,56 +316,81 @@ def _matches(value, schema):
 OBJECT_CLASS_LIMIT = 48
 
 
-def response_schema(max_words=300):
-    """Return the stable V9 five-field response schema."""
+def _permitted_measurement_names(objective_indicators=()):
+    names = {"score"}
+    for indicator in objective_indicators or ():
+        name = indicator.get("name") if isinstance(indicator, dict) else indicator
+        if isinstance(name, str) and name.strip():
+            names.add(name)
+    return names
+
+
+def response_schema(max_words=300, objective_indicators=()):
+    """Return the V9 schema constrained to configured measurement names."""
     schema = deepcopy(SCHEMA)
     schema["properties"]["objects"]["maxItems"] = OBJECT_CLASS_LIMIT
     schema["properties"]["memory"]["items"]["maxLength"] = max(0, int(max_words)) * 16
+    schema["properties"]["measurements"] = {
+        "type": "object",
+        "properties": {name: _value_schema() for name in
+            sorted(_permitted_measurement_names(objective_indicators))},
+        "additionalProperties": False}
     return schema
 
 
 def validate(answer, keys=(), mouse_buttons=(), *, max_words=300, previous_player=None,
         existing_objects=None, existing_aliases=None, objective_indicators=()):
     del keys, mouse_buttons
-    if (not isinstance(answer, dict) or
-            set(answer) - {"player", "objects", "measurements", "memory",
-                "gameplay_failures"} or
-            "measurements" not in answer or not isinstance(answer["measurements"], dict)):
+    if not isinstance(answer, dict):
+        raise ValueError("V9 response must be an object")
+    allowed_fields = {"player", "objects", "measurements", "memory", "gameplay_failures"}
+    if set(answer) - allowed_fields:
         raise ValueError("V9 response fields or values do not match the contract")
-    properties = TARGET_PROPERTIES
-    def clean_descriptor(raw):
-        if not isinstance(raw, dict):
-            return None
-        cleaned = {}
-        for key, value in raw.items():
-            if key in properties and _matches(value, properties[key]):
-                cleaned[key] = value
-        return cleaned or None
+    if "measurements" not in answer:
+        raise ValueError("V9 response fields or values do not match the contract")
 
     rejections = []
+    objective_indicators = tuple(objective_indicators or ())
+
+    def reject(field, reason, *, index=None, attributes=(), class_id=None):
+        row = {"class_id": class_id or field, "field": field,
+            "attributes": list(attributes), "reason": reason}
+        if index is not None:
+            row["index"] = index
+        rejections.append(row)
+
+    properties = TARGET_PROPERTIES
+    player_raw = answer.get("player")
+    if "player" in answer and not isinstance(player_raw, dict):
+        reject("player", "field container does not match the V9 schema")
+        player_raw = None
     prior_descriptor = previous_player.get("identity", {}) if isinstance(
         previous_player, dict) else {}
     prior_descriptor = prior_descriptor if isinstance(prior_descriptor, dict) else {}
-    player_raw = answer.get("player")
     player = None
     if isinstance(player_raw, dict):
         invalid = [key for key, value in player_raw.items()
             if key not in properties or not _matches(value, properties.get(key, {}))]
         if invalid:
-            rejections.append({"class_id": "player", "attributes": invalid,
-                "reason": "unsupported player descriptor attribute"})
+            reject("player", "unsupported or invalid supplied attribute",
+                attributes=invalid)
         else:
             merged = {**prior_descriptor, **player_raw}
             if all(key in properties and _matches(value, properties[key])
                     for key, value in merged.items()):
                 player = merged or None
             else:
-                rejections.append({"class_id": "player",
-                    "attributes": list(player_raw),
-                    "reason": "merged player descriptor is invalid"})
+                reject("player", "merged player descriptor is invalid",
+                    attributes=list(player_raw))
+
+    objects_raw = answer.get("objects", ())
+    if "objects" in answer and not isinstance(objects_raw, list):
+        reject("objects", "field container does not match the V9 schema")
+        objects_raw = ()
     objects = []
     existing_objects = existing_objects if isinstance(existing_objects, dict) else {}
     existing_aliases = existing_aliases if isinstance(existing_aliases, dict) else {}
+
     def canonical(identifier):
         seen = set()
         while identifier in existing_aliases and identifier not in seen:
@@ -370,13 +398,22 @@ def validate(answer, keys=(), mouse_buttons=(), *, max_words=300, previous_playe
             identifier = existing_aliases[identifier]
         return identifier
 
+    object_rows = list(objects_raw)
+    for index, _raw in enumerate(object_rows[OBJECT_CLASS_LIMIT:], OBJECT_CLASS_LIMIT):
+        reject("objects", f"collection exceeds the {OBJECT_CLASS_LIMIT}-item schema limit",
+            index=index, attributes=("objects",))
     budget = max(0, int(max_words))
-    for raw in answer.get("objects", ()) if isinstance(answer.get("objects", ()), list) else ():
+    for index, raw in enumerate(object_rows[:OBJECT_CLASS_LIMIT]):
+        rejection_reason = "unsupported or invalid supplied attribute"
         if not isinstance(raw, dict) or not isinstance(raw.get("id"), str) or not raw["id"].strip():
-            rejections.append({"class_id": "unknown", "attributes": ["id"],
-                "reason": "class ID must be a non-empty string"})
+            reject("objects", "class ID must be a non-empty string", index=index,
+                attributes=("id",), class_id="unknown")
             continue
-        requested_id = raw["id"][:80]
+        requested_id = raw["id"]
+        if len(requested_id) > 80:
+            reject("objects", "class ID exceeds the 80-character schema limit",
+                index=index, attributes=("id",), class_id="unknown")
+            continue
         identifier = canonical(requested_id)
         invalid = []
         allowed = {"id", "colour", "shape", "size", "behaviour", "priority",
@@ -394,74 +431,119 @@ def validate(answer, keys=(), mouse_buttons=(), *, max_words=300, previous_playe
                 row["behaviour"] = raw["behaviour"]
             else:
                 invalid.append("behaviour")
-        priority = raw.get("priority")
         if "priority" in raw:
-            if _matches(priority, OBJECT["properties"]["priority"]):
-                row["priority"] = float(priority)
+            if _matches(raw["priority"], OBJECT["properties"]["priority"]):
+                row["priority"] = float(raw["priority"])
             else:
                 invalid.append("priority")
-        effect = raw.get("effect")
         if "effect" in raw:
-            if isinstance(effect, dict) and all(isinstance(name, str) and name.strip()
-                    and isinstance(change, str) and change in {"increase", "decrease", "maintain"}
-                    for name, change in effect.items()):
-                row["effect"] = {name[:80]: change for name, change in effect.items()}
+            effect = raw["effect"]
+            if isinstance(effect, dict):
+                long_names = [name for name in effect if isinstance(name, str) and len(name) > 80]
+                if long_names:
+                    invalid.append("effect")
+                    rejection_reason = "effect indicator name exceeds the 80-character schema limit"
+                elif _matches(effect, OBJECT["properties"]["effect"]):
+                    row["effect"] = dict(effect)
+                else:
+                    invalid.append("effect")
+                    rejection_reason = "effect definition does not match the V9 schema"
             else:
                 invalid.append("effect")
+                rejection_reason = "effect definition does not match the V9 schema"
         if "remove" in raw:
             if type(raw["remove"]) is bool:
                 row["remove"] = raw["remove"]
             else:
                 invalid.append("remove")
         if invalid:
-            rejections.append({"class_id": requested_id, "attributes": sorted(set(invalid)),
-                "reason": "unsupported or invalid supplied attribute"})
+            reject("objects", rejection_reason,
+                index=index, attributes=sorted(set(invalid)), class_id=requested_id)
             continue
         if row.get("remove") is not True and identifier not in existing_objects:
             required = ("colour", "shape", "size", "behaviour", "priority")
             missing = [key for key in required if key not in row]
             if missing:
-                rejections.append({"class_id": requested_id, "attributes": missing,
-                    "reason": "new class definition is incomplete"})
+                reject("objects", "new class definition is incomplete", index=index,
+                    attributes=missing, class_id=requested_id)
                 continue
         objects.append(row)
-    measurements = {name: value for name, value in answer["measurements"].items()
-        if isinstance(name, str) and
-        (value is None or _finite_number(value))}
+
+    measurements_raw = answer["measurements"]
+    if not isinstance(measurements_raw, dict):
+        reject("measurements", "field container does not match the V9 schema")
+        measurements_raw = {}
+    permitted_names = _permitted_measurement_names(objective_indicators)
+    measurements = {}
+    invalid_measurement_names = set()
+    for name, value in measurements_raw.items():
+        if not isinstance(name, str) or name not in permitted_names:
+            reject("measurements", "measurement name is not permitted",
+                attributes=(name,) if isinstance(name, str) else ("name",))
+            continue
+        if not _matches(value, _value_schema()):
+            invalid_measurement_names.add(name)
+            reject("measurements", "measurement value does not match the V9 schema",
+                attributes=(name,))
+            continue
+        measurements[name] = value
     for indicator in objective_indicators or ():
         name = indicator.get("name") if isinstance(indicator, dict) else indicator
-        if isinstance(name, str) and name.strip():
+        if (isinstance(name, str) and name.strip() and
+                name not in invalid_measurement_names):
             measurements.setdefault(name, None)
+
+    memory_raw = answer.get("memory", ())
+    if "memory" in answer and not isinstance(memory_raw, list):
+        reject("memory", "field container does not match the V9 schema")
+        memory_raw = ()
     memory = []
     words = 0
-    for note in answer.get("memory", ()) if isinstance(answer.get("memory", ()), list) else ():
-        if not isinstance(note, str):
+    max_memory_length = budget * 16
+    memory_rows = list(memory_raw)
+    for index, _note in enumerate(memory_rows[32:], 32):
+        reject("memory", "collection exceeds the 32-item schema limit", index=index,
+            attributes=("memory",))
+    for index, note in enumerate(memory_rows[:32]):
+        if not isinstance(note, str) or len(note) > max_memory_length:
+            reject("memory", "memory entry does not match the V9 schema", index=index,
+                attributes=("memory",))
             continue
         available = max(0, budget - words)
-        note = " ".join(note.split()[:available])
-        if note:
-            memory.append(note[:max(0, int(max_words)) * 16])
-            words += len(note.split())
-        if words >= max_words:
+        clipped = " ".join(note.split()[:available])
+        if clipped:
+            memory.append(clipped)
+            words += len(clipped.split())
+        if words >= budget:
             break
+
+    failures_raw = answer.get("gameplay_failures", ())
+    if "gameplay_failures" in answer and not isinstance(failures_raw, list):
+        reject("gameplay_failures", "field container does not match the V9 schema")
+        failures_raw = ()
+    failures = []
+    failure_rows = list(failures_raw)
+    for index, _row in enumerate(failure_rows[8:], 8):
+        reject("gameplay_failures", "collection exceeds the 8-item schema limit",
+            index=index, attributes=("gameplay_failures",))
+    for index, row in enumerate(failure_rows[:8]):
+        if not _matches(row, FAILURE):
+            reject("gameplay_failures", "gameplay failure does not match the V9 schema",
+                index=index, attributes=("gameplay_failures",))
+            continue
+        failures.append(dict(row))
+
     result = {"measurements": measurements}
     if player is not None:
         result["player"] = player
     if objects:
-        result["objects"] = objects[:48]
+        result["objects"] = objects
     if memory:
-        result["memory"] = memory[:32]
+        result["memory"] = memory
+    if failures:
+        result["gameplay_failures"] = failures
     if rejections:
         result["_object_rejections"] = rejections
-    failures = []
-    for row in answer.get("gameplay_failures", ()) if isinstance(
-            answer.get("gameplay_failures", ()), list) else ():
-        if (isinstance(row, dict) and isinstance(row.get("description"), str) and
-                row["description"].strip() and type(row.get("observed")) is bool):
-            failures.append({"description": row["description"].strip()[:180],
-                "observed": row["observed"]})
-    if failures:
-        result["gameplay_failures"] = failures[:8]
-    if sum(len(note.split()) for note in result.get("memory", ())) > max_words:
-        raise ValueError(f"V9 memory exceeds {max_words} words")
+    if sum(len(note.split()) for note in result.get("memory", ())) > budget:
+        raise ValueError(f"V9 memory exceeds {budget} words")
     return result
