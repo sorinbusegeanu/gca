@@ -1023,7 +1023,6 @@ class StartRestart:
             else ["Space", "Enter"])
         if role == "start" and re.search(r"\bany\s+(?:keyboard\s+)?key\b", instructions, re.I):
             generic_keys.extend(allowed_keys)
-        generic_keys.extend(allowed_keys)
         for key in generic_keys:
             if key and str(key).casefold() in allowed:
                 add(key_action(str(key)), 6)
@@ -1162,6 +1161,16 @@ class StartRestart:
                     max(.5, duration_s) + 1.0
                 self._previous_attempt["verification_deadline_s"] = deadline_s
             verification_deadline = float(deadline_s)
+        if (self._previous_attempt is not None and
+                previous_execution_attempt_id == self._previous_attempt.get("attempt_id") and
+                previous_execution_status == "not_dispatched"):
+            # A proposal rejected before physical input did not test this
+            # recovery control. Retain its candidate position and retry it.
+            self._previous_attempt = None
+            if (self._deferred_execution_feedback is not None and
+                    self._deferred_execution_feedback.get("attempt_id") ==
+                    previous_execution_attempt_id):
+                self._deferred_execution_feedback = None
         if (self._previous_attempt is not None and
                 previous_execution_attempt_id == self._previous_attempt.get("attempt_id") and
                 previous_execution_status in terminal_statuses):

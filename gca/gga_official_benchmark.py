@@ -488,6 +488,8 @@ def run_official_gga_benchmark(
     duration_s: float, selected_ids: tuple[str, ...], repeat_same_seed: bool,
 ) -> int:
     """Run every selected game through the pinned GGA runner and shared adapter."""
+    from .benchmark_console import print_v4_console_summary, v4_trace_metrics
+
     runtime = discover_official_gga_runtime().activate()
     ds_games = load_ds01_games()
     output.mkdir(parents=True, exist_ok=True)
@@ -623,7 +625,10 @@ def run_official_gga_benchmark(
                 if return_code:
                     raise RuntimeError(f"runner exit {return_code}; log={log_path}")
                 run = _read_official_run(runtime=runtime, runner_output=runner_output, output=output,
-                    run_id=job_id, seed=seed, game_ids=(game_id,))
+                    run_id=job_id, seed=seed, game_ids=(game_id,),
+                    include_v4_console_metrics=(
+                        agent_config.get("gcastarter_architecture") == "target_v4"),
+                    v4_trace_metrics=v4_trace_metrics)
                 row = run["games"][0]
                 row["title"] = titles[game_id]
                 progress.finished(global_index, worker_number, game_id, row)
@@ -743,20 +748,23 @@ def run_official_gga_benchmark(
     if _should_publish_standard_result(config, results, selected_ids, duration_s):
         append_gga_run_result_row(results, str(config["benchmark_version"]),
                                   protocol="300s" if duration_s == 300 else "600s")
-    print("Scores", flush=True)
-    for run in all_runs:
-        for row in run["games"]:
-            raw = row.get("raw_score")
-            normalized = row.get("normalized_score")
-            normalized_text = ("N/A" if not isinstance(normalized, (int, float)) else
-                               f"{normalized:.6f}")
-            print(f"{row['game_id']} raw={'N/A' if raw is None else raw} "
-                  f"normalized={normalized_text}", flush=True)
-    average = results["aggregate_score"]
-    print("average normalized score across games=" +
-          ("N/A" if not isinstance(average, (int, float)) else f"{average:.6f}"), flush=True)
-    print(_format_model_response_latency(
-        results["metrics"]["model_response_latency_s"]), flush=True)
+    if agent_config.get("gcastarter_architecture") == "target_v4":
+        print_v4_console_summary(all_runs, list(selected_ids))
+    else:
+        print("Scores", flush=True)
+        for run in all_runs:
+            for row in run["games"]:
+                raw = row.get("raw_score")
+                normalized = row.get("normalized_score")
+                normalized_text = ("N/A" if not isinstance(normalized, (int, float)) else
+                                   f"{normalized:.6f}")
+                print(f"{row['game_id']} raw={'N/A' if raw is None else raw} "
+                      f"normalized={normalized_text}", flush=True)
+        average = results["aggregate_score"]
+        print("average normalized score across games=" +
+              ("N/A" if not isinstance(average, (int, float)) else f"{average:.6f}"), flush=True)
+        print(_format_model_response_latency(
+            results["metrics"]["model_response_latency_s"]), flush=True)
     debug_config = config.get("debug")
     debug_enabled = (isinstance(debug_config, Mapping) and debug_config.get("enabled"))
     v4_debug_enabled = bool(agent_config.get("gcav4_debug"))
@@ -841,7 +849,9 @@ def _install_official_playwright(runtime, target: Path) -> None:
 
 
 def _read_official_run(*, runtime, runner_output: Path, output: Path,
-                       run_id: str, seed: int, game_ids: tuple[str, ...]) -> dict[str, Any]:
+                       run_id: str, seed: int, game_ids: tuple[str, ...],
+                       include_v4_console_metrics: bool = False,
+                       v4_trace_metrics: Any = None) -> dict[str, Any]:
     scorer = runtime.import_module("gga.scoring")
     summary, _means = scorer.summarize_run(runner_output)
     score_by_game = {row["game"]: row for row in summary}
@@ -913,6 +923,8 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
                 timing["action_dispatch_s"].append(float(spans["action"]))
         trace_path = evidence_dir / "trace.jsonl"
         trace_events = _read_jsonl(trace_path)
+        console_metrics = (v4_trace_metrics(trace_path)
+            if include_v4_console_metrics and callable(v4_trace_metrics) else None)
         model_response_latencies = _model_response_latency_samples(trace_events)
         metrics_path = evidence_dir / "trace_metrics.json"
         try:
@@ -1107,6 +1119,8 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
             "latency_samples": timing,
             "inference_latency_samples_s": inference_latencies,
             "official_runtime_episode": str((source_dir / "episode.json").relative_to(output)),
+            **({"v4_console_metrics": console_metrics}
+                if include_v4_console_metrics else {}),
         })
     return {"run_id": run_id, "seed": seed,
             "aggregate_score": sum(float(row.get("normalized_score") or 0) for row in game_rows) /

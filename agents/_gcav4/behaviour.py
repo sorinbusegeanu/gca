@@ -764,7 +764,8 @@ class BehaviourController:
             displacement=displacement, bbox=bbox)
 
     def observe(self, image, now, *, previous_step=None, previous_action_id=None,
-                physical=None, observation_id=None, diagnostics=False):
+                physical=None, observation_id=None, diagnostics=False,
+                localization_eligible=True, relocalization_pass=False):
         tracking_identity_before = self.track_id
         self._localization_diagnostics_enabled = bool(diagnostics)
         self._localization_candidate_details = {}
@@ -867,11 +868,12 @@ class BehaviourController:
                 detector_duration_ms += (time.perf_counter() - detection_started_at) * 1000
             return detections[identity]
 
-        if player["mode"] == "visual":
+        if localization_eligible and player["mode"] == "visual":
             pending_matches = (self.pending is None or self.pending.action_id is None or
                 previous_action_id == self.pending.action_id)
-            action_confirmed = (physical == "completed" and bool(previous_action_id) and
-                pending_matches)
+            action_confirmed = (bool(previous_action_id) and pending_matches and
+                (physical == "completed" or
+                 relocalization_pass and isinstance(previous_step, dict)))
             keys = self.movement_keys(previous_step or {}) if action_confirmed else ()
             candidate = self._player(detect(player["identity"]), keys,
                 action_interval if action_confirmed else None)
@@ -892,7 +894,7 @@ class BehaviourController:
             else:
                 motion_selected = False
             movement_validated = False
-            if candidate is not None and physical == "completed" and keys:
+            if candidate is not None and action_confirmed and keys:
                 expected = self._expected_direction(keys)
                 measured = candidate.displacement
                 if measured is None and last_player is not None:
@@ -966,7 +968,7 @@ class BehaviourController:
                         if "descriptor" in candidate_sources else
                     "motion_candidates_below_confidence_threshold"
                         if "motion" in candidate_sources else "no_visual_candidates")
-        else:
+        elif localization_eligible:
             anchor = self.cursor if player["mode"] == "cursor" else player["anchor"]
             if anchor is not None:
                 self.player = Object(0, (anchor[0] * width, anchor[1] * height), 0, .95, None)
@@ -974,6 +976,8 @@ class BehaviourController:
                 self._selected_localization_source = player["mode"]
             elif self._localization_diagnostics_enabled:
                 self._localization_rejection_reason = "missing_localization_anchor"
+        elif self._localization_diagnostics_enabled:
+            self._localization_rejection_reason = "lifecycle_not_active"
         if self.player is not None:
             self.last_player_point = self.player.point
         if self.player is not None and self.player.confidence >= .65:
@@ -1119,7 +1123,8 @@ class BehaviourController:
                 "localization_source": self.localization_source,
             }
             self.tracking_identity_reset_reason = None
-        return self._feedback(physical, previous_action_id)
+        return (None if relocalization_pass else
+            self._feedback(physical, previous_action_id))
 
     def _feedback(self, physical, action_id=None):
         move = self.pending

@@ -3215,6 +3215,47 @@ def test_lifecycle_candidates_refresh_permissions_without_losing_valid_attempts(
     assert all("Space" not in candidate["keys"] for candidate in controller._candidates)
 
 
+def test_cancelled_lifecycle_proposal_retries_same_candidate_without_failure():
+    from agents._gcav4.start_restart import StartRestart
+
+    controller = StartRestart(asynchronous_ocr=True)
+    start = controller.observe(_frame(), elapsed_s=0.0, observation_id="cancel-start",
+        allowed_keys=("Space",), start_keys=("Space",),
+        lifecycle_ocr={"state": "start", "text": "Press Space to start",
+            "start_key": "Space"},
+        lifecycle_ocr_observation_id="cancel-start", lifecycle_ocr_image_bytes=_frame(),
+        lifecycle_ocr_source_timestamp_s=0.0)
+    assert start.action is not None
+
+    retry = controller.observe(_frame(), elapsed_s=.2, observation_id="cancel-next",
+        allowed_keys=("Space",), start_keys=("Space",),
+        previous_execution_status="not_dispatched",
+        previous_execution_attempt_id=start.attempt_id,
+        lifecycle_ocr={"state": "start", "text": "Press Space to start",
+            "start_key": "Space"},
+        lifecycle_ocr_observation_id="cancel-next", lifecycle_ocr_image_bytes=_frame(),
+        lifecycle_ocr_source_timestamp_s=.2)
+
+    assert retry.action == start.action
+    assert retry.attempt_id != start.attempt_id
+    assert controller._recovery_attempt_history == []
+
+
+def test_explicit_click_start_instruction_does_not_fall_back_to_gameplay_keys():
+    from agents._gcav4.start_restart import LifecycleRecognition, StartRestart
+
+    candidates = StartRestart._build_candidates(
+        LifecycleRecognition("start", "Click Play to start. Use WASD to fly.",
+            button=(.5, .625),
+            button_regions_normalized=(("play", (.42, .58, .58, .67)),)),
+        allowed_keys=("s", "w", "a", "d"), lifecycle_keys=(), start_keys=(),
+        restart_keys=(), allow_mouse=True,
+        instructions="Click Play to start. Use WASD or arrow keys to fly.")
+
+    assert candidates == [{"keys": [], "buttons": ["left"], "wheel": 0,
+        "duration_ms": 50, "mouse_position": [.5, .625]}]
+
+
 def test_recovery_attempt_history_survives_incidental_screen_change():
     from io import BytesIO
     from PIL import Image
@@ -4095,6 +4136,203 @@ def test_player_tracking_reset_reason_is_carried_into_localization_diagnostics()
 
     assert controller.last_localization_diagnostics[
         "tracking_identity_reset_reason"] == "player_descriptor_changed"
+
+
+def test_action_evidence_is_forwarded_when_strategy_enables_same_frame_relocalization():
+    import asyncio
+    from types import SimpleNamespace
+
+    from agents._gcav4.agent import GcaV4Policy
+    from agents._gcav4.start_restart import StartRestartDecision
+    from harnesses.base import HarnessObservation
+
+    class Lifecycle:
+        def observe(self, *_args, **_kwargs):
+            return StartRestartDecision("active", False,
+                active_evidence_current=True, active_observation_id="obs-2")
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        controls = SimpleNamespace(allowed_keys={"ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"},
+            allow_clicks=False, start_keys=(), restart_keys=(), lifecycle_keys=())
+        player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
+        await policy.activate(SimpleNamespace(game=SimpleNamespace(player=player,
+            game_rules="Move.", width=300, height=200)))
+        unknown = _strategy()
+        unknown["player"] = {"mode": "unknown", "identity": None, "anchor": None}
+        policy.behaviour.install(unknown)
+        policy._start_restart = Lifecycle()
+        policy._tesseract_executable = None
+        policy._last_native_action = {"attempt_id": "move-1", "step": _step("ArrowUp"),
+            "action": {"keys": ["ArrowUp"], "duration_ms": 200},
+            "arm": None, "lifecycle": False}
+        policy._action_records["move-1"] = {"action_id": "move-1", "status": "completed"}
+        policy._resolve_action_feedback = lambda *_args: "completed"
+        policy.strategy.last_applied_request_id = "before-response"
+        calls = []
+        original_observe = policy.behaviour.observe
+        def record_observe(*args, **kwargs):
+            calls.append(dict(kwargs))
+            return original_observe(*args, **kwargs)
+        policy.behaviour.observe = record_observe
+
+        def apply_response(_observation):
+            policy.behaviour.install(_strategy())
+            policy.strategy.last_applied_request_id = "new-response"
+
+        policy._harvest_strategic_response = apply_response
+        try:
+            await policy.decide(HarnessObservation(2, 0.2, image_bytes=_frame(),
+                observation_id="obs-2"))
+            return calls
+        finally:
+            await policy.finish_episode()
+
+    calls = asyncio.run(exercise())
+    assert len(calls) == 2
+    assert calls[1]["previous_step"] == _step("ArrowUp")
+    assert calls[1]["previous_action_id"] == "move-1"
+    assert calls[1]["physical"] == "completed"
+    assert calls[1]["relocalization_pass"] is True
+
+
+def test_confirmed_action_motion_can_select_candidate_after_visual_mode_arrives():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    unknown = _strategy()
+    unknown["player"] = {"mode": "unknown", "identity": None, "anchor": None}
+    controller.install(unknown)
+    step = _step("ArrowUp")
+    controller.observe(_frame(), 1.0, previous_step=step,
+        previous_action_id="move-1", physical="completed")
+
+    controller.install(_strategy())
+    player = Object(17, (150, 95), 14, .9, (0, -5),
+        bbox=(143, 88, 14, 14), displacement_start_at=.9,
+        displacement_end_at=1.0)
+    controller.detector.detect = lambda *_args, **_kwargs: [player]
+    controller._motion_player = lambda *_args, **_kwargs: None
+    controller.observe(_frame(), 1.0, previous_step=step,
+        previous_action_id="move-1", physical="completed", diagnostics=True)
+
+    assert controller.player is not None
+    assert controller.player.id == 17
+    candidate = controller.last_localization_diagnostics["selected_candidate"]
+    assert candidate["candidate_id"] == 17
+    detail = next(row for row in controller.last_localization_diagnostics["candidates"]
+        if row["candidate_source"] == "descriptor")
+    assert detail["temporal_correlation"] is True
+    assert detail["action_alignment"] == pytest.approx(1.0)
+
+
+def test_same_screenshot_relocalization_does_not_reprocess_movement_feedback():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    controller.now = .9
+    controller.player = Object(17, (150, 100), 14, .9, None,
+        bbox=(143, 93, 14, 14))
+    step = _step("ArrowRight")
+    assert controller.dispatched(step, (), action_id="move-1")
+    controller.detector.detect = lambda *_args, **_kwargs: [Object(17,
+        (150, 100), 14, .9, None, bbox=(143, 93, 14, 14))]
+    controller._motion_player = lambda *_args, **_kwargs: None
+
+    first = controller.observe(_frame((150, 100)), 1.0, previous_step=step,
+        previous_action_id="move-1", physical="completed", observation_id="obs-1")
+    assert first is None
+    assert controller.pending is not None
+    assert controller.pending.stable == 1
+
+    second = controller.observe(_frame((150, 100)), 1.0, previous_step=step,
+        previous_action_id="move-1", physical="unavailable", observation_id="obs-1",
+        relocalization_pass=True)
+
+    assert second is None
+    assert controller.pending is not None
+    assert controller.pending.stable == 1
+
+
+def test_same_screenshot_relocalization_reuses_confirmed_cursor_position():
+    from agents._gcav4.behaviour import BehaviourController
+
+    controller = BehaviourController()
+    unknown = _strategy()
+    unknown["player"] = {"mode": "unknown", "identity": None, "anchor": None}
+    controller.install(unknown)
+    step = {**_step("ArrowRight"), "mouse_position": (.25, .75)}
+    controller.observe(_frame(), 1.0, previous_step=step,
+        previous_action_id="click-1", physical="completed")
+
+    controller.install(_strategy(mode="cursor"))
+    controller.observe(_frame(), 1.0, previous_step=step,
+        previous_action_id="click-1", physical="completed",
+        relocalization_pass=True)
+
+    assert controller.cursor == (.25, .75)
+    assert controller.player.point == (75.0, 150.0)
+
+
+def test_lifecycle_ineligible_observation_skips_player_localization():
+    from agents._gcav4.behaviour import BehaviourController
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    detected_descriptors = []
+    def detect(_frame, descriptor, **_kwargs):
+        detected_descriptors.append(descriptor)
+        return []
+    controller.detector.detect = detect
+
+    controller.observe(_frame(), 1.0, diagnostics=True,
+        observation_id="restart-menu", localization_eligible=False)
+
+    assert _strategy()["player"]["identity"]["colour"] not in detected_descriptors
+    assert controller.player is None
+    assert controller.last_localization_diagnostics["decision_reason"] == \
+        "lifecycle_not_active"
+
+
+def test_localization_waits_when_current_lifecycle_evidence_is_not_active():
+    import asyncio
+    from types import SimpleNamespace
+
+    from agents._gcav4.agent import GcaV4Policy
+    from agents._gcav4.start_restart import StartRestartDecision
+    from harnesses.base import HarnessObservation
+
+    class Lifecycle:
+        def observe(self, *_args, **_kwargs):
+            return StartRestartDecision("active", False,
+                reason="current frame lacks active evidence",
+                active_evidence_current=False, active_observation_id=None)
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        controls = SimpleNamespace(allowed_keys={"ArrowUp"}, allow_clicks=False,
+            start_keys=(), restart_keys=(), lifecycle_keys=())
+        player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
+        await policy.activate(SimpleNamespace(game=SimpleNamespace(player=player,
+            game_rules="Move.", width=300, height=200)))
+        policy._start_restart = Lifecycle()
+        policy._tesseract_executable = None
+        calls = []
+        policy.behaviour.observe = lambda *args, **kwargs: calls.append(kwargs)
+        try:
+            result = await policy.decide(HarnessObservation(1, 0.2,
+                image_bytes=_frame(), observation_id="menu-frame"))
+            return result.decision.note, calls
+        finally:
+            await policy.finish_episode()
+
+    note, calls = asyncio.run(exercise())
+    assert note == "ucb_exploration"
+    assert len(calls) == 1
+    assert calls[0]["localization_eligible"] is False
 
 
 def test_localization_debug_event_keeps_observation_action_and_screenshot_correlation():
@@ -7907,7 +8145,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.23-GCA-Starter"
+    assert label == "V4.5.29-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -10040,6 +10278,26 @@ def test_action_feedback_uses_latest_matching_terminal_event():
     assert policy._resolve_action_feedback({"attempt_id": "latest-terminal"},
         "pending", 1.5, outcome) == "completed"
     assert record["execution_event"]["sequence"] == 2
+
+
+def test_cancelled_lifecycle_dispatch_is_not_a_physical_recovery_failure():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    record = policy._register_action("lifecycle-cancelled", {"buttons": ["left"]},
+        None, {"buttons": ["left"]}, 1.0, source_observation_id="menu:1",
+        lifecycle=True)
+    outcome = SimpleNamespace(execution_events=({
+        "gca_action_id": "lifecycle-cancelled",
+        "pre_action_observation_id": "menu:1", "state": "cancelled",
+        "actual_input": False,
+    },))
+
+    assert policy._resolve_action_feedback({"attempt_id": "lifecycle-cancelled"},
+        "pending", 1.2, outcome) == "not_dispatched"
+    assert record["status"] == "failed"
+    assert record["execution_event"]["actual_input"] is False
 
 
 def test_action_feedback_uses_confirmed_terminal_frame_for_completion_time():

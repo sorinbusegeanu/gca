@@ -393,7 +393,7 @@ class GcaV4GameplayMixin:
             terminal_outcome = self.behaviour.observe(image, float(observation.t),
                 previous_step=previous.get("step"), previous_action_id=action_id,
                 physical=physical, observation_id=source_id,
-                diagnostics=self.debug_dump_enabled)
+                diagnostics=self.debug_dump_enabled, localization_eligible=False)
             self._emit_player_localization_diagnostics(observation, source_id, action_id)
             self._lifecycle_observed_action_ids.add(action_id)
             self._pending_lifecycle_evidence.extend(copy.deepcopy(row)
@@ -426,7 +426,8 @@ class GcaV4GameplayMixin:
             transition_outcome = self.behaviour.observe(image, float(observation.t),
                 previous_step=previous.get("step"),
                 previous_action_id=previous.get("attempt_id"), physical=physical,
-                observation_id=source_id, diagnostics=self.debug_dump_enabled)
+                observation_id=source_id, diagnostics=self.debug_dump_enabled,
+                localization_eligible=False)
             self._emit_player_localization_diagnostics(observation, source_id,
                 previous.get("attempt_id"))
             transition_evidence = [row for row in self.behaviour.evidence
@@ -505,7 +506,7 @@ class GcaV4GameplayMixin:
                 previous_step=previous.get("step") if isinstance(previous, Mapping) else None,
                 previous_action_id=previous.get("attempt_id") if isinstance(previous, Mapping) else None,
                 physical=physical, observation_id=source_id,
-                diagnostics=self.debug_dump_enabled)
+                diagnostics=self.debug_dump_enabled, localization_eligible=active)
             self._emit_decision_stage_timing("visual_behaviour_observation", stage_started_at, source_id)
             self._emit_player_localization_diagnostics(observation, source_id,
                 previous.get("attempt_id") if isinstance(previous, Mapping) else None)
@@ -554,7 +555,7 @@ class GcaV4GameplayMixin:
         self._harvest_strategic_response(observation)
         response_applied = (getattr(self.strategy, "last_applied_request_id", None) !=
             prior_request_id)
-        if response_applied and (self.behaviour.player is None or
+        if response_applied and active and (self.behaviour.player is None or
                 (prior_strategy or {}).get("player") !=
                     (self.behaviour.strategy or {}).get("player")):
             # The response may establish or change player localization. Refresh
@@ -562,10 +563,12 @@ class GcaV4GameplayMixin:
             # the previous-action outcome was already processed under old guidance.
             stage_started_at = time.perf_counter()
             self.behaviour.observe(image, float(observation.t),
-                physical="unavailable", observation_id=source_id,
+                previous_step=(previous.get("step")
+                    if isinstance(previous, Mapping) else None),
+                physical=physical, observation_id=source_id,
                 previous_action_id=(previous.get("attempt_id")
                     if isinstance(previous, Mapping) else None),
-                diagnostics=self.debug_dump_enabled)
+                diagnostics=self.debug_dump_enabled, relocalization_pass=True)
             self._emit_decision_stage_timing("visual_behaviour_relocalization",
                 stage_started_at, source_id)
             self._emit_player_localization_diagnostics(observation, source_id,
@@ -703,6 +706,11 @@ class GcaV4GameplayMixin:
         self._emit_named_action_dispatch(record, action_outcome)
         if record["status"] in {"completed", "failed"}:
             self._emit_named_action_feedback(record)
+            execution_event = record.get("execution_event") or {}
+            if (record.get("lifecycle") and
+                    str(execution_event.get("state") or "").casefold() == "cancelled" and
+                    execution_event.get("actual_input") is False):
+                return "not_dispatched"
             return record["status"]
         outcome = action_outcome
         execution_events = getattr(outcome, "execution_events", ()) or ()
@@ -767,6 +775,9 @@ class GcaV4GameplayMixin:
                 record["measurement_processed"] = True
             self._evict_action_records()
             self._emit_named_action_feedback(record)
+            if (record.get("lifecycle") and event_state == "cancelled" and
+                    matched_event.get("actual_input") is False):
+                return "not_dispatched"
             return execution_status
         if record["status"] in {"completed", "failed", "unavailable"}:
             return record["status"]
