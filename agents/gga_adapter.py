@@ -778,6 +778,7 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
     if accepted and dispatch and not execution.get("program_owner"):
         execution_event = {
             "execution_id": execution_id, "parent_execution_id": execution.get("parent_execution_id"),
+            "gca_action_id": execution.get("gca_action_id"),
             "script_execution_id": execution.get("script_execution_id"),
             "script_step_index": execution.get("script_step_index"),
             "script_id": execution.get("script_id"),

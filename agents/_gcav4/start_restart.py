@@ -37,6 +37,11 @@ _START_KEY = re.compile(
     rf"\bpress\s+['\"`‘’“”]*(any\s+(?:keyboard\s+)?key|{_KEY})['\"`‘’“”]*\s+to\s+(?:start|begin|play)\b",
     re.I,
 )
+_START_PROMPT_END = re.compile(
+    r"(?:\s+(?:(?:the|a|new)\s+)?(?:game|round|match)\b)?"
+    r"(?=\s*(?:$|[.!?:\n]|(?:high\s*score|score|health|lives?|energy|level|time)\s*[:#]?\s*\d))",
+    re.I,
+)
 _START_TEXT = re.compile(r"\b(title screen|start game|new game|click to start)\b", re.I)
 _RESTART_TEXT = re.compile(r"\b(game over|you died|try again|play again|mission\s*success|mission\s*complete|level\s*complete|victory)\b", re.I)
 _RESTART_INSTRUCTION = re.compile(
@@ -122,6 +127,12 @@ def _has_start_context(text: str) -> bool:
                   r"\b(?:settings|credits|exit)\b.{0,80}\bplay\b", text, re.I))
 
 
+def _has_explicit_start_prompt(text: str) -> bool:
+    # A direct prompt can share a title screen with a score summary. Avoid
+    # treating gameplay instructions such as "press F to start firing" as one.
+    return any(_START_PROMPT_END.match(text, match.end()) for match in _START_KEY.finditer(text))
+
+
 def _classify_lifecycle(text: str, boxes, image_size) -> LifecycleRecognition:
     restart_match = _RESTART_KEY.search(text)
     start_match = _START_KEY.search(text)
@@ -143,6 +154,8 @@ def _classify_lifecycle(text: str, boxes, image_size) -> LifecycleRecognition:
     active_hud = bool(_ACTIVE_HUD.search(text))
     if restart_cue or defeat_result:
         state = "restart"
+    elif _has_explicit_start_prompt(text):
+        state = "start"
     elif active_hud:
         state = "active"
     elif start_cue:
@@ -736,13 +749,10 @@ class StartRestart:
 
     def _confirm_active_handoff(self, image: Image.Image, elapsed_s: float) -> None:
         """Retire lifecycle recovery state after visual evidence confirms gameplay."""
-        action = self._last_confirmed_action
-        if action is None and self._previous_attempt is not None:
-            action = self._previous_attempt.get("action")
-        if self._recovery_from is not None and isinstance(action, Mapping):
+        confirmed = self._last_confirmed_action
+        if confirmed is not None:
             self.successful_lifecycle_actions.append({
-                "screen_reference": self._recovery_from.copy(),
-                "state": "active", "action": dict(action),
+                **confirmed,
                 "transition_confirmed": True,
                 "completed_at_s": float(elapsed_s)})
             self.successful_lifecycle_actions = self.successful_lifecycle_actions[-32:]
@@ -800,12 +810,13 @@ class StartRestart:
                 reference.get("image")), source=SourceEvidence(),
             localized_threshold=.94, global_threshold=RECOVERY_REFERENCE_THRESHOLD)))
             for reference in self.successful_lifecycle_actions]
-        best, assessment = max(matches, key=lambda item: (
-            item[1].measurements["similarity"],
-            int(recognition.state in {"start", "restart"} and
-                item[0].get("state") == recognition.state)), default=(None, None))
-        self._matched_recovery_reference = (best if assessment is not None and
-            assessment.measurements["matches"] else None)
+        best, _ = max(
+            (item for item in matches if item[1].measurements["matches"]),
+            key=lambda item: (
+                item[1].measurements["similarity"],
+                recognition.state in {"start", "restart"} and
+                    item[0].get("state") == recognition.state), default=(None, None))
+        self._matched_recovery_reference = best
         if (self._matched_recovery_reference is not None and
                 recognition.state == "unknown" and self.state != "active"):
             reference = self._matched_recovery_reference
@@ -826,8 +837,7 @@ class StartRestart:
             else recognition.alternative_start_keys)
         permitted = [*allowed_keys, *lifecycle_keys, *start_keys, *restart_keys]
         allowed = {str(value).casefold() for value in permitted if value}
-        ranked: list[tuple[int, dict[str, Any]]] = []
-        seen: set[tuple[Any, ...]] = set()
+        ranked: dict[tuple[Any, ...], tuple[int, dict[str, Any]]] = {}
 
         def add(action: Mapping[str, Any], priority: int) -> None:
             keys = [str(value) for value in action.get("keys", ()) or ()]
@@ -851,10 +861,8 @@ class StartRestart:
                 tuple(value.casefold() for value in clean["buttons"]), clean["wheel"],
                 tuple(clean["mouse_position"]) if "mouse_position" in clean else None,
                 clean["duration_ms"])
-            if identity in seen:
-                return
-            seen.add(identity)
-            ranked.append((priority, clean))
+            if identity not in ranked or priority < ranked[identity][0]:
+                ranked[identity] = (priority, clean)
 
         def key_action(key: str) -> dict[str, Any]:
             return {"keys": [str(key)], "buttons": [], "wheel": 0, "duration_ms": 100}
@@ -961,7 +969,7 @@ class StartRestart:
             if key and str(key).casefold() in allowed:
                 add(key_action(str(key)), 6)
 
-        return [action for _priority, action in sorted(ranked, key=lambda item: item[0])]
+        return [action for _priority, action in sorted(ranked.values(), key=lambda item: item[0])]
 
     @staticmethod
     def _external_recognition(lifecycle: Mapping[str, Any] | None,
@@ -1155,7 +1163,12 @@ class StartRestart:
                     "screen_generation": int(getattr(
                         self, "_recovery_screen_generation", 0))})
         if matched_attempt and previous_execution_status == "completed":
-            self._last_confirmed_action = dict(self._previous_attempt["action"])
+            source = self._previous_attempt.get("screen_reference")
+            if source is not None:
+                self._last_confirmed_action = {
+                    "action": dict(self._previous_attempt["action"]),
+                    "screen_reference": source,
+                    "state": self._previous_attempt["state"]}
         prior_state = self.state
         lifecycle_state_changed = False
         if self.state == "unknown":
@@ -1190,7 +1203,8 @@ class StartRestart:
                 _visual_similarity(self._reference_start, image) >= self.similarity_threshold)
             recognized_start_screen = (recognition.state == "start" and
                 (returned_to_start or (stable and
-                    not _ACTIVE_HUD.search(recognition.text))))
+                    (not _ACTIVE_HUD.search(recognition.text) or
+                     _has_explicit_start_prompt(recognition.text)))))
             if recognition.state == "restart" or recognized_start_screen or returned_to_start:
                 next_state = ("restart" if self._has_been_active and
                     (recognized_start_screen or returned_to_start) else
@@ -1465,7 +1479,7 @@ class StartRestart:
         except (TypeError, ValueError):
             duration_s = .1
         self._previous_attempt = {"action": action, "elapsed_s": float(elapsed_s),
-            "attempt_id": attempt_id,
+            "attempt_id": attempt_id, "state": self.state, "screen_reference": image.copy(),
             "verification_deadline_s": float(elapsed_s) + max(.5, duration_s) + 1.0}
         return StartRestartDecision(self.state, True, action=action,
             reason="grounded lifecycle recovery", attempt_id=attempt_id)

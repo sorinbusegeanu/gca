@@ -19,7 +19,7 @@ GCA V4 is a **generalist browser-game agent** designed to maximize score from pu
 - **Public game rules and available controls** come from runtime metadata. The CPU initializes supported controls and executes actions; V9 does not define bindings, movement modes or named actions.
 - **System, bootstrap, and dynamic prompts:** `prompt_v9.py` defines V9's strategic responsibilities and its four-field incremental contract (`player`, `objects`, `measurements`, and `memory`). Game identity, rules and controls form the stable episode prompt. The dynamic prompt carries current strategy, visual candidates, recent measurements, execution feedback and memory, with chronological screenshots attached separately. `strategy.py` compacts the complete text request to 3,000 tokens; screenshots are budgeted separately.
 - **Persistent strategic state:** V9 returns only changed player/object descriptions, visible measurements and new knowledge. `Strategy` merges object updates and measurements into CPU state; `BehaviourController` evaluates spatial relationships and executes actions using prioritized behaviours.
-- **Episode and semantic memory:** V4 uses `agents/_gcav4/episode_memory.py` for validated, budgeted episode updates and compaction, and `agents/_gcav4/strategic_memory.py` for bounded persistent lessons. Relevant memory is deduplicated in asynchronous V9 requests; verified outcomes are consolidated at episode completion.
+- **Episode and semantic memory:** V4 uses `agents/_gcav4/episode_memory.py` for validated, budgeted episode updates and compaction, and `agents/_gcav4/strategic_memory.py` for bounded persistent lessons. Relevant memory is deduplicated in asynchronous V9 requests. Evaluation and competition open the transferable memory for reading. Training callers can set `gcastarter_training_memory` to `true` in the agent configuration to consolidate lessons backed by verified outcomes at episode completion.
 
 ### 2.2 Tools
 
@@ -89,7 +89,7 @@ flowchart TD
 - Validated V9 object behaviours and priorities affect native CPU action scores. Controls come from game metadata and the LLM does not provide action bindings or executable code.
 - The lifecycle controller determines when recovery inputs have ownership; gameplay actions run when active.
 - UCB remains available whenever guidance is absent, ungrounded or ineffective.
-- Episode resets invalidate stale strategic requests, player tracks and movement feedback. Debug request records are persisted at dispatch and linked to completion, failure, truncation or cancellation by request ID.
+- Episode activation clears strategic request state, player tracks, movement feedback, score baselines and lifecycle OCR evidence. The action history prioritizes pending feedback and recent unmeasured executions within its 512-record capacity. Debug request records are persisted at dispatch and linked to completion, failure, truncation or cancellation by request ID.
 - V4 owns its runtime behaviour and execution path. It reuses validated episode and semantic memory utilities by interface; V3 gameplay controllers are not runtime dependencies.
 
 ## 3. V9 strategic response contract

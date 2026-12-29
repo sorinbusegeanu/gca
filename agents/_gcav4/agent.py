@@ -11,6 +11,7 @@ from .behaviour import BehaviourController
 from .cpu import V4UCBExplorer, _parse_brief
 from .gameplay import GcaV4GameplayMixin
 from . import prompt_v8, prompt_v9
+from .start_restart import StartRestart
 from .strategy import Strategy
 
 
@@ -35,9 +36,8 @@ class GcaV4Policy(GcaV4GameplayMixin):
         self._trace_writer = None
         self._metrics: dict[str, Any] = {}
         self._context = None
-        self._last_native_action = None
-        self._last_observation_time = 0.0
         self._initialize_configuration(config)
+        self._reset_episode_state()
         if self.cpu_only:
             self.client = None
             self.strategic_model_id = "cpu-only"
@@ -79,7 +79,6 @@ class GcaV4Policy(GcaV4GameplayMixin):
         self._v9_objects = {}
         self._v9_object_aliases = {}
         self._v9_rejections = []
-        self._initialize_configuration(config)
         self._configure_behaviour_stage_timing()
         self._start_restart = None
 
@@ -111,6 +110,7 @@ class GcaV4Policy(GcaV4GameplayMixin):
                 "gcav4_lifecycle_state": getattr(self, "_lifecycle_state", "unknown")}
 
     async def activate(self, context) -> None:
+        self._reset_episode_state()
         self._context = context
         from .strategic_memory import load_memory
         self._persistent_memory = await asyncio.to_thread(load_memory, self._memory_path)
@@ -160,9 +160,7 @@ class GcaV4Policy(GcaV4GameplayMixin):
         self._v9_object_aliases = {}
         self._v9_rejections = []
         self._configure_behaviour_stage_timing()
-        self._start_restart = __import__("agents._gcav4.start_restart", fromlist=["StartRestart"]).StartRestart(asynchronous_ocr=True)
-        self._lifecycle_state = "unknown"
-        self._last_native_action = None
+        self._start_restart = StartRestart(asynchronous_ocr=True)
         self.strategy = Strategy(max_images=self._strategic_max_images,
             prompt_variant=self.strategic_prompt_variant)
         if self.debug_dump_enabled:
@@ -182,20 +180,22 @@ class GcaV4Policy(GcaV4GameplayMixin):
 
     async def finish_episode(self) -> None:
         await self.strategy.close(self)
-        await self._consolidate_episode_memory()
-        task = self._ocr_task
-        if task is not None and not task.done():
-            await asyncio.gather(task, return_exceptions=True)
-        if self.debug_dump_writer is not None:
-            writer, self.debug_dump_writer = self.debug_dump_writer, None
-            await asyncio.to_thread(writer.close)
-            if self.client is not None:
-                self.client.debug_writer = None
+        try:
+            await self._consolidate_episode_memory()
+        finally:
+            task = self._ocr_task
+            if task is not None:
+                await asyncio.gather(task, return_exceptions=True)
+            if self.debug_dump_writer is not None:
+                writer, self.debug_dump_writer = self.debug_dump_writer, None
+                await asyncio.to_thread(writer.close)
+                if self.client is not None:
+                    self.client.debug_writer = None
 
     async def _consolidate_episode_memory(self) -> None:
-        if self._memory_consolidated:
+        if (self._config.get("gcastarter_training_memory") is not True or
+                self._memory_consolidated):
             return
-        self._memory_consolidated = True
         # Persist only mechanics/tactics backed by a confirmed in-episode outcome.
         # LLM hypotheses remain episode-scoped until visual/objective evidence
         # validates them.
@@ -214,9 +214,21 @@ class GcaV4Policy(GcaV4GameplayMixin):
         from .strategic_memory import add_transferable_lessons
         prompt_module = prompt_v8 if self.strategic_prompt_variant == "v8" else prompt_v9
         system_prompt = prompt_module.SYSTEM.format(max_words=self._strategic_max_words)
-        result = await asyncio.to_thread(add_transferable_lessons, self._memory_path,
-            lessons, system_prompts=(system_prompt,))
+        self._emit_debug_event("gcastarter.strategic_memory",
+            {"status": "review_started", "eligible_lessons": len(lessons)})
+        try:
+            result = await asyncio.to_thread(add_transferable_lessons, self._memory_path,
+                lessons, system_prompts=(system_prompt,))
+        except Exception as exc:
+            self._emit_debug_event("gcastarter.strategic_memory",
+                {"status": "failed", "error_type": type(exc).__name__})
+            raise
+        self._memory_consolidated = True
         self._persistent_memory = str(result.get("memory", ""))
+        added = len(result.get("added_lessons", ()))
+        self._emit_debug_event("gcastarter.strategic_memory",
+            {"status": "updated" if added else "no_new_knowledge",
+             "new_lessons_count": added, "word_count": len(self._persistent_memory.split())})
 
     async def close(self) -> None:
         await self.finish_episode()

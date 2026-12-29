@@ -96,6 +96,15 @@ Memory:
 Screenshots are chronological, newest last."""
 
 
+def _finite_number(value):
+    if type(value) not in {int, float}:
+        return False
+    try:
+        return isfinite(value)
+    except OverflowError:
+        return False
+
+
 def _matches(value, schema):
     if "anyOf" in schema:
         return any(_matches(value, option) for option in schema["anyOf"])
@@ -115,7 +124,7 @@ def _matches(value, schema):
                 ("items" not in schema or all(_matches(item, schema["items"]) for item in value)))
     if kind in {"number", "integer"}:
         return (type(value) in ({int} if kind == "integer" else {int, float}) and
-                isfinite(value) and schema.get("minimum", float("-inf")) <= value <=
+                _finite_number(value) and schema.get("minimum", float("-inf")) <= value <=
                 schema.get("maximum", float("inf")))
     if kind == "string":
         return isinstance(value, str) and len(value) <= schema.get("maxLength", 256)
@@ -217,13 +226,13 @@ def validate(answer, keys=(), mouse_buttons=(), *, max_words=300, previous_playe
                 else:
                     invalid.append(key)
         if "behaviour" in raw:
-            if raw["behaviour"] in {"approach", "collect", "avoid", "attack", "interact"}:
+            if _matches(raw["behaviour"], OBJECT["properties"]["behaviour"]):
                 row["behaviour"] = raw["behaviour"]
             else:
                 invalid.append("behaviour")
         priority = raw.get("priority")
         if "priority" in raw:
-            if type(priority) in {int, float} and isfinite(priority) and 0 <= priority <= 1:
+            if _matches(priority, OBJECT["properties"]["priority"]):
                 row["priority"] = float(priority)
             else:
                 invalid.append("priority")
@@ -260,7 +269,7 @@ def validate(answer, keys=(), mouse_buttons=(), *, max_words=300, previous_playe
         objects.append(row)
     measurements = {name: value for name, value in answer["measurements"].items()
         if isinstance(name, str) and
-        (value is None or type(value) in {int, float} and isfinite(value))}
+        (value is None or _finite_number(value))}
     for indicator in objective_indicators or ():
         name = indicator.get("name") if isinstance(indicator, dict) else indicator
         if isinstance(name, str) and name.strip():

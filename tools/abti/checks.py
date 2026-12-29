@@ -154,7 +154,8 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
         model = configured_model.get("model") if isinstance(configured_model, dict) else None
         expected.update({
             "agent": "gcastarter", "gcastarter_architecture": "target_v4",
-            "gcastarter_strategic_prompt_variant": "v8", "runtime": "official-kaggle-gga",
+            "gcastarter_strategic_prompt_variant": registered.get(
+                "strategic_prompt_variant", "v8"), "runtime": "official-kaggle-gga",
             "duration_s_per_game": registered.get("duration_s_per_game", 300.0),
             "model": model or config.get("model"),
         })

@@ -46,6 +46,8 @@ class GcaV4GameplayMixin:
         self._strategic_max_images = max(1, int(config.get("gcav4_max_images", 4)))
         self._guidance_weight = max(0.0, float(config.get("gcav4_guidance_weight", 2.4)))
         self._tesseract_executable = shutil.which("tesseract")
+
+    def _reset_episode_state(self) -> None:
         self._objective_indicators: list[dict[str, Any]] = []
         self._gameplay_plan = ""
         self._score_context_generation = 0
@@ -54,7 +56,10 @@ class GcaV4GameplayMixin:
         self._last_measurements = None
         self._last_measurement_source_timestamp_s = None
         self._last_arm = None
+        self._last_guidance_weight = 0.0
         self._last_observation_id = None
+        self._last_observation_time = 0.0
+        self._last_native_action = None
         self._action_history = deque()
         self._action_records = {}
         self._processed_measurement_ids = deque(maxlen=128)
@@ -64,18 +69,9 @@ class GcaV4GameplayMixin:
         self._ocr_source = None
         self._ocr_results: dict[str, dict[str, Any]] = {}
         self._ocr_image = None
+        self._ocr_timestamp_s = None
         self._last_ocr_submitted_at = float("-inf")
         self._metrics = {}
-
-    def _reset_episode_state(self) -> None:
-        self.strategy = getattr(self, "strategy", None)
-        self._initialize_configuration(getattr(self, "_config", {}))
-        from .cpu import V4UCBExplorer
-        self.explorer = V4UCBExplorer(seed=int(getattr(self, "_explorer_seed", 7)))
-        self.behaviour = getattr(self, "behaviour", None)
-        from .behaviour import BehaviourController
-        self.behaviour = BehaviourController()
-        self._start_restart = StartRestart(asynchronous_ocr=True)
 
     def _activate_episode(self, context, game, player_context) -> None:
         controls = getattr(getattr(game, "player", None), "controls", None)
@@ -201,6 +197,9 @@ class GcaV4GameplayMixin:
         source_id = str(getattr(observation, "observation_id", "") or "")
         ocr = next(reversed(self._ocr_results.values()), None)
         previous = self._last_native_action
+        previous_record = (self._action_records.get(previous.get("attempt_id"), {})
+            if isinstance(previous, Mapping) else {})
+        prior_execution_status = previous_record.get("status")
         physical = _physical_status(observation)
         physical = self._resolve_action_feedback(previous, physical, float(observation.t),
             getattr(observation, "action_outcome", None))
@@ -223,6 +222,14 @@ class GcaV4GameplayMixin:
             lifecycle_ocr_observation_id=ocr.get("source_observation_id") if ocr else None,
             lifecycle_ocr_image_bytes=ocr.get("source_image_bytes") if ocr else None,
             lifecycle_ocr_source_timestamp_s=ocr.get("source_timestamp_s") if ocr else None)
+        if (previous_record.get("lifecycle") and physical in {"failed", "unavailable"} and
+                physical != prior_execution_status):
+            self._emit_debug_event("gca_v4.lifecycle_recovery", {"state": physical,
+                "action_id": previous_record["action_id"], "observation_id": source_id})
+        if (self._lifecycle_state in {"start", "restart"} and lifecycle.state == "active" and
+                getattr(lifecycle, "transition_confirmed", False)):
+            self._emit_debug_event("gca_v4.lifecycle_recovery", {"state": "completed",
+                "observation_id": source_id, "from_state": self._lifecycle_state})
         if self._confirmed_context_transition(self._lifecycle_state, lifecycle):
             if not getattr(self, "_context_interruption_latched", False):
                 self._invalidate_gameplay_context(source_id, float(observation.t))
@@ -239,10 +246,13 @@ class GcaV4GameplayMixin:
                 bool(getattr(lifecycle, "transition_confirmed", False))))
         self._harvest_strategic_response(observation)
         if lifecycle.action is not None:
+            self._emit_debug_event("gca_v4.lifecycle_recovery", {"state": "selected",
+                "action_id": lifecycle.attempt_id, "observation_id": source_id,
+                "from_state": lifecycle.state})
             self._publish_strategic_scheduler_snapshot(observation, active_gameplay=False)
             chosen = _lifecycle_action(lifecycle.action, self._viewport)
             self._register_action(lifecycle.attempt_id, chosen, None, None,
-                float(observation.t), lifecycle=True)
+                float(observation.t), lifecycle=True, source_observation_id=source_id)
             self._last_native_action = {"attempt_id": lifecycle.attempt_id,
                 "action": chosen, "arm": None, "step": None, "lifecycle": True}
             return self._decision(chosen, "lifecycle_recovery")
@@ -325,7 +335,8 @@ class GcaV4GameplayMixin:
                 "source_observation_id": source_id})
         if native:
             action_id = uuid4().hex
-            self._register_action(action_id, native, chosen_arm, step, float(observation.t))
+            self._register_action(action_id, native, chosen_arm, step, float(observation.t),
+                source_observation_id=source_id)
             named_action_names = tuple(row["name"] for row in
                 (self.behaviour.strategy or {}).get("controls", {}).get("actions", ())
                 if ((row.get("key") is not None and
@@ -382,11 +393,13 @@ class GcaV4GameplayMixin:
             "source_observation_id": source_id})
         return self._decision(native, "behaviour_guidance" if kinds else "ucb_exploration")
 
-    def _register_action(self, action_id, action, arm, step, started_at_s, *, lifecycle=False):
+    def _register_action(self, action_id, action, arm, step, started_at_s, *,
+                         lifecycle=False, source_observation_id=None):
         if not action_id:
             return None
         record = {"action_id": str(action_id), "action": dict(action or {}),
             "arm": arm, "step": step, "started_at_s": float(started_at_s),
+            "source_observation_id": source_observation_id,
             "duration_ms": float((action or {}).get("duration_ms", 200)),
             "measurement_processed": False,
             "execution_evidence_received": False,
@@ -407,13 +420,21 @@ class GcaV4GameplayMixin:
             self._emit_named_action_feedback(record)
             return record["status"]
         outcome = action_outcome
-        execution_events = getattr(outcome, "execution_events", ()) if outcome else ()
+        execution_events = getattr(outcome, "execution_events", ()) or ()
         expected_id = record.get("action_id")
         matched_event = next((event for event in execution_events
             if isinstance(event, Mapping) and expected_id is not None and
             str(event.get("gca_action_id") or "") == str(expected_id)), None)
+        # Older adapter events can omit the policy ID while retaining the
+        # observation that produced the dispatched action.
+        source_id = record.get("source_observation_id")
+        if matched_event is None and source_id and len(execution_events) == 1:
+            event = execution_events[0]
+            if (isinstance(event, Mapping) and event.get("gca_action_id") in (None, "") and
+                    event.get("pre_action_observation_id") == source_id):
+                matched_event = event
         event_state = str(matched_event.get("state") or "").casefold() if matched_event else ""
-        execution_status = ("completed" if event_state == "completed" else
+        execution_status = ("completed" if event_state in {"completed", "complete"} else
             "failed" if event_state in {"failed", "cancelled", "interrupted", "partial",
                 "mismatch", "horizon_exhausted"} else "pending")
         # The adapter returns one ActionOutcome for the immediately preceding
@@ -458,7 +479,7 @@ class GcaV4GameplayMixin:
         return "pending"
 
     def _evict_action_records(self):
-        """Prune resolved records first while retaining unresolved evidence."""
+        """Prefer fully processed records, then prune the oldest terminal evidence."""
         limit = 512
         while len(self._action_records) > limit or len(self._action_history) > limit:
             victim = next((record for record in self._action_history
@@ -467,6 +488,10 @@ class GcaV4GameplayMixin:
                     (record.get("status") == "completed" and
                         (record.get("arm") is None or record.get("measurement_processed"))))),
                 None)
+            if victim is None:
+                victim = next((record for record in self._action_history
+                    if record.get("status") in {"completed", "failed", "unavailable"}),
+                    None)
             if victim is None:
                 break
             self._action_history.remove(victim)

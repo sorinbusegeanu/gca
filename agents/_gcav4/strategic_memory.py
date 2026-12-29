@@ -8,6 +8,8 @@ import tempfile
 import re
 from collections.abc import Iterable, Sequence
 
+from filelock import FileLock
+
 
 DEFAULT_MEMORY_PATH = Path(__file__).with_name("memory.md")
 MAX_MEMORY_WORDS = 1200
@@ -161,39 +163,41 @@ def add_transferable_lessons(path: Path, proposals: Iterable[str], *,
     if max_words < 0:
         raise ValueError("memory word limit must be non-negative")
     target = Path(path)
-    existing = load_memory(target, max_words=max_words)
-    references = [*_knowledge_units("\n".join(system_prompts)),
-        *_knowledge_units(existing)]
-    added: list[str] = []
-    duplicates: list[str] = []
-    for raw in proposals:
-        lesson = " ".join(str(raw or "").strip().split())
-        lesson = re.sub(r"^(?:[-*+] |\d+[.)] )", "", lesson).strip()
-        if not lesson:
-            continue
-        if _semantically_duplicate(lesson, [*references, *added]):
-            duplicates.append(lesson)
-        else:
-            added.append(lesson)
-    combined = existing.strip()
-    if added:
-        addition = "\n".join(f"- {lesson}" for lesson in added)
-        combined = f"{combined}\n{addition}" if combined else addition
-    normalized = _bounded_markdown_memory(combined, max_words)
     target.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(normalized + ("\n" if normalized else ""))
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary_name, target)
-    except BaseException:
+    # Serialize the read, merge and replace across benchmark workers.
+    with FileLock(str(target) + ".lock"):
+        existing = load_memory(target, max_words=max_words)
+        references = [*_knowledge_units("\n".join(system_prompts)),
+            *_knowledge_units(existing)]
+        added: list[str] = []
+        duplicates: list[str] = []
+        for raw in proposals:
+            lesson = " ".join(str(raw or "").strip().split())
+            lesson = re.sub(r"^(?:[-*+] |\d+[.)] )", "", lesson).strip()
+            if not lesson:
+                continue
+            if _semantically_duplicate(lesson, [*references, *added]):
+                duplicates.append(lesson)
+            else:
+                added.append(lesson)
+        combined = existing.strip()
+        if added:
+            addition = "\n".join(f"- {lesson}" for lesson in added)
+            combined = f"{combined}\n{addition}" if combined else addition
+        normalized = _bounded_markdown_memory(combined, max_words)
+        fd, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
         try:
-            os.unlink(temporary_name)
-        except FileNotFoundError:
-            pass
-        raise
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(normalized + ("\n" if normalized else ""))
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary_name, target)
+        except BaseException:
+            try:
+                os.unlink(temporary_name)
+            except FileNotFoundError:
+                pass
+            raise
     persisted = set(_knowledge_entries(normalized))
     return {"memory": normalized,
         "added_lessons": [lesson for lesson in added if lesson in persisted],

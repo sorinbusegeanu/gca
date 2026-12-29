@@ -20,6 +20,11 @@ Sequence; V1 adds the four public GGA practice games.
 
 The current system architecture, functional capabilities (F1–F9), execution flow and validation status are described in [docs/gca-architecture.md](docs/gca-architecture.md).
 
+GCA V4 evaluation and competition read transferable memory. A programmatic V4
+training caller can enable verified lesson consolidation by passing
+`gcastarter_training_memory: true` in the agent configuration. See the
+[GCA V4 architecture](docs/gca_v4_architecture.md#21-instructions-and-memory).
+
 Current development follows gameplay results, confirmed implementation defects and project-owner requests. Historical plans and experiment notes are preserved in [`docs/archive/`](docs/archive/); implementation history is in Git and experimental evidence is in ABTI reports and [benchmark results](docs/benchmark-results.md).
 
 Local VLM benchmarking and browser-game dataset acquisition remain independent

@@ -7068,6 +7068,7 @@ async def run_gga_benchmark(args) -> int:
             "gcav4_screenshot_frequency_s": getattr(args, "sample_freq", 0.6) if target_v4 else None,
             "gcav4_max_words": getattr(args, "max_words", 300) if target_v4 else None,
             "gcav4_max_images": getattr(args, "llm_img", 4) if target_v4 else None,
+            "gcav4_lifecycle_ocr": "tesseract" if target_v4 else None,
             "artifact_profile": artifact_profile,
             "abti_debug": abti_debug,
             **({"gcastarter_max_scripts": getattr(args, "gcastarter_max_scripts", 30)}
@@ -7258,6 +7259,7 @@ async def run_gga_benchmark(args) -> int:
             if target_v4 else None,
         "gcav4_max_words": getattr(args, "max_words", 300) if target_v4 else None,
         "gcav4_max_images": getattr(args, "llm_img", 4) if target_v4 else None,
+        "gcav4_lifecycle_ocr": "tesseract" if target_v4 else None,
         "use_agent57": bool(getattr(args, "use_agent57", False)) if agent_kind == "gcastarter" else False,
         "gcastarter_json_action_prompt_variant": getattr(
             args, "gcastarter_json_action_prompt_variant", None) if agent_kind == "gcastarter" else None,
@@ -9295,3 +9297,15 @@ _VERSION_EXECUTION_PROFILES["V4.5.10-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.10"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.11-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.10-GCA-Starter"],
+    "starter_version": "V4.5.11",
+    "strategic_prompt_variant": "v9",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.10-GCA-Starter"]["profile_description"] +
+        "; V4.5.11 registers the V9 strategic prompt contract used by the active "
+        "V4 runtime"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.11"}

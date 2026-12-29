@@ -2261,6 +2261,9 @@ def test_lifecycle_wait_preserves_pending_recovery_action_feedback():
         lifecycle = Lifecycle()
         policy._start_restart = lifecycle
         policy._tesseract_executable = None
+        recovery_events = []
+        policy._emit_debug_event = lambda kind, payload: (
+            recovery_events.append(payload) if kind == "gca_v4.lifecycle_recovery" else None)
 
         def obs(t, status=None, attempt_id="lifecycle-start"):
             outcome = None if status is None else ActionOutcome(program_status=status,
@@ -2284,6 +2287,7 @@ def test_lifecycle_wait_preserves_pending_recovery_action_feedback():
             assert lifecycle.calls[2]["previous_execution_attempt_id"] == attempt_id
             assert lifecycle.calls[2]["previous_execution_status"] == "completed"
             assert handed_off.decision.note != "lifecycle_wait"
+            assert [event["state"] for event in recovery_events] == ["selected", "completed"]
         finally:
             await policy.finish_episode()
 
@@ -2369,9 +2373,10 @@ def test_completed_restart_input_hands_off_on_first_fresh_active_observation():
     controller = StartRestart(asynchronous_ocr=True)
     controller.state = "restart"
     controller._has_been_active = True
-    controller._previous_attempt = {"attempt_id": "restart-attempt",
-        "action": {"keys": ["Space"]}}
-    controller._recovery_from = Image.open(BytesIO(_frame())).convert("RGB")
+    source_screen = Image.open(BytesIO(_frame())).convert("RGB")
+    controller._recovery_from = Image.new("RGB", source_screen.size)
+    controller._previous_attempt = {"attempt_id": "restart-attempt", "state": "restart",
+        "action": {"keys": ["Space"]}, "screen_reference": source_screen}
     transition = controller.observe(_frame(), elapsed_s=.4, observation_id="restarted",
         allowed_keys=("Space",), lifecycle_keys=("Space",), restart_keys=("Space",),
         previous_execution_status="completed",
@@ -2379,6 +2384,61 @@ def test_completed_restart_input_hands_off_on_first_fresh_active_observation():
         lifecycle_ocr={"state": "active", "text": "Score: 1"},
         lifecycle_ocr_observation_id="restarted", lifecycle_ocr_source_timestamp_s=.4)
     assert transition.state == "active" and transition.transition_confirmed
+    saved = controller.successful_lifecycle_actions[0]
+    assert saved["state"] == "restart"
+    assert saved["screen_reference"] is source_screen
+
+
+def test_successful_lifecycle_reference_retains_originating_recovery_state():
+    from io import BytesIO
+    from PIL import Image
+    from agents._gcav4.start_restart import LifecycleRecognition, StartRestart
+
+    controller = StartRestart(asynchronous_ocr=True)
+    controller.state = "restart"
+    controller._recovery_from = Image.open(BytesIO(_frame())).convert("RGB")
+    controller._last_confirmed_action = {"action": {"keys": ["Space"]},
+        "state": "restart", "screen_reference": controller._recovery_from}
+    controller._confirm_active_handoff(controller._recovery_from, 1.0)
+
+    assert controller.successful_lifecycle_actions[0]["state"] == "restart"
+    controller.state = "restart"
+    reused = controller._apply_visual_reference(LifecycleRecognition("unknown", ""),
+        controller.successful_lifecycle_actions[0]["screen_reference"])
+    assert reused.state == "restart"
+    assert controller._matched_recovery_reference["action"] == {"keys": ["Space"]}
+
+
+def test_only_qualified_recovery_references_compete_for_best_match(monkeypatch):
+    from types import SimpleNamespace
+    from agents._gcav4 import observation_tools
+    from agents._gcav4.start_restart import LifecycleRecognition, StartRestart
+
+    controller = StartRestart()
+    rejected, accepted = object(), object()
+    controller.successful_lifecycle_actions = [
+        {"screen_reference": rejected, "state": "start"},
+        {"screen_reference": accepted, "state": "restart"},
+    ]
+    monkeypatch.setattr(observation_tools, "MatchVisualReference",
+        lambda request: SimpleNamespace(measurements={
+            "matches": request.reference is accepted,
+            "similarity": .96 if request.reference is accepted else .99}))
+
+    assert controller._apply_visual_reference(LifecycleRecognition("unknown", ""),
+        object()).state == "restart"
+
+
+def test_recovery_candidate_keeps_highest_priority_when_already_recognized():
+    from agents._gcav4.start_restart import LifecycleRecognition, StartRestart
+
+    recognition = LifecycleRecognition("start", "", start_key="Space",
+        alternative_start_keys=("Enter",))
+    candidates = StartRestart._build_candidates(recognition, allowed_keys=("Space", "Enter"),
+        lifecycle_keys=(), start_keys=(), restart_keys=(), allow_mouse=False,
+        instructions="", preferred_action={"keys": ["Enter"], "duration_ms": 100})
+    assert candidates[0]["keys"] == ["Enter"]
+    assert sum(row["keys"] == ["Enter"] for row in candidates) == 1
 
 
 def test_changed_screen_after_completed_recovery_synchronizes_active_state():
@@ -2491,6 +2551,26 @@ def test_restart_instruction_alone_does_not_override_active_gameplay_evidence():
     assert active.restart_key == "r"
     assert _classify_lifecycle("Game over. Press R to restart", (),
         (300, 200)).state == "restart"
+
+
+@pytest.mark.parametrize("initial_state", ["unknown", "active"])
+def test_explicit_start_prompt_with_score_dispatches_supported_start_key(initial_state):
+    from agents._gcav4.start_restart import _classify_lifecycle, StartRestart
+
+    prompt = "Title Press Space to start Score: 12 Highscore: 25"
+    recognized = _classify_lifecycle(prompt, (), (300, 200))
+    assert recognized.state == "start"
+    assert _classify_lifecycle("Score: 12 Press F to start firing", (),
+        (300, 200)).state == "active"
+    controller = StartRestart(asynchronous_ocr=True)
+    controller.state = initial_state
+    controller._has_been_active = initial_state == "active"
+    decision = controller.observe(_frame(), elapsed_s=.2, observation_id="menu",
+        allowed_keys=("ArrowRight",), start_keys=("Space",),
+        lifecycle_ocr={"state": recognized.state, "text": prompt,
+            "start_key": recognized.start_key}, lifecycle_ocr_observation_id="menu")
+    assert decision.owns_input
+    assert decision.action["keys"] == ["Space"]
 
 
 def test_lifecycle_attempt_timeout_retires_only_its_correlated_attempt():
@@ -4187,6 +4267,7 @@ def test_episode_memory_consolidation_uses_selected_prompt_system_message(
     async def exercise(variant):
         policy = GcaV4Policy({"gcav4_backend": "cpu",
             "gcav4_strategic_prompt": variant,
+            "gcastarter_training_memory": True,
             "gcav4_memory_path": str(tmp_path / f"{variant}.md"),
             "gcav4_max_words": 41})
         content = "Verified approach then interaction raised the objective."
@@ -5401,6 +5482,24 @@ def test_action_record_capacity_evicts_resolved_records_before_pending_dependenc
     assert policy._action_records["needed"] is needed
     assert "new-pending" in policy._action_records
     assert len(policy._action_records) == 512
+
+
+def test_action_record_capacity_bounds_unmeasured_terminal_actions():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    arm = policy.explorer.arms[0]
+    feedback = SimpleNamespace(program_status="completed")
+    for index in range(520):
+        identity = f"action-{index}"
+        policy._register_action(identity, {}, arm, None, index)
+        assert policy._resolve_action_feedback({"attempt_id": identity},
+            "completed", index + .1, feedback) == "completed"
+
+    assert len(policy._action_records) == len(policy._action_history) == 512
+    assert "action-0" not in policy._action_records
+    assert "action-519" in policy._action_records
 
 
 def test_lifecycle_recovery_clears_strategic_screenshot_history():
@@ -6702,7 +6801,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.10-GCA-Starter"
+    assert label == "V4.5.11-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -7045,14 +7144,23 @@ def test_behavior_sequence_contract_and_condition_driven_stage_progression():
     assert controller.behaviour_sequence_state[0]["state"] == "succeeded"
 
 
-def test_v4_episode_memory_is_in_prompt_and_consolidated_at_episode_end(tmp_path):
+@pytest.mark.parametrize("training", [None, False, True])
+def test_v4_episode_memory_is_in_prompt_and_consolidated_only_in_training(tmp_path, training):
     import asyncio
 
     from agents._gcav4.agent import GcaV4Policy
     from agents._gcav4.strategy import Strategy
+    from tools.abti.capability_health import build_capability_health
 
     memory_path = tmp_path / "strategic.md"
-    policy = GcaV4Policy({"gcav4_backend": "cpu", "gcav4_memory_path": str(memory_path)})
+    config = {"gcav4_backend": "cpu", "gcav4_memory_path": str(memory_path),
+        "agent": "gcastarter", "gcastarter_architecture": "target_v4", "games": ["test"]}
+    if training is not None:
+        config["gcastarter_training_memory"] = training
+    policy = GcaV4Policy(config)
+    events = []
+    policy._emit_debug_event = lambda kind, payload: events.append(
+        {"event_type": kind, "payload": payload})
     policy._persistent_memory = "Prior lesson: short movement bursts improved control."
     policy._episode_memory = [{"id": "lesson-1", "category": "TECHNIQUES",
         "content": "Verified approach then interact produced a resource increase."},
@@ -7078,10 +7186,52 @@ def test_v4_episode_memory_is_in_prompt_and_consolidated_at_episode_end(tmp_path
     assert "short movement bursts" in prompt
     assert "resource increase" in prompt
     asyncio.run(policy.finish_episode())
+    report = build_capability_health({"test": events}, config)
+    capability = next(row for row in report["games"]["test"]
+        if row["capability_id"] == "gcastarter_training_memory_consolidation")
+    if not training:
+        assert not memory_path.exists()
+        assert not events
+        assert capability["status"] == "DISABLED"
+        return
+    assert capability["status"] == "PASS"
+    assert capability["activation_opportunities"] == capability["activations"] == 1
+    assert capability["successful_outputs"] == 1
     persisted = memory_path.read_text(encoding="utf-8")
     assert "approach then interact" in persisted
     assert "failed action as a reusable lesson" not in persisted
     assert "text alone is not provenance" not in persisted
+
+
+def test_v4_reactivation_resets_episode_measurements_actions_and_ocr():
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        await policy.activate(SimpleNamespace(episode_id="first"))
+        policy._last_score = 42
+        policy._last_measurements = {"score": 42}
+        policy._last_measurement_source_timestamp_s = 28
+        policy._score_context_generation = 2
+        policy._processed_measurement_id_set.add("old-request")
+        policy._register_action("old-action", {}, policy.explorer.arms[0], None, 27)
+        policy._last_ocr_submitted_at = 28
+        policy._ocr_results["old-observation"] = {"lifecycle": {"state": "restart"}}
+        await policy.finish_episode()
+        await policy.activate(SimpleNamespace(episode_id="second"))
+        assert policy._last_score is None
+        assert policy._last_measurements is None
+        assert policy._last_measurement_source_timestamp_s is None
+        assert policy._score_context_generation == 0
+        assert not policy._processed_measurement_id_set
+        assert not policy._action_history and not policy._action_records
+        assert policy._last_ocr_submitted_at == float("-inf")
+        assert not policy._ocr_results
+        await policy.finish_episode()
+
+    asyncio.run(exercise())
 
 
 def test_lesson_provenance_invalidates_on_content_edit_and_tracks_compaction():
@@ -7104,6 +7254,44 @@ def test_lesson_provenance_invalidates_on_content_edit_and_tracks_compaction():
         {"op": "ADD", "id": "other", "category": "TECHNIQUES",
             "content": "Another verified lesson."})
     assert retained[0]["verified_content"] == compacted[0]["content"]
+
+
+def test_transferable_memory_locks_the_read_merge_write_transaction(
+        tmp_path, monkeypatch):
+    from filelock import FileLock, Timeout
+    from agents._gcav4 import strategic_memory
+
+    path = tmp_path / "memory.md"
+    load_memory = strategic_memory.load_memory
+
+    def check_lock(target, **kwargs):
+        with pytest.raises(Timeout):
+            with FileLock(str(target) + ".lock", timeout=0):
+                pytest.fail("another worker could read the memory for an update")
+        return load_memory(target, **kwargs)
+
+    monkeypatch.setattr(strategic_memory, "load_memory", check_lock)
+    first = "Collect visible bonuses before the timer expires."
+    second = "Use landmarks to recognize previously explored routes."
+    strategic_memory.add_transferable_lessons(path, [first])
+    strategic_memory.add_transferable_lessons(path, [second])
+    assert first in load_memory(path)
+    assert second in load_memory(path)
+
+
+def test_v9_validation_isolates_malformed_behaviours_and_unrepresentable_numbers():
+    from agents._gcav4 import prompt_v9
+
+    result = prompt_v9.validate({
+        "objects": [{"id": "bad", "behaviour": []},
+            {"id": "large", "priority": 10**400},
+            {"id": "coin", "behaviour": "collect"}],
+        "measurements": {"score": 4, "bad": 10**400},
+        "memory": ["Observe which controls change the score."],
+    }, existing_objects={"coin": {}})
+    assert result["objects"] == [{"id": "coin", "behaviour": "collect"}]
+    assert result["measurements"] == {"score": 4}
+    assert result["memory"] == ["Observe which controls change the score."]
 
 
 def test_v9_memory_additions_preserve_existing_verified_knowledge():
@@ -8571,6 +8759,29 @@ def test_execution_feedback_requires_matching_adapter_execution_identity():
     assert policy._resolve_action_feedback({"attempt_id": "policy-id"},
         "completed", 1.3, matched) == "completed"
     assert record["completed_at_s"] == 1.3
+
+
+@pytest.mark.parametrize(("event_state", "expected"), [
+    ("completed", "completed"), ("complete", "completed"),
+    ("failed", "failed"), ("interrupted", "failed"),
+])
+def test_action_feedback_accepts_adapter_terminal_states_without_action_id(
+        event_state, expected):
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    policy._register_action("adapter-correlated", {"keys": ["Space"]}, None,
+        None, 1.0, source_observation_id="expected-frame")
+    unrelated = SimpleNamespace(execution_events=({"execution_id": "adapter-0",
+        "state": event_state, "pre_action_observation_id": "other-frame"},))
+    outcome = SimpleNamespace(execution_events=({"execution_id": "adapter-1",
+        "state": event_state, "pre_action_observation_id": "expected-frame"},))
+
+    assert policy._resolve_action_feedback({"attempt_id": "adapter-correlated"},
+        "pending", 1.1, unrelated) == "pending"
+    assert policy._resolve_action_feedback({"attempt_id": "adapter-correlated"},
+        "pending", 1.2, outcome) == expected
 
 
 def test_action_feedback_uses_correlated_adapter_aggregate_without_events():

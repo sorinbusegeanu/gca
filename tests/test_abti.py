@@ -185,6 +185,47 @@ def test_abti_v102_profile_validation_uses_complete_resolved_capabilities():
     assert "controller_effectiveness_monitoring" not in enabled
 
 
+@pytest.mark.parametrize(("states", "expected", "errors"), [
+    ((), "NOT_EXERCISED", 0),
+    (("selected",), "FAIL", 0),
+    (("selected", "unavailable"), "FAIL", 1),
+    (("selected", "completed"), "PASS", 0),
+])
+def test_v4_lifecycle_health_requires_confirmed_handoff(states, expected, errors):
+    from tools.abti.capability_health import _assess_rows
+
+    events = [{"event_type": "gcav4.lifecycle_ocr",
+        "payload": {"state": "completed", "recognized_state": "start"}}]
+    events.extend({"event_type": "gca_v4.lifecycle_recovery", "payload": {"state": state}}
+        for state in states)
+    row = next(row for row in _assess_rows(events, standard_config())
+        if row["capability_id"] == "lifecycle_recognition_recovery")
+    assert row["status"] == expected
+    assert row["activation_opportunities"] >= 1
+    assert row["runtime_errors"] == errors
+
+
+@pytest.mark.parametrize(("overrides", "expected"), [
+    ({}, "PASS"),
+    ({"runtime_capabilities": {"gcav4_tesseract_lifecycle": False}}, "DISABLED"),
+    ({"gcav4_lifecycle_ocr": "off"}, "DISABLED"),
+    ({"gcastarter_architecture": "strategic_scripts"}, "DISABLED"),
+])
+def test_v4_tesseract_health_supports_older_benchmark_configs(overrides, expected):
+    from tools.abti.capability_health import _assess_rows
+
+    config = {"agent": "gcastarter", "gcastarter_architecture": "target_v4",
+        "gcastarter_backend": "cpu", **overrides}
+    events = [{"event_type": "gcav4.lifecycle_ocr",
+        "payload": {"state": "completed", "recognized_state": "start"}}]
+    def assess(trace):
+        return next(row for row in _assess_rows(trace, config)
+            if row["capability_id"] == "gcav4_tesseract_lifecycle")
+
+    assert assess(events)["status"] == expected
+    assert assess([])["status"] == ("NOT_EXERCISED" if expected == "PASS" else expected)
+
+
 def test_abti_v1021_profile_validation_uses_same_resolved_profile():
     from gca.gga_benchmark import _version_execution_profile
     from tools.abti.checks import _profile_mismatches
@@ -1912,6 +1953,15 @@ def test_custom_subset_profile_check_uses_only_selected_game_set():
     assert any(item["field"] == "games" for item in _profile_mismatches(config))
 
 
+def test_v4_profile_check_uses_registered_prompt_variant():
+    from tools.abti.checks import _profile_mismatches
+    config = standard_config() | {"benchmark_version": "V4.5.11-GCA-Starter",
+        "agent": "gcastarter", "gcastarter_architecture": "target_v4",
+        "gcastarter_strategic_prompt_variant": "v9", "duration_s_per_game": 300.0}
+    assert not any(item["field"] == "gcastarter_strategic_prompt_variant"
+        for item in _profile_mismatches(config))
+
+
 def test_abti_cli_duration_requires_positive_integer():
     with pytest.raises(SystemExit):
         abti_cli._parser().parse_args(["benchmark", "--duration", "0"])
@@ -2463,6 +2513,26 @@ def test_abti_analysis_stdout_logs_start_timestamp_and_elapsed_time(tmp_path, mo
     assert str(tmp_path) in output[0]
     assert output[1].startswith("ABTI analysis END | ")
     assert "elapsed=" in output[1] and output[1].endswith("s")
+
+
+@pytest.mark.parametrize("statuses, expected, errors", [
+    ([], "NOT_EXERCISED", 0),
+    (["review_started", "failed"], "FAIL", 1),
+])
+def test_v4_training_memory_health_requires_a_successful_trace_output(
+        statuses, expected, errors):
+    from tools.abti.capability_health import build_capability_health
+
+    config = {"agent": "gcastarter", "gcastarter_architecture": "target_v4",
+        "gcastarter_training_memory": True, "games": ["off_line"]}
+    events = [{"event_type": "gcastarter.strategic_memory", "payload": {"status": status}}
+        for status in statuses]
+    health = build_capability_health({"off_line": events}, config)
+    row = next(row for row in health["games"]["off_line"]
+        if row["capability_id"] == "gcastarter_training_memory_consolidation")
+    assert row["status"] == expected
+    assert row["runtime_errors"] == errors
+    assert row["successful_outputs"] == 0
 
 
 def test_abti_analysis_stdout_logs_duration_when_analysis_fails(tmp_path, monkeypatch, capsys):

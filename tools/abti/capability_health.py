@@ -207,7 +207,9 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
         if definition.capability_id == "gcastarter_named_native_actions":
             return visual_behaviours and strategic_enabled and prompt_variant == "v8"
         if definition.capability_id == "gcav4_tesseract_lifecycle":
-            return visual_behaviours and config.get("gcav4_lifecycle_ocr") == "tesseract"
+            # Older V4 summaries omitted the backend recorded in the official
+            # agent config. V4 uses Tesseract for both CPU and strategic modes.
+            return visual_behaviours and config.get("gcav4_lifecycle_ocr", "tesseract") == "tesseract"
         if definition.capability_id in _VISUAL_BEHAVIOUR_IDS:
             return visual_behaviours and strategic_enabled
         if visual_behaviours:
@@ -234,6 +236,8 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
                 config.get("gcastarter_backend", "gamescaling") not in {None, "none"} and
                 not bool(config.get("cpu_only", False)))
         if definition.capability_id == "gcastarter_training_memory_consolidation":
+            if visual_behaviours:
+                return config.get("gcastarter_training_memory") is True
             return bool(config.get("gcastarter_training_memory", False))
         if definition.capability_id in {"gcastarter_agent57_strategy_selection",
                 "gcastarter_visible_score_feedback"}:
@@ -338,6 +342,8 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
         return kind == "gcav4.lifecycle_ocr" and payload.get("state") == "completed" and payload.get(
             "recognized_state") in {"start", "restart", "active"}
     state = _state(event)
+    if capability_id == "lifecycle_recognition_recovery" and kind == "gca_v4.lifecycle_recovery":
+        return state == "completed"
     if (capability_id == "lifecycle_recognition_recovery" and
             kind == "gcastarter.start_restart"):
         return payload.get("phase") == "recovery_succeeded"
@@ -628,6 +634,8 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
 def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
     kind = str(event.get("event_type") or "")
     payload = _payload(event)
+    if capability_id == "gcastarter_training_memory_consolidation":
+        return kind == "gcastarter.strategic_memory" and payload.get("status") == "review_started"
     if capability_id == "gcastarter_named_native_actions":
         return (kind == "gca_v4.named_action_dispatched" and
                 payload.get("state") == "dispatched" and bool(payload.get("names")))
@@ -640,7 +648,8 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
         return kind == "gcav4.lifecycle_ocr" and payload.get("state") in {"started", "completed"}
     state = str(payload.get("state") or payload.get("event") or "").casefold()
     if capability_id == "lifecycle_recognition_recovery":
-        return ((kind == "gcastarter.start_restart" and
+        return ((kind == "gca_v4.lifecycle_recovery" and state == "selected") or
+                (kind == "gcastarter.start_restart" and
                  payload.get("phase") == "recovery_action_selected") or
                 kind == "gcastarter.script_arbitration")
     if capability_id == "gcastarter_strategic_recovery_assistance":
@@ -811,7 +820,10 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
         return (kind == "gcastarter.gameplay_execution_evidence" and
             bool(payload.get("script_id")) and bool(payload.get("execution_id")))
     if capability_id == "lifecycle_recognition_recovery":
-        return ((kind == "gcastarter.start_restart" and
+        return (kind == "gca_v4.lifecycle_recovery" and payload.get("state") == "selected" or
+                kind == "gcav4.lifecycle_ocr" and payload.get("state") == "completed" and
+                payload.get("recognized_state") in {"start", "restart"} or
+                (kind == "gcastarter.start_restart" and
                  payload.get("phase") == "recovery_started") or
                 kind == "gcastarter.script_arbitration")
     if capability_id == "gcastarter_strategic_recovery_assistance":
@@ -940,6 +952,8 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
 def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
     kind = str(event.get("event_type") or "").casefold()
     payload = _payload(event)
+    if capability_id == "gcastarter_training_memory_consolidation":
+        return kind == "gcastarter.strategic_memory" and payload.get("status") == "failed"
     if capability_id == "gcastarter_named_native_actions":
         return (kind == "gca_v4.named_action_execution" and
                 payload.get("state") in {"failed", "unavailable"})
@@ -1046,7 +1060,8 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
         return (kind.startswith(("visual.error", "visual.frame_error", "frame.error", "observation.capture_failed")) or
                 kind == "cpu.visual_assessment" and state in {"error", "failed"})
     if capability_id == "lifecycle_recognition_recovery":
-        return kind.startswith(("lifecycle.error", "lifecycle.recognition_failed"))
+        return ((kind == "gca_v4.lifecycle_recovery" and state in {"failed", "unavailable"}) or
+                kind.startswith(("lifecycle.error", "lifecycle.recognition_failed")))
     if capability_id == "strategic_llm_scheduling_guidance":
         return (kind in {"model.request_failed", "model.inference_error", "strategic.request_failed"} or
                 kind == "capability.validation_failed" and "strategic" in str(payload.get("component", "")) or
