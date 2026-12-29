@@ -2705,6 +2705,7 @@ def test_lifecycle_attempt_id_correlates_physical_feedback_and_active_transition
     transition = controller.observe(_frame(), elapsed_s=.2, observation_id="active-1",
         allowed_keys=("Space",), lifecycle_keys=("Space",), start_keys=("Space",),
         previous_execution_status="completed", previous_execution_attempt_id=start.attempt_id,
+        previous_execution_dispatched=True,
         lifecycle_ocr={"state": "active", "text": "Score: 0"},
         lifecycle_ocr_observation_id="active-1", lifecycle_ocr_source_timestamp_s=.2)
     assert transition.state == "active" and transition.transition_confirmed
@@ -2727,6 +2728,7 @@ def test_completed_restart_input_hands_off_on_first_fresh_active_observation():
         allowed_keys=("Space",), lifecycle_keys=("Space",), restart_keys=("Space",),
         previous_execution_status="completed",
         previous_execution_attempt_id="restart-attempt",
+        previous_execution_dispatched=True,
         lifecycle_ocr={"state": "active", "text": "Score: 1"},
         lifecycle_ocr_observation_id="restarted", lifecycle_ocr_source_timestamp_s=.4)
     assert transition.state == "active" and transition.transition_confirmed
@@ -3023,7 +3025,7 @@ def test_changed_screen_after_completed_recovery_synchronizes_active_state():
         observation_id="handoff-changed", allowed_keys=("Space",),
         start_keys=("Space",), previous_execution_status="completed",
         previous_execution_attempt_id=start.attempt_id,
-        previous_execution_action=start.action)
+        previous_execution_action=start.action, previous_execution_dispatched=True)
 
     assert transition.state == controller.state == "active"
     assert transition.transition_confirmed and not transition.owns_input
@@ -3034,6 +3036,137 @@ def test_changed_screen_after_completed_recovery_synchronizes_active_state():
     next_observation = controller.observe(output.getvalue(), elapsed_s=.4,
         observation_id="handoff-next", allowed_keys=("Space",), start_keys=("Space",))
     assert next_observation.state == "active" and not next_observation.owns_input
+
+
+def test_dispatched_lifecycle_input_and_changed_screen_confirm_gameplay_handoff():
+    from io import BytesIO
+    from PIL import Image
+    from agents._gcav4.start_restart import StartRestart
+
+    controller = StartRestart(asynchronous_ocr=True)
+    start = controller.observe(_frame(), elapsed_s=0.0, observation_id="dispatch-start",
+        allowed_keys=("Space",), start_keys=("Space",),
+        lifecycle_ocr={"state": "start", "text": "Press Space to start",
+            "start_key": "Space"}, lifecycle_ocr_observation_id="dispatch-start")
+    changed = Image.new("RGB", (640, 640), (12, 24, 36))
+    output = BytesIO()
+    changed.save(output, format="PNG")
+
+    transition = controller.observe(output.getvalue(), elapsed_s=.4,
+        observation_id="dispatch-gameplay", allowed_keys=("Space",),
+        start_keys=("Space",), previous_execution_status="pending",
+        previous_execution_attempt_id=start.attempt_id,
+        previous_execution_action=start.action, previous_execution_dispatched=True)
+
+    assert transition.state == controller.state == "active"
+    assert transition.transition_confirmed and not transition.owns_input
+
+
+def test_changed_screen_after_unlinked_completion_does_not_confirm_lifecycle_handoff():
+    from io import BytesIO
+    from PIL import Image
+    from agents._gcav4.start_restart import StartRestart
+
+    controller = StartRestart(asynchronous_ocr=True)
+    start = controller.observe(_frame(), elapsed_s=0.0, observation_id="unlinked-start",
+        allowed_keys=("Space",), start_keys=("Space",),
+        lifecycle_ocr={"state": "start", "text": "Press Space to start",
+            "start_key": "Space"}, lifecycle_ocr_observation_id="unlinked-start")
+    changed = Image.new("RGB", (640, 640), (12, 24, 36))
+    output = BytesIO()
+    changed.save(output, format="PNG")
+
+    transition = controller.observe(output.getvalue(), elapsed_s=.4,
+        observation_id="unlinked-gameplay", allowed_keys=("Space",),
+        start_keys=("Space",), previous_execution_status="completed",
+        previous_execution_attempt_id=start.attempt_id,
+        previous_execution_action=start.action, previous_execution_dispatched=False)
+
+    assert transition.state != "active"
+    assert not transition.transition_confirmed
+
+
+def test_initial_exploration_motion_localization_uses_confirmed_displacement():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.bootstrap_movement_bindings = {"ArrowRight": "right"}
+    controller.now = 1.0
+    assert controller.dispatched(_step("ArrowRight"), (), action_id="explore-1")
+    calls = []
+    candidate = Object(7, (42, 50), 8, .9, (4, 0), bbox=(38, 46, 8, 8))
+    controller._motion_player = lambda frame, keys, action_interval=None: (
+        calls.append((tuple(keys), action_interval)) or candidate)
+
+    controller.observe(_frame(), 1.2, previous_step=_step("ArrowRight"),
+        previous_action_id="explore-1", physical="completed", observation_id="obs-2",
+        localization_eligible=True)
+
+    assert calls == [(('ArrowRight',), (1.0, 1.1))]
+    assert controller.player is candidate
+    assert controller.localization_source == "action_correlated"
+
+
+def test_initial_exploration_keeps_motion_baseline_before_first_action():
+    from agents._gcav4.behaviour import BehaviourController
+
+    controller = BehaviourController()
+    calls = []
+    controller._motion_player = lambda frame, keys, action_interval=None: (
+        calls.append((tuple(keys), action_interval)) or None)
+
+    controller.observe(_frame(), 1.0, observation_id="initial-baseline",
+        localization_eligible=True)
+
+    assert calls == [((), None)]
+
+
+def test_visible_target_deduplication_limits_comparisons_to_nearby_candidates(monkeypatch):
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    calls = 0
+    original = BehaviourController._same_physical_detection
+
+    def counted(cls, *args):
+        nonlocal calls
+        calls += 1
+        return original(*args)
+
+    monkeypatch.setattr(BehaviourController, "_same_physical_detection",
+        classmethod(counted))
+    far_objects = [Object(index, (index * 24.0, 40.0), 8.0, .8, None,
+        bbox=(index * 24.0 - 4, 36.0, 8.0, 8.0),
+        appearance_signature=(1.0, .5, .25)) for index in range(180)]
+    duplicate = Object(900, (0.5, 40.0), 8.0, .9, None,
+        bbox=(-3.5, 36.0, 8.0, 8.0), appearance_signature=(1.0, .5, .25))
+
+    merged = BehaviourController._deduplicate_visible_targets([
+        ("collect", ("orange", None, "small"), far_objects, .5),
+        ("approach", ("yellow", None, "small"), [duplicate], .8)])
+
+    assert sum(len(row[2]) for row in merged) == len(far_objects)
+    assert calls < 100
+
+
+def test_visible_target_deduplication_preserves_shared_track_identity_across_distance():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    first = Object(17, (20.0, 30.0), 8.0, .8, None,
+        bbox=(16, 26, 8, 8), detector_provenance=("green", None, None))
+    second = Object(17, (420.0, 300.0), 8.0, .9, None,
+        bbox=(416, 296, 8, 8), detector_provenance=("green", None, None))
+
+    merged = BehaviourController._deduplicate_visible_targets([
+        ("collect", ("green", None, "small"), [first], .5),
+        ("avoid", ("green", None, "small"), [second], .8)])
+
+    assert sum(len(row[2]) for row in merged) == 1
+    assert merged[0][0] == "avoid"
+
+
 
 
 def test_recovery_exhaustion_releases_input_for_cpu_exploration():
@@ -8145,7 +8278,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.29-GCA-Starter"
+    assert label == "V4.5.31-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -10354,6 +10487,27 @@ def test_action_feedback_keeps_pending_when_matching_events_are_nonterminal():
     assert policy._resolve_action_feedback({"attempt_id": "running-only"},
         "pending", 1.2, outcome) == "pending"
     assert record["status"] == "pending"
+
+
+def test_lifecycle_dispatch_confirmation_requires_matching_action_and_source_ids():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    record = policy._register_action("lifecycle-dispatch", {"buttons": ["left"]},
+        None, None, 1.0, source_observation_id="origin", lifecycle=True)
+    event = {"gca_action_id": "lifecycle-dispatch",
+        "pre_action_observation_id": "origin", "physical_dispatch_id": "dispatch-1"}
+
+    policy._resolve_action_feedback({"attempt_id": "lifecycle-dispatch"}, "pending", 1.2,
+        SimpleNamespace(input_events=(event,), execution_events=()))
+    assert record["dispatch_confirmed"] is True
+
+    record["dispatch_confirmed"] = False
+    mismatched = {**event, "pre_action_observation_id": "other-observation"}
+    policy._resolve_action_feedback({"attempt_id": "lifecycle-dispatch"}, "pending", 1.3,
+        SimpleNamespace(input_events=(mismatched,), execution_events=()))
+    assert record["dispatch_confirmed"] is False
 
 
 def test_action_feedback_uses_latest_terminal_after_multiple_matching_events():

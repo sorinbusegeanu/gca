@@ -111,6 +111,11 @@ class GcaV4GameplayMixin:
         self._game_info = info
         self.explorer.reset_game(info, allowed_keys=keys, allow_mouse=self._allow_mouse,
             episode_id=getattr(context, "episode_id", None))
+        self.behaviour.bootstrap_movement_bindings = {
+            row["key"]: row["direction"]
+            for row in self.explorer.brief.get("movement_bindings", ())
+            if row.get("key") in keys and row.get("direction") in
+                {"left", "right", "up", "down"}}
         self._start_restart = StartRestart(asynchronous_ocr=True)
         self._ocr_results.clear()
         self._ocr_task = self._ocr_source = None
@@ -344,6 +349,7 @@ class GcaV4GameplayMixin:
                 if isinstance(previous, Mapping) else None),
             previous_execution_action=(previous.get("action")
                 if isinstance(previous, Mapping) else None),
+            previous_execution_dispatched=bool(previous_record.get("dispatch_confirmed")),
             previous_execution_pending=(isinstance(previous, Mapping) and
                 self._action_records.get(previous.get("attempt_id"), {}).get("status") == "pending"),
             lifecycle_ocr=ocr.get("lifecycle") if ocr else None,
@@ -652,6 +658,7 @@ class GcaV4GameplayMixin:
         targets = self.behaviour.targets()
         self._emit_debug_event("gca_v4.behaviour", {"state": "guided" if kinds else "exploring",
             "player_located": self.behaviour.player is not None,
+            "localization_eligible": bool(active),
             "localization_source": self.behaviour.localization_source,
             "target_located": bool(targets),
             "targets": [{"kind": kind, "id": obj.id, "point": obj.point,
@@ -704,6 +711,19 @@ class GcaV4GameplayMixin:
         if record is None:
             return physical
         self._emit_named_action_dispatch(record, action_outcome)
+        source_id = record.get("source_observation_id")
+        expected_id = record.get("action_id")
+        for event in (getattr(action_outcome, "input_events", ()) or ()):
+            if not isinstance(event, Mapping):
+                continue
+            event_source = event.get("pre_action_observation_id",
+                event.get("source_observation_id"))
+            if (expected_id is not None and
+                    str(event.get("gca_action_id") or "") == str(expected_id) and
+                    source_id and event_source == source_id and
+                    (event.get("physical_dispatch_id") or event.get("event_id"))):
+                record["dispatch_confirmed"] = True
+                break
         if record["status"] in {"completed", "failed"}:
             self._emit_named_action_feedback(record)
             execution_event = record.get("execution_event") or {}

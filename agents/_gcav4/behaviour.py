@@ -1,7 +1,7 @@
 """Visual feedback and action scoring for persistent V8 instructions."""
 from collections import deque
 from dataclasses import dataclass, replace
-from math import dist, hypot, isfinite
+from math import dist, floor, hypot, isfinite
 from statistics import median
 import time
 
@@ -193,6 +193,7 @@ class BehaviourController:
         self.semantic_objects = {}
         self.semantic_tracks = {}
         self.unlocalized_action_ids = set()
+        self.bootstrap_movement_bindings = {}
 
     def configure_stage_verification_timing(self, request_interval_s, inference_timeout_s):
         """Bound verification by one request wait plus its inference timeout."""
@@ -327,17 +328,60 @@ class BehaviourController:
     def _deduplicate_visible_targets(cls, groups):
         """Keep one descriptor-guidance row for each overlapping physical detection."""
         instances = []
+        spatial_cells = {}
+        instance_cells = []
+        shared_components = {}
+        cell_size = 16.0
         for kind, descriptor, objects, priority in groups:
             for obj in objects:
                 row = (kind, descriptor, obj, priority)
-                duplicate = next((index for index, item in enumerate(instances)
-                    if cls._same_physical_detection(item[2], obj,
-                        item[1], descriptor)), None)
+                extent = max(float(obj.size),
+                    hypot(float(obj.bbox[2]), float(obj.bbox[3]))
+                        if obj.bbox is not None else 0.0)
+                radius = max(3.0, extent * .25)
+                min_x = floor((obj.point[0] - radius) / cell_size)
+                max_x = floor((obj.point[0] + radius) / cell_size)
+                min_y = floor((obj.point[1] - radius) / cell_size)
+                max_y = floor((obj.point[1] + radius) / cell_size)
+                nearby = set()
+                for cell_x in range(min_x, max_x + 1):
+                    for cell_y in range(min_y, max_y + 1):
+                        nearby.update(spatial_cells.get((cell_x, cell_y), ()))
+                component_key = ((obj.id, tuple(obj.detector_provenance))
+                    if obj.detector_provenance is not None else None)
+                if component_key in shared_components:
+                    nearby.add(shared_components[component_key])
+                duplicate = next((index for index in sorted(nearby)
+                    if cls._same_physical_detection(instances[index][2], obj,
+                        instances[index][1], descriptor)), None)
                 if duplicate is None:
+                    index = len(instances)
                     instances.append(row)
+                    cell = (floor(obj.point[0] / cell_size),
+                        floor(obj.point[1] / cell_size))
+                    instance_cells.append(cell)
+                    spatial_cells.setdefault(cell, set()).add(index)
+                    if component_key is not None:
+                        shared_components.setdefault(component_key, index)
                 elif (priority, obj.confidence) > (
                         instances[duplicate][3], instances[duplicate][2].confidence):
+                    previous_obj = instances[duplicate][2]
+                    previous_component = ((previous_obj.id,
+                        tuple(previous_obj.detector_provenance))
+                        if previous_obj.detector_provenance is not None else None)
                     instances[duplicate] = row
+                    cell = (floor(obj.point[0] / cell_size),
+                        floor(obj.point[1] / cell_size))
+                    previous_cell = instance_cells[duplicate]
+                    if cell != previous_cell:
+                        spatial_cells[previous_cell].discard(duplicate)
+                        spatial_cells.setdefault(cell, set()).add(duplicate)
+                        instance_cells[duplicate] = cell
+                    if (previous_component is not None and
+                            shared_components.get(previous_component) == duplicate):
+                        shared_components.pop(previous_component, None)
+                    if component_key is not None:
+                        shared_components.setdefault(component_key, duplicate)
         by_group = {}
         for kind, descriptor, obj, priority in instances:
             by_group.setdefault((kind, descriptor, priority), []).append(obj)
@@ -561,9 +605,16 @@ class BehaviourController:
         return previous == current
 
     def movement_keys(self, step):
-        bindings = self.strategy["controls"]["movement"] if self.strategy else ()
+        bindings = (self.strategy["controls"]["movement"] if self.strategy else
+            tuple({"key": key} for key in self.bootstrap_movement_bindings))
         return tuple(sorted(key for key in step.get("keys", ())
                             if any(key == row["key"] for row in bindings)))
+
+    def _movement_bindings(self):
+        if self.strategy:
+            return self.strategy["controls"]["movement"]
+        return tuple({"key": key, "direction": direction}
+            for key, direction in self.bootstrap_movement_bindings.items())
 
     @staticmethod
     def _displacement_matches_interval(item, action_interval):
@@ -677,7 +728,7 @@ class BehaviourController:
             self.motion_votes = {identity: (score * .87, history)
                 for identity, (score, history) in self.motion_votes.items()}
         if keys:
-            directions = self.strategy["controls"]["movement"]
+            directions = self._movement_bindings()
             direction = tuple(sum(DIRECTION[row["direction"]][axis] for row in directions
                                   if row["key"] in keys) for axis in (0, 1))
             if hypot(*direction):
@@ -719,7 +770,7 @@ class BehaviourController:
                 temporal_match = self._displacement_matches_interval(item, action_interval)
                 alignment = None
                 direction = (tuple(sum(DIRECTION[row["direction"]][axis]
-                    for row in self.strategy["controls"]["movement"]
+                    for row in self._movement_bindings()
                     if row["key"] in keys) for axis in (0, 1)) if keys else (0, 0))
                 if (temporal_match and delta is not None and
                         1.7 <= hypot(*delta) <= 45 and hypot(*direction)):
@@ -807,7 +858,7 @@ class BehaviourController:
         self.localization_source = None
         if physical == "completed" and previous_step and previous_step.get("mouse_position"):
             self.cursor = tuple(previous_step["mouse_position"])
-        if not self.strategy or not image:
+        if not image:
             if self._localization_diagnostics_enabled:
                 self.last_localization_diagnostics = {
                     "source_observation_id": self.observation_id,
@@ -853,6 +904,46 @@ class BehaviourController:
             self.environment_motion_confidence = 0.0
         self.previous_gray = gray
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        if self.strategy is None:
+            confirmed = bool(localization_eligible and previous_action_id and
+                physical == "completed" and previous_step)
+            keys = self.movement_keys(previous_step or {}) if confirmed else ()
+            motion_player = self._motion_player(frame, keys,
+                action_interval if confirmed else None)
+            if motion_player is not None:
+                self.player = motion_player
+                self.last_player_point = motion_player.point
+                self.localization_source = "action_correlated"
+                self._selected_localization_source = "motion"
+                if motion_player.confidence >= .65:
+                    self._remember_position(motion_player.point)
+            if self._localization_diagnostics_enabled:
+                candidates = list(self._localization_candidate_details.values())
+                selected = (None if motion_player is None else {
+                    "candidate_source": "motion",
+                    "candidate_id": f"{motion_player.detector_provenance}:" +
+                        str(motion_player.id)})
+                for row in candidates:
+                    row["selected"] = bool(selected and
+                        row.get("candidate_source") == selected["candidate_source"] and
+                        row.get("candidate_id") == selected["candidate_id"])
+                self.last_localization_diagnostics = {
+                    "source_observation_id": self.observation_id,
+                    "source_timestamp_s": float(now),
+                    "originating_action_id": previous_action_id,
+                    "active_player_descriptor": None, "player_mode": "unknown",
+                    "candidates": candidates, "selected_candidate": selected,
+                    "accepted": motion_player is not None,
+                    "rejection_reason": (None if motion_player is not None else
+                        "missing_strategy" if not self.bootstrap_movement_bindings else
+                        "no_confirmed_action_displacement"),
+                    "decision_reason": ("accepted_action_correlated_motion"
+                        if motion_player is not None else "initial_exploration_no_match"),
+                    "tracking_identity_before": tracking_identity_before,
+                    "tracking_identity_reset_reason": self.tracking_identity_reset_reason,
+                    "localization_source": self.localization_source}
+                self.tracking_identity_reset_reason = None
+            return None
         player = self.strategy["player"]
         player_descriptor = (_descriptor(player.get("identity") or {})
             if isinstance(player.get("identity"), dict) else None)
@@ -3302,13 +3393,21 @@ class BehaviourController:
     def dispatched(self, step, strategies, action_id=None, targets=None,
                    named_action_names=()):
         if not self.player:
-            if not action_id or not targets:
+            if not action_id:
                 return False
-            identities = tuple((row[0], row[1], row[2].id) for row in targets)
-            self.action_targets[str(action_id)] = identities
-            self.unlocalized_action_ids.add(str(action_id))
-            duration = max(.03, float(step.get("duration_ms", 200)) / 1000.0)
-            self.action_intervals[str(action_id)] = (self.now, self.now + duration)
+            movement = self.movement_keys(step)
+            if movement:
+                duration = max(.03, float(step.get("duration_ms", 200)) / 1000.0)
+                self.action_intervals[str(action_id)] = (self.now, self.now + duration)
+            if targets:
+                identities = tuple((row[0], row[1], row[2].id) for row in targets)
+                self.action_targets[str(action_id)] = identities
+                self.unlocalized_action_ids.add(str(action_id))
+                if not movement:
+                    duration = max(.03, float(step.get("duration_ms", 200)) / 1000.0)
+                    self.action_intervals[str(action_id)] = (self.now, self.now + duration)
+            if not movement and not targets:
+                return False
         elif self.pending is not None:
             return False
         else:

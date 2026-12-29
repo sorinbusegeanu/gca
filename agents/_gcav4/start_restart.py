@@ -1115,6 +1115,7 @@ class StartRestart:
                 previous_execution_status: str | None = None,
                 previous_execution_attempt_id: str | None = None,
                 previous_execution_action: Mapping[str, Any] | None = None,
+                previous_execution_dispatched: bool = False,
                 previous_execution_pending: bool = False,
                 lifecycle_ocr: Mapping[str, Any] | None = None,
                 lifecycle_ocr_observation_id: str | None = None,
@@ -1177,7 +1178,9 @@ class StartRestart:
             self._deferred_execution_feedback = {
                 "attempt_id": previous_execution_attempt_id,
                 "status": previous_execution_status}
-            if self.state in {"start", "restart"} and previous_execution_status == "completed":
+            if (self.state in {"start", "restart"} and
+                    previous_execution_status == "completed" and
+                    previous_execution_dispatched):
                 self._yield_gameplay_after_attempt = True
         if (self._previous_attempt is not None and verification_deadline is not None and
                 float(elapsed_s) >= verification_deadline and
@@ -1249,7 +1252,8 @@ class StartRestart:
                     "action": dict(self._previous_attempt["action"]),
                     "screen_reference": source,
                     "source_observation_id": self._previous_attempt.get("source_observation_id"),
-                    "state": self._previous_attempt["state"]}
+                    "state": self._previous_attempt["state"],
+                    "dispatch_confirmed": bool(previous_execution_dispatched)}
         prior_state = self.state
         lifecycle_state_changed = False
         if self.state == "unknown":
@@ -1321,8 +1325,9 @@ class StartRestart:
             active_evidence = (recognition.state == "active" and
                 bool(_ACTIVE_HUD.search(recognition.text)))
             recovery_progress = (recognition.state == "unknown" and
-                (self._last_confirmed_action is not None or
-                    matched_attempt and previous_execution_status == "completed") and
+                ((self._last_confirmed_action is not None and
+                    self._last_confirmed_action.get("dispatch_confirmed")) or
+                    matched_attempt and previous_execution_dispatched) and
                 self._recovery_from is not None and
                 _visual_similarity(self._recovery_from, image) < self.similarity_threshold)
             if recovery_progress:
@@ -1333,7 +1338,7 @@ class StartRestart:
                 # cues or a grounded candidate below can still reacquire it.
                 self._active_confirmations = 0
                 self._recovery_candidates_dirty = True
-                if matched_attempt and previous_execution_status == "completed":
+                if matched_attempt and previous_execution_dispatched:
                     self._previous_attempt = None
                     self._yield_gameplay_after_attempt = True
                     self._deferred_execution_feedback = None
@@ -1356,7 +1361,8 @@ class StartRestart:
                     self._active_observation_id = recognized_observation_id
                     self._active_confirmations += 1
                 confirmed_handoff = (matched_attempt and
-                    previous_execution_status == "completed")
+                    previous_execution_status == "completed" and
+                    previous_execution_dispatched)
                 if self._active_confirmations >= (1 if confirmed_handoff else 2):
                     self._confirm_active_handoff(image, float(elapsed_s))
                     return StartRestartDecision("active", False, reason="active screen transition confirmed",

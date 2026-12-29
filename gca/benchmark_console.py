@@ -59,8 +59,20 @@ def v4_trace_metrics(trace_path: Path) -> dict[str, float | int | None] | None:
     except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError):
         return None
 
-    localization_samples = [row["player_located"] for row in behaviour_events
-        if isinstance(row.get("player_located"), bool)]
+    localization_observations: dict[str, tuple[bool, bool | None]] = {}
+    for row in behaviour_events:
+        if str(row.get("state") or "").casefold() not in {"exploring", "guided"}:
+            continue
+        observation_id = row.get("source_observation_id")
+        eligible = row.get("localization_eligible")
+        if (not isinstance(observation_id, str) or not observation_id or
+                not isinstance(eligible, bool)):
+            continue
+        located = row.get("player_located")
+        localization_observations[observation_id] = (
+            eligible, located if isinstance(located, bool) else None)
+    localization_samples = [located for eligible, located in
+        localization_observations.values() if eligible and isinstance(located, bool)]
     completed_responses = [row for row in strategy_events
         if str(row.get("state") or "").casefold() == "completed"]
     return {

@@ -9492,3 +9492,26 @@ _VERSION_EXECUTION_PROFILES["V4.5.29-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.29"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.30-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.29-GCA-Starter"],
+    "starter_version": "V4.5.30",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.29-GCA-Starter"]["profile_description"] +
+        "; V4.5.30 computes player localization rate over unique eligible gameplay "
+        "observations and reports N/A when no eligible trace evidence exists"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.30"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.31-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.30-GCA-Starter"],
+    "starter_version": "V4.5.31",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.30-GCA-Starter"]["profile_description"] +
+        "; V4.5.31 confirms gameplay handoff from correlated dispatch and visible "
+        "transition, enables action-correlated CPU localization before strategy, and "
+        "reduces repeated visual candidate comparisons"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.31"}

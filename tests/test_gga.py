@@ -398,7 +398,7 @@ def test_benchmark_defaults_to_gga_starter_and_exposes_other_suites() -> None:
     assert defaults.llm_img == 4
     from gca.gga_benchmark import resolve_registered_version
     assert resolve_registered_version(defaults.agent, defaults.benchmark_version) == \
-        "V4.5.29-GCA-Starter"
+        "V4.5.31-GCA-Starter"
     args = parser().parse_args(["--suite", "gga-practice", "--duration-s", "5", "--runs", "2"])
     assert args.duration_s == 5
     assert args.runs == 2
@@ -498,8 +498,20 @@ def test_v4_trace_metrics_are_derived_from_persisted_events(tmp_path):
 
     trace = tmp_path / "trace.jsonl"
     events = [
-        {"event_type": "gca_v4.behaviour", "payload": {"player_located": True}},
-        {"event_type": "gca_v4.behaviour", "payload": {"player_located": False}},
+        {"event_type": "gca_v4.behaviour", "payload": {"state": "exploring",
+            "source_observation_id": "obs-1", "localization_eligible": True,
+            "player_located": True}},
+        {"event_type": "gca_v4.behaviour", "payload": {"state": "outcome",
+            "source_observation_id": "obs-1", "player_located": False}},
+        {"event_type": "gca_v4.behaviour", "payload": {"state": "guided",
+            "source_observation_id": "obs-1", "localization_eligible": True,
+            "player_located": True}},
+        {"event_type": "gca_v4.behaviour", "payload": {"state": "exploring",
+            "source_observation_id": "obs-2", "localization_eligible": True,
+            "player_located": False}},
+        {"event_type": "gca_v4.behaviour", "payload": {"state": "exploring",
+            "source_observation_id": "menu-1", "localization_eligible": False,
+            "player_located": False}},
         {"event_type": "gca_v4.strategy", "payload": {"state": "completed",
             "obsolete": True}},
         {"event_type": "gca_v4.strategy", "payload": {"state": "completed",
@@ -519,6 +531,26 @@ def test_v4_trace_metrics_are_derived_from_persisted_events(tmp_path):
         "confirmed_objective_achievements": 1,
         "movement_away_outcomes": 1,
     }
+
+
+def test_v4_localization_metric_is_na_without_eligible_observations(tmp_path):
+    import json
+
+    from gca.benchmark_console import v4_trace_metrics
+
+    trace = tmp_path / "no-eligible-localization.jsonl"
+    trace.write_text("\n".join(json.dumps(event) for event in [
+        {"event_type": "gca_v4.behaviour", "payload": {"state": "exploring",
+            "source_observation_id": "menu-1", "localization_eligible": False,
+            "player_located": False}},
+        {"event_type": "gca_v4.behaviour", "payload": {"state": "outcome",
+            "source_observation_id": "menu-1", "player_located": True}},
+    ]), encoding="utf-8")
+
+    metrics = v4_trace_metrics(trace)
+
+    assert metrics is not None
+    assert metrics["player_localization_rate"] is None
 
 
 def test_v4_console_table_has_seven_metrics_dynamic_games_and_available_means():
