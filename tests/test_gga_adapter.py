@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import asyncio
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -503,6 +504,92 @@ def test_adapter_trace_metrics_sanitize_non_finite_final_counters(tmp_path, monk
     adapter.close()
 
 
+def test_adapter_cleans_harness_after_partial_activation_failure():
+    import asyncio
+
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    calls = []
+
+    class Harness:
+        async def prepare_runtime(self):
+            calls.append("prepared")
+
+        async def activate(self, _context):
+            calls.append("activation_started")
+            raise RuntimeError("activation failed after allocation")
+
+        async def finish_episode(self):
+            calls.append("cleaned")
+
+    adapter = GGAAgentAdapter(runtime=runtime, harness=Harness())
+    with pytest.raises(RuntimeError, match="activation failed"):
+        asyncio.run(adapter._activate_episode(object()))
+    assert calls == ["prepared", "activation_started", "cleaned"]
+    assert not adapter._gca_activation_started
+    adapter.close()
+
+
+def test_adapter_cleans_harness_after_cancelled_partial_activation():
+    import asyncio
+
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    calls = []
+
+    class Harness:
+        async def activate(self, _context):
+            calls.append("activation_started")
+            await asyncio.Event().wait()
+
+        async def finish_episode(self):
+            calls.append("cleaned")
+
+    adapter = GGAAgentAdapter(runtime=runtime, harness=Harness())
+
+    async def exercise():
+        task = asyncio.create_task(adapter._activate_episode(object()))
+        while not calls:
+            await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(exercise())
+    assert calls == ["activation_started", "cleaned"]
+    assert not adapter._gca_activation_started
+    adapter.close()
+
+
+def test_adapter_close_awaits_cancelled_activation_cleanup_before_harness_release():
+    import asyncio
+    import threading
+
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    started = threading.Event()
+    cleanup_order = []
+
+    class Harness:
+        async def activate(self, _context):
+            cleanup_order.append("activate")
+            started.set()
+            await asyncio.Event().wait()
+
+        async def finish_episode(self):
+            cleanup_order.append("finish")
+
+        async def close(self):
+            cleanup_order.append("close")
+
+    adapter = GGAAgentAdapter(runtime=runtime, harness=Harness())
+    adapter._pending_future = adapter.loop.submit(adapter._activate_episode(object()))
+    adapter._pending_kind = "activate"
+    assert started.wait(.5)
+
+    adapter.close()
+
+    assert cleanup_order[0:2] == ["activate", "finish"]
+    assert cleanup_order[-2:] == ["finish", "close"]
+
+
 def test_adapter_trace_records_official_input_teardown(tmp_path, monkeypatch):
     import json
     monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
@@ -731,6 +818,58 @@ def test_adapter_returns_real_official_action_and_supports_multiple_games(tmp_pa
             "trace_metrics.json").is_file()
     assert (tmp_path / "traces" / "episodes" / "adapter-test_second-game" /
             "trace_metrics.json").is_file()
+
+
+def test_expired_completed_decision_is_discarded_and_feedback_reaches_fresh_decision(
+        tmp_path, monkeypatch):
+    from harnesses.actions import ActionPlan
+    from harnesses.base import Decision
+
+    monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
+    monkeypatch.setenv("GCA_GGA_RUN_ID", "expired-decision-test")
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    protocol = runtime.protocol
+
+    class SlowThenFreshHarness:
+        def __init__(self):
+            self.calls = 0
+            self.fresh_outcome = None
+
+        async def activate(self, _context):
+            return None
+
+        async def decide(self, observation):
+            self.calls += 1
+            if self.calls == 1:
+                await asyncio.sleep(.06)
+                return Decision(plan=ActionPlan([{"action": "press_key",
+                    "key": "ArrowLeft"}]),
+                    provider_metadata={"gca_action_id": "expired-action"})
+            self.fresh_outcome = observation.action_outcome
+            return Decision(plan=ActionPlan([{"action": "press_key",
+                "key": "ArrowRight"}]))
+
+    harness = SlowThenFreshHarness()
+    adapter = GGAAgentAdapter(runtime=runtime, harness=harness, decision_timeout_s=.015)
+    tools = protocol.tools(320, 200)
+    info = {"game_id": "deadline-test", "description": "Use arrow keys.",
+        "controls": "Use arrow keys.", "width": 320, "height": 200,
+        "remaining_s": 10.0, "fps": 20, "grid_frames": 4}
+    adapter.step(protocol.Observation(_jpeg(), 0.0, info, frame=0), tools)
+    time.sleep(.02)
+    pending_action = adapter.step(protocol.Observation(_jpeg(), .2, info, frame=4), tools)
+    assert pending_action.tool == "skip"
+    time.sleep(.07)
+    fresh_action = adapter.step(protocol.Observation(_jpeg(), .4, info, frame=8), tools)
+
+    assert harness.calls == 2
+    assert harness.fresh_outcome is not None
+    assert any(event.get("gca_action_id") == "expired-action" and
+        event.get("state") == "cancelled" and not event.get("actual_input")
+        for event in harness.fresh_outcome.execution_events)
+    assert fresh_action.tool != "skip"
+    assert adapter._previous_execution["canonical_action"]["key"] == "ArrowRight"
+    adapter.close()
 
 
 def test_official_protocol_rejects_invalid_adapter_action():

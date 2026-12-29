@@ -44,6 +44,7 @@ Follow an incremental, experiment-driven approach inspired by VISTA.
 - For gameplay performance improvements, benchmark regressions and iterative ABTI corrective development, use the [`gca-score-optimization`](.agents/skills/gca-score-optimization/SKILL.md) skill. Treat measurable gameplay score improvement as the primary experimental objective and capability validation as supporting evidence.
 - Introduce additional abstractions and complexity when justified by demonstrated requirements.
 - Use Git commits as the implementation history. Keep benchmark profile identities explicit when a configuration or protocol needs a distinct comparison; preserve older profile labels, configurations, artifacts and result rows, and never rewrite historical results. Record gameplay performance as unvalidated until the corresponding benchmark has actually run.
+- Increment the applicable GCA version number for every fix or patch. Each code change must use a new version number, even when no benchmark is run; do not identify patched code with the prior version.
 
 ## 4. Repository guidelines
 

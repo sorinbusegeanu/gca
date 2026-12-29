@@ -117,6 +117,27 @@ class VisualReferenceInput:
     localized_threshold: float = 0.94
     global_threshold: float = 0.80
     include_localized: bool = True
+    screenshot_thumbnail: np.ndarray | None = None
+    reference_thumbnail: np.ndarray | None = None
+
+
+def visual_reference_thumbnail(image: Image.Image) -> np.ndarray:
+    """Prepare the historical 96x60 grayscale comparison image once."""
+    return np.asarray(image.convert("L").resize((96, 60), Image.Resampling.BILINEAR),
+        dtype=np.uint8)
+
+
+def visual_reference_metrics(first: np.ndarray, second: np.ndarray
+                             ) -> tuple[float, float]:
+    """Return global and localized scores equivalent to StartRestart's tile loops."""
+    if first.shape != (60, 96) or second.shape != (60, 96):
+        return 0.0, 0.0
+    difference = np.abs(first.astype(np.int16) - second.astype(np.int16))
+    tile_mae = difference.reshape(10, 6, 12, 8).mean(axis=(1, 3)).reshape(-1)
+    global_similarity = float(np.count_nonzero(tile_mae <= 10.0) / 120.0)
+    tile_similarity = 1.0 - tile_mae / 255.0
+    localized_similarity = float(np.partition(tile_similarity, -84)[-84:].mean())
+    return global_similarity, localized_similarity
 
 def DetectVisualChange(request: VisualChangeInput) -> ToolResult[None]:
     """Measure the same thumbnail pixel delta used by the CPU explorer."""
@@ -194,10 +215,15 @@ def DetectScreenStability(request: ScreenStabilityInput) -> ToolResult[None]:
 
 def MatchVisualReference(request: VisualReferenceInput) -> ToolResult[None]:
     """Compare a frame with a reference using StartRestart's existing metrics."""
-    from agents._gcav4.start_restart import _localized_similarity, _screen_similarity
-    localized = (float(_localized_similarity(request.reference, request.screenshot))
-        if request.include_localized else None)
-    global_similarity = float(_screen_similarity(request.reference, request.screenshot))
+    if request.reference.size != request.screenshot.size:
+        global_similarity, localized = 0.0, (0.0 if request.include_localized else None)
+    else:
+        screenshot = (request.screenshot_thumbnail if request.screenshot_thumbnail is not None
+            else visual_reference_thumbnail(request.screenshot))
+        reference = (request.reference_thumbnail if request.reference_thumbnail is not None
+            else visual_reference_thumbnail(request.reference))
+        global_similarity, localized_value = visual_reference_metrics(reference, screenshot)
+        localized = localized_value if request.include_localized else None
     matched = (global_similarity >= request.global_threshold and
         (localized is None or localized >= request.localized_threshold))
     return ToolResult("found" if matched else "missing", {

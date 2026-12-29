@@ -9329,3 +9329,13 @@ _VERSION_EXECUTION_PROFILES["V4.5.13-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.13"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.14-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.13-GCA-Starter"],
+    "starter_version": "V4.5.14",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.13-GCA-Starter"]["profile_description"] +
+        "; V4.5.14 moves lifecycle OCR processing off the decision loop and hardens cleanup"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.14"}

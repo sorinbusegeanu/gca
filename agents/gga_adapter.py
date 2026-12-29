@@ -15,8 +15,10 @@ import tempfile
 import threading
 import time
 import uuid
+from dataclasses import replace
 from collections import deque
-from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
+from concurrent.futures import (CancelledError as FutureCancelled, Future,
+    ThreadPoolExecutor, TimeoutError as FutureTimeout)
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -1301,6 +1303,10 @@ class GGAAgentAdapter:
         self.current_game_id: str | None = None
         self._scene_generation = 0
         self._gca_activated = False
+        self._gca_activation_started = False
+        self._gca_activation_attempted = False
+        self._activation_task: asyncio.Task | None = None
+        self._transition_task: asyncio.Task | None = None
         self._prepared = False
         self._active_program: dict[str, Any] | None = None
         self._last_lumine_action: dict[str, Any] | None = None
@@ -1377,6 +1383,16 @@ class GGAAgentAdapter:
     async def _finish_and_start_episode(self, game_id: str, context: HarnessContext,
                                         previous_future: Future | None,
                                         previous_kind: str | None) -> None:
+        self._transition_task = asyncio.current_task()
+        try:
+            await self._finish_and_start_episode_impl(game_id, context,
+                previous_future, previous_kind)
+        finally:
+            self._transition_task = None
+
+    async def _finish_and_start_episode_impl(self, game_id: str, context: HarnessContext,
+                                             previous_future: Future | None,
+                                             previous_kind: str | None) -> None:
         if previous_future is not None:
             try:
                 await asyncio.wrap_future(previous_future)
@@ -1387,9 +1403,15 @@ class GGAAgentAdapter:
                 # activation for the next official episode.
                 self._report_runtime_failure("episode_transition_previous_operation", exc,
                     fallback=f"continue episode transition after failed {previous_kind or 'operation'}")
-        if self._gca_activated:
-            await self._finish_episode()
-            self._gca_activated = False
+        if self._gca_activated or self._gca_activation_started:
+            try:
+                await self._finish_episode()
+            except Exception as exc:
+                self._report_runtime_failure("episode_transition_cleanup", exc,
+                    fallback="continue activation after finalization cleanup")
+            finally:
+                self._gca_activated = False
+                self._gca_activation_started = False
         self._emit_program_terminal("interrupted", "episode ended before program completion")
         self._active_program = None
         if self._trace is not None:
@@ -1397,18 +1419,42 @@ class GGAAgentAdapter:
             self._close_trace()
         self._open_trace(game_id)
         await self._activate_episode(context)
-        self._gca_activated = True
 
     async def _activate_episode(self, context: HarnessContext) -> None:
-        prepare = getattr(self.harness, "prepare_runtime", None)
-        if prepare is not None and not self._prepared:
-            await prepare()
-            self._prepared = True
-        activate = getattr(self.harness, "activate", None)
-        if activate is not None:
-            await activate(context)
-        else:
-            await self.harness.reset(context)
+        self._gca_activation_attempted = True
+        self._gca_activation_started = True
+        self._activation_task = asyncio.current_task()
+        try:
+            prepare = getattr(self.harness, "prepare_runtime", None)
+            if prepare is not None and not self._prepared:
+                await prepare()
+                self._prepared = True
+            activate = getattr(self.harness, "activate", None)
+            if activate is not None:
+                await activate(context)
+            else:
+                await self.harness.reset(context)
+            self._gca_activated = True
+        except BaseException:
+            try:
+                await asyncio.shield(self._finish_episode())
+            except BaseException as cleanup_error:
+                self._report_runtime_failure("partial_activation_cleanup", cleanup_error,
+                    fallback="continue reporting activation failure after cleanup attempt")
+            finally:
+                self._gca_activated = False
+                self._gca_activation_started = False
+            raise
+        finally:
+            self._activation_task = None
+        self._gca_activation_started = False
+
+    async def _cancel_activation_and_wait(self) -> None:
+        task = self._transition_task or self._activation_task
+        if task is None or task.done() or task is asyncio.current_task():
+            return
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
     async def _finish_episode(self) -> None:
         finish = getattr(self.harness, "finish_episode", None)
@@ -2509,11 +2555,9 @@ class GGAAgentAdapter:
         screenshot_ref = self._selected_screenshot(observation, observation.t, force=paired_post)
         self._trace_observation(observation, screenshot_ref,
             paired_execution=last_execution if paired_post else None)
-        # A completed late Lumine decision is still the next valid native
-        # 200 ms action chunk.  Keep it and dispatch it against the current
-        # observation instead of throwing the result away.
         completed_pending_proposal = None
         completed_pending_started = None
+        discarded_pending = None
         if self._pending_future is not None:
             if not self._pending_future.done():
                 if (self._pending_kind == "decision" and
@@ -2609,23 +2653,30 @@ class GGAAgentAdapter:
                                 started_monotonic_s=pending_started)
                     self._gca_activated = True
                 elif pending_kind == "decision":
+                    expired = (pending_latency is None or
+                        pending_latency > self.decision_timeout_s)
                     self._emit_decision_timing(observation_id=pending_observation_id,
-                        latency_s=pending_latency, status="completed_late",
+                        latency_s=pending_latency,
+                        status="expired" if expired else "completed",
                         started_monotonic_s=pending_started)
                     stale_after_cpu = bool((self._pending_lumine_state or {}).get("cpu_intervened"))
-                    if (stale_after_cpu or (self._is_lumine2_controller() and pending_latency is not None and
+                    if (expired or stale_after_cpu or (self._is_lumine2_controller() and pending_latency is not None and
                             (not self._lumine_late_result_allowed(pending_latency) or
                              not self._lumine_late_state_unchanged(
                                  self._pending_lumine_state,
                                  game_id=game_id,
                                  scene_generation=self._scene_generation,
                                  last_action=getattr(obs, "last_action", None))))):
+                        discard_reason = ("decision_deadline_expired" if expired else
+                            "cpu_intervention_requires_latest_observation" if stale_after_cpu else
+                            "late_or_state_changed")
+                        discarded_pending = (pending_result, pending_observation_id,
+                            pending_latency, discard_reason)
                         if self._trace is not None:
-                            self._trace.emit("runtime.lumine_late_result_discarded", {
+                            self._trace.emit("runtime.decision_discarded", {
                                 "latency_s": pending_latency,
-                                "late_result_window_s": _LUMINE_LATE_RESULT_WINDOW_S,
-                                "reason": "cpu_intervention_requires_latest_observation" if stale_after_cpu
-                                    else "late_or_state_changed",
+                                "decision_deadline_s": self.decision_timeout_s,
+                                "reason": discard_reason,
                             }, correlations={"observation_id": pending_observation_id}, critical=False)
                     else:
                         completed_pending_proposal = pending_result
@@ -2645,6 +2696,31 @@ class GGAAgentAdapter:
             started = completed_pending_started or time.monotonic()
             latency = time.monotonic() - started
         else:
+            if discarded_pending is not None:
+                discarded_proposal, discarded_observation_id, discarded_latency, discard_reason = discarded_pending
+                decision = getattr(discarded_proposal, "decision", discarded_proposal)
+                metadata = getattr(decision, "provider_metadata", None)
+                discarded_action_id = (metadata.get("gca_action_id")
+                    if isinstance(metadata, Mapping) else None)
+                if discarded_action_id:
+                    event = {"execution_id": f"discarded:{uuid.uuid4().hex}",
+                        "gca_action_id": str(discarded_action_id),
+                        "source_observation_id": discarded_observation_id,
+                        "pre_action_observation_id": discarded_observation_id,
+                        "state": "cancelled", "actual_input": False,
+                        "error": discard_reason}
+                    outcome = observation.action_outcome
+                    if outcome is None:
+                        outcome = ActionOutcome(completed=False,
+                            errors=("pending decision discarded before dispatch",),
+                            program_status="cancelled", program_reason=discard_reason,
+                            execution_events=(event,))
+                    else:
+                        outcome = replace(outcome, completed=False,
+                            errors=(*outcome.errors,
+                                "pending decision discarded before dispatch"),
+                            execution_events=(*outcome.execution_events, event))
+                    observation = replace(observation, action_outcome=outcome)
             started = time.monotonic()
             future = self.loop.submit(self._decide(observation))
             try:
@@ -2729,18 +2805,29 @@ class GGAAgentAdapter:
             return
         self._closed = True
         if self._pending_future is not None:
+            pending_future = self._pending_future
             try:
-                self._pending_future.result(timeout=1.0)
+                pending_future.result(timeout=1.0)
             except FutureTimeout as exc:
                 self._report_runtime_failure("pending_operation_shutdown", exc,
                     fallback="cancel and close adapter with bounded wait")
-                self._pending_future.cancel()
+                if self._pending_kind in {"activate", "episode_transition"}:
+                    cancellation = self.loop.submit(self._cancel_activation_and_wait())
+                    try:
+                        cancellation.result(timeout=_HARNESS_CLEANUP_TIMEOUT_S)
+                        pending_future.result(timeout=_HARNESS_CLEANUP_TIMEOUT_S)
+                    except Exception as cancel_exc:
+                        if not isinstance(cancel_exc, FutureCancelled):
+                            self._report_runtime_failure("activation_cancellation", cancel_exc,
+                                fallback="continue adapter shutdown after cancellation attempt")
+                else:
+                    pending_future.cancel()
             except Exception as exc:
                 self._report_runtime_failure("pending_operation_shutdown", exc,
                     fallback="continue adapter shutdown")
             self._pending_future = None
             self._pending_kind = None
-        if self._gca_activated:
+        if self._gca_activated or self._gca_activation_attempted:
             future = self.loop.submit(self._close_harness())
             try:
                 future.result(timeout=_HARNESS_CLEANUP_TIMEOUT_S)
@@ -2756,6 +2843,10 @@ class GGAAgentAdapter:
                     self._trace.emit("runtime.agent_cleanup", {
                         "state": "failed", "error": f"{type(exc).__name__}: {exc}"[:500],
                     }, critical=True)
+            finally:
+                self._gca_activated = False
+                self._gca_activation_started = False
+                self._gca_activation_attempted = False
         self._executor_shutdown_verified = self.episode_id is not None
         self._close_trace()
         if self._screenshot_persist_executor is not None:
@@ -2790,10 +2881,12 @@ class GGAAgentAdapter:
             self.loop.loop.call_soon_threadsafe(task.cancel)
 
     async def _close_harness(self) -> None:
-        await self._finish_episode()
-        close = getattr(self.harness, "close", None)
-        if close is not None:
-            await close()
+        try:
+            await self._finish_episode()
+        finally:
+            close = getattr(self.harness, "close", None)
+            if close is not None:
+                await close()
 
 
 def _load_agent_config() -> dict[str, Any]:

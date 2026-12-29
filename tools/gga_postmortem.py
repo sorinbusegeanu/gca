@@ -911,8 +911,38 @@ def _lifecycle_progression(events: Iterable[Mapping[str, Any]]) -> list[dict[str
 def _ocr_observation_rows(events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     result = []
     seen = set()
-    for event in events:
-        if event.get("event_type") not in {"gcastarter.ppocrv5", "gcastarter.gameplay_text_observation"}:
+    rows = list(events)
+    lifecycle_starts = {}
+    for event in rows:
+        if event.get("event_type") != "gcav4.lifecycle_ocr":
+            continue
+        payload = _payload(event)
+        observation_id = str(payload.get("source_observation_id") or "")
+        if payload.get("state") == "started" and observation_id:
+            lifecycle_starts[observation_id] = event
+    for event in rows:
+        event_type = event.get("event_type")
+        if event_type == "gcav4.lifecycle_ocr":
+            payload = _payload(event)
+            if payload.get("state") != "completed":
+                continue
+            lifecycle = payload.get("lifecycle")
+            text = (lifecycle.get("text") if isinstance(lifecycle, Mapping) else None)
+            if not isinstance(text, str) or not text.strip():
+                continue
+            observation_id = payload.get("source_observation_id")
+            start_event = lifecycle_starts.get(str(observation_id or ""))
+            timestamp = _time(start_event) if start_event is not None else _time(event)
+            key = (str(observation_id or ""), text.casefold(), "lifecycle")
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append({"source_observation_id": str(observation_id or ""),
+                "source_timestamp_s": timestamp,
+                "regions": [{"text": " ".join(text.split()), "bbox": None,
+                    "confidence": None}]})
+            continue
+        if event_type not in {"gcastarter.ppocrv5", "gcastarter.gameplay_text_observation"}:
             continue
         payload = _payload(event)
         observation_id = (payload.get("source_observation_id") or
@@ -945,6 +975,46 @@ def calculate_gameplay_failure_metrics(events: Iterable[Mapping[str, Any]]) -> d
     """Consolidate OCR messages and attach only trace-supported execution links."""
     rows = list(events)
     messages = consolidate_ocr_evidence(_ocr_observation_rows(rows))
+    lifecycle_starts = {}
+    lifecycle_states = {}
+    lifecycle_latencies_ms = []
+    for event in rows:
+        if event.get("event_type") != "gcav4.lifecycle_ocr":
+            continue
+        payload = _payload(event)
+        state = str(payload.get("state") or "unknown").casefold()
+        observation_id = str(payload.get("source_observation_id") or "")
+        lifecycle_states[state] = lifecycle_states.get(state, 0) + 1
+        if state == "started" and observation_id:
+            lifecycle_starts[observation_id] = event
+        elif state == "completed" and observation_id:
+            start = lifecycle_starts.get(observation_id)
+            start_time = _finite_number(start.get("timestamp_monotonic")) if start else None
+            end_time = _finite_number(event.get("timestamp_monotonic"))
+            if start_time is not None and end_time is not None and end_time >= start_time:
+                lifecycle_latencies_ms.append((end_time - start_time) * 1000.0)
+    ordered_latencies = sorted(lifecycle_latencies_ms)
+    lifecycle_ocr = {"started_count": lifecycle_states.get("started", 0),
+        "completed_count": lifecycle_states.get("completed", 0),
+        "failed_count": sum(count for state, count in lifecycle_states.items()
+            if state in {"failed", "error"}),
+        "cancelled_count": lifecycle_states.get("cancelled", 0),
+        "pending_count": max(0, lifecycle_states.get("started", 0) -
+            lifecycle_states.get("completed", 0) - lifecycle_states.get("failed", 0) -
+            lifecycle_states.get("error", 0) - lifecycle_states.get("cancelled", 0)),
+        "recognized_state_counts": {}, "latency_ms": {"count": len(ordered_latencies),
+            "mean": (sum(ordered_latencies) / len(ordered_latencies)
+                if ordered_latencies else None),
+            "p95": (ordered_latencies[min(len(ordered_latencies) - 1,
+                math.ceil(len(ordered_latencies) * .95) - 1)] if ordered_latencies else None),
+            "max": ordered_latencies[-1] if ordered_latencies else None}}
+    for event in rows:
+        if event.get("event_type") == "gcav4.lifecycle_ocr":
+            state = _payload(event).get("recognized_state")
+            if state:
+                key = str(state).casefold()
+                lifecycle_ocr["recognized_state_counts"][key] = (
+                    lifecycle_ocr["recognized_state_counts"].get(key, 0) + 1)
     executions_by_observation: dict[str, dict[str, dict[str, Any]]] = {}
     all_executions: dict[str, dict[str, Any]] = {}
     for event in rows:
@@ -1001,7 +1071,8 @@ def calculate_gameplay_failure_metrics(events: Iterable[Mapping[str, Any]]) -> d
                 script_counts[script] = script_counts.get(script, 0) + int(
                     message.get("occurrence_count") or 0)
         result.append(message)
-    return {"ocr_region_count": sum(int(row.get("occurrence_count") or 0) for row in messages),
+    return {"lifecycle_ocr": lifecycle_ocr,
+        "ocr_region_count": sum(int(row.get("occurrence_count") or 0) for row in messages),
         "message_count": len(messages), "failure_message_count": len(failure_counts),
         "failure_counts_by_message": dict(sorted(failure_counts.items())),
         "failure_counts_by_script": dict(sorted(script_counts.items())),
@@ -1639,7 +1710,14 @@ def render_postmortem(report: Mapping[str, Any]) -> str:
         else:
             lines.append("No repeated physical action sequence was measured.")
         messages = episode.get("ocr_messages", {}).get("messages", ())
-        lines += ["", "### OCR messages", ""]
+        lifecycle_ocr = episode.get("ocr_messages", {}).get("lifecycle_ocr", {})
+        latency = lifecycle_ocr.get("latency_ms", {})
+        lines += ["", "### OCR messages", "",
+            f"Lifecycle OCR started / completed / failed / pending: "
+            f"{lifecycle_ocr.get('started_count', 0)} / {lifecycle_ocr.get('completed_count', 0)} / "
+            f"{lifecycle_ocr.get('failed_count', 0)} / {lifecycle_ocr.get('pending_count', 0)} "
+            f"(cancelled: {lifecycle_ocr.get('cancelled_count', 0)}); "
+            f"latency ms mean / p95 / max: {latency.get('mean')} / {latency.get('p95')} / {latency.get('max')}", ""]
         if messages:
             for item in messages:
                 associations = item.get("associated_executions", ())

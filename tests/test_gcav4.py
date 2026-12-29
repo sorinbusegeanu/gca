@@ -2237,6 +2237,43 @@ def test_v4_debug_capture_failure_does_not_abort_decision():
     assert asyncio.run(policy.decide(SimpleNamespace(t=1))) == "decision"
 
 
+def test_v4_debug_writer_shutdown_is_detached_from_decision_and_joined_at_finish():
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        events = []
+        policy._emit_debug_event = lambda kind, payload: events.append((kind, dict(payload)))
+        close_started = threading.Event()
+        release_close = threading.Event()
+
+        class Writer:
+            def capture_observation(self, _observation):
+                raise OSError("debug storage unavailable")
+
+            def close(self):
+                close_started.set()
+                release_close.wait(1.0)
+
+        async def decide_native(_observation):
+            return "decision"
+
+        policy.debug_dump_writer = Writer()
+        policy._decide_native = decide_native
+        result = await asyncio.wait_for(policy.decide(SimpleNamespace(t=1)), .05)
+        assert result == "decision"
+        assert await asyncio.to_thread(close_started.wait, .5)
+        assert policy.debug_dump_writer is None
+        release_close.set()
+        await policy.finish_episode()
+        assert not policy._writer_cleanup_tasks
+
+    asyncio.run(exercise())
+
+
 def test_v4_finish_episode_releases_ocr_and_debug_writer_when_strategy_close_fails():
     import asyncio
     from types import SimpleNamespace
@@ -2294,6 +2331,36 @@ def test_v4_reactivation_finalizes_previous_episode_before_reset():
         await policy.activate(SimpleNamespace(episode_id="second"))
         assert events == [("strategy", 17)]
         assert policy._last_score is None
+        await policy.finish_episode()
+
+    asyncio.run(exercise())
+
+
+def test_v4_reactivation_proceeds_after_finalization_error_and_cleanup():
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        controls = SimpleNamespace(allowed_keys={"ArrowRight"}, lifecycle_keys=set(),
+            start_keys=(), restart_keys=(), allow_clicks=False)
+        context = SimpleNamespace(game=SimpleNamespace(
+            player=SimpleNamespace(controls=controls,
+                context=SimpleNamespace(control_notes="Move right.")),
+            game_rules="Move right.", width=320, height=240), episode_id="first")
+        await policy.activate(context)
+        finished = []
+
+        async def fail_after_release(_owner):
+            finished.append("strategy")
+            raise RuntimeError("finalization failed after release")
+
+        policy.strategy.close = fail_after_release
+        await policy.activate(SimpleNamespace(game=context.game, episode_id="second"))
+        assert finished == ["strategy"]
+        assert policy._context is not context
+        assert policy._context.episode_id == "second"
         await policy.finish_episode()
 
     asyncio.run(exercise())
@@ -2371,6 +2438,8 @@ def test_v4_ocr_shutdown_terminates_owned_tesseract_process(monkeypatch):
                 return self.returncode
 
         process = Process()
+        events = []
+        policy._emit_debug_event = lambda kind, payload: events.append((kind, dict(payload)))
 
         async def create_process(*_args, **_kwargs):
             return process
@@ -2378,6 +2447,7 @@ def test_v4_ocr_shutdown_terminates_owned_tesseract_process(monkeypatch):
         monkeypatch.setattr("agents._gcav4.gameplay.asyncio.create_subprocess_exec",
             create_process)
         policy._ocr_task = asyncio.create_task(policy._tesseract_async(_frame(), "tesseract"))
+        policy._ocr_source = "ocr-source"
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         policy._ocr_process = process
@@ -2385,6 +2455,42 @@ def test_v4_ocr_shutdown_terminates_owned_tesseract_process(monkeypatch):
         assert process.terminated
         assert policy._ocr_task is None
         assert policy._ocr_process is None
+        terminal = [payload for kind, payload in events
+            if kind == "gcav4.lifecycle_ocr" and payload.get("state") == "cancelled"]
+        assert len(terminal) == 1
+        assert terminal[0]["source_observation_id"] == "ocr-source"
+
+    asyncio.run(exercise())
+
+
+def test_v4_harvesting_cancelled_ocr_emits_one_terminal_event_and_clears_state():
+    import asyncio
+    from agents._gcav4.agent import GcaV4Policy
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        events = []
+        policy._emit_debug_event = lambda kind, payload: events.append((kind, dict(payload)))
+
+        async def cancelled_ocr():
+            raise asyncio.CancelledError()
+
+        task = asyncio.create_task(cancelled_ocr())
+        await asyncio.sleep(0)
+        policy._ocr_task = task
+        policy._ocr_source = "cancelled-source"
+        policy._ocr_timestamp_s = 3.5
+        policy._harvest_lifecycle_ocr()
+        policy._harvest_lifecycle_ocr()
+
+        terminal = [payload for kind, payload in events
+            if kind == "gcav4.lifecycle_ocr" and payload.get("state") in
+                {"completed", "failed", "cancelled"}]
+        assert len(terminal) == 1
+        assert terminal[0]["state"] == "cancelled"
+        assert terminal[0]["source_observation_id"] == "cancelled-source"
+        assert policy._ocr_task is None
+        assert policy._ocr_source is None
 
     asyncio.run(exercise())
 
@@ -2629,22 +2735,65 @@ def test_successful_lifecycle_reference_retains_originating_recovery_state():
 
 def test_only_qualified_recovery_references_compete_for_best_match(monkeypatch):
     from types import SimpleNamespace
+    from PIL import Image
     from agents._gcav4 import observation_tools
     from agents._gcav4.start_restart import LifecycleRecognition, StartRestart
 
     controller = StartRestart()
-    rejected, accepted = object(), object()
+    rejected, accepted = Image.new("RGB", (8, 8)), Image.new("RGB", (8, 8))
     controller.successful_lifecycle_actions = [
-        {"screen_reference": rejected, "state": "start"},
-        {"screen_reference": accepted, "state": "restart"},
+        {"screen_reference": rejected, "source_observation_id": "source-1", "state": "start"},
+        {"screen_reference": accepted, "source_observation_id": "source-2", "state": "restart"},
     ]
-    monkeypatch.setattr(observation_tools, "MatchVisualReference",
-        lambda request: SimpleNamespace(measurements={
-            "matches": request.reference is accepted,
-            "similarity": .96 if request.reference is accepted else .99}))
+    requests = []
+    def match(request):
+        requests.append(request)
+        return SimpleNamespace(status=("uncertain" if request.reference is rejected else "found"),
+            measurements={
+                "matches": True, "similarity": .96})
+    monkeypatch.setattr(observation_tools, "MatchVisualReference", match)
 
     assert controller._apply_visual_reference(LifecycleRecognition("unknown", ""),
-        object()).state == "restart"
+        Image.new("RGB", (8, 8)), observation_id="current-obs", elapsed_s=2.0).state == "restart"
+    assert requests[0].source.observation_id == "current-obs"
+    assert requests[0].source.timestamp_s == 2.0
+    assert requests[0].source.related_observation_ids == ("source-1", "source-2")
+
+
+def test_lifecycle_stability_supplies_observation_ids_and_requires_measured_status(monkeypatch):
+    from PIL import Image
+    from types import SimpleNamespace
+    from agents._gcav4 import observation_tools
+    from agents._gcav4.start_restart import StartRestart
+
+    requests = []
+    monkeypatch.setattr(observation_tools, "DetectScreenStability", lambda request:
+        requests.append(request) or SimpleNamespace(status="uncertain",
+            measurements={"is_stable": True}))
+    controller = StartRestart(sample_interval_s=0)
+    controller._samples = [(0.0, Image.new("RGB", (8, 8)), "obs-1"),
+        (0.1, Image.new("RGB", (8, 8)), "obs-2")]
+
+    assert controller._stable(Image.new("RGB", (8, 8)), .2, "obs-3") is False
+    assert requests[0].observation_ids == ("obs-1", "obs-2", "obs-3")
+
+
+def test_cached_visual_reference_metrics_match_historical_tile_metrics():
+    import numpy as np
+    from PIL import Image
+    from agents._gcav4.observation_tools import (visual_reference_metrics,
+        visual_reference_thumbnail)
+    from agents._gcav4.start_restart import _localized_similarity, _screen_similarity
+
+    first = Image.fromarray(np.random.default_rng(11).integers(
+        0, 256, (180, 320, 3), dtype=np.uint8), "RGB")
+    second = Image.fromarray(np.random.default_rng(12).integers(
+        0, 256, (180, 320, 3), dtype=np.uint8), "RGB")
+    global_score, localized_score = visual_reference_metrics(
+        visual_reference_thumbnail(first), visual_reference_thumbnail(second))
+
+    assert global_score == _screen_similarity(first, second)
+    assert localized_score == pytest.approx(_localized_similarity(first, second), abs=1e-12)
 
 
 def test_visual_recovery_references_are_skipped_for_confirmed_active_screen(
@@ -7210,7 +7359,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.13-GCA-Starter"
+    assert label == "V4.5.14-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -8479,6 +8628,41 @@ def test_v401_tesseract_recognizes_lifecycle_text_without_script_or_ppocr_module
     result = GcaV4GameplayMixin._tesseract(buffer.getvalue(), executable)
     assert result["state"] == "start"
     assert "begin" in result["text"].casefold()
+
+
+def test_async_tesseract_preparation_and_result_interpretation_use_worker_threads(monkeypatch):
+    import asyncio
+    import agents._gcav4.gameplay as gameplay
+    from agents._gcav4.agent import GcaV4Policy
+
+    async def exercise():
+        calls = []
+        original_to_thread = asyncio.to_thread
+
+        async def record_to_thread(function, *args, **kwargs):
+            calls.append(function.__name__)
+            return await original_to_thread(function, *args, **kwargs)
+
+        monkeypatch.setattr(gameplay.asyncio, "to_thread", record_to_thread)
+
+        class Process:
+            returncode = 0
+
+            async def communicate(self, _data):
+                return (b"level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+                    b"5\t1\t1\t1\t1\t1\t10\t10\t30\t12\t95\tPlay\n", b"")
+
+        async def create_process(*_args, **_kwargs):
+            return Process()
+
+        monkeypatch.setattr(gameplay.asyncio, "create_subprocess_exec", create_process)
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        result = await policy._tesseract_async(_frame(), "tesseract")
+
+        assert result["text"]
+        assert calls == ["_prepare_tesseract_image", "_interpret_tesseract_output"]
+
+    asyncio.run(exercise())
 
 
 def test_unknown_lifecycle_accepts_only_action_correlated_visual_handoff():

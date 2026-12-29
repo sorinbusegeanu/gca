@@ -700,7 +700,7 @@ class StartRestart:
     def reset(self) -> None:
         self.state = "unknown"
         self._has_been_active = False
-        self._samples: list[tuple[float, Image.Image]] = []
+        self._samples: list[tuple[float, Image.Image, str | None]] = []
         self._last_assessment_at: float | None = None
         self._reference_start: Image.Image | None = None
         self._recovery_from: Image.Image | None = None
@@ -728,6 +728,7 @@ class StartRestart:
         self.successful_lifecycle_actions: list[dict[str, Any]] = []
         self._matched_recovery_reference: dict[str, Any] | None = None
         self._last_observed_image: Image.Image | None = None
+        self._visual_reference_thumbnail_cache: dict[int, tuple[Image.Image, Any]] = {}
 
     def report_execution_feedback(self, attempt_id: str | None, status: str) -> bool:
         """Retain terminal feedback for the currently selected recovery action."""
@@ -778,20 +779,26 @@ class StartRestart:
             if isinstance(item, Mapping) and
             item.get("screen_generation", generation) == generation]
 
-    def _stable(self, image: Image.Image, elapsed_s: float) -> bool:
+    def _stable(self, image: Image.Image, elapsed_s: float,
+                observation_id: str | None) -> bool:
         if (self._last_assessment_at is not None and
                 elapsed_s - self._last_assessment_at + 1e-9 < self.sample_interval_s):
             return False
         self._last_assessment_at = elapsed_s
         from agents._gcav4.observation_tools import (
             DetectScreenStability, ScreenStabilityInput)
-        candidate = [sample for _, sample in self._samples[-2:]] + [image]
+        previous = self._samples[-2:]
+        candidate = [sample for _, sample, _ in previous] + [image]
+        observation_ids = tuple(value for _, _, value in previous) + (observation_id,)
         assessment = DetectScreenStability(ScreenStabilityInput(
-            screenshots=tuple(candidate), similarity_threshold=self.similarity_threshold))
-        if assessment.measurements["is_stable"]:
-            self._samples.append((elapsed_s, image.copy()))
+            screenshots=tuple(candidate), observation_ids=observation_ids,
+            similarity_threshold=self.similarity_threshold))
+        stable = (assessment.status == "measured" and
+            assessment.measurements.get("is_stable") is True)
+        if stable:
+            self._samples.append((elapsed_s, image.copy(), observation_id))
         else:
-            self._samples = [(elapsed_s, image.copy())]
+            self._samples = [(elapsed_s, image.copy(), observation_id)]
         self._samples = self._samples[-SAMPLES_REQUIRED:]
         return len(self._samples) == SAMPLES_REQUIRED
 
@@ -802,21 +809,51 @@ class StartRestart:
             return None
         return self._last_raw_recognition
 
-    def _apply_visual_reference(self, recognition, image):
+    def _apply_visual_reference(self, recognition, image, observation_id=None,
+                                elapsed_s=None):
         # Historical references cannot change an explicitly recognized active
         # observation. Avoid scanning the growing recovery history in that case.
         if recognition.state == "active":
             self._matched_recovery_reference = None
             return recognition
         from agents._gcav4.observation_tools import (
-            MatchVisualReference, SourceEvidence, VisualReferenceInput)
-        matches = [(reference, MatchVisualReference(VisualReferenceInput(
-            screenshot=image, reference=reference.get("screen_reference",
-                reference.get("image")), source=SourceEvidence(),
-            localized_threshold=.94, global_threshold=RECOVERY_REFERENCE_THRESHOLD)))
+            MatchVisualReference, SourceEvidence, VisualReferenceInput,
+            visual_reference_thumbnail)
+        screenshot_thumbnail = visual_reference_thumbnail(image)
+        live_references = [reference.get("screen_reference", reference.get("image"))
             for reference in self.successful_lifecycle_actions]
+        live_ids = {id(reference) for reference in live_references if reference is not None}
+        self._visual_reference_thumbnail_cache = {
+            key: value for key, value in self._visual_reference_thumbnail_cache.items()
+            if key in live_ids and any(reference is value[0] for reference in live_references)}
+        source = SourceEvidence(observation_id=observation_id,
+            timestamp_s=elapsed_s,
+            related_observation_ids=tuple(value for value in (
+                reference.get("source_observation_id") for reference in
+                self.successful_lifecycle_actions) if value),
+            image_size=getattr(image, "size", None))
+        matches = []
+        for reference in self.successful_lifecycle_actions:
+            reference_image = reference.get("screen_reference", reference.get("image"))
+            if reference_image is None:
+                continue
+            cached = self._visual_reference_thumbnail_cache.get(id(reference_image))
+            if cached is None or cached[0] is not reference_image:
+                reference_thumbnail = visual_reference_thumbnail(reference_image)
+                self._visual_reference_thumbnail_cache[id(reference_image)] = (
+                    reference_image, reference_thumbnail)
+            else:
+                reference_thumbnail = cached[1]
+            result = MatchVisualReference(VisualReferenceInput(
+                screenshot=image, reference=reference_image, source=source,
+                localized_threshold=.94, global_threshold=RECOVERY_REFERENCE_THRESHOLD,
+                screenshot_thumbnail=screenshot_thumbnail,
+                reference_thumbnail=reference_thumbnail))
+            matches.append((reference, result))
         best, _ = max(
-            (item for item in matches if item[1].measurements["matches"]),
+            (item for item in matches if item[1].status == "found" and
+                item[1].measurements.get("matches") is True and
+                isinstance(item[1].measurements.get("similarity"), (int, float))),
             key=lambda item: (
                 item[1].measurements["similarity"],
                 recognition.state in {"start", "restart"} and
@@ -1078,14 +1115,14 @@ class StartRestart:
             except (OSError, ValueError):
                 return StartRestartDecision(self.state, self._owns_recovery_input(), reason="invalid screenshot")
         initial = not self._samples
+        observation_key = observation_id or f"t:{elapsed_s:.6f}"
         prior_observed_image = self._last_observed_image
         self._last_observed_image = image.copy()
         if initial:
-            self._samples = [(float(elapsed_s), image.copy())]
+            self._samples = [(float(elapsed_s), image.copy(), observation_key)]
             self._last_assessment_at = float(elapsed_s)
         was_recovering = self.state in {"start", "restart"}
-        stable = initial or self._stable(image, float(elapsed_s))
-        observation_key = observation_id or f"t:{elapsed_s:.6f}"
+        stable = initial or self._stable(image, float(elapsed_s), observation_key)
         lifecycle_recognition = self._external_recognition(lifecycle_ocr,
             lifecycle_ocr_observation_id, lifecycle_ocr_image_bytes, image,
             observation_id, self.similarity_threshold,
@@ -1144,7 +1181,8 @@ class StartRestart:
         self._last_raw_recognition = lifecycle_recognition
         self._last_raw_recognition_observation_id = raw_observation_id
         self._last_raw_recognition_source_observation_id = raw_source_observation_id
-        recognition = self._apply_visual_reference(recognition, image)
+        recognition = self._apply_visual_reference(recognition, image,
+            observation_id=observation_key, elapsed_s=float(elapsed_s))
         if (recognition.state == "active" and
                 not _ACTIVE_HUD.search(recognition.text)):
             recognition = LifecycleRecognition("unknown", recognition.text,
@@ -1177,6 +1215,7 @@ class StartRestart:
                 self._last_confirmed_action = {
                     "action": dict(self._previous_attempt["action"]),
                     "screen_reference": source,
+                    "source_observation_id": self._previous_attempt.get("source_observation_id"),
                     "state": self._previous_attempt["state"]}
         prior_state = self.state
         lifecycle_state_changed = False
@@ -1489,6 +1528,7 @@ class StartRestart:
             duration_s = .1
         self._previous_attempt = {"action": action, "elapsed_s": float(elapsed_s),
             "attempt_id": attempt_id, "state": self.state, "screen_reference": image.copy(),
+            "source_observation_id": observation_id,
             "verification_deadline_s": float(elapsed_s) + max(.5, duration_s) + 1.0}
         return StartRestartDecision(self.state, True, action=action,
             reason="grounded lifecycle recovery", attempt_id=attempt_id)

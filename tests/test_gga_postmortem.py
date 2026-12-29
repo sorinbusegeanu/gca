@@ -5,7 +5,7 @@ import json
 from tools.gga_postmortem import (_evidence_references, _repeated_actions,
     _script_execution_metrics, _strategic_metrics,
     calculate_recommendation_freshness_metrics, compare_score_repetitions,
-    render_postmortem, run_postmortem)
+    calculate_gameplay_failure_metrics, render_postmortem, run_postmortem)
 
 
 def _event(kind, elapsed, payload=None, *, observation_id=None, request_id=None,
@@ -105,6 +105,36 @@ def test_postmortem_preserves_unavailable_scores_as_null(tmp_path):
     assert report["episodes"][0]["benchmark_score"]["normalized_score"] is None
     assert report["games"][0]["benchmark_score"]["raw_score"]["mean"] is None
     assert report["games"][0]["benchmark_score"]["raw_score"]["count"] == 0
+
+
+def test_lifecycle_ocr_start_completion_produces_messages_and_latency_metrics():
+    events = [
+        _event("gcav4.lifecycle_ocr", 1.0, {"state": "started",
+            "source_observation_id": "obs-ocr", "backend": "tesseract"}),
+        _event("gcav4.lifecycle_ocr", 1.4, {"state": "completed",
+            "source_observation_id": "obs-ocr", "recognized_state": "start",
+            "lifecycle": {"text": "Press Space to start"}}),
+        _event("gcav4.lifecycle_ocr", 1.6, {"state": "started",
+            "source_observation_id": "obs-cancelled"}),
+        _event("gcav4.lifecycle_ocr", 1.7, {"state": "cancelled",
+            "source_observation_id": "obs-cancelled"}),
+    ]
+    events[0]["timestamp_monotonic"] = 10.0
+    events[1]["timestamp_monotonic"] = 10.4
+    events[2]["timestamp_monotonic"] = 10.6
+    events[3]["timestamp_monotonic"] = 10.7
+
+    result = calculate_gameplay_failure_metrics(events)
+
+    assert result["lifecycle_ocr"]["started_count"] == 2
+    assert result["lifecycle_ocr"]["completed_count"] == 1
+    assert result["lifecycle_ocr"]["cancelled_count"] == 1
+    assert result["lifecycle_ocr"]["pending_count"] == 0
+    assert result["lifecycle_ocr"]["recognized_state_counts"] == {"start": 1}
+    assert abs(result["lifecycle_ocr"]["latency_ms"]["mean"] - 400.0) < 1e-6
+    assert result["message_count"] == 1
+    assert result["messages"][0]["message"] == "Press Space to start"
+    assert result["messages"][0]["observation_ids"] == ["obs-ocr"]
 
 
 def test_benchmark_raw_score_uses_evaluator_best_not_final_current_score(tmp_path):

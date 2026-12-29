@@ -71,6 +71,7 @@ class GcaV4GameplayMixin:
         self._ocr_results: dict[str, dict[str, Any]] = {}
         self._ocr_image = None
         self._ocr_timestamp_s = None
+        self._ocr_terminal_sources: set[str] = set()
         self._last_ocr_submitted_at = float("-inf")
         self._metrics = {}
 
@@ -93,30 +94,23 @@ class GcaV4GameplayMixin:
         self._start_restart = StartRestart(asynchronous_ocr=True)
         self._ocr_results.clear()
         self._ocr_task = self._ocr_source = None
+        self._ocr_terminal_sources.clear()
 
     @staticmethod
-    def _tesseract(image_bytes: bytes, executable: str) -> dict[str, Any]:
-        """Recognize lifecycle text and word boxes from one screenshot."""
-        # Game art can cover most of the screen with texture. Binary contrast
-        # keeps the sparse lifecycle text while making full-frame TSV fast.
+    def _prepare_tesseract_image(image_bytes: bytes) -> tuple[int, int, bytes]:
         with Image.open(io.BytesIO(image_bytes)) as source:
             width, height = source.size
             prepared = ImageOps.autocontrast(source.convert("L")).point(
                 lambda value: 255 if value > 160 else 0)
             buffer = io.BytesIO()
             prepared.save(buffer, format="PNG")
-            ocr_bytes = buffer.getvalue()
-        # Sparse-text mode is much faster on game art and still finds HUD and
-        # lifecycle overlays. OCR runs off the gameplay thread; allow slower
-        # CPU-only machines to finish rather than repeatedly discarding work.
-        completed = subprocess.run([executable, "stdin", "stdout", "--psm", "11",
-            "-c", "tessedit_create_tsv=1"],
-            input=ocr_bytes, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            timeout=8.0, check=False)
-        if completed.returncode:
-            raise RuntimeError(completed.stderr.decode("utf-8", "replace")[:250])
-        rows = csv.DictReader(io.StringIO(completed.stdout.decode("utf-8", "replace")),
-                              delimiter="\t")
+            return width, height, buffer.getvalue()
+
+    @staticmethod
+    def _interpret_tesseract_output(stdout: bytes, image_bytes: bytes,
+                                    viewport: tuple[int, int]) -> dict[str, Any]:
+        rows = csv.DictReader(io.StringIO(stdout.decode("utf-8", "replace")),
+            delimiter="\t")
         boxes, words = [], []
         for row in rows:
             text = (row.get("text") or "").strip()
@@ -129,22 +123,33 @@ class GcaV4GameplayMixin:
             words.append(text)
             boxes.append((text, (x, y, x + w, y + h)))
         grounded = _ground_ocr_button_labels_in_visual_rectangles(boxes, image_bytes)
-        recognition = _classify_lifecycle(" ".join(words), grounded, (width, height))
+        recognition = _classify_lifecycle(" ".join(words), grounded, viewport)
         return {"state": recognition.state, "text": recognition.text,
             "button_coordinates_normalized": list(recognition.button) if recognition.button else None,
             "button_regions_normalized": [{"label": label, "bbox": list(box)}
                 for label, box in recognition.button_regions_normalized],
             "start_key": recognition.start_key, "restart_key": recognition.restart_key}
 
+    @staticmethod
+    def _tesseract(image_bytes: bytes, executable: str) -> dict[str, Any]:
+        """Recognize lifecycle text and word boxes from one screenshot."""
+        width, height, ocr_bytes = GcaV4GameplayMixin._prepare_tesseract_image(image_bytes)
+        # Sparse-text mode is much faster on game art and still finds HUD and
+        # lifecycle overlays. OCR runs off the gameplay thread; allow slower
+        # CPU-only machines to finish rather than repeatedly discarding work.
+        completed = subprocess.run([executable, "stdin", "stdout", "--psm", "11",
+            "-c", "tessedit_create_tsv=1"],
+            input=ocr_bytes, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=8.0, check=False)
+        if completed.returncode:
+            raise RuntimeError(completed.stderr.decode("utf-8", "replace")[:250])
+        return GcaV4GameplayMixin._interpret_tesseract_output(completed.stdout,
+            image_bytes, (width, height))
+
     async def _tesseract_async(self, image_bytes: bytes, executable: str) -> dict[str, Any]:
         """Run lifecycle OCR with a cancellable subprocess owned by this episode."""
-        with Image.open(io.BytesIO(image_bytes)) as source:
-            width, height = source.size
-            prepared = ImageOps.autocontrast(source.convert("L")).point(
-                lambda value: 255 if value > 160 else 0)
-            buffer = io.BytesIO()
-            prepared.save(buffer, format="PNG")
-            ocr_bytes = buffer.getvalue()
+        width, height, ocr_bytes = await asyncio.to_thread(
+            self._prepare_tesseract_image, image_bytes)
         spawn_task = asyncio.create_task(asyncio.create_subprocess_exec(
             executable, "stdin", "stdout", "--psm", "11", "-c", "tessedit_create_tsv=1",
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -171,25 +176,8 @@ class GcaV4GameplayMixin:
         finally:
             if self._ocr_process is process:
                 self._ocr_process = None
-        rows = csv.DictReader(io.StringIO(stdout.decode("utf-8", "replace")), delimiter="\t")
-        boxes, words = [], []
-        for row in rows:
-            text = (row.get("text") or "").strip()
-            if not text:
-                continue
-            try:
-                x, y, w, h = (int(row[name]) for name in ("left", "top", "width", "height"))
-            except (ValueError, TypeError, KeyError):
-                continue
-            words.append(text)
-            boxes.append((text, (x, y, x + w, y + h)))
-        grounded = _ground_ocr_button_labels_in_visual_rectangles(boxes, image_bytes)
-        recognition = _classify_lifecycle(" ".join(words), grounded, (width, height))
-        return {"state": recognition.state, "text": recognition.text,
-            "button_coordinates_normalized": list(recognition.button) if recognition.button else None,
-            "button_regions_normalized": [{"label": label, "bbox": list(box)}
-                for label, box in recognition.button_regions_normalized],
-            "start_key": recognition.start_key, "restart_key": recognition.restart_key}
+        return await asyncio.to_thread(self._interpret_tesseract_output, stdout,
+            image_bytes, (width, height))
 
     @staticmethod
     async def _terminate_ocr_process(process) -> None:
@@ -209,16 +197,32 @@ class GcaV4GameplayMixin:
             await process.wait()
 
     async def _cancel_lifecycle_ocr(self) -> None:
-        process, task = self._ocr_process, self._ocr_task
-        if process is not None:
-            await self._terminate_ocr_process(process)
+        task = self._ocr_task
         if task is not None:
             if not task.done():
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+            if self._ocr_task is task:
+                self._harvest_lifecycle_ocr()
+        process = self._ocr_process
+        if process is not None:
+            await self._terminate_ocr_process(process)
         self._ocr_task = self._ocr_source = None
         self._ocr_process = None
         self._ocr_image = self._ocr_timestamp_s = None
+
+    def _emit_lifecycle_ocr_terminal(self, source, state: str, **payload) -> None:
+        if source is None:
+            return
+        source = str(source)
+        terminal_sources = getattr(self, "_ocr_terminal_sources", None)
+        if terminal_sources is None:
+            terminal_sources = self._ocr_terminal_sources = set()
+        if source in terminal_sources:
+            return
+        terminal_sources.add(source)
+        self._emit_debug_event("gcav4.lifecycle_ocr", {
+            "state": state, "source_observation_id": source, **payload})
 
     def _submit_lifecycle_ocr(self, observation, image: bytes) -> None:
         if self._ocr_task is not None and not self._ocr_task.done():
@@ -254,6 +258,7 @@ class GcaV4GameplayMixin:
         source, self._ocr_source = self._ocr_source, None
         source_image, self._ocr_image = self._ocr_image, None
         source_timestamp_s = getattr(self, "_ocr_timestamp_s", None)
+        self._ocr_timestamp_s = None
         self._ocr_task = None
         try:
             result = task.result()
@@ -262,12 +267,14 @@ class GcaV4GameplayMixin:
                 "source_timestamp_s": source_timestamp_s}
             while len(self._ocr_results) > 8:
                 self._ocr_results.pop(next(iter(self._ocr_results)))
-            self._emit_debug_event("gcav4.lifecycle_ocr", {"state": "completed",
-                "recognized_state": result.get("state"),
-                "source_observation_id": source, "lifecycle": result})
+            self._emit_lifecycle_ocr_terminal(source, "completed",
+                recognized_state=result.get("state"), lifecycle=result)
+        except asyncio.CancelledError:
+            self._emit_lifecycle_ocr_terminal(source, "cancelled",
+                reason="lifecycle OCR task cancelled")
         except Exception as exc:
-            self._emit_debug_event("gcav4.lifecycle_ocr", {"state": "failed",
-                "source_observation_id": source, "error": f"{type(exc).__name__}: {exc}"[:250]})
+            self._emit_lifecycle_ocr_terminal(source, "failed",
+                error=f"{type(exc).__name__}: {exc}"[:250])
 
     async def _decide_native(self, observation):
         decision_started_at = time.perf_counter()

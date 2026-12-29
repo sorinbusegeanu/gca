@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 from pathlib import Path
@@ -13,6 +14,8 @@ from .gameplay import GcaV4GameplayMixin
 from . import prompt_v8, prompt_v9
 from .start_restart import StartRestart
 from .strategy import Strategy
+
+LOGGER = logging.getLogger(__name__)
 
 
 class GcaV4Policy(GcaV4GameplayMixin):
@@ -33,6 +36,7 @@ class GcaV4Policy(GcaV4GameplayMixin):
         self._explorer_seed = int(config.get("gcav4_explorer_seed", config.get("seed", 7)))
         self.debug_dump_enabled = bool(config.get("gcav4_debug", False))
         self.debug_dump_writer = None
+        self._writer_cleanup_tasks: set[asyncio.Task] = set()
         self._trace_writer = None
         self._metrics: dict[str, Any] = {}
         self._context = None
@@ -111,7 +115,10 @@ class GcaV4Policy(GcaV4GameplayMixin):
 
     async def activate(self, context) -> None:
         if self._context is not None:
-            await self.finish_episode()
+            try:
+                await self.finish_episode()
+            except Exception:
+                LOGGER.exception("Previous GCA V4 episode finalization failed; activating after cleanup")
         self._reset_episode_state()
         self._context = context
         from .strategic_memory import load_memory
@@ -186,17 +193,57 @@ class GcaV4Policy(GcaV4GameplayMixin):
 
     async def finish_episode(self) -> None:
         try:
-            await self.strategy.close(self)
-            await self._consolidate_episode_memory()
+            try:
+                await self.strategy.close(self)
+                await self._consolidate_episode_memory()
+            finally:
+                await self._cancel_strategy_inflight()
         finally:
             try:
                 await self._cancel_lifecycle_ocr()
             finally:
-                if self.debug_dump_writer is not None:
-                    writer, self.debug_dump_writer = self.debug_dump_writer, None
-                    if self.client is not None:
-                        self.client.debug_writer = None
-                    await asyncio.to_thread(writer.close)
+                writer, self.debug_dump_writer = self.debug_dump_writer, None
+                if self.client is not None:
+                    self.client.debug_writer = None
+                if writer is not None:
+                    self._schedule_debug_writer_close(writer)
+                try:
+                    await self._await_debug_writer_cleanup()
+                finally:
+                    self._context = None
+
+    async def _cancel_strategy_inflight(self) -> None:
+        task = getattr(self.strategy, "inflight", None)
+        if task is not None:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        self.strategy.inflight = None
+        self.strategy.source = None
+        self.strategy.source_frame = None
+
+    def _schedule_debug_writer_close(self, writer) -> None:
+        close = getattr(writer, "close", None)
+        if not callable(close):
+            return
+        task = asyncio.create_task(asyncio.to_thread(close),
+            name="gcav4-debug-writer-cleanup")
+        self._writer_cleanup_tasks.add(task)
+
+        def completed(cleanup_task):
+            self._writer_cleanup_tasks.discard(cleanup_task)
+            if cleanup_task.cancelled():
+                return
+            error = cleanup_task.exception()
+            if error is not None:
+                LOGGER.warning("GCA V4 debug writer cleanup failed: %s", error)
+
+        task.add_done_callback(completed)
+
+    async def _await_debug_writer_cleanup(self) -> None:
+        while self._writer_cleanup_tasks:
+            tasks = tuple(self._writer_cleanup_tasks)
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _consolidate_episode_memory(self) -> None:
         if (self._config.get("gcastarter_training_memory") is not True or
@@ -251,10 +298,7 @@ class GcaV4Policy(GcaV4GameplayMixin):
             except Exception:
                 if self.client is not None:
                     self.client.debug_writer = None
-                try:
-                    await asyncio.to_thread(writer.close)
-                except Exception:
-                    pass
+                self._schedule_debug_writer_close(writer)
             else:
                 self.debug_dump_writer = writer
         return await self._decide_native(observation)
